@@ -11,14 +11,28 @@
 //! (vmangos `Handlers/MiscHandler.cpp:622`).
 //!
 //! A GM teleport straight into a volume sends this in the same instant as the teleport ack, and
-//! the server may test it against the pre-teleport position and ignore it; the latch does not
-//! retry. Probe by moving into the volume instead.
+//! the server may test it against the pre-teleport position and ignore it. Probe by moving into
+//! the volume instead.
+//!
+//! tortoise, deviates: the reference sends once per entry. The server tests the claim against the
+//! last position the movement stream reported, and the Turtle core clears an inn's rest whenever
+//! that position is outdoors and outside the volume with no slop (`Player.cpp:7867`), so an entry
+//! claimed a heartbeat ahead of the position can set rest and drop it at once, and the latch never
+//! asks again: no rest until you walk out and back in. While still inside, not resting, and moved
+//! `RETRY_MOVED` since the last claim, we re-send it from the newer position, at most `RETRIES`
+//! times and no sooner than `RETRY_AFTER` after the last. A rest that came on and went again is
+//! re-claimed the same way: the flag showing for a moment is not the claim holding. The core
+//! answers an inn's claim with nothing, so a claim it answers (a portal's refusal, a battleground's
+//! list) was no inn's and is not re-sent.
+
+use std::time::{Duration, Instant};
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::AreaTriggerCatalog;
+use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
@@ -32,6 +46,29 @@ pub(crate) struct AreaTriggers(pub(crate) AreaTriggerCatalog);
 /// on a map change and kept across a same-map reconnect, as the reference does.
 #[derive(Resource, Default)]
 pub(crate) struct InsideTrigger(Option<(u32, u32)>);
+
+/// Re-sends of a latched claim that did not leave us resting (see the module's deviation).
+const RETRIES: u8 = 3;
+/// Long enough for the movement stream to have reported the newer position.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// Yards moved since the last claim: standing still, the server would judge the same position.
+const RETRY_MOVED: f32 = 1.0;
+/// `PLAYER_FLAGS_RESTING`, set by the server while rested in an inn or a city.
+const PLAYER_FLAGS_RESTING: u32 = 0x20;
+
+/// The pending re-send for the latched trigger.
+#[derive(Resource, Default)]
+struct TriggerRetry(Option<Claim>);
+
+/// The last claim of the latched trigger.
+#[derive(Clone, Copy)]
+struct Claim {
+    map: u32,
+    id: u32,
+    at: Instant,
+    from: [f32; 3],
+    left: u8,
+}
 
 impl InsideTrigger {
     /// One check in the reference's order (`0x5e2110`): nothing while still inside the latched
@@ -60,6 +97,7 @@ pub(crate) struct AreaTriggerPlugin;
 impl Plugin for AreaTriggerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InsideTrigger>()
+            .init_resource::<TriggerRetry>()
             .add_systems(Startup, load_area_triggers.after(AssetSet::Open))
             // After Input has moved the avatar, so the position tested is the one the movement
             // stream reports, which the server re-checks the claim against.
@@ -68,7 +106,23 @@ impl Plugin for AreaTriggerPlugin {
                 check_area_triggers
                     .in_set(WorldStage::Stream)
                     .in_set(crate::client_state::InWorldGated),
-            );
+            )
+            .net_handler(SessionEventKind::AreaTriggerMessage, on_answer)
+            .net_handler(SessionEventKind::TransferAborted, on_answer)
+            .net_handler(SessionEventKind::BattlefieldList, on_answer);
+    }
+}
+
+/// tortoise: the server answered a claim, which it does for no inn's (the module's deviation),
+/// so the latched trigger's re-send is dropped.
+fn on_answer(In(ev): In<SessionEvent>, mut retry: ResMut<TriggerRetry>) {
+    if matches!(
+        ev,
+        SessionEvent::AreaTriggerMessage { .. }
+            | SessionEvent::TransferAborted { .. }
+            | SessionEvent::BattlefieldList(_)
+    ) {
+        retry.0 = None;
     }
 }
 
@@ -105,6 +159,7 @@ fn check_area_triggers(
     me: Query<&ObjectStore, With<SelfPlayer>>,
     time: Res<Time>,
     mut inside: ResMut<InsideTrigger>,
+    mut retry: ResMut<TriggerRetry>,
     net: Res<NetCommands>,
 ) {
     let (Some(triggers), Some(map)) = (triggers, map) else {
@@ -116,9 +171,51 @@ fn check_area_triggers(
     }
     let here = bevy_to_wow(player.pos);
     let Some(trigger_id) = inside.step(&triggers.0, map.0, here) else {
+        // Still in the latched volume (or in none): re-claim it if the server left us unrested.
+        let Some(claim) = retry.0 else {
+            return;
+        };
+        if inside.0 != Some((claim.map, claim.id)) || claim.left == 0 {
+            retry.0 = None;
+            return;
+        }
+        // Resting now keeps the claim armed: the server can drop the rest a tick after setting it.
+        let resting = me
+            .single()
+            .is_ok_and(|s| s.0.player_flags() & PLAYER_FLAGS_RESTING != 0);
+        if resting {
+            return;
+        }
+        let moved = here
+            .iter()
+            .zip(claim.from)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f32>()
+            .sqrt();
+        if claim.at.elapsed() < RETRY_AFTER || moved < RETRY_MOVED {
+            return;
+        }
+        send_entry(&net, &mut player, time.elapsed_secs(), claim.id);
+        retry.0 = Some(Claim {
+            at: Instant::now(),
+            from: here,
+            left: claim.left - 1,
+            ..claim
+        });
+        info!(
+            "area_trigger: re-sent {} on map {} at [{:.2}, {:.2}, {:.2}], still unrested",
+            claim.id, claim.map, here[0], here[1], here[2]
+        );
         return;
     };
     send_entry(&net, &mut player, time.elapsed_secs(), trigger_id);
+    retry.0 = Some(Claim {
+        map: map.0,
+        id: trigger_id,
+        at: Instant::now(),
+        from: here,
+        left: RETRIES,
+    });
     // At `info`: entries are rare, and this line tells whether the client saw the volume at all.
     info!(
         "area_trigger: entered {trigger_id} on map {} at [{:.2}, {:.2}, {:.2}]",
@@ -202,6 +299,27 @@ mod tests {
         assert!(check_runs(Some(&alive(10))));
         assert!(!check_runs(Some(&alive(0))));
         assert!(!check_runs(None));
+    }
+
+    /// tortoise: a refused portal's message ends the re-sends of its claim.
+    #[test]
+    fn an_answered_claim_is_not_re_sent() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(TriggerRetry(Some(Claim {
+            map: 0,
+            id: 78,
+            at: Instant::now(),
+            from: [0.0; 3],
+            left: RETRIES,
+        })));
+        let refusal = SessionEvent::AreaTriggerMessage {
+            text: "You must be at least level 10 to enter.".into(),
+        };
+        world
+            .run_system_once_with(on_answer, refusal)
+            .expect("the handler runs");
+        assert!(world.resource::<TriggerRetry>().0.is_none());
     }
 
     #[test]
