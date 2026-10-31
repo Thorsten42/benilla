@@ -1,9 +1,10 @@
 //! Events for things the session reports that the stock client keeps silent: a confirmed
-//! hearthstone bind and raw mouse buttons.
+//! hearthstone bind. (The raw mouse buttons are the input dispatch's,
+//! [`crate::pfui::input::global_mouse`].)
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
-use benilla_ui::script::{pfui_host, ScriptValue, UiScript};
+use benilla_ui::script::{pfui_host, UiScript};
 use bevy::prelude::*;
 
 #[derive(Resource, Default)]
@@ -32,38 +33,10 @@ fn bound(In(event): In<SessionEvent>, mut pending: ResMut<Bound>) {
     }
 }
 
-fn name(button: MouseButton) -> Option<&'static str> {
-    Some(match button {
-        MouseButton::Left => "LeftButton",
-        MouseButton::Right => "RightButton",
-        MouseButton::Middle => "MiddleButton",
-        MouseButton::Back => "Button4",
-        MouseButton::Forward => "Button5",
-        MouseButton::Other(_) => return None,
-    })
-}
-
-fn feed(
-    script: Option<NonSend<UiScript>>,
-    mut pending: ResMut<Bound>,
-    buttons: Option<Res<ButtonInput<MouseButton>>>,
-) {
+fn feed(script: Option<NonSend<UiScript>>, mut pending: ResMut<Bound>) {
     let Some(script) = script else { return };
     if std::mem::take(&mut pending.0) {
         pfui_host::fire_pfui_event(script.lua(), "HEARTHSTONE_BOUND", Vec::new());
-    }
-    let Some(buttons) = buttons else { return };
-    let pressed: Vec<_> = buttons.get_just_pressed().copied().collect();
-    let released: Vec<_> = buttons.get_just_released().copied().collect();
-    for (event, changed) in [
-        ("GLOBAL_MOUSE_DOWN", pressed),
-        ("GLOBAL_MOUSE_UP", released),
-    ] {
-        let mut names: Vec<_> = changed.into_iter().filter_map(name).collect();
-        names.sort_unstable();
-        for button in names {
-            pfui_host::fire_pfui_event(script.lua(), event, vec![ScriptValue::Str(button.into())]);
-        }
     }
 }
 
@@ -73,7 +46,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     #[test]
-    fn a_confirmed_bind_and_raw_buttons_reach_lua_once_and_a_session_end_drops_the_bind() {
+    fn a_confirmed_bind_reaches_lua_once_and_a_session_end_drops_it_and_no_button_is_raised_here() {
         let mut app = crate::game_plugins::schedule_tests::headless_client();
         let script = UiScript::new().unwrap();
         benilla_pfui::install(&script).unwrap();
@@ -114,13 +87,10 @@ mod tests {
             .run_system_once_with(bound, SessionEvent::LoggedOut)
             .unwrap();
         assert_eq!(drain(&mut app), "");
+        // A press is raised once, by the input dispatch as it routes the button, not here too.
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Right);
-        assert_eq!(drain(&mut app), "GLOBAL_MOUSE_DOWN:RightButton");
-        let mut buttons = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
-        buttons.clear();
-        buttons.release(MouseButton::Right);
-        assert_eq!(drain(&mut app), "GLOBAL_MOUSE_UP:RightButton");
+        assert_eq!(drain(&mut app), "");
     }
 }
