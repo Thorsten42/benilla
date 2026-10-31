@@ -226,6 +226,26 @@ impl UiScript {
                     // Borrowed: only the strings the quad keeps are cloned below.
                     let data = data_ref.unwrap_or(&default_data);
                     region_tex = data.tex.id();
+                    // The text the quad keeps when it differs from the region's (the edit box's
+                    // raw bytes below); the borrowed data is never written.
+                    #[allow(unused_mut)]
+                    let mut text_override: Option<String> = None;
+                    // An EditBox shows inline-texture markup as the bytes it holds; the focused
+                    // box's windowed text is the host's to mark, after its byte window.
+                    #[cfg(feature = "pfui")]
+                    if model.focused_editbox != owner
+                        && owner_frame.is_some_and(|f| {
+                            matches!(f.kind_state, crate::widget::KindState::EditBox(_))
+                        })
+                    {
+                        if let Some(std::borrow::Cow::Owned(raw)) = data
+                            .text
+                            .as_deref()
+                            .map(super::pfui_host::inline_texture::raw)
+                        {
+                            text_override = Some(raw);
+                        }
+                    }
                     // One hop (region combine `0x772180`): the region's alpha times its owner's
                     // byte, which `SetAlpha 0x76a690` already carries down the tree.
                     let alpha = owner_frame.map_or(1.0, |f| crate::color::alpha_f32(f.alpha))
@@ -282,7 +302,7 @@ impl UiScript {
                         let font_height = data.font_height_script(model.layout_units());
                         let text_color = data.vertex_color_or_white();
                         QuadContent::Text {
-                            text: data.text.clone(),
+                            text: text_override.take().or_else(|| data.text.clone()),
                             // The slot's colour as `0x77f8c0` answers it: an empty one, or one
                             // set to white that stored nothing (`0x77f766`), draws white.
                             color: Some(text_color.to_f32()),
