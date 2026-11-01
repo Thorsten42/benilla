@@ -505,6 +505,7 @@ dependencies = [
  "benilla-collision",
  "benilla-formats",
  "benilla-movie",
+ "benilla-pfui",
  "benilla-protocol",
  "benilla-srp",
  "benilla-ui",
