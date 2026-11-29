@@ -494,7 +494,7 @@ fn freeverb_projection(p: &SoundProvider) -> (f64, f64, Decibels) {
     (feedback, damping, wet)
 }
 
-/// Decode audio-file bytes (WAV incl. IMA-ADPCM, MP3) into a ready-to-play SFX sound.
+/// Decode audio-file bytes (WAV incl. IMA-ADPCM, MP3, Ogg Vorbis) into a ready-to-play SFX sound.
 pub(crate) fn sfx_from_bytes(bytes: Vec<u8>) -> Result<StaticSoundData> {
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).context("decoding sfx")
 }
@@ -844,6 +844,26 @@ pub(super) mod tests {
         let off = preset(1.0, 1.0, -10000, -10000, 200);
         let (_, _, w_off) = freeverb_projection(&off);
         assert_eq!(w_off, Decibels::SILENCE);
+    }
+
+    /// Turtle's spell sounds are Ogg Vorbis (`SoundEntries` 1455 `SealofMight.ogg`, 3136 the arcane
+    /// precasts); stock 1.12 ships none, so a stock install skips.
+    #[test]
+    fn turtle_ogg_vorbis_spell_sound_decodes() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let Ok(chain) = benilla_formats::open_chain(&data) else {
+            eprintln!("skipping: no client data at {}", data.display());
+            return;
+        };
+        let Ok(ogg) = chain.read("Sound\\Spells\\SealofMight.ogg") else {
+            eprintln!("skipping: no Turtle Ogg sound in the chain");
+            return;
+        };
+        let sfx = sfx_from_bytes(ogg).expect("Ogg Vorbis decodes");
+        assert!(
+            sfx.duration().as_millis() > 100,
+            "SealofMight.ogg should be a real clip"
+        );
     }
 
     #[test]
