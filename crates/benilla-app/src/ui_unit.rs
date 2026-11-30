@@ -842,6 +842,9 @@ impl benilla_ui::script::UnitIdentityRead for LiveIdentity<'_> {
     fn family(&self) -> Option<String> {
         crate::ui_pet_stats::family_for(Some(self.store), self.names?, self.families).0
     }
+    fn family_icon(&self) -> Option<String> {
+        crate::ui_pet_stats::family_for(Some(self.store), self.names?, self.families).1
+    }
 }
 
 /// A gender byte on `UnitSex`'s scale: the index into `{2, 3, 1, 6}` (`0x808be4`), so 0 male is 2,
