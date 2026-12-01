@@ -1593,6 +1593,13 @@ fn guid_registrations_take_their_units_events() {
         assert(not f:IsEventRegistered('UNIT_AURA'), 'apart from the event registrations')
         assert(not pcall(f.RegisterGUIDEvent, f, 'PLAYER_LOGIN', '0x0000000000000007'))
         assert(not pcall(f.RegisterGUIDEvent, f, 'UNIT_AURA', 'junk'))
+        assert(not pcall(f.RegisterGUIDEvent, f, 'UNIT_NO_SUCH_EVENT', '0x0000000000000007'), 'the list, not the prefix')
+        local r = CreateFrame('Frame')
+        assert(r:RegisterGUIDEvent('INCOMING_RESURRECT_CHANGED', '0x0000000000000007'), 'pfUI party targets')
+        assert(r:RegisterGUIDEvent('unit_health', '0x0000000000000007'))
+        assert(r:IsGUIDEventRegistered('UNIT_HEALTH'), 'kept under the list spelling')
+        r:UnregisterGUIDEvent('Unit_Health')
+        assert(not r:IsGUIDEventRegistered('UNIT_HEALTH'))
         "#)
         .unwrap();
     // No token names 7: the feed's own signal reaches the frame, once.
