@@ -56,9 +56,144 @@ fn payload_key(rest: &[Value]) -> String {
     key
 }
 
+/// ClassicAPI's unit-event list (`frame/UnitEvent.cpp`'s `kUnitEvents`): 3.80.2's set, the 1.12
+/// unit events it replaced, and ClassicAPI's own. Not every name starts with `UNIT_`; pfUI's
+/// party-target frames register `INCOMING_RESURRECT_CHANGED` by GUID.
+const UNIT_EVENTS: &[&str] = &[
+    "ARENA_CROWD_CONTROL_SPELL_UPDATE",
+    "HONOR_XP_UPDATE",
+    "INCOMING_RESURRECT_CHANGED",
+    "INCOMING_SUMMON_CHANGED",
+    "KNOWN_TITLES_UPDATE",
+    "LOSS_OF_CONTROL_ADDED",
+    "LOSS_OF_CONTROL_UPDATE",
+    "NAME_PLATE_UNIT_BEHIND_CAMERA_CHANGED",
+    "PARTY_MEMBER_DISABLE",
+    "PARTY_MEMBER_ENABLE",
+    "PLAYER_DAMAGE_DONE_MODS",
+    "PLAYER_FLAGS_CHANGED",
+    "PLAYER_GAINS_VEHICLE_DATA",
+    "PLAYER_GUILD_UPDATE",
+    "PLAYER_LOSES_VEHICLE_DATA",
+    "PLAYER_MAX_LEVEL_UPDATE",
+    "PLAYER_PVP_KILLS_CHANGED",
+    "PLAYER_PVP_RANK_CHANGED",
+    "PLAYER_SPECIALIZATION_CHANGED",
+    "PLAYER_TARGET_SET_ATTACKING",
+    "PLAYER_TRIAL_XP_UPDATE",
+    "PLAYER_XP_UPDATE",
+    "PVP_TIMER_UPDATE",
+    "READY_CHECK_CONFIRM",
+    "UNIT_ABSORB_AMOUNT_CHANGED",
+    "UNIT_ARENA_COOLDOWNS_UPDATE",
+    "UNIT_ATTACK",
+    "UNIT_ATTACK_POWER",
+    "UNIT_ATTACK_SPEED",
+    "UNIT_AURA",
+    "UNIT_AURA_BLOCKED",
+    "UNIT_AURA_BLOCK_LIST_CLEARED",
+    "UNIT_CLASSIFICATION_CHANGED",
+    "UNIT_COMBAT",
+    "UNIT_CONNECTION",
+    "UNIT_CTR_OPTIONS",
+    "UNIT_DAMAGE",
+    "UNIT_DEFENSE",
+    "UNIT_DISPLAYPOWER",
+    "UNIT_DISTANCE_CHECK_UPDATE",
+    "UNIT_ENTERED_VEHICLE",
+    "UNIT_ENTERING_VEHICLE",
+    "UNIT_EXITED_VEHICLE",
+    "UNIT_EXITING_VEHICLE",
+    "UNIT_FACTION",
+    "UNIT_FLAGS",
+    "UNIT_FORM_CHANGED",
+    "UNIT_HAPPINESS",
+    "UNIT_HEALTH",
+    "UNIT_HEALTH_FREQUENT",
+    "UNIT_HEAL_ABSORB_AMOUNT_CHANGED",
+    "UNIT_HEAL_PREDICTION",
+    "UNIT_INVENTORY_CHANGED",
+    "UNIT_IN_RANGE_UPDATE",
+    "UNIT_LEVEL",
+    "UNIT_MANA",
+    "UNIT_MAXHEALTH",
+    "UNIT_MAXPOWER",
+    "UNIT_MAX_HEALTH_MODIFIERS_CHANGED",
+    "UNIT_MODEL_CHANGED",
+    "UNIT_NAME_UPDATE",
+    "UNIT_OTHER_PARTY_CHANGED",
+    "UNIT_PET",
+    "UNIT_PET_EXPERIENCE",
+    "UNIT_PET_TRAINING_POINTS",
+    "UNIT_PHASE",
+    "UNIT_PORTRAIT_UPDATE",
+    "UNIT_POWER_BAR_HIDE",
+    "UNIT_POWER_BAR_SHOW",
+    "UNIT_POWER_BAR_TIMER_UPDATE",
+    "UNIT_POWER_FREQUENT",
+    "UNIT_POWER_UPDATE",
+    "UNIT_QUEST_LOG_CHANGED",
+    "UNIT_RANGEDDAMAGE",
+    "UNIT_RANGED_ATTACK_POWER",
+    "UNIT_RESISTANCES",
+    "UNIT_SCALING_INFO_UPDATE",
+    "UNIT_SPELLCAST_CHANNEL_START",
+    "UNIT_SPELLCAST_CHANNEL_STOP",
+    "UNIT_SPELLCAST_CHANNEL_UPDATE",
+    "UNIT_SPELLCAST_DELAYED",
+    "UNIT_SPELLCAST_EMPOWER_START",
+    "UNIT_SPELLCAST_EMPOWER_STOP",
+    "UNIT_SPELLCAST_EMPOWER_UPDATE",
+    "UNIT_SPELLCAST_FAILED",
+    "UNIT_SPELLCAST_FAILED_QUIET",
+    "UNIT_SPELLCAST_INTERRUPTED",
+    "UNIT_SPELLCAST_INTERRUPTIBLE",
+    "UNIT_SPELLCAST_NOT_INTERRUPTIBLE",
+    "UNIT_SPELLCAST_RETICLE_CLEAR",
+    "UNIT_SPELLCAST_RETICLE_TARGET",
+    "UNIT_SPELLCAST_SENT",
+    "UNIT_SPELLCAST_START",
+    "UNIT_SPELLCAST_STOP",
+    "UNIT_SPELLCAST_SUCCEEDED",
+    "UNIT_SPELL_DIMINISH_CATEGORY_STATE_UPDATED",
+    "UNIT_SPELL_HASTE",
+    "UNIT_STATS",
+    "UNIT_TARGET",
+    "UNIT_TARGETABLE_CHANGED",
+    "UNIT_THREAT_LIST_UPDATE",
+    "UNIT_THREAT_SITUATION_UPDATE",
+    "UNIT_DYNAMIC_FLAGS",
+    "UNIT_ENERGY",
+    "UNIT_FOCUS",
+    "UNIT_LOYALTY",
+    "UNIT_MAXENERGY",
+    "UNIT_MAXFOCUS",
+    "UNIT_MAXHAPPINESS",
+    "UNIT_MAXMANA",
+    "UNIT_MAXRAGE",
+    "UNIT_RAGE",
+    "UNIT_AURA_DELTA",
+    "UNIT_AREA_CHANGED",
+    "UNIT_VISIBILITY_CHANGED",
+];
+
+/// The list's spelling of `event`, matched without case as `UnitEventName` does; `None` for an
+/// event ClassicAPI does not take as a unit event.
+fn unit_event_name(event: &str) -> Option<&'static str> {
+    UNIT_EVENTS
+        .iter()
+        .copied()
+        .find(|e| e.eq_ignore_ascii_case(event))
+}
+
 /// Whether ClassicAPI takes `event` as a unit event.
 fn is_unit_event(event: &str) -> bool {
-    event.starts_with("UNIT_") || event == "PLAYER_FLAGS_CHANGED"
+    unit_event_name(event).is_some()
+}
+
+/// The key a registration is kept under: the list's spelling, else the name as given.
+fn event_key(event: &str) -> String {
+    unit_event_name(event).map_or_else(|| event.to_string(), str::to_string)
 }
 
 /// A GUID as `UnitGUID` writes it.
@@ -208,14 +343,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(Value::String(event)) = args.next() else {
                 return Err(method_error(&this, "RegisterGUIDEvent", REGISTER_USAGE));
             };
-            let event = event.to_string_lossy();
-            if !is_unit_event(&event) {
+            let Some(event) = unit_event_name(&event.to_string_lossy()).map(str::to_string) else {
                 return Err(method_error(
                     &this,
                     "RegisterGUIDEvent",
-                    &format!("Attempt to register unknown event \"{event}\""),
+                    &format!(
+                        "Attempt to register unknown event \"{}\"",
+                        event.to_string_lossy()
+                    ),
                 ));
-            }
+            };
             // GUIDs up to the first value that is not a string, each once; a string that is no
             // GUID is dropped.
             let mut guids = Vec::new();
@@ -250,7 +387,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.app_data_mut::<GuidEvents>()
                 .expect("installed")
                 .by_frame
-                .remove(&(frame, event.to_string_lossy()));
+                .remove(&(frame, event_key(&event.to_string_lossy())));
             Ok(())
         })?,
     )?;
@@ -268,7 +405,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<GuidEvents>()
                 .expect("installed")
                 .by_frame
-                .get(&(frame, event.to_string_lossy()))
+                .get(&(frame, event_key(&event.to_string_lossy())))
                 .cloned();
             let Some(guids) = guids else {
                 return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Nil]));
