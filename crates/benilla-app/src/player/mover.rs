@@ -9,9 +9,11 @@ use bevy::prelude::*;
 use super::{
     move_trace, Player, CAPSULE_HEIGHT, CAPSULE_RADIUS, FEATHER_TERMINAL_VELOCITY,
     FOOT_CONE_HEIGHT, GRAVITY, GROUND_COS, GROUND_PROBE, HOVER_CLIMB_RATE, HOVER_HEIGHT,
-    JUMP_SPEED, LAND_PROBE, SKIN_WIDTH, STEP_SLOPE_RATIO, STEP_SNAP_SLACK,
-    STEP_UP_ADVANCE_PER_YARD, STEP_UP_HEIGHT, TERMINAL_VELOCITY, WATER_WALK_PITCH_FLOOR,
-    WEDGE_MIN_FALL, WEDGE_STALL_RATIO, WEDGE_STILL_FRAMES,
+    JUMP_SPEED, LAND_PROBE, SKIN_WIDTH, STALL_APEX_VY, STALL_CONE_COS, STALL_HOLD_SECS,
+    STALL_MIN_SPEED, STALL_PROBE, STALL_RIDGE_COS, STALL_RIDGE_OFFSET, STALL_RIDGE_REACH,
+    STALL_STEEP_COS, STEP_SLOPE_RATIO, STEP_SNAP_SLACK, STEP_UP_ADVANCE_PER_YARD, STEP_UP_HEIGHT,
+    TERMINAL_VELOCITY, WATER_WALK_PITCH_FLOOR, WEDGE_MIN_FALL, WEDGE_STALL_RATIO,
+    WEDGE_STILL_FRAMES,
 };
 
 /// The trace-mask arm `0x6315f0` as a predicate: the liquid surface [`step`] may stand on this
@@ -191,8 +193,21 @@ pub(super) fn step(
 
     // The wedge rest holds until real ground takes over or its support goes; its reach stays
     // [`LAND_PROBE`], plus the hover offset.
+    // A steep-face stall's hold keeps it until the hold runs out, a jump, or real ground.
+    // When the hold runs out the face lets go: the stall's wedge never outlives its window.
+    let stall_ended = player.stall_hold > 0.0 && player.stall_hold <= dt;
+    player.stall_hold = (player.stall_hold - dt).max(0.0);
+    if on_floor || held {
+        player.stall_hold = 0.0;
+        player.stall_used = false;
+        player.snagged = false;
+    }
     if player.wedged
-        && (on_floor || held || probe_down(center, LAND_PROBE + hover_offset).is_none())
+        && (on_floor
+            || held
+            || stall_ended
+            || (player.stall_hold <= 0.0
+                && probe_down(center, LAND_PROBE + hover_offset).is_none()))
     {
         player.wedged = false;
     }
@@ -234,6 +249,8 @@ pub(super) fn step(
             player.vel_y = JUMP_SPEED;
             player.launch_vz = JUMP_SPEED;
             player.wedged = false;
+            player.stall_hold = 0.0;
+            player.snagged = false;
             player.steep_support = false;
             jumped = true;
             // A moving jump is locked to its momentum; a standing one may steer once.
@@ -304,7 +321,10 @@ pub(super) fn step(
 
     let pre_move = center;
     let (mut climb, mut snap_probe) = (None, None);
-    if !held && !anchored && grounded && !jumped {
+    if player.stall_hold > 0.0 && !jumped {
+        // Stalled on a steep face: the body sits where the stall took it until the hold runs out.
+        player.vel_y = 0.0;
+    } else if !held && !anchored && grounded && !jumped {
         let g = grounded_step(
             world,
             capsule,
@@ -339,13 +359,42 @@ pub(super) fn step(
             ground_entity = Some(e);
         }
     } else {
+        if !held && !anchored && !player.snagged && ridge_snag(player, world, capsule, center) {
+            player.snagged = true;
+            let feet = center - half_h;
+            benilla_assets::trace::line(
+                "move",
+                &format!(
+                    "ridge snag at ({:8.2},{:7.2},{:8.2}) vy {:+.2}",
+                    feet.x, feet.y, feet.z, player.vel_y
+                ),
+            );
+        }
         let velocity = if held || anchored {
             Vec3::ZERO
+        } else if player.snagged {
+            // Caught on the ridge: the arc keeps its height, the heading goes nowhere.
+            Vec3::Y * fall_mean_vy
         } else {
             player.horiz_vel + Vec3::Y * fall_mean_vy
         };
         center = airborne_step(world, capsule, center, velocity, time.delta());
         player.steep_support = false;
+        if !held && !anchored && steep_stall(player) {
+            player.vel_y = 0.0;
+            player.wedged = true;
+            player.wedge_still = 0;
+            player.stall_hold = STALL_HOLD_SECS;
+            player.stall_used = true;
+            let feet = center - half_h;
+            benilla_assets::trace::line(
+                "move",
+                &format!(
+                    "steep stall at ({:8.2},{:7.2},{:8.2}) -> landed on the face",
+                    feet.x, feet.y, feet.z
+                ),
+            );
+        }
     }
     // The wedge rest: falling, yet achieving under [`WEDGE_STALL_RATIO`] of gravity's intent for
     // [`WEDGE_STILL_FRAMES`] frames, is a capsule pinched between steep faces with no way down
@@ -726,6 +775,71 @@ pub(crate) fn fall_step(v0: f32, dt: f32, terminal: f32) -> (f32, f32) {
     let t_c = (v0 + terminal) / GRAVITY;
     let displacement = 0.5 * (v0 - terminal) * t_c - terminal * (dt - t_c);
     (-terminal, displacement / dt)
+}
+
+/// `WOW_STEEP_JUMP=0` turns the steep-face stall off.
+fn steep_jump_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_STEEP_JUMP").map_or(true, |v| v != "0"))
+}
+
+/// The steep-face stall: a snagged jump ([`ridge_snag`]) at its apex ends its fall there, once per
+/// airborne phase, so a second jump starts from the ridge. Deviation: tortoise, standing in for the
+/// reference's box-and-cone stall (`0x6357c9`-`0x6358ef`) with its outcome, not its geometry.
+fn steep_stall(player: &Player) -> bool {
+    player.snagged && !player.stall_used && player.vel_y.abs() <= STALL_APEX_VY && steep_jump_on()
+}
+
+/// Whether this rising frame of a running jump catches on a sharp ridge of a model hull: a face
+/// between the foot cone's slope and 80° blocks the locked heading just ahead, and thin rays either
+/// side of the heading meet facets of the same hull facing apart by over 30° ([`STALL_RIDGE_COS`]).
+/// The reference's stall needs its volume pinned by two planes (`c ≥ 2` zero-progress steps), which
+/// its box's vertical edges find at such a ridge and never on one flat facet; a capsule instead
+/// rounds the ridge, so the catch is taken where the rise first meets it. Terrain and WMO faces
+/// never catch. Deviation: tortoise.
+fn ridge_snag(
+    player: &Player,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    capsule: &Collider,
+    center: Vec3,
+) -> bool {
+    if player.stall_used || player.launch_vz <= 0.0 || player.vel_y <= 0.0 || !steep_jump_on() {
+        return false;
+    }
+    let heading = Vec3::new(player.horiz_vel.x, 0.0, player.horiz_vel.z);
+    let speed = heading.length();
+    if speed < STALL_MIN_SPEED {
+        return false;
+    }
+    let dir = heading / speed;
+    let steep = |n: Vec3| n.y > STALL_STEEP_COS && n.y < STALL_CONE_COS && n.dot(dir) < 0.0;
+    let Some(hit) = world
+        .cast_mover(capsule, center, dir * STALL_PROBE, SKIN_WIDTH)
+        .filter(|hit| steep(hit.face_normal) && !world.is_terrain_or_wmo(hit.entity))
+    else {
+        return false;
+    };
+    let Ok(ahead) = Dir3::new(dir) else {
+        return false;
+    };
+    // The rays run level with the lower sphere's centre, where a back-leaning face touches.
+    let low = center - Vec3::Y * (CAPSULE_HEIGHT * 0.5 - CAPSULE_RADIUS);
+    let side = Vec3::Y.cross(dir).normalize_or_zero() * STALL_RIDGE_OFFSET;
+    let flat = |n: Vec3| Vec3::new(n.x, 0.0, n.z).normalize_or_zero();
+    let facets: Vec<Vec3> = [side, -side]
+        .into_iter()
+        .filter_map(|offset| {
+            world
+                .ray_body(low + offset, ahead, STALL_RIDGE_REACH)
+                .filter(|h| h.entity == hit.entity && steep(h.normal))
+                .map(|h| flat(h.normal))
+        })
+        .chain(std::iter::once(flat(hit.face_normal)))
+        .collect();
+    facets
+        .iter()
+        .enumerate()
+        .any(|(i, a)| facets[i + 1..].iter().any(|b| a.dot(*b) < STALL_RIDGE_COS))
 }
 
 /// One airborne step against the world: the arc's slide alone, with steep faces sheared
@@ -2331,6 +2445,331 @@ mod tests {
         assert!(
             idle.distance(north) < 1.0e-3,
             "released keys must stop a water-walker dead: {north:?} -> {idle:?}"
+        );
+    }
+
+    /// A model hull shaped like a corner of Darkshore's chest rock: two steep facets meet at a
+    /// vertical ridge pointing at the runner (-X), their horizontal normals `2·half_deg` apart.
+    /// They rise `height` while their top leans back `run` along X, with a flat shelf on top and
+    /// flat ground in front.
+    fn ridge_world(run: f32, height: f32, half_deg: f32) -> App {
+        const W: f32 = 3.0;
+        let mut app = App::new();
+        app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(bevy::app::PostUpdate),
+        ));
+        app.init_asset::<Mesh>();
+        let t = half_deg.to_radians().tan();
+        let lift = Vec3::new(run, height, 0.0);
+        let r0 = Vec3::new(0.3, 0.0, 0.0);
+        let (a0, b0) = (
+            r0 + Vec3::new(W * t, 0.0, W),
+            r0 + Vec3::new(W * t, 0.0, -W),
+        );
+        let (r1, a1, b1) = (r0 + lift, a0 + lift, b0 + lift);
+        let (p1, p2) = (Vec3::new(40.0, height, W), Vec3::new(40.0, height, -W));
+        let (mut verts, mut tris) = (Vec::new(), Vec::new());
+        // Each triangle wound so its normal faces `out`; the reverse winding would block nothing.
+        let mut tri = |a: Vec3, b: Vec3, c: Vec3, out: Vec3| {
+            let i = verts.len() as u32;
+            let (b, c) = if (b - a).cross(c - a).dot(out) >= 0.0 {
+                (b, c)
+            } else {
+                (c, b)
+            };
+            verts.extend([a, b, c]);
+            tris.push([i, i + 1, i + 2]);
+        };
+        let (out_a, out_b) = (Vec3::new(-1.0, 0.0, t), Vec3::new(-1.0, 0.0, -t));
+        tri(r0, a0, a1, out_a);
+        tri(r0, a1, r1, out_a);
+        tri(r0, b0, b1, out_b);
+        tri(r0, b1, r1, out_b);
+        tri(r1, a1, p1, Vec3::Y);
+        tri(r1, p1, p2, Vec3::Y);
+        tri(r1, p2, b1, Vec3::Y);
+        let (g0, g1) = (Vec3::new(-3.0, 0.0, -W), Vec3::new(40.0, 0.0, -W));
+        let (g2, g3) = (Vec3::new(40.0, 0.0, W), Vec3::new(-3.0, 0.0, W));
+        tri(g0, g1, g2, Vec3::Y);
+        tri(g0, g2, g3, Vec3::Y);
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::trimesh(verts, tris),
+            Transform::default(),
+        ));
+        app.update();
+        app
+    }
+
+    /// The chest rock's ridge: 77° facets 2.8 yd high, 60° apart.
+    fn rock_ridge() -> App {
+        ridge_world(0.75, 2.8, 30.0)
+    }
+
+    /// `world`'s colliders marked as terrain ([`GroundDecalSurface`]).
+    fn as_terrain(mut world: App) -> App {
+        let mut q = world.world_mut().query_filtered::<Entity, With<Collider>>();
+        let ids: Vec<Entity> = q.iter(world.world()).collect();
+        for e in ids {
+            world
+                .world_mut()
+                .entity_mut(e)
+                .insert(benilla_world::collision::GroundDecalSurface);
+        }
+        world
+    }
+
+    /// Run +X from x = -1.5 into `world` for `frames`, pressing jump on the frames `presses`
+    /// picks, and return the highest feet height reached and the final one.
+    fn jump_climb_in(
+        world: App,
+        presses: impl Fn(usize) -> bool + Send + Sync + 'static,
+        frames: usize,
+    ) -> (f32, f32) {
+        jump_climb_from(world, presses, frames, Vec3::new(-1.5, 0.0, 0.0), Vec3::X)
+    }
+
+    /// [`jump_climb_in`] running along `dir` from `start`.
+    fn jump_climb_from(
+        mut world: App,
+        presses: impl Fn(usize) -> bool + Send + Sync + 'static,
+        frames: usize,
+        start: Vec3,
+        dir: Vec3,
+    ) -> (f32, f32) {
+        world
+            .world_mut()
+            .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                let capsule = player_capsule();
+                let mut time = Time::default();
+                time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                let mut player = Player {
+                    pos: start,
+                    ..Default::default()
+                };
+                let mut top = f32::MIN;
+                for i in 0..frames {
+                    step(
+                        &mut player,
+                        &time,
+                        &world,
+                        &capsule,
+                        true,
+                        dir,
+                        7.0,
+                        presses(i),
+                        false,
+                        None,
+                        None,
+                        AIR_NUDGE_SPEED,
+                    );
+                    top = top.max(player.pos.y);
+                }
+                (top, player.pos.y)
+            })
+            .unwrap()
+    }
+
+    /// The frame on which a single press at `press` stalls against `world`.
+    fn stall_frame(mut world: App, press: usize) -> usize {
+        world
+            .world_mut()
+            .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                let capsule = player_capsule();
+                let mut time = Time::default();
+                time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                let mut player = Player {
+                    pos: Vec3::new(-1.5, 0.0, 0.0),
+                    ..Default::default()
+                };
+                for i in 0..120 {
+                    step(
+                        &mut player,
+                        &time,
+                        &world,
+                        &capsule,
+                        true,
+                        Vec3::X,
+                        7.0,
+                        i == press,
+                        false,
+                        None,
+                        None,
+                        AIR_NUDGE_SPEED,
+                    );
+                    if std::env::var("DBG_STALL").is_ok() && (12..50).contains(&i) {
+                        let fwd = world
+                            .cast_mover(
+                                &capsule,
+                                player.pos + Vec3::Y * (CAPSULE_HEIGHT * 0.5),
+                                Vec3::X * 0.1,
+                                SKIN_WIDTH,
+                            )
+                            .map(|h| (h.face_normal, h.distance));
+                        eprintln!(
+                            "{i} pos {:?} vy {:.2} hv {:?} fwd {:?}",
+                            player.pos, player.vel_y, player.horiz_vel, fwd
+                        );
+                    }
+                    if player.stall_hold > 0.0 {
+                        return i;
+                    }
+                }
+                panic!("the single press never stalled");
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn two_jumps_at_a_sharp_ridge_get_onto_the_shelf() {
+        // Darkshore's chest rock: 77° facets 2.8 yd high, too tall for one 1.64 yd jump. Run
+        // square at a ridge between two of them, the first jump stalls near its apex and the
+        // second clears the rim, as two presses do in the original client at such a spot.
+        let (top, end) = jump_climb_in(rock_ridge(), |i| (12..90).contains(&i), 180);
+        assert!(
+            (2.7..3.0).contains(&end),
+            "the body must end on the shelf: end {end:.2}, highest {top:.2}"
+        );
+    }
+
+    #[test]
+    fn the_ridge_is_a_spot_under_a_yard_wide() {
+        // The catch is narrow: a run 0.2 yd beside the ridge still catches on it, one 0.6 yd beside
+        // it meets one facet first and slides along.
+        for (z, climbs) in [(-0.6, false), (-0.2, true), (0.2, true), (0.6, false)] {
+            let (top, end) = jump_climb_from(
+                rock_ridge(),
+                |i| (12..90).contains(&i),
+                180,
+                Vec3::new(-1.5, 0.0, z),
+                Vec3::X,
+            );
+            assert_eq!(
+                (2.7..3.0).contains(&end),
+                climbs,
+                "a run {z:+.1} yd beside the ridge: highest {top:.2}, end {end:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flat_steep_band_never_stalls_a_jump() {
+        // Between the ridges there is one facet only, which the reference's volume slides along:
+        // a straight 75° band of the same height stays out of reach however the key is hammered.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.05, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb_in(world_from_profile(&BAND), |i| (12..90).contains(&i), 180);
+        assert!(
+            top < 2.5 && end < 0.1,
+            "a flat band must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_jump_square_at_a_facet_beside_the_ridge_never_stalls() {
+        // The ridge is a narrow spot: run square at the middle of one of its facets, 1.7 yd off the
+        // ridge, and the rock stays out of reach.
+        let normal = Vec3::new(-1.0, 0.0, 30f32.to_radians().tan()).normalize();
+        let facet = Vec3::new(0.3 + 1.5 * 30f32.to_radians().tan(), 0.0, 1.5);
+        let (top, end) = jump_climb_from(
+            rock_ridge(),
+            |i| (12..90).contains(&i),
+            180,
+            facet + normal * 1.8,
+            -normal,
+        );
+        assert!(
+            top < 2.5 && end < 0.1,
+            "a facet away from its ridge must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_gentle_bend_never_stalls_a_jump() {
+        // A ridge whose facets face only 20° apart is a bend of one face, not a snag.
+        let (top, end) =
+            jump_climb_in(ridge_world(0.75, 2.8, 10.0), |i| (12..90).contains(&i), 180);
+        assert!(
+            top < 2.5 && end < 0.1,
+            "a gentle bend must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_stall_with_no_second_press_slides_back_down() {
+        // One press: the stall holds the body on the ridge for its window, then lets go.
+        let (top, end) = jump_climb_in(rock_ridge(), |i| i == 12, 180);
+        assert!(
+            end < 0.1,
+            "the body must come back down: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_second_press_a_quarter_second_after_the_stall_climbs_nothing() {
+        // The window for the second press is short: a press 0.25 s after the stall began finds
+        // the body already sliding off the ridge, one 4 frames after still climbs.
+        let stall = stall_frame(rock_ridge(), 12);
+        let late = stall + 15;
+        let (top, end) = jump_climb_in(rock_ridge(), move |i| i == 12 || i == late, 240);
+        assert!(
+            end < 0.1,
+            "a press after the window must not climb (stall at frame {stall}): highest {top:.2}, \
+             end {end:.2}"
+        );
+        let prompt = stall + 4;
+        let (_, end) = jump_climb_in(rock_ridge(), move |i| i == 12 || i == prompt, 240);
+        assert!(
+            (2.7..3.0).contains(&end),
+            "a press inside the window must climb (stall at frame {stall}): end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn stalls_do_not_chain_up_a_tall_ridge() {
+        // One stall per climb: a ridge twice the chest rock's height stays out of reach however
+        // the jump key is hammered.
+        let (top, end) =
+            jump_climb_in(ridge_world(1.5, 5.6, 30.0), |i| (12..400).contains(&i), 480);
+        assert!(
+            top < 5.0 && end < 5.0,
+            "a tall ridge must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_terrain_ridge_never_stalls_a_jump() {
+        // Hills and mountains stay out of reach: only a model hull's facets stall a jump.
+        let (top, end) = jump_climb_in(as_terrain(rock_ridge()), |i| (12..90).contains(&i), 180);
+        assert!(
+            top < 2.5 && end < 0.1,
+            "a terrain ridge must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_ridge_the_foot_cone_meets_never_stalls_a_jump() {
+        // 55° facets, steeper than walkable but under the foot cone's 61.6°: the cone, not an edge
+        // of the volume, meets them, so there is nothing to snag on.
+        let (top, end) =
+            jump_climb_in(ridge_world(2.26, 2.8, 30.0), |i| (12..90).contains(&i), 180);
+        assert!(
+            end < 2.7,
+            "55° facets must not be climbed by stalls: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_vertical_ridge_never_stalls_a_jump() {
+        // The stall is for faces under 80°: sheer walls meeting at a corner stay out of reach.
+        let (top, end) = jump_climb_in(ridge_world(0.0, 2.8, 30.0), |i| (12..90).contains(&i), 180);
+        assert!(
+            top < 2.5 && end < 2.5,
+            "a sheer corner must not be climbed: highest {top:.2}, end {end:.2}"
         );
     }
 

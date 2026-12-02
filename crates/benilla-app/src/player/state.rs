@@ -101,6 +101,33 @@ pub(super) const WEDGE_STILL_FRAMES: u8 = 3;
 pub(super) const WEDGE_STALL_RATIO: f32 = 0.15;
 /// Fall speed (yd/s) before stalled frames count: a jump apex never qualifies, a wedge soon does.
 pub(super) const WEDGE_MIN_FALL: f32 = 1.0;
+/// The steep-face stall (tortoise): a running jump whose locked heading is blocked at its apex by a
+/// model hull's face steeper than the foot cone but under 80° ends its fall there, so a second
+/// jump starts from the face. The reference reaches it through its airborne stall rules
+/// (`0x6357c9`-`0x6358ef`, `0x7c6290`) when its box-over-cone volume's vertical edges snag on a
+/// hull's facet edges; our capsule never snags, so this stands in for that outcome rather than
+/// porting the volume. Terrain and WMO faces never stall it. `WOW_STEEP_JUMP=0` switches it off.
+/// The face's `n.y` must lie under the foot cone's bevel, `sin 28.4°` (`0x80e014`): a face the cone
+/// would meet first offers the volume no edge to snag on.
+pub(super) const STALL_CONE_COS: f32 = 0.475_636_6;
+/// …and over `cos 80°` (`0x80e000`, the reference's other slope constant): a sheer wall never stalls.
+pub(super) const STALL_STEEP_COS: f32 = 0.173_648_2;
+/// The vertical speed window (yd/s) around the apex in which the stall may take the body.
+pub(super) const STALL_APEX_VY: f32 = 0.5;
+/// The least locked horizontal speed (yd/s): a running jump, not a standing hop.
+pub(super) const STALL_MIN_SPEED: f32 = 3.0;
+/// How far ahead (yd) along the locked heading the blocking face must sit.
+pub(super) const STALL_PROBE: f32 = 0.1;
+/// The ridge test: the stall needs two of the hull's steep facets at once, as the reference's needs
+/// its volume pinned by two planes (`c ≥ 2` zero-progress steps), so two rays this far (yd) either
+/// side of the heading…
+pub(super) const STALL_RIDGE_OFFSET: f32 = 0.4;
+/// …reaching this far (yd) ahead must find facets whose horizontal normals differ by more than 30°
+/// (`cos 30°`): a sharp vertical ridge of the rock. A flat facet, or a gentle bend, never stalls.
+pub(super) const STALL_RIDGE_REACH: f32 = 1.0;
+pub(super) const STALL_RIDGE_COS: f32 = 0.866_025_4;
+/// How long (s) a stalled body stays put before it falls again: the window for the second press.
+pub(super) const STALL_HOLD_SECS: f32 = 0.15;
 /// The one-shot air nudge (yd/s) a standstill jump may steer by. The reference's is the live
 /// `min(walk, run)` (`0x7c4c90(1)`, `0x7c4d19`); this is the default walk speed, not the live one.
 pub(super) const AIR_NUDGE_SPEED: f32 = 2.5;
@@ -432,6 +459,13 @@ pub(crate) struct Player {
     pub(super) wedged: bool,
     /// Consecutive stalled airborne frames (see [`WEDGE_STALL_RATIO`]).
     pub(super) wedge_still: u8,
+    /// Seconds left of a steep-face stall's hold ([`STALL_HOLD_SECS`]); 0 when none holds.
+    pub(super) stall_hold: f32,
+    /// This airborne phase already stalled once; cleared on real ground.
+    pub(super) stall_used: bool,
+    /// This jump's rise caught on a sharp ridge of a model hull: it rises in place and stalls at
+    /// its apex ([`STALL_RIDGE_COS`]); cleared on real ground or a new jump.
+    pub(super) snagged: bool,
     /// On a certified steep contact rather than a walkable floor, the reference's `0x4000000`:
     /// riding a low edge's foot cone up, or following a surface down off a ledge. Counts as
     /// standing, since the straight-down ground probe sees only the steep face; re-earned each
