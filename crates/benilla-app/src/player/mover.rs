@@ -9,7 +9,8 @@ use bevy::prelude::*;
 use super::{
     move_trace, Player, CAPSULE_HEIGHT, CAPSULE_RADIUS, FEATHER_TERMINAL_VELOCITY,
     FOOT_CONE_HEIGHT, GRAVITY, GROUND_COS, GROUND_PROBE, HOVER_CLIMB_RATE, HOVER_HEIGHT,
-    JUMP_SPEED, LAND_PROBE, SKIN_WIDTH, STEP_SLOPE_RATIO, STEP_SNAP_SLACK,
+    JUMP_SPEED, LAND_PROBE, SKIN_WIDTH, STALL_APEX_VY, STALL_CONE_COS, STALL_HOLD_SECS,
+    STALL_MIN_SPEED, STALL_PROBE, STALL_STEEP_COS, STEP_SLOPE_RATIO, STEP_SNAP_SLACK,
     STEP_UP_ADVANCE_PER_YARD, STEP_UP_HEIGHT, TERMINAL_VELOCITY, WATER_WALK_PITCH_FLOOR,
     WEDGE_MIN_FALL, WEDGE_STALL_RATIO, WEDGE_STILL_FRAMES,
 };
@@ -191,8 +192,20 @@ pub(super) fn step(
 
     // The wedge rest holds until real ground takes over or its support goes; its reach stays
     // [`LAND_PROBE`], plus the hover offset.
+    // A steep-face stall's hold keeps it until the hold runs out, a jump, or real ground.
+    // When the hold runs out the face lets go: the stall's wedge never outlives its window.
+    let stall_ended = player.stall_hold > 0.0 && player.stall_hold <= dt;
+    player.stall_hold = (player.stall_hold - dt).max(0.0);
+    if on_floor || held {
+        player.stall_hold = 0.0;
+        player.stall_used = false;
+    }
     if player.wedged
-        && (on_floor || held || probe_down(center, LAND_PROBE + hover_offset).is_none())
+        && (on_floor
+            || held
+            || stall_ended
+            || (player.stall_hold <= 0.0
+                && probe_down(center, LAND_PROBE + hover_offset).is_none()))
     {
         player.wedged = false;
     }
@@ -234,6 +247,7 @@ pub(super) fn step(
             player.vel_y = JUMP_SPEED;
             player.launch_vz = JUMP_SPEED;
             player.wedged = false;
+            player.stall_hold = 0.0;
             player.steep_support = false;
             jumped = true;
             // A moving jump is locked to its momentum; a standing one may steer once.
@@ -304,7 +318,10 @@ pub(super) fn step(
 
     let pre_move = center;
     let (mut climb, mut snap_probe) = (None, None);
-    if !held && !anchored && grounded && !jumped {
+    if player.stall_hold > 0.0 && !jumped {
+        // Stalled on a steep face: the body sits where the stall took it until the hold runs out.
+        player.vel_y = 0.0;
+    } else if !held && !anchored && grounded && !jumped {
         let g = grounded_step(
             world,
             capsule,
@@ -346,6 +363,21 @@ pub(super) fn step(
         };
         center = airborne_step(world, capsule, center, velocity, time.delta());
         player.steep_support = false;
+        if !held && !anchored && steep_stall(player, world, capsule, pre_move, center, dt) {
+            player.vel_y = 0.0;
+            player.wedged = true;
+            player.wedge_still = 0;
+            player.stall_hold = STALL_HOLD_SECS;
+            player.stall_used = true;
+            let feet = center - half_h;
+            benilla_assets::trace::line(
+                "move",
+                &format!(
+                    "steep stall at ({:8.2},{:7.2},{:8.2}) -> landed on the face",
+                    feet.x, feet.y, feet.z
+                ),
+            );
+        }
     }
     // The wedge rest: falling, yet achieving under [`WEDGE_STALL_RATIO`] of gravity's intent for
     // [`WEDGE_STILL_FRAMES`] frames, is a capsule pinched between steep faces with no way down
@@ -726,6 +758,55 @@ pub(crate) fn fall_step(v0: f32, dt: f32, terminal: f32) -> (f32, f32) {
     let t_c = (v0 + terminal) / GRAVITY;
     let displacement = 0.5 * (v0 - terminal) * t_c - terminal * (dt - t_c);
     (-terminal, displacement / dt)
+}
+
+/// `WOW_STEEP_JUMP=0` turns the steep-face stall off.
+fn steep_jump_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_STEEP_JUMP").map_or(true, |v| v != "0"))
+}
+
+/// The steep-face stall ([`STALL_CONE_COS`]): this airborne frame, at the apex of a running jump and
+/// the first of its phase, made under a quarter of its locked heading's progress, and a model
+/// hull's face between the foot cone's slope and 80° blocks that heading just ahead. Deviation:
+/// tortoise, standing in for the reference's box-and-cone stall (`0x6357c9`-`0x6358ef`) with its
+/// outcome, not its geometry.
+fn steep_stall(
+    player: &Player,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    capsule: &Collider,
+    before: Vec3,
+    after: Vec3,
+    dt: f32,
+) -> bool {
+    // Only a jump's arc: a step-off (launch 0) at the foot of the face, still pushing into it,
+    // never stalls.
+    if player.stall_used
+        || player.launch_vz <= 0.0
+        || player.vel_y.abs() > STALL_APEX_VY
+        || !steep_jump_on()
+    {
+        return false;
+    }
+    let heading = Vec3::new(player.horiz_vel.x, 0.0, player.horiz_vel.z);
+    let speed = heading.length();
+    if speed < STALL_MIN_SPEED {
+        return false;
+    }
+    let dir = heading / speed;
+    let progress = (after - before).dot(dir);
+    if progress >= 0.25 * speed * dt {
+        return false;
+    }
+    world
+        .cast_mover(capsule, after, dir * STALL_PROBE, SKIN_WIDTH)
+        .is_some_and(|hit| {
+            let ny = hit.face_normal.y;
+            ny > STALL_STEEP_COS
+                && ny < STALL_CONE_COS
+                && hit.face_normal.dot(dir) < 0.0
+                && !world.is_terrain_or_wmo(hit.entity)
+        })
 }
 
 /// One airborne step against the world: the arc's slide alone, with steep faces sheared
@@ -2331,6 +2412,237 @@ mod tests {
         assert!(
             idle.distance(north) < 1.0e-3,
             "released keys must stop a water-walker dead: {north:?} -> {idle:?}"
+        );
+    }
+
+    /// Run +X into `profile` from x = -1.5 for `frames`, pressing jump on every frame of
+    /// `presses`, and return the highest feet height reached and the final one.
+    fn jump_climb(
+        profile: &[(f32, f32)],
+        presses: std::ops::Range<usize>,
+        frames: usize,
+    ) -> (f32, f32) {
+        jump_climb_in(
+            world_from_profile(profile),
+            move |i| presses.contains(&i),
+            frames,
+        )
+    }
+
+    /// [`jump_climb`] pressing jump on exactly the frames in `presses`.
+    fn jump_climb_at(
+        profile: &[(f32, f32)],
+        presses: &'static [usize],
+        frames: usize,
+    ) -> (f32, f32) {
+        jump_climb_in(
+            world_from_profile(profile),
+            move |i| presses.contains(&i),
+            frames,
+        )
+    }
+
+    /// [`jump_climb`] with the profile marked as terrain ([`GroundDecalSurface`]).
+    fn jump_climb_on_terrain(
+        profile: &[(f32, f32)],
+        presses: std::ops::Range<usize>,
+        frames: usize,
+    ) -> (f32, f32) {
+        let mut world = world_from_profile(profile);
+        let mut q = world.world_mut().query_filtered::<Entity, With<Collider>>();
+        let ids: Vec<Entity> = q.iter(world.world()).collect();
+        for e in ids {
+            world
+                .world_mut()
+                .entity_mut(e)
+                .insert(benilla_world::collision::GroundDecalSurface);
+        }
+        jump_climb_in(world, move |i| presses.contains(&i), frames)
+    }
+
+    fn jump_climb_in(
+        mut world: App,
+        presses: impl Fn(usize) -> bool + Send + Sync + 'static,
+        frames: usize,
+    ) -> (f32, f32) {
+        world
+            .world_mut()
+            .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                let capsule = player_capsule();
+                let mut time = Time::default();
+                time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                let mut player = Player {
+                    pos: Vec3::new(-1.5, 0.0, 0.0),
+                    ..Default::default()
+                };
+                let mut top = f32::MIN;
+                for i in 0..frames {
+                    step(
+                        &mut player,
+                        &time,
+                        &world,
+                        &capsule,
+                        true,
+                        Vec3::X,
+                        7.0,
+                        presses(i),
+                        false,
+                        None,
+                        None,
+                        AIR_NUDGE_SPEED,
+                    );
+                    top = top.max(player.pos.y);
+                }
+                (top, player.pos.y)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn two_jumps_get_over_a_steep_band_onto_its_shelf() {
+        // Darkshore's chest rock: a 75° band 2.8 yd high, too tall for one 1.64 yd jump, with a
+        // walkable shelf above. The first jump stalls on the face near its apex, the second clears
+        // the rim, as two presses do in the original client.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.05, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb(&BAND, 12..90, 180);
+        assert!(
+            (2.7..3.0).contains(&end),
+            "the body must end on the shelf: end {end:.2}, highest {top:.2}"
+        );
+    }
+
+    #[test]
+    fn a_stall_with_no_second_press_slides_back_down() {
+        // One press: the stall holds the body on the face for its window, then lets go.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.05, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb_at(&BAND, &[12], 180);
+        assert!(
+            end < 0.1,
+            "the body must come back down: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_late_second_press_after_the_stall_window_climbs_nothing() {
+        // The second press must come inside the stall's window; one a second later finds the body
+        // back at the foot of the band.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.05, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb_at(&BAND, &[12, 100], 240);
+        assert!(
+            end < 0.1,
+            "a late press must not climb: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_second_press_a_quarter_second_after_the_stall_climbs_nothing() {
+        // The window for the second press is short: a press 0.25 s after the stall began finds
+        // the body already sliding off the face.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.05, 2.8), (40.0, 2.8)];
+        let stall = stall_frame(&BAND, 12);
+        let late = stall + 15;
+        let (top, end) = jump_climb_in(
+            world_from_profile(&BAND),
+            move |i| i == 12 || i == late,
+            240,
+        );
+        assert!(
+            end < 0.1,
+            "a press after the window must not climb (stall at frame {stall}): highest {top:.2}, \
+             end {end:.2}"
+        );
+        let prompt = stall + 4;
+        let (_, end) = jump_climb_in(
+            world_from_profile(&BAND),
+            move |i| i == 12 || i == prompt,
+            240,
+        );
+        assert!(
+            (2.7..3.0).contains(&end),
+            "a press inside the window must climb (stall at frame {stall}): end {end:.2}"
+        );
+    }
+
+    /// The frame on which a single press at `press` stalls against `profile`.
+    fn stall_frame(profile: &[(f32, f32)], press: usize) -> usize {
+        let mut world = world_from_profile(profile);
+        world
+            .world_mut()
+            .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                let capsule = player_capsule();
+                let mut time = Time::default();
+                time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                let mut player = Player {
+                    pos: Vec3::new(-1.5, 0.0, 0.0),
+                    ..Default::default()
+                };
+                for i in 0..120 {
+                    step(
+                        &mut player,
+                        &time,
+                        &world,
+                        &capsule,
+                        true,
+                        Vec3::X,
+                        7.0,
+                        i == press,
+                        false,
+                        None,
+                        None,
+                        AIR_NUDGE_SPEED,
+                    );
+                    if player.stall_hold > 0.0 {
+                        return i;
+                    }
+                }
+                panic!("the single press never stalled");
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn stalls_do_not_chain_up_a_tall_band() {
+        // One stall per climb: a 75° band twice the chest rock's height stays out of reach however
+        // the jump key is hammered.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.8, 5.6), (40.0, 5.6)];
+        let (top, end) = jump_climb(&BAND, 12..400, 480);
+        assert!(
+            top < 5.0 && end < 5.0,
+            "a tall band must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_terrain_band_never_stalls_a_jump() {
+        // Hills and mountains stay out of reach: only a model hull's facets stall a jump.
+        const BAND: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (1.05, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb_on_terrain(&BAND, 12..90, 180);
+        assert!(
+            top < 2.5 && end < 0.1,
+            "a terrain band must not be climbed: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_face_the_foot_cone_meets_never_stalls_a_jump() {
+        // 55°, steeper than walkable but under the foot cone's 61.6°: the cone, not an edge of the
+        // volume, meets it, so there is nothing to snag on.
+        const HILL: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (2.26, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb(&HILL, 12..90, 180);
+        assert!(
+            end < 2.7,
+            "a 55° face must not be climbed by stalls: highest {top:.2}, end {end:.2}"
+        );
+    }
+
+    #[test]
+    fn a_vertical_wall_never_stalls_a_jump() {
+        // The stall is for faces under 80°: a sheer wall of the same height stays out of reach.
+        const WALL: [(f32, f32); 4] = [(-3.0, 0.0), (0.3, 0.0), (0.3, 2.8), (40.0, 2.8)];
+        let (top, end) = jump_climb(&WALL, 12..90, 180);
+        assert!(
+            top < 2.5 && end < 2.5,
+            "a sheer wall must not be climbed: highest {top:.2}, end {end:.2}"
         );
     }
 
