@@ -101,6 +101,19 @@ pub(super) const WEDGE_STILL_FRAMES: u8 = 3;
 pub(super) const WEDGE_STALL_RATIO: f32 = 0.15;
 /// Fall speed (yd/s) before stalled frames count: a jump apex never qualifies, a wedge soon does.
 pub(super) const WEDGE_MIN_FALL: f32 = 1.0;
+/// The steep-face stall (tortoise): a jump whose locked heading is blocked by a face steeper than
+/// walkable but under 80° ends its fall near the apex, so the next jump starts from there. The
+/// reference reaches it through its airborne stall rules (`0x6357c9`-`0x6358ef`, `0x7c6290`) on a
+/// box-over-cone volume that snags on a hull's facet edges; our capsule never snags, so this
+/// stands in for that outcome rather than porting the volume. `WOW_STEEP_JUMP=0` switches it off.
+pub(super) const STALL_STEEP_COS: f32 = 0.173_648_2;
+/// The vertical speed window (yd/s) around the apex in which the stall may take the body.
+pub(super) const STALL_MAX_RISE: f32 = 1.5;
+pub(super) const STALL_MAX_FALL: f32 = 3.0;
+/// How far ahead (yd) along the locked heading the blocking face must sit.
+pub(super) const STALL_PROBE: f32 = 0.1;
+/// How long (s) a stalled body stays put before it falls again: room for the second press.
+pub(super) const STALL_HOLD_SECS: f32 = 0.5;
 /// The one-shot air nudge (yd/s) a standstill jump may steer by. The reference's is the live
 /// `min(walk, run)` (`0x7c4c90(1)`, `0x7c4d19`); this is the default walk speed, not the live one.
 pub(super) const AIR_NUDGE_SPEED: f32 = 2.5;
@@ -432,6 +445,10 @@ pub(crate) struct Player {
     pub(super) wedged: bool,
     /// Consecutive stalled airborne frames (see [`WEDGE_STALL_RATIO`]).
     pub(super) wedge_still: u8,
+    /// Seconds left of a steep-face stall's hold ([`STALL_HOLD_SECS`]); 0 when none holds.
+    pub(super) stall_hold: f32,
+    /// This airborne phase already stalled once; cleared on real ground.
+    pub(super) stall_used: bool,
     /// On a certified steep contact rather than a walkable floor, the reference's `0x4000000`:
     /// riding a low edge's foot cone up, or following a surface down off a ledge. Counts as
     /// standing, since the straight-down ground probe sees only the steep face; re-earned each
