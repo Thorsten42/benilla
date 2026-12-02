@@ -137,9 +137,16 @@ pub struct WorldCollision<'w, 's> {
     exclusions: bevy::ecs::system::Res<'w, MoverTraceExclusions>,
     /// Absent in an app with no terrain streamer, which gates nothing.
     residency: Option<bevy::ecs::system::Res<'w, crate::terrain_stream::TerrainResidency>>,
+    /// Terrain and WMO faces ([`GroundDecalSurface`]), to tell them from model hulls.
+    ground: bevy::ecs::system::Query<'w, 's, (), bevy::ecs::query::With<GroundDecalSurface>>,
 }
 
 impl WorldCollision<'_, '_> {
+    /// Whether `entity` is terrain or a WMO's faces rather than a model's collision hull.
+    pub fn is_terrain_or_wmo(&self, entity: bevy::ecs::entity::Entity) -> bool {
+        self.ground.contains(entity)
+    }
+
     /// Whether the terrain leg of the mover's world query over the WoW-space box `min..max` (x, y)
     /// would complete: the reference's `0x6721b0` returns its gather's result, which is 0 when a
     /// chunk under the box is not loaded
