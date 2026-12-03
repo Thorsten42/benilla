@@ -653,7 +653,7 @@ fn the_version_is_the_classicapi_addons_once_it_has_loaded() {
     );
     script
         .run(
-            "assert(CLASSIC_API_VERSION == 12309 and BenillaClassicAPICompatibility.apiVersion == '1.23.9'
+            "assert(CLASSIC_API_VERSION == 12403 and BenillaClassicAPICompatibility.apiVersion == '1.24.3'
                and BenillaClassicAPICompatibility.fullClassicAPI == false)",
         )
         .unwrap();
@@ -2267,10 +2267,10 @@ fn set_display_info_shows_a_creature_display_until_set_unit() {
 }
 
 #[test]
-fn unit_position_reads_the_hosts_position_in_retails_order() {
+fn unit_position_reads_the_hosts_position_in_stored_order() {
     use benilla_ui::script::live::LiveAsk;
     use benilla_ui::script::pfui_host::unit_position::{
-        PlayerFacingQuery, PlayerIndoorsQuery, UnitPositionQuery,
+        PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitPositionQuery,
     };
     use benilla_ui::script::{CallHost, CallTail, ScriptCall, UnitGuids};
     struct World;
@@ -2281,7 +2281,8 @@ fn unit_position_reads_the_hosts_position_in_retails_order() {
         fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
             ask.answer(|q: &UnitPositionQuery| {
                 Some((q.0 == 3).then_some(([-4910.0, -973.0, 501.5], 0)))
-            }) || ask.answer(|_: &PlayerFacingQuery| Some(Some(-std::f32::consts::FRAC_PI_2)))
+            }) || ask.answer(|q: &UnitCombatReachQuery| Some((q.0 == 3).then_some(1.5)))
+                || ask.answer(|_: &PlayerFacingQuery| Some(Some(-std::f32::consts::FRAC_PI_2)))
                 || ask.answer(|_: &PlayerIndoorsQuery| Some(Some(true)))
         }
     }
@@ -2296,11 +2297,14 @@ fn unit_position_reads_the_hosts_position_in_retails_order() {
         .unwrap();
     script.hosted(&mut World, |s| {
         s.run(
-            r#"local y, x, z, map = UnitPosition("player")
-            assert(y == -973 and x == -4910 and z == 501.5 and map == 0, tostring(y))
-            assert(C_PlayerInfo.UnitPosition("player") == y and ClassicAPI.UnitPosition)
-            assert(UnitPosition("target") == nil)
+            r#"local x, y, z, map = UnitPosition("player")
+            assert(x == -4910 and y == -973 and z == 501.5 and map == 0, tostring(x))
+            assert(C_PlayerInfo.UnitPosition("player") == x and ClassicAPI.UnitPosition)
+            assert(select('#', UnitPosition('target')) == 4 and UnitPosition("target") == nil)
             assert(not pcall(UnitPosition))
+            assert(UnitCombatReach("player") == 1.5)
+            assert(select('#', UnitCombatReach('target')) == 0)
+            assert(not pcall(UnitCombatReach))
             assert(math.abs(GetPlayerFacing() - 3 * math.pi / 2) < 1e-6, GetPlayerFacing())
             assert(IsIndoors() == 1 and IsOutdoors() == nil)"#,
         )
@@ -2367,4 +2371,85 @@ fn compatibility_notes_name_every_deviation() {
         missing.is_empty(),
         "deviations missing from COMPATIBILITY.md (run benilla-pfui-plan/tools/deviations.py): {missing:?}"
     );
+}
+
+#[test]
+fn the_callback_registry_and_proxy_mixins_follow_classicapis_c_functions() {
+    let script = extended();
+    script
+        .run(
+            r#"
+      local r = CreateFromMixins(CallbackRegistryMixin)
+      r:OnLoad()
+      r:GenerateCallbackEvents({ "Changed" })
+      local got, owner = {}, {}
+      r:RegisterCallback("Changed", function(o, x, y) table.insert(got, (o == owner) and (x .. tostring(y))) end, owner)
+      r:RegisterCallback("Changed", function(o, extra, x) table.insert(got, o .. extra .. x) end, "k", "e")
+      r:TriggerEvent("Changed", "x", nil)
+      table.sort(got)
+      assert(table.getn(got) == 2 and got[1] == "kex" and got[2] == "xnil", got[1])
+      assert(r:GetCallbacksByEvent(2, "Changed")[owner] and r:GetCallbacksByEvent(1, "Changed").k)
+      assert(not pcall(r.TriggerEvent, r, "Unknown"))
+      assert(not pcall(r.TriggerEvent, r, 5))
+      -- One registered from inside a dispatch waits for the next one.
+      local late = 0
+      r:RegisterCallback("Changed", function() r:RegisterCallback("Changed", function() late = late + 1 end, "late") end, "adder")
+      r:TriggerEvent("Changed", "x")
+      assert(late == 0)
+      r:UnregisterCallback("Changed", "adder")
+      r:TriggerEvent("Changed", "x")
+      assert(late == 1)
+      r:UnregisterAllCallbacks(owner)
+      assert(r:GetCallbacksByEvent(2, "Changed")[owner] == nil)
+
+      local collection = { ToPrivate = function(self, proxy) return proxy.object end }
+      local private = { Get = function(self, a, b) return self.v, a, b end, Hidden = function() end }
+      local mixin = ProxyUtil.CreateProxyMixin(collection, private, { "Get" })
+      local v, a, b = mixin.Get({ object = { v = 7 } }, 1, nil)
+      assert(v == 7 and a == 1 and b == nil and mixin.Hidden == nil)
+      assert(not pcall(ProxyUtil.CreateProxyMixin, collection, private, nil))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn buttons_take_atlases_for_their_state_textures() {
+    let script = extended();
+    script
+        .run(
+            r#"
+      local b = CreateFrame("Button")
+      b:SetNormalAtlas("128-RedButton-Left")
+      assert(b:GetNormalTexture():GetAtlas() == "128-RedButton-Left")
+      b:SetHighlightTexture("_128-RedButton-Center")
+      assert(b:GetHighlightTexture():GetAtlas() == "_128-RedButton-Center")
+      b:SetPushedAtlas("no-such-atlas")
+      assert(b:GetPushedTexture() == nil)
+      assert(not pcall(b.SetDisabledAtlas, b))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn mapvalues_and_the_monitor_queries_answer_as_classicapis() {
+    let script = extended();
+    script
+        .run(
+            r#"
+      local a, b, c = mapvalues(tostring, 1, nil, true)
+      assert(a == "1" and b == "nil" and c == "true")
+      assert(select('#', mapvalues(function(v) return v * 2, 0 end, 1, 2)) == 2)
+      assert(select('#', mapvalues(tostring)) == 0)
+      assert(not pcall(mapvalues, 1, 2))
+      assert(GetMonitorCount() == 2)
+      local name, primary = GetMonitorName(1)
+      assert(name == nil and primary == true and select('#', GetMonitorName()) == 0)
+      assert(GetMonitorAspectRatio(9) == 1)
+      assert(Constants.Transmog.NoTransmogID == 0 and Enum.AddOnProfilerMetric.PeakTime == 4)
+      assert(C_AddOnProfiler.IsEnabled() == false and C_AddOnProfiler.GetAddOnMetric("pfUI", 1) == 0)
+    "#,
+        )
+        .unwrap();
 }
