@@ -11,8 +11,11 @@
 //!
 //! Addons register family/school rules with
 //! `C_UnitAuras.RegisterAuraDurationModifierByTrigger(triggerFamily, triggerSchool,
-//! affectedFamily, affectedFamilyFlags, affectedIcon, op [, valueSeconds])`, which answers whether
-//! the rule was taken (at most 128). ClassicAPI's own addon registers Shadow Weaving's this way.
+//! affectedFamily, affectedFamilyFlags, affectedIcon, op [, valueSeconds [, requiredSpellID]])`,
+//! which answers whether the rule was taken (at most 128). A rule with a required spell does
+//! nothing while the player does not know it, read at each trigger, so a talent gate follows a
+//! respec with no new registration. ClassicAPI's own addon registers Shadow Weaving's this way,
+//! gated on its 5/5 rank (15334).
 //! The host adds Turtle's built-in exact-ID rules ([`TURTLE`]) and applies every rule at a spell-go.
 // Deviation: ClassicAPI also arms a trigger's targets so a rule re-applies to an aura the trigger
 // itself creates moments later (Bestial Wrath's Scent of Blood); here a rule edits only an aura
@@ -44,6 +47,8 @@ pub struct Rule {
     pub mask: u64,
     pub icon: u32,
     pub op: Op,
+    /// A spell the player must know when the trigger lands; 0 for none.
+    pub required_spell: u32,
 }
 
 /// The Spell.dbc facts a rule reads: SpellFamilyName, SpellFamilyFlags, SpellIconID, School.
@@ -56,6 +61,11 @@ pub struct Facts {
 }
 
 impl Rule {
+    /// Whether the rule is live: no required spell, or one `knows` answers for.
+    pub fn live(&self, knows: impl Fn(u32) -> bool) -> bool {
+        self.required_spell == 0 || knows(self.required_spell)
+    }
+
     pub fn triggered_by(&self, spell: u32, facts: Option<Facts>) -> bool {
         if self.trigger_spell != 0 {
             return self.trigger_spell == spell;
@@ -92,6 +102,7 @@ pub fn turtle(bestial_wrath: f64) -> Vec<Rule> {
         mask,
         icon,
         op,
+        required_spell: 0,
     };
     let mut rules = Vec::new();
     for id in [17962, 18930, 18931, 18932] {
@@ -139,7 +150,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime(
                     "Usage: C_UnitAuras.RegisterAuraDurationModifierByTrigger(triggerFamily, \
                      triggerSchool, affectedFamily, affectedFamilyFlags, affectedIcon, op[, \
-                     valueSeconds])",
+                     valueSeconds[, requiredSpellID]])",
                 ));
             };
             let value = number(at(6)).unwrap_or(0.0);
@@ -158,6 +169,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 mask: nums[3] as u64,
                 icon: nums[4] as u32,
                 op,
+                required_spell: number(at(7)).map_or(0, |id| id as u32),
             };
             if rule.trigger_family == 0 || (rule.mask == 0 && rule.icon == 0) {
                 return Ok(false);
@@ -175,4 +187,30 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(true)
         })?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_with_a_required_spell_is_live_only_while_it_is_known() {
+        let rule = Rule {
+            trigger_spell: 0,
+            trigger_family: 6,
+            trigger_school: 5,
+            family: 6,
+            mask: 0x400_0000,
+            icon: 9,
+            op: Op::Refresh,
+            required_spell: 15334,
+        };
+        assert!(rule.live(|id| id == 15334));
+        assert!(!rule.live(|_| false));
+        assert!(Rule {
+            required_spell: 0,
+            ..rule
+        }
+        .live(|_| false));
+    }
 }
