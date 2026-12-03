@@ -1999,7 +1999,8 @@ fn aura_instance_ids_follow_the_slot_and_name_the_aura() {
         MARK, SUNDER = mark.auraInstanceID, sunder.auraInstanceID
         assert(C_UnitAuras.GetAuraDataByAuraInstanceID('target', SUNDER).name == 'Sunder')
         local buf = { stale = true }
-        assert(C_UnitAuras.GetAuraDataByAuraInstanceID('target', MARK, buf) == buf and buf.stale == nil and buf.name == 'Mark')
+        -- v1.24: the aura's fields go into buf, which keeps its other keys.
+        assert(C_UnitAuras.GetAuraDataByAuraInstanceID('target', MARK, buf) == buf and buf.stale == true and buf.name == 'Mark')
         assert(C_UnitAuras.GetAuraDataByAuraInstanceID('target', 9999) == nil)
         assert(C_UnitAuras.IsAuraFilteredOutByInstanceID('target', MARK, 'HARMFUL'))
         assert(not C_UnitAuras.IsAuraFilteredOutByInstanceID('target', MARK, ''))
