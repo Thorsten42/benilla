@@ -1,4 +1,4 @@
--- ClassicAPI's built-in atlases (texture/AtlasData.h, v1.23.9): each Blizzard atlas name bound to
+-- ClassicAPI's built-in atlases (texture/AtlasData.h, v1.24.3): each Blizzard atlas name bound to
 -- the texture that carries the same art and the sub-rect within it, mostly 1.12 files and the
 -- textures ClassicAPI ships (served from its addon's Textures folder, LooseFiles::classicapi_builtin).
 -- Rows: name, file, width, height, left, right, top, bottom, atlas id, element id, tiles
@@ -408,3 +408,25 @@ define("minimal-scrollbar-small-thumb-middle-down", "Interface\\Buttons\\Minimal
   8, 715, 0.171875, 0.296875, 0.0009765625, 0.69921875, 2403, 23484, false, false, false, nil)
 define("common-search-clearbutton", "Interface\\Common\\CommonSearchClearButton",
   20, 20, 0.03125, 0.65625, 0.03125, 0.65625, 3172, 11710, false, false, false, nil)
+define("bag-arrow", "Interface\\ContainerFrame\\BagSlots2x",
+  10, 16, 0.9453125, 0.984375, 0.0078125, 0.2578125, 2098, 20252, false, false, false, nil)
+define("128-RedButton-Right", "Interface\\Buttons\\128RedButton",
+  292, 128, 0, 0.5703125, 0, 0.125, 3556, 11952, false, false, false, nil)
+define("128-RedButton-Right-Disabled", "Interface\\Buttons\\128RedButton",
+  292, 128, 0, 0.5703125, 0.12890625, 0.25390625, 3556, 11950, false, false, false, nil)
+define("128-RedButton-Right-Pressed", "Interface\\Buttons\\128RedButton",
+  292, 128, 0, 0.5703125, 0.2578125, 0.3828125, 3556, 11951, false, false, false, nil)
+define("128-RedButton-Left", "Interface\\Buttons\\128RedButton",
+  114, 128, 0.578125, 0.80078125, 0, 0.125, 3556, 11949, false, false, false, nil)
+define("128-RedButton-Left-Disabled", "Interface\\Buttons\\128RedButton",
+  114, 128, 0.578125, 0.80078125, 0.12890625, 0.25390625, 3556, 11947, false, false, false, nil)
+define("128-RedButton-Left-Pressed", "Interface\\Buttons\\128RedButton",
+  114, 128, 0.578125, 0.80078125, 0.2578125, 0.3828125, 3556, 11948, false, false, false, nil)
+define("_128-RedButton-Center", "Interface\\Buttons\\128RedButton",
+  64, 128, 0.8046875, 0.9296875, 0, 0.125, 3556, 11955, true, false, false, nil)
+define("_128-RedButton-Center-Disabled", "Interface\\Buttons\\128RedButton",
+  64, 128, 0.8046875, 0.9296875, 0.12890625, 0.25390625, 3556, 11953, true, false, false, nil)
+define("_128-RedButton-Center-Pressed", "Interface\\Buttons\\128RedButton",
+  64, 128, 0.8046875, 0.9296875, 0.2578125, 0.3828125, 3556, 11954, true, false, false, nil)
+define("128-RedButton-Highlight", "Interface\\Buttons\\128RedButton",
+  441, 128, 0, 0.861328125, 0.38671875, 0.51171875, 3556, 5451, false, false, false, nil)
