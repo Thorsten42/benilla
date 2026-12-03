@@ -1,4 +1,4 @@
--- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.23.9), with its values, in
+-- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.24.3), with its values, in
 -- one place: the layer's modules and the ClassicAPI addon read these. Each line names the file that
 -- registers it. Loaded before any other chunk of the layer, which only adds tables of its own.
 Enum = Enum or {}
@@ -9,6 +9,12 @@ local enums = {
   AddOnEnableState = { None = 0, Some = 1, All = 2 },
   -- addons/Info.cpp
   AddOnSecurityStatus = { Secure = 0, Insecure = 1, Banned = 2, NotAvailable = 3 },
+  -- profile/AddOnProfilerApi.cpp
+  AddOnProfilerMetric = {
+    SessionAverageTime = 0, RecentAverageTime = 1, EncounterAverageTime = 2, LastTime = 3,
+    PeakTime = 4, CountTimeOver1Ms = 5, CountTimeOver5Ms = 6, CountTimeOver10Ms = 7,
+    CountTimeOver50Ms = 8, CountTimeOver100Ms = 9, CountTimeOver500Ms = 10, CountTimeOver1000Ms = 11,
+  },
   -- autocomplete/Names.cpp
   AutoCompleteEntryFlag = {
     InGroup = 1, InGuild = 2, Friend = 4, Bnet = 8, InteractedWith = 16, Online = 32, InAOI = 64,
@@ -223,3 +229,14 @@ local enums = {
   },
 }
 for name, values in pairs(enums) do Enum[name] = values end
+
+-- The Constants groups ClassicAPI's C++ registers (RegisterConstants, v1.24.3).
+Constants = Constants or {}
+-- encoding/Limits.cpp
+Constants.EncodingLimits = { EncodingDecompressSizeLimit = 104857600, EncodingStackSizeLimit = 100 }
+-- lossofcontrol/Info.cpp
+Constants.LossOfControlConsts = { LOSS_OF_CONTROL_ACTIVE_INDEX = 1 }
+-- model/TransmogConstants.cpp
+Constants.Transmog = {
+  NoTransmogID = 0, MainHandTransmogIsIndividualWeapon = -1, MainHandTransmogIsPairedWeapon = 0,
+}
