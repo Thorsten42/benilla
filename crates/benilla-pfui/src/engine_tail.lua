@@ -7,6 +7,116 @@ function IsChatDND() return UnitIsDND("player") and true or false end
 
 function C_AddOns.GetAddOnName(addon) return (GetAddOnInfo(addon)) end
 
+-- ClassicAPI's other `C_AddOns` getters and setters (addons/Info.cpp, addons/EnableState.cpp),
+-- which its addon list calls, on 1.12's own: the record's title (its name without `## Title:`),
+-- the load check with `DEMAND_LOADED` for a load-on-demand addon unless it is being demand
+-- loaded, and the enable state as `Enum.AddOnEnableState` (0 none, 2 all). This client keeps one
+-- enable list, so the `character` argument names no other.
+local function loadCheck(addon, demandLoaded)
+  local name, _, _, _, loadable, reason = GetAddOnInfo(addon)
+  if not name or reason == "MISSING" then return false, "MISSING" end
+  if not loadable then return false, reason or "" end
+  if not demandLoaded and IsAddOnLoadOnDemand(addon) then return false, "DEMAND_LOADED" end
+  return true, ""
+end
+function C_AddOns.GetAddOnTitle(addon)
+  local name, title = GetAddOnInfo(addon)
+  if title and title ~= "" then return title end
+  return name
+end
+function C_AddOns.GetAddOnNotes(addon) return (select(3, GetAddOnInfo(addon))) end
+function C_AddOns.GetAddOnSecurity(addon) return (select(7, GetAddOnInfo(addon))) end
+function C_AddOns.GetAddOnInfo(addon)
+  local name, _, notes, _, _, _, security = GetAddOnInfo(addon)
+  local loadable, reason = loadCheck(addon, false)
+  local title = C_AddOns.GetAddOnTitle(addon)
+  if reason == "MISSING" then title, notes, security = nil, nil, "INSECURE" end
+  return name, title, notes, loadable, reason, security
+end
+function C_AddOns.IsAddOnLoadable(addon, _, demandLoaded) return loadCheck(addon, demandLoaded) end
+C_AddOns.GetNumAddOns = GetNumAddOns
+C_AddOns.GetAddOnDependencies = GetAddOnDependencies
+C_AddOns.IsAddOnLoadOnDemand = function(addon) return IsAddOnLoadOnDemand(addon) and true or false end
+C_AddOns.LoadAddOn = LoadAddOn
+-- `C_AddOns.GetAddOnMetadata(addon, key)` (addons/Metadata.cpp): the TOC's value; an addon with no
+-- `## Group:` belongs to the nearest earlier addon of the name-sorted list (same first letter)
+-- whose name begins this one's and which either lists as a dependency, else to itself.
+local function listsAsDependency(addon, other)
+  other = string.lower(other)
+  local deps = { GetAddOnDependencies(addon) }
+  if C_AddOns.GetAddOnOptionalDependencies then
+    for _, dep in ipairs({ C_AddOns.GetAddOnOptionalDependencies(addon) }) do table.insert(deps, dep) end
+  end
+  for _, dep in ipairs(deps) do
+    if string.lower(dep) == other then return true end
+  end
+  return false
+end
+local function autoGroup(name)
+  local names = {}
+  for i = 1, GetNumAddOns() do names[i] = (GetAddOnInfo(i)) end
+  table.sort(names, function(a, b) return string.lower(a) < string.lower(b) end)
+  local lower = string.lower(name)
+  local at
+  for i, n in ipairs(names) do
+    if string.lower(n) == lower then at = i; break end
+  end
+  if not at then return name end
+  for i = at - 1, 1, -1 do
+    local earlier = string.lower(names[i])
+    if string.sub(earlier, 1, 1) ~= string.sub(lower, 1, 1) then break end
+    if string.sub(lower, 1, string.len(earlier)) == earlier
+        and (listsAsDependency(name, names[i]) or listsAsDependency(names[i], name)) then
+      return names[i]
+    end
+  end
+  return name
+end
+function C_AddOns.GetAddOnMetadata(addon, key)
+  if type(key) ~= "string" then error("Usage: C_AddOns.GetAddOnMetadata(name, variable)", 2) end
+  local name, _, _, _, _, reason = GetAddOnInfo(addon)
+  if not name or reason == "MISSING" then return nil end
+  local value = GetAddOnMetadata(addon, key)
+  if (value == nil or value == "") and string.lower(key) == "group" then return autoGroup(name) end
+  return value
+end
+function C_AddOns.IsAddOnDefaultEnabled(addon)
+  if select(6, GetAddOnInfo(addon)) == "MISSING" then return false end
+  local state = GetAddOnMetadata(addon, "DefaultState")
+  return not (state and string.lower(state) == "disabled")
+end
+function C_AddOns.GetAddOnEnableState(addon)
+  local name, _, _, enabled, _, reason = GetAddOnInfo(addon)
+  if not name or reason == "MISSING" then
+    return C_AddOns.IsAddOnDefaultEnabled(addon) and 2 or 0
+  end
+  return enabled and 2 or 0
+end
+function C_AddOns.EnableAddOn(addon) EnableAddOn(addon) end
+function C_AddOns.DisableAddOn(addon) DisableAddOn(addon) end
+function C_AddOns.EnableAllAddOns() EnableAllAddOns() end
+function C_AddOns.DisableAllAddOns() DisableAllAddOns() end
+-- The in-game list is written at logout, after the saved variables, as 1.12 does.
+function C_AddOns.SaveAddOns() end
+C_AddOns.ResetAddOns = ResetDisabledAddOns
+C_AddOns.ResetDisabledAddOns = ResetDisabledAddOns
+-- The `checkAddonVersion` CVar, on unless it reads 0.
+function C_AddOns.IsAddonVersionCheckEnabled() return GetCVar("checkAddonVersion") ~= "0" end
+function C_AddOns.SetAddonVersionCheck(enabled)
+  if enabled == nil then error("Usage: C_AddOns.SetAddonVersionCheck(enabled)", 2) end
+  SetCVar("checkAddonVersion", (enabled and enabled ~= 0) and "1" or "0")
+end
+
+-- ClassicAPI's `C_AddOnProfiler` (profile/AddOnProfilerApi.cpp).
+-- Deviation: this engine does not time addons, so the profiler reads as off and every metric 0.
+C_AddOnProfiler = C_AddOnProfiler or {}
+function C_AddOnProfiler.IsEnabled() return false end
+function C_AddOnProfiler.GetTicksPerSecond() return 1000 end
+function C_AddOnProfiler.GetAddOnMetric() return 0 end
+function C_AddOnProfiler.GetApplicationMetric() return 0 end
+function C_AddOnProfiler.GetOverallMetric() return 0 end
+function C_AddOnProfiler.GetTopKAddOnsForMetric() return {} end
+
 function C_Item.GetItemIconByID(item)
   local _, _, _, _, icon = C_Item.GetItemInfoInstant(item)
   return icon
@@ -77,14 +187,14 @@ function C_SettingsUtil.NotifySettingsLoaded()
   bridge.fire("SETTINGS_LOADED")
 end
 
--- The ClassicAPI addon this layer's engine half is written for, v1.23.9: once it has loaded, the
+-- The ClassicAPI addon this layer's engine half is written for, v1.24.3: once it has loaded, the
 -- version an addon's load gate reads is that one. Without it the layer stands alone at 1.15.10.
 local versionFrame = CreateFrame("Frame")
 versionFrame:RegisterEvent("ADDON_LOADED")
 versionFrame:SetScript("OnEvent", function()
   if arg1 == "!!!ClassicAPI" then
-    CLASSIC_API_VERSION = 12309
-    BenillaClassicAPICompatibility.apiVersion = "1.23.9"
+    CLASSIC_API_VERSION = 12403
+    BenillaClassicAPICompatibility.apiVersion = "1.24.3"
     versionFrame:UnregisterEvent("ADDON_LOADED")
   end
 end)
@@ -610,4 +720,107 @@ end
 C_DamageMeter = C_DamageMeter or {}
 function C_DamageMeter.IsDamageMeterAvailable()
   return false, "The damage meter is not available in this client yet."
+end
+
+-- ClassicAPI's trailing `buf` (v1.24, lua/PushOutTable): a getter given a table writes its answer
+-- into it and returns it, making no new table; with no answer it returns nil and leaves the table
+-- as it was. A record keeps its other keys, except that an AuraData's optional fields absent from
+-- the answer are set to nil; a list writes its entries, refilling an entry that is already a
+-- table as a record, and sets those after its last to nil.
+-- Deviation: the answer is still built as a new table and copied in, so the call makes the
+-- garbage the C getters avoid; what the caller sees is the same.
+local auraOptional = { "sourceUnit", "sourceGUID", "auraInstanceID" }
+local function fillRecord(buf, answer, optional)
+  if answer == nil then return nil end
+  for key, value in pairs(answer) do buf[key] = value end
+  if optional then
+    for _, key in ipairs(optional) do
+      if answer[key] == nil then buf[key] = nil end
+    end
+  end
+  return buf
+end
+local function fillList(buf, answer, optional)
+  if answer == nil then return nil end
+  local n = table.getn(answer)
+  for i = 1, n do
+    if type(buf[i]) == "table" and type(answer[i]) == "table" then
+      fillRecord(buf[i], answer[i], optional)
+    else
+      buf[i] = answer[i]
+    end
+  end
+  local i = n + 1
+  while buf[i] ~= nil do
+    buf[i] = nil
+    i = i + 1
+  end
+  return buf
+end
+local function takesBuf(namespace, name, at, fill, optional)
+  local api = getglobal(namespace)
+  local getter = api and api[name]
+  if type(getter) ~= "function" then return end
+  api[name] = function(...)
+    local buf = arg[at]
+    if type(buf) ~= "table" then return getter(unpack(arg, 1, arg.n)) end
+    return fill(buf, (getter(unpack(arg, 1, at - 1))), optional)
+  end
+end
+for _, row in ipairs({
+  { "C_UnitAuras", "GetAuraDataByIndex", 4 }, { "C_UnitAuras", "GetBuffDataByIndex", 4 },
+  { "C_UnitAuras", "GetDebuffDataByIndex", 4 }, { "C_UnitAuras", "GetAuraDataBySlot", 3 },
+  { "C_UnitAuras", "GetAuraDataByAuraInstanceID", 3 }, { "C_UnitAuras", "GetUnitAuraBySpellID", 3 },
+  { "C_UnitAuras", "GetPlayerAuraBySpellID", 2 }, { "C_UnitAuras", "GetAuraDataBySpellName", 4 },
+}) do takesBuf(row[1], row[2], row[3], fillRecord, auraOptional) end
+takesBuf("C_UnitAuras", "GetUnitAuras", 6, fillList, auraOptional)
+takesBuf("C_UnitAuras", "GetUnitAuraInstanceIDs", 6, fillList)
+takesBuf("C_Spell", "GetSpellInfo", 2, fillRecord)
+takesBuf("C_Spell", "GetSpellCooldown", 2, fillRecord)
+takesBuf("C_SpellBook", "GetSpellBookItemLossOfControlCooldownInfo", 3, fillRecord)
+takesBuf("C_ActionBar", "GetActionLossOfControlCooldownInfo", 2, fillRecord)
+takesBuf("C_Container", "GetContainerItemInfo", 3, fillRecord)
+takesBuf("C_Map", "GetPlayerMapPosition", 3, fillRecord)
+takesBuf("C_NamePlate", "GetNamePlates", 2, fillList)
+takesBuf("C_NamePlate", "GetNamePlateGUIDs", 1, fillList)
+
+-- ClassicAPI's `mapvalues(func, ...)` (baselib/MapValues.cpp): func's first result for each value,
+-- in order, nil where it returns nothing.
+function mapvalues(func, ...)
+  if type(func) ~= "function" then
+    error(string.format("bad argument #1 to `mapvalues' (function expected, got %s)",
+      type(func) == "nil" and "no value" or type(func)), 2)
+  end
+  local out = {}
+  for i = 1, arg.n do out[i] = (func(arg[i])) end
+  return unpack(out, 1, arg.n)
+end
+
+-- ClassicAPI's `C_Minimap.GetViewRadius()` (minimap/View.cpp): yards from the minimap's centre
+-- to its edge at its zoom, from the indoor table in the indoor view.
+-- Deviation: the indoor view is read as `IsIndoors()`; ClassicAPI reads the minimap's own view.
+C_Minimap = C_Minimap or {}
+local OUTDOOR_RADIUS = { [0] = 233 + 1 / 3, 200, 166 + 2 / 3, 133 + 1 / 3, 100, 66 + 2 / 3 }
+local INDOOR_RADIUS = { [0] = 150, 120, 90, 60, 40, 25 }
+function C_Minimap.GetViewRadius()
+  local zoom = Minimap and Minimap.GetZoom and Minimap:GetZoom() or 0
+  local radii = (IsIndoors and IsIndoors()) and INDOOR_RADIUS or OUTDOOR_RADIUS
+  return radii[zoom] or radii[0]
+end
+
+-- ClassicAPI's monitor queries (screen/Monitor.cpp): index 1 is the primary monitor, and each
+-- monitor has an index from 2 on.
+-- Deviation: this client knows one monitor, with no name, and its aspect is the window's.
+function GetMonitorCount() return 2 end
+function GetMonitorName(index)
+  index = tonumber(index)
+  if not index then return end
+  if index == 1 or index == 2 then return nil, true end
+end
+function GetMonitorAspectRatio(index)
+  index = tonumber(index) or 1
+  if index ~= 1 and index ~= 2 then return 1 end
+  local w, h = GetScreenWidth(), GetScreenHeight()
+  if not w or not h or h == 0 then return 1 end
+  return w / h
 end

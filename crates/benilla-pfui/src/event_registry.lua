@@ -13,5 +13,5 @@ function EventRegistry:RegisterFrameEventAndCallback(name, callback, owner, ...)
 end
 function EventRegistry:UnregisterFrameEventAndCallback(name, owner)
   self:UnregisterCallback(name, owner)
-  if not self.callbacks[name] or #self.callbacks[name] == 0 then dispatcher:UnregisterEvent(name) end
+  if not self:HasRegistrantsForEvent(name) then dispatcher:UnregisterEvent(name) end
 end

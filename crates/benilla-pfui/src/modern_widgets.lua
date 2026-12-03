@@ -193,6 +193,45 @@ button.GetMotionScriptsWhileDisabled = getter("motionWhileDisabled", false)
 button.SetNormalFontObject = button.SetTextFontObject
 button.GetNormalFontObject = button.GetTextFontObject
 
+-- ClassicAPI's atlas state textures (frame/StateAtlas.cpp): Button's normal, pushed, disabled and
+-- highlight setters and CheckButton's checked ones take an atlas name as retail does. The
+-- engine's setter loads the atlas's file, laying the texture over the button and setting its
+-- blend mode as for any path, then that texture takes the atlas. Any other argument goes to the
+-- engine's setter unchanged. `Set{Normal,Pushed,Disabled,Highlight}Atlas(atlas [, blendMode])`
+-- take the same path with the atlas required; a name no atlas has changes nothing.
+local function atlasNamed(name)
+  return type(name) == "string" and C_Texture and C_Texture.GetAtlasInfo(name)
+end
+local function stateAtlas(methods, setName, getName, atlasName)
+  local set, get = methods[setName], methods[getName]
+  if not set or not get then return end
+  local function apply(self, info, extra)
+    set(self, info.filename, extra)
+    local made = get(self)
+    if type(made) == "table" and made.SetAtlas then made:SetAtlas(info.elementName) end
+  end
+  rawset(methods, setName, function(self, asset, extra, ...)
+    local info = atlasNamed(asset)
+    if not info then return set(self, asset, extra, unpack(arg, 1, arg.n)) end
+    apply(self, info, extra)
+  end)
+  if atlasName then
+    local usage = "Usage: self:" .. atlasName .. "(atlas" .. (setName == "SetHighlightTexture"
+      and " [, blendMode])" or ")")
+    rawset(methods, atlasName, function(self, name, blendMode)
+      if type(name) ~= "string" and type(name) ~= "number" then error(usage, 2) end
+      local info = atlasNamed(tostring(name))
+      if info then apply(self, info, blendMode) end
+    end)
+  end
+end
+stateAtlas(tables.button, "SetNormalTexture", "GetNormalTexture", "SetNormalAtlas")
+stateAtlas(tables.button, "SetPushedTexture", "GetPushedTexture", "SetPushedAtlas")
+stateAtlas(tables.button, "SetDisabledTexture", "GetDisabledTexture", "SetDisabledAtlas")
+stateAtlas(tables.button, "SetHighlightTexture", "GetHighlightTexture", "SetHighlightAtlas")
+stateAtlas(tables.checkbutton, "SetCheckedTexture", "GetCheckedTexture")
+stateAtlas(tables.checkbutton, "SetDisabledCheckedTexture", "GetDisabledCheckedTexture")
+
 -- Edit boxes and sliders: enabled is a flag; a disabled edit box drops its focus.
 for _, methods in ipairs({editbox, slider}) do
   function methods:Enable() flags(self).disabled = false end
@@ -258,6 +297,24 @@ end
 -- engine's camera does not follow it.
 model.SetPortraitZoom = setter("portraitZoom")
 model.GetPortraitZoom = getter("portraitZoom", 0)
+-- ClassicAPI's `SetKeepModelOnHide(keep)` / `GetKeepModelOnHide()` (model/KeepOnHide.cpp), off
+-- by default.
+-- Deviation: kept, not applied: a hidden pane drops its booth and builds it again when shown
+-- (portrait/panes.rs), the `false` behaviour, so a kept model is rebuilt too.
+model.SetKeepModelOnHide = setter("keepModelOnHide")
+model.GetKeepModelOnHide = getter("keepModelOnHide", false)
+
+-- ClassicAPI's `GameTooltip:SetItemByID(itemID)` (item/Tooltip.cpp): the item's hyperlink tooltip;
+-- an id of 0 or less shows nothing.
+local tooltip = adding(tables.tooltip)
+function tooltip:SetItemByID(itemID)
+  if type(self) ~= "table" or tonumber(itemID) == nil then
+    error("Usage: GameTooltip:SetItemByID(itemID)", 2)
+  end
+  itemID = math.floor(tonumber(itemID))
+  if itemID <= 0 then return end
+  return self:SetHyperlink("item:" .. itemID .. ":0:0:0")
+end
 
 -- Textures: desaturation as 1.12's flag, masks kept and not drawn.
 function texture:SetDesaturation(amount)
@@ -357,7 +414,11 @@ end
 local stateScripts = setmetatable({}, {__mode = "k"})
 local stateSlots = {onenable = "OnEnable", ondisable = "OnDisable"}
 local function stateSlot(self, kind)
-  return type(kind) == "string" and self.Enable ~= nil and stateSlots[string.lower(kind)]
+  if type(kind) ~= "string" then return nil end
+  kind = string.lower(kind)
+  -- ClassicAPI's DressUpModel script (model/DressUp.cpp), below.
+  if kind == "ondressmodel" then return self.GetItemTransmogInfo ~= nil and "OnDressModel" end
+  return self.Enable ~= nil and stateSlots[kind]
 end
 local base = tables.frame
 local setScript, getScript, hasScript = base.SetScript, base.GetScript, base.HasScript
@@ -398,6 +459,128 @@ for _, methods in ipairs({tables.button, tables.editbox, tables.slider}) do
       if was then fireState(self, "OnDisable") end
     end
   end
+end
+
+-- ClassicAPI's ItemTransmogInfo methods and OnDressModel script on a DressUpModel
+-- (model/DressUp.cpp): what the pane wears in an inventory slot, the item ID as the appearance,
+-- and a script run after the verbs that change it. A pane wears its unit's visible items when it
+-- is dressed (the helm and cloak only while shown), then each item tried on in its slot; Undress
+-- and UndressSlot take them off.
+-- An item tried on before its record is cached takes its slot when the record lands
+-- (GET_ITEM_INFO_RECEIVED), with its own OnDressModel, as the engine's try-on callback does.
+-- Deviation: the slots are kept here from the verbs, not read from the room: a one-hand weapon is
+-- always worn in the main hand (the engine's lane choice is not followed), and OnDressModel runs
+-- once per verb, not once per slot step.
+local dressup = adding(tables.dressupmodel)
+local worn = setmetatable({}, {__mode = "k"})
+local paneUnit = setmetatable({}, {__mode = "k"})
+local pending = setmetatable({}, {__mode = "k"})
+local VISIBLE = { 1, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19 }
+local SLOT_OF = {
+  INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4, INVTYPE_CHEST = 5,
+  INVTYPE_ROBE = 5, INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8, INVTYPE_WRIST = 9,
+  INVTYPE_HAND = 10, INVTYPE_FINGER = 11, INVTYPE_TRINKET = 13, INVTYPE_CLOAK = 15,
+  INVTYPE_WEAPON = 16, INVTYPE_2HWEAPON = 16, INVTYPE_WEAPONMAINHAND = 16, INVTYPE_SHIELD = 17,
+  INVTYPE_WEAPONOFFHAND = 17, INVTYPE_HOLDABLE = 17, INVTYPE_RANGED = 18, INVTYPE_RANGEDRIGHT = 18,
+  INVTYPE_THROWN = 18, INVTYPE_RELIC = 18, INVTYPE_TABARD = 19,
+}
+local function dressFromUnit(self)
+  pending[self] = nil
+  local slots, unit = {}, paneUnit[self] or "player"
+  for _, slot in ipairs(VISIBLE) do
+    local id = GetInventoryItemID and GetInventoryItemID(unit, slot)
+    if (slot == 1 and ShowingHelm and not ShowingHelm()) or (slot == 15 and ShowingCloak and not ShowingCloak()) then
+      id = nil
+    end
+    slots[slot] = id
+  end
+  worn[self] = slots
+end
+local function itemOf(item)
+  if type(item) == "number" then return item end
+  if type(item) ~= "string" then return nil end
+  local _, _, id = string.find(item, "item:(%d+)")
+  if id then return tonumber(id) end
+  local _, link = GetItemInfo(item)
+  if link then
+    _, _, id = string.find(link, "item:(%d+)")
+    return tonumber(id)
+  end
+end
+local function slotsOf(self)
+  if not worn[self] then dressFromUnit(self) end
+  return worn[self]
+end
+local function dressed(self)
+  fireState(self, "OnDressModel")
+end
+local function verb(name, apply)
+  local native = tables.dressupmodel[name]
+  if not native then return end
+  rawset(tables.dressupmodel, name, function(self, a1, a2, a3)
+    local r1, r2 = native(self, a1, a2, a3)
+    apply(self, a1)
+    dressed(self)
+    return r1, r2
+  end)
+end
+for _, name in ipairs({ "SetUnit", "RefreshUnit" }) do
+  local native = tables.dressupmodel[name]
+  if native then
+    rawset(tables.dressupmodel, name, function(self, unit, a2, a3)
+      if name == "SetUnit" and type(unit) == "string" then paneUnit[self] = unit end
+      local r1 = native(self, unit, a2, a3)
+      dressFromUnit(self)
+      dressed(self)
+      return r1
+    end)
+  end
+end
+verb("Dress", dressFromUnit)
+verb("Undress", function(self) worn[self], pending[self] = {}, nil end)
+verb("UndressSlot", function(self, slot)
+  slot = tonumber(slot)
+  if slot then slotsOf(self)[math.floor(slot)] = nil end
+end)
+-- Puts item `id` in its slot; false while its record is not cached.
+local function wear(self, id)
+  local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+  if not name then return false end
+  local slot = SLOT_OF[equipLoc or ""]
+  if not slot then return true end
+  local slots = slotsOf(self)
+  slots[slot] = id
+  if equipLoc == "INVTYPE_2HWEAPON" then slots[17] = nil end
+  return true
+end
+verb("TryOn", function(self, item)
+  local id = itemOf(item)
+  if id and not wear(self, id) then
+    pending[self] = pending[self] or {}
+    table.insert(pending[self], id)
+  end
+end)
+local landing = CreateFrame("Frame")
+landing:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+landing:SetScript("OnEvent", function()
+  local id = tonumber(arg1)
+  for pane, waiting in pairs(pending) do
+    for i = table.getn(waiting), 1, -1 do
+      if waiting[i] == id and wear(pane, id) then
+        table.remove(waiting, i)
+        dressed(pane)
+      end
+    end
+  end
+end)
+function dressup:GetItemTransmogInfo(slot)
+  slot = tonumber(slot)
+  if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 2) end
+  local id = slotsOf(self)[math.floor(slot)] or Constants.Transmog.NoTransmogID
+  if ItemTransmogInfoMixin and CreateAndInitFromMixin then
+    return CreateAndInitFromMixin(ItemTransmogInfoMixin, id)
+  end
+  return { appearanceID = id, secondaryAppearanceID = 0, illusionID = 0 }
 end
 
 -- A ScrollingMessageFrame's scroll offset: lines away from the newest message, at most one less
