@@ -3,8 +3,14 @@
 use std::sync::OnceLock;
 
 pub(super) fn prepare(script: &benilla_ui::script::UiScript) -> Result<(), String> {
+    catalog().as_ref().map_err(Clone::clone)?.feed(script.lua());
+    Ok(())
+}
+
+/// The install's icon catalog, read once per process ([`super::catalogs`] reads it early).
+pub(super) fn catalog() -> &'static Result<benilla_pfui::icons::Catalog, String> {
     static CATALOG: OnceLock<Result<benilla_pfui::icons::Catalog, String>> = OnceLock::new();
-    let catalog = CATALOG.get_or_init(|| {
+    CATALOG.get_or_init(|| {
         let data = benilla_formats::wow_data().ok_or("no data for pfUI icon catalog")?;
         let chain = benilla_formats::open_chain(&data).map_err(|e| e.to_string())?;
         let paths = chain.list().map_err(|e| e.to_string())?;
@@ -23,7 +29,5 @@ pub(super) fn prepare(script: &benilla_ui::script::UiScript) -> Result<(), Strin
             }))
         };
         Ok(catalog)
-    });
-    catalog.as_ref().map_err(Clone::clone)?.feed(script.lua());
-    Ok(())
+    })
 }
