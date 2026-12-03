@@ -1,5 +1,5 @@
 local register = ...
--- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.23.9), so its
+-- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.24.3), so its
 -- Settings window and the addons that read them find every one. They are the engine's, as
 -- ClassicAPI's are, so they leave the scripts' RegisterCVar budget of 30 to the addons; a CVar the
 -- client already has keeps its own. Of these, benilla acts on countdownForCooldowns (cooldown.lua), the three
@@ -51,5 +51,22 @@ local cvars = {
   -- gx/MaxFps.cpp, MaxFpsLoading.cpp; profile/Cpu.cpp
   maxFPS = "120", maxFPSBk = "30", maxFPSLoading = "10", useMaxFPS = "0", useMaxFPSBk = "0",
   scriptProfile = "0",
+  -- camera/Settings.cpp (ActionCam; this client's camera does not follow them)
+  CameraKeepCharacterCentered = "1", CameraReduceUnexpectedMovement = "0",
+  cameraIndirectOffset = "6.000000", cameraIndirectVisibility = "0", cameraZSmooth = "1",
+  test_cameraDynamicPitch = "0.000000", test_cameraDynamicPitchBaseFovPad = "0.400000",
+  test_cameraDynamicPitchBaseFovPadDownScale = "0.250000",
+  test_cameraDynamicPitchSmartPivotCutoffDist = "10.000000",
+  test_cameraHeadMovementDeadZone = "0.015000", test_cameraHeadMovementFirstPersonDampRate = "20.000000",
+  test_cameraHeadMovementMovingDampRate = "10.000000", test_cameraHeadMovementMovingStrength = "0.500000",
+  test_cameraHeadMovementRangeScale = "5.000000", test_cameraHeadMovementStandingDampRate = "10.000000",
+  test_cameraHeadMovementStandingStrength = "0.300000", test_cameraHeadMovementStrength = "0.000000",
+  test_cameraOverShoulder = "0.000000", test_cameraTargetFocusEnemyEnable = "0",
+  test_cameraTargetFocusEnemyStrengthPitch = "0.400000",
+  test_cameraTargetFocusEnemyStrengthYaw = "0.500000", test_cameraTargetFocusInteractEnable = "0",
+  test_cameraTargetFocusInteractStrengthPitch = "0.750000",
+  test_cameraTargetFocusInteractStrengthYaw = "1.000000",
+  -- profile/AddOnProfilerApi.cpp; combatlog/File.cpp
+  addonPerformanceMsgWarning = "0", classicCombatLogging = "1",
 }
 for name, value in pairs(cvars) do register(name, value) end
