@@ -1,7 +1,13 @@
 //! ClassicAPI's `UnitPosition(unit)` and `C_PlayerInfo.UnitPosition` (`unit/Position.cpp`): the
-//! world position of any unit in view, in retail's order: posY (west), posX (north), posZ (up),
-//! and the map ID as the instance. Nil when the unit is not in view. The host reads the position
+//! world position of any unit in view in stored order, x (north), y (west), z (up), and the map
+//! you are on; always four values, four nils for a unit not in view. The host reads the position
 //! at the call ([`UnitPositionQuery`]). pfUI's radar and its Prayer of Healing prediction read it.
+//! Deviation: a group member out of view has no position here; ClassicAPI reads its party-stats
+//! record (whole yards, z 0, the record's map).
+//!
+//! Also ClassicAPI's `UnitCombatReach(unit)` (`unit/CombatReach.cpp`): the unit's combat reach in
+//! yards, nothing when the token names no unit in view ([`UnitCombatReachQuery`]). pfUI takes its
+//! presence as the sign that `UnitPosition` returns x first.
 //!
 //! Also ClassicAPI's `GetPlayerFacing()` (`player/Facing.cpp`): the player's world facing in
 //! radians, 0 to 2π counter-clockwise from north, nothing with no player ([`PlayerFacingQuery`]).
@@ -20,6 +26,15 @@ pub struct UnitPositionQuery(pub u64);
 
 impl LiveQuery for UnitPositionQuery {
     type Answer = Option<([f32; 3], u32)>;
+}
+
+/// The unit `guid`'s combat reach (`UNIT_FIELD_COMBATREACH`), `None` when the client holds no unit
+/// for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitCombatReachQuery(pub u64);
+
+impl LiveQuery for UnitCombatReachQuery {
+    type Answer = Option<f32>;
 }
 
 /// The player's facing as the wire orientation carries it, `None` with no player.
@@ -47,14 +62,27 @@ fn unit_position(lua: &Lua, unit: Value) -> mlua::Result<MultiValue> {
     let at = super::auras::unit_guid(lua, &token)
         .and_then(|guid| ask(lua, &UnitPositionQuery(guid)).flatten());
     let Some(([x, y, z], map)) = at else {
-        return Ok(MultiValue::from_vec(vec![Value::Nil]));
+        return Ok(MultiValue::from_vec(vec![Value::Nil; 4]));
     };
     Ok(MultiValue::from_vec(vec![
-        Value::Number(f64::from(y)),
         Value::Number(f64::from(x)),
+        Value::Number(f64::from(y)),
         Value::Number(f64::from(z)),
         Value::Integer(i64::from(map)),
     ]))
+}
+
+fn unit_combat_reach(lua: &Lua, unit: Value) -> mlua::Result<MultiValue> {
+    let Value::String(token) = unit else {
+        return Err(mlua::Error::runtime(r#"Usage: UnitCombatReach("unit")"#));
+    };
+    let token = token.to_str()?.to_ascii_lowercase();
+    let reach = super::auras::unit_guid(lua, &token)
+        .and_then(|guid| ask(lua, &UnitCombatReachQuery(guid)).flatten());
+    Ok(match reach {
+        Some(reach) => MultiValue::from_vec(vec![Value::Number(f64::from(reach))]),
+        None => MultiValue::new(),
+    })
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -66,6 +94,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     };
     info.set("UnitPosition", f)?;
     lua.globals().set("C_PlayerInfo", info)?;
+    lua.globals()
+        .set("UnitCombatReach", lua.create_function(unit_combat_reach)?)?;
     lua.globals().set(
         "GetPlayerFacing",
         lua.create_function(|lua, ()| {
