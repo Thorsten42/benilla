@@ -1,13 +1,13 @@
 //! The host's half of ClassicAPI's `UnitPosition`
 //! ([`benilla_ui::script::pfui_host::unit_position`]): a held unit's world position at the call,
 //! the player's from the controller, any other's composed through its parents (a rider on a
-//! transport), and the current map.
+//! transport), and the current map; and `UnitCombatReach`'s reach, from the unit's own fields.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_ui::script::pfui_host::unit_position::{
-    PlayerFacingQuery, PlayerIndoorsQuery, UnitPositionQuery,
+    PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitPositionQuery,
 };
 
 #[derive(SystemParam)]
@@ -45,9 +45,18 @@ impl UnitPositionLive<'_, '_> {
     }
 }
 
+impl UnitPositionLive<'_, '_> {
+    fn combat_reach(&self, guid: u64) -> Option<f32> {
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok().filter(|s| s.is_unit())?;
+        Some(store.0.unit_combat_reach())
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &UnitPositionQuery| Some(self.position(q.0)))
+            || ask.answer(|q: &UnitCombatReachQuery| Some(self.combat_reach(q.0)))
             || ask.answer(|_: &PlayerFacingQuery| {
                 // The facing is the wire orientation itself (`net::motion::wire_yaw`).
                 Some(self.player.as_deref().map(|p| p.facing()))
