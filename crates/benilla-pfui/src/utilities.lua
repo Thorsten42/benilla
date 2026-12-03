@@ -129,49 +129,148 @@ end
 C_Glue = C_Glue or {}
 function C_Glue.IsOnGlueScreen() return false end
 
+-- ClassicAPI's `CallbackRegistryMixin` (sharedxml/CallbackRegistry.cpp): the DLL makes the table
+-- and its `TriggerEvent`, and the addon's Util/CallbackRegistry.lua adds the other methods. The
+-- other methods here are the layer's stand-ins, shaped as retail's (`callbackTables` by kind,
+-- `executingEvents`, deferred registrations), so the registry also works without the addon; the
+-- addon's replace them. Kinds are retail's `CallbackType`: 1 closure, 2 function.
+-- Deviation: `TriggerEvent` and `ProxyUtil.CreateProxyMixin` are Lua here, not C functions: the
+-- same steps and results, but each call builds the `arg` table the DLL's C versions avoid.
 CallbackRegistryMixin = {}
+local CLOSURE, FUNCTION = 1, 2
+local lastOwnerID = 0
 function CallbackRegistryMixin:OnLoad()
-  self.callbacks, self.definedEvents = {}, {}
+  self.callbackTables = { [CLOSURE] = {}, [FUNCTION] = {} }
+  self.executingEvents, self.deferredCallbacks = {}, {}
 end
 function CallbackRegistryMixin:SetUndefinedEventsAllowed(allowed)
-  self.undefinedEventsAllowed = allowed
+  self.isUndefinedEventAllowed = allowed
 end
 function CallbackRegistryMixin:GenerateCallbackEvents(events)
-  for _, name in ipairs(events) do self.definedEvents[name] = true end
+  self.Event = self.Event or {}
+  for _, name in ipairs(events) do self.Event[name] = name end
 end
-function CallbackRegistryMixin:RegisterCallback(name, callback, owner, ...)
-  assert(self.undefinedEventsAllowed or self.definedEvents[name], "undefined callback event: " .. name)
-  assert(type(callback) == "function", "callback must be a function")
-  local entries = self.callbacks[name] or {}
-  self.callbacks[name] = entries
-  local entry = {callback = callback, owner = owner, extra = arg}
-  table.insert(entries, entry)
-  return entry
+function CallbackRegistryMixin:GetCallbacksByEvent(kind, event)
+  return self.callbackTables[kind][event]
 end
-function CallbackRegistryMixin:UnregisterCallback(name, owner)
-  local entries = self.callbacks[name] or {}
-  for i = table.getn(entries), 1, -1 do
-    if entries[i].owner == owner then
-      entries[i].removed = true
-      table.remove(entries, i)
+local function store(self, kind, event, owner, callback)
+  if self.executingEvents[event] then
+    table.insert(self.deferredCallbacks, { kind = kind, event = event, owner = owner, callback = callback })
+    return
+  end
+  local callbacks = self.callbackTables[kind][event]
+  if not callbacks then
+    callbacks = {}
+    self.callbackTables[kind][event] = callbacks
+  end
+  callbacks[owner] = callback
+end
+function CallbackRegistryMixin:RegisterCallback(event, func, owner, ...)
+  if type(event) ~= "string" then
+    error("CallbackRegistryMixin:RegisterCallback 'event' requires string type.")
+  elseif type(func) ~= "function" then
+    error("CallbackRegistryMixin:RegisterCallback 'func' requires function type.")
+  elseif not self.isUndefinedEventAllowed and not (self.Event and self.Event[event]) then
+    error(string.format("CallbackRegistryMixin:RegisterCallback event '%s' doesn't exist.", event))
+  end
+  if owner == nil then
+    lastOwnerID = lastOwnerID + 1
+    owner = lastOwnerID
+  elseif type(owner) == "number" then
+    error("CallbackRegistryMixin:RegisterCallback 'owner' as number is reserved internally.")
+  end
+  if arg.n > 0 then
+    local bound = arg
+    store(self, CLOSURE, event, owner, function(...)
+      local values, n = { owner }, 1
+      for i = 1, bound.n do n = n + 1; values[n] = bound[i] end
+      for i = 1, arg.n do n = n + 1; values[n] = arg[i] end
+      return func(unpack(values, 1, n))
+    end)
+  else
+    store(self, FUNCTION, event, owner, func)
+  end
+  return owner
+end
+function CallbackRegistryMixin:ReconcileDeferredCallbacks(event)
+  local deferred = self.deferredCallbacks
+  local i = 1
+  while deferred[i] do
+    local entry = deferred[i]
+    if entry.event == event then
+      table.remove(deferred, i)
+      store(self, entry.kind, entry.event, entry.owner, entry.callback)
+    else
+      i = i + 1
     end
+  end
+end
+function CallbackRegistryMixin:UnregisterCallback(event, owner)
+  for _, callbacks in pairs(self.callbackTables) do
+    if callbacks[event] then callbacks[event][owner] = nil end
+  end
+  local deferred = self.deferredCallbacks
+  for i = table.getn(deferred), 1, -1 do
+    if deferred[i].event == event and deferred[i].owner == owner then table.remove(deferred, i) end
   end
 end
 function CallbackRegistryMixin:UnregisterAllCallbacks(owner)
-  for name in pairs(self.callbacks) do self:UnregisterCallback(name, owner) end
-end
-function CallbackRegistryMixin:TriggerEvent(name, ...)
-  local snapshot = {}
-  for _, entry in ipairs(self.callbacks[name] or {}) do table.insert(snapshot, entry) end
-  for _, entry in ipairs(snapshot) do
-    if not entry.removed then
-      local values = {entry.owner}
-      local n = 1
-      for i = 1, entry.extra.n do n = n + 1; values[n] = entry.extra[i] end
-      for i = 1, arg.n do n = n + 1; values[n] = arg[i] end
-      entry.callback(unpack(values, 1, n))
-    end
+  for _, callbacks in pairs(self.callbackTables) do
+    for event in pairs(callbacks) do self:UnregisterCallback(event, owner) end
   end
+end
+function CallbackRegistryMixin:HasRegistrantsForEvent(event)
+  for _, callbacks in pairs(self.callbackTables) do
+    if callbacks[event] and next(callbacks[event]) then return true end
+  end
+  return false
+end
+-- The DLL's steps: the event checks, the nesting count, closures then functions (with their
+-- owner) through `securecallfunction` so one failing callback does not stop the others, and the
+-- outermost dispatch reconciles what was registered meanwhile. The methods are looked up on
+-- `self`, so a registry that overrides them is honoured.
+function CallbackRegistryMixin:TriggerEvent(event, ...)
+  if type(event) ~= "string" then
+    error("CallbackRegistryMixin:TriggerEvent 'event' requires string type.")
+  elseif not self.isUndefinedEventAllowed and not self.Event[event] then
+    error(string.format("CallbackRegistryMixin:TriggerEvent event '%s' doesn't exist.", event))
+  end
+  local count = (self.executingEvents[event] or 0) + 1
+  self.executingEvents[event] = count
+  local closures = self:GetCallbacksByEvent(CLOSURE, event)
+  if closures then
+    for _, closure in pairs(closures) do securecallfunction(closure, unpack(arg, 1, arg.n)) end
+  end
+  local funcs = self:GetCallbacksByEvent(FUNCTION, event)
+  if funcs then
+    for owner, func in pairs(funcs) do securecallfunction(func, owner, unpack(arg, 1, arg.n)) end
+  end
+  if count == 1 then
+    self.executingEvents[event] = nil
+    self:ReconcileDeferredCallbacks(event, closures, funcs)
+  end
+end
+
+-- ClassicAPI's `ProxyUtil.CreateProxyMixin(proxyCollection, privateMixin, funcs)`
+-- (sharedxml/ProxyUtil.cpp); the addon's Util/ProxyUtil.lua adds the rest of `ProxyUtil`. One
+-- wrapper per name of `funcs` (its array part), calling `privateMixin[name]` as read now with
+-- `proxyCollection:ToPrivate(self)` in place of `self`, every result returned.
+ProxyUtil = ProxyUtil or {}
+function ProxyUtil.CreateProxyMixin(proxyCollection, privateMixin, funcs)
+  if type(funcs) ~= "table" then
+    error(string.format("bad argument #1 to `ipairs' (table expected, got %s)", type(funcs)))
+  end
+  local mixin = {}
+  local i = 1
+  while rawget(funcs, i) ~= nil do
+    local name = rawget(funcs, i)
+    local func = privateMixin[name]
+    mixin[name] = function(self, ...)
+      return func(proxyCollection.ToPrivate(proxyCollection, self), unpack(arg, 1, arg.n))
+    end
+    i = i + 1
+  end
+  return mixin
 end
 
 -- Player-login readiness belongs to this VM; it is reset when the UI is rebuilt.
