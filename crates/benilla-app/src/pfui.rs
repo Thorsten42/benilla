@@ -7,6 +7,7 @@ pub(crate) mod area_loot;
 mod attention;
 mod bags;
 mod casts;
+mod catalogs;
 pub(crate) mod clicks;
 mod combat_log;
 #[cfg(feature = "nampower")]
@@ -57,13 +58,11 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
     let locale = script
         .eval::<String>("return GetLocale()")
         .map_err(|e| e.to_string())?;
-    let reader = |path: &str| crate::ui_script::pfui_read(path);
-    let creatures = benilla_pfui::creature::Catalog::read(&reader, &locale)
-        .map_err(|e| format!("pfUI creature metadata: {e}"))?;
-    let spells = benilla_pfui::spell::Catalog::read(&reader, &locale)
-        .map_err(|e| format!("pfUI spell metadata: {e}"))?;
+    let catalogs = catalogs::take(&locale);
+    let creatures = catalogs.creatures?;
+    let spells = catalogs.spells?;
     // Without its tables the profession links answer nil; the rest of the data still installs.
-    let trade_links = benilla_pfui::trade_link::Catalog::read(&reader).unwrap_or_else(|e| {
+    let trade_links = catalogs.trade_links.unwrap_or_else(|e| {
         warn!("pfUI profession links: {e}");
         benilla_pfui::trade_link::Catalog::default()
     });
@@ -76,9 +75,7 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
     trade_links
         .install(lua, &spells)
         .map_err(|e| e.to_string())?;
-    static MAPS: std::sync::OnceLock<Result<benilla_pfui::maps::Catalog, String>> =
-        std::sync::OnceLock::new();
-    MAPS.get_or_init(|| benilla_pfui::maps::Catalog::read(&reader).map_err(|e| e.to_string()))
+    catalogs::maps()
         .as_ref()
         .map_err(Clone::clone)?
         .install(lua)
@@ -166,6 +163,8 @@ pub(crate) fn resolve_item_misses(
 impl Plugin for PfuiPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Enabled);
+        // A start-up system, not here: the locale's chain open logs, and the log is up by then.
+        app.add_systems(Startup, catalogs::warm);
         app.init_resource::<SessionFocus>();
         app.init_resource::<crate::ui_items::pfui::DeferredItemUse>();
         app.configure_sets(
