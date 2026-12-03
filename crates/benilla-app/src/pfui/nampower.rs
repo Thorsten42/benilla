@@ -506,8 +506,15 @@ fn duration_mods(
         .map(|d| duration(spells, d, None, None))
         .filter(|ms| *ms > 0)
         .map_or(18.0, |ms| f64::from(ms) / 1000.0);
+    // A required spell is the layer's `IsPlayerSpell`, the spellbook's answer, passives included.
+    let knows = |id: u32| {
+        lua.globals()
+            .get::<benilla_ui::mlua::Function>("IsPlayerSpell")
+            .and_then(|f| f.call::<bool>(id))
+            .unwrap_or(false)
+    };
     let rules = mods::turtle(bestial_wrath).into_iter().chain(registered);
-    for rule in rules.filter(|r| r.triggered_by(spell, trigger)) {
+    for rule in rules.filter(|r| r.triggered_by(spell, trigger) && r.live(knows)) {
         for &target in hits.iter().collect::<HashSet<_>>() {
             api::modify(
                 lua,
