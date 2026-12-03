@@ -7,9 +7,10 @@
 //! left, so several hits in one frame, an extra attack among them, announce one swing.
 //!
 //! The server's rules that no packet carries are vmangos's: a cast resets the melee timers when
-//! it is not triggered and `InterruptFlags` has the auto-attack bit, and a parry cuts the
-//! victim's nearer swing by 40% of the weapon speed, never below 20% of it. A realm with other
-//! rules will drift until the next white hit. Not modelled, because nothing the client receives
+//! it is not triggered, `InterruptFlags` has the auto-attack bit and `AttributesEx2` lacks
+//! `NOT_RESET_AUTO_ACTIONS` (every castable Slam rank on Turtle has it, ClassicAPI's
+//! `combat/Swing.cpp`), and a parry cuts the victim's nearer swing by 40% of the weapon speed,
+//! never below 20% of it. A realm with other rules will drift until the next white hit. Not modelled, because nothing the client receives
 //! marks them: the off-hand delay when an attack starts and the reset after a weapon swap.
 
 use benilla_ui::script::{pfui_host, ScriptValue};
@@ -49,7 +50,8 @@ pub enum Kind {
     NextSwing,
     /// `AttributesEx2` `0x20`: Auto Shot and a wand's Shoot.
     AutoRepeat,
-    /// `InterruptFlags` `0x8`: a cast that restarts the melee timers.
+    /// `InterruptFlags` `0x8` without `AttributesEx2` `0x20000` (`NOT_RESET_AUTO_ACTIONS`): a cast
+    /// that restarts the melee timers.
     ResetsMelee,
 }
 
@@ -60,7 +62,7 @@ impl Kind {
             Some(Kind::NextSwing)
         } else if attributes_ex2 & 0x20 != 0 {
             Some(Kind::AutoRepeat)
-        } else if interrupt_flags & 0x8 != 0 {
+        } else if interrupt_flags & 0x8 != 0 && attributes_ex2 & 0x20000 == 0 {
             Some(Kind::ResetsMelee)
         } else {
             None
@@ -296,6 +298,8 @@ mod tests {
         assert_eq!(Kind::of(0x400, 0, 0), Some(Kind::NextSwing));
         assert_eq!(Kind::of(0, 0x20, 0), Some(Kind::AutoRepeat));
         assert_eq!(Kind::of(0, 0, 0xf), Some(Kind::ResetsMelee));
+        // Turtle's Slam: the auto-attack interrupt flag, exempted by NOT_RESET_AUTO_ACTIONS.
+        assert_eq!(Kind::of(0, 0x20000, 0xf), None);
         assert_eq!(Kind::of(0x40, 0x800, 0x7), None);
 
         let mut clock = Clock::default();
