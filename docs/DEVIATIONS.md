@@ -567,7 +567,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 #### characters
 
 - Blends in 8-bit RGBA, not the client's RGB565 with 2-bit coverage, because that format only saves texture memory and loses precision. ([`src/characters/sections.rs:304`](../crates/benilla-formats/src/characters/sections.rs#L304))
-- An HD texture patch ships skins and overlays at a whole multiple of the 1.12 size. The tile scales by the atlas's multiple of 256 and the overlay is resampled (nearest) by its own multiple of the tile, so mixed stock and HD art still lands in place. At 1× both are identity. ([`src/characters/sections.rs:559`](../crates/benilla-formats/src/characters/sections.rs#L559))
+- The tile scales by the atlas's multiple of 256 and the overlay is resampled (nearest) by its own multiple of the tile, because an HD texture patch ships skins and overlays at a whole multiple of the 1.12 size, and mixed stock and HD art must still land in place. At 1× both are identity. ([`src/characters/sections.rs:559`](../crates/benilla-formats/src/characters/sections.rs#L559))
 
 #### creature_families
 
