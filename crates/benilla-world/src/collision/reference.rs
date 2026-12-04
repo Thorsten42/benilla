@@ -11,10 +11,9 @@
 //! (`0x637480`). Bevy's axes map to WoW's by a signed swap ([`benilla_assets::coords`]), exact in
 //! floats and of determinant +1, so a facet keeps its authored winding and its coordinates.
 //!
-//! Deviation: the list's order is the colliders' and their trees', not the reference's map objects
-//! (with their doodads and game objects) then terrain (`0x6aa8b0`), because the facets come from
-//! avian's colliders, which keep no such order; the sweep takes the later record on an exact
-//! distance tie (`0x6327e2`), so only such ties can tell the two apart. A placed collider's vertices are its
+//! Deviation: the list's order is the colliders' and their trees', not the reference's terrain,
+//! map object, doodad order; the sweep takes the later record on an exact distance tie
+//! (`0x6327e2`), so only such ties can tell the two apart. A placed collider's vertices are its
 //! local ones moved by its pose in f32, where the reference reads world-space vertices.
 
 use avian3d::prelude::*;
@@ -75,50 +74,22 @@ impl WorldCollision<'_, '_> {
     /// reference's 0, when the gather cannot complete because the world under the box is not loaded
     /// ([`Self::gather_ready`]); `out` is then empty.
     pub fn query_facets(&self, min: [f32; 3], max: [f32; 3], mask: u32, out: &mut Facets) -> bool {
-        self.query_facets_gated((min, max), min, max, mask, out)
-    }
-
-    /// [`Self::query_facets`] gathering over `min..max` but answering the readiness of the
-    /// reference's own box `gate`, which `min..max` holds: the reference mover widens its gather to
-    /// cover the sweeps that would re-gather, and the gate must stay the reference's.
-    ///
-    /// A game object's mesh ([`super::ObjectHull`]) is listed only under a word with a bit of
-    /// [`Self::OBJECT_CLASSES`]: the mover's own has one, the carrier push's
-    /// ([`Self::CARRIER_PUSH_CLASS`]) none.
-    pub fn query_facets_gated(
-        &self,
-        gate: ([f32; 3], [f32; 3]),
-        min: [f32; 3],
-        max: [f32; 3],
-        mask: u32,
-        out: &mut Facets,
-    ) -> bool {
         out.clear();
-        if !self.gather_ready(gate.0, gate.1, mask) {
+        if !self.gather_ready(min, max, mask) {
             return false;
         }
-        let objects = mask & Self::OBJECT_CLASSES != 0;
         let (a, b) = (wow_to_bevy(min), wow_to_bevy(max));
         let pad = Vec3::splat(OUTCODE_EPS);
         let bevy_box = ColliderAabb {
             min: a.min(b) - pad,
             max: a.max(b) + pad,
         };
-        // A ghost's word alone drops the doors (`0x631658` → `0x5f85f0`): every other mover's
-        // query keeps them.
-        let filter = if mask & Self::GHOST_CLASS != 0 {
-            Self::body_filter().with_excluded_entities(self.exclusions.0.iter().copied())
-        } else {
-            Self::body_filter()
-        };
+        let filter = self.mover_filter();
         for entity in self.ms.spatial_query.aabb_intersections_with_aabb(bevy_box) {
             let Ok((collider, pos, rot, layers)) = self.ms.colliders.get(entity) else {
                 continue;
             };
             if !filter.test(entity, layers.copied().unwrap_or_default()) {
-                continue;
-            }
-            if !objects && self.objects.contains(entity) {
                 continue;
             }
             let Some(trimesh) = collider.shape_scaled().as_trimesh() else {
@@ -164,13 +135,6 @@ mod tests {
     /// A world with one static trimesh, given in WoW coordinates and wound as the reference lists
     /// it; spawned in Bevy space through [`wow_to_bevy`].
     fn world_with(tris_wow: &[[[f32; 3]; 3]]) -> App {
-        world_with_object(tris_wow, &[])
-    }
-
-    /// [`world_with`] and a second trimesh `object`, a game object's ([`ObjectHull`]).
-    ///
-    /// [`ObjectHull`]: super::super::ObjectHull
-    fn world_with_object(tris_wow: &[[[f32; 3]; 3]], object: &[[[f32; 3]; 3]]) -> App {
         let mut app = App::new();
         app.init_resource::<super::super::MoverTraceExclusions>();
         app.add_plugins((
@@ -193,18 +157,6 @@ mod tests {
             Collider::trimesh(verts, idx),
             Transform::default(),
         ));
-        if !object.is_empty() {
-            let verts: Vec<Vec3> = object.concat().into_iter().map(wow_to_bevy).collect();
-            let idx = (0..object.len() as u32)
-                .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
-                .collect();
-            app.world_mut().spawn((
-                RigidBody::Static,
-                Collider::trimesh(verts, idx),
-                Transform::default(),
-                super::super::ObjectHull,
-            ));
-        }
         app.update();
         app
     }
@@ -230,40 +182,6 @@ mod tests {
             .unwrap()
     }
 
-    /// The ghost's door list ([`super::super::MoverTraceExclusions`]) drops a collider only from a
-    /// query whose word carries [`WorldCollision::GHOST_CLASS`] (`0x631658` → `0x5f85f0`): a
-    /// creature or another player beside a ghost still meets the door.
-    #[test]
-    fn only_a_ghosts_word_walks_through_the_excluded_doors() {
-        let mut app = world_with(&floor(2.0));
-        let door = app
-            .world_mut()
-            .query_filtered::<Entity, With<Collider>>()
-            .iter(app.world())
-            .next()
-            .expect("the floor");
-        app.world_mut()
-            .resource_mut::<super::super::MoverTraceExclusions>()
-            .0
-            .insert(door);
-        let count = |app: &mut App, mask: u32| {
-            app.world_mut()
-                .run_system_once(move |world: WorldCollision| {
-                    let mut out = Facets::default();
-                    world.query_facets([-1.0, -1.0, 1.5], [1.0, 1.0, 4.0], mask, &mut out);
-                    out.len()
-                })
-                .unwrap()
-        };
-        let unit = WorldCollision::UNIT_MOVER_CLASS;
-        assert_eq!(count(&mut app, unit), 2, "an ordinary mover meets it");
-        assert_eq!(
-            count(&mut app, unit | WorldCollision::GHOST_CLASS),
-            0,
-            "a ghost does not"
-        );
-    }
-
     #[test]
     fn a_floor_comes_back_in_wow_axes_with_its_plane() {
         let mut app = world_with(&floor(2.0));
@@ -278,39 +196,6 @@ mod tests {
                 "vertices keep their WoW z"
             );
         }
-    }
-
-    /// The entity leg runs under a bit of 0xf00000 alone (`0x6abe7b`): the mover's word lists a
-    /// game object's mesh and the carrier push's, which has none of those bits, does not.
-    #[test]
-    fn a_word_without_the_object_classes_lists_no_game_object() {
-        let mut app = world_with_object(&floor(2.0), &floor(3.0));
-        let mut heights = |mask: u32| {
-            app.world_mut()
-                .run_system_once(move |world: WorldCollision| {
-                    let mut out = Facets::default();
-                    assert!(world.query_facets([-1.0, -1.0, 1.5], [1.0, 1.0, 4.0], mask, &mut out));
-                    let mut z: Vec<f32> = out.records.iter().map(|r| r.basis[0][2]).collect();
-                    z.sort_by(f32::total_cmp);
-                    z
-                })
-                .unwrap()
-        };
-        assert_eq!(
-            heights(WorldCollision::UNIT_MOVER_CLASS),
-            [2.0, 2.0, 3.0, 3.0],
-            "the mover's word lists the map's floor and the game object's"
-        );
-        assert_eq!(
-            heights(WorldCollision::CARRIER_PUSH_CLASS),
-            [2.0, 2.0],
-            "the push's word lists the map's alone"
-        );
-        assert_eq!(
-            WorldCollision::CARRIER_PUSH_CLASS,
-            WorldCollision::UNIT_MOVER_CLASS & !WorldCollision::OBJECT_CLASSES,
-            "the push's word is the mover's without its object bit"
-        );
     }
 
     #[test]
@@ -348,7 +233,7 @@ mod tests {
             unit_flag1: false,
             unit_flag2: false,
         };
-        let mut manifold = [Plane::default(); benilla_collision::resolve_clip::MANIFOLD_PLANES];
+        let mut manifold = [Plane::default(); 5];
         let (mut count, mut t, mut hit) = (0u32, 0.0f32, 0u32);
         assert!(earliest_contact(
             &pos,
@@ -428,7 +313,7 @@ mod tests {
             unit_flag1: false,
             unit_flag2: false,
         };
-        let mut manifold = [Plane::default(); benilla_collision::resolve_clip::MANIFOLD_PLANES];
+        let mut manifold = [Plane::default(); 5];
         let (mut count, mut t, mut hit) = (0u32, 0.0f32, 0u32);
         assert!(earliest_contact(
             &[x, y, ground + 2.0],
