@@ -33,7 +33,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - [benilla-assets](#benilla-assets): 5
 - [benilla-blp](#benilla-blp): 1
 - [benilla-collision](#benilla-collision): 4
-- [benilla-formats](#benilla-formats): 26
+- [benilla-formats](#benilla-formats): 27
 - [benilla-lua](#benilla-lua): 11
 - [benilla-protocol](#benilla-protocol): 29
 - [benilla-srp](#benilla-srp): 2
@@ -581,7 +581,8 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 
 #### characters
 
-- Blends in 8-bit RGBA, not the client's RGB565 with 2-bit coverage, because that format only saves texture memory and loses precision. ([`src/characters/sections.rs:301`](../crates/benilla-formats/src/characters/sections.rs#L301))
+- Blends in 8-bit RGBA, not the client's RGB565 with 2-bit coverage, because that format only saves texture memory and loses precision. ([`src/characters/sections.rs:304`](../crates/benilla-formats/src/characters/sections.rs#L304))
+- The tile scales by the atlas's multiple of 256 and the overlay is resampled (nearest) by its own multiple of the tile, because an HD texture patch ships skins and overlays at a whole multiple of the 1.12 size, and mixed stock and HD art must still land in place. At 1× both are identity. ([`src/characters/sections.rs:559`](../crates/benilla-formats/src/characters/sections.rs#L559))
 
 #### creature_families
 
@@ -811,8 +812,8 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - A key rebound to the command it already has keeps a duplicate index in 1.12.1 (`0x4b7786` lowers the other keys' indices before `0x4b77ac` returns on the same name), so both getters there answer one key too few; it is not reproduced because it is a client fault. ([`src/script/keybind.rs:223`](../crates/benilla-ui/src/script/keybind.rs#L223))
 - An addon file whose first binding has no header opens a `HEADER_<addon>` row, where the reference files those rows under the previous file's last header, because under a foreign header the player could not find them. The core file passes `None` and is read as the reference reads it. ([`src/script/keybind.rs:325`](../crates/benilla-ui/src/script/keybind.rs#L325))
 - Each texture ranks by a creation stamp, not by the handle's value, because the handle's value is the address of a `CGxTex` (`SMemAlloc(0x54)`, `0x594a96`), which benilla cannot reproduce. The stamp is one global sequence number taken when its cache key is first created and taken anew once its last region has let go of it (`super::texel::Texels`). On a heap that grows as it allocates, a later device texture sits at a higher address, so the stamp orders textures as their addresses do, as far as anything deterministic can: it parts from them where the heap reuses a freed block or the device recycles a pooled texture of the same size (`0x448531`). ([`src/script/layer_batch.rs:9`](../crates/benilla-ui/src/script/layer_batch.rs#L9))
-- The reference's byte copy can end inside a character and keep the stray bytes; here the cut stops at the character boundary because a `String` must stay UTF-8. ([`src/script/macros.rs:132`](../crates/benilla-ui/src/script/macros.rs#L132))
-- A listing that finds no icon stays empty, to be listed again on the next ask, because the reference's dedup then reads below its null list (`0x4f0134`-`0x4f0145`) and faults. ([`src/script/macros.rs:571`](../crates/benilla-ui/src/script/macros.rs#L571))
+- The reference's byte copy can end inside a character and keep the stray bytes; here the cut stops at the character boundary because a `String` must stay UTF-8. ([`src/script/macros.rs:133`](../crates/benilla-ui/src/script/macros.rs#L133))
+- A listing that finds no icon stays empty, to be listed again on the next ask, because the reference's dedup then reads below its null list (`0x4f0134`-`0x4f0145`) and faults. ([`src/script/macros.rs:572`](../crates/benilla-ui/src/script/macros.rs#L572))
 - Each line is trimmed, because the reference sends an indented `" /say hi"` as plain chat, never as the command meant. A whitespace-only line is fired there and dropped by `ChatEdit_SendText`, the same observable. ([`src/script/macros/bind.rs:30`](../crates/benilla-ui/src/script/macros/bind.rs#L30))
 - The `/cast` argument is trimmed, because the reference binds `/cast  Fireball` (two spaces) to a name that never resolves. ([`src/script/macros/bind.rs:63`](../crates/benilla-ui/src/script/macros/bind.rs#L63))
 - The client's Lua has no such bound, as nothing sets a hook (`lua_sethook`, `0x6fba40`, has no caller and no pointer to it), so a load that never ends hangs it; benilla bounds it because a hung load would otherwise freeze the loading screen instead of reporting. ([`src/script/mod.rs:958`](../crates/benilla-ui/src/script/mod.rs#L958))
