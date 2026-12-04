@@ -237,7 +237,14 @@ pub(super) fn setup_sun(
                     base_color_texture: tex.clone(),
                     unlit: true,
                     cull_mode: None,
-                    alpha_mode: AlphaMode::Premultiplied,
+                    // The batch's own blend: modes 3 and 4 add their colour, so a texture with
+                    // no alpha (a replacement sky's nebula on black) adds light where it is lit
+                    // and leaves the stars behind it where it is black; the others blend over.
+                    alpha_mode: if sub.additive {
+                        AlphaMode::Add
+                    } else {
+                        AlphaMode::Premultiplied
+                    },
                     // The first sky draw: everything else paints over the stars.
                     depth_bias: sky_order::STARS_BIAS,
                     ..default()
