@@ -119,7 +119,7 @@
 - **benilla-mlua** (lib.rs): conv error 
 - **benilla-movie** (lib.rs): avi bits color decoder headers idct scan testing vlc 
 - **benilla-mpq** (lib.rs): crypto 
-- **benilla-protocol** (lib.rs): auth events guid messages wire world 
+- **benilla-protocol** (lib.rs): auth events guid messages turtle_auth wire world 
 - **benilla-srp** (lib.rs): vanilla_header 
 - **benilla-ui** (lib.rs): auction_sort bindings_xml civil color crt framexml justify layout loader markup messages order screencoord script source status strings test_support toc widget 
 - **benilla-visual** (lib.rs): relight 
@@ -436,6 +436,7 @@
 - `WOW_PROBE_VENDOR_SWAP` — benilla-app/src/dev.rs
 - `WOW_PROBE_VSYNC` — benilla-app/src/capture/mod.rs
 - `WOW_REALM` — benilla-app/src/glue_session/realm.rs, benilla-app/src/ui_script/glue_mgr.rs
+- `WOW_REALMD_BUILD` — benilla-protocol/src/turtle_auth.rs
 - `WOW_REALM_SMOKE` — benilla-app/src/glue_session/realm_smoke.rs
 - `WOW_REFUSE_LOGIN` — benilla-app/src/net/io.rs
 - `WOW_REMOTE_FLAT` — benilla-app/src/net/motion/remote.rs
