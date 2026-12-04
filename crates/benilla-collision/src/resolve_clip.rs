@@ -817,6 +817,9 @@ pub fn earliest_contact(
         return false;
     }
 
+    // Only the prism takes the 1/36 floor (`0x632cba`); the distance starts at, and each face is
+    // capped at, the length asked for (`systems/collision/contact.md#earliest-contact-sweep`,
+    // steps 7 and 8).
     *rec_idx = hits.len() as u32;
     let mut best = dist;
     candidate_collect(
