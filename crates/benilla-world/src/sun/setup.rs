@@ -191,12 +191,15 @@ pub(super) fn setup_sun(
             .fold(0.0_f32, f32::max)
             .max(1e-3);
         // One material per patch, not per texture: each patch has its own transparency weight.
+        // Each patch draws the texture the model names, as the reference draws `Stars.m2` like
+        // any model: the stock one names `Stars.blp` and `Stars2.blp`, a replacement may name its
+        // own (nebulae, a Milky Way). A patch whose texture does not load falls back to
+        // `Stars.blp`.
         let tex_white = world_assets
             .as_mut()
             .and_then(|a| a.texture("Environments\\Stars\\Stars.blp", (true, true), &mut images));
-        let tex_blue = world_assets
-            .as_mut()
-            .and_then(|a| a.texture("Environments\\Stars\\Stars2.blp", (true, true), &mut images));
+        let mut by_path: std::collections::HashMap<(String, bool, bool), Option<Handle<Image>>> =
+            std::collections::HashMap::new();
         for sub in &subs {
             let positions: Vec<[f32; 3]> = sub
                 .positions
@@ -210,11 +213,17 @@ pub(super) fn setup_sun(
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sub.uvs.clone());
             mesh.insert_indices(Indices::U32(sub.indices.clone()));
-            let is_blue = sub
-                .texture
-                .as_deref()
-                .is_some_and(|t| t.to_lowercase().contains("stars2"));
-            let tex = if is_blue { &tex_blue } else { &tex_white };
+            let own = sub.texture.as_ref().and_then(|path| {
+                by_path
+                    .entry((path.to_lowercase(), sub.wrap_x, sub.wrap_y))
+                    .or_insert_with(|| {
+                        world_assets
+                            .as_mut()
+                            .and_then(|a| a.texture(path, (sub.wrap_x, sub.wrap_y), &mut images))
+                    })
+                    .clone()
+            });
+            let tex = &own.or_else(|| tex_white.clone());
             // The batch's static transparency weight, baked as a loop; sampled at 0, as `Stars.m2`
             // is static.
             let weight = sub
@@ -239,7 +248,10 @@ pub(super) fn setup_sun(
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(mat),
                 Transform::default(),
-                StarDome { weight },
+                StarDome {
+                    weight,
+                    uv: sub.uv_anim.clone(),
+                },
             ));
         }
     } else {
@@ -261,7 +273,10 @@ pub(super) fn setup_sun(
             Mesh3d(meshes.add(star_field_mesh(350))),
             MeshMaterial3d(star_mat),
             Transform::default(),
-            StarDome { weight: 1.0 },
+            StarDome {
+                weight: 1.0,
+                uv: None,
+            },
         ));
     }
 }
