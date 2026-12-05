@@ -212,6 +212,19 @@ pub(super) fn setup_sun(
             );
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sub.uvs.clone());
+            // A second stage reads UV set 1 (`TextureStage`), present where the unit has one.
+            let mask_path = sub
+                .stage1
+                .as_ref()
+                .and_then(|st| st.texture.clone().map(|t| (t, st.wrap_x, st.wrap_y)));
+            if mask_path.is_some() {
+                let uv1 = if sub.uvs2.len() == sub.uvs.len() {
+                    sub.uvs2.clone()
+                } else {
+                    sub.uvs.clone()
+                };
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
+            }
             mesh.insert_indices(Indices::U32(sub.indices.clone()));
             let own = sub.texture.as_ref().and_then(|path| {
                 by_path
@@ -224,6 +237,16 @@ pub(super) fn setup_sun(
                     .clone()
             });
             let tex = &own.or_else(|| tex_white.clone());
+            let mask = mask_path.and_then(|(path, wx, wy)| {
+                by_path
+                    .entry((path.to_lowercase(), wx, wy))
+                    .or_insert_with(|| {
+                        world_assets
+                            .as_mut()
+                            .and_then(|a| a.texture(&path, (wx, wy), &mut images))
+                    })
+                    .clone()
+            });
             // The batch's static transparency weight, baked as a loop; sampled at 0, as `Stars.m2`
             // is static.
             let weight = sub
@@ -249,7 +272,7 @@ pub(super) fn setup_sun(
                     depth_bias: sky_order::STARS_BIAS,
                     ..default()
                 },
-                extension: StarExt {},
+                extension: StarExt { mask },
             });
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
@@ -274,7 +297,7 @@ pub(super) fn setup_sun(
                 depth_bias: sky_order::STARS_BIAS, // first sky draw, as above
                 ..default()
             },
-            extension: StarExt {},
+            extension: StarExt { mask: None },
         });
         commands.spawn((
             Mesh3d(meshes.add(star_field_mesh(350))),
