@@ -20,6 +20,7 @@ pub(crate) mod data_loads;
 mod descriptors;
 mod dressup_slots;
 pub mod durations;
+pub mod editbox_arrows;
 mod editbox_caret;
 mod engine;
 pub(crate) mod equipment_actions;
