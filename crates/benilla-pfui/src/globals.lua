@@ -40,6 +40,9 @@ for name, source in pairs({
   GetTradeSkillItemID = 'GetTradeSkillItemLink',
   GetTradeSkillReagentItemID = 'GetTradeSkillReagentItemLink',
   GetCraftReagentItemID = 'GetCraftReagentItemLink',
+  GetAuctionItemID = 'GetAuctionItemLink',
+  GetTradePlayerItemID = 'GetTradePlayerItemLink',
+  GetTradeTargetItemID = 'GetTradeTargetItemLink',
 }) do
   _G[name] = function(...) return linked(_G[source](...)) end
 end
