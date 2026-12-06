@@ -437,10 +437,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     ] {
         tables.set(key, lua.named_registry_value::<mlua::Table>(registry)?)?;
     }
-    let tile_pass = lua
+    let (tile_pass, arrow_pressed) = lua
         .load(include_str!("modern_widgets.lua"))
         .set_name("@benilla-pfui/modern_widgets.lua")
-        .call::<mlua::Function>((
+        .call::<(mlua::Function, mlua::Function)>((
             tables.clone(),
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::tiling::TILE_ENGINE,
@@ -453,6 +453,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::event_callbacks::EVENT_CALLBACKS,
         callbacks,
+    )?;
+    lua.set_named_registry_value(
+        benilla_ui::script::pfui_host::editbox_arrows::ARROW_PRESSED,
+        arrow_pressed,
     )?;
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
