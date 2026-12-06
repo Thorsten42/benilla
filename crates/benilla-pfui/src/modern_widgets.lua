@@ -418,6 +418,9 @@ local function stateSlot(self, kind)
   kind = string.lower(kind)
   -- ClassicAPI's DressUpModel script (model/DressUp.cpp), below.
   if kind == "ondressmodel" then return self.GetItemTransmogInfo ~= nil and "OnDressModel" end
+  -- ClassicAPI's EditBox script (editbox/ArrowPressed.cpp): the engine runs it through
+  -- `arrowPressed` below (`pfui_host::editbox_arrows`).
+  if kind == "onarrowpressed" then return self.SetAltArrowKeyMode ~= nil and "OnArrowPressed" end
   return self.Enable ~= nil and stateSlots[kind]
 end
 local base = tables.frame
@@ -459,6 +462,16 @@ for _, methods in ipairs({tables.button, tables.editbox, tables.slider}) do
       if was then fireState(self, "OnDisable") end
     end
   end
+end
+
+-- The arrow key the focused box took, for its OnArrowPressed(self, key).
+local function arrowPressed(self, key)
+  local handler = (stateScripts[self] or {}).OnArrowPressed
+  if not handler then return end
+  local before, beforeArg = this, arg1
+  this, arg1 = self, key
+  handler(self, key)
+  this, arg1 = before, beforeArg
 end
 
 -- ClassicAPI's ItemTransmogInfo methods and OnDressModel script on a DressUpModel
@@ -612,4 +625,4 @@ function smf:SetScrollOffset(offset)
   self:ScrollByAmount(offset)
 end
 
-return tilePass
+return tilePass, arrowPressed

@@ -772,6 +772,19 @@ pub(crate) fn feed_key(
             script.char_input(text);
         }
     }
+    // An arrow the box took ends its key-down; a ClassicAPI layer runs `OnArrowPressed` after it.
+    if walk == KeyWalk::Box {
+        let arrow = match ev.key_code {
+            KeyCode::ArrowLeft => Some("LEFT"),
+            KeyCode::ArrowRight => Some("RIGHT"),
+            KeyCode::ArrowUp => Some("UP"),
+            KeyCode::ArrowDown => Some("DOWN"),
+            _ => None,
+        };
+        if let Some(key) = arrow {
+            script.editbox_arrow_pressed(key, alt);
+        }
+    }
     walk
 }
 
