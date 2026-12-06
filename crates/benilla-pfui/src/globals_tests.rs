@@ -568,6 +568,41 @@ fn repair_cost_and_mail_links_read_the_stock_feeds() {
 }
 
 #[test]
+fn auction_and_trade_item_ids_read_their_slots() {
+    use benilla_ui::script::{ContainerSlot, ContainerState};
+    let mut script = extended();
+    script.set_container(
+        0,
+        Some(ContainerState {
+            num_slots: 16,
+            slots: [(
+                1,
+                ContainerSlot {
+                    item_id: 2598,
+                    count: 1,
+                    link: Some("|cffffffff|Hitem:2598:0:0:0|h[Formula]|h|r".into()),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+        assert(GetAuctionSellItemID() == nil)
+        assert(GetAuctionItemID("list", 1) == nil)
+        assert(GetTradePlayerItemID(1) == nil and GetTradeTargetItemID(1) == nil)
+        PickupContainerItem(0, 1)
+        ClickAuctionSellItemButton()
+        assert(GetAuctionSellItemID() == 2598, tostring(GetAuctionSellItemID()))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
 fn unit_speed_reads_the_fed_mover_and_zeroes_an_unseen_unit() {
     use benilla_ui::script::{pfui_host::player_stats, UnitGuids};
     let mut script = extended();
