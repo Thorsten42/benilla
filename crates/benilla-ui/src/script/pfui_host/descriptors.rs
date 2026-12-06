@@ -1,6 +1,7 @@
 //! Small extension queries over action and equipment snapshots.
 //!
-//! Follows ClassicAPI's `item/Durability.cpp`, `mail/InboxItemLink.cpp`, `mail/SendMailItemLink.cpp`.
+//! Follows ClassicAPI's `item/Durability.cpp`, `mail/InboxItemLink.cpp`, `mail/SendMailItemLink.cpp`,
+//! `item/scrape/AuctionSellID.cpp`.
 
 use crate::script::{action, Model};
 use mlua::{Lua, MultiValue, Value};
@@ -125,6 +126,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .and_then(|index| index.checked_sub(1))
                 .and_then(|index| model.mail.as_ref()?.inbox.get(index))
                 .map(|row| row.item_id)
+                .filter(|id| *id != 0))
+        })?,
+    )?;
+    // The item in the Auctions tab's sell slot; nil when the slot is empty.
+    globals.set(
+        "GetAuctionSellItemID",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(model
+                .auction_sell_item
+                .as_ref()
+                .map(|item| item.item_id)
                 .filter(|id| *id != 0))
         })?,
     )?;
