@@ -2453,3 +2453,36 @@ fn mapvalues_and_the_monitor_queries_answer_as_classicapis() {
         )
         .unwrap();
 }
+
+#[test]
+fn an_edit_box_runs_on_arrow_pressed_for_the_arrows_it_takes() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Keys = {}
+        local box = CreateFrame("EditBox", "ArrowBox", UIParent)
+        box:SetWidth(100) box:SetHeight(20) box:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        assert(box:HasScript("OnArrowPressed") == 1)
+        assert(not CreateFrame("Frame"):HasScript("OnArrowPressed"))
+        box:HookScript("OnArrowPressed", function(self, key)
+          table.insert(Keys, key .. (self == this and arg1 == key and "" or "!"))
+        end)
+        box:SetFocus()
+        local area = CreateFrame("EditBox", "ArrowArea", UIParent)
+        area:SetMultiLine(true)
+        area:SetScript("OnArrowPressed", function(self, key) table.insert(Keys, "area " .. key) end)
+    "#,
+        )
+        .unwrap();
+    // LEFT and RIGHT always; UP and DOWN in a single-line box with Alt up.
+    script.editbox_arrow_pressed("LEFT", false);
+    script.editbox_arrow_pressed("UP", false);
+    script.editbox_arrow_pressed("DOWN", true);
+    script.editbox_arrow_pressed("RIGHT", true);
+    script.run("ArrowArea:SetFocus()").unwrap();
+    script.editbox_arrow_pressed("UP", false);
+    script.editbox_arrow_pressed("RIGHT", false);
+    let keys: String = script.eval("return table.concat(Keys, ',')").unwrap();
+    assert_eq!(keys, "LEFT,UP,RIGHT,area RIGHT");
+}
