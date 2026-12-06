@@ -1588,6 +1588,16 @@ impl UiScript {
         editbox::action(&self.lua, action)
     }
 
+    /// After the focused EditBox took the arrow `key` ("LEFT", "RIGHT", "UP" or "DOWN"), `alt` the
+    /// key's Alt: with the ClassicAPI layer, the box's `OnArrowPressed` runs
+    /// ([`pfui_host::editbox_arrows`]); 1.12 has no such script, so the stock client does nothing.
+    pub fn editbox_arrow_pressed(&mut self, key: &str, alt: bool) {
+        #[cfg(feature = "pfui")]
+        pfui_host::editbox_arrows::after_key(&self.lua, key, alt);
+        #[cfg(not(feature = "pfui"))]
+        let _ = (key, alt);
+    }
+
     /// Whether the focused EditBox is in alt-arrow mode (XML `ignoreArrows`, Lua
     /// `SetAltArrowKeyMode`, `[editbox+0x318] & 0x10`): without ALT the reference declines the four
     /// arrows (`0x77b1c4`), so they reach the world's bindings and turn the player while chat has
