@@ -39,6 +39,10 @@ pub struct CharacterPane {
     /// The last `SetCamera` made while a copy is on its way, installed on it after its ready hook,
     /// as the reference's synchronous build orders them.
     pub queued_camera: Option<CopyCamera>,
+    /// ClassicAPI's `SetKeepModelOnHide(true)` (`model/KeepOnHide.cpp`): the hide keeps the
+    /// copy, and the show builds none while one stands. Off by default, 1.12's behaviour.
+    #[cfg(feature = "pfui")]
+    pub keep_on_hide: bool,
 }
 
 /// What a character pane's copy is drawn through ([`CharacterPane::camera`]).
@@ -316,10 +320,34 @@ impl super::ModelState {
     }
 
     /// The hide hook (`0x505ce0`): slot 36 with null releases whatever `+0x318` holds, a file
-    /// included (`0x505ce7`); the stored subject stays for the next show.
+    /// included (`0x505ce7`); the stored subject stays for the next show. A pane that keeps its
+    /// model runs only the base hide (ClassicAPI's `Hide_h`).
     pub fn release_on_hide(&mut self) {
-        if self.character.is_some() {
+        if self.character.is_some() && !self.keeps_model() {
             self.clear_file();
+        }
+    }
+
+    /// The show hook's build (`0x505d3c`) is due: always, unless the pane keeps its model and
+    /// `+0x318` still holds one (ClassicAPI's `Show_h`).
+    pub(crate) fn show_builds(&self) -> bool {
+        !(self.keeps_model()
+            && (self.path.is_some()
+                || self
+                    .character
+                    .as_ref()
+                    .is_some_and(|c| c.copy.is_some() || c.pending())))
+    }
+
+    /// The pane keeps its model through a hide (`SetKeepModelOnHide(true)`).
+    pub fn keeps_model(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        {
+            self.character.as_ref().is_some_and(|c| c.keep_on_hide)
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            false
         }
     }
 }
