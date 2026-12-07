@@ -38,6 +38,7 @@ mod merchant;
 mod message_history;
 pub mod mirror_timers;
 mod model_display;
+mod model_keep;
 pub mod modifier_keys;
 pub(crate) mod mouse_button;
 pub(crate) mod mouse_pass;
@@ -420,6 +421,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     line_of_sight::install(lua)?;
     dressup_slots::install(lua)?;
     model_display::install(lua)?;
+    model_keep::install(lua)?;
     unit_position::install(lua)?;
     chat_event::install(lua)?;
     social::install(lua)?;
