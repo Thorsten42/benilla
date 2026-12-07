@@ -678,6 +678,11 @@ impl Model {
         let KindState::Model(m) = &mut f.kind_state else {
             return;
         };
+        // A kept model is the old subject: a hidden pane that keeps one drops it first, and the
+        // next show builds the new one (ClassicAPI's `SetUnitGuid_h`/`SetDisplay_h`).
+        if !visible && m.keeps_model() {
+            m.clear_file();
+        }
         let Some(c) = &mut m.character else {
             return;
         };
