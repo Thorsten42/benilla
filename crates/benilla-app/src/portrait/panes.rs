@@ -627,6 +627,13 @@ pub(super) fn sync_panes(
                 (Some(b), Some(look)) if b.build == pane.builds => {
                     b.look != *look || b.scene != scene
                 }
+                // A copy the engine kept through a hide (ClassicAPI's `SetKeepModelOnHide`)
+                // whose booth went with it: drawn again, with no answer, as a re-dress.
+                (None, Some(_))
+                    if !pane.pending && pane.copy.is_some_and(|c| c.build == pane.builds) =>
+                {
+                    true
+                }
                 _ => fresh_request,
             };
             if let (true, Some(source), Some(look)) = (stale, source, current) {
