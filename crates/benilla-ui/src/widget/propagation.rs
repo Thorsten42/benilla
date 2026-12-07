@@ -35,7 +35,8 @@ impl WidgetArena {
             return;
         };
         if let KindState::Model(m) = &mut f.kind_state {
-            if let Some(c) = &mut m.character {
+            let builds = m.show_builds();
+            if let Some(c) = m.character.as_mut().filter(|_| builds) {
                 c.request_build();
             }
         }

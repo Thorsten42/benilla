@@ -2266,6 +2266,68 @@ fn set_display_info_shows_a_creature_display_until_set_unit() {
         .unwrap();
 }
 
+/// ClassicAPI's `SetKeepModelOnHide(true)` (`model/KeepOnHide.cpp`): a hide and show keep the
+/// copy and the camera `SetCamera` gave it, with no new build (pfUI's portraits call `SetCamera(0)`
+/// only after `SetUnit`, so a rebuild showed the whole body); `SetUnit` on the hidden pane and
+/// turning keep off while hidden drop the kept copy, as a pane without keep does.
+#[test]
+fn a_pane_that_keeps_its_model_keeps_copy_and_camera_through_a_hide() {
+    use benilla_ui::script::UnitGuids;
+    use benilla_ui::widget::CopyCamera;
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script.set_unit_guids(&UnitGuids {
+        player: 1,
+        held: [(1, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"m = CreateFrame("PlayerModel", "Portrait", UIParent)
+        assert(m:GetKeepModelOnHide() == false, "off by default")
+        m:SetKeepModelOnHide(true)
+        assert(m:GetKeepModelOnHide() == true)
+        assert(CreateFrame("Model").SetKeepModelOnHide == nil, "a PlayerModel's alone")
+        m:SetUnit("player")"#,
+        )
+        .unwrap();
+    let h = script.frame_handle("Portrait").unwrap();
+    let pane = |s: &UiScript| s.character_pane(h).unwrap();
+    script.character_copy_built(h, pane(&script).builds);
+    script.run("m:SetCamera(0)").unwrap();
+    let built = pane(&script);
+    assert_eq!(built.view_camera(), CopyCamera::Raw(0));
+
+    script.run("m:Hide() m:Show()").unwrap();
+    let kept = pane(&script);
+    assert_eq!(kept.builds, built.builds, "the show builds nothing");
+    assert_eq!(kept.copy, built.copy, "the hide kept the copy");
+    assert_eq!(kept.view_camera(), CopyCamera::Raw(0), "and its camera");
+
+    script.run("m:Hide() m:SetUnit('player')").unwrap();
+    assert_eq!(
+        pane(&script).copy,
+        None,
+        "a new subject while hidden drops it"
+    );
+    script.run("m:Show()").unwrap();
+    assert!(pane(&script).pending(), "the show builds the new one");
+    script.character_copy_built(h, pane(&script).builds);
+
+    script.run("m:Hide() m:SetKeepModelOnHide(false)").unwrap();
+    assert_eq!(pane(&script).copy, None, "keep off while hidden drops it");
+    script.run("m:Show() m:SetCamera(0)").unwrap();
+    script.character_copy_built(h, pane(&script).builds);
+    script.run("m:Hide() m:Show()").unwrap();
+    let plain = pane(&script);
+    assert!(plain.pending(), "without keep the show builds again");
+    assert_eq!(
+        plain.view_camera(),
+        CopyCamera::Pane,
+        "with the pane's own camera"
+    );
+}
+
 #[test]
 fn unit_position_reads_the_hosts_position_in_stored_order() {
     use benilla_ui::script::live::LiveAsk;
