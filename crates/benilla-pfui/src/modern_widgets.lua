@@ -297,12 +297,6 @@ end
 -- engine's camera does not follow it.
 model.SetPortraitZoom = setter("portraitZoom")
 model.GetPortraitZoom = getter("portraitZoom", 0)
--- ClassicAPI's `SetKeepModelOnHide(keep)` / `GetKeepModelOnHide()` (model/KeepOnHide.cpp), off
--- by default.
--- Deviation: kept, not applied: a hidden pane drops its booth and builds it again when shown
--- (portrait/panes.rs), the `false` behaviour, so a kept model is rebuilt too.
-model.SetKeepModelOnHide = setter("keepModelOnHide")
-model.GetKeepModelOnHide = getter("keepModelOnHide", false)
 
 -- ClassicAPI's `GameTooltip:SetItemByID(itemID)` (item/Tooltip.cpp): the item's hyperlink tooltip;
 -- an id of 0 or less shows nothing.
