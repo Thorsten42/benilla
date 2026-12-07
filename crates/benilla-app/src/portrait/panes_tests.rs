@@ -1161,3 +1161,34 @@ fn the_dressing_room_on_the_player_wears_the_rooms_assembly() {
     h.frame();
     assert_eq!(h.meshes(room), Some(vec![again]));
 }
+
+/// ClassicAPI's `SetKeepModelOnHide(true)`: the hide takes the booth down all the same, and the
+/// show draws the kept copy again, with the camera `SetCamera` gave it and no new build.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_kept_copy_is_drawn_again_through_its_camera_when_shown() {
+    let mut h = Harness::new(r#"m = CreateFrame("PlayerModel", "Kept", UIParent)"#);
+    benilla_pfui::install(&h.script()).unwrap();
+    h.run(r#"m:SetKeepModelOnHide(true) m:SetUnit("player") m:SetCamera(99)"#);
+    let pane = h.handle(Some("Kept"));
+    h.frame();
+    let built = h.script().character_pane(pane).unwrap().copy;
+    assert!(
+        ortho_leg(&mut h, pane),
+        "no camera 99: the orthographic leg"
+    );
+
+    h.run("m:Hide()");
+    h.frame();
+    assert_eq!(h.meshes(pane), None, "no booth for a hidden pane");
+
+    h.run("m:Show()");
+    h.frame();
+    assert_eq!(h.meshes(pane), Some(vec![h.me_mesh.clone()]), "drawn again");
+    assert_eq!(
+        h.script().character_pane(pane).unwrap().copy,
+        built,
+        "the kept copy, no new build"
+    );
+    assert!(ortho_leg(&mut h, pane), "through the camera it was given");
+}
