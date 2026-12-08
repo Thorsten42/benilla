@@ -932,11 +932,13 @@ fn seed_boolean_probe_state(s: &mut benilla_ui::script::UiScript) {
                         tier: 1,
                         column: 1,
                         learnable: true,
+                        rank: 1,
                     },
                     TalentPrereqView {
                         tier: 1,
                         column: 2,
                         learnable: false,
+                        rank: 1,
                     },
                 ],
                 ..Default::default()
