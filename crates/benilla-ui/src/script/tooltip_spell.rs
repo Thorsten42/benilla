@@ -368,7 +368,9 @@ pub(super) struct TalentLines {
     /// The next rank's spell id, 0 for none, asked from the store while `next_desc` is missing.
     pub next_spell: u32,
     pub next_desc: Option<TooltipText>,
-    pub learn: bool,
+    /// The key of the green hint that ends the tooltip, `TOOLTIP_TALENT_LEARN` on a learnable
+    /// rank; `None` for none.
+    pub hint: Option<&'static str>,
 }
 
 /// The talent learn hint's green, `0xff00ff00`.
@@ -601,8 +603,8 @@ fn render_spell(
                 append_line(lua, this, (next, GOLD), None, true)?;
             }
         }
-        if t.learn {
-            if let Some(hint) = crate::strings::global(lua, "TOOLTIP_TALENT_LEARN") {
+        if let Some(key) = t.hint {
+            if let Some(hint) = crate::strings::global(lua, key) {
                 append_line(lua, this, (hint, GREEN), None, false)?;
             }
         }
