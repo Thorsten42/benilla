@@ -2548,3 +2548,178 @@ fn an_edit_box_runs_on_arrow_pressed_for_the_arrows_it_takes() {
     let keys: String = script.eval("return table.concat(Keys, ',')").unwrap();
     assert_eq!(keys, "LEFT,UP,RIGHT,area RIGHT");
 }
+
+/// One tab of three talents and a second of one, 3 points spent and 4 free: a rank-3 tier-1
+/// talent (5 ranks), a tier-2 talent that needs it at rank 5, and a tier-1 one of 2 ranks.
+fn preview_talents(free: u32) -> benilla_ui::script::TalentUiState {
+    use benilla_ui::script::{TalentPrereqView, TalentTabView, TalentUiState, TalentView};
+    let talent = |id: u32, tier: u32, column: u32, rank: u32, ranks: &[u32]| TalentView {
+        talent_id: id,
+        name: format!("Talent {id}"),
+        tier,
+        column,
+        rank,
+        max_rank: ranks.len() as u32,
+        meets_prereq: true,
+        ranks: ranks.to_vec(),
+        display_spell: ranks[rank.max(1) as usize - 1],
+        ..Default::default()
+    };
+    let mut needs_a = talent(101, 2, 1, 0, &[21, 22, 23]);
+    needs_a.prereqs.push(TalentPrereqView {
+        tier: 1,
+        column: 1,
+        learnable: false,
+        rank: 5,
+    });
+    let tab = |name: &str, spent: u32| TalentTabView {
+        name: name.into(),
+        points_spent: spent,
+        ..Default::default()
+    };
+    TalentUiState {
+        tabs: vec![tab("Fire", 3), tab("Frost", 0)],
+        talents: vec![
+            vec![
+                talent(100, 1, 1, 3, &[11, 12, 13, 14, 15]),
+                needs_a,
+                talent(102, 1, 2, 0, &[31, 32]),
+            ],
+            vec![talent(200, 1, 1, 0, &[41, 42, 43])],
+        ],
+        points: (free, 0),
+    }
+}
+
+/// ClassicAPI's talent preview (`talent/Preview.cpp`): 3.3.5's rules on the planned state,
+/// `PREVIEW_TALENT_POINTS_CHANGED` for each change of the planned total, the learned and planned
+/// ranks through `C_SpecializationInfo`, one `CMSG_LEARN_TALENT` per planned talent in tier order,
+/// and the plan dropped when the free points change or another character is played.
+#[test]
+fn talent_previews_plan_by_the_talent_rules_and_learn_in_tier_order() {
+    use benilla_ui::script::{TalentCall, UnitGuids};
+    let mut script = extended();
+    let seat = |script: &mut UiScript, player: u64| {
+        script.set_unit_guids(&UnitGuids {
+            player,
+            held: [(player, 0)].into_iter().collect(),
+            ..Default::default()
+        });
+    };
+    seat(&mut script, 3);
+    script.set_talents(preview_talents(4));
+    script
+        .run(
+            r#"
+        got = {}
+        local f = CreateFrame('Frame')
+        f:RegisterEvent('PREVIEW_TALENT_POINTS_CHANGED')
+        f:SetScript('OnEvent', function()
+          table.insert(got, arg1 .. ',' .. arg2 .. ',' .. arg3 .. ',' .. arg4)
+        end)
+        AddPreviewTalentPoints(1, 2, 1)
+        assert(GetGroupPreviewTalentPointsSpent() == 0, 'tier 2 needs 5 points and its prerequisite')
+        AddPreviewTalentPoints(1, 1, 2)
+        AddPreviewTalentPoints(1, 2, 1)
+        assert(GetPreviewTalentPointsSpent(1) == 3)
+        AddPreviewTalentPoints(1, 1, -1)
+        assert(GetPreviewTalentPointsSpent(1) == 3, 'a planned talent needs it at rank 5')
+        AddPreviewTalentPoints(1, 3, 1)
+        AddPreviewTalentPoints(2, 1, 1)
+        assert(GetGroupPreviewTalentPointsSpent() == 4 and GetPreviewTalentPointsSpent(2) == 0,
+          'no free point left')
+        assert(GetGroupPreviewTalentPointsSpent(true) == 0 and GetPreviewTalentPointsSpent(1, nil, 2) == 0,
+          'only the player group 1 has a plan')
+
+        local a = C_SpecializationInfo.GetTalentInfo({ specializationIndex = 1, talentIndex = 1 })
+        assert(a.talentID == 100 and a.rank == 3 and a.previewRank == 5 and a.maxRank == 5)
+        local b = C_SpecializationInfo.GetTalentInfo({ specializationIndex = 1, tier = 2, column = 1 })
+        assert(b.talentID == 101 and b.rank == 0 and b.previewRank == 1)
+        assert(C_SpecializationInfo.GetTalentInfo({ specializationIndex = 1, talentIndex = 1, isPet = true }) == nil)
+        local t, c, learned, planned = C_SpecializationInfo.GetTalentPrereqs(1, 2)
+        assert(t == 1 and c == 1 and learned == nil and planned == 1)
+        local ok, err = pcall(AddPreviewTalentPoints)
+        assert(not ok and string.find(err, 'Usage: AddPreviewTalentPoints', 1, true))
+        LearnPreviewTalents()
+        "#,
+        )
+        .unwrap();
+    let got: String = script.eval("return table.concat(got, ';')").unwrap();
+    assert_eq!(got, "1,1,1,2;2,1,1,1;3,1,1,1");
+    assert_eq!(
+        script.take_talent_calls(),
+        [
+            TalentCall::Learn {
+                talent_id: 100,
+                rank: 4
+            },
+            TalentCall::Learn {
+                talent_id: 102,
+                rank: 0
+            },
+            TalentCall::Learn {
+                talent_id: 101,
+                rank: 0
+            },
+        ],
+        "tier 1 first, the prerequisite before the talent that needs it"
+    );
+
+    // The free points move: the plan is gone.
+    script.set_talents(preview_talents(2));
+    assert_eq!(
+        script
+            .eval::<i64>("return GetGroupPreviewTalentPointsSpent()")
+            .unwrap(),
+        0
+    );
+    // A plan belongs to its character.
+    script
+        .run("AddPreviewTalentPoints(1, 3, 1) ResetGroupPreviewTalentPoints(nil, 1) AddPreviewTalentPoints(1, 3, 1)")
+        .unwrap();
+    assert_eq!(
+        script
+            .eval::<i64>("return GetPreviewTalentPointsSpent(1)")
+            .unwrap(),
+        1
+    );
+    seat(&mut script, 4);
+    assert_eq!(
+        script
+            .eval::<i64>("return GetPreviewTalentPointsSpent(1)")
+            .unwrap(),
+        0
+    );
+    assert!(script.take_errors().is_empty());
+}
+
+/// `GameTooltip:SetTalent`'s sixth argument builds the tooltip of the planned rank; without it the
+/// learned rank shows, as in 1.12.
+#[test]
+fn a_preview_talent_tooltip_shows_the_planned_rank() {
+    use benilla_ui::script::UnitGuids;
+    let mut script = extended();
+    crate::tests::load_tooltip_template(&script);
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        held: [(3, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    script.set_talents(preview_talents(4));
+    let rank = script
+        .eval::<(String, String)>(
+            r#"
+        TOOLTIP_TALENT_RANK = 'Rank %d/%d'
+        local owner = CreateFrame('Frame')
+        local tt = CreateFrame('GameTooltip', 'PreviewTip', owner, 'TestTooltipTemplate')
+        tt:SetOwner(owner, 'ANCHOR_NONE')
+        AddPreviewTalentPoints(1, 1, 1)
+        tt:SetTalent(1, 1)
+        local learned = PreviewTipTextLeft1:GetText()
+        tt:SetTalent(1, 1, nil, nil, nil, true)
+        return learned, PreviewTipTextLeft1:GetText()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(rank, ("Rank 3/5".to_string(), "Rank 4/5".to_string()));
+}
