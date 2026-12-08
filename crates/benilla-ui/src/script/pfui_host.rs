@@ -50,6 +50,7 @@ mod sizes;
 pub mod social;
 pub mod soft_targets;
 pub mod spell_description;
+mod talent_preview;
 pub mod tiling;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
@@ -422,6 +423,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     dressup_slots::install(lua)?;
     model_display::install(lua)?;
     model_keep::install(lua)?;
+    talent_preview::install(lua)?;
     unit_position::install(lua)?;
     chat_event::install(lua)?;
     social::install(lua)?;
