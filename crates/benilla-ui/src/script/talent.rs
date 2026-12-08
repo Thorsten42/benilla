@@ -44,6 +44,8 @@ pub struct TalentPrereqView {
     pub column: u32,
     /// The prerequisite is learned to its required rank.
     pub learnable: bool,
+    /// The 1-based rank the prerequisite needs, `Talent.dbc` `PrereqRank` plus one.
+    pub rank: u32,
 }
 
 /// One talent button: `GetTalentInfo`'s source and the tooltip's context.
@@ -64,6 +66,8 @@ pub struct TalentView {
     /// The required spell is known; prerequisite talents live in the triplets.
     pub meets_prereq: bool,
     pub prereqs: Vec<TalentPrereqView>,
+    /// The rank spells, `Talent.dbc` `SpellRank` up to the last one set.
+    pub ranks: Vec<u32>,
     /// The spell id of rank `max(1, rank)`, the tooltip's spell part.
     pub display_spell: u32,
     /// The next rank's spell id when `0 < rank < max_rank`, else 0.
@@ -199,17 +203,28 @@ impl LiveQuery for TalentMasterPending {
 }
 
 /// The tabs now: the host's, else the VM's copy.
-fn tabs(lua: &Lua, model: &Model) -> Vec<TalentTabView> {
+pub(crate) fn tabs(lua: &Lua, model: &Model) -> Vec<TalentTabView> {
     ask(lua, &TalentTabs).unwrap_or_else(|| model.talents.tabs.clone())
 }
 
 /// One talent by its 1-based (tab, index), now: the host's, else the VM's copy.
-fn talent_at(lua: &Lua, model: &Model, tab: usize, index: usize) -> Option<TalentView> {
+pub(crate) fn talent_at(lua: &Lua, model: &Model, tab: usize, index: usize) -> Option<TalentView> {
     let (tab, index) = (tab.checked_sub(1)?, index.checked_sub(1)?);
     match ask(lua, &TalentAt(tab, index)) {
         Some(live) => live,
         None => model.talents.talents.get(tab)?.get(index).cloned(),
     }
+}
+
+/// A 1-based tab's talents now, in order: the host's, else the VM's copy.
+pub(crate) fn tab_talents(lua: &Lua, model: &Model, tab: usize) -> Vec<TalentView> {
+    let count = tab.checked_sub(1).map_or(0, |t| {
+        ask(lua, &TalentCount(t))
+            .unwrap_or_else(|| model.talents.talents.get(t).map_or(0, Vec::len))
+    });
+    (1..=count)
+        .filter_map(|i| talent_at(lua, model, tab, i))
+        .collect()
 }
 
 /// The two point counters now: the host's, else the VM's copy.
@@ -410,47 +425,57 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
             // (`0x85555c`, `0x535394`).
             let tab = binding_abi::index_arg(lua, tab, "Usage: SetTalent(tabIndex, talentIndex)")?;
             let i = binding_abi::index_arg(lua, i, "Usage: SetTalent(tabIndex, talentIndex)")?;
-            let (display, ranks, reqs, mut lines) = {
+            let t = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let Some(t) = talent_at(lua, &model, tab, i) else {
-                    return Ok(());
-                };
-                (
-                    t.display_spell,
-                    (t.rank, t.max_rank),
-                    t.reqs.clone(),
-                    TalentLines {
-                        exceptional: t.exceptional,
-                        rank_line: None,
-                        reqs: Vec::new(),
-                        next_spell: t.next_spell,
-                        next_desc: None,
-                        learn: t.learnable,
-                    },
-                )
+                talent_at(lua, &model, tab, i)
             };
-            // The next rank's description, built at the call through the lent host, else off the
-            // store, where a miss shows on the next hover.
-            lines.next_desc = super::tooltip_spell::spell_view_peek(lua, lines.next_spell, false)
-                .map(|v| v.description);
-            // `TOOLTIP_TALENT_RANK`, "Rank %d/%d" (`0x854a2c`, pushed at `0x52b213`); an
-            // install without it shows no rank line. A GlobalStrings read runs an `_G` `__index`
-            // (`0x703bf0`), which may call any verb, so it is made once the Model is released.
-            lines.rank_line = crate::strings::global(lua, "TOOLTIP_TALENT_RANK").map(|tmpl| {
-                crate::strings::fill(
-                    &tmpl,
-                    &[
-                        crate::strings::Arg::D(ranks.0.into()),
-                        crate::strings::Arg::D(ranks.1.into()),
-                    ],
-                )
-            });
-            // Then the requirement lines' templates, read the same way (`0x52b390`).
-            lines.reqs = reqs.iter().filter_map(|r| r.line(lua)).collect();
-            super::tooltip_spell::set_spell_with_talent(lua, &this, display, lines)
+            match t {
+                Some(t) => {
+                    let hint = t.learnable.then_some("TOOLTIP_TALENT_LEARN");
+                    render_talent(lua, &this, &t, hint)
+                }
+                None => Ok(()),
+            }
         })?,
     )?;
     Ok(())
+}
+
+/// The talent tooltip of `t` as `SetTalent` builds it, with `hint` the key of the green line
+/// it ends with, if any. The caller holds no borrow of the model.
+pub(crate) fn render_talent(
+    lua: &Lua,
+    this: &Table,
+    t: &TalentView,
+    hint: Option<&'static str>,
+) -> mlua::Result<()> {
+    let mut lines = TalentLines {
+        exceptional: t.exceptional,
+        rank_line: None,
+        reqs: Vec::new(),
+        next_spell: t.next_spell,
+        next_desc: None,
+        hint,
+    };
+    // The next rank's description, built at the call through the lent host, else off the
+    // store, where a miss shows on the next hover.
+    lines.next_desc =
+        super::tooltip_spell::spell_view_peek(lua, lines.next_spell, false).map(|v| v.description);
+    // `TOOLTIP_TALENT_RANK`, "Rank %d/%d" (`0x854a2c`, pushed at `0x52b213`); an
+    // install without it shows no rank line. A GlobalStrings read runs an `_G` `__index`
+    // (`0x703bf0`), which may call any verb, so it is made once the Model is released.
+    lines.rank_line = crate::strings::global(lua, "TOOLTIP_TALENT_RANK").map(|tmpl| {
+        crate::strings::fill(
+            &tmpl,
+            &[
+                crate::strings::Arg::D(t.rank.into()),
+                crate::strings::Arg::D(t.max_rank.into()),
+            ],
+        )
+    });
+    // Then the requirement lines' templates, read the same way (`0x52b390`).
+    lines.reqs = t.reqs.iter().filter_map(|r| r.line(lua)).collect();
+    super::tooltip_spell::set_spell_with_talent(lua, this, t.display_spell, lines)
 }
 
 /// Ask the spell store for the next rank's description; a miss queues it as a primary view's does.
