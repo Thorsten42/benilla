@@ -89,6 +89,7 @@ fn drive_charcreate_probe(
     stock: StockGlueProbe,
     mut lists: MessageReader<CharListMessage>,
     mut results: MessageReader<CharActionResultMessage>,
+    races: Option<Res<crate::chr_classes::ChrRaceTable>>,
 ) {
     if let Some(list) = lists.read().last() {
         probe.roster = list.characters.clone();
@@ -123,7 +124,7 @@ fn drive_charcreate_probe(
             let Some(vm) = vm.filter(|vm| glue_press::create_up(*vm)) else {
                 return;
             };
-            match glue_press::press_body(vm, &probe.req) {
+            match glue_press::press_body(vm, &probe.req, races.as_deref().map(|r| &r.0)) {
                 Ok(()) => {
                     glue_press::press_okay(vm, &probe.req.name);
                     probe.state = ProbeState::Creating;
