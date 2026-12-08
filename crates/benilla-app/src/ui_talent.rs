@@ -187,6 +187,7 @@ fn talent_view(
             tier: p.row + 1,
             column: p.col + 1,
             learnable,
+            rank: need,
         });
         if !learnable && rank == 0 {
             all_met = false;
@@ -237,6 +238,7 @@ fn talent_view(
         exceptional: t.exceptional,
         meets_prereq,
         prereqs,
+        ranks: t.ranks[..max_rank as usize].to_vec(),
         display_spell,
         next_spell,
         reqs,
