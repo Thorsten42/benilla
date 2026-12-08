@@ -94,12 +94,24 @@ pub(super) fn press_create_screen(vm: StockVm) {
 /// (`SetCharacterGender`), its class button's (`CharacterClass_OnClick`), then each customization's
 /// arrow (`CycleCharCustomization`) pressed as many times as reaches `req`'s value, hair style
 /// before the hair colour it counts by. Returns why it could not, a race or class the screen does
-/// not list.
-pub(super) fn press_body(vm: StockVm, req: &CharCreateReq) -> Result<(), String> {
-    let race = file_of(&RACE_FILES, req.race).ok_or(format!("no race {}", req.race))?;
+/// not list. The race's file string is its `ChrRaces.dbc` row's where the table is loaded, so a
+/// race the install adds (Turtle's goblin 9 and high elf 10) is found, else the stock eight's.
+pub(super) fn press_body(
+    vm: StockVm,
+    req: &CharCreateReq,
+    races: Option<&benilla_formats::ChrRaces>,
+) -> Result<(), String> {
+    let race = races
+        .and_then(|r| r.names(u32::from(req.race)))
+        .map(|(_, file)| file.to_ascii_uppercase())
+        .or_else(|| file_of(&RACE_FILES, req.race).map(str::to_string))
+        .ok_or(format!("no race {}", req.race))?;
     let class = file_of(&CLASS_FILES, req.class).ok_or(format!("no class {}", req.class))?;
     let race_at = vm
-        .number(&format!("return {}", list_index("GetAvailableRaces", race)))
+        .number(&format!(
+            "return {}",
+            list_index("GetAvailableRaces", &race)
+        ))
         .ok_or(format!("the create screen lists no {race}"))?;
     vm.press(&format!(
         "SetSelectedRace({race_at}) SetCharacterRace({race_at}) \
