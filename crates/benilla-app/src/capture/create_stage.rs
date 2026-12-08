@@ -33,6 +33,7 @@ pub(super) fn seed_create_stage(
     stock: StockGlueProbe,
     sources: crate::ui_script::glue_create::CreateSources,
     mut step: Local<u8>,
+    races: Option<Res<crate::chr_classes::ChrRaceTable>>,
 ) {
     let Some(CreatePick((race, sex, class))) = pick.as_deref().copied() else {
         return;
@@ -59,7 +60,7 @@ pub(super) fn seed_create_stage(
                 facial_hair: 0,
                 challenge_mask: 0,
             };
-            if let Err(why) = glue_press::press_body(vm, &req) {
+            if let Err(why) = glue_press::press_body(vm, &req, races.as_deref().map(|r| &r.0)) {
                 error!("capture: the create screen refused the pick ({why})");
             }
             *step = 2;

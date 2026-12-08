@@ -265,6 +265,7 @@ fn drive_rig(
     mut results: MessageReader<CharActionResultMessage>,
     mut entered: MessageReader<EnteredWorldMessage>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    races: Option<Res<crate::chr_classes::ChrRaceTable>>,
 ) {
     if let Some(list) = lists.read().last() {
         rig.roster = list.characters.clone();
@@ -322,7 +323,7 @@ fn drive_rig(
                 facial_hair: 0,
                 challenge_mask: 0,
             };
-            match glue_press::press_body(vm, &req) {
+            match glue_press::press_body(vm, &req, races.as_deref().map(|r| &r.0)) {
                 Ok(()) => {
                     glue_press::press_okay(vm, &name);
                     rig.phase = RigPhase::Creating;
