@@ -33,6 +33,7 @@ fn one_tab_state() -> TalentUiState {
                     exceptional: false,
                     meets_prereq: true,
                     prereqs: Vec::new(),
+                    ranks: vec![11069, 11070, 11071, 11072, 11073],
                     display_spell: 11070,
                     next_spell: 11071,
                     reqs: Vec::new(),
@@ -52,7 +53,9 @@ fn one_tab_state() -> TalentUiState {
                         tier: 1,
                         column: 1,
                         learnable: false,
+                        rank: 5,
                     }],
+                    ranks: vec![11119, 11120, 12846, 12847, 12848],
                     display_spell: 11119,
                     next_spell: 0,
                     reqs: vec![TalentReq::Prereq {
@@ -179,6 +182,7 @@ fn talent_flags_are_one_or_nil() {
         tier: 1,
         column: 2,
         learnable: true,
+        rank: 1,
     });
     s.set_talents(state);
     s.run(
