@@ -444,6 +444,7 @@
 - `WOW_PROBE_SERVICE` — benilla-app/src/dev.rs
 - `WOW_PROBE_SHARED_SKIN` — benilla-app/src/entities/attach/char_skin.rs
 - `WOW_PROBE_STONE` — benilla-app/src/capture/probe_stone.rs, benilla-app/src/dev.rs
+- `WOW_PROBE_TAXI_ROUTE` — benilla-app/src/capture/probe_taxi.rs
 - `WOW_PROBE_UI_ONE_TEX` — benilla-app/src/ui_pass.rs
 - `WOW_PROBE_UNCAP` — benilla-app/src/capture/mod.rs
 - `WOW_PROBE_VENDOR_SWAP` — benilla-app/src/dev.rs
