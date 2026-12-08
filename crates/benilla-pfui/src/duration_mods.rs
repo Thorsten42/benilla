@@ -14,12 +14,15 @@
 //! affectedFamily, affectedFamilyFlags, affectedIcon, op [, valueSeconds [, requiredSpellID]])`,
 //! which answers whether the rule was taken (at most 128). A rule with a required spell does
 //! nothing while the player does not know it, read at each trigger, so a talent gate follows a
-//! respec with no new registration. ClassicAPI's own addon registers Shadow Weaving's this way,
-//! gated on its 5/5 rank (15334).
+//! respec with no new registration.
 //! The host adds Turtle's built-in exact-ID rules ([`TURTLE`]) and applies every rule at a spell-go.
 // Deviation: ClassicAPI also arms a trigger's targets so a rule re-applies to an aura the trigger
 // itself creates moments later (Bestial Wrath's Scent of Blood); here a rule edits only an aura
 // that is already there.
+// Deviation: ClassicAPI (v1.25.5, `ArmTargetTriggers`) arms the units the player's spells hit for
+// the auras the player's target-trigger talents cast (Improved Scorch's Fire Vulnerability, Shadow
+// Weaving's Shadow Vulnerability), so the player is their caster, and refreshes the player's copy
+// at each hit of a talent at a 100% chance; here those auras keep no caster and their first timing.
 
 use mlua::{Lua, Value};
 
