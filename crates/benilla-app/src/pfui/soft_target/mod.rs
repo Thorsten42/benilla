@@ -156,6 +156,7 @@ fn feed(
         &Transform,
         Option<&crate::entities::OverheadFallback>,
     )>,
+    edits: Option<Res<crate::creature_anim::UnitEdits>>,
     camera: Query<
         (&GlobalTransform, &bevy::camera::Camera),
         With<benilla_world::view::WorldCamera>,
@@ -180,6 +181,15 @@ fn feed(
     let target = selection.guid;
     let now = Instant::now();
     let (me_entity, me_guid, me_store, me_place) = me.expect("checked");
+    // `Attacking`: the unit's attack target (`[+0xc48]`) is set, read as the pass's queued edits
+    // leave it.
+    let attacking = |entity: Entity| {
+        edits
+            .as_deref()
+            .and_then(|edits| edits.attack_target(entity))
+            .is_some_and(|target| target != 0)
+    };
+    let me_attacking = attacking(me_entity);
     let me_pos = wow(me_place.translation);
     let reach_of = |guid: u64| -> Reach {
         objects.iter().find(|(_, g, ..)| g.0 == guid).map_or(
@@ -211,9 +221,7 @@ fn feed(
         let rel = relations.get();
         let me_rel = relations.unit_of(me_guid.0, me_store);
         let my_reach = me_store.0.unit_bounding_radius();
-        let me_in_combat = me_store.0.unit_flags() & UNIT_FLAG_PET_IN_COMBAT != 0
-            || me_store.0.unit_target().is_some_and(|t| t != 0)
-                && me_store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0;
+        let me_in_combat = me_store.0.unit_flags() & UNIT_FLAG_PET_IN_COMBAT != 0 || me_attacking;
         let channel = me_store.0.unit_channel_object().unwrap_or(0);
         let mut entries = Vec::new();
         for (entity, guid, store, place, fallback) in &objects {
@@ -263,8 +271,8 @@ fn feed(
                     if !dead {
                         if rel.can_attack(&me_rel, &unit) {
                             e.flags |= flag::ENEMY;
-                            let engaged = unit_flags & UNIT_FLAG_PET_IN_COMBAT != 0
-                                || store.0.unit_target().is_some_and(|t| t != 0);
+                            let engaged =
+                                unit_flags & UNIT_FLAG_PET_IN_COMBAT != 0 || attacking(entity);
                             let in_combat = unit_flags & UNIT_FLAG_IN_COMBAT != 0;
                             let locked = if settings.combat_lock == 1 {
                                 engaged || in_combat
@@ -424,12 +432,8 @@ fn feed(
         })
     };
     let mut enemy = keep_side(state.enemy, flag::ENEMY, settings.enemy_range);
-    if enemy.is_some() && enemy == target && settings.with_locked != 2 {
-        let attacking = me_store.0.unit_target().is_some_and(|t| t != 0)
-            && me_store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0;
-        if attacking {
-            enemy = None;
-        }
+    if enemy.is_some() && enemy == target && settings.with_locked != 2 && me_attacking {
+        enemy = None;
     }
     let friend = keep_side(state.friend, flag::FRIEND, settings.friend_range);
     let mut interact_now = false;
