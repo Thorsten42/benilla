@@ -747,3 +747,6 @@ mod item_use_tests;
 
 #[cfg(test)]
 mod macro_verb_tests;
+
+#[cfg(test)]
+mod surface_tests;
