@@ -582,6 +582,12 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The movement clock a relayed move is due by at its arrival (`@0x618dd2`), which only the
     // movement tick stamps, after the packets (`0x616846`).
     "::net::motion::remote::MoveTick",
+    // The update packet's field edges and aura watcher calls, which the ClassicAPI combat log
+    // reads at the packet's end as the notify pass wrote them; only that pass writes them.
+    #[cfg(feature = "pfui")]
+    "bevy_ecs::message::messages::Messages<benilla_app::net::AuraFieldsChanged>",
+    #[cfg(feature = "pfui")]
+    "bevy_ecs::message::messages::Messages<benilla_app::net::FieldChanged>",
     // What a due arrival's catch-up resolves its mover against (`0x618bb0` → `0x616cb0` →
     // `0x634040`): the collision world's trees and scale, the traces
     // it skips, the terrain's residency gate (`0x634154`) and the liquid index a water-walker's
