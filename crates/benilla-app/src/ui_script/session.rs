@@ -189,6 +189,9 @@ mod tests {
         ("pfui/soft_target/mod.rs", "state"),
         // The line-of-sight pass's clock; its verdicts are pushed whole each pass.
         ("pfui/line_of_sight.rs", "last"),
+        // What the packets said about the units' auras and who cast them, facts about the
+        // session that a reloaded interface's combat log goes on from.
+        ("pfui/combat_log.rs", "auras"),
         // A raster fact; a fresh VM re-seats its measurer on `!has_text_measurer()` anyway.
         ("ui_script/extract/mod.rs", "last_seam"),
         // The plate driver's anti-overlap scratch, cleared at the top of every run.
