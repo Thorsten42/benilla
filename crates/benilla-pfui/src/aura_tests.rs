@@ -52,10 +52,19 @@ fn crowd_control_filters_cover_indexed_and_buffered_queries_including_overflow_a
         ]),
     );
     script.run(r#"
-        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'CROWD_CONTROL').spellId==1)
+        -- A by-index getter has one range: HELPFUL unless the filter names HARMFUL alone.
+        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'CROWD_CONTROL')==nil)
+        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'!CROWD_CONTROL').spellId==4)
+        assert(C_UnitAuras.GetAuraDataByIndex('target',1).spellId==4)
+        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|HARMFUL').spellId==4)
+        assert(C_UnitAuras.GetAuraDataByIndex('target',2,'HELPFUL|HARMFUL')==nil)
+        assert(C_UnitAuras.UnitAura('target',1,'PLAYER')==nil)
+        assert(C_UnitAuras.UnitAura('target',1,'')=='Aura4')
+        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HARMFUL|!CROWD_CONTROL').spellId==3)
         assert(C_UnitAuras.GetAuraDataByIndex('target',2,'HARMFUL|CROWD_CONTROL').spellId==2)
         assert(C_UnitAuras.GetAuraDataByIndex('target',3,'HARMFUL|CROWD_CONTROL')==nil)
-        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'!HELPFUL !CROWD_CONTROL').spellId==3)
+        -- A leading `!` on a range token means nothing.
+        assert(C_UnitAuras.GetAuraDataByIndex('target',1,'!HELPFUL !CROWD_CONTROL').spellId==4)
         assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HARMFUL|PLAYER|CROWD_CONTROL|DISPELLABLE').spellId==1)
         assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HARMFUL|!PLAYER|CROWD_CONTROL').spellId==2)
         assert(C_UnitAuras.GetAuraDataByIndex('target',1,'helpful|!crowd_control').spellId==4)
