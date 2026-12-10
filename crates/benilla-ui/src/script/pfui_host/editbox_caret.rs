@@ -1,6 +1,11 @@
 //! The EditBox caret methods a ClassicAPI client backports: `SetCursorPosition(position)` and
-//! `GetCursorPosition()`, in characters from the start of the text, with `HasFocus()` and the
-//! global `GetCurrentKeyBoardFocus()`.
+//! `GetCursorPosition()`, a byte offset from the start of the text, `GetUTF8CursorPosition()`,
+//! the characters before the caret, `ClearHighlightText()`, with `HasFocus()` and the global
+//! `GetCurrentKeyBoardFocus()`.
+//!
+//! Follows ClassicAPI's `editbox/Methods.cpp`.
+// Deviation: an offset inside a UTF-8 character lands on that character's start and a negative
+// one on the start of the text, where the DLL hands the engine's setter the offset as given.
 
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
@@ -38,19 +43,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetCursorPosition",
         lua.create_function(|lua, (this, position): (Table, Value)| {
             let h = frame_handle_of(lua, &this)?;
-            let position = lua
-                .coerce_number(position)?
-                .filter(|n| n.is_finite())
-                .map_or(0, |n| n.max(0.0) as usize);
+            let Some(position) = lua.coerce_number(position)? else {
+                return Err(mlua::Error::runtime(
+                    "Usage: EditBox:SetCursorPosition(position)",
+                ));
+            };
+            // The DLL's `static_cast<int>`, then the text's bounds.
+            let byte = if position.is_finite() {
+                position.max(0.0) as usize
+            } else {
+                0
+            };
             let mut model = lua.app_data_mut::<Model>().expect("model");
             if let Some(KindState::EditBox(eb)) =
                 model.arena.frame_mut(h).map(|f| &mut f.kind_state)
             {
-                let byte = eb
-                    .text
-                    .char_indices()
-                    .nth(position)
-                    .map_or(eb.text.len(), |(byte, _)| byte);
                 eb.move_caret_to(byte, false);
             }
             Ok(())
@@ -62,11 +69,38 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model");
             Ok(match model.arena.frame(h).map(|f| &f.kind_state) {
+                Some(KindState::EditBox(eb)) => eb.cursor.min(eb.text.len()),
+                _ => 0,
+            })
+        })?,
+    )?;
+    methods.set(
+        "GetUTF8CursorPosition",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(match model.arena.frame(h).map(|f| &f.kind_state) {
                 Some(KindState::EditBox(eb)) => {
                     eb.text[..eb.cursor.min(eb.text.len())].chars().count()
                 }
                 _ => 0,
             })
+        })?,
+    )?;
+    // The selection collapses onto the caret, which stays where it is (`HighlightText(0, 0)`
+    // would take it to the start).
+    methods.set(
+        "ClearHighlightText",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            if let Some(KindState::EditBox(eb)) =
+                model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+            {
+                let caret = eb.cursor;
+                eb.move_caret_to(caret, false);
+            }
+            Ok(())
         })?,
     )
 }
