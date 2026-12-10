@@ -426,15 +426,19 @@ pub(crate) fn list(lua: &Lua, token: &str, filter: Option<&str>) -> Vec<Aura> {
         .map(str::to_ascii_uppercase)
         .collect();
     let has = |token: &str| tokens.iter().any(|s| s == token);
-    let harmful = has("HARMFUL") || !has("HELPFUL");
-    let helpful = has("HELPFUL") || !has("HARMFUL");
+    // A leading `!` on HELPFUL or HARMFUL means nothing for a range (`ParseFilter`).
+    let range = |name: &str| {
+        tokens
+            .iter()
+            .any(|s| s.strip_prefix('!').unwrap_or(s) == name)
+    };
+    let harmful = range("HARMFUL") || !range("HELPFUL");
+    let helpful = range("HELPFUL") || !range("HARMFUL");
     let mut result: Vec<_> = auras
         .iter()
         .filter(|aura| {
             let state = &aura.state;
-            if (state.helpful && (!helpful || has("!HELPFUL")))
-                || (!state.helpful && (!harmful || has("!HARMFUL")))
-            {
+            if (state.helpful && !helpful) || (!state.helpful && !harmful) {
                 return false;
             }
             let ours = aura_rank(aura, guid, &model.unit_guids, false) == 0;
@@ -578,6 +582,34 @@ fn tuple(lua: &Lua, unit: &str, aura: Option<Aura>) -> mlua::Result<MultiValue> 
     ]))
 }
 
+/// A by-index getter's filter with its one range (ClassicAPI's `ParsedFilter::Range`): HARMFUL
+/// only when the filter names it without HELPFUL, else HELPFUL, where a listing with neither
+/// takes both.
+fn ranged(filter: Option<&str>) -> String {
+    let tokens = || {
+        filter
+            .unwrap_or_default()
+            .split(['|', ' '])
+            .filter(|token| !token.is_empty())
+    };
+    let is = |token: &str, name: &str| {
+        token
+            .strip_prefix('!')
+            .unwrap_or(token)
+            .eq_ignore_ascii_case(name)
+    };
+    let names = |name: &str| tokens().any(|token| is(token, name));
+    let mut kept: Vec<&str> = if names("HARMFUL") && !names("HELPFUL") {
+        tokens().collect()
+    } else {
+        tokens().filter(|token| !is(token, "HARMFUL")).collect()
+    };
+    if !names("HARMFUL") && !names("HELPFUL") {
+        kept.push("HELPFUL");
+    }
+    kept.join("|")
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Extras::default());
     let api = lua.create_table()?;
@@ -588,7 +620,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let aura = index
                     .checked_sub(1)
                     .and_then(|index| usize::try_from(index).ok())
-                    .and_then(|index| list(lua, &unit, filter.as_deref()).get(index).cloned());
+                    .and_then(|index| {
+                        list(lua, &unit, Some(&ranged(filter.as_deref())))
+                            .get(index)
+                            .cloned()
+                    });
                 data(lua, &unit, aura)
             },
         )?,
@@ -600,7 +636,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let aura = index
                     .checked_sub(1)
                     .and_then(|index| usize::try_from(index).ok())
-                    .and_then(|index| list(lua, &unit, filter.as_deref()).get(index).cloned());
+                    .and_then(|index| {
+                        list(lua, &unit, Some(&ranged(filter.as_deref())))
+                            .get(index)
+                            .cloned()
+                    });
                 tuple(lua, &unit, aura)
             },
         )?,
