@@ -242,7 +242,6 @@ for _, methods in ipairs({editbox, slider}) do
   function methods:IsEnabled() return not flags(self).disabled end
   function methods:SetEnabled(on) if on then self:Enable() else self:Disable() end end
 end
-function editbox:ClearHighlightText() self:HighlightText(0, 0) end
 -- ClassicAPI's `editBox:HasText()`: whether the box holds any text.
 function editbox:HasText() return (self:GetText() or "") ~= "" end
 -- ClassicAPI's `slider:SetObeyStepOnDrag(obey)` / `GetObeyStepOnDrag()` (slider/Value.cpp): true
