@@ -120,23 +120,30 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(id) = units::spell_identifier(lua, input)? else {
                 return Ok(None);
             };
-            // Deviation: the DLL asks the pet's list for a spell in the pet's book; this reads the
-            // player's alone.
-            let fed = lua
-                .app_data_ref::<Runtime>()
-                .expect("spell runtime")
-                .cooldowns
-                .get(&id)
-                .copied();
-            // No row: a spell the catalog lacks.
-            let Some(fed) = fed else {
-                return Ok(None);
-            };
-            // The player's list as of this call, as the stock `GetSpellCooldown` reads it
-            // (`CooldownQuery::Spell`); the fed row where no host is lent.
-            let (start, duration, enabled) =
+            // `FindSpellbookSlot`: a spell in the pet's book alone reads the pet's list.
+            let pet = benilla_ui::script::pfui_host::pet_book_spell(lua, id);
+            let (start, duration, enabled) = if pet {
+                // `0x6e2ea0` on the pet's list; a cold spell's empty answer is no cooldown.
+                match benilla_ui::script::live::ask(lua, &CooldownQuery::PetSpell(id)) {
+                    Some(live) => live.unwrap_or((0, 0, true)),
+                    None => return Ok(None),
+                }
+            } else {
+                let fed = lua
+                    .app_data_ref::<Runtime>()
+                    .expect("spell runtime")
+                    .cooldowns
+                    .get(&id)
+                    .copied();
+                // No row: a spell the catalog lacks.
+                let Some(fed) = fed else {
+                    return Ok(None);
+                };
+                // The player's list as of this call, as the stock `GetSpellCooldown` reads it
+                // (`CooldownQuery::Spell`); the fed row where no host is lent.
                 benilla_ui::script::live::ask(lua, &CooldownQuery::Spell(id))
-                    .map_or(fed, |live| live.unwrap_or((0, 0, true)));
+                    .map_or(fed, |live| live.unwrap_or((0, 0, true)))
+            };
             let now: f64 = lua.globals().get::<mlua::Function>("GetTime")?.call(())?;
             let (start, duration) =
                 if enabled && now >= (start as f64 + f64::from(duration)) / 1000.0 {
@@ -151,7 +158,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             result.set("modRate", 1.0)?;
             // Where no host is lent, no global leg is known.
             let global = duration > 0.0
-                && benilla_ui::script::live::ask(lua, &GlobalCooldownQuery(id)).unwrap_or(false);
+                && benilla_ui::script::live::ask(lua, &GlobalCooldownQuery(id, pet))
+                    .unwrap_or(false);
             result.set("isOnGCD", global)?;
             Ok(Some(result))
         })?,
@@ -159,17 +167,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "IsSpellUsable",
         lua.create_function(|lua, input: Value| {
-            let id = units::spell_identifier(lua, input)?;
-            // Deviation: rows exist for the player's known spells only; a pet spell, which the DLL
-            // answers from the pet's power and `PetActionsUsable`, reads unusable.
-            Ok(id
-                .and_then(|id| {
-                    lua.app_data_ref::<Runtime>()
-                        .expect("spell runtime")
-                        .usable
-                        .get(&id)
-                        .copied()
-                })
+            let Some(id) = units::spell_identifier(lua, input)? else {
+                return Ok((false, false));
+            };
+            // `Compute(id, 0)`: a spell the player knows takes the player's path; one in the
+            // pet's book alone the pet's (`ComputePet`), asked at the call.
+            if benilla_ui::script::pfui_host::pet_book_spell(lua, id) {
+                return Ok(benilla_ui::script::live::ask(
+                    lua,
+                    &benilla_ui::script::pfui_host::PetSpellUsableQuery(id),
+                )
+                .unwrap_or((false, false)));
+            }
+            Ok(lua
+                .app_data_ref::<Runtime>()
+                .expect("spell runtime")
+                .usable
+                .get(&id)
+                .copied()
                 .unwrap_or((false, false)))
         })?,
     )?;
