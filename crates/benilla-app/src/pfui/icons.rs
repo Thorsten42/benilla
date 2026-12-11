@@ -13,19 +13,26 @@ pub(super) fn catalog() -> &'static Result<benilla_pfui::icons::Catalog, String>
     CATALOG.get_or_init(|| {
         let data = benilla_formats::wow_data().ok_or("no data for pfUI icon catalog")?;
         let chain = benilla_formats::open_chain(&data).map_err(|e| e.to_string())?;
-        let paths = chain.list().map_err(|e| e.to_string())?;
-        let catalog = benilla_pfui::icons::Catalog::from_paths(paths.into_iter().map(|p| p.name));
+        // The loader's archive walk: every listed name under the icon folder.
+        let catalog = benilla_pfui::icons::Catalog::from_paths(
+            chain.enumerate_archive_files("Interface\\Icons\\"),
+        );
+        // Its two disk walks: `Data\Interface\Icons\` and the install's `Interface\Icons\`,
+        // files only.
         #[cfg(not(target_arch = "wasm32"))]
         let catalog = {
-            let entries = data
-                .parent()
-                .and_then(|root| std::fs::read_dir(root.join("Interface/Icons")).ok());
-            catalog.with_loose_paths(entries.into_iter().flatten().flatten().filter_map(|entry| {
+            let folders = [Some(data.clone()), data.parent().map(Into::into)];
+            let entries = folders
+                .into_iter()
+                .flatten()
+                .filter_map(|root: std::path::PathBuf| {
+                    std::fs::read_dir(root.join("Interface/Icons")).ok()
+                })
+                .flatten()
+                .flatten();
+            catalog.with_loose_paths(entries.filter_map(|entry| {
                 entry.file_type().ok().filter(|kind| kind.is_file())?;
-                Some(format!(
-                    "Interface/Icons/{}",
-                    entry.file_name().to_string_lossy()
-                ))
+                Some(entry.file_name().to_string_lossy().into_owned())
             }))
         };
         Ok(catalog)

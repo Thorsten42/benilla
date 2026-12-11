@@ -24,6 +24,8 @@ const SECTION: &str = "TARGETING";
 /// one that has a command already, is left as it is.
 pub fn splice(mut core: Vec<Binding>) -> Vec<Binding> {
     let commands = parse(COMMANDS).expect("the layer's own commands parse");
+    // Deviation: the DLL splices whatever the file holds; a file that already names one of the
+    // commands keeps its own and gets no second copy.
     if commands
         .iter()
         .any(|c| core.iter().any(|b| b.name.eq_ignore_ascii_case(&c.name)))
