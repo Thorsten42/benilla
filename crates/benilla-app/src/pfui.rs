@@ -6,7 +6,7 @@ use bevy::prelude::*;
 pub(crate) mod area_loot;
 mod attention;
 mod bags;
-mod casts;
+pub(crate) mod casts;
 mod catalogs;
 pub(crate) mod clicks;
 mod combat_log;

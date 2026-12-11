@@ -27,7 +27,6 @@ pub(super) fn ready(
 /// A local refusal's event, `UNIT_SPELLCAST_FAILED` or `_QUIET` by its reason
 /// ([`benilla_ui::script::pfui_host::casts::refused`]).
 pub(super) fn refused(
-    script: &UiScript,
     spells: Option<&Spells>,
     spell_id: u32,
     reason: u8,
@@ -36,6 +35,6 @@ pub(super) fn refused(
     let name = def.map(|d| d.name.clone()).unwrap_or_default();
     let rank = def.and_then(|d| d.rank.clone()).unwrap_or_default();
     let (event, args) =
-        benilla_ui::script::pfui_host::casts::refused(script.lua(), spell_id, reason, name, rank);
+        benilla_ui::script::pfui_host::casts::refused(spell_id, reason, name, rank);
     super::Ready::Event(event, args)
 }
