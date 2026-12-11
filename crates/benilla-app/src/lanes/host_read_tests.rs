@@ -78,6 +78,10 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
          hold the loot target in its world tick, drained at the UI render root's tail \
          (`tick/WorldTick.cpp`), in the frame pass after the packets (`0x420d6a` after \
          `0x420d55`)"),
+    #[cfg(feature = "pfui")]
+    ("::ui_quest_log::drop_quest_events", &["ui_quest_log::QuestLog"],
+        "drops the quest log's events, run only while no in-game interface is up, so no \
+         listener exists; the records the gossip getter reads stay"),
     ("::net::motion::facing::drive_display_facing", &["Commands net::motion::spline::Spline",
         "Transform"],
         "turns the units' models toward their facing; unit movement is \
