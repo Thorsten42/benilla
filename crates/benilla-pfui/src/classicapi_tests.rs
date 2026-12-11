@@ -1,7 +1,7 @@
 //! The engine half the ClassicAPI DLL's own Lua addon (`!!!ClassicAPI`) builds on, and the
 //! FrameXML it reads: each behaviour as that addon or pfUI uses it.
 
-use benilla_ui::script::{ScriptValue, UiScript};
+use benilla_ui::script::{QuadContent, ScriptValue, TexCoords, UiScript};
 
 fn extended() -> UiScript {
     let mut script = UiScript::new().unwrap();
@@ -106,8 +106,20 @@ fn strsplit_splits_on_any_separator_character_and_caps_the_pieces() {
         assert(e1 == "a" and e2 == "" and e3 == "b")
         assert(strsplit(",", "whole", 1) == "whole")
         local t = strsplittable(":", "hello:world:banana")
-        assert(table.getn(t) == 3 and t[3] == "banana")
+        assert(table.getn(t) == 3 and t[3] == "banana" and t.n == nil)
         assert(string.split == strsplit)
+        -- `baselib/StringLib.cpp`: the count is the C cast, 1 or a negative one gives the whole
+        -- string, numbers are strings, a NUL ends a string, an empty separator never splits.
+        assert(select('#', strsplit(",", "a,b,c", -2)) == 1 and strsplit(",", "a,b", 2.9) == "a")
+        assert(select('#', strsplit(",", "a,b,c", 2.9)) == 2)
+        local n1, n2 = strsplit(".", 1.5)
+        assert(n1 == "1" and n2 == "5")
+        assert(select('#', strsplit(",", "a,b\0,c")) == 2)
+        assert(strsplit("", "a,b") == "a,b")
+        local ok, message = pcall(strsplit, nil, "a")
+        assert(not ok and message == 'Usage: strsplit("separators", str [, pieces])', message)
+        ok, message = pcall(strsplittable, ",")
+        assert(not ok and message == 'Usage: strsplittable("separators", str [, pieces])', message)
     "#,
         )
         .unwrap();
@@ -130,29 +142,42 @@ fn securecall_reports_an_error_to_the_handler_and_goes_on() {
           seen[key] = value .. extra
         end, "x")
         assert(seen[2] == "20x" and table.getn(reported) == 2)
-        assert(not pcall(securecallfunction, "notAFunction"))
+        -- `baselib/SecureCall.cpp` checks nothing: calling a non-function is reported like any
+        -- error, a string names a global for securecall only, and the method is read raw.
+        assert(select('#', securecallfunction("notAFunction")) == 0 and table.getn(reported) == 3)
+        BenillaSecureTarget = function(a) return a * 2 end
+        assert(securecall("BenillaSecureTarget", 4) == 8)
+        assert(select('#', securecall(5)) == 0 and table.getn(reported) == 4)
+        local object = setmetatable({}, {__index = {m = function() return "inherited" end}})
+        object.own = function(self, v) return self == object and v end
+        assert(securecallmethod(object, "own", 3) == 3)
+        assert(securecallmethod(object, "m") == nil and table.getn(reported) == 5)
+        assert(securecallmethod("x", "len") == nil and table.getn(reported) == 6)
+        secureexecuterange("x", nil)
+        assert(table.getn(reported) == 6)
     "#,
         )
         .unwrap();
 }
 
 #[test]
-fn ui_colors_are_built_through_the_callers_create_color() {
+fn ui_colors_are_copies_of_the_color_mixin_in_classicapis_order() {
     let script = extended();
     script
         .run(
             r#"
-        local made = 0
-        local create = CreateColor
-        CreateColor = function(r, g, b, a) made = made + 1; return create(r, g, b, a) end
         local rows = C_UIColor.GetColors()
-        assert(table.getn(rows) > 300 and made == table.getn(rows))
-        local normal
-        for _, row in ipairs(rows) do
-          if row.baseTag == "NORMAL_FONT_COLOR" then normal = row.color end
-        end
-        assert(normal.r == 1 and math.abs(normal.g - 0.8235) < 0.001 and normal.b == 0)
-        CreateColor = create
+        assert(table.getn(rows) == 331 and rows[1].baseTag == "NORMAL_FONT_COLOR")
+        local normal = rows[1].color
+        assert(getmetatable(normal) == nil and normal.GetRGB == ColorMixin.GetRGB)
+        -- 210 * (1.0f / 255.0f) in single precision.
+        assert(normal.r == 1 and normal.b == 0 and normal.a == 1)
+        assert(normal.g ~= 210 / 255 and math.abs(normal.g - 210 / 255) < 1e-7, normal.g)
+        local mixin = ColorMixin
+        ColorMixin = nil
+        local ok, message = pcall(C_UIColor.GetColors)
+        assert(not ok and message == "unable to find mixin or metatable (ColorMixin)", message)
+        ColorMixin = mixin
     "#,
         )
         .unwrap();
@@ -200,6 +225,20 @@ fn an_unknown_cvar_reads_nil_and_a_known_one_reads_as_a_boolean() {
         assert(C_CVar.GetCVarBool("noSuchCVar") == nil)
         assert(C_CVar.GetCVarBool("benillaFlag") == true and C_CVar.GetCVarBool("benillaOff") == false)
         assert(C_CVar.DoesCVarExist("benillaFlag") and not C_CVar.DoesCVarExist("noSuchCVar"))
+        assert(C_CVar.DoesCVarExist({}) == false)
+        assert(not pcall(C_CVar.GetCVarBool, nil))
+        -- `cvar/Bool.cpp`: "true", else the leading integer after one sign.
+        for text, want in pairs({["TRUE"] = true, ["-3"] = true, ["0.5"] = false, [" 1"] = false,
+            ["12abc"] = true, ["abc"] = false, [""] = false}) do
+          SetCVar("benillaFlag", text)
+          assert(C_CVar.GetCVarBool("benillaFlag") == want, text)
+        end
+        -- `cvar/Set.cpp`: true once written, nothing for an unknown name, "0" without a value.
+        assert(C_CVar.SetCVar("benillaFlag", 7) == true and GetCVar("benillaFlag") == "7")
+        assert(C_CVar.SetCVar("benillaFlag") == true and GetCVar("benillaFlag") == "0")
+        assert(select('#', C_CVar.SetCVar("noSuchCVar", 1)) == 0)
+        local ok, message = pcall(C_CVar.SetCVar, "benillaFlag", true)
+        assert(not ok and message == "bad argument #2 to `SetCVar' (Usage: local success = C_CVar.SetCVar(name [, value]))", message)
     "#,
         )
         .unwrap();
@@ -213,10 +252,26 @@ fn modified_clicks_have_the_documented_actions_and_defaults() {
             r#"
         assert(GetModifiedClick("SELFCAST") == "ALT" and GetModifiedClick("CHATLINK") == "SHIFT-BUTTON1")
         assert(GetNumModifiedClickActions() == 19 and GetModifiedClick("MOUSEOVERCAST") == "NONE")
+        -- The DLL's Bindings.xml order, not sorted.
+        assert(GetModifiedClickAction(1) == "SELFCAST" and GetModifiedClickAction(19) == "TRADESEARCHADD")
+        assert(GetModifiedClickAction(2.7) == "FOCUSCAST" and GetModifiedClickAction(20) == nil)
         SetModifiedClick("SELFCAST", "ctrl")
-        assert(GetModifiedClick("SELFCAST") == "CTRL")
-        assert(not pcall(SetModifiedClick, "NOSUCHACTION", "ALT"))
-        assert(IsModifiedClick("SELFCAST") == nil)
+        assert(GetModifiedClick("SELFCAST") == "CTRL" and GetModifiedClick("selfcast") == "CTRL")
+        -- Normal form: ALT, CTRL, SHIFT, a side named when only one is, then the button.
+        SetModifiedClick("SELFCAST", "shift-lalt-button2")
+        assert(GetModifiedClick("SELFCAST") == "LALT-SHIFT-BUTTON2", GetModifiedClick("SELFCAST"))
+        SetModifiedClick("SELFCAST", "LSHIFT-RSHIFT")
+        assert(GetModifiedClick("SELFCAST") == "SHIFT")
+        SetModifiedClick("SELFCAST")
+        assert(GetModifiedClick("SELFCAST") == "NONE")
+        local ok, message = pcall(SetModifiedClick, "SELFCAST", "ALT-Q")
+        assert(not ok and message == "SetModifiedClick(): Unknown action (SELFCAST) or binding (ALT-Q)", message)
+        ok, message = pcall(SetModifiedClick, "NOSUCHACTION")
+        assert(not ok and message == "SetModifiedClick(): Unknown action (NOSUCHACTION) or binding ((null))", message)
+        assert(not pcall(GetModifiedClick) and not pcall(GetModifiedClickAction, "x"))
+        assert(GetModifiedClick("NOSUCHACTION") == nil)
+        assert(IsModifiedClick("SELFCAST") == nil and IsModifiedClick() == nil)
+        assert(IsModifiedClick("SHIFT") == nil and IsModifiedClick("NOSUCHACTION") == nil)
     "#,
         )
         .unwrap();
@@ -234,6 +289,43 @@ fn class_names_fill_a_table_the_addon_rebuilds_the_global_with() {
         assert(LOCALIZED_CLASS_NAMES_MALE.MAGE == "Mage")
         local keep = {OTHER = 1}
         assert(FillLocalizedClassList(keep, true) == keep and keep.WARRIOR == "Warrior" and keep.OTHER == 1)
+        local ok, message = pcall(FillLocalizedClassList)
+        assert(not ok and message == "Usage: FillLocalizedClassList(table [, isFemale])", message)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_engine_globals_follow_classicapis_rules() {
+    let mut script = extended();
+    benilla_ui::script::pfui_host::units::set_known_spells(script.lua(), [8921, 16864]);
+    script
+        .run(
+            r#"
+        -- `spell/Info.cpp`: any known spell, by its truncated id.
+        assert(IsPlayerSpell(16864) == true and IsPlayerSpell(8921.6) == true)
+        assert(IsPlayerSpell(5) == false and IsPlayerSpell(-8921) == false)
+        local ok, message = pcall(IsPlayerSpell, "x")
+        assert(not ok and message == "Usage: IsPlayerSpell(spellID)", message)
+        -- `frame/SourceLocation.cpp`: each name once, without case.
+        AddSourceLocationExclude("Pools.lua")
+        AddSourceLocationExclude("POOLS.LUA")
+        ok, message = pcall(AddSourceLocationExclude, nil)
+        assert(not ok and message == "Usage: AddSourceLocationExclude(fileName)", message)
+        ticks = {}
+        local frame = CreateFrame("Frame")
+        frame:SetScript("OnUpdate", function() table.insert(ticks, { arg1, GetTickTime() }) end)
+    "#,
+        )
+        .unwrap();
+    script.tick(0.25);
+    script
+        .run(
+            r#"
+        -- `time/TickTime.cpp`: the frame's delta, what its OnUpdate scripts receive.
+        local last = ticks[table.getn(ticks)]
+        assert(last[1] == last[2] and math.abs(GetTickTime() - 0.25) < 1e-6, GetTickTime())
     "#,
         )
         .unwrap();
@@ -411,10 +503,49 @@ fn an_atlas_points_a_texture_at_its_rectangle() {
         local t = CreateFrame("Frame"):CreateTexture()
         t:SetAtlas("test-gem", true)
         assert(t:GetAtlas() == "test-gem" and t:GetWidth() == 32 and t:GetHeight() == 16)
+        -- `texture/Atlas.cpp`: an unknown name drops the atlas and leaves the texture.
         t:SetAtlas("unknown")
-        assert(t:GetAtlas() == "test-gem")
+        assert(t:GetAtlas() == nil and t:GetTexture() == "Interface\\Test\\sheet")
+        -- While an atlas shows, coordinates address the sprite.
+        t:SetAtlas("test-gem")
+        local c = { t:GetTexCoord() }
+        assert(c[1] == 0 and c[2] == 0 and c[3] == 0 and c[4] == 1 and c[7] == 1 and c[8] == 1)
+        t:SetTexCoord(1, 0, 0, 1)
+        c = { t:GetTexCoord() }
+        assert(c[1] == 1 and c[5] == 0, "the caller's flip reads back")
+        t:SetAtlas("test-gem")
+        c = { t:GetTexCoord() }
+        assert(c[1] == 1, "SetAtlas keeps the caller's corners")
+        t:SetAtlas("test-gem", false, nil, true)
+        c = { t:GetTexCoord() }
+        assert(c[1] == 0, "resetTexCoords drops them")
+        t:SetTexCoord(0, 0.5, 0, 1)
+        t:ResetTexCoord()
+        c = { t:GetTexCoord() }
+        assert(t:GetAtlas() == "test-gem" and c[5] == 1)
         t:SetTexture("Interface\\Other")
         assert(t:GetAtlas() == nil)
+        t:SetAtlas("test-gem")
+        t:SetColorTexture(1, 0, 0)
+        assert(t:GetAtlas() == nil)
+        t:SetAtlas("test-gem")
+        t:SetAtlas(nil)
+        assert(t:GetAtlas() == nil)
+        -- Registered atlases take ids from -1 down, kept on a second registration.
+        local id = C_Texture.GetAtlasID("test-gem")
+        assert(id < 0 and C_Texture.GetAtlasElementID("test-gem") == id)
+        C_Texture.RegisterAtlas("TEST-GEM", "Interface\\Test\\other", 8, 8)
+        info = C_Texture.GetAtlasInfo("test-gem")
+        assert(C_Texture.GetAtlasID("test-gem") == id and info.elementName == "TEST-GEM")
+        assert(info.leftTexCoord == 0 and info.rightTexCoord == 1 and info.bottomTexCoord == 1)
+        C_Texture.RegisterAtlas("test-gem-2", "Interface\\Test\\other", 8, 8)
+        assert(C_Texture.GetAtlasID("test-gem-2") == id - 1)
+        assert(select('#', C_Texture.GetAtlasInfo("nope")) == 0 and select('#', C_Texture.GetAtlasID(5)) == 0)
+        assert(not pcall(C_Texture.RegisterAtlas, "only-a-name"))
+        local names, seen = C_Texture.GetAtlasElements(), {}
+        for i, name in ipairs(names) do seen[name] = i end
+        assert(seen["TEST-GEM"] and seen["test-gem-2"] and seen["TEST-GEM"] < seen["test-gem-2"])
+        for i = 2, table.getn(names) do assert(string.lower(names[i - 1]) < string.lower(names[i])) end
     "#,
         )
         .unwrap();
@@ -448,7 +579,7 @@ fn a_cooldown_frame_is_the_indicator_model_with_the_modern_methods() {
 }
 
 #[test]
-fn a_cooldown_counts_down_in_retails_units_while_the_cvar_is_on() {
+fn a_cooldown_counts_down_in_retails_units() {
     let script = extended();
     script
         .run("UIParent = CreateFrame('Frame', 'UIParent')")
@@ -464,13 +595,15 @@ fn a_cooldown_counts_down_in_retails_units_while_the_cvar_is_on() {
         local function step() this = cd; cd:GetScript("OnUpdateModel")() end
         local function text() return cd.benillaCountdownText or "" end
         GetTime = function() return 102 end
+        -- No CVar gates the numbers (`frame/Cooldown.cpp`: retail's countdown reads none).
         assert(GetCVar("countdownForCooldowns") == "0")
         cd:SetCooldown(100, 10)
         step()
-        assert(text() == "" and cd.benillaCountdown == nil, text())
-        SetCVar("countdownForCooldowns", "1")
-        step()
         assert(text() == "8" and cd:GetCountdownFontString():GetText() == "8", text())
+        -- The frame's clock: modRate 0.5 counts 8 s left as 16.
+        cd:SetCooldown(100, 10, 0.5)
+        step()
+        assert(text() == "16" and cd:GetCooldownDisplayDuration() == 20000, text())
         cd:SetCooldown(100, 225)
         step()
         assert(text() == "4m", text())
@@ -586,6 +719,29 @@ fn a_cooldowns_flags_steer_its_sweep() {
         cd:SetCooldown(80, 10)
         step()
         assert(not cd:IsShown())
+        -- `frame/Cooldown.cpp`: OnCooldownDone at a sweep's end, not at a 0-duration end or a
+        -- Clear; a start of 0 starts nothing; a resume picks up where the pause stopped.
+        local done = 0
+        cd:SetScript("OnCooldownDone", function() done = done + 1 end)
+        assert(cd:HasScript("OnCooldownDone") and cd:GetScript("OnCooldownDone"))
+        cd:SetCooldown(100, 1)
+        step()
+        assert(done == 1 and not cd:IsShown(), done)
+        cd:SetCooldown(101, 10)
+        step()
+        assert(cd:IsShown())
+        cd:SetCooldown(0, 5)
+        assert(cd:IsShown() and select(2, cd:GetCooldownTimes()) == 10000, "a start of 0 starts nothing")
+        cd:SetCooldown(5, 0)
+        assert(not cd:IsShown() and done == 1, "a duration of 0 ends the sweep without the script")
+        cd:SetCooldown(101, 10)
+        cd:Pause()
+        GetTime = function() return 150 end
+        cd:Resume()
+        local start = cd:GetCooldownTimes()
+        assert(start == 149000, start)
+        assert(not pcall(cd.SetCooldown, cd, "x", 1))
+        cd:SetReverse(); assert(cd:GetReverse() == true)
     "#,
         )
         .unwrap();
@@ -659,22 +815,120 @@ fn the_version_is_the_classicapi_addons_once_it_has_loaded() {
         .unwrap();
 }
 
+/// ClassicAPI's group and animation rules (`animation/Group.cpp`, `animation/Anim.cpp`): a new
+/// animation is at order 0, an alpha with only its end set fades from 0, Finish waits for the
+/// loop's end, Play the other way turns around in place, progress steps at 30 Hz unless the group
+/// ignores the throttle, IN_OUT is the cosine curve, a hidden frame's group waits, OnStop and
+/// OnFinished say whether they were asked for, and arguments raise their usage errors.
+#[test]
+fn animation_groups_follow_classicapis_rules() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        frame = CreateFrame("Frame", "BenillaAnimFrame")
+        frame:SetAlpha(1)
+        group = frame:CreateAnimationGroup("$parentFade")
+        assert(BenillaAnimFrameFade == group and group:GetName() == "BenillaAnimFrameFade")
+        fade = group:CreateAnimation("alpha")
+        assert(fade:GetObjectType() == "Alpha" and fade:IsObjectType("animation") == 1)
+        assert(fade:GetOrder() == 0 and fade:GetParent() == group and fade:GetRegionParent() == frame)
+        fade:SetToAlpha(1); fade:SetDuration(1)
+        assert(fade:GetFromAlpha() == 0 and math.abs(fade:GetToAlpha() - 1) < 1e-9)
+        fade:SetToAlpha(0.5); assert(fade:GetToAlpha() == 127 / 255)
+        fade:SetToAlpha(1)
+        assert(group:HasScript("ONLOOP") == 1 and fade:HasScript("OnLoop") == nil)
+        assert(group:HasScript("OnEvent") == 1)
+        assert(not pcall(group.SetScript, group, "OnClick", function() end))
+        assert(not pcall(fade.SetDuration, fade, "x"))
+        assert(not pcall(group.SetLooping, group, 1) and not pcall(group.SetLooping, group, "SIDEWAYS"))
+        assert(not pcall(fade.SetSmoothing, fade, "WOBBLE"))
+        fade:SetSmoothing("in_out"); assert(fade:GetSmoothing() == "IN_OUT")
+        fade:SetSmoothing("NONE"); assert(fade:GetSmoothing() == "IN_OUT", "NONE leaves it")
+        stops, finishes = {}, {}
+        group:SetScript("OnStop", function(self, requested) table.insert(stops, tostring(requested)) end)
+        group:SetScript("OnFinished", function(self, requested) table.insert(finishes, tostring(arg1)) end)
+        group:Play()
+        assert(group:IsPlaying() and frame:GetAlpha() == 0, frame:GetAlpha())
+    "#,
+        )
+        .unwrap();
+    // Under the 30 Hz throttle a 1/60 s step moves nothing; the next one does.
+    script.tick(1.0 / 60.0);
+    script.run("assert(fade:GetProgress() == 0)").unwrap();
+    script.tick(0.25);
+    script
+        .run(
+            r#"
+        local p = fade:GetProgress()
+        local s = 0.5 - math.cos(p * math.pi) * 0.5
+        assert(math.abs(fade:GetSmoothProgress() - s) < 1e-6)
+        assert(math.abs(frame:GetAlpha() - math.floor(s * 255) / 255) < 0.01, frame:GetAlpha())
+        -- Play the other way turns around where it is.
+        group:Play(true)
+        assert(group:IsPlaying() and math.abs(group:GetElapsed() - (1 - p)) < 0.01)
+        group:Stop()
+        assert(stops[1] == "true" and frame:GetAlpha() == 1, "Stop puts the alpha back")
+        -- Finish waits for the loop's end.
+        group:SetLooping("REPEAT")
+        group:SetIgnoreFramerateThrottle(true)
+        group:Play()
+        group:Finish()
+        assert(group:IsPendingFinish() and group:IsPlaying())
+    "#,
+        )
+        .unwrap();
+    script.tick(0.5);
+    script
+        .run("assert(group:IsPlaying() and finishes[1] == nil)")
+        .unwrap();
+    script.tick(0.6);
+    script
+        .run(
+            r#"
+        assert(not group:IsPlaying() and finishes[1] == "true")
+        -- A hidden frame's group waits.
+        group:SetLooping("NONE")
+        group:Play()
+        frame:Hide()
+    "#,
+        )
+        .unwrap();
+    script.tick(0.5);
+    script
+        .run("assert(group:GetElapsed() == 0, group:GetElapsed()); frame:Show()")
+        .unwrap();
+    script.tick(0.5);
+    script
+        .run("assert(math.abs(group:GetElapsed() - 0.5) < 1e-6, group:GetElapsed())")
+        .unwrap();
+}
+
+/// A position animation moves what a frame draws, never the frame: its texture scales about
+/// its centre and follows the path, and gets its anchors back when the group ends.
 #[test]
 fn scale_and_path_animations_move_their_target_and_give_it_back() {
     let mut script = extended();
     script
         .run(
             r#"
-        parent = CreateFrame("Frame")
+        parent = CreateFrame("Frame", nil, UIParent)
+        parent:SetWidth(100); parent:SetHeight(100)
+        parent:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
         frame = CreateFrame("Frame", nil, parent)
         frame:SetWidth(10); frame:SetHeight(20)
         frame:SetPoint("CENTER", parent, "CENTER", 0, 0)
+        tex = frame:CreateTexture()
+        tex:SetAllPoints()
+        left = tex:GetLeft()
         group = frame:CreateAnimationGroup()
+        group:SetIgnoreFramerateThrottle(true)
         local zoom = group:CreateAnimation("Scale")
         zoom:SetScale(2, 2); zoom:SetDuration(1)
         local path = group:CreateAnimation("Path")
         local p1 = path:CreateControlPoint(); p1:SetOffset(10, 0)
         local p2 = path:CreateControlPoint(); p2:SetOffset(10, 10)
+        assert(p1:GetOrder() == 0 and p2:GetOrder() == 1 and path:GetMaxControlPointOrder() == 1)
         path:SetDuration(1)
         group:Play()
     "#,
@@ -684,10 +938,11 @@ fn scale_and_path_animations_move_their_target_and_give_it_back() {
     script
         .run(
             r#"
-        assert(math.abs(frame:GetWidth() - 15) < 0.01 and math.abs(frame:GetHeight() - 30) < 0.01,
-          frame:GetWidth() .. "x" .. frame:GetHeight())
-        local _, _, _, x, y = frame:GetPoint(1)
-        assert(math.abs(x - 10) < 0.01 and math.abs(y) < 0.01, x .. "," .. y)
+        assert(math.abs(frame:GetWidth() - 10) < 0.01 and math.abs(frame:GetHeight() - 20) < 0.01,
+          "the frame keeps its rect: " .. tostring(frame:GetWidth()) .. "x" .. tostring(frame:GetHeight()))
+        assert(math.abs(tex:GetWidth() - 15) < 0.01 and math.abs(tex:GetHeight() - 30) < 0.01,
+          tex:GetWidth() .. "x" .. tex:GetHeight())
+        assert(math.abs(tex:GetLeft() - (left - 2.5 + 10)) < 0.01, tex:GetLeft() .. " " .. left)
     "#,
         )
         .unwrap();
@@ -696,9 +951,8 @@ fn scale_and_path_animations_move_their_target_and_give_it_back() {
         .run(
             r#"
         assert(not group:IsPlaying())
-        assert(math.abs(frame:GetWidth() - 10) < 0.01 and math.abs(frame:GetHeight() - 20) < 0.01)
-        local _, _, _, x, y = frame:GetPoint(1)
-        assert(math.abs(x) < 0.01 and math.abs(y) < 0.01)
+        assert(math.abs(tex:GetWidth() - 10) < 0.01 and math.abs(tex:GetHeight() - 20) < 0.01)
+        assert(math.abs(tex:GetLeft() - left) < 0.01 and tex:GetNumPoints() == 2)
     "#,
         )
         .unwrap();
@@ -873,17 +1127,49 @@ fn an_incoming_resurrection_raises_once_per_token_and_only_on_a_change() {
         .unwrap();
 }
 
+/// ClassicAPI's school lockouts (`lossofcontrol/Info.cpp`): one per school, each its own
+/// SCHOOL_INTERRUPT entry; `GetSchoolLockout` ORs them and runs until the last is clear, and the
+/// list fires ADDED with the unit and its index, then one UPDATE.
 #[test]
 fn a_school_lockout_reads_as_a_school_interrupt() {
-    let script = extended();
-    super::school_lockout(script.lua(), 4, 4.0);
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("LOSS_OF_CONTROL_ADDED")
+        f:RegisterEvent("LOSS_OF_CONTROL_UPDATE")
+        f:SetScript("OnEvent", function()
+          table.insert(seen, event .. ":" .. tostring(arg1) .. ":" .. tostring(arg2))
+        end)
+        "#,
+        )
+        .unwrap();
+    super::school_lockout(script.lua(), 2, 4.0);
+    super::school_lockout(script.lua(), 4, 6.0);
+    script.tick(0.1);
     script
         .run(
             r#"
         local mask, remaining = C_LossOfControl.GetSchoolLockout()
-        assert(mask == 4 and remaining > 3.9, tostring(mask) .. " " .. tostring(remaining))
+        assert(mask == 20 and remaining > 5.8, tostring(mask) .. " " .. tostring(remaining))
         assert(C_LossOfControl.GetSchoolLockout(2) == 0)
-        assert(C_LossOfControl.GetSchoolLockout(4) == 4)
+        local only, left = C_LossOfControl.GetSchoolLockout(4)
+        assert(only == 4 and left < 4.1, tostring(left))
+        assert(C_LossOfControl.GetActiveLossOfControlDataCount() == 2)
+        local e = C_LossOfControl.GetActiveLossOfControlData(1)
+        assert(e.locType == "SCHOOL_INTERRUPT" and e.lockoutSchool == 4 and e.spellID == 0)
+        assert(e.priority == 2 and e.displayType == 1 and e.iconTexture == "")
+        assert(e.displayText == "LOSS_OF_CONTROL_DISPLAY_SCHOOL_INTERRUPT", e.displayText)
+        assert(e.duration == 4 and e.auraInstanceID == nil)
+        assert(C_LossOfControl.GetActiveLossOfControlData(0) == nil)
+        assert(C_LossOfControl.GetActiveLossOfControlData(3) == nil)
+        local ok, err = pcall(C_LossOfControl.GetActiveLossOfControlData, "x")
+        assert(not ok and string.find(err, "^bad argument #1 to `GetActiveLossOfControlData'"), err)
+        assert(table.concat(seen, ",") == "LOSS_OF_CONTROL_ADDED:player:1,"
+          .. "LOSS_OF_CONTROL_ADDED:player:2,LOSS_OF_CONTROL_UPDATE:player:nil",
+          table.concat(seen, ","))
     "#,
         )
         .unwrap();
@@ -936,7 +1222,7 @@ fn a_units_selection_type_follows_classicapis_ladder() {
         UnitExists = function() return unit ~= nil end
         UnitIsVisible = function() return unit ~= nil end
         UnitPlayerControlled = function() return unit.controlled end
-        UnitIsDead = function() return unit.dead end
+        UnitHealth = function() return unit.dead and 0 or 100 end
         UnitReaction = function() return unit.reaction end
         UnitCanAttack = function(a, b)
           if a == "player" then return unit.weAttack end
@@ -969,7 +1255,13 @@ fn a_units_selection_type_follows_classicapis_ladder() {
         unit = {reaction = 1}
         r, g, b, a = UnitSelectionColor("target")
         assert(r == 1 and g == 0 and b == 0 and a == 1)
-        assert(not pcall(UnitSelectionColor))
+        local ok, err = pcall(UnitSelectionColor)
+        assert(not ok and err == 'Usage: UnitSelectionColor("unit")', err)
+        -- A party member out of view: the no-object branch's party rung.
+        UnitIsVisible = function() return false end
+        UnitName = function() return "Other" end
+        check({party = 1}, 6, true) check({party = 1, pvp = 1}, 7, true)
+        check({party = 1, pvp = 1}, 3) check({}, 5, true)
     "#,
         )
         .unwrap();
@@ -977,20 +1269,51 @@ fn a_units_selection_type_follows_classicapis_ladder() {
 
 #[test]
 fn the_reputation_headers_expand_and_collapse_at_once() {
-    let script = extended();
+    use benilla_ui::script::{FactionEntry, ReputationState};
+    let entry = |faction_id, rep_list_id, parent_id, is_header: bool| FactionEntry {
+        faction_id,
+        rep_list_id,
+        parent_id,
+        name: format!("Faction {faction_id}"),
+        description: String::new(),
+        standing: 4000,
+        standing_id: 5,
+        bar_min: 3000,
+        bar_max: 9000,
+        visible: !is_header,
+        is_header,
+        at_war: false,
+        can_toggle_at_war: true,
+        inactive: false,
+    };
+    let mut script = extended();
+    script.set_reputation(ReputationState {
+        entries: vec![
+            entry(72, 19, 469, false),
+            entry(529, 13, 0, false),
+            entry(469, 11, 0, true),
+            entry(21, 1, 169, false),
+            entry(47, 20, 469, false),
+            entry(169, 10, 0, true),
+        ],
+        watched: None,
+    });
     script
         .run(
             r#"
-        local headers = {[1] = true, [3] = true}
-        local collapsed = {[1] = true}
-        GetNumFactions = function() return 4 end
-        GetFactionInfo = function(i) return "F", "", 0, 0, 0, 0, nil, nil, headers[i], collapsed[i] end
-        ExpandFactionHeader = function(i) collapsed[i] = nil end
-        CollapseFactionHeader = function(i) collapsed[i] = true end
-        ExpandAllFactionHeaders()
-        assert(not collapsed[1] and not collapsed[3])
+        -- The DLL calls the engine's verbs, so a hook placed after load is never called.
+        local hooked = false
+        ExpandFactionHeader = function() hooked = true end
+        CollapseFactionHeader = function() hooked = true end
+        local shown = GetNumFactions()
         CollapseAllFactionHeaders()
-        assert(collapsed[1] and collapsed[3] and not collapsed[2])
+        assert(GetNumFactions() < shown, GetNumFactions())
+        for i = 1, GetNumFactions() do
+          local _, _, _, _, _, _, _, _, header, collapsed = GetFactionInfo(i)
+          assert(not header or collapsed, i)
+        end
+        ExpandAllFactionHeaders()
+        assert(GetNumFactions() == shown and not hooked)
         local name, kind, difficulty = GetInstanceInfo()
         assert(kind == "none" and difficulty == 1)
         GetSpellInfo = function(spell)
@@ -1001,7 +1324,7 @@ fn the_reputation_headers_expand_and_collapse_at_once() {
         assert(GetSpellLink(0) == nil)
         local group = CreateFrame("Frame"):CreateAnimationGroup()
         group:SetIgnoreFramerateThrottle(true)
-        assert(group:IsIgnoringFramerateThrottle())
+        assert(group:GetIgnoreFramerateThrottle())
     "#,
         )
         .unwrap();
@@ -1052,8 +1375,10 @@ fn a_casts_unit_target_is_named_while_the_cast_runs() {
         .unwrap();
 }
 
-/// ClassicAPI 1.20's name completion over this session's whispers: the most recent first, the
-/// text before the cursor starting the name and the text after it later in the name.
+/// ClassicAPI's name completion (`autocomplete/Names.cpp`) over this session's whispers: the most
+/// recent first, the text before the cursor starting the name and the text after it later in the
+/// name, a name equal to the text first, numResults 0 none and negative all, an include mask that
+/// needs one bit, a cursor of 0 before the first character.
 #[test]
 fn autocomplete_matches_whispered_names_most_recent_first() {
     let mut script = extended();
@@ -1071,18 +1396,29 @@ fn autocomplete_matches_whispered_names_most_recent_first() {
     script
         .run(
             r#"
-      local r = C_AutoComplete.GetAutoCompleteResults("jo", 0, 0, false, 0, 0)
+      local ALL = -1
+      local r = C_AutoComplete.GetAutoCompleteResults("jo", -1, -1, false, ALL, 0)
       assert(table.getn(r) == 2 and r[1].name == "Jonas" and r[2].name == "Johnson", table.getn(r))
       assert(r[1].priority == Enum.AutoCompletePriority.Interacted and r[1].bnetID == 0)
-      local mid = C_AutoComplete.GetAutoCompleteResults("Jhn", 0, 1, false, 0, 0)
+      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("jo", 0, -1, false, ALL, 0)) == 0)
+      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("jo", 1, -1, false, ALL, 0)) == 1)
+      local mid = C_AutoComplete.GetAutoCompleteResults("Jhn", -1, 1, false, ALL, 0)
       assert(table.getn(mid) == 1 and mid[1].name == "Johnson")
-      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("mira", 0, 0, false, 0, 0)) == 0)
-      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("mira", 0, 0, true, 0, 0)) == 1)
-      local online = C_AutoComplete.GetAutoCompleteResults("", 1, 0, true, Enum.AutoCompleteEntryFlag.Online, 0)
+      -- Cursor 0: nothing before it, so "jo" may sit anywhere in a name as long as the name.
+      local ra = C_AutoComplete.GetAutoCompleteResults("ra", -1, 0, false, ALL, 0)
+      assert(table.getn(ra) == 1, table.getn(ra) .. tostring(GetCVar("autoCompleteWhenEditingFromCenter")))
+      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("mira", -1, -1, false, ALL, 0)) == 0)
+      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("mira", -1, -1, true, ALL, 0)) == 1)
+      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("mira", -1, -1, true, 0, 0)) == 0)
+      local exact = C_AutoComplete.GetAutoCompleteResults("Jonas", -1, -1, true, ALL, 0)
+      assert(exact[1].name == "Jonas")
+      local online = C_AutoComplete.GetAutoCompleteResults("", 1, -1, true, Enum.AutoCompleteEntryFlag.Online, 0)
       assert(table.getn(online) == 1 and online[1].name == "Mira")
-      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("", 0, 0, true, Enum.AutoCompleteEntryFlag.InGuild, 0)) == 0)
-      assert(C_AutoComplete.IsRecognizedName("JOHNSON") and not C_AutoComplete.IsRecognizedName("Nobody"))
-      assert(C_AutoComplete.GetAutoCompletePresenceID("Mira") == nil)
+      assert(table.getn(C_AutoComplete.GetAutoCompleteResults("", -1, -1, true, Enum.AutoCompleteEntryFlag.InGuild, 0)) == 0)
+      assert(C_AutoComplete.IsRecognizedName("JOHNSON", ALL, 0) and not C_AutoComplete.IsRecognizedName("Nobody", ALL, 0))
+      assert(not C_AutoComplete.IsRecognizedName("JOHNSON", 0, 0))
+      assert(not pcall(C_AutoComplete.IsRecognizedName, "JOHNSON"))
+      assert(C_AutoComplete.GetAutoCompletePresenceID == nil)
     "#,
         )
         .unwrap();
@@ -1141,10 +1477,16 @@ fn baselib_additions_follow_the_reference() {
         .run(
             r#"
       assert(atError == "", atError)
-      assert(string.find(locals, 'hp = 42\nwho = "Kel"\nrow = <table> {\n size = 3\n}', 1, true), locals)
-      assert(string.find(locals, 'cb = <function> defined [string "(chunk)"]:', 1, true), locals)
-      assert(not string.find(skipped, "cb =", 1, true) and string.find(skipped, "hp = 42", 1, true), skipped)
-      assert(debuglocals() == nil and GetErrorCallstackHeight() == nil)
+      assert(string.find(locals, 'hp=42\nwho="Kel"\nrow=<table>{\n size=3\n}\n', 1, true), locals)
+      assert(string.find(locals, 'cb=<function> defined ', 1, true), locals)
+      assert(not string.find(skipped, "cb=", 1, true) and string.find(skipped, "hp=42", 1, true), skipped)
+      assert(GetErrorCallstackHeight() == nil)
+      -- Any time, not only in a handler; the DLL's number, string and native forms.
+      local half, big, gap, line, native = 1.5, 1/0, -3, "one\ntwo", tostring
+      local text = debuglocals()
+      assert(string.find(text, 'half=1.500000\nbig=Infinite\ngap=-3\nline="one"\nnative=<function> defined =[C]:-1\n', 1, true), text)
+      SetErrorCallstackHeight(7.9); assert(GetErrorCallstackHeight() == 7); SetErrorCallstackHeight(nil)
+      assert(not pcall(SetErrorCallstackHeight, "x"))
       local proxy = newproxy(true)
       assert(type(proxy) == "userdata" and type(getmetatable(proxy)) == "table")
       getmetatable(proxy).__index = function(_, k) return k .. "!" end
@@ -1168,6 +1510,18 @@ fn baselib_additions_follow_the_reference() {
       assert(gsub("$name and $unknown", "%$(%w+)", { name = "Bob" }) == "Bob and $unknown")
       assert(string.gsub("aXb", "X", { X = "-" }) == "a-b")
       assert(not pcall(string.gsub, "a", "a", { a = {} }))
+      -- A back-reference keeps its capture's index; 5.1's %0 and capture-less %1; empty matches
+      -- and the count as 5.0's loop gives them; a function's nil still deletes (the engine's).
+      local r1, c1 = string.gsub("aab xyy", "(%w)%1", { a = "A", y = "Y" })
+      assert(r1 == "Ab xY" and c1 == 2, r1)
+      assert(string.gsub("abc", "%w", "<%0>") == "<a><b><c>")
+      assert(string.gsub("abc", "b", "[%1]") == "a[b]c")
+      local r2, c2 = string.gsub("abc", "x*", { })
+      assert(r2 == "abc" and c2 == 4, r2 .. c2)
+      assert(string.gsub("hello world", "o", { o = "0" }, 1) == "hell0 world")
+      assert(string.gsub("abab", "^ab", { ab = "X" }) == "Xab")
+      assert(string.gsub("a b", "%w", function() return nil end) == " ")
+      assert(not pcall(string.gsub, "abc", "(b)", "%2"))
     "#,
         )
         .unwrap();
@@ -1185,24 +1539,25 @@ fn derived_events_fire_on_change_with_their_payloads() {
       ranges, usables, glows = {}, {}, {}
       rangeAnswer = 1
       IsActionInRange = function(slot) return rangeAnswer end
-      HasAction = function(slot) return slot == 5 end
       usableAnswer = 1
-      IsUsableAction = function(slot) return usableAnswer, nil end
-      GetSpellName = function(i) if i <= 2 then return "Overpower" end end
-      GetSpellInfo = function(i, book)
-        if book == "spell" then return "Overpower", nil, nil, nil, nil, nil, nil, nil, nil, 7383 + i end
+      IsUsableAction = function(slot) if slot == 5 then return usableAnswer, nil end end
+      local book = { "Overpower", "Overpower", "Rend" }
+      C_SpellBook = C_SpellBook or {}
+      C_SpellBook.GetSpellBookItemInfo = function(i)
+        if book[i] then return { spellID = 7383 + i, name = book[i] } end
       end
-      C_Spell = C_Spell or {}
-      C_Spell.IsSpellUsable = function() return spellUsable end
+      GetSpellInfo = function(id) if id == 7384 then return "Overpower" end end
       local f = CreateFrame("Frame")
       for _, e in ipairs({ "ACTION_RANGE_CHECK_UPDATE", "ACTION_USABLE_CHANGED",
           "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" }) do f:RegisterEvent(e) end
       f:SetScript("OnEvent", function()
         if event == "ACTION_RANGE_CHECK_UPDATE" then table.insert(ranges, { arg1, arg2, arg3 })
-        elseif event == "ACTION_USABLE_CHANGED" then table.insert(usables, arg1)
+        elseif event == "ACTION_USABLE_CHANGED" then
+          table.insert(usables, { table.getn(arg1), arg1[1].slot, arg1[1].usable, arg1 })
         else table.insert(glows, { event, arg1, IsSpellOverlayed(arg1) }) end
       end)
       C_ActionBar.EnableActionRangeCheck(5, true)
+      assert(not pcall(C_ActionBar.EnableActionRangeCheck, nil, true))
     "#,
         )
         .unwrap();
@@ -1212,17 +1567,16 @@ fn derived_events_fire_on_change_with_their_payloads() {
     script.tick(0.01);
     script.run("rangeAnswer = nil").unwrap();
     script.tick(0.01);
-    script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
+    // `UsableChanged.cpp`: the stored pairs start empty, so the first refresh names the usable slot.
+    script.fire_event("ACTIONBAR_UPDATE_USABLE", vec![]);
+    script.fire_event("ACTIONBAR_UPDATE_USABLE", vec![]);
     script.run("usableAnswer = nil").unwrap();
     script.fire_event("ACTIONBAR_UPDATE_USABLE", vec![]);
-    script.fire_event(
-        "COMBAT_TEXT_UPDATE",
-        vec![
-            ScriptValue::Str("SPELL_ACTIVE".into()),
-            ScriptValue::Str("Overpower".into()),
-        ],
-    );
-    script.run("spellUsable = false").unwrap();
+    // `ActivationOverlay.cpp`: a usable reactive entry glows every book spell of its name.
+    benilla_ui::script::pfui_host::set_reactive_usable(script.lua(), vec![7384]);
+    script.fire_event("SPELL_UPDATE_USABLE", vec![]);
+    script.fire_event("SPELL_UPDATE_USABLE", vec![]);
+    benilla_ui::script::pfui_host::set_reactive_usable(script.lua(), vec![]);
     script.fire_event("SPELL_UPDATE_USABLE", vec![]);
     script
         .run(
@@ -1231,11 +1585,127 @@ fn derived_events_fire_on_change_with_their_payloads() {
       assert(ranges[1][1] == 5 and ranges[1][2] == true and ranges[1][3] == true, "on enable")
       assert(ranges[2][2] == false and ranges[2][3] == true, "out of range")
       assert(ranges[3][3] == false, "no range check")
-      assert(table.getn(usables) == 1 and usables[1][1].slot == 5 and usables[1][1].usable == false)
+      assert(table.getn(usables) == 2, table.getn(usables))
+      assert(usables[1][1] == 1 and usables[1][2] == 5 and usables[1][3] == true)
+      assert(usables[2][1] == 1 and usables[2][3] == false and usables[2][4] == usables[1][4])
       assert(table.getn(glows) == 4, table.getn(glows))
       assert(glows[1][1] == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" and glows[1][2] == 7384 and glows[1][3])
       assert(glows[2][2] == 7385 and glows[4][1] == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" and not glows[4][3])
       assert(not IsSpellOverlayed(7384) and C_SpellActivationOverlay.IsSpellOverlayed == IsSpellOverlayed)
+      assert(not pcall(IsSpellOverlayed, "x"))
+    "#,
+        )
+        .unwrap();
+}
+
+/// `unit/PolledEvent.cpp`: UNIT_IN_RANGE_UPDATE checks only the units a frame named with
+/// RegisterUnitEvent, fires on a GUID's first check and on a change, once per token naming it;
+/// `unit/SpellHaste.cpp` and `player/MountDisplay.cpp` fire from the field feeds on a change.
+#[test]
+fn polled_and_field_unit_events_follow_the_dll() {
+    use benilla_ui::script::pfui_host::{player_stats, units};
+    use benilla_ui::script::{UnitGuids, UnitState};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 7,
+        ..Default::default()
+    });
+    let unit = |guid| UnitState {
+        guid,
+        exists: true,
+        has_object: true,
+        ..Default::default()
+    };
+    units::set_unit_states(script.lua(), [(3, unit(3), 0), (7, unit(7), 0)]);
+    script
+        .run(
+            r#"
+      inRange = true
+      UnitInRange = function(u) return inRange, true end
+      seen = {}
+      local plain = CreateFrame("Frame")
+      plain:RegisterEvent("UNIT_IN_RANGE_UPDATE")
+      plain:SetScript("OnEvent", function() table.insert(seen, "plain:" .. arg1 .. ":" .. tostring(arg2)) end)
+    "#,
+        )
+        .unwrap();
+    // A plain registration names no unit, so nothing is checked.
+    script.tick(0.01);
+    script.run("assert(table.getn(seen) == 0)").unwrap();
+    script
+        .run(
+            r#"
+      local f = CreateFrame("Frame")
+      f:RegisterUnitEvent("UNIT_IN_RANGE_UPDATE", "target")
+      f:RegisterEvent("UNIT_SPELL_HASTE")
+      f:RegisterEvent("PLAYER_MOUNT_DISPLAY_CHANGED")
+      f:SetScript("OnEvent", function() table.insert(seen, event .. ":" .. tostring(arg1) .. ":" .. tostring(arg2)) end)
+    "#,
+        )
+        .unwrap();
+    script.tick(0.01);
+    script.tick(0.01);
+    script.run("inRange = false").unwrap();
+    script.tick(0.01);
+    script
+        .run(
+            r#"
+      assert(table.getn(seen) == 4, table.getn(seen))
+      assert(seen[1] == "plain:target:true" and seen[2] == "UNIT_IN_RANGE_UPDATE:target:true")
+      assert(seen[3] == "plain:target:false" and seen[4] == "UNIT_IN_RANGE_UPDATE:target:false")
+      seen = {}
+    "#,
+        )
+        .unwrap();
+    player_stats::set_cast_speeds(script.lua(), [(3, 1.0), (7, 1.0)]);
+    player_stats::set_cast_speeds(script.lua(), [(3, 1.0), (7, 0.5)]);
+    let raw = |mount| units::RawUnit {
+        health: None,
+        form: 0,
+        mount_display: mount,
+        sheath: 0,
+        auras: Vec::new(),
+        applications: Vec::new(),
+    };
+    units::set_raw_units(script.lua(), [(3, raw(0))]);
+    units::set_raw_units(script.lua(), [(3, raw(0))]);
+    units::set_raw_units(script.lua(), [(3, raw(14376))]);
+    script
+        .run(
+            r#"
+      assert(table.getn(seen) == 2, table.getn(seen))
+      assert(seen[1] == "UNIT_SPELL_HASTE:target:nil", seen[1])
+      assert(seen[2] == "PLAYER_MOUNT_DISPLAY_CHANGED:nil:nil", seen[2])
+    "#,
+        )
+        .unwrap();
+}
+
+/// `ui/Scale.cpp`: an apply of the interface scale to UIParent is followed by
+/// DISPLAY_SIZE_CHANGED and UI_SCALE_CHANGED, and the display handler's own DISPLAY_SIZE_CHANGED
+/// is dropped after the pair; `UIParent:SetScale` fires nothing.
+#[test]
+fn ui_scale_applies_fire_the_scale_pair() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+      UIParent = UIParent or CreateFrame("Frame", "UIParent")
+      seen = {}
+      local f = CreateFrame("Frame")
+      f:RegisterEvent("DISPLAY_SIZE_CHANGED"); f:RegisterEvent("UI_SCALE_CHANGED")
+      f:SetScript("OnEvent", function() table.insert(seen, event) end)
+      UIParent:SetScale(0.9)
+    "#,
+        )
+        .unwrap();
+    assert!(script.set_ui_scale(0.8));
+    script
+        .run(
+            r#"
+      assert(table.getn(seen) == 2, table.getn(seen))
+      assert(seen[1] == "DISPLAY_SIZE_CHANGED" and seen[2] == "UI_SCALE_CHANGED")
     "#,
         )
         .unwrap();
@@ -1605,11 +2075,15 @@ fn built_in_atlases_transpose_and_report_their_slices() {
     script
         .run(
             r#"
-        local tex = CreateFrame("Frame"):CreateTexture()
+        local holder = CreateFrame("Frame")
+        holder:SetWidth(40); holder:SetHeight(20)
+        holder:SetPoint("CENTER", nil, "CENTER", 0, 0)
+        local tex = holder:CreateTexture()
+        tex:SetAllPoints(holder)
         tex:SetAtlas("UI-ScrollBar-EndCap-Left")
         local ulx, uly, llx, lly, urx, ury, lrx, lry = tex:GetTexCoord()
-        assert(ulx == 0 and uly == 0 and llx == 0.484375 and lly == 0, "LL is the rect's top right")
-        assert(urx == 0 and ury == 0.109375 and lrx == 0.484375 and lry == 0.109375)
+        assert(ulx == 0 and uly == 0 and llx == 0 and lly == 1, "the sprite's own corners read back")
+        assert(urx == 1 and ury == 0 and lrx == 1 and lry == 1)
         local info = C_Texture.GetAtlasInfo("ui-damagemeters-header-bar")
         assert(info.sliceData.marginLeft == 80 and info.sliceData.marginBottom == 22)
         assert(info.sliceData.sliceMode == 0 and info.atlasID == nil, "ids stay private")
@@ -1619,6 +2093,29 @@ fn built_in_atlases_transpose_and_report_their_slices() {
     "#,
         )
         .unwrap();
+    // Drawn transposed: the sprite's left edge runs down the rect's top (UL, LL, UR, LR in file
+    // space (0, 0), (0.484375, 0), (0, 0.109375), (0.484375, 0.109375)), stored TL, TR, BR, BL.
+    let corners = script
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            QuadContent::Texture {
+                path: Some(path),
+                tex_coords: Some(TexCoords::Corners(c)),
+                ..
+            } if path.to_ascii_lowercase().contains("scrollbar") => Some(*c),
+            _ => None,
+        })
+        .expect("the atlas quad");
+    assert_eq!(
+        corners,
+        [
+            [0.0, 0.0],
+            [0.0, 0.109375],
+            [0.484375, 0.109375],
+            [0.484375, 0.0]
+        ]
+    );
 }
 
 /// ClassicAPI binds `method=` once at load and skips a name that is no function
@@ -2374,6 +2871,34 @@ fn unit_position_reads_the_hosts_position_in_stored_order() {
     });
 }
 
+/// Every Lua file of the layer names, in its leading comment, the ClassicAPI (or Nampower) file it
+/// follows, as the Rust modules do: "not read" is never a guess (FINAL.md B2).
+#[test]
+fn every_lua_file_names_the_file_it_follows() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "lua") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let named = text
+            .lines()
+            .take_while(|line| line.starts_with("--"))
+            .any(|line| {
+                line.contains("Follows ClassicAPI's") || line.contains("Follows Nampower's")
+            });
+        if !named {
+            missing.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "no \"Follows ClassicAPI's\" header: {missing:?}"
+    );
+}
+
 /// `COMPATIBILITY.md` lists every written deviation of the layer: each file that carries a
 /// `Deviation:` comment is named there (regenerate it with the plan's `tools/deviations.py`).
 #[test]
@@ -2722,4 +3247,507 @@ fn a_preview_talent_tooltip_shows_the_planned_rank() {
         )
         .unwrap();
     assert_eq!(rank, ("Rank 3/5".to_string(), "Rank 4/5".to_string()));
+}
+
+/// ClassicAPI's `Mixin`/`CreateFromMixins` (`baselib/Mixin.cpp`), `C_ColorUtil`'s text helpers
+/// (`color/Util.cpp`), `table.wipe` (`table/Wipe.cpp`) and `CallbackRegistryMixin:TriggerEvent`'s
+/// errors (`sharedxml/CallbackRegistry.cpp`).
+#[test]
+fn the_utilities_follow_classicapis_rules() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        local function fails(expected, f, ...)
+          local ok, err = pcall(f, unpack(arg, 1, arg.n))
+          assert(not ok and err == expected, tostring(err))
+        end
+        -- Mixin copies raw, every argument must be a table, and it needs one.
+        local seen = 0
+        local target = setmetatable({}, { __newindex = function() seen = seen + 1 end })
+        assert(Mixin(target, { a = 1 }, { a = 2, b = 3 }) == target)
+        assert(rawget(target, 'a') == 2 and rawget(target, 'b') == 3 and seen == 0)
+        fails('Usage: local outObject = Mixin(object, ...)', Mixin)
+        fails('Usage: local outObject = Mixin(object, ...)', Mixin, {}, 5)
+        fails('Usage: local object = CreateFromMixins(...)', CreateFromMixins, {}, 'x')
+        assert(next(CreateFromMixins()) == nil and CreateFromMixins({ x = 1 }).x == 1)
+        -- Colour codes round to the nearest byte, read raw numeric fields, alpha 1 by default.
+        assert(C_ColorUtil.GenerateTextColorCode({ r = 0.5, g = 1, b = 0 }) == 'ff80ff00')
+        assert(C_ColorUtil.GenerateTextColorCode({ r = 'x', a = 0 }) == '00000000')
+        fails('Usage: C_ColorUtil.GenerateTextColorCode(color)', C_ColorUtil.GenerateTextColorCode, 1)
+        assert(C_ColorUtil.WrapTextInColor(5, { r = 1, g = 0, b = 0 }) == '|cffff00005|r')
+        fails('Usage: C_ColorUtil.WrapTextInColor(text, color)', C_ColorUtil.WrapTextInColor, 'x')
+        assert(C_ColorUtil.WrapTextInColorCode('a\0b', 'ffffffff') == '|cffffffffa|r')
+        fails('Usage: C_ColorUtil.WrapTextInColorCode(text, colorCode)',
+          C_ColorUtil.WrapTextInColorCode, 'x')
+        fails('Usage: C_ColorUtil.ConvertRGBToHSV(r, g, b)', C_ColorUtil.ConvertRGBToHSV, 1, 2)
+        -- table.wipe keeps the table, clears raw, and inserts resume at 1.
+        local t = { 1, 2, 3, x = 4 }
+        assert(table.wipe(t) == t and next(t) == nil and table.getn(t) == 0)
+        table.insert(t, 'a')
+        assert(t[1] == 'a')
+        fails('Usage: table.wipe(table)', table.wipe, 'x')
+        -- TriggerEvent's errors carry no position.
+        local registry = CreateFromMixins(CallbackRegistryMixin)
+        registry:OnLoad()
+        registry:GenerateCallbackEvents({ 'Known' })
+        fails("CallbackRegistryMixin:TriggerEvent event 'Other' doesn't exist.",
+          registry.TriggerEvent, registry, 'Other')
+        fails("CallbackRegistryMixin:TriggerEvent 'event' requires string type.",
+          registry.TriggerEvent, registry, 3)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_modern_widgets_follow_classicapis_rules() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        local function fails(expected, f, ...)
+          local ok, err = pcall(f, unpack(arg, 1, arg.n))
+          assert(not ok and err == expected, tostring(err))
+        end
+        local f = CreateFrame('Frame', 'RulesFrame')
+        -- The engine's loose flag: no argument is the default, nil false, strings by their first
+        -- character or a word, numbers once truncated.
+        f:SetDontSavePosition()
+        assert(f:GetDontSavePosition() == 1)
+        f:SetDontSavePosition(nil)
+        assert(f:GetDontSavePosition() == nil)
+        f:SetDontSavePosition('yes')
+        assert(f:GetDontSavePosition() == 1)
+        f:SetDontSavePosition('off')
+        assert(f:GetDontSavePosition() == nil)
+        f:SetPropagateKeyboardInput('enabled')
+        assert(f:GetPropagateKeyboardInput() == true)
+        f:SetPropagateKeyboardInput(0.5)
+        assert(f:GetPropagateKeyboardInput() == false)
+        f:SetPropagateKeyboardInput('maybe')
+        assert(f:GetPropagateKeyboardInput() == false)
+        -- Required values and their usage errors.
+        fails('Usage: frame:SetClampRectInsets(left, right, top, bottom)', f.SetClampRectInsets, f, 1, 2, 3)
+        f:SetClampRectInsets('1', 2, 3, 4)
+        local l, r, t, b = f:GetClampRectInsets()
+        assert(l == 1 and r == 2 and t == 3 and b == 4)
+        fails('Usage: self:SetClipsChildren(clipsChildren)', f.SetClipsChildren, f)
+        f:SetClipsChildren(0)
+        assert(f:DoesClipChildren() == true)
+        fails('Usage: self:SetPropagateMouseMotion(propagate)', f.SetPropagateMouseMotion, f, nil)
+        f:SetPropagateMouseClicks('1')
+        assert(f:CanPropagateMouseClicks() == true and f:CanPropagateMouseMotion() == false)
+        -- Alpha gradients.
+        local usage = 'Usage: self:SetAlphaGradient(index, gradient)'
+        fails(usage, f.SetAlphaGradient, f)
+        fails('outside of expected range -2147483648 to 2147483647 - ' .. usage, f.SetAlphaGradient, f, 'x', {x = 0, y = 1})
+        fails(usage, f.SetAlphaGradient, f, 0, {x = 0})
+        assert(not f:HasAlphaGradient())
+        f:SetAlphaGradient(5, {x = 0, y = 1})
+        assert(f:HasAlphaGradient())
+        f:ClearAlphaGradient()
+        assert(not f:HasAlphaGradient())
+        -- No resolved rect: GetRect and GetBoundsRect answer nothing.
+        assert(select('#', f:GetRect()) == 0)
+        assert(select('#', f:GetBoundsRect()) == 0)
+        -- Desaturation.
+        local tex = f:CreateTexture()
+        fails('Usage: self:SetDesaturation(desaturation)', tex.SetDesaturation, tex, '0.5')
+        tex:SetDesaturation(0.5)
+        assert(tex:IsDesaturated() and tex:GetDesaturation() == 128 / 255)
+        tex:SetDesaturated(true)
+        assert(tex:GetDesaturation() == 1)
+        tex:SetDesaturation(-3)
+        assert(not tex:IsDesaturated() and tex:GetDesaturation() == 0)
+        fails('Usage: self:DesaturateHierarchy(desaturation [, excludeRoot])', f.DesaturateHierarchy, f)
+        fails('must be a finite number - Usage: self:DesaturateHierarchy(desaturation [, excludeRoot])',
+          f.DesaturateHierarchy, f, 1 / 0)
+        local child = CreateFrame('Frame', nil, f)
+        local inner = child:CreateTexture()
+        f:DesaturateHierarchy(1, true)
+        assert(not tex:IsDesaturated() and inner:IsDesaturated())
+        -- Masks.
+        local mask = f:CreateMaskTexture()
+        assert(mask:GetObjectType() == 'MaskTexture' and mask:IsObjectType('MaskTexture'))
+        fails('Sublevel must be between -8 and 7', f.CreateMaskTexture, f, nil, 'ARTWORK', nil, 8)
+        fails('Usage: self:AddMaskTexture(mask)', tex.AddMaskTexture, tex, inner)
+        tex:AddMaskTexture(mask)
+        tex:AddMaskTexture(mask)
+        assert(tex:GetNumMaskTextures() == 1 and tex:GetMaskTexture(1.5) == mask)
+        assert(tex:GetMaskTexture(0) == nil)
+        fails('Usage: local mask = self:GetMaskTexture(index)', tex.GetMaskTexture, tex)
+        fails('outside of expected range 0 to 4294967295 - Usage: local mask = self:GetMaskTexture(index)',
+          tex.GetMaskTexture, tex, -1)
+        tex:AddMaskTexture(f:CreateMaskTexture())
+        tex:AddMaskTexture(f:CreateMaskTexture())
+        fails('AddMaskTexture(): Texture already has the maximum number of mask textures (3)\nNo Lua Taint',
+          tex.AddMaskTexture, tex, f:CreateMaskTexture())
+        -- Tiles read the flag loosely.
+        tex:SetHorizTile(0)
+        assert(tex:GetHorizTile() == false)
+        -- Status bars.
+        local bar = CreateFrame('StatusBar', 'RulesBar')
+        assert(bar:GetFillStyle() == 0)
+        bar:SetFillStyle('center')
+        assert(bar:GetFillStyle() == 2)
+        fails('Usage: RulesBar:SetFillStyle(fillStyle)', bar.SetFillStyle, bar, 1.5)
+        fails('Usage: RulesBar:SetColorFill(r, g, b [, a])', bar.SetColorFill, bar, 1, 1)
+        assert(bar:GetStatusBarTexture() == nil and bar:GetStatusBarDesaturation() == 0)
+        bar:SetColorFill(1, 0, 0, 0.5)
+        assert(bar:GetStatusBarTexture() ~= nil)
+        bar:SetStatusBarDesaturated(1)
+        assert(bar:IsStatusBarDesaturated())
+        -- Font strings: the line cap is the string's own.
+        local fs = f:CreateFontString()
+        fs:SetMaxLines(2.7)
+        assert(fs:GetMaxLines() == 2)
+        fs:SetMaxLines('x')
+        assert(fs:GetMaxLines() == 0)
+        -- Buttons.
+        local button = CreateFrame('Button')
+        fails('Usage: self:RegisterForMouse([button1, ...])', button.RegisterForMouse, button, 'LeftButton')
+        button:RegisterForMouse('leftbuttondown', 'AnyUp', 'Button5Up')
+        button:SetMotionScriptsWhileDisabled()
+        assert(button:GetMotionScriptsWhileDisabled() == false)
+        -- OnEnable and OnDisable: every frame has them; an edit box runs one on every call.
+        local runs = 0
+        f:SetScript('OnEnable', function() runs = runs + 1 end)
+        assert(f:GetScript('OnEnable') ~= nil)
+        local box = CreateFrame('EditBox')
+        box:SetAutoFocus(false)
+        box:SetScript('OnEnable', function() runs = runs + 1 end)
+        box:Enable()
+        box:Enable()
+        assert(runs == 2, runs)
+        -- Portrait zoom and the tooltip's item ID.
+        local pane = CreateFrame('PlayerModel')
+        fails('Usage: SetPortraitZoom(zoom)', pane.SetPortraitZoom, pane, 'near')
+        local tip = CreateFrame('GameTooltip', 'RulesTip')
+        fails('Usage: GameTooltip:SetItemByID(itemID)', tip.SetItemByID, tip, 'x')
+        assert(tip:SetItemByID(-0.5) == nil)
+        -- The scroll offset of a message frame.
+        local smf = CreateFrame('ScrollingMessageFrame', 'RulesChat')
+        fails('Usage: RulesChat:SetScrollOffset(offset)', smf.SetScrollOffset, smf, 'top')
+        fails('Usage: RulesChat:ScrollByAmount(amount)', smf.ScrollByAmount, smf, nil)
+        assert(smf:GetMaxScrollRange() == 0)
+        smf:SetScrollOffset(5)
+        assert(smf:GetScrollOffset() == 0)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn region_points_keys_and_defaults_follow_classicapi() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        local function fails(expected, f, ...)
+          local ok, err = pcall(f, unpack(arg, 1, arg.n))
+          assert(not ok and err == expected, tostring(err))
+        end
+        local parent = CreateFrame('Frame', 'KeyParent')
+        local f = CreateFrame('Frame', nil, parent)
+        -- Points by name, any case; a name that is no point raises with the region's name.
+        f:SetPoint('TOPLEFT', parent, 'TOPLEFT', 3, 4)
+        f:SetPoint('BOTTOMRIGHT', parent, 'BOTTOMRIGHT', -1, 2)
+        local point, _, _, x, y = f:GetPointByName('topleft')
+        local function near(a, b) return math.abs(a - b) < 1e-4 end
+        assert(point == 'TOPLEFT' and near(x, 3) and near(y, 4))
+        fails('Usage: <unnamed>:GetPointByName("point")', f.GetPointByName, f, 'MIDDLE')
+        fails('Usage: <unnamed>:AdjustPointsOffset(x, y)', f.AdjustPointsOffset, f, 1)
+        f:AdjustPointsOffset(1, 1)
+        _, _, _, x, y = f:GetPointByName('BOTTOMRIGHT')
+        assert(near(x, 0) and near(y, 3))
+        f:ClearPoint('CENTER')
+        assert(f:GetNumPoints() == 2)
+        f:ClearPoint('TopLeft')
+        assert(f:GetNumPoints() == 1 and f:GetPointByName('TOPLEFT') == nil)
+        f:ClearPointsOffset()
+        _, _, _, x, y = f:GetPointByName('BOTTOMRIGHT')
+        assert(near(x, 0) and near(y, 0))
+        -- Parent keys: an upper-case key wins; SetParentKey writes through the parent.
+        assert(f:GetParentKey() == nil)
+        parent.lower = f
+        parent.Upper = f
+        assert(f:GetParentKey() == 'Upper')
+        assert(f:GetDebugName() == 'KeyParent.Upper')
+        fails('Usage: self:SetParentKey(parentKey [, clearOtherKeys])', f.SetParentKey, f, {})
+        f:SetParentKey('Child', true)
+        assert(parent.Child == f and parent.Upper == nil and parent.lower == nil)
+        f:ClearParentKey()
+        assert(parent.Child == nil and f:GetParentKey() == nil)
+        local named = CreateFrame('Frame', 'KeyNamed', parent)
+        assert(named:GetDebugName() == 'KeyNamed')
+        assert(named:GetDebugName(true) == 'KeyParent, KeyNamed')
+        -- SetToDefaults: the frame back as its class makes it, its scripts kept.
+        local ran = false
+        f:SetScript('OnShow', function() ran = true end)
+        f:SetAlpha(0.3)
+        f:SetScale(2)
+        f:SetClampRectInsets(1, 1, 1, 1)
+        f:SetMouseClickEnabled(false)
+        f:SetMouseMotionEnabled(true)
+        f:Hide()
+        f:SetToDefaults()
+        assert(f:GetAlpha() == 1 and f:GetScale() == 1 and f:IsShown())
+        assert(f:GetNumPoints() == 0)
+        local l = f:GetClampRectInsets()
+        assert(l == 0)
+        assert(not f:IsMouseEnabled() and not f:IsMouseClickEnabled())
+        assert(f:GetScript('OnShow') ~= nil)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn c_addons_resolve_their_argument_as_classicapi() {
+    use benilla_ui::script::{AddOnInfo, AddonSecurity};
+    let mut script = extended();
+    script.register_addons(
+        vec![
+            AddOnInfo {
+                name: "Alpha".into(),
+                title: Some("Alpha Title".into()),
+                notes: Some("Notes".into()),
+                interface: 11200,
+                enabled: true,
+                default_state: true,
+                optional_dependencies: vec!["Beta".into()],
+                ..Default::default()
+            },
+            AddOnInfo {
+                name: "Alpha_Options".into(),
+                interface: 11200,
+                enabled: false,
+                load_on_demand: true,
+                dependencies: vec!["Alpha".into()],
+                ..Default::default()
+            },
+            AddOnInfo {
+                name: "Beta".into(),
+                interface: 11200,
+                enabled: true,
+                security: AddonSecurity::Secure,
+                ..Default::default()
+            },
+        ],
+        None,
+        None,
+        None,
+    );
+    script.note_addon_info_reply(&[]);
+    script
+        .run(
+            r#"
+        local function fails(expected, f, ...)
+          local ok, err = pcall(f, unpack(arg, 1, arg.n))
+          assert(not ok and err == expected, tostring(err))
+        end
+        fails("bad argument #1 to `GetAddOnTitle' (Invalid index 4. AddOn index must be in the range of 1 to 3 - Usage: local title = C_AddOns.GetAddOnTitle(name))",
+          C_AddOns.GetAddOnTitle, 4)
+        fails("bad argument #1 to `GetAddOnNotes' (Usage: local notes = C_AddOns.GetAddOnNotes(name))",
+          C_AddOns.GetAddOnNotes, {})
+        -- Names match without case; the registered name comes back.
+        assert(C_AddOns.GetAddOnName('alpha') == 'Alpha' and C_AddOns.GetAddOnName(1.9) == 'Alpha')
+        assert(C_AddOns.GetAddOnTitle('Alpha') == 'Alpha Title')
+        assert(C_AddOns.GetAddOnTitle('Alpha_Options') == 'Alpha_Options')
+        assert(C_AddOns.GetAddOnTitle('Nope') == nil and C_AddOns.GetAddOnNotes('Alpha') == 'Notes')
+        assert(C_AddOns.GetAddOnSecurity('Beta') == 0 and C_AddOns.GetAddOnSecurity('Nope') == 1)
+        assert(C_AddOns.DoesAddOnExist(2) and not C_AddOns.DoesAddOnExist('Nope'))
+        assert(C_AddOns.GetAddOnInterfaceVersion('Alpha') == 11200)
+        assert(C_AddOns.GetAddOnInterfaceVersion('Nope') == 0)
+        assert(C_AddOns.GetAddOnOptionalDependencies('Alpha') == 'Beta')
+        assert(C_AddOns.GetAddOnDependencies('Alpha_Options') == 'Alpha')
+        assert(select('#', C_AddOns.GetAddOnDependencies('Nope')) == 0)
+        assert(C_AddOns.IsAddOnLoadOnDemand('Alpha_Options') and not C_AddOns.IsAddOnLoadOnDemand('Nope'))
+        assert(C_AddOns.IsAddOnDefaultEnabled('Alpha') and not C_AddOns.IsAddOnDefaultEnabled('Beta'))
+        -- The info of an unknown name.
+        local name, title, notes, loadable, reason, security = C_AddOns.GetAddOnInfo('Nope')
+        assert(name == 'Nope' and title == nil and notes == nil and loadable == false)
+        assert(reason == 'MISSING' and security == 'INSECURE')
+        name, title, _, loadable, reason, security = C_AddOns.GetAddOnInfo('alpha')
+        assert(name == 'alpha' and title == 'Alpha Title' and security == 'INSECURE', tostring(reason))
+        -- The load check: a disabled addon is refused by 1.12's check before DEMAND_LOADED.
+        loadable, reason = C_AddOns.IsAddOnLoadable('Alpha_Options')
+        assert(not loadable and reason == 'DISABLED', tostring(reason))
+        fails("bad argument #2 to `IsAddOnLoadable' (Usage: local loadable, reason = C_AddOns.IsAddOnLoadable(name [, character, demandLoaded]))",
+          C_AddOns.IsAddOnLoadable, 'Alpha', {})
+        -- Enable state.
+        assert(C_AddOns.GetAddOnEnableState('Alpha') == 2 and C_AddOns.GetAddOnEnableState('Alpha_Options') == 0)
+        assert(C_AddOns.GetAddOnEnableState('Nope') == 0)
+        fails('DisableAddOn(): Cannot disable a Secure AddOn', C_AddOns.DisableAddOn, 'Beta')
+        -- The group: Alpha_Options belongs to Alpha, which it depends on.
+        assert(C_AddOns.GetAddOnMetadata('Alpha_Options', 'Group') == 'Alpha')
+        assert(C_AddOns.GetAddOnMetadata('Beta', 'group') == 'Beta')
+        assert(C_AddOns.GetAddOnMetadata('Nope', 'Group') == nil)
+        fails("bad argument #2 to `GetAddOnMetadata' (Usage: local value = C_AddOns.GetAddOnMetadata(name, variable))",
+          C_AddOns.GetAddOnMetadata, 'Alpha', nil)
+        -- The version check takes any value but nil, by its truth.
+        fails("bad argument #1 to `SetAddonVersionCheck' (Usage: C_AddOns.SetAddonVersionCheck(enabled))",
+          C_AddOns.SetAddonVersionCheck)
+        assert(C_AddOns.IsAddonVersionCheckEnabled())
+        RegisterCVar('checkAddonVersion', '1')
+        C_AddOns.SetAddonVersionCheck(false)
+        assert(not C_AddOns.IsAddonVersionCheckEnabled())
+        C_AddOns.SetAddonVersionCheck(0)
+        assert(C_AddOns.IsAddonVersionCheckEnabled())
+    "#,
+        )
+        .unwrap();
+}
+
+/// ClassicAPI's bag search and `C_Container.GetContainerItemInfo` (`container/Search.cpp`,
+/// `container/ItemInfo.cpp`): the search matches a name, a subclass's short name (never a melee
+/// weapon's or a cloak's) and an equip slot's name, folded; an uncached item matches; the
+/// record's fields are nil while it is not cached; `GetItemIconByID` asks for nothing it can't
+/// answer and reads an `item:` string as written.
+#[test]
+fn the_bag_search_and_slot_info_follow_classicapi() {
+    use benilla_ui::script::pfui_host::items::{self, Instance};
+    use benilla_ui::script::ItemTemplateView;
+    let mut script = extended();
+    let template =
+        |name: &str, short: &str, sub_flags: u32, inv: u32, sell: u32| ItemTemplateView {
+            name: name.into(),
+            quality: 2,
+            inventory_type: inv,
+            sub_class_display: Some(short.into()),
+            sub_class_flags: sub_flags,
+            sell_price: sell,
+            flags: 4,
+            icon: Some(format!("Interface\\Icons\\{name}")),
+            ..Default::default()
+        };
+    script.set_item_template(100, template("Shortsword", "Sword", 1, 13, 5));
+    script.set_item_template(101, template("Linen Vest", "Cloth", 0, 5, 0));
+    script.set_item_template(102, template("Linen Cloak", "Cloth", 0, 16, 1));
+    let instance = |guid, item_id, name: Option<&str>| Instance {
+        guid,
+        item_id,
+        count: 1,
+        uses: 0,
+        bound: item_id == 101,
+        name: name.map(Into::into),
+    };
+    items::set_instances(
+        script.lua(),
+        [
+            (
+                (0, 1),
+                instance(0x4000_0000_0000_0001, 100, Some("Shortsword")),
+            ),
+            (
+                (0, 2),
+                instance(0x4000_0000_0000_0002, 101, Some("Linen Vest of the Bear")),
+            ),
+            (
+                (0, 3),
+                instance(0x4000_0000_0000_0003, 102, Some("Linen Cloak")),
+            ),
+            ((0, 4), instance(0x4000_0000_0000_0004, 999, None)),
+        ],
+    );
+    script
+        .run(
+            r#"
+        INVTYPE_WEAPON, INVTYPE_CHEST, INVTYPE_CLOAK = "One-Hand", "Chest", "Back"
+        local fired = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("INVENTORY_SEARCH_UPDATE")
+        f:SetScript("OnEvent", function() fired = fired + 1 end)
+        local function hidden(slot) return C_Container.GetContainerItemInfo(0, slot).isFiltered end
+        assert(not hidden(1) and not hidden(2))
+        C_Container.SetItemSearch("CLOTH")
+        assert(fired == 1)
+        C_Container.SetItemSearch("cloth")
+        assert(fired == 1, "the same folded text fires nothing")
+        assert(hidden(1) and not hidden(2) and hidden(3) and not hidden(4))
+        C_Container.SetItemSearch("sword")
+        assert(not hidden(1), "the name matches")
+        C_Container.SetItemSearch("one-hand")
+        assert(not hidden(1))
+        C_Container.SetItemSearch("bear")
+        assert(hidden(1) and not hidden(2), "the random suffix is part of the name")
+        C_Container.SetItemSearch("")
+        assert(fired == 5 and not hidden(1) and not hidden(3))
+        assert(not pcall(C_Container.SetItemSearch, nil))
+
+        local info = C_Container.GetContainerItemInfo(0, 2)
+        assert(info.itemID == 101 and info.isBound == true and info.quality == 2)
+        assert(info.iconFileID == "Interface\\Icons\\Linen Vest" and info.hasLoot == true)
+        assert(info.hasNoValue == true and info.itemName == "Linen Vest of the Bear")
+        local uncached = C_Container.GetContainerItemInfo(0, 4)
+        assert(uncached.itemID == 999 and uncached.quality == nil and uncached.iconFileID == nil)
+        assert(uncached.itemName == nil and uncached.isBound == false and uncached.hasNoValue == false)
+        assert(C_Container.GetContainerItemInfo(0, 9) == nil)
+        local buf = C_Container.GetContainerItemInfo(0, 2, {})
+        assert(C_Container.GetContainerItemInfo(0, 4, buf) == buf and buf.itemName == nil)
+        local ok, err = pcall(C_Container.GetContainerItemInfo, "x", 1)
+        assert(not ok and err == "Usage: C_Container.GetContainerItemInfo(containerIndex, slotIndex)")
+        local inSet, list = C_Container.GetContainerItemEquipmentSetInfo(0, 1)
+        assert(inSet == false and list == nil)
+
+        assert(C_Item.GetItemIconByID(100) == "Interface\\Icons\\Shortsword")
+        assert(C_Item.GetItemIconByID("item:101:0:0") == "Interface\\Icons\\Linen Vest")
+        assert(C_Item.GetItemIconByID("ITEM:101") == nil, "the prefix is read as written")
+        assert(C_Item.GetItemIconByID("100") == "Interface\\Icons\\Shortsword")
+        assert(C_Item.GetItemIconByID(0) == nil and C_Item.GetItemIconByID(999) == nil)
+        assert(GetItemIcon("100") == "Interface\\Icons\\Shortsword" and GetItemIcon(-3) == nil)
+        "#,
+        )
+        .unwrap();
+}
+
+/// ClassicAPI's `CopyToClipboard` (`clipboard/Copy.cpp`), `GetClickFrame` (`frame/ClickFrame.cpp`),
+/// and `CancelSpellByName` (`spell/Cancel.cpp`).
+#[test]
+fn clipboard_click_frame_and_cancel_by_name_follow_classicapi() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        local n = CopyToClipboard("|cffff0000red|r |Hitem:1|h[Link]|h a||b", 1)
+        assert(n == 14, n)
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        crate::take_clipboard(&script).as_deref(),
+        Some("red [Link] a|b")
+    );
+    script.run("C_Spell = {}").unwrap();
+    benilla_ui::script::pfui_host::auras::install_spell_cancel(script.lua()).unwrap();
+    script
+        .run(
+            r#"
+        assert(CopyToClipboard(12) == 2)
+        assert(not pcall(CopyToClipboard) and not pcall(CopyToClipboard, {}))
+        local ok, err = pcall(GetClickFrame)
+        assert(not ok and err == 'Usage: GetClickFrame("name")', err)
+        local button = CreateFrame("Button", "ClickByName")
+        assert(GetClickFrame("ClickByName") == button)
+        local numbered = CreateFrame("Frame", "42")
+        assert(GetClickFrame(42) == numbered)
+        Impostor = { GetName = function() return "Impostor" end }
+        assert(GetClickFrame("Impostor") == nil and GetClickFrame({}) == nil)
+        C_UnitAuras.GetAuraDataByIndex = function(unit, i, filter)
+          if unit ~= "player" then return end
+          if filter == "HELPFUL" and i == 1 then return { spellId = 10 } end
+          if filter == "HARMFUL" and i == 1 then return { spellId = 20 } end
+        end
+        GetSpellInfo = function(id)
+          if id == 10 then return "Power Word: Fortitude" end
+          if id == 20 then return "Curse" end
+        end
+        CancelSpellByName("power word: fortitude(Rank 6)")
+        CancelSpellByName("Curse (Rank 1)")
+        CancelSpellByName("Nothing") CancelSpellByName("") CancelSpellByName({})
+        "#,
+        )
+        .unwrap();
+    assert_eq!(script.take_cancel_aura_requests(), vec![10, 20]);
 }
