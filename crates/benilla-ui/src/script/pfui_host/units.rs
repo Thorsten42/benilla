@@ -91,6 +91,23 @@ pub fn player_raw(lua: &Lua) -> Option<RawUnit> {
     lua.app_data_ref::<Metadata>()?.raw.get(&player).cloned()
 }
 
+/// The active player's form byte (`UNIT_FIELD_BYTES_1` byte 2) as it stands at the call, as
+/// ClassicAPI's `ReadCurrentForm` reads the descriptor; `None` with no active player held.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerFormQuery;
+
+impl crate::script::live::LiveQuery for PlayerFormQuery {
+    type Answer = Option<u8>;
+}
+
+/// The active player's form byte: the host's, else the feed's copy.
+pub(crate) fn player_form(lua: &Lua) -> Option<u8> {
+    match ask(lua, &PlayerFormQuery) {
+        Some(form) => form,
+        None => player_raw(lua).map(|unit| unit.form),
+    }
+}
+
 /// The units the feed reported whose name `matches`, for a search by name.
 pub(crate) fn named_units(lua: &Lua, matches: impl Fn(&str) -> bool) -> Vec<u64> {
     lua.app_data_ref::<Metadata>()
@@ -904,15 +921,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set(
         "GetShapeshiftFormID",
-        lua.create_function(|lua, ()| {
-            let player = lua
-                .app_data_ref::<Model>()
-                .expect("model")
-                .unit_guids
-                .player;
-            let metadata = lua.app_data_ref::<Metadata>().expect("unit metadata");
-            Ok(metadata.raw.get(&player).map_or(0, |unit| unit.form))
-        })?,
+        lua.create_function(|lua, ()| Ok(player_form(lua).unwrap_or(0)))?,
     )?;
     // ClassicAPI's `IsSwimming()` (`unit/State.cpp`): the player's `MOVEFLAG_SWIMMING` (0x200000).
     lua.globals().set(
