@@ -1,26 +1,19 @@
--- Re-anchor an owned tooltip without clearing it. The owner is the last SetOwner's frame; the
--- six owner-relative modes take the offset, and the mode SetOwner recorded is left as it was.
-local methods = ...
+-- `GameTooltip:GetOwner()` and `SetAnchorType(type [, x [, y]])`. The owner is the last
+-- SetOwner's frame while it still owns the tooltip (a hide drops it in the engine). SetAnchorType
+-- is the second half of SetOwner, in the host: the offsets stored, the type only with an owner
+-- (an unknown name is ANCHOR_LEFT), then the engine's anchor apply.
+-- Follows ClassicAPI's `tooltip/Owner.cpp` and `tooltip/Layout.cpp`.
+local methods, bridge = ...
 local owners = setmetatable({}, { __mode = 'k' })
 local setOwner = methods.SetOwner
 function methods:SetOwner(owner, ...)
   owners[self] = owner
   return setOwner(self, owner, ...)
 end
--- The owner while it still owns the tooltip: a hide drops it in the engine.
 function methods:GetOwner()
+  if type(self) ~= 'table' then error('Usage: GameTooltip:GetOwner()', 0) end
   local owner = owners[self]
   if owner and self:IsOwned(owner) then return owner end
+  return nil
 end
-local points = {
-  ANCHOR_RIGHT = { 'BOTTOMLEFT', 'TOPRIGHT' }, ANCHOR_LEFT = { 'BOTTOMRIGHT', 'TOPLEFT' },
-  ANCHOR_TOPRIGHT = { 'BOTTOMRIGHT', 'TOPRIGHT' }, ANCHOR_TOPLEFT = { 'BOTTOMLEFT', 'TOPLEFT' },
-  ANCHOR_BOTTOMRIGHT = { 'TOPLEFT', 'BOTTOMRIGHT' }, ANCHOR_BOTTOMLEFT = { 'TOPRIGHT', 'BOTTOMLEFT' },
-}
-function methods:SetAnchorType(anchor, x, y)
-  local owner = owners[self]
-  local pair = type(anchor) == 'string' and points[anchor:upper()]
-  if not owner or not pair then return end
-  self:ClearAllPoints()
-  self:SetPoint(pair[1], owner, pair[2], x or 0, y or 0)
-end
+methods.SetAnchorType = bridge.set_anchor_type
