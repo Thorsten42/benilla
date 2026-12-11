@@ -1150,8 +1150,52 @@ struct Walk<'a> {
     getter: bool,
 }
 
+impl ActionWalk<'_, '_> {
+    /// [`benilla_ui::script::pfui_host::PetSpellUsableQuery`]'s answer: the pet-book leg of the
+    /// usable compute ([`pet_book_state`]) for `spell`, read off the pet and the player now.
+    #[cfg(feature = "pfui")]
+    fn pet_spell_usable(&self, spell: u32) -> (bool, bool) {
+        let (Some(spells), Some(bar)) = (self.spells.as_deref(), self.pet_bar.as_deref()) else {
+            return (false, false);
+        };
+        let Some(d) = spells.catalog.get(spell) else {
+            return (false, false);
+        };
+        let me = self.objects.player().and_then(|e| self.views.get(e).ok());
+        let guid = bar.spells.pet_guid;
+        let pet = self.views.by_guid(guid, self.objects.store(guid));
+        let held =
+            crate::ui_pet::pet_actions_usable(bar, self.targeting.context().self_guid, me, pet);
+        let (spell_mods, _, skill_lines) = &self.cast_state;
+        let now = Instant::now();
+        let st = pet_book_state(PetBookLeg {
+            d,
+            spell,
+            player: me,
+            pet: pet.filter(|_| held),
+            skills: crate::spell::PlayerSkills {
+                lines: skill_lines.as_deref().map(|s| &s.catalog),
+                spells: Some(&spells.catalog),
+                items: Some(&self.items),
+            },
+            mods: spell_mods,
+            cooldowns: &bar.cooldowns,
+            now,
+            anchor: now,
+            ui_now: 0.0,
+        });
+        (st.usable, st.not_enough_mana)
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for ActionStates<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(|q: &benilla_ui::script::pfui_host::PetSpellUsableQuery| {
+            Some(self.walk.pet_spell_usable(q.0))
+        }) {
+            return true;
+        }
         ask.answer(|q: &ActionStateNow| Some(self.state_now(q)))
             || ask.answer(|q: &ActionUsableNow| Some(self.usable_now(q.0)))
             || ask.answer(|q: &ActionTextureNow| Some(self.texture_now(q.0)))

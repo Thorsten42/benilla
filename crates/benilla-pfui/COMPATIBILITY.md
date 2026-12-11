@@ -93,8 +93,6 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / spell** (`crates/benilla-pfui/src/spell.rs`): the DLL's `iconID` is the display icon (Attack's and an auto-repeat spell's weapon, a placeholder recipe's product); this is the spell's own.
 - **pfui / spell** (`crates/benilla-pfui/src/spell.rs`): the recipe is tested through its first use spell, where ClassicAPI walks all five of the item's spells.
 - **pfui / legacy** (`crates/benilla-pfui/src/spell/legacy.rs`): the DLL returns the display icon (Attack's and an auto-repeat spell's weapon, a placeholder recipe's product); this is the spell's own.
-- **pfui / spell_runtime** (`crates/benilla-pfui/src/spell_runtime.rs`): the DLL asks the pet's list for a spell in the pet's book; this reads the player's alone.
-- **pfui / spell_runtime** (`crates/benilla-pfui/src/spell_runtime.rs`): rows exist for the player's known spells only; a pet spell, which the DLL answers from the pet's power and `PetActionsUsable`, reads unusable.
 - **pfui / swing_range** (`crates/benilla-pfui/src/swing_range.rs`): the answer is this frame's evaluation, not one made at the call, so a target changed earlier in the same frame reads the old target's range.
 - **pfui / trade_link** (`crates/benilla-pfui/src/trade_link.rs`): the DLL maps the opener to its line through the row for the linker's race and class from the name cache; this takes the opener's first row (profession rows carry no masks).
 - **pfui / trade_link** (`crates/benilla-pfui/src/trade_link.rs`): the DLL names the spell the window was cast with; this takes the highest known opener of the open line or craft type. Every rank maps to the same line.
