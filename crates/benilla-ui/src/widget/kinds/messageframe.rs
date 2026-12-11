@@ -28,6 +28,10 @@ pub struct MessageLine {
     pub rows: u16,
     /// Hash of the text, font, height and wrap width `rows` was measured at; 0 is unmeasured.
     pub rows_key: u64,
+    /// The ClassicAPI layer's name for the line, which its `GetMessageInfo` keeps the line's
+    /// extra arguments under: unique in its frame, 0 on a plain MessageFrame.
+    #[cfg(feature = "pfui")]
+    pub serial: u64,
 }
 
 /// A `CSimpleMessageScrollFrame`'s runtime state (ctor `0x787670`): a drop-oldest ring of lines,
@@ -86,6 +90,9 @@ pub struct ScrollingMessageState {
     /// Relayouts that moved the anchor since the binding last fired `OnMessageScrollChanged` for
     /// them (`0x78877a`, `0x788a89`-`0x788aad`).
     pub scroll_changes: u32,
+    /// The last [`MessageLine::serial`] given.
+    #[cfg(feature = "pfui")]
+    pub next_serial: u64,
 }
 
 impl Default for ScrollingMessageState {
@@ -110,6 +117,8 @@ impl Default for ScrollingMessageState {
             laid_font: None,
             laid_rect: None,
             scroll_changes: 0,
+            #[cfg(feature = "pfui")]
+            next_serial: 0,
         }
     }
 }
@@ -414,7 +423,26 @@ impl ScrollingMessageState {
             topmost += limit;
         }
         let overwrites_topmost = self.write_pos == topmost;
-        self.lines.push_back(MessageLine {
+        let line = self.new_line(text, color, id);
+        self.lines.push_back(line);
+        while self.lines.len() > self.max_lines {
+            self.lines.pop_front();
+        }
+        if self.at_bottom {
+            self.layout(self.write_pos, viewport);
+        } else if overwrites_topmost {
+            self.step_down(viewport);
+        }
+    }
+
+    /// The record `StoreLine` writes (`0x788150`): the text clipped, the colour dword, shown, and
+    /// the frame's two times.
+    fn new_line(&mut self, text: String, color: crate::color::Rgba8, id: u32) -> MessageLine {
+        #[cfg(feature = "pfui")]
+        {
+            self.next_serial += 1;
+        }
+        MessageLine {
             text: clip_line(text, self.line_bytes),
             id,
             color: [color.r, color.g, color.b],
@@ -424,15 +452,48 @@ impl ScrollingMessageState {
             shown: true,
             rows: 1,
             rows_key: 0,
-        });
-        while self.lines.len() > self.max_lines {
-            self.lines.pop_front();
+            #[cfg(feature = "pfui")]
+            serial: self.next_serial,
         }
-        if self.at_bottom {
-            self.layout(self.write_pos, viewport);
-        } else if overwrites_topmost {
-            self.step_down(viewport);
+    }
+
+    /// ClassicAPI's `BackFillMessage`: a line written as the oldest, id 0, into a ring that is
+    /// not full (`false` when it is). The ring is turned so the records hold the lines oldest
+    /// first from slot 0, the write position the newest; the anchor moves with the line it
+    /// held. A shown frame whose lines do not reach the oldest keeps its layout; any other is
+    /// laid out again, at the new write position at the bottom, else at the moved anchor.
+    #[cfg(feature = "pfui")]
+    pub fn back_fill(
+        &mut self,
+        text: String,
+        color: crate::color::Rgba8,
+        viewport: impl Into<Viewport>,
+    ) -> bool {
+        let viewport = viewport.into();
+        if self.max_lines == 0 || self.lines.len() >= self.max_lines {
+            return false;
         }
+        let held = self.lines.len();
+        let anchored = self.index_of(self.anchor);
+        let off_screen = held > 0 && viewport.visible && !self.at_top;
+        let line = self.new_line(text, color, 0);
+        self.lines.push_front(line);
+        self.lines_gen = self.lines_gen.wrapping_add(1);
+        self.write_pos = held as i32;
+        if let Some(index) = anchored {
+            self.anchor = index as i32 + 1;
+        }
+        if off_screen {
+            self.links_dirty = true;
+            return true;
+        }
+        let at = if self.at_bottom {
+            self.write_pos
+        } else {
+            self.anchor
+        };
+        self.layout(at, viewport);
+        true
     }
 
     /// `SetMaxLines(n)` (`0x787dd0`): free every line, then the count 0, the limit, lines shown 0,
@@ -813,6 +874,8 @@ impl MessageFrameState {
             shown: true,
             rows: 1,
             rows_key: 0,
+            #[cfg(feature = "pfui")]
+            serial: 0,
         });
     }
 
