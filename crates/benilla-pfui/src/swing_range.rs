@@ -15,13 +15,21 @@ struct Ranges {
     enabled: [bool; 3],
 }
 
-fn index(swing_type: Value) -> Option<usize> {
-    match swing_type {
-        Value::Integer(n) => usize::try_from(n).ok(),
-        Value::Number(n) if n.fract() == 0.0 && n >= 0.0 => Some(n as usize),
-        _ => None,
-    }
-    .filter(|i| *i < 3)
+/// The swing type as `ToNumber` truncates it; a value that is no number (a numeric string is one)
+/// raises `usage`. `None` outside 0..=2.
+fn index(swing_type: &Value, usage: &str) -> mlua::Result<Option<usize>> {
+    let n = match swing_type {
+        Value::Integer(n) => *n as f64,
+        Value::Number(n) => *n,
+        Value::String(s) => s
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .ok_or_else(|| mlua::Error::runtime(usage))?,
+        _ => return Err(mlua::Error::runtime(usage)),
+    };
+    let n = n as i32;
+    Ok((0..3).contains(&n).then_some(n as usize))
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -30,7 +38,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "EnableRangeCheck",
         lua.create_function(|lua, (swing_type, enable): (Value, Value)| {
-            if let (Some(i), Some(mut ranges)) = (index(swing_type), lua.app_data_mut::<Ranges>()) {
+            let i = index(
+                &swing_type,
+                "Usage: C_SwingTimer.EnableRangeCheck(swingType, enable)",
+            )?;
+            if let (Some(i), Some(mut ranges)) = (i, lua.app_data_mut::<Ranges>()) {
                 ranges.enabled[i] = !matches!(enable, Value::Nil | Value::Boolean(false));
             }
             Ok(())
@@ -39,7 +51,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "IsTargetWithinSwingRange",
         lua.create_function(|lua, swing_type: Value| {
-            Ok(index(swing_type).and_then(|i| lua.app_data_ref::<Ranges>().and_then(|r| r.now[i])))
+            let i = index(
+                &swing_type,
+                "Usage: C_SwingTimer.IsTargetWithinSwingRange(swingType)",
+            )?;
+            // Deviation: the answer is this frame's evaluation, not one made at the call, so a
+            // target changed earlier in the same frame reads the old target's range.
+            Ok(i.and_then(|i| lua.app_data_ref::<Ranges>().and_then(|r| r.now[i])))
         })?,
     )?;
     lua.globals().set("C_SwingTimer", api)
