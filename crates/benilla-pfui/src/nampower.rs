@@ -134,19 +134,31 @@ pub fn take_disenchant_asks(lua: &Lua) -> Vec<(String, bool)> {
         .unwrap_or_default()
 }
 
-/// Nampower's `DisenchantAll(itemIdOrName | quality, [includeSoulbound])` -> 1: queue a run of
-/// Disenchant over the matching bag items; the host runs it. A filter that is neither a number nor
-/// a string raises the DLL's usage text, and a player without Disenchant (13262) its "You do not
-/// have the Disenchant spell"; `includeSoulbound` counts when it is a nonzero number.
+/// The names `DisenchantAll` resolved, lowercased, and their item IDs: Nampower's
+/// `itemNameToIdCache`, which answers a name before the bags are searched.
+#[derive(Default)]
+struct NameCache(std::collections::HashMap<String, u32>);
+
+/// Nampower's `DisenchantAll(itemIdOrName | quality, [includeSoulbound])` (`player_scripts.cpp`):
+/// a filter neither number nor string raises the usage, a player without Disenchant (13262) "You
+/// do not have the Disenchant spell". A number is an item ID; a string with any of the tokens
+/// `greens`, `blues`, `purples` between `|` (any case, untrimmed) is a quality set; another
+/// string is an item name, its ID from the cache or a carried item, and a name nothing carries
+/// returns 0 and starts nothing. `includeSoulbound` counts when it is a nonzero number. The run
+/// goes to the host as an ID or the quality text.
+/// Deviation: returns 1 once a run starts; the first step runs at the host's next frame, where
+/// Nampower returns whether its first cast went out.
 fn install_disenchant_all(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(DisenchantAsks::default());
+    lua.set_app_data(NameCache::default());
     lua.globals().set(
         "DisenchantAll",
         lua.create_function(|lua, (filter, soulbound): (Value, Value)| {
-            let filter = match &filter {
-                Value::Integer(n) => n.to_string(),
-                Value::Number(n) => (*n as i64).to_string(),
-                Value::String(s) => s.to_str()?.to_string(),
+            // `lua_isnumber` takes a numeric string too.
+            let number = lua.coerce_number(filter.clone()).ok().flatten();
+            let text = match (&filter, number) {
+                (Value::Integer(_) | Value::Number(_), _) | (Value::String(_), Some(_)) => None,
+                (Value::String(s), None) => Some(s.to_str()?.to_string()),
                 _ => {
                     return Err(mlua::Error::runtime(
                         "Usage: DisenchantAll(itemIdOrName, [includeSoulbound]) or \
@@ -167,19 +179,42 @@ fn install_disenchant_all(lua: &Lua) -> mlua::Result<()> {
             if !knows {
                 return Err(mlua::Error::runtime("You do not have the Disenchant spell"));
             }
-            // `lua_isnumber` takes a numeric string too.
-            let include_soulbound = match soulbound {
-                Value::Integer(n) => n != 0,
-                Value::Number(n) => n != 0.0,
-                Value::String(s) => s
-                    .to_str()
-                    .ok()
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    .is_some_and(|n| n != 0.0),
-                _ => false,
+            let ask = match (number, text) {
+                (Some(n), _) => (n as u32).to_string(),
+                (None, Some(text)) => {
+                    let quality = text.split('|').any(|token| {
+                        ["greens", "blues", "purples"]
+                            .iter()
+                            .any(|word| token.eq_ignore_ascii_case(word))
+                    });
+                    if quality {
+                        text
+                    } else {
+                        let key = text.to_lowercase();
+                        let cached = lua
+                            .app_data_ref::<NameCache>()
+                            .and_then(|cache| cache.0.get(&key).copied());
+                        let id = match cached.or_else(|| {
+                            benilla_ui::script::pfui_host::items::carried_id_by_name(lua, &text)
+                        }) {
+                            Some(id) => id,
+                            None => return Ok(0),
+                        };
+                        if let Some(mut cache) = lua.app_data_mut::<NameCache>() {
+                            cache.0.insert(key, id);
+                        }
+                        id.to_string()
+                    }
+                }
+                (None, None) => unreachable!("a number or a string"),
             };
+            let include_soulbound = lua
+                .coerce_number(soulbound)
+                .ok()
+                .flatten()
+                .is_some_and(|n| n != 0.0);
             if let Some(mut asks) = lua.app_data_mut::<DisenchantAsks>() {
-                asks.0.push((filter, include_soulbound));
+                asks.0.push((ask, include_soulbound));
             }
             Ok(1)
         })?,
