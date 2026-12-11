@@ -1,7 +1,11 @@
 //! Additional unit metadata belongs to the extension, separate from the stock token resolver.
 //!
-//! Follows ClassicAPI's `unit/Power.cpp`, `unit/Flags.cpp`, `combatlog/BossCreatures.cpp`.
+//! Follows ClassicAPI's `unit/Power.cpp`, `unit/Flags.cpp`, `unit/Range.cpp`, `unit/Identity.cpp`,
+//! `unit/CreatureType.cpp`, `unit/Pet.cpp`, `unit/SubName.cpp`, `unit/State.cpp`, `unit/Sheath.cpp`,
+//! `unit/ShapeshiftForm.cpp`, `spell/Info.cpp`, `group/Info.cpp`, `combatlog/BossCreatures.cpp`.
 
+use super::unit_position::{UnitCombatReachQuery, UnitPositionQuery};
+use crate::script::live::ask;
 use crate::script::{Model, UnitState};
 use mlua::{Lua, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -701,22 +705,78 @@ fn unit_power(
     })
 }
 
+/// A unit-token argument as `lua_isstring` takes it (a number reads as its text), else `usage`.
+fn token_arg(value: &Value, usage: &'static str) -> mlua::Result<String> {
+    match value {
+        Value::String(text) => Ok(text.to_string_lossy()),
+        Value::Integer(n) => Ok(n.to_string()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => Err(mlua::Error::runtime(usage)),
+    }
+}
+
+/// `Spell::Lookup::FindSpellbookSlot`: the spell's 1-based slot in the player's book, else the
+/// pet's, and whether it is the pet's.
+fn book_slot(lua: &Lua, spell: i32) -> Option<(usize, bool)> {
+    let spell = u32::try_from(spell).ok().filter(|id| *id > 0)?;
+    let (spells, pets) = (super::player_book(lua), super::pet_book(lua));
+    let found = [(&spells.slots, false), (&pets.slots, true)]
+        .into_iter()
+        .find_map(|(slots, pet)| {
+            slots
+                .iter()
+                .position(|slot| slot.spell_id == spell)
+                .map(|i| (i + 1, pet))
+        });
+    found
+}
+
+/// `Group::Roster::IsGroupUnit`: in a party or raid, the player, a member or one of their pets.
+fn group_unit(model: &Model, guid: u64) -> bool {
+    guid != 0
+        && (!model.party.members.is_empty() || !model.party.raid.is_empty())
+        && focus::group_member_or_pet(model, guid)
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // ClassicAPI's `UnitInRange(unit)`: within 40 yards of the player, and whether a position
-    // check ran; a token with no unit, the player or a unit with no reach answers false, false.
+    // ClassicAPI's `UnitInRange(unit)` (`unit/Range.cpp`): for a group member or pet only (else
+    // false, false), within 40 yards plus both units' combat reach of the player, measured in 3D;
+    // a member out of view is checked and out of range (false, true).
+    // Deviation: measured from the player, where the DLL measures from the active mover (a
+    // mind-controlled unit while one is held); the layer has no active-mover feed.
     lua.globals().set(
         "UnitInRange",
-        lua.create_function(|lua, unit: String| {
-            let Some(guid) = guid(lua, &unit)? else {
+        lua.create_function(|lua, unit: Value| {
+            let token = token_arg(
+                &unit,
+                "Usage: local inRange, checkedRange = UnitInRange(unit)",
+            )?;
+            let Some(guid) = guid(lua, &token)? else {
                 return Ok((false, false));
             };
-            let model = lua.app_data_ref::<Model>().expect("model");
-            if guid == model.unit_guids.player {
+            let player = lua
+                .app_data_ref::<Model>()
+                .expect("model")
+                .unit_guids
+                .player;
+            let group = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                group_unit(&model, guid)
+            };
+            if player == 0 || !group {
                 return Ok((false, false));
             }
-            Ok(crate::script::inspect::reach_of(lua, &model, guid)
-                .filter(|reach| reach.dist_sq.is_finite())
-                .map_or((false, false), |reach| (reach.dist_sq <= 40.0 * 40.0, true)))
+            let held = |guid| {
+                let reach = ask(lua, &UnitCombatReachQuery(guid)).flatten()?;
+                let (position, _) = ask(lua, &UnitPositionQuery(guid)).flatten()?;
+                Some((position, reach))
+            };
+            let (Some((at, reach)), Some((from, own))) = (held(guid), held(player)) else {
+                return Ok((false, true));
+            };
+            let range = 40.0 + own + reach;
+            let squared: f32 = (0..3).map(|i| (at[i] - from[i]).powi(2)).sum();
+            Ok((squared <= range * range, true))
         })?,
     )?;
     // ClassicAPI's `C_InstanceEncounter` (`combatlog/BossCreatures.cpp`): the creature IDs an addon
@@ -785,45 +845,61 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     lua.globals().set("C_InstanceEncounter", encounter)?;
-    // ClassicAPI's `UnitDistanceSquared(unit)` (`unit/Range.cpp`): the raw squared distance from
-    // the player, no reach added, and whether a position was read; the player is (0, true), a
-    // unit with no position (0, false), always a number.
+    // ClassicAPI's `UnitDistanceSquared(unit)` (`unit/Range.cpp`): the squared distance from the
+    // player over the ground (x and y alone), rounded to a whole number, and whether it was
+    // checked. A group member out of view reads its party-stats position, unless that names
+    // another map; the player and a group unit are checked even when nothing was measured.
+    // Deviation: measured from the player, not the active mover (see `UnitInRange`).
     lua.globals().set(
         "UnitDistanceSquared",
         lua.create_function(|lua, unit: Value| {
-            let Value::String(unit) = unit else {
-                return Err(mlua::Error::runtime("Usage: UnitDistanceSquared(\"unit\")"));
+            let token = token_arg(
+                &unit,
+                "Usage: local distance, checkedDistance = UnitDistanceSquared(unit)",
+            )?;
+            let guid = guid(lua, &token)?.unwrap_or(0);
+            let (player, group) = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                (model.unit_guids.player, group_unit(&model, guid))
             };
-            let Some(guid) = guid(lua, &unit.to_string_lossy())? else {
+            let Some((from, here)) = (player != 0)
+                .then(|| ask(lua, &UnitPositionQuery(player)).flatten())
+                .flatten()
+            else {
                 return Ok((0.0, false));
             };
-            let model = lua.app_data_ref::<Model>().expect("model");
-            if guid == model.unit_guids.player {
-                return Ok((0.0, true));
-            }
-            Ok(crate::script::inspect::reach_of(lua, &model, guid)
-                .filter(|reach| reach.dist_sq.is_finite())
-                .map_or((0.0, false), |reach| (reach.dist_sq, true)))
+            let measured = (guid != 0)
+                .then(|| ask(lua, &UnitPositionQuery(guid)).flatten())
+                .flatten()
+                .filter(|(_, map)| {
+                    // A record's map is compared; a unit in view is where it is.
+                    ask(lua, &UnitCombatReachQuery(guid)).flatten().is_some()
+                        || map.zip(here).is_none_or(|(map, here)| map == here)
+                })
+                .map(|(at, _)| ((at[0] - from[0]).powi(2) + (at[1] - from[1]).powi(2)).round());
+            Ok(match measured {
+                Some(squared) => (f64::from(squared), true),
+                None => (0.0, guid != 0 && (guid == player || group)),
+            })
         })?,
     )?;
     // The inverse of GetSpellName(slot, bookType); the player's book answers before the pet's.
+    // `spell/Info.cpp`: a number (truncated), else the usage; nothing when neither book holds it.
     lua.globals().set(
         "FindSpellBookSlotByID",
         lua.create_function(|lua, id: Value| {
-            let Some(id) = lua
-                .coerce_number(id)?
-                .filter(|n| n.fract() == 0.0 && *n >= 1.0 && *n <= f64::from(u32::MAX))
-                .map(|n| n as u32)
-            else {
-                return Ok((None, None));
-            };
-            let (spells, pets) = (super::player_book(lua), super::pet_book(lua));
-            for (book, slots) in [("spell", &spells.slots), ("pet", &pets.slots)] {
-                if let Some(slot) = slots.iter().position(|slot| slot.spell_id == id) {
-                    return Ok((Some(slot + 1), Some(book)));
-                }
-            }
-            Ok((None, None))
+            let id = crate::script::binding_abi::number_arg(
+                lua,
+                id,
+                "Usage: FindSpellBookSlotByID(spellID)",
+            )?;
+            Ok(match book_slot(lua, id) {
+                Some((slot, pet)) => mlua::MultiValue::from_vec(vec![
+                    Value::Integer(slot as i64),
+                    Value::String(lua.create_string(if pet { "pet" } else { "spell" })?),
+                ]),
+                None => mlua::MultiValue::new(),
+            })
         })?,
     )?;
     lua.globals().set(
@@ -861,12 +937,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(player_raw(lua).is_some_and(|unit| unit.mount_display != 0))
         })?,
     )?;
-    // vmangos Player.h: PLAYER_FLAGS_AFK=0x2 and PLAYER_FLAGS_DND=0x4. Read the
-    // actual player descriptor; a creature or an unresolved token has neither state.
-    for (name, mask) in [("UnitIsAFK", 0x2), ("UnitIsDND", 0x4)] {
+    // ClassicAPI's `unit/Flags.cpp`: `PLAYER_FLAGS` AFK (0x2) and DND (0x4) of a player object;
+    // a creature or an unresolved token has neither; a token that is no string raises the usage.
+    for (name, mask, usage) in [
+        ("UnitIsAFK", 0x2, "Usage: UnitIsAFK(\"unit\")"),
+        ("UnitIsDND", 0x4, "Usage: UnitIsDND(\"unit\")"),
+    ] {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, token: String| {
+            lua.create_function(move |lua, token: Value| {
+                let token = token_arg(&token, usage)?;
                 let state = guid(lua, &token)?.and_then(|guid| focus::state(lua, guid));
                 Ok(state.is_some_and(|state| state.is_player && state.player_flags & mask != 0))
             })?,
@@ -878,29 +958,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         restored_focus_pending: retained_focus.is_some(),
         ..Default::default()
     });
+    // ClassicAPI's `unit/Identity.cpp`: a GUID string, `0x` and 8 or 16 hex digits (`Guid::Parse`),
+    // else nothing; a value that is no string raises the usage.
     lua.globals().set(
         "UnitTokenFromGUID",
         lua.create_function(|lua, text: Value| {
-            let Value::String(text) = text else {
-                return Ok(None);
-            };
-            let text = text.to_string_lossy();
-            let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) else {
-                return Ok(None);
-            };
-            Ok((hex.len() == 16)
-                .then(|| u64::from_str_radix(hex, 16).ok())
-                .flatten()
-                .and_then(|guid| token_from_guid(lua, guid)))
+            let text = token_arg(&text, "Usage: UnitTokenFromGUID(\"unitGUID\")")?;
+            let guid = text
+                .strip_prefix("0x")
+                .or_else(|| text.strip_prefix("0X"))
+                .filter(|hex| {
+                    matches!(hex.len(), 8 | 16) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                .filter(|guid| *guid != 0);
+            let token = guid.and_then(|guid| token_from_guid(lua, guid));
+            Ok(match token {
+                Some(token) => {
+                    mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(token)?)])
+                }
+                None => mlua::MultiValue::new(),
+            })
         })?,
     )?;
+    // ClassicAPI's `unit/CreatureType.cpp` (a string, else the usage; nothing for no type) and
+    // `unit/Pet.cpp`'s `UnitCreatedBySpell` (anything else than a string is no unit: nil).
     for (name, creature_type) in [("UnitCreatureTypeID", true), ("UnitCreatedBySpell", false)] {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, token: String| {
+            lua.create_function(move |lua, token: Value| {
+                let token = match token_arg(&token, "Usage: UnitCreatureTypeID(\"unit\")") {
+                    Ok(token) => token,
+                    Err(error) if creature_type => return Err(error),
+                    Err(_) => return Ok(mlua::MultiValue::from_vec(vec![Value::Nil])),
+                };
                 let guid = super::auras::unit_guid(lua, &token);
                 let metadata = lua.app_data_ref::<Metadata>().expect("unit metadata");
-                Ok(guid
+                let value = guid
                     .and_then(|guid| metadata.traits.get(&guid))
                     .map(|traits| {
                         if creature_type {
@@ -909,34 +1003,53 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                             traits.created_by_spell
                         }
                     })
-                    .filter(|value| *value != 0))
+                    .filter(|value| *value != 0)
+                    .map(|value| Value::Integer(i64::from(value)));
+                Ok(match (value, creature_type) {
+                    (Some(value), _) => mlua::MultiValue::from_vec(vec![value]),
+                    (None, true) => mlua::MultiValue::new(),
+                    (None, false) => mlua::MultiValue::from_vec(vec![Value::Nil]),
+                })
             })?,
         )?;
     }
-    for (name, minion) in [("UnitIsFeignDeath", false), ("UnitIsMinion", true)] {
-        lua.globals().set(
-            name,
-            lua.create_function(move |lua, token: String| {
-                let state =
-                    super::auras::unit_guid(lua, &token).and_then(|guid| focus::state(lua, guid));
-                Ok(state.is_some_and(|state| {
-                    if minion {
-                        !state.is_player
-                            && (state.player_controlled
-                                || (state.owner != 0 && state.owner >> 48 == 0))
-                    } else {
-                        state.flags & 0x2000_0000 != 0
-                    }
-                }))
-            })?,
-        )?;
-    }
+    // ClassicAPI's `unit/Flags.cpp` `UnitIsFeignDeath`: `UNIT_DYNAMIC_FLAGS` dead (0x20), the bit
+    // the server sets for a feign; a value that is no string raises the usage.
+    lua.globals().set(
+        "UnitIsFeignDeath",
+        lua.create_function(|lua, token: Value| {
+            let token = token_arg(&token, "Usage: UnitIsFeignDeath(\"unit\")")?;
+            let state =
+                super::auras::unit_guid(lua, &token).and_then(|guid| focus::state(lua, guid));
+            Ok(state.is_some_and(|state| state.dynamic_flags & 0x20 != 0))
+        })?,
+    )?;
+    // ClassicAPI's `unit/Pet.cpp` `UnitIsMinion`: the owner is a player, or the unit is
+    // player-controlled and no player itself; false for anything but a string.
+    // Deviation: the owner is the feed's one owner field (the summoner, else the charmer, else the
+    // creator, as the stock `UnitPlayerOrPetInParty` reads it); the DLL's `OwnerGuid` reads the
+    // charmer, else the creator, so a unit a player summoned without creating it counts here only.
+    lua.globals().set(
+        "UnitIsMinion",
+        lua.create_function(|lua, token: Value| {
+            let Value::String(token) = token else {
+                return Ok(false);
+            };
+            let state = super::auras::unit_guid(lua, &token.to_string_lossy())
+                .and_then(|guid| focus::state(lua, guid));
+            Ok(state.is_some_and(|state| {
+                let player_guid = |guid: u64| guid != 0 && guid >> 48 == 0;
+                player_guid(state.owner) || (state.player_controlled && !state.is_player)
+            }))
+        })?,
+    )?;
+    // ClassicAPI's addon (`Util/PlayerUtil.lua`): `UnitGUID("player")`.
     lua.globals().set(
         "GetPlayerGuid",
         lua.create_function(|lua, ()| {
-            Ok(super::auras::unit_guid(lua, "player")
-                .filter(|guid| *guid != 0)
-                .map(|guid| format!("0x{guid:016X}")))
+            lua.globals()
+                .get::<mlua::Function>("UnitGUID")?
+                .call::<Value>("player")
         })?,
     )?;
     lua.globals().set(
@@ -963,15 +1076,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
         })?,
     )?;
+    // `spell/Info.cpp`: a number, else the usage; known when the first book holding the spell
+    // (the player's before the pet's) is the one asked for.
     lua.globals().set(
         "IsSpellKnown",
-        lua.create_function(|lua, (spell, pet): (u32, Option<bool>)| {
-            let slots = if pet == Some(true) {
-                super::pet_book(lua).slots
-            } else {
-                super::player_book(lua).slots
-            };
-            Ok(spell != 0 && slots.iter().any(|slot| slot.spell_id == spell))
+        lua.create_function(|lua, (spell, pet): (Value, Value)| {
+            let spell = crate::script::binding_abi::number_arg(
+                lua,
+                spell,
+                "Usage: IsSpellKnown(spellID, [isPet])",
+            )?;
+            let pet = !matches!(pet, Value::Nil | Value::Boolean(false));
+            Ok(book_slot(lua, spell).is_some_and(|(_, in_pet)| in_pet == pet))
         })?,
     )?;
     for (name, raid_only) in [("IsInGroup", false), ("IsInRaid", true)] {
@@ -983,43 +1099,73 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // ClassicAPI's `unit/SubName.cpp`: the creature record's subname; nothing for a player, no
+    // record or an empty one; a value that is no string raises the usage.
     lua.globals().set(
         "UnitSubName",
-        lua.create_function(|lua, token: String| {
+        lua.create_function(|lua, token: Value| {
+            let token = token_arg(&token, "Usage: UnitSubName(\"unit\")")?;
             let guid = super::auras::unit_guid(lua, &token);
-            Ok(guid
+            let title = guid
                 .and_then(|guid| focus::state(lua, guid))
                 .and_then(|state| {
                     (!state.is_player)
                         .then_some(state.subtitle)
                         .flatten()
                         .filter(|title| !title.is_empty())
-                }))
+                });
+            Ok(match title {
+                Some(title) => {
+                    mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(&title)?)])
+                }
+                None => mlua::MultiValue::new(),
+            })
         })?,
     )?;
     focus::install(lua)?;
-    for (name, maximum) in [("UnitPower", false), ("UnitPowerMax", true)] {
+    // `unit/Power.cpp`'s `ReadArgs`: a string token; the type nil (the display power) or a number
+    // whose low byte is below 30; `unmodified` by truth; anything else raises the usage.
+    for (name, maximum, usage) in [
+        (
+            "UnitPower",
+            false,
+            "Usage: local power = UnitPower(unitToken [, powerType, unmodified])",
+        ),
+        (
+            "UnitPowerMax",
+            true,
+            "Usage: local maxPower = UnitPowerMax(unitToken [, powerType, unmodified])",
+        ),
+    ] {
         lua.globals().set(
             name,
-            lua.create_function(
-                move |lua, (token, kind, raw): (String, Option<i64>, Option<bool>)| {
-                    unit_power(lua, &token, kind, raw == Some(true), maximum)
-                },
-            )?,
+            lua.create_function(move |lua, (token, kind, raw): (Value, Value, Value)| {
+                let token = token_arg(&token, usage)?;
+                let kind = match kind {
+                    Value::Nil => None,
+                    kind => {
+                        let low = crate::script::binding_abi::number_arg(lua, kind, usage)? as u8;
+                        if low >= 30 {
+                            return Err(mlua::Error::runtime(usage));
+                        }
+                        Some(i64::from(low))
+                    }
+                };
+                let raw = !matches!(raw, Value::Nil | Value::Boolean(false));
+                unit_power(lua, &token, kind, raw, maximum)
+            })?,
         )?;
     }
+    // ClassicAPI's addon (`Util/PlayerUtil.lua`): `guid == GetPlayerGuid()`, a GUID string
+    // compared as Lua compares it (a token is no GUID; nil matches nil before the world).
     lua.globals().set(
         "IsPlayerGuid",
-        lua.create_function(|lua, token: Option<String>| {
-            let guid = token
-                .as_deref()
-                .and_then(|token| super::auras::unit_guid(lua, token));
-            let player = lua
-                .app_data_ref::<Model>()
-                .expect("model")
-                .unit_guids
-                .player;
-            Ok(player != 0 && guid == Some(player))
+        lua.create_function(|lua, guid: Value| {
+            let player: Value = lua
+                .globals()
+                .get::<mlua::Function>("GetPlayerGuid")?
+                .call(())?;
+            Ok(guid == player)
         })?,
     )
 }
