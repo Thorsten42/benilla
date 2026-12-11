@@ -3,6 +3,7 @@
 //! Follows ClassicAPI's `item/Durability.cpp`, `mail/InboxItemLink.cpp`, `mail/SendMailItemLink.cpp`,
 //! `item/scrape/AuctionSellID.cpp`.
 
+use crate::script::binding_abi::{number_arg, string_arg};
 use crate::script::{action, Model};
 use mlua::{Lua, MultiValue, Value};
 
@@ -10,7 +11,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let globals = lua.globals();
     globals.set(
         "GetActionInfo",
-        lua.create_function(|lua, slot: i64| {
+        lua.create_function(|lua, slot: Value| {
+            let slot = number_arg(lua, slot, "Usage: GetActionInfo(slot)")?;
             let model = lua.app_data_ref::<Model>().expect("model");
             let action = u32::try_from(slot)
                 .ok()
@@ -22,13 +24,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let (kind, id, subtype) = match action.kind & 0xf0 {
                 action::ACTION_KIND_SPELL => ("spell", Some(action.action), Some("spell")),
                 action::ACTION_KIND_ITEM => ("item", Some(action.action), None),
-                action::ACTION_KIND_MACRO => {
-                    // The host stores macro payloads as 1-based slots, not client hash IDs.
-                    if model.macros.get(action.action as usize).is_some() {
-                        ("macro", Some(action.action), None)
-                    } else {
-                        ("item", None, None)
-                    }
+                // The host stores macro payloads as 1-based slots, not client hash IDs; a button
+                // whose macro is gone answers nothing.
+                action::ACTION_KIND_MACRO if model.macros.get(action.action as usize).is_some() => {
+                    ("macro", Some(action.action), None)
                 }
                 _ => return Ok(MultiValue::new()),
             };
@@ -42,7 +41,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     globals.set(
         "GetInventoryItemID",
-        lua.create_function(|lua, (token, slot): (String, i64)| {
+        lua.create_function(|lua, (token, slot): (Value, Value)| {
+            const USAGE: &str = "Usage: GetInventoryItemID(unit, slot)";
+            let token = string_arg(lua, token, USAGE)?;
+            let slot = number_arg(lua, slot, USAGE)?;
             let model = lua.app_data_ref::<Model>().expect("model");
             let player = crate::script::unit::guid_of(lua, &model, "player")?;
             let resolved = crate::script::unit::guid_of(lua, &model, &token)
@@ -55,6 +57,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             Ok(usize::try_from(slot)
                 .ok()
+                .filter(|slot| *slot >= 1)
                 .and_then(|slot| super::inv_slot(lua, &model, token, slot))
                 .map(|slot| slot.item_id)
                 .filter(|id| *id != 0))
@@ -62,7 +65,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     globals.set(
         "GetInventoryItemDurability",
-        lua.create_function(|lua, slot: i64| {
+        lua.create_function(|lua, slot: Value| {
+            let slot = number_arg(lua, slot, "Usage: GetInventoryItemDurability(invSlot)")?;
             let model = lua.app_data_ref::<Model>().expect("model");
             let durability = (1..=19)
                 .contains(&slot)
@@ -83,7 +87,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // to repair or outside the nineteen equipment slots.
     globals.set(
         "GetInventoryItemRepairCost",
-        lua.create_function(|lua, slot: i64| {
+        lua.create_function(|lua, slot: Value| {
+            let slot = number_arg(lua, slot, "Usage: GetInventoryItemRepairCost(invSlot)")?;
             let model = lua.app_data_ref::<Model>().expect("model");
             Ok(if (1..=19).contains(&slot) {
                 model.inv_repair_cost(lua, slot as usize)
@@ -92,29 +97,38 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })
         })?,
     )?;
-    // The inbox row's item as the basic entry link the stock builder writes, with its entry.
+    // The inbox row's item as the basic entry link the stock builder writes, with its entry;
+    // nothing for no row, no item or an attachment other than 1.
     globals.set(
         "GetInboxItemLink",
-        lua.create_function(|lua, (index, attachment): (i64, Option<i64>)| {
+        lua.create_function(|lua, (index, attachment): (Value, Value)| {
+            let index = number_arg(
+                lua,
+                index,
+                "Usage: GetInboxItemLink(messageIndex[, attachmentIndex])",
+            )?;
+            if !attachment_is_first(lua, attachment)? {
+                return Ok(MultiValue::new());
+            }
             let model = lua.app_data_ref::<Model>().expect("model");
             let row = usize::try_from(index)
                 .ok()
                 .and_then(|index| index.checked_sub(1))
-                .filter(|_| attachment.is_none_or(|n| n == 1))
                 .and_then(|index| model.mail.as_ref()?.inbox.get(index))
                 .filter(|row| row.item_id != 0);
             let Some((row, name)) = row.and_then(|row| Some((row, row.item_name.as_deref()?)))
             else {
-                return Ok((None, None));
+                return Ok(MultiValue::new());
             };
-            Ok((
-                Some(crate::script::item_stats::item_link(
-                    row.item_id,
-                    name,
-                    row.item_quality.unwrap_or(1),
-                )),
-                Some(row.item_id),
-            ))
+            let link = crate::script::item_stats::item_link(
+                row.item_id,
+                name,
+                row.item_quality.unwrap_or(1),
+            );
+            Ok(MultiValue::from_vec(vec![
+                Value::String(lua.create_string(link)?),
+                Value::Integer(i64::from(row.item_id)),
+            ]))
         })?,
     )?;
     globals.set(
@@ -143,22 +157,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .filter(|id| *id != 0))
         })?,
     )?;
-    // The attached item is still the carried instance, so its own link is returned.
+    // The attached item is still the carried instance, so its own link is returned; nothing for
+    // no item or an attachment other than 1.
     globals.set(
         "GetSendMailItemLink",
-        lua.create_function(|lua, attachment: Option<i64>| {
+        lua.create_function(|lua, attachment: Value| {
+            if !attachment_is_first(lua, attachment)? {
+                return Ok(MultiValue::new());
+            }
             let model = lua.app_data_ref::<Model>().expect("model");
-            let item = model
+            let Some((link, id)) = model
                 .mail_send_item
                 .as_ref()
-                .filter(|_| attachment.is_none_or(|n| n == 1));
-            Ok(
-                match item.and_then(|item| Some((item.link.clone()?, item.item_id))) {
-                    Some((link, id)) => (Some(link), Some(id)),
-                    None => (None, None),
-                },
-            )
+                .and_then(|item| Some((item.link.clone()?, item.item_id)))
+            else {
+                return Ok(MultiValue::new());
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::String(lua.create_string(link)?),
+                Value::Integer(i64::from(id)),
+            ]))
         })?,
     )?;
     Ok(())
+}
+
+/// The mail calls' optional attachment index: read only when it is a number (a numeric string
+/// too), and then only 1 names the one attachment 1.12 has.
+fn attachment_is_first(lua: &Lua, attachment: Value) -> mlua::Result<bool> {
+    let number = match &attachment {
+        Value::Integer(_) | Value::Number(_) | Value::String(_) => lua.coerce_number(attachment)?,
+        _ => None,
+    };
+    Ok(number.is_none_or(|n| crate::script::binding_abi::ftol(n) == 1))
 }
