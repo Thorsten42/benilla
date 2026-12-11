@@ -1,13 +1,14 @@
 //! The host's half of ClassicAPI's `UnitPosition`
 //! ([`benilla_ui::script::pfui_host::unit_position`]): a held unit's world position at the call,
 //! the player's from the controller, any other's composed through its parents (a rider on a
-//! transport), and the current map; and `UnitCombatReach`'s reach, from the unit's own fields.
+//! transport), and the current map; and `UnitCombatReach`'s reach, from the unit's own fields;
+//! and `GetInstanceInfo`'s map, its `Map.dbc` name and type.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_ui::script::pfui_host::unit_position::{
-    PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitPositionQuery,
+    CurrentMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitPositionQuery,
 };
 
 #[derive(SystemParam)]
@@ -22,6 +23,8 @@ pub(crate) struct UnitPositionLive<'w, 's> {
     /// ClassicAPI's `IsIndoors` reads (`FUN_UNIT_IS_OUTDOORS`); optional, so a harness without it
     /// cannot take the whole live-reads family down.
     outdoors: Option<Res<'w, crate::player::PlayerOutdoors>>,
+    /// `Map.dbc`, for `GetInstanceInfo`'s map name and type; optional like the rest.
+    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
 }
 
 impl UnitPositionLive<'_, '_> {
@@ -60,6 +63,16 @@ impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
             || ask.answer(|_: &PlayerFacingQuery| {
                 // The facing is the wire orientation itself (`net::motion::wire_yaw`).
                 Some(self.player.as_deref().map(|p| p.facing()))
+            })
+            || ask.answer(|_: &CurrentMapQuery| {
+                Some(self.map.as_deref().map(|map| {
+                    let maps = self.maps.as_deref();
+                    (
+                        map.0,
+                        maps.and_then(|m| m.0.name(map.0)).map(str::to_string),
+                        maps.and_then(|m| m.0.instance_type(map.0)),
+                    )
+                }))
             })
             || ask.answer(|_: &PlayerIndoorsQuery| {
                 Some(

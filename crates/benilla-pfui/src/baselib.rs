@@ -24,25 +24,23 @@ fn newproxy(vm: &mut Vm, nargs: usize) -> Result<usize, LuaError> {
     Ok(1)
 }
 
-/// Where a Lua function is defined: its chunk's short name and its first line; nothing for a
-/// native. A native, so an error handler reads it while the raise is in flight.
+/// Where a function is defined, as `lua_getinfo`'s `S` reads it: a Lua function's chunk source
+/// (the full name, `@` and all) and its first line; a native's `=[C]` and -1. A native, so an
+/// error handler reads it while the raise is in flight.
 fn function_source(vm: &mut Vm, nargs: usize) -> Result<usize, LuaError> {
     let V::Func(f) = vm.arg(nargs, 0).unpack() else {
         return Ok(0);
     };
-    let (short, line) = match vm.heap.func(f) {
+    let (source, line) = match vm.heap.func(f) {
         mlua::benilla_lua::heap::FuncObj::Lua(l) => {
             let proto = l.proto();
-            (
-                mlua::benilla_lua::chunkid_n(&proto.source, 60),
-                proto.line_defined,
-            )
+            (proto.source.clone(), f64::from(proto.line_defined))
         }
-        _ => return Ok(0),
+        _ => (b"=[C]".as_slice().into(), -1.0),
     };
-    let short = vm.str(&short);
-    vm.push(short);
-    vm.push(Value::Num(f64::from(line)));
+    let source = vm.str(&source);
+    vm.push(source);
+    vm.push(Value::Num(line));
     Ok(2)
 }
 

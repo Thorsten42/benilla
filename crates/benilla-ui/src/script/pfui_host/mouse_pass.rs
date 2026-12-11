@@ -8,8 +8,13 @@
 //! The press router asks [`passes`] for the frame its walk picked ([`crate::script::pointer`]),
 //! and only when no capture holds the press: a press while another button is held goes to the
 //! frame already pressed, as the engine routes it, and the walk does not run.
+//!
+//! A frame whose click half is off (`SetMouseClickEnabled(false)` with motion on, kept by
+//! `benilla-pfui`'s `modern_widgets.lua` through [`MOUSE_HALVES`]) lets every button through the
+//! same way: ClassicAPI's click walk skips a frame with clicks off, so the press reaches the
+//! click-enabled frame under it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -19,6 +24,13 @@ use crate::widget::FrameHandle;
 /// The frames that let buttons through, each with its set as a mask ([`bit`]).
 #[derive(Default)]
 struct PassThrough(HashMap<FrameHandle, u8>);
+
+/// The frames whose click half is off while their mouse bit stays on for motion.
+#[derive(Default)]
+struct ClickOff(HashSet<FrameHandle>);
+
+/// Registry key of the table `modern_widgets.lua` takes: `setClickOff(frame, off)`.
+pub const MOUSE_HALVES: &str = "benilla.pfui.mouse_halves";
 
 /// The mask bit of a WoW button name, `None` for a name that is no button.
 fn bit(button: &str) -> Option<u8> {
@@ -34,6 +46,12 @@ fn bit(button: &str) -> Option<u8> {
 
 /// Whether `frame` lets a press of `button` through.
 pub(crate) fn passes(lua: &Lua, frame: FrameHandle, button: &str) -> bool {
+    if lua
+        .app_data_ref::<ClickOff>()
+        .is_some_and(|off| off.0.contains(&frame))
+    {
+        return true;
+    }
     let Some(bit) = bit(button) else {
         return false;
     };
@@ -43,6 +61,22 @@ pub(crate) fn passes(lua: &Lua, frame: FrameHandle, button: &str) -> bool {
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(PassThrough::default());
+    lua.set_app_data(ClickOff::default());
+    let halves = lua.create_table()?;
+    halves.set(
+        "setClickOff",
+        lua.create_function(|lua, (this, off): (Table, bool)| {
+            let h = frame_handle_of(lua, &this)?;
+            let mut set = lua.app_data_mut::<ClickOff>().expect("installed");
+            if off {
+                set.0.insert(h);
+            } else {
+                set.0.remove(&h);
+            }
+            Ok(())
+        })?,
+    )?;
+    lua.set_named_registry_value(MOUSE_HALVES, halves)?;
     let frames: Table = lua.named_registry_value(super::super::REG_FRAME_METHODS)?;
     frames.set(
         "SetPassThroughButtons",

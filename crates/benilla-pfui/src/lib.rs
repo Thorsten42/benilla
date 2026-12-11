@@ -213,6 +213,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "GetSendMailItemLink",
         "CreateSimpleTextureMarkup",
         "GetCoinTextureString",
+        "GetCoinText",
         "CLASS_SORT_ORDER",
         "securecall",
         "securecallfunction",
@@ -296,6 +297,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .exec()?;
     let globals = lua.create_table()?;
     display::install(lua, &globals)?;
+    // `tracking()`: the tracking spell in effect and its shown icon, nothing without one.
+    globals.set(
+        "tracking",
+        lua.create_function(|lua, ()| {
+            Ok(benilla_ui::script::pfui_host::tracking(lua)
+                .map_or((None, None), |(id, icon)| (Some(id), icon)))
+        })?,
+    )?;
     lua.load(include_str!("globals.lua"))
         .set_name("@benilla-pfui/globals.lua")
         .call::<()>(globals.clone())?;
@@ -309,19 +318,45 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("helpers.lua"))
         .set_name("@benilla-pfui/helpers.lua")
         .exec()?;
+    // The function containers' view for the timer queue, filled by callbacks.lua below.
+    let containers = lua.create_table()?;
     let timer_pass = lua
         .load(include_str!("timers.lua"))
         .set_name("@benilla-pfui/timers.lua")
-        .call::<mlua::Function>(lua.create_function(|lua, message: String| {
-            benilla_ui::script::pfui_host::report_error(lua, message);
-            Ok(())
-        })?)?;
+        .call::<mlua::Function>((
+            lua.create_function(|lua, message: String| {
+                benilla_ui::script::pfui_host::report_error(lua, message);
+                Ok(())
+            })?,
+            containers.clone(),
+        ))?;
     lua.set_named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS, timer_pass)?;
     widgets::install(lua)?;
     baselib::install(lua)?;
     benilla_ui::script::pfui_host::install(lua)?;
     duration_mods::install(lua)?;
     let engine = lua.create_table()?;
+    engine.set(
+        "tick_elapsed",
+        lua.create_function(|lua, ()| Ok(benilla_ui::script::pfui_host::tick_elapsed(lua)))?,
+    )?;
+    // `cvar(name)`: the CVar's text and whether it is read-only, nothing for no such CVar; the
+    // registry's own answer, which a replaced `GetCVar` cannot change.
+    engine.set(
+        "cvar",
+        lua.create_function(|lua, name: String| {
+            let read_only = benilla_ui::script::cvar_read_only(lua, &name);
+            let text = read_only.and(benilla_ui::script::cvar_text(lua, &name));
+            Ok((text, read_only))
+        })?,
+    )?;
+    engine.set(
+        "knows_spell",
+        lua.create_function(|lua, spell: i64| {
+            Ok(u32::try_from(spell)
+                .is_ok_and(|spell| benilla_ui::script::pfui_host::units::knows_spell(lua, spell)))
+        })?,
+    )?;
     engine.set(
         "class_names",
         lua.create_function(|lua, ()| {
@@ -353,6 +388,93 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // `Event::Custom::HasListeners`.
+    engine.set(
+        "has_listeners",
+        lua.create_function(|lua, event: String| {
+            Ok(benilla_ui::script::pfui_host::has_listeners(lua, &event))
+        })?,
+    )?;
+    // `Unit::Signal`'s reads and fires for the polled unit events: whether a frame or a GUID
+    // registration listens, the GUIDs registered, a fire to the GUID's frames alone, and a fire
+    // once per token naming the GUID.
+    engine.set(
+        "unit_listened",
+        lua.create_function(|lua, event: String| {
+            Ok(benilla_ui::script::pfui_host::unit_event_listened(
+                lua, &event,
+            ))
+        })?,
+    )?;
+    engine.set(
+        "guid_listeners",
+        lua.create_function(|lua, event: String| {
+            lua.create_sequence_from(benilla_ui::script::pfui_host::guid_listeners(lua, &event))
+        })?,
+    )?;
+    fn guid_arg(text: &str) -> Option<u64> {
+        let hex = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))?;
+        u64::from_str_radix(hex, 16).ok().filter(|guid| *guid != 0)
+    }
+    fn plain(values: mlua::Variadic<Value>) -> Vec<benilla_ui::script::ScriptValue> {
+        use benilla_ui::script::ScriptValue;
+        values
+            .into_iter()
+            .map(|v| match v {
+                Value::Boolean(b) => ScriptValue::Bool(b),
+                Value::Integer(i) => ScriptValue::Int(i),
+                Value::Number(n) => ScriptValue::Number(n),
+                Value::String(s) => ScriptValue::Str(s.to_string_lossy()),
+                _ => ScriptValue::Nil,
+            })
+            .collect()
+    }
+    engine.set(
+        "fire_guid",
+        lua.create_function(
+            |lua, (event, guid, rest): (String, String, mlua::Variadic<Value>)| {
+                if let Some(guid) = guid_arg(&guid) {
+                    benilla_ui::script::pfui_host::fire_guid_event(lua, &event, guid, plain(rest));
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    engine.set(
+        "fire_unit",
+        lua.create_function(
+            |lua, (event, guid, rest): (String, String, mlua::Variadic<Value>)| {
+                if let Some(guid) = guid_arg(&guid) {
+                    benilla_ui::script::pfui_host::fire_unit_event(lua, &event, guid, plain(rest));
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    // The engine's usable reactive spells, as the last usable refresh stored them.
+    engine.set(
+        "reactive_usable",
+        lua.create_function(|lua, ()| {
+            lua.named_registry_value::<Option<mlua::Table>>(
+                benilla_ui::script::pfui_host::REACTIVE_USABLE,
+            )?
+            .map_or_else(|| lua.create_table(), Ok)
+        })?,
+    )?;
+    // The unit filters `RegisterUnitEvent` keeps: frame -> event -> its tokens.
+    engine.set(
+        "unit_filters",
+        lua.named_registry_value::<mlua::Table>("benilla.pfui.unit_events")?,
+    )?;
+    // The pass run after each `ACTIONBAR_UPDATE_USABLE` walk.
+    engine.set(
+        "after_usable",
+        lua.create_function(|lua, pass: mlua::Function| {
+            benilla_ui::script::pfui_host::set_after_walk(lua, "ACTIONBAR_UPDATE_USABLE", pass)
+        })?,
+    )?;
     engine.set(
         "clipboard",
         lua.create_function(|lua, text: String| {
@@ -361,10 +483,43 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         })?,
     )?;
     lua.set_named_registry_value(CLIPBOARD, lua.create_table()?)?;
+    // `(isObject, name)`: whether a value is a live UI object, and its own name.
+    engine.set(
+        "object_name",
+        lua.create_function(|lua, value: Value| {
+            let Value::Table(this) = value else {
+                return Ok((false, None));
+            };
+            Ok(
+                match benilla_ui::script::pfui_host::object_own_name(lua, &this) {
+                    Some(name) => (true, name),
+                    None => (false, None),
+                },
+            )
+        })?,
+    )?;
+    engine.set(
+        "strip_copy",
+        lua.create_function(|_, text: mlua::String| {
+            Ok(benilla_ui::script::pfui_host::inline_texture::strip_copy(
+                &text.to_string_lossy(),
+            ))
+        })?,
+    )?;
     engine.set(
         "school_lockout",
         lua.create_function(|lua, ()| {
             lua.named_registry_value::<Option<mlua::Table>>(SCHOOL_LOCKOUT)
+        })?,
+    )?;
+    // The spell catalog's control reader (`spell::SPELL_CONTROL`), nil without the catalog.
+    engine.set(
+        "spell_control",
+        lua.create_function(|lua, id: u32| {
+            match lua.named_registry_value::<Option<mlua::Function>>(spell::SPELL_CONTROL)? {
+                Some(read) => read.call::<Value>(id),
+                None => Ok(Value::Nil),
+            }
         })?,
     )?;
     engine.set(
@@ -415,6 +570,32 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "textures",
         lua.named_registry_value::<mlua::Table>("__benilla_texture_methods")?,
     )?;
+    engine.set(
+        "addon_record",
+        lua.named_registry_value::<mlua::Function>(
+            benilla_ui::script::pfui_host::addons::ADDON_RECORD,
+        )?,
+    )?;
+    engine.set(
+        "equipment",
+        lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?,
+    )?;
+    engine.set(
+        "minimap_radius",
+        lua.create_function(|lua, ()| Ok(benilla_ui::script::pfui_host::minimap_radius(lua)))?,
+    )?;
+    engine.set(
+        "current_map",
+        lua.named_registry_value::<mlua::Function>(
+            benilla_ui::script::pfui_host::unit_position::CURRENT_MAP,
+        )?,
+    )?;
+    engine.set(
+        "item_search",
+        lua.named_registry_value::<mlua::Table>(
+            benilla_ui::script::pfui_host::item_search::ITEM_SEARCH,
+        )?,
+    )?;
     let tables = lua.create_table()?;
     for (key, registry) in [
         ("frame", "__benilla_frame_methods"),
@@ -445,7 +626,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::tiling::TILE_ENGINE,
             )?,
+            lua.named_registry_value::<mlua::Table>(
+                benilla_ui::script::pfui_host::text_metrics::TEXT_ENGINE,
+            )?,
+            lua.named_registry_value::<mlua::Table>(
+                benilla_ui::script::pfui_host::mouse_pass::MOUSE_HALVES,
+            )?,
         ))?;
+    tables.set("containers", containers)?;
     let callbacks: mlua::Function = lua
         .load(include_str!("callbacks.lua"))
         .set_name("@benilla-pfui/callbacks.lua")
@@ -572,10 +760,11 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?)?;
     lua.load(include_str!("tooltips.lua"))
         .set_name("@benilla-pfui/tooltips.lua")
-        .call::<()>(
-            lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?
-                .get::<mlua::Table>("tooltips")?,
-        )?;
+        .call::<()>({
+            let bridge =
+                lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?;
+            (bridge.get::<mlua::Table>("tooltips")?, bridge)
+        })?;
     lua.load(include_str!("equipment_actions.lua"))
         .set_name("@benilla-pfui/equipment_actions.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?)?;
@@ -585,6 +774,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("events.lua"))
         .set_name("@benilla-pfui/events.lua")
         .call::<()>(engine)?;
+    // The names ClassicAPI's modules forbid hooksecurefunc, now that the layer holds them.
+    lua.named_registry_value::<mlua::Table>("benilla.pfui.widgets")?
+        .get::<mlua::Function>("forbidLayer")?
+        .call::<()>(())?;
     mirror(lua)?;
     lua.set_named_registry_value(INSTALLED, true)
 }
@@ -686,21 +879,35 @@ pub fn skipped_file(addon: &str, file: &str) -> bool {
         .any(|(a, f)| a.eq_ignore_ascii_case(addon) && f.eq_ignore_ascii_case(&file))
 }
 
-/// The school lockout `C_LossOfControl` reports: `{mask, starts, ends}` on the `GetTime` clock.
+/// The school lockouts `C_LossOfControl` reports, by school index 0..6: `{starts, ends}` on the
+/// `GetTime` clock (ClassicAPI's `g_schoolLock`, `lossofcontrol/Info.cpp`).
 const SCHOOL_LOCKOUT: &str = "benilla.pfui.school_lockout";
 
-/// The server locked the player out of the schools in `mask` for `seconds` (an interrupt).
-pub fn school_lockout(lua: &Lua, mask: u32, seconds: f64) {
+/// The server locked the player out of the school `school` (0..6) for `seconds` (an
+/// interrupt); a later lockout of the same school replaces it.
+pub fn school_lockout(lua: &Lua, school: u32, seconds: f64) {
+    if school > 6 {
+        return;
+    }
     let now = lua
         .globals()
         .get::<mlua::Function>("GetTime")
         .and_then(|f| f.call::<f64>(()))
         .unwrap_or(0.0);
-    if let Ok(lockout) = lua.create_table() {
-        let _ = lockout.set("mask", mask);
-        let _ = lockout.set("starts", now);
-        let _ = lockout.set("ends", now + seconds);
-        let _ = lua.set_named_registry_value(SCHOOL_LOCKOUT, lockout);
+    let locks = match lua.named_registry_value::<Option<mlua::Table>>(SCHOOL_LOCKOUT) {
+        Ok(Some(locks)) => locks,
+        _ => match lua.create_table() {
+            Ok(locks) => {
+                let _ = lua.set_named_registry_value(SCHOOL_LOCKOUT, &locks);
+                locks
+            }
+            Err(_) => return,
+        },
+    };
+    if let Ok(lock) = lua.create_table() {
+        let _ = lock.set("starts", now);
+        let _ = lock.set("ends", now + seconds);
+        let _ = locks.set(school, lock);
     }
 }
 

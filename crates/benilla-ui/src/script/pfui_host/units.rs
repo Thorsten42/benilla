@@ -119,11 +119,18 @@ pub fn set_player_move_flags(lua: &Lua, flags: u32) {
 /// (`unit/VisibilityEvent.cpp`): once per token naming it, then to the frames that registered its
 /// GUID. The first feed of a VM only seeds what is in view.
 pub fn set_raw_units(lua: &Lua, units: impl IntoIterator<Item = (u64, RawUnit)>) {
+    let mounted: bool;
     let changed: Vec<(u64, bool)> = {
         let Some(mut metadata) = lua.app_data_mut::<Metadata>() else {
             return;
         };
+        let player = lua
+            .app_data_ref::<Model>()
+            .map_or(0, |model| model.unit_guids.player);
+        let mount_before = metadata.raw.get(&player).map(|unit| unit.mount_display);
         metadata.raw = units.into_iter().collect();
+        let mount_after = metadata.raw.get(&player).map(|unit| unit.mount_display);
+        mounted = matches!((mount_before, mount_after), (Some(a), Some(b)) if a != b);
         let now: std::collections::HashSet<u64> = metadata.raw.keys().copied().collect();
         let changed = match &metadata.in_view {
             None => Vec::new(),
@@ -148,6 +155,11 @@ pub fn set_raw_units(lua: &Lua, units: impl IntoIterator<Item = (u64, RawUnit)>)
             crate::script::pfui_host::fire_pfui_event(lua, "UNIT_VISIBILITY_CHANGED", args);
         }
         crate::script::pfui_host::guid_events::signal(lua, "UNIT_VISIBILITY_CHANGED", guid, &rest);
+    }
+    // ClassicAPI's `player/MountDisplay.cpp`: the player's UNIT_FIELD_MOUNTDISPLAYID changed
+    // (mounted, dismounted or another mount), after the engine's own handling.
+    if mounted {
+        crate::script::pfui_host::fire_pfui_event(lua, "PLAYER_MOUNT_DISPLAY_CHANGED", Vec::new());
     }
 }
 

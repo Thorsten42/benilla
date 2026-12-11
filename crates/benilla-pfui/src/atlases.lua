@@ -1,8 +1,9 @@
--- ClassicAPI's built-in atlases (texture/AtlasData.h, v1.24.3): each Blizzard atlas name bound to
--- the texture that carries the same art and the sub-rect within it, mostly 1.12 files and the
--- textures ClassicAPI ships (served from its addon's Textures folder, LooseFiles::classicapi_builtin).
--- Rows: name, file, width, height, left, right, top, bottom, atlas id, element id, tiles
--- horizontally, tiles vertically, transposed, slice {left, top, right, bottom, mode}.
+-- ClassicAPI's built-in atlases: each Blizzard atlas name bound to the texture that carries the
+-- same art and the sub-rect within it, mostly 1.12 files and the textures ClassicAPI ships (served
+-- from its addon's Textures folder, LooseFiles::classicapi_builtin). Rows: name, file, width,
+-- height, left, right, top, bottom, atlas id, element id, tiles horizontally, tiles vertically,
+-- transposed, slice {left, top, right, bottom, mode}. Checked row by row against v1.25.5.
+-- Follows ClassicAPI's `texture/AtlasData.h`.
 local define = ...
 define("chatframe-button-highlightalert", "Interface\\ChatFrame\\UI-ChatIcon-BlinkHilight",
   32, 32, 0, 1, 0, 1, 924, 10841, false, false, false, nil)

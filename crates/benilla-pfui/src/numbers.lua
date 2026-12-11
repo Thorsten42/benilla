@@ -3,6 +3,7 @@
 -- with `Constants.MoneyFormattingConstants` (`currency/MoneyConstants.cpp`). The labels and the
 -- separators are global strings, read at the call ("" when a global is not a string); the
 -- `breakUpLargeNumbers` CVar at "0" drops the digit separators.
+-- Follows ClassicAPI's `localization/Numbers.cpp` and `currency/MoneyConstants.cpp`.
 
 local function global(name)
   local value = getglobal(name)
@@ -91,13 +92,13 @@ end
 
 local function number_arg(value, usage)
   local v = tonumber(value)
-  if not v then error("Usage: " .. usage, 3) end
+  if not v then error("Usage: " .. usage, 0) end
   return v
 end
 
 local function field(entry, key, fn)
   local v = tonumber(entry[key])
-  if not v then error(fn .. ": breakpointData entry needs a number '" .. key .. "'", 4) end
+  if not v then error(fn .. ": breakpointData entry needs a number '" .. key .. "'", 0) end
   return v
 end
 
@@ -110,13 +111,13 @@ local function walk(v, options, defaults, round_whole, fn)
     while data[i] ~= nil do
       local entry = data[i]
       if type(entry) ~= "table" then
-        error(fn .. ": breakpointData entry " .. i .. " is not a table", 3)
+        error(fn .. ": breakpointData entry " .. i .. " is not a table", 0)
       end
       if v >= field(entry, "breakpoint", fn) then
         local significand = field(entry, "significandDivisor", fn)
         local fraction = field(entry, "fractionDivisor", fn)
         if type(entry.abbreviation) ~= "string" then
-          error(fn .. ": breakpointData entry needs a string 'abbreviation'", 3)
+          error(fn .. ": breakpointData entry needs a string 'abbreviation'", 0)
         end
         local is_global = entry.abbreviationIsGlobal == nil or entry.abbreviationIsGlobal
         local label = is_global and global(entry.abbreviation) or entry.abbreviation

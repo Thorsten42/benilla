@@ -653,6 +653,7 @@ fn tracking_state_of(
             spell_id: a.spell_id,
             name: Some(d.name.clone()),
             icon: d.icon.clone(),
+            active_icon: d.active_icon.clone(),
             cancelable: a.flags & AURA_FLAG_CANCELABLE != 0,
         })
     })
