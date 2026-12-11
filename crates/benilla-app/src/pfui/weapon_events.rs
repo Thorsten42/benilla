@@ -6,7 +6,8 @@
 //! main hand, off hand or ranged weapon changes: the enchant-time update (a renewal moves only
 //! the item's expiry clock) and the item's enchantment field (applied, removed, a charge spent).
 //! Each fires at most once a frame, on the next world tick. Here the frame's pass compares the
-//! three weapons with the last pass: a new item in a slot is `WEAPON_SLOT_CHANGED`; an enchant
+//! three weapons with the last pass: a new item in a slot is `WEAPON_SLOT_CHANGED` (never the
+//! ranged slot of a class whose slot 18 holds a relic, ClassicAPI's `IsWeaponSlot`); an enchant
 //! that came, went, changed its id or charges, or whose time left went up (a renewal) is
 //! `WEAPON_ENCHANT_CHANGED`. A clock running down changes nothing.
 
@@ -53,9 +54,13 @@ fn weapons(objects: &crate::net::Objects) -> Option<[Weapon; 3]> {
 }
 
 /// Whether a weapon slot took another item, and whether a temporary enchant changed, from one
-/// pass to the next.
-fn edges(before: &[Weapon; 3], after: &[Weapon; 3]) -> (bool, bool) {
-    let slot = before.iter().zip(after).any(|(b, a)| b.item != a.item);
+/// pass to the next. With `relic`, slot 18 is a relic slot and no weapon slot.
+fn edges(before: &[Weapon; 3], after: &[Weapon; 3], relic: bool) -> (bool, bool) {
+    let slot = before
+        .iter()
+        .zip(after)
+        .take(if relic { 2 } else { 3 })
+        .any(|(b, a)| b.item != a.item);
     let enchant = before.iter().zip(after).any(|(b, a)| {
         (b.item != a.item && (b.enchant.is_some() || a.enchant.is_some()))
             || b.enchant != a.enchant
@@ -67,13 +72,23 @@ fn edges(before: &[Weapon; 3], after: &[Weapon; 3]) -> (bool, bool) {
 fn feed(
     script: Option<NonSend<UiScript>>,
     objects: crate::net::Objects,
+    classes: Option<Res<crate::chr_classes::ChrClassTable>>,
     mut last: Local<crate::ui_script::VmMemo<Option<[Weapon; 3]>>>,
 ) {
     let Some(script) = script else { return };
     let now = weapons(&objects);
+    // `PlayerHasRelicSlot`: the player's class row's relic field, read live.
+    let relic = objects
+        .player_fields()
+        .and_then(|me| me.unit_class())
+        .is_some_and(|class| {
+            classes
+                .as_deref()
+                .is_some_and(|t| t.0.has_relic_slot(u32::from(class)))
+        });
     let last = last.get(&script);
     let (slot_changed, enchant_changed) = match (&*last, &now) {
-        (Some(before), Some(after)) => edges(before, after),
+        (Some(before), Some(after)) => edges(before, after, relic),
         _ => (false, false),
     };
     *last = now;
@@ -104,16 +119,20 @@ mod tests {
         let none = Weapon::default();
         let a = [sword(Some((29, 0)), Some(60_000)), none, none];
         let ticked = [sword(Some((29, 0)), Some(59_000)), none, none];
-        assert_eq!(edges(&a, &ticked), (false, false));
+        assert_eq!(edges(&a, &ticked, false), (false, false));
         let renewed = [sword(Some((29, 0)), Some(1_800_000)), none, none];
-        assert_eq!(edges(&ticked, &renewed), (false, true));
+        assert_eq!(edges(&ticked, &renewed, false), (false, true));
         let charge = [sword(Some((29, 4)), Some(59_000)), none, none];
         assert_eq!(
-            edges(&[sword(Some((29, 5)), Some(59_000)), none, none], &charge),
+            edges(
+                &[sword(Some((29, 5)), Some(59_000)), none, none],
+                &charge,
+                false
+            ),
             (false, true)
         );
         let gone = [sword(None, None), none, none];
-        assert_eq!(edges(&ticked, &gone), (false, true));
+        assert_eq!(edges(&ticked, &gone, false), (false, true));
         let swapped = [
             Weapon {
                 item: Some(8),
@@ -122,11 +141,21 @@ mod tests {
             none,
             none,
         ];
-        assert_eq!(edges(&gone, &swapped), (true, false));
+        assert_eq!(edges(&gone, &swapped, false), (true, false));
         assert_eq!(
-            edges(&ticked, &swapped),
+            edges(&ticked, &swapped, false),
             (true, true),
             "the enchanted weapon left"
+        );
+        let relic = |item| [none, none, Weapon { item, ..none }];
+        assert_eq!(
+            edges(&relic(Some(9)), &relic(Some(10)), false),
+            (true, false)
+        );
+        assert_eq!(
+            edges(&relic(Some(9)), &relic(Some(10)), true),
+            (false, false),
+            "a relic swap is no weapon change"
         );
     }
 }
