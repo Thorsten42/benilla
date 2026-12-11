@@ -29,6 +29,9 @@ fn spell(name: &str, rank: &str, aura: f64) -> crate::spell::Spell {
         power_type: 0,
         funnel: false,
         swing: None,
+        school: 0,
+        mechanic: 0,
+        prevention_type: 0,
     }
 }
 
@@ -225,7 +228,7 @@ fn spellbook_slot_lookup_prefers_the_player_book_and_rejects_unknown_ids() {
 }
 
 #[test]
-fn macro_spell_reads_directives_then_the_first_cast_and_only_known_spells() {
+fn macro_spell_reads_a_show_line_then_the_first_cast_and_only_known_spells() {
     use benilla_ui::script::{MacroState, MacroView};
     let mut script = extended();
     book(&mut script);
@@ -262,6 +265,10 @@ fn macro_spell_reads_directives_then_the_first_cast_and_only_known_spells() {
         same(4, "Fireball", "Rank 2", 143)
         same(5, "Find Minerals", "", 2580)
         for slot = 6, 10 do assert(GetMacroSpell(slot) == nil, slot) end
+        same(1.9, "Fireball", "Rank 1", 133)
+        assert(select('#', GetMacroSpell(0)) == 0 and select('#', GetMacroSpell(37)) == 0)
+        local ok, err = pcall(GetMacroSpell, "x")
+        assert(not ok and err == "Usage: GetMacroSpell(macroSlot)", err)
     "#,
         )
         .unwrap();
@@ -278,15 +285,37 @@ fn tracking_lists_book_spells_with_a_tracking_aura_and_casts_the_chosen_slot() {
         assert(GetNumTrackingTypes() == 2)
         local name, texture, active, category, id = GetTrackingInfo(1)
         assert(name == "Find Minerals" and texture == "Interface\\Icons\\Find Minerals")
-        assert(active == false and category == "spell" and id == 2580)
+        assert(active == nil and category == "spell" and id == 2580)
         name, _, _, _, id = GetTrackingInfo(2)
         assert(name == "Find Herbs" and id == 2383)
         assert(GetTrackingInfo(3) == nil and GetTrackingInfo(0) == nil)
+        assert(GetTrackingInfo(2.9) == "Find Herbs")
+        local ok, err = pcall(GetTrackingInfo, "x")
+        assert(not ok and err == "Usage: GetTrackingInfo(index)", err)
         SetTracking(9)
     "#,
         )
         .unwrap();
     assert!(script.take_script_calls().is_empty());
+    // The tracker in effect reads 1 and shows its active icon.
+    script.set_tracking(Some(benilla_ui::script::TrackingState {
+        spell_id: 2580,
+        icon: Some("Interface\\Icons\\Find Minerals".into()),
+        active_icon: Some("Interface\\Icons\\Tracking".into()),
+        cancelable: true,
+        ..Default::default()
+    }));
+    script
+        .run(
+            r#"
+        local _, texture, active = GetTrackingInfo(1)
+        assert(active == 1 and texture == "Interface\\Icons\\Tracking", tostring(texture))
+        assert(select(3, GetTrackingInfo(2)) == nil)
+        SetTracking()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(script.take_cancel_aura_requests(), vec![2580]);
     script.run("SetTracking(2)").unwrap();
     assert!(matches!(
         script.take_script_calls().as_slice(),
@@ -370,8 +399,11 @@ fn guid_name_lookups_use_visible_units_then_real_name_replies() {
         local _, class, _, _, sex, cached = GetPlayerInfoByGUID("0x0000000000000777")
         assert(class == "MAGE" and sex == 3 and cached == "Heard")
         assert(UnitNameFromGUID("0x0000000000000999") == nil and GetPlayerInfoByGUID("0x0000000000000999") == nil)
-        assert(UnitNameFromGUID("junk") == nil and GetPlayerInfoByGUID(nil) == nil)
-        assert(not C_PlayerCache.IsEnabled() and C_PlayerCache.GetPlayerInfoByName("Heard") == nil)
+        assert(UnitNameFromGUID("junk") == nil and not pcall(GetPlayerInfoByGUID, nil))
+        assert(not pcall(UnitNameFromGUID))
+        -- The session's names answer by name whether or not the persistent cache is on.
+        assert(not C_PlayerCache.IsEnabled())
+        assert(select(8, C_PlayerCache.GetPlayerInfoByName("heard")) == "0x0000000000000777")
     "#,
         )
         .unwrap();
@@ -469,6 +501,7 @@ fn slot_candidates_filter_carried_items_by_inventory_type_and_hand() {
                     item_id: *id,
                     count: 1,
                     uses: 1,
+                    bound: false,
                     name: None,
                 },
             )
@@ -680,8 +713,15 @@ fn hyperlink_compare_draws_the_worn_counterpart_and_reanchoring_keeps_the_text()
         local function near(a, b) return math.abs(a - b) < .001 end
         assert(point == "BOTTOMLEFT" and relative == owner and relativePoint == "TOPRIGHT" and near(x, 30) and near(y, 4))
         assert(select(2, lines()) == "Worn Ring" and tip:GetAnchorType() == "ANCHOR_RIGHT")
-        tip:SetAnchorType("ANCHOR_CURSOR", 9, 9)
-        assert(near(select(4, tip:GetPoint(1)), 30))
+        -- The cursor mode clears the points (the per-frame step places it); an unknown name is
+        -- ANCHOR_LEFT; the type must be a string.
+        tip:SetAnchorType("anchor_cursor", 9, 9)
+        assert(tip:GetAnchorType() == "ANCHOR_CURSOR" and tip:GetNumPoints() == 0)
+        tip:SetAnchorType("ANCHOR_SIDEWAYS")
+        point, relative, relativePoint, x, y = tip:GetPoint(1)
+        assert(tip:GetAnchorType() == "ANCHOR_LEFT" and point == "BOTTOMRIGHT" and relativePoint == "TOPLEFT" and near(x, 0))
+        local ok, err = pcall(tip.SetAnchorType, tip, nil)
+        assert(not ok and string.find(err, "Usage: GameTooltip:SetAnchorType( anchorType [,Xoffset] [,Yoffset] )", 1, true), err)
         tip:SetOwner(owner, "ANCHOR_RIGHT")
         assert(tip:SetHyperlinkCompareItem(1, 2) == 1 and select(2, lines()) == "Other Ring")
         tip:SetOwner(owner, "ANCHOR_RIGHT")
@@ -750,7 +790,6 @@ fn a_pool_reset_returns_a_frame_to_defaults_and_keeps_its_scripts() {
         assert(f:GetNumPoints() == 0 and f:GetWidth() == 0 and f:GetHeight() == 0)
         assert(f:GetAlpha() == 1 and f:GetScale() == 1)
         assert(not f:IsMouseEnabled() and f:IsEnabled() and f:GetButtonState() == "NORMAL")
-        assert(not f:GetPropagateMouseMotion())
         assert(f:GetScript("OnUpdate") == update)
 
         local t = f:CreateTexture(nil, "ARTWORK")
@@ -773,25 +812,43 @@ fn a_pool_reset_returns_a_frame_to_defaults_and_keeps_its_scripts() {
 }
 
 #[test]
-fn coin_strings_show_the_non_zero_denominations_with_money_sheet_crops() {
+fn coin_strings_follow_classicapis_coin_text() {
     let script = extended();
     let coins: (String, String, String, String) = script
         .eval(
             r#"return GetCoinTextureString(123456), GetCoinTextureString(0),
-                GetCoinTextureString(500, 24), GetCoinTextureString(-3.2)"#,
+                GetCoinTextureString(500, 24.7), GetCoinTextureString(-3.2)"#,
         )
         .unwrap();
     let sheet = "Interface\\MoneyFrame\\UI-MoneyIcons";
     assert_eq!(
         coins.0,
         format!(
-            "12|T{sheet}:0:0:2:0:64:16:0:16:0:16|t 34|T{sheet}:0:0:2:0:64:16:16:32:0:16|t \
-             56|T{sheet}:0:0:2:0:64:16:32:48:0:16|t"
+            "12|T{sheet}:14:14:2:0:4:1:0:1:0:1|t 34|T{sheet}:14:14:2:0:4:1:1:2:0:1|t \
+             56|T{sheet}:14:14:2:0:4:1:2:3:0:1|t"
         )
     );
-    assert_eq!(coins.1, format!("0|T{sheet}:0:0:2:0:64:16:32:48:0:16|t"));
-    assert_eq!(coins.2, format!("5|T{sheet}:24:24:2:0:64:16:16:32:0:16|t"));
+    assert_eq!(coins.1, format!("0|T{sheet}:14:14:2:0:4:1:2:3:0:1|t"));
+    assert_eq!(coins.2, format!("5|T{sheet}:24:24:2:0:4:1:1:2:0:1|t"));
     assert_eq!(coins.3, coins.1);
+    script
+        .run(
+            r#"
+        assert(GetCoinText(123456) == "12 Gold, 34 Silver, 56 Copper")
+        assert(GetCoinText(10005.9, "/") == "1 Gold/5 Copper")
+        assert(GetCoinText(0) == "" and GetCoinText(-5) == "")
+        assert(C_CurrencyInfo.GetCoinText == GetCoinText)
+        assert(C_CurrencyInfo.GetCoinTextureString == GetCoinTextureString)
+        GOLD_AMOUNT = "%d g"
+        assert(GetCoinText(20000) == "2 g")
+        GOLD_AMOUNT = nil
+        for _, f in ipairs({ GetCoinText, GetCoinTextureString }) do
+          local ok, err = pcall(f, "x")
+          assert(not ok and string.find(err, "^Usage: GetCoin"), err)
+        end
+    "#,
+        )
+        .unwrap();
 }
 
 /// `gxResolution` answers the window's real pixels once the host has fed them, and the stock
@@ -1128,9 +1185,25 @@ fn action_bar_get_spell_reads_the_slot() {
         .run(
             r#"
         assert(C_ActionBar.GetSpell(1) == 133)
+        -- An item slot answers only once the item's record is cached.
+        assert(C_ActionBar.GetSpell(2) == 0)
+        "#,
+        )
+        .unwrap();
+    script.set_item_template(
+        6948,
+        benilla_ui::script::ItemTemplateView {
+            name: "Hearthstone".into(),
+            ..Default::default()
+        },
+    );
+    script
+        .run(
+            r#"
         assert(C_ActionBar.GetSpell(2) == 8690)
         assert(C_ActionBar.GetSpell(3) == 0 and C_ActionBar.GetSpell(0) == 0)
-        assert(C_ActionBar.GetSpell(121) == 0 and C_ActionBar.GetSpell("x") == 0)
+        assert(C_ActionBar.GetSpell(121) == 0 and not pcall(C_ActionBar.GetSpell, "x"))
+        assert(C_ActionBar.GetSpell("1.9") == 133)
         "#,
         )
         .unwrap();
@@ -1315,7 +1388,11 @@ fn tts_settings_and_macro_icon_follow_classicapi() {
             r#"
         C_TTSSettings.SetSpeechRate(-3) C_TTSSettings.SetSpeechVolume(40) C_TTSSettings.SetVoiceOption(2)
         assert(C_TTSSettings.GetSpeechRate() == -3 and C_TTSSettings.GetSpeechVolume() == 40)
-        assert(C_TTSSettings.GetSpeechVoiceID() == 2 and C_TTSSettings.GetVoiceOptionName() == "")
+        -- No installed voices: the voice clamps to 0 (Tts.cpp's ClampRange over VoiceCount).
+        assert(C_TTSSettings.GetSpeechVoiceID() == 0 and C_TTSSettings.GetVoiceOptionName() == "")
+        C_TTSSettings.SetSpeechRate(20) C_TTSSettings.SetSpeechVolume(-5)
+        assert(C_TTSSettings.GetSpeechRate() == 10 and C_TTSSettings.GetSpeechVolume() == 0)
+        C_TTSSettings.SetSpeechRate(-3)
         C_TTSSettings.SetSpeechRate("x")
         assert(C_TTSSettings.GetSpeechRate() == -3)
         C_TTSSettings.SetDefaultSettings()

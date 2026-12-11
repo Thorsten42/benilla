@@ -1,4 +1,10 @@
--- Independently implemented pfUI utility subset. Keep legacy FrameXML's globals usable.
+-- ClassicAPI's small engine helpers (mixins, colour codes and conversions, the callback
+-- registry's dispatch, proxy mixins, login state, `table.wipe`, text to speech without an
+-- engine), with the Lua helpers of ClassicAPI's addon its own files replace once they load
+-- (`SafePack`, `ColorMixin`, `CreateColor`, the registry's other methods, `EventUtil`).
+-- Follows ClassicAPI's `baselib/Mixin.cpp`, `color/Util.cpp`, `glue/Session.cpp`,
+-- `sharedxml/{CallbackRegistry,ProxyUtil}.cpp`, `player/LoginStatus.cpp`, `table/Wipe.cpp` and
+-- `voicechat/Tts.cpp`.
 -- The VM's legacy vararg table retains its argument count, including trailing nils.
 function SafePack(...) return arg end
 
@@ -7,15 +13,29 @@ function GameTooltip_Hide()
   GameTooltip:Hide()
 end
 
-function Mixin(object, ...)
-  for i = 1, arg.n do
-    for key, value in pairs(arg[i]) do object[key] = value end
+-- `Mixin(object, ...)` and `CreateFromMixins(...)` (`baselib/Mixin.cpp`): every argument a table
+-- (Mixin needs at least one), each mixin's pairs copied raw, a later one winning.
+local function allTables(list, from)
+  for i = from, list.n do
+    if type(list[i]) ~= 'table' then return false end
+  end
+  return true
+end
+local function copyInto(object, list, from)
+  for i = from, list.n do
+    for key, value in pairs(list[i]) do rawset(object, key, value) end
   end
   return object
 end
-
+function Mixin(...)
+  if arg.n == 0 or not allTables(arg, 1) then
+    error('Usage: local outObject = Mixin(object, ...)', 0)
+  end
+  return copyInto(arg[1], arg, 2)
+end
 function CreateFromMixins(...)
-  return Mixin({}, unpack(arg, 1, arg.n))
+  if not allTables(arg, 1) then error('Usage: local object = CreateFromMixins(...)', 0) end
+  return copyInto({}, arg, 1)
 end
 
 function CreateAndInitFromMixin(mixin, ...)
@@ -35,36 +55,57 @@ function ColorMixin:GetRGB() return self.r, self.g, self.b end
 function ColorMixin:GetRGBA() return self.r, self.g, self.b, self.a end
 function ColorMixin:SetRGB(r, g, b) self.r, self.g, self.b = r, g, b end
 function ColorMixin:SetRGBA(r, g, b, a) self.r, self.g, self.b, self.a = r, g, b, a end
-local function byte(value)
-  return math.floor(math.max(0, math.min(1, value)) * 255)
-end
-function ColorMixin:GenerateHexColor()
-  return string.format("%02x%02x%02x%02x", byte(self.a or 1), byte(self.r), byte(self.g), byte(self.b))
-end
+function ColorMixin:GenerateHexColor() return C_ColorUtil.GenerateTextColorCode(self) end
 function ColorMixin:GenerateHexColorMarkup() return "|c" .. self:GenerateHexColor() end
 function ColorMixin:WrapTextInColorCode(text) return self:GenerateHexColorMarkup() .. text .. "|r" end
 function CreateColor(r, g, b, a)
   return Mixin({r = r, g = g, b = b, a = a or 1}, ColorMixin)
 end
 C_ColorUtil = {}
--- An engine function: it reads the color's fields itself, as ClassicAPI's ColorMixin calls it.
-function C_ColorUtil.GenerateTextColorCode(color)
-  return string.format("%02x%02x%02x%02x", byte(color.a or 1), byte(color.r), byte(color.g), byte(color.b))
+-- A C string argument: a string or number, cut at its first NUL; nil for anything else.
+local function cstring(value)
+  if type(value) ~= 'string' and type(value) ~= 'number' then return nil end
+  value = tostring(value)
+  local nul = string.find(value, '\0', 1, true)
+  if nul then value = string.sub(value, 1, nul - 1) end
+  return value
 end
--- ClassicAPI's text wrappers (color/Util.cpp): "|c" .. code .. text .. "|r", and the same with the
--- code a color generates.
+-- "AARRGGBB" from a colour table's raw fields (a non-number reads as `default`), each channel
+-- clamped and rounded to the nearest byte (`color/Util.cpp`).
+local function hexFromColor(color)
+  local function channel(key, default)
+    local value = tonumber(rawget(color, key))
+    if value == nil then value = default end
+    return math.floor(math.max(0, math.min(1, value)) * 255 + 0.5)
+  end
+  return string.format('%02x%02x%02x%02x', channel('a', 1), channel('r', 0), channel('g', 0),
+    channel('b', 0))
+end
+function C_ColorUtil.GenerateTextColorCode(color)
+  if type(color) ~= 'table' then error('Usage: C_ColorUtil.GenerateTextColorCode(color)', 0) end
+  return hexFromColor(color)
+end
+-- `"|c" .. code .. text .. "|r"`, and the same with the code a colour generates.
 function C_ColorUtil.WrapTextInColorCode(text, code)
-  return "|c" .. tostring(code) .. tostring(text) .. "|r"
+  text, code = cstring(text), cstring(code)
+  if text == nil or code == nil then
+    error('Usage: C_ColorUtil.WrapTextInColorCode(text, colorCode)', 0)
+  end
+  return '|c' .. code .. text .. '|r'
 end
 function C_ColorUtil.WrapTextInColor(text, color)
-  return C_ColorUtil.WrapTextInColorCode(text, C_ColorUtil.GenerateTextColorCode(color))
+  text = cstring(text)
+  if text == nil or type(color) ~= 'table' then
+    error('Usage: C_ColorUtil.WrapTextInColor(text, color)', 0)
+  end
+  return '|c' .. hexFromColor(color) .. text .. '|r'
 end
 
 -- ClassicAPI's color-space conversions (color/Util.cpp). Hue is in degrees, -1 for an achromatic
 -- color, which every conversion passes through; each argument must be a number.
 local function color_args(usage, a, b, c)
   a, b, c = tonumber(a), tonumber(b), tonumber(c)
-  if not (a and b and c) then error(usage, 3) end
+  if not (a and b and c) then error(usage, 0) end
   return a, b, c
 end
 local function fmod(a, b) return a - b * (a >= 0 and math.floor(a / b) or math.ceil(a / b)) end
@@ -231,9 +272,9 @@ end
 -- `self`, so a registry that overrides them is honoured.
 function CallbackRegistryMixin:TriggerEvent(event, ...)
   if type(event) ~= "string" then
-    error("CallbackRegistryMixin:TriggerEvent 'event' requires string type.")
+    error("CallbackRegistryMixin:TriggerEvent 'event' requires string type.", 0)
   elseif not self.isUndefinedEventAllowed and not self.Event[event] then
-    error(string.format("CallbackRegistryMixin:TriggerEvent event '%s' doesn't exist.", event))
+    error(string.format("CallbackRegistryMixin:TriggerEvent event '%s' doesn't exist.", event), 0)
   end
   local count = (self.executingEvents[event] or 0) + 1
   self.executingEvents[event] = count
@@ -258,7 +299,7 @@ end
 ProxyUtil = ProxyUtil or {}
 function ProxyUtil.CreateProxyMixin(proxyCollection, privateMixin, funcs)
   if type(funcs) ~= "table" then
-    error(string.format("bad argument #1 to `ipairs' (table expected, got %s)", type(funcs)))
+    error(string.format("bad argument #1 to `ipairs' (table expected, got %s)", type(funcs)), 0)
   end
   local mixin = {}
   local i = 1
@@ -302,9 +343,16 @@ function EventUtil.ContinueOnAddOnLoaded(name, callback)
   continueWhen("ADDON_LOADED", IsAddOnLoaded(name), callback,
     function(loaded) return string.lower(loaded) == string.lower(name) end)
 end
--- Preserve the table identity while removing every keyed and sequence entry.
+-- `table.wipe(t)` (`table/Wipe.cpp`): every key removed raw, the table kept, its `getn` length
+-- reset to 0 so inserts resume at t[1]; returns `t`.
 function table.wipe(value)
-  for key in pairs(value) do value[key] = nil end
+  if type(value) ~= 'table' then error('Usage: table.wipe(table)', 0) end
+  local key = next(value)
+  while key ~= nil do
+    rawset(value, key, nil)
+    key = next(value)
+  end
+  if table.setn then table.setn(value, 0) end
   return value
 end
 -- ClassicAPI registers it as a global too, which its addon reads back as `ClassicAPI.wipe`.
@@ -318,7 +366,7 @@ function C_VoiceChat.GetTtsVoices() return {} end
 function C_VoiceChat.GetRemoteTtsVoices() return {} end
 function C_VoiceChat.SpeakText(voiceID, text)
   if not tonumber(voiceID) or (type(text) ~= "string" and type(text) ~= "number") then
-    error("Usage: C_VoiceChat.SpeakText(voiceID, text [, destination, rate, volume])", 2)
+    error("Usage: C_VoiceChat.SpeakText(voiceID, text [, destination, rate, volume])", 0)
   end
 end
 function C_VoiceChat.StopSpeakingText() end

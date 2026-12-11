@@ -1,7 +1,8 @@
 //! The modern frame methods a ClassicAPI client adds to 1.12's: `SetSize`/`GetSize`, `SetShown`,
 //! `HookScript`, `RegisterUnitEvent`, `UnregisterEvent` and the rest of the frame surface.
 //!
-//! Follows ClassicAPI's `frame/Modern.cpp`.
+//! Follows ClassicAPI's `frame/Modern.cpp`, `frame/UnitEvent.cpp`, `frame/FormattedText.cpp` and
+//! `HookSecureFunc.cpp`.
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
@@ -10,7 +11,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let methods: Table = lua
         .load(include_str!("widgets.lua"))
         .set_name("@benilla-pfui/widgets.lua")
-        .call(frames.clone())?;
+        .call((
+            frames.clone(),
+            lua.create_function(|_, event: String| {
+                Ok(benilla_ui::script::pfui_host::unit_event_name(&event))
+            })?,
+            lua.create_function(|lua, this: Table| {
+                benilla_ui::script::pfui_host::font_string_has_font(lua, &this)
+            })?,
+        ))?;
+    lua.set_named_registry_value("benilla.pfui.widgets", methods.clone())?;
     lua.set_named_registry_value("benilla.pfui.unit_events", methods.get::<Table>("filters")?)?;
     // These are the pinned host's shared method tables: extending them reaches existing,
     // anonymous, XML-created and future objects without replacing CreateFrame.
@@ -37,16 +47,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     frames.set("HookScript", methods.get::<mlua::Function>("HookScript")?)?;
     for name in [
         "RegisterUnitEvent",
+        "RegisterEvent",
         "UnregisterEvent",
         "UnregisterAllEvents",
     ] {
         frames.set(name, methods.get::<mlua::Function>(name)?)?;
     }
-    let text: Table = lua.named_registry_value("__benilla_fontstring_methods")?;
-    text.set(
-        "SetFormattedText",
-        methods.get::<mlua::Function>("SetFormattedText")?,
-    )?;
+    for (key, method) in [
+        ("__benilla_fontstring_methods", "FontStringSetFormattedText"),
+        ("__benilla_button_methods", "ButtonSetFormattedText"),
+    ] {
+        let target: Table = lua.named_registry_value(key)?;
+        target.set("SetFormattedText", methods.get::<mlua::Function>(method)?)?;
+    }
     // Reference colour channels use lua_tonumber. The pinned host's shape-C helper drops
     // numeric strings, including the strings pfUI's GetStringColor returns for map reveal.
     for key in [

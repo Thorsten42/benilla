@@ -11,6 +11,7 @@
 -- registrations match only when they hold the same container, so a plain function registered
 -- twice runs twice and unregistering one removes nothing. The engine calls the returned
 -- dispatch after the frame walk (`pfui_host::event_callbacks`).
+-- Follows ClassicAPI's `event/FunctionContainer.cpp` and `event/Callback.cpp`.
 local tables = ...
 
 local NAMES = {
@@ -31,9 +32,20 @@ local NO_VALUES = {
 
 -- Containers ------------------------------------------------------------------------------------
 
+-- A container's methods are read-only keys; any other key is the object's own field, and
+-- tostring names it as ClassicAPI's userdata does.
 local Container = {}
-local container_meta = { __index = Container }
 local containers = setmetatable({}, { __mode = "k" })
+local addresses = setmetatable({}, { __mode = "k" })
+local container_meta = {
+  __index = Container,
+  __newindex = function(self, key, value)
+    if Container[key] ~= nil then error("Attempted to assign to read-only key " .. tostring(key), 0) end
+    rawset(self, key, value)
+  end,
+  __tostring = function(self) return "LuaFunctionContainer: " .. (addresses[self] or "?") end,
+  __metatable = false,
+}
 
 local function report(err)
   local handler = geterrorhandler and geterrorhandler()
@@ -42,28 +54,32 @@ end
 
 function Container:Invoke(...)
   local func = containers[self]
+  if func == nil then error("Usage: callback:Invoke([args])", 0) end
   if type(func) ~= "function" then return end
   local ok, err = pcall(func, unpack(arg, 1, arg.n))
   if not ok then report(err) end
 end
 function Container:Cancel()
-  if containers[self] == nil then error("Usage: callback:Cancel()", 2) end
+  if containers[self] == nil then error("Usage: callback:Cancel()", 0) end
   containers[self] = false
 end
 function Container:IsCancelled()
-  if containers[self] == nil then error("Usage: callback:IsCancelled()", 2) end
+  if containers[self] == nil then error("Usage: callback:IsCancelled()", 0) end
   return containers[self] == false
 end
 
 local function new_container(func)
-  local c = setmetatable({}, container_meta)
+  local c = {}
+  local _, _, address = string.find(tostring(c), "^table: (.*)$")
+  setmetatable(c, container_meta)
   containers[c] = func
+  addresses[c] = address
   return c
 end
 
 C_FunctionContainers = C_FunctionContainers or {}
 function C_FunctionContainers.CreateCallback(func)
-  if type(func) ~= "function" then error("Usage: C_FunctionContainers.CreateCallback(func)", 2) end
+  if type(func) ~= "function" then error("Usage: C_FunctionContainers.CreateCallback(func)", 0) end
   return new_container(func)
 end
 
@@ -72,6 +88,17 @@ local function container_of(value)
   if type(value) == "function" then return new_container(value) end
   if type(value) == "table" and containers[value] ~= nil then return value end
 end
+
+-- The timer queue's view of containers (timers.lua loads first and reads these at the call).
+tables.containers.isCallback = function(value)
+  return type(value) == "function" or (type(value) == "table" and containers[value] ~= nil)
+end
+tables.containers.of = container_of
+tables.containers.func = function(c)
+  local func = containers[c]
+  if type(func) == "function" then return func end
+end
+tables.containers.cancelled = function(c) return containers[c] == false end
 
 -- Registries ------------------------------------------------------------------------------------
 
@@ -119,14 +146,14 @@ local function unit_token(value)
 end
 
 local function unknown(fn, verb, name)
-  error(fn .. ' Attempt to ' .. verb .. ' unknown event "' .. tostring(name or "") .. '"', 3)
+  error(fn .. ' Attempt to ' .. verb .. ' unknown event "' .. tostring(name or "") .. '"', 0)
 end
 
 local function global_register(fn, verb, adding, with_unit, name, callback, unit)
   local id = event_id(name)
   if not id or (with_unit and id ~= "MINIMAP_PING") then unknown(fn, verb, name) end
   local c = container_of(callback)
-  if not c then error("bad argument #2 to '" .. fn .. "' (invalid callback)", 3) end
+  if not c then error("bad argument #2 to `" .. fn .. "' (invalid callback)", 0) end
   local token = ""
   if with_unit then
     token = unit_token(unit)
@@ -154,7 +181,7 @@ end
 C_EventUtils = C_EventUtils or {}
 function C_EventUtils.IsCallbackEvent(name)
   if type(name) ~= "string" and type(name) ~= "number" then
-    error("bad argument #1 to 'IsCallbackEvent' (Usage: local isCallbackEvent = C_EventUtils.IsCallbackEvent(eventName))", 2)
+    error("bad argument #1 to `IsCallbackEvent' (Usage: local isCallbackEvent = C_EventUtils.IsCallbackEvent(eventName))", 0)
   end
   return event_id(tostring(name)) ~= nil
 end
@@ -166,12 +193,13 @@ local function frame_register(method, with_unit)
     local id = event_id(name)
     local known = id and (not with_unit or id == "MINIMAP_PING")
     local c = known and container_of(callback)
-    if known and not c then error("bad argument #3 to '" .. method .. "' (invalid callback)", 2) end
+    -- `luaL_argerror` counts a method's arguments after self: the callback is #2.
+    if known and not c then error("bad argument #2 to `" .. method .. "' (invalid callback)", 0) end
     local token = ""
     if with_unit and known then token = unit_token(unit) end
     if not known or not token then
       local owner = self:GetName() or self:GetObjectType()
-      error(owner .. ":" .. method .. '(): Attempt to register unknown event "' .. tostring(name or "") .. '"', 2)
+      error(owner .. ":" .. method .. '(): Attempt to register unknown event "' .. tostring(name or "") .. '"', 0)
     end
     add(id, { c = c, frame = self, unit = token })
     return true

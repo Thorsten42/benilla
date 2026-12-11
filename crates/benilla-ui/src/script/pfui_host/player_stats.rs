@@ -18,10 +18,39 @@ pub fn set_damage(lua: &Lua, damage: [i64; 7]) {
     }
 }
 
+/// Each unit's UNIT_MOD_CAST_SPEED. A unit whose value changed raises `UNIT_SPELL_HASTE` once
+/// per token naming it, and to the frames that registered its GUID: ClassicAPI names field 139's
+/// slot in the engine's unit-field event table (`unit/SpellHaste.cpp`), so the engine's own
+/// watcher signals it on a change.
 pub fn set_cast_speeds(lua: &Lua, speeds: impl IntoIterator<Item = (u64, f32)>) {
-    if let Some(mut stats) = lua.app_data_mut::<Stats>() {
-        stats.cast_speeds.clear();
-        stats.cast_speeds.extend(speeds);
+    let changed: Vec<u64> = {
+        let Some(mut stats) = lua.app_data_mut::<Stats>() else {
+            return;
+        };
+        let speeds: HashMap<u64, f32> = speeds.into_iter().collect();
+        let mut changed: Vec<u64> = speeds
+            .iter()
+            .filter(|(guid, speed)| {
+                stats
+                    .cast_speeds
+                    .get(guid)
+                    .is_some_and(|before| before.to_bits() != speed.to_bits())
+            })
+            .map(|(guid, _)| *guid)
+            .collect();
+        changed.sort_unstable();
+        stats.cast_speeds = speeds;
+        changed
+    };
+    for guid in changed {
+        for token in super::units::event_tokens(lua, guid) {
+            super::fire_pfui_event(
+                lua,
+                "UNIT_SPELL_HASTE",
+                vec![crate::script::ScriptValue::Str(token)],
+            );
+        }
+        super::guid_events::signal(lua, "UNIT_SPELL_HASTE", guid, &[]);
     }
 }
 

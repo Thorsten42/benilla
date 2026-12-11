@@ -1,4 +1,5 @@
 -- Only the item helpers used by pfUI. Cache misses finish through the host's real item event.
+-- Follows ClassicAPI's addon `Util/Item.lua` and `Util/ItemLocation.lua` (no DLL file).
 ItemLocation = {}
 function ItemLocation:CreateFromBagAndSlot(bag, slot)
   return {bagID=bag, slotIndex=slot}

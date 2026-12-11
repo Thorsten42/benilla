@@ -1,4 +1,6 @@
 -- General helpers referenced directly by pfUI, independently implemented here.
+-- Follows ClassicAPI's addon `Util/MathUtil.lua`, `Util/TableUtil.lua` and `Util/Pools.lua` (no
+-- DLL file).
 function Round(value)
   local magnitude = math.floor(math.abs(value) + 0.5)
   return value < 0 and -magnitude or magnitude

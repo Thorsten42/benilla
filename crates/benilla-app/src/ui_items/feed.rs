@@ -241,6 +241,9 @@ fn open_view(
             .filter_map(|s| spell_name(s.spell_id).map(|n| (n, s.charges)))
             .collect(),
         hide_subclass: sub_classes.is_some_and(|c| c.hides_name(t.class, t.subclass)),
+        sub_class_flags: sub_classes.map_or(0, |c| c.flags(t.class, t.subclass)),
+        use_spell: t.use_spell.map(|u| u.spell_id),
+        bag_family: t.bag_family,
         // `GetItemInfo`'s type pair, as it reads them as it runs.
         item_type: super::live::ClassNames {
             classes,
@@ -616,6 +619,26 @@ impl RecordViews<'_> {
 /// Seat record `entry`'s copy in the VM from the cache, for a lookup that found the copy behind the
 /// cache with no host lent to read the cache through: the VM reads the record the cache holds, as
 /// the reference's lookup does (`0x55ba30`). Whether the cache held it.
+/// The pfUI layer's per-item extras that `ItemTemplateView` does not carry (`ItemLevel`, the bag
+/// family, the on-use spell), published wherever a record lands in the VM.
+#[cfg(feature = "pfui")]
+fn publish_pfui_extras(script: &UiScript, items: &Items, id: u32) {
+    let Some(t) = items.template(id, 0, Ask::Read) else {
+        return;
+    };
+    benilla_ui::script::pfui_host::items::set_metadata(
+        script.lua(),
+        id,
+        t.item_level,
+        t.bag_family,
+    );
+    if let Some(use_spell) = t.use_spell {
+        benilla_ui::script::pfui_host::items::set_use_spell(script.lua(), id, use_spell.spell_id);
+    }
+}
+#[cfg(not(feature = "pfui"))]
+fn publish_pfui_extras(_: &UiScript, _: &Items, _: u32) {}
+
 pub(crate) fn seat_record(
     script: &mut UiScript,
     views: &RecordViews,
@@ -625,6 +648,7 @@ pub(crate) fn seat_record(
     let Some((id, view)) = views.build(items, script, [entry]).pop() else {
         return false;
     };
+    publish_pfui_extras(script, items, id);
     script.set_item_template(id, view);
     true
 }
@@ -694,7 +718,10 @@ pub(crate) fn push_answered_record(
             return;
         };
         match views.build(&items, script, [entry]).pop() {
-            Some((id, view)) => script.set_item_template(id, view),
+            Some((id, view)) => {
+                publish_pfui_extras(script, &items, id);
+                script.set_item_template(id, view);
+            }
             None if !items.template_answered(entry) => return,
             None => script.drop_item_template(entry),
         }
@@ -754,6 +781,7 @@ pub(crate) fn seed_vm_item_records(world: &mut World, script: &mut UiScript) {
     let count = items.change_count();
     let built = views.build(&items, script, items.cached_template_ids());
     for (id, view) in built {
+        publish_pfui_extras(script, &items, id);
         script.set_item_template(id, view);
     }
     *world.get_resource_or_init::<VmItemRecords>().0.get(script) = Some(count);
@@ -818,22 +846,7 @@ pub(super) fn feed_item_stats(
         let built = views.build(&items, script, ready);
         for (id, view) in built {
             pending.remove(&id);
-            #[cfg(feature = "pfui")]
-            if let Some(t) = items.template(id, 0, Ask::Read) {
-                benilla_ui::script::pfui_host::items::set_metadata(
-                    script.lua(),
-                    id,
-                    t.item_level,
-                    t.bag_family,
-                );
-                if let Some(use_spell) = t.use_spell {
-                    benilla_ui::script::pfui_host::items::set_use_spell(
-                        script.lua(),
-                        id,
-                        use_spell.spell_id,
-                    );
-                }
-            }
+            publish_pfui_extras(script, &items, id);
             script.set_item_template(id, view);
         }
         // The quest log's item callbacks (`0x4e0830`) on the records the push carried, once each.

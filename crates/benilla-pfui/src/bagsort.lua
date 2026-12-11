@@ -1,8 +1,10 @@
--- ClassicAPI's bag sort (`C_Container.SortBags`, `SortBankBags` and their three settings), as its
--- API reference specifies it: partial stacks combine first, then the items take their order from
--- the first slot (Hearthstone; weapons and armor by the slot they go into; consumables; reagents;
--- trade goods; quest items; everything else, best quality first) and junk fills from the last slot
--- backward. A specialty bag keeps only what it accepts. An item still loading or locked stays put.
+-- ClassicAPI's bag sort (`C_Container.SortBags`, `SortBankBags` and their three settings): partial
+-- stacks combine first, then the items take their order from the first slot (Hearthstone; gear by
+-- the slot it goes into; consumables; reagents; trade goods; quest items; everything else in epic,
+-- rare, uncommon and plain blocks) and junk fills from the last slot backward. Within a block: the
+-- gear slot, item class, subclass, gear quality best first, name (letter case aside), fuller stacks,
+-- more charges, item id. A specialty bag takes the items it accepts first, never junk. An item
+-- still loading or locked stays put. Follows ClassicAPI's `container/SortBags.cpp`.
 --
 -- The host sends each queued move once the server confirmed the one before, and a queued move
 -- needs its source filled now, so the sort works in rounds: it plans from the bags as they are,
@@ -23,18 +25,21 @@ function C_Container.SetBackpackAutosortDisabled(on) setFlag("backpackAutosortDi
 function C_Container.GetBankAutosortDisabled() return flag("bankAutosortDisabled") end
 function C_Container.SetBankAutosortDisabled(on) setFlag("bankAutosortDisabled", on) end
 
--- Weapons first (one-hand, two-hand, ranged), then shields and off-hands, head to feet, then neck,
--- rings and trinkets.
-local SLOT_ORDER = {
-  INVTYPE_WEAPON = 1, INVTYPE_WEAPONMAINHAND = 1, INVTYPE_WEAPONOFFHAND = 1, INVTYPE_2HWEAPON = 2,
-  INVTYPE_RANGED = 3, INVTYPE_RANGEDRIGHT = 3, INVTYPE_THROWN = 3, INVTYPE_RELIC = 4,
-  INVTYPE_SHIELD = 10, INVTYPE_HOLDABLE = 11, INVTYPE_HEAD = 12, INVTYPE_SHOULDER = 13,
-  INVTYPE_CLOAK = 14, INVTYPE_CHEST = 15, INVTYPE_ROBE = 15, INVTYPE_BODY = 16, INVTYPE_TABARD = 17,
-  INVTYPE_WRIST = 18, INVTYPE_HAND = 19, INVTYPE_WAIST = 20, INVTYPE_LEGS = 21, INVTYPE_FEET = 22,
-  INVTYPE_NECK = 23, INVTYPE_FINGER = 24, INVTYPE_TRINKET = 25,
-}
--- Item class ids: consumable 0, weapon 2, armor 4, reagent 5, trade goods 7, quest 12.
+-- Gear's slot key (`kSlotOrder`, Item.dbc's inventory types in Baganator's order): weapons by
+-- hand, ranged and ammo, relics, armor head to foot, jewelry, shirt, tabard, bags; unknown last.
+local SLOT_ORDER = {}
+for i, loc in ipairs({
+  "INVTYPE_2HWEAPON", "INVTYPE_WEAPON", "INVTYPE_WEAPONMAINHAND", "INVTYPE_SHIELD", "INVTYPE_HOLDABLE",
+  "INVTYPE_RANGEDRIGHT", "INVTYPE_WEAPONOFFHAND", "INVTYPE_RANGED", "INVTYPE_THROWN", "INVTYPE_AMMO",
+  "INVTYPE_QUIVER", "INVTYPE_RELIC", "INVTYPE_HEAD", "INVTYPE_SHOULDER", "INVTYPE_CLOAK", "INVTYPE_CHEST",
+  "INVTYPE_ROBE", "INVTYPE_WRIST", "INVTYPE_HAND", "INVTYPE_WAIST", "INVTYPE_LEGS", "INVTYPE_FEET",
+  "INVTYPE_NECK", "INVTYPE_FINGER", "INVTYPE_TRINKET", "INVTYPE_BODY", "INVTYPE_TABARD", "INVTYPE_BAG", "",
+}) do SLOT_ORDER[loc] = i end
+local SLOT_UNKNOWN = 30
+-- Blocks: Hearthstone 1, gear 2 (weapon 2, armor 4), consumable 3 (0), reagent 4 (5), trade goods 5
+-- (7), quest 6 (12), the rest by quality: epic and above 7, rare 8, uncommon 9, plain 10; junk 11.
 local CLASS_GROUP = { [2] = 2, [4] = 2, [0] = 3, [5] = 4, [7] = 5, [12] = 6 }
+local GEAR, JUNK = 2, 11
 
 local function itemID(link)
   local _, _, id = string.find(link or "", "item:(%d+)")
@@ -74,7 +79,8 @@ local function read(bags)
         local link = GetContainerItemLink(bag, slot) or ("item:" .. id)
         local name, _, quality, _, _, _, _, maxStack, equipLoc, _, _, class, subclass =
           C_Item.GetItemInfo(id)
-        local item = { link = link, id = id, count = count or 1 }
+        local item = { link = link, id = id, count = count or 1,
+          charges = math.abs(C_Container.GetContainerItemCharges(bag, slot) or 0) }
         if name and not locked then
           item.name, item.quality, item.max = name, quality or 1, math.max(maxStack or 1, 1)
           item.equipLoc, item.class, item.subclass = equipLoc or "", class or 15, subclass or 0
@@ -93,39 +99,31 @@ end
 
 local function group(item)
   if item.id == HEARTHSTONE then return 1 end
-  if item.quality == 0 then return 8 end
-  return CLASS_GROUP[item.class] or 7
+  if item.quality == 0 then return JUNK end
+  local class = CLASS_GROUP[item.class]
+  if class then return class end
+  if item.quality >= 4 then return 7 end
+  if item.quality == 3 then return 8 end
+  if item.quality == 2 then return 9 end
+  return 10
 end
 
+-- `Precedes`.
 local function before(a, b)
   local ga, gb = group(a), group(b)
   if ga ~= gb then return ga < gb end
-  local function by(x, y, descending)
-    if x == y then return nil end
-    if descending then return x > y end
-    return x < y
+  if ga == GEAR then
+    local sa, sb = SLOT_ORDER[a.equipLoc] or SLOT_UNKNOWN, SLOT_ORDER[b.equipLoc] or SLOT_UNKNOWN
+    if sa ~= sb then return sa < sb end
   end
-  local keys
-  if ga == 2 then
-    keys = {
-      { SLOT_ORDER[a.equipLoc] or 30, SLOT_ORDER[b.equipLoc] or 30 },
-      { a.subclass, b.subclass }, { a.quality, b.quality, true }, { a.name, b.name },
-    }
-  elseif ga == 7 then
-    keys = {
-      { a.quality, b.quality, true }, { a.class, b.class }, { a.subclass, b.subclass },
-      { a.name, b.name },
-    }
-  else
-    keys = { { a.class, b.class }, { a.subclass, b.subclass }, { a.name, b.name } }
-  end
-  table.insert(keys, { a.count, b.count, true })
-  table.insert(keys, { a.link, b.link })
-  for _, k in ipairs(keys) do
-    local r = by(k[1], k[2], k[3])
-    if r ~= nil then return r end
-  end
-  return false
+  if a.class ~= b.class then return a.class < b.class end
+  if a.subclass ~= b.subclass then return a.subclass < b.subclass end
+  if ga == GEAR and a.quality ~= b.quality then return a.quality > b.quality end
+  local na, nb = string.lower(a.name), string.lower(b.name)
+  if na ~= nb then return na < nb end
+  if a.count ~= b.count then return a.count > b.count end
+  if a.charges ~= b.charges then return a.charges > b.charges end
+  return a.id < b.id
 end
 
 local function same(a, b)
@@ -179,7 +177,7 @@ local function plan(bags, rightToLeft)
   local want, placed = {}, {}
   for _, e in ipairs(special) do
     for i, item in ipairs(sorted) do
-      if not placed[i] and accepts(e.family, item) then
+      if not placed[i] and group(item) ~= JUNK and accepts(e.family, item) then
         want[key(e)], placed[i] = item, true
         break
       end
@@ -188,7 +186,7 @@ local function plan(bags, rightToLeft)
   local first, last = 1, table.getn(general)
   for i, item in ipairs(sorted) do
     if not placed[i] then
-      if group(item) == 8 then
+      if group(item) == JUNK then
         want[key(general[last])], last = item, last - 1
       else
         want[key(general[first])], first = item, first + 1

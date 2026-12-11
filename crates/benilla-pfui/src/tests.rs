@@ -60,12 +60,12 @@ fn tooltip_hide_callback_and_validation_survive_pfui_replacing_global_error() {
         local printed={}
         error=function(message) printed[#printed+1]=message end
         local ok,message=pcall(function() button:HookScript('OnShow',nil) end)
-        assert(not ok and message:find('HookScript requires a function',1,true))
+        assert(not ok and message=='<unnamed>:HookScript(): Usage: ("frameScriptTypeName", function[, bindingType])',message)
         assert(button:GetScript('OnShow')==nil)
         assert(not pcall(function() hooksecurefunc('MissingCallback',nil) end))
         assert(not pcall(function() button:SetAttribute({},'bad') end))
         assert(not pcall(function() button:SetScript('OnClick',false) end))
-        assert(not pcall(function() C_FriendList.SetFriendNotes('Alice',{}) end))
+        assert(pcall(function() C_FriendList.SetFriendNotes('Alice',{}) end))
         assert(#printed==0)
     "#,
         )
@@ -163,8 +163,8 @@ fn spell_tooltip_subjects_follow_builders_and_late_views_then_clear() {
 }
 
 #[test]
-fn equipment_tooltips_count_real_locations_and_retain_missing_item_names() {
-    use benilla_ui::script::{pfui_host::items, UnitState, EQUIPMENT_BAG};
+fn equipment_tooltips_count_real_locations_and_name_missing_items_from_the_cache() {
+    use benilla_ui::script::{pfui_host::items, ItemTemplateView, UnitState, EQUIPMENT_BAG};
     let mut script = extended();
     script.set_realm_name("Realm");
     script.set_unit(
@@ -184,6 +184,7 @@ fn equipment_tooltips_count_real_locations_and_retain_missing_item_names() {
                 item_id: 123,
                 count: 1,
                 uses: 1,
+                bound: false,
                 name: Some("Lucky Hat".into()),
             },
         )],
@@ -200,12 +201,35 @@ fn equipment_tooltips_count_real_locations_and_retain_missing_item_names() {
       assert(not tip:HasItem() and not tip:HasSpell())
     "#).unwrap();
     items::set_instances(script.lua(), []);
+    // `Tooltip.cpp`: a missing item is named from the item cache by the ID saved with the set,
+    // else counted.
     script
         .run(
             r#"
       tip:SetEquipmentSet('Hat Set')
-      assert(EquipmentTipTextLeft3:GetText()=='Missing: Lucky Hat')
+      assert(EquipmentTipTextLeft3:GetText()=='1 missing')
       tip:SetEquipmentSet('unknown'); assert(EquipmentTipTextLeft1:GetText()=='Hat Set')
+      local ok,err=pcall(tip.SetEquipmentSet,tip,1)
+      assert(not ok and err=='Usage: GameTooltip:SetEquipmentSet("setName")')
+    "#,
+        )
+        .unwrap();
+    script.set_item_template(
+        123,
+        ItemTemplateView {
+            name: "Lucky Hat".into(),
+            ..Default::default()
+        },
+    );
+    script
+        .run(
+            r#"
+      shown=0; tip:SetScript('OnShow',function() shown=shown+1 end)
+      fired=0; tip:SetScript('OnTooltipSetEquipmentSet',function() fired=fired+1; assert(EquipmentTipTextLeft3:GetText()=='Missing: Lucky Hat') end)
+      tip:Hide(); tip:SetOwner(UIParent,'ANCHOR_NONE'); assert(not tip:IsShown())
+      tip:SetEquipmentSet('Hat Set')
+      assert(EquipmentTipTextLeft3:GetText()=='Missing: Lucky Hat')
+      assert(fired==1 and tip:IsShown())
     "#,
         )
         .unwrap();
@@ -225,6 +249,7 @@ fn inventory_events_coalesce_bags_and_compare_equipment_guids_after_bulk_sync() 
         item_id: 25,
         count: 1,
         uses: 1,
+        bound: false,
         name: None,
     };
     let worn = |guid| {
@@ -1249,7 +1274,11 @@ fn curves_and_colour_animations_follow_classicapi() {
         local c = C_CurveUtil.CreateCurve()
         assert(c:Evaluate(3) == 0 and c:GetType() == Enum.LuaCurveType.Linear)
         c:AddPoint(0, 0); c:AddPoint(10, 1); c:AddPoint(5, 0.25)
-        assert(c:GetPointCount() == 3 and c:GetPoint(2).x == 5)
+        -- A point read back copies Vector2DMixin (the ClassicAPI addon's); none is an error.
+        assert(not pcall(c.GetPoint, c, 2))
+        Vector2DMixin = { GetXY = function(self) return self.x, self.y end }
+        assert(c:GetPointCount() == 3 and c:GetPoint(2).x == 5 and c:GetPoints()[3]:GetXY() == 10)
+        assert(getmetatable(c:GetPoint(1)) == nil and c:GetPoint(4) == nil)
         assert(c:Evaluate(-4) == 0 and c:Evaluate(99) == 1 and c:Evaluate(2.5) == 0.125)
         c:SetType(Enum.LuaCurveType.Step); assert(c:Evaluate(7) == 0.25)
         local k = C_CurveUtil.CreateCurve(); k:SetType(Enum.LuaCurveType.Cubic)
@@ -1367,8 +1396,12 @@ fn a_model_scene_loads_and_mounts_are_their_spells() {
         assert(ProbeScene and ProbeScene.loaded and ProbeScene.Kind == 'probe' and ProbeScene.ControlFrame)
         assert(ProbeScene:GetObjectType() == 'ModelScene' and ProbeScene:IsObjectType('ModelScene'))
         assert(ProbeScene:IsObjectType('Frame') and ProbeScene:GetAllowOverlappedModels() == true)
+        -- No Spell.dbc in this VM: no spell is a mount.
+        C_Spell = C_Spell or { GetSpellInfo = function() end }
         assert(C_MountJournal.GetMountInfoExtraByID(458) == nil)
-        assert(C_MountJournal.GetMountFromSpell(nil) == nil)
+        assert(C_MountJournal.GetMountFromSpell(nil) == nil and C_MountJournal.GetMountFromSpell('spell:458') == nil)
+        local ok, err = pcall(C_MountJournal.GetMountFromItem, 'x')
+        assert(not ok and err == 'Usage: local mountID = C_MountJournal.GetMountFromItem(itemID)', err)
         "#)
         .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
@@ -1426,6 +1459,7 @@ fn stack_count_reads_the_items_own_stack() {
                 item_id: 4306,
                 count: 17,
                 uses: 0,
+                bound: false,
                 name: None,
             },
         )],
@@ -1716,6 +1750,64 @@ fn a_passed_button_reaches_the_frame_under_it() {
     assert!(s.take_errors().is_empty());
 }
 
+/// ClassicAPI's click and motion halves: a frame with clicks off and motion on, as pfUI's hover
+/// frame (`api.lua`'s `EnableHover`), lets every press through to the frame under it, or the world;
+/// `EnableMouse` gives it its clicks back (`frame/MouseInput.cpp`).
+#[test]
+fn a_frame_with_clicks_off_lets_every_press_through() {
+    use benilla_ui::script::PointerTarget;
+    let mut s = extended();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        UIParent = CreateFrame("Frame", "UIParent"); UIParent:SetAllPoints()
+        presses = {}
+        local function frame(name, size)
+            local f = CreateFrame("Button", name, UIParent)
+            f:SetPoint("BOTTOMLEFT", 100, 100); f:SetWidth(size); f:SetHeight(size)
+            f:EnableMouse(true)
+            f:SetScript("OnMouseDown", function() table.insert(presses, this:GetName() .. ":" .. arg1) end)
+            return f
+        end
+        Under = frame("Under", 80)
+        Hover = frame("Hover", 40); Hover:SetFrameLevel(Under:GetFrameLevel() + 5)
+        Hover:SetMouseClickEnabled(false)
+        Hover:SetMouseMotionEnabled(true)
+        assert(not Hover:IsMouseClickEnabled() and Hover:IsMouseMotionEnabled())
+        assert(Hover:IsMouseEnabled() == nil)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    s.mouse_move(120.0, 120.0);
+    for button in ["LeftButton", "RightButton"] {
+        s.mouse_button(120.0, 120.0, button, true);
+        s.mouse_button(120.0, 120.0, button, false);
+    }
+    s.run("Under:Hide()").unwrap();
+    s.resolve();
+    s.mouse_move(121.0, 121.0);
+    let target = s.mouse_button_to(121.0, 121.0, "LeftButton", true);
+    s.mouse_button(121.0, 121.0, "LeftButton", false);
+    assert_eq!(
+        target,
+        PointerTarget::World,
+        "nothing under it: the world takes it"
+    );
+    s.run(
+        "Hover:EnableMouse(true); assert(Hover:IsMouseClickEnabled() and Hover:IsMouseEnabled())",
+    )
+    .unwrap();
+    s.mouse_button(121.0, 121.0, "LeftButton", true);
+    s.mouse_button(121.0, 121.0, "LeftButton", false);
+    let presses: String = s.eval("return table.concat(presses, ' ')").unwrap();
+    assert_eq!(
+        presses,
+        "Under:LeftButton Under:RightButton Hover:LeftButton"
+    );
+    assert!(s.take_errors().is_empty());
+}
+
 /// ClassicAPI's `C_GossipInfo` reads the open window's wire rows and selects by option or quest id
 /// through the stock selectors, at the row's place; a closed window lists nothing and sends
 /// nothing (`gossip/Info.cpp`).
@@ -1878,6 +1970,7 @@ fn totem_queries_distinguish_tools_from_active_summons_and_target_real_guids() {
                 item_id: 5176,
                 count: 1,
                 uses: 1,
+                bound: false,
                 name: None,
             },
         )],
@@ -2269,6 +2362,7 @@ fn merchant_junk_sales_are_paced_and_resolve_moved_instance_guids() {
         item_id: id,
         count: 1,
         uses: 1,
+        bound: false,
         name: None,
     };
     items::set_instances(
@@ -2297,18 +2391,18 @@ fn merchant_junk_sales_are_paced_and_resolve_moved_instance_guids() {
             ((0, 3), item(103, 39)),
         ],
     );
-    // The first junk instance, 101, sold where it moved to.
+    // The last junk instance found, 102, sold first, where it moved to.
     script.tick(0.1);
-    assert_eq!(sells(&mut script), vec![101]);
+    assert_eq!(sells(&mut script), vec![102]);
     script.fire_event("MERCHANT_CLOSED", vec![]);
     script.tick(0.1);
     assert!(sells(&mut script).is_empty());
-    // A new pass walks the bag as it stands: 102 at slot 1, then 101 at slot 2.
+    // A new pass walks the bag as it stands, back to front: 101 at slot 2, then 102 at slot 1.
     script.run("C_MerchantFrame.SellAllJunkItems()").unwrap();
     script.tick(0.1);
-    assert_eq!(sells(&mut script), vec![102]);
-    script.tick(0.1);
     assert_eq!(sells(&mut script), vec![101]);
+    script.tick(0.1);
+    assert_eq!(sells(&mut script), vec![102]);
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
@@ -2372,6 +2466,7 @@ fn merchant_junk_reads_the_vendor_live_with_the_host_lent() {
         item_id: id,
         count: 1,
         uses: 1,
+        bound: false,
         name: None,
     };
     items::set_instances(
@@ -2478,6 +2573,7 @@ fn new_items_exclude_login_inventory_and_follow_guids_across_sorting() {
         item_id: 38,
         count: 1,
         uses: 1,
+        bound: false,
         name: None,
     };
     script.run("newEvents=0; local f=CreateFrame('Frame'); f:RegisterEvent('BAG_NEW_ITEMS_UPDATED'); f:SetScript('OnEvent',function() newEvents=newEvents+1 end)").unwrap();
@@ -2867,6 +2963,9 @@ fn legacy_spell_metadata_preserves_tuple_positions_and_resolves_both_books() {
                     power_type: 0,
                     funnel: true,
                     swing: None,
+                    school: 0,
+                    mechanic: 0,
+                    prevention_type: 0,
                 },
             )
         })
@@ -2979,6 +3078,9 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
         power_type: 0,
         funnel: false,
         swing: None,
+        school: 0,
+        mechanic: 0,
+        prevention_type: 0,
     };
     Catalog(std::collections::BTreeMap::from([
         (1, spell.clone()),
@@ -3156,20 +3258,29 @@ fn equipment_buttons_use_the_real_swap_queue_and_refuse_locked_items() {
         item_id: 38,
         count: 1,
         uses: 0,
+        bound: false,
         name: Some("Shirt".into()),
     };
     set_instances(script.lua(), [((EQUIPMENT_BAG, 4), instance())]);
-    script.run(r#"
+    script
+        .run(
+            r#"
       local id=C_EquipmentSet.CreateEquipmentSet('Shirt')
       C_EquipmentSet.PickupEquipmentSet(id); assert(PlaceAction(4))
       wearEvents=0; errors=0
-      local f=CreateFrame('Frame'); f:RegisterEvent('WEAR_EQUIPMENT_SET'); f:RegisterEvent('UI_ERROR_MESSAGE')
+      -- The addon's `EquipmentManager_EquipSet`: equipping a used set is the UI's job.
+      local f=CreateFrame('Frame'); f:RegisterEvent('WEAR_EQUIPMENT_SET')
       f:SetScript('OnEvent',function(self,event,id)
-        if event=='WEAR_EQUIPMENT_SET' then wearEvents=wearEvents+1; assert(id==1) else errors=errors+1 end
+        wearEvents=wearEvents+1; assert(id==1)
+        if C_EquipmentSet.EquipmentSetContainsLockedItems(id) then errors=errors+1
+        else C_EquipmentSet.UseEquipmentSet(id) end
       end)
-      tip=CreateFrame('GameTooltip','EquipmentActionTip',nil,'TestTooltipTemplate'); tip:SetAction(4)
+      tip=CreateFrame('GameTooltip','EquipmentActionTip',nil,'TestTooltipTemplate')
+      tip:SetOwner(CreateFrame('Frame'),'ANCHOR_NONE'); tip:SetAction(4)
       assert(EquipmentActionTipTextLeft1:GetText()=='Shirt')
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     set_instances(script.lua(), [((0, 1), instance())]);
     let mut bag = benilla_ui::script::ContainerState {
         num_slots: 2,
@@ -3259,6 +3370,7 @@ fn equipment_sets_track_duplicate_item_guids_wait_for_ack_and_persist() {
                     item_id: 7,
                     count: 1,
                     uses: 1,
+                    bound: false,
                     name: None,
                 },
             )
@@ -3289,8 +3401,10 @@ fn equipment_sets_track_duplicate_item_guids_wait_for_ack_and_persist() {
     script
         .run(
             r#"
+        -- `Locations::GetStatus`: a worn item counts as equipped in any slot; `IsEquipped`
+        -- wants each in its own.
         local _,_,_,equipped,_,worn,carried=C_EquipmentSet.GetEquipmentSetInfo(setID)
-        assert(not equipped and worn==0 and carried==2)
+        assert(not equipped and worn==2 and carried==0)
         assert(C_EquipmentSet.UseEquipmentSet(setID))
         assert(#equipmentEvents==1 and equipmentEvents[1][1]=='EQUIPMENT_SWAP_PENDING')
         assert(C_EquipmentSet.GetItemIDs(setID)[11]==7 and C_EquipmentSet.GetItemIDs(setID)[12]==7)
@@ -3324,7 +3438,7 @@ fn equipment_sets_track_duplicate_item_guids_wait_for_ack_and_persist() {
     script.tick(10.1);
     script
         .run(
-            "assert(equipmentEvents[4][1]=='EQUIPMENT_SWAP_FINISHED' and equipmentEvents[4][2]==0)",
+            "assert(equipmentEvents[4][1]=='EQUIPMENT_SWAP_FINISHED' and equipmentEvents[4][2]==nil and equipmentEvents[4][3]==setID)",
         )
         .unwrap();
     let mut reloaded = extended();
@@ -3337,13 +3451,155 @@ fn equipment_sets_track_duplicate_item_guids_wait_for_ack_and_persist() {
         assert(C_EquipmentSet.GetNumEquipmentSets()==1)
         assert(select(4,C_EquipmentSet.GetEquipmentSetInfo(1)))
         C_EquipmentSet.DeleteEquipmentSet(1)
-        assert(C_EquipmentSet.CreateEquipmentSet('Next')==2)
+        -- `Data::NextAvailableID`: one past the highest ID left.
+        assert(C_EquipmentSet.CreateEquipmentSet('Next')==1)
     "#,
         )
         .unwrap();
     reloaded.set_realm_name("Different Realm");
     reloaded
         .run("assert(C_EquipmentSet.GetNumEquipmentSets()==0)")
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// `equipmentset/Api.cpp`'s `UseEquipmentSet` and `Pending.cpp`: a slot the set saved empty comes
+/// off into a free bag slot, a missing item is skipped with one message, a second use while one
+/// is in flight is refused, and the server's refusal of a moved item ends the swap with nil.
+#[test]
+fn equipment_set_swaps_take_off_skip_missing_and_end_on_a_refusal() {
+    use benilla_ui::script::{
+        pfui_host::items::{inventory_refused, set_instances, Instance},
+        ContainerMove, ContainerState, UnitState, EQUIPMENT_BAG,
+    };
+    let mut script = extended();
+    script.set_realm_name("Realm");
+    script.set_unit(
+        "player",
+        Some(UnitState {
+            exists: true,
+            name: Some("Test".into()),
+            ..Default::default()
+        }),
+    );
+    let item = |guid: u64| Instance {
+        guid,
+        item_id: 9,
+        count: 1,
+        uses: 1,
+        bound: false,
+        name: None,
+    };
+    set_instances(
+        script.lua(),
+        [
+            ((EQUIPMENT_BAG, 1), item(0x40_0001)),
+            ((0, 1), item(0x40_0002)),
+        ],
+    );
+    script.set_container(
+        0,
+        Some(ContainerState {
+            num_slots: 2,
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+        local api=C_EquipmentSet
+        local ok,err=pcall(api.CreateEquipmentSet,'')
+        assert(not ok and err=='Usage: C_EquipmentSet.CreateEquipmentSet(name [, icon])')
+        ok,err=pcall(api.CreateEquipmentSet,'a|nb')
+        assert(not ok and err=='Invalid string for setName')
+        ok,err=pcall(api.CreateEquipmentSet,string.rep('x',32))
+        assert(not ok and err=='Invalid string for setName')
+        assert(api.CreateEquipmentSet('|cffWorn')==1 and api.GetEquipmentSetID('cffWorn')==1)
+        local ids=api.GetItemIDs(1); assert(ids[1]==9 and ids[2]==0)
+        local locs=api.GetItemLocations(1); assert(locs[1]==1048577 and locs[2]==0)
+        events={}; errors={}
+        local f=CreateFrame('Frame')
+        f:RegisterEvent('EQUIPMENT_SWAP_PENDING'); f:RegisterEvent('EQUIPMENT_SWAP_FINISHED')
+        f:RegisterEvent('UI_ERROR_MESSAGE')
+        f:SetScript('OnEvent',function(self,e,a,b)
+          if e=='UI_ERROR_MESSAGE' then errors[#errors+1]=a else events[#events+1]={e,a,b} end
+        end)
+        api.IgnoreSlotForSave(1)
+        assert(api.CreateEquipmentSet('Bare')==2 and api.GetItemIDs(2)[1]==1)
+        api.ClearIgnoredSlotsForSave()
+    "#,
+        )
+        .unwrap();
+    // The worn item leaves: set 1 now finds it in the bag, set 2 ignores the slot.
+    set_instances(
+        script.lua(),
+        [
+            ((0, 2), item(0x40_0001)),
+            ((EQUIPMENT_BAG, 1), item(0x40_0002)),
+        ],
+    );
+    script
+        .run(
+            r#"
+        local api=C_EquipmentSet
+        local _,_,_,equipped,total,worn,carried=api.GetEquipmentSetInfo(1)
+        assert(not equipped and total==1 and worn==0 and carried==1)
+        assert(api.GetItemLocations(1)[1]==2097152+1048576+2)
+        assert(api.UseEquipmentSet(1) and not api.CanUseEquipmentSets())
+        assert(events[1][1]=='EQUIPMENT_SWAP_PENDING' and events[1][2]==1)
+        assert(api.UseEquipmentSet(1)==false and errors[1]==(ERR_CLIENT_LOCKED_OUT or "You can't do that right now."))
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        script.take_container_moves(),
+        [ContainerMove {
+            src_bag: 0,
+            src_slot: 2,
+            dst_bag: EQUIPMENT_BAG,
+            dst_slot: 1,
+            count: None
+        }]
+    );
+    inventory_refused(script.lua(), [0x40_0001, 0]);
+    script.tick(0.1);
+    script
+        .run(
+            r#"
+        assert(events[2][1]=='EQUIPMENT_SWAP_FINISHED' and events[2][2]==nil and events[2][3]==1)
+        assert(C_EquipmentSet.CanUseEquipmentSets())
+    "#,
+        )
+        .unwrap();
+    // A set saved with the head empty takes the worn item off into the first free bag slot.
+    set_instances(script.lua(), [((EQUIPMENT_BAG, 1), item(0x40_0002))]);
+    script
+        .run(
+            r#"
+        local api=C_EquipmentSet
+        local set=BenillaPfuiDB.equipment['Realm:Test'].sets[1]
+        set.items[1]=nil
+        set.items[2]='0x0000000000400003'
+        assert(api.UseEquipmentSet(1))
+        assert(errors[2]==string.format(ERR_EQUIPMENT_MANAGER_MISSING_ITEM_S or
+          'One or more items from set %s were missing and could not be equipped.','cffWorn'))
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        script.take_container_moves(),
+        [ContainerMove {
+            src_bag: EQUIPMENT_BAG,
+            src_slot: 1,
+            dst_bag: 0,
+            dst_slot: 1,
+            count: None
+        }]
+    );
+    set_instances(script.lua(), [((0, 1), item(0x40_0002))]);
+    script.tick(0.1);
+    script
+        .run("assert(events[4][1]=='EQUIPMENT_SWAP_FINISHED' and events[4][2]==1)")
         .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
@@ -3667,17 +3923,33 @@ fn social_records_notes_and_silent_who_queries_use_real_state() {
       local shown,total=C_FriendList.GetNumWhoResults(); assert(shown==1 and total==42)
       info=C_FriendList.GetWhoInfo(1)
       assert(info.filename=='MAGE' and info.fullGuildName=='Guild' and info.raceStr=='Mensch')
+      -- A note is one line of at most 128 bytes; a clear of nothing fires nothing.
+      C_FriendList.SetFriendNotesByIndex(1.9,'two\tlines\nhere  '); assert(friendUpdates==2)
+      assert(C_FriendList.GetFriendInfo('Alice').notes=='two lines here')
+      C_FriendList.SetFriendNotesByIndex('x','ignored'); assert(friendUpdates==2)
+      C_FriendList.SetFriendNotes('Alice',string.rep('n',200)); assert(string.len(C_FriendList.GetFriendInfo('Alice').notes)==128)
+      C_FriendList.SetFriendNotes('Alice','raid healer'); assert(friendUpdates==4)
+      C_FriendList.SetFriendNotes('Bob',nil); assert(friendUpdates==4)
+      assert(C_FriendList.GetWhoInfo('x')==nil and C_FriendList.GetWhoInfo(2)==nil)
       assert(not C_FriendList.IsWhoQueryPending())
-      assert(not C_FriendList.SendWhoQueryByName('" injected'))
+      local ok,message=pcall(C_FriendList.SendWhoQueryByName,nil)
+      assert(not ok and message=='Usage: C_FriendList.SendWhoQueryByName(name)',message)
+      assert(not C_FriendList.SendWhoQueryByName(''))
       assert(C_FriendList.SendWhoQueryByName('Alice') and C_FriendList.IsWhoQueryPending())
       assert(not C_FriendList.SendWhoQueryByName('Bob'))
     "#).unwrap();
     assert!(script.who_to_ui());
     assert_eq!(
         script.take_script_calls(),
-        vec![ScriptCall::Social(SocialCall::Who(b"n-\"Alice\"".to_vec()))]
+        vec![ScriptCall::Social(SocialCall::Who(b"n-Alice".to_vec()))]
     );
+    // Pending until the answer's walk ran, then the routing flag is put back.
     script.set_now(5.0);
+    script
+        .run("assert(C_FriendList.IsWhoQueryPending())")
+        .unwrap();
+    script.fire_event("WHO_LIST_UPDATE", vec![]);
+    assert!(!script.who_to_ui());
     script.run("assert(not C_FriendList.IsWhoQueryPending() and C_FriendList.SendWhoQueryByName('Bob'))").unwrap();
     let saved = script.saved_variables_bytes();
     let mut reloaded = extended();
@@ -3690,6 +3962,8 @@ fn social_records_notes_and_silent_who_queries_use_real_state() {
         }),
     );
     reloaded.set_social(script_social_for_note());
+    benilla_ui::script::pfui_host::social::set_friend_guids(reloaded.lua(), [("Alice", 0xab)])
+        .unwrap();
     reloaded.run_chunk(&saved).unwrap();
     reloaded.run("assert(C_FriendList.GetFriendInfo('Alice').notes=='raid healer') C_FriendList.SetFriendNotes('Alice',nil) assert(C_FriendList.GetFriendInfo('Alice').notes==nil)").unwrap();
     reloaded.set_unit(
@@ -3726,7 +4000,12 @@ fn player_cache_is_opt_in_persistent_and_evicts_recycled_names() {
       C_PlayerCache.SetEnabled(1)
       assert(C_PlayerCache.RememberPlayer('0x000000AB','Alice','MAGE'))
       local class,token,race,raceToken,sex,name,realm,guid=C_PlayerCache.GetPlayerInfoByName('Alice')
-      assert(class=='Magier' and token=='MAGE' and race==nil and sex==2 and realm=='')
+      assert(class=='Magier' and token=='MAGE' and race=='' and sex==2 and realm=='')
+      local ok,message=pcall(C_PlayerCache.RememberPlayer,'0x000000AB','Alice')
+      assert(not ok and message=='Usage: C_PlayerCache.RememberPlayer(guid, name, classToken [, raceToken [, sex]])',message)
+      -- "Name-Realm" keeps the realm.
+      assert(C_PlayerCache.RememberPlayer('0x000000BB','Far-Other Realm','MAGE'))
+      assert(select(7,C_PlayerCache.GetPlayerInfoByName('Far-Other Realm'))=='Other Realm')
       assert(guid=='0x00000000000000AB' and name=='Alice')
       assert(C_PlayerCache.GetPlayerInfoByName('alice')==nil)
       assert(C_PlayerCache.RememberPlayer('0x000000AB','Alice','UNKNOWN'))
@@ -3797,7 +4076,8 @@ fn real_name_answers_populate_opt_in_cache_and_correct_wire_gender() {
     player_cache::observe_name(script.lua(), 8, "Betta", Some("WARRIOR"), 1, 1).unwrap();
     script.run("C_PlayerCache.SetEnabled(false)").unwrap();
     assert!(!player_cache::observe_name(script.lua(), 8, "Betta", Some("MAGE"), 1, 0).unwrap());
-    script.run("C_PlayerCache.SetEnabled(true); assert(select(2,C_PlayerCache.GetPlayerInfoByName('Betta'))=='WARRIOR' and select(5,C_PlayerCache.GetPlayerInfoByName('Betta'))==3)").unwrap();
+    // With the cache off the answer still reaches the session's names, which are read first.
+    script.run("C_PlayerCache.SetEnabled(true); assert(select(2,C_PlayerCache.GetPlayerInfoByName('Betta'))=='MAGE' and select(5,C_PlayerCache.GetPlayerInfoByName('Betta'))==2)").unwrap();
     assert!(!player_cache::observe_name(
         script.lua(),
         0xf130000001000001,
@@ -3809,14 +4089,15 @@ fn real_name_answers_populate_opt_in_cache_and_correct_wire_gender() {
     .unwrap());
     assert!(!player_cache::observe_name(script.lua(), 0, "Invalid", Some("MAGE"), 1, 0).unwrap());
     assert!(!player_cache::observe_name(script.lua(), 8, "", None, 0, 0).unwrap());
-    script.set_realm_name("Other");
-    script
-        .run("assert(C_PlayerCache.GetPlayerInfoByName('Betta')==nil)")
-        .unwrap();
-    player_cache::observe_name(script.lua(), 8, "Betta", Some("MAGE"), 1, 0).unwrap();
-    script.set_realm_name("Realm");
-    script
-        .run("assert(select(2,C_PlayerCache.GetPlayerInfoByName('Betta'))=='WARRIOR')")
+    // The persistent records are kept per realm: another realm's session does not see them.
+    let saved = script.saved_variables_bytes();
+    let mut other = extended();
+    other.set_realm_name("Other");
+    other.run_chunk(&saved).unwrap();
+    other
+        .run(
+            "assert(C_PlayerCache.IsEnabled() and C_PlayerCache.GetPlayerInfoByName('Betta')==nil)",
+        )
         .unwrap();
     let stock = UiScript::new().unwrap();
     assert!(!player_cache::observe_name(stock.lua(), 8, "Betta", Some("MAGE"), 1, 0).unwrap());
@@ -3899,6 +4180,9 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
         power_type: 0,
         funnel: false,
         swing: None,
+        school: 0,
+        mechanic: 0,
+        prevention_type: 0,
     };
     Catalog(BTreeMap::from([
         (100, spell(78.0, 0.0)),
@@ -3992,8 +4276,9 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
         cancelable: false,
         ..Default::default()
     }]);
+    // ClassicAPI's CancelPlayerAura sends without the stock buff button's cancelable gate.
     script.run("CancelShapeshiftForm()").unwrap();
-    assert!(script.take_cancel_aura_requests().is_empty());
+    assert_eq!(script.take_cancel_aura_requests(), [102]);
     let mut auras = vec![0; 33];
     auras[32] = 101;
     units::set_raw_units(
@@ -4224,24 +4509,33 @@ fn frame_attributes_deliver_handlers_and_drive_one_real_action_per_click() {
       frame:SetScript('OnAttributeChanged',function(self,key,value)
         assert(self==frame and this==frame and key==arg1 and value==arg2)
         attrChanges=attrChanges+1
-        -- Recursive changes update values but do not reenter the callback.
-        self:SetAttribute('nested',value)
+        -- No recursion guard: a handler's own set fires it again.
+        if key ~= 'nested' then self:SetAttribute('nested',value) end
       end)
       assert(frame:HasScript('OnAttributeChanged'))
       frame:SetAttribute('UNIT','party1')
-      assert(attrChanges==1 and frame:GetAttribute('unit')=='party1' and frame:GetAttribute('nested')=='party1')
+      assert(attrChanges==2 and frame:GetAttribute('unit')=='party1' and frame:GetAttribute('nested')=='party1')
+      assert(not pcall(frame.SetAttribute, frame, 'x'), 'the value must be present')
+      frame:SetAttribute('x', nil)
       frame:SetAttributeNoHandler('type1','target')
       frame:SetAttributeNoHandler('shift-type1','assist')
       frame:SetAttributeNoHandler('*test*',false)
-      assert(frame:GetAttribute('shift-','test','1')==false)
-      assert(attrChanges==1 and frame:ClearAttribute('test')==false)
+      assert(frame:GetAttribute('shift-','test','1')==false and frame:GetAttribute('test','1')==nil)
+      assert(attrChanges==4 and frame:ClearAttribute('test')==false)
+      -- A SetScript after the wiring replaces it; the next type* set wires again.
       frame:SetScript('OnClick',function() customClicks=customClicks+1 end)
       frame:Click('LeftButton')
-      assert(customClicks==0)
-      assert(frame:ClearAttribute('type1') and not frame:ClearAttribute('type1'))
-      frame:Click('LeftButton'); assert(customClicks==1)
+      assert(customClicks==1, tostring(customClicks) .. tostring(frame:GetScript('OnClick')))
       frame:SetAttribute('type1','target')
       frame:Click('LeftButton'); assert(customClicks==1)
+      assert(frame:ClearAttribute('type1') and not frame:ClearAttribute('type1'))
+      frame:Click('LeftButton'); assert(customClicks==2)
+      frame:SetAttribute('type1','target')
+      frame:Click('LeftButton'); assert(customClicks==2)
+      -- The custom verb: a function in the frame's own field, with the unit and the button.
+      frame:SetAttribute('type2','probe')
+      function frame.probe(self, unit, button) probed = unit .. button end
+      frame:Click('RightButton'); assert(probed == 'party1RightButton' and customClicks==2)
     "#).unwrap();
     assert_eq!(
         script.take_script_calls(),
@@ -4265,16 +4559,25 @@ fn frame_attributes_deliver_handlers_and_drive_one_real_action_per_click() {
             may_cast: true
         }]
     );
+    // A handler's error is reported, not raised, and the globals come back.
     script.run(r#"
       this='outer'; arg1='original'; arg2='second'
       attrButton:SetScript('OnAttributeChanged',function() error('attribute callback failed') end)
-      assert(not pcall(function() attrButton:SetAttribute('unit','player') end))
+      attrButton:SetAttribute('unit','player')
       assert(attrButton:GetAttribute('unit')=='player' and this=='outer' and arg1=='original' and arg2=='second')
       attrButton:SetScript('OnAttributeChanged',nil)
       attrButton:SetAttributeNoHandler('unit','none')
       attrButton:ClearAttribute('shift-type1')
       attrButton:Click('LeftButton')
     "#).unwrap();
+    assert!(
+        script
+            .errors()
+            .iter()
+            .any(|e| e.contains("attribute callback failed")),
+        "{:?}",
+        script.errors()
+    );
     assert_eq!(script.take_script_calls(), vec![ScriptCall::ClearTarget]);
     let stock = UiScript::new().unwrap();
     assert!(stock
@@ -4371,7 +4674,7 @@ fn modern_auras_keep_descriptor_slots_and_report_only_known_casters_and_timers()
 }
 
 #[test]
-fn modern_aura_cancel_reuses_the_real_player_cancel_authorization() {
+fn modern_aura_cancel_sends_without_the_cancelable_gate() {
     use benilla_ui::script::{pfui_host::auras, AuraState};
     let mut script = extended();
     script.run("C_Spell={}").unwrap();
@@ -4403,9 +4706,10 @@ fn modern_aura_cancel_reuses_the_real_player_cancel_authorization() {
         },
     ]);
     script
-        .run("for id=1,5 do C_Spell.CancelSpellByID(id) end")
+        .run("for id=1,5 do C_Spell.CancelSpellByID(id) end C_Spell.CancelSpellByID('6.7') C_Spell.CancelSpellByID('x') C_Spell.CancelSpellByID(0)")
         .unwrap();
-    assert_eq!(script.take_cancel_aura_requests(), vec![1, 4]);
+    // spell/Cancel.cpp: CMSG_CANCEL_AURA for any id, the server refuses what it will not cancel.
+    assert_eq!(script.take_cancel_aura_requests(), vec![1, 2, 3, 4, 5, 6]);
 }
 
 #[test]
@@ -4641,9 +4945,31 @@ fn timers_cancel_expire_and_repeat_without_a_catchup_loop() {
         .run("assert(calls == 1 and not ticker:IsCancelled() and not timer:IsCancelled())")
         .unwrap();
     script.tick(0.25);
-    script.run("assert(calls == 2 and ticker:IsCancelled() and timer:IsCancelled() and selfCancel:IsCancelled())").unwrap();
+    // A ticker that used up its count is dropped, not cancelled (`time/Timer.cpp`).
+    script.run("assert(calls == 2 and not ticker:IsCancelled() and not timer:IsCancelled() and selfCancel:IsCancelled())").unwrap();
     script.tick(1.0);
     assert_eq!(script.eval::<u32>("return calls").unwrap(), 2);
+    // The DLL's checks: a container comes back as the handle, a bad duration raises, a method
+    // name is read-only on a container.
+    script
+        .run(
+            r#"
+      local c = C_FunctionContainers.CreateCallback(function(self) calls = calls + 10 end)
+      local h = C_Timer.NewTimer(0.1, c)
+      assert(rawequal(h, c) and string.find(tostring(h), "^LuaFunctionContainer: "))
+      local ok, err = pcall(C_Timer.NewTimer, -1, function() end)
+      assert(not ok and err == "NewTimer(): C_Timer.NewTicker requires a non-negative duration", err)
+      ok, err = pcall(C_Timer.After, 5000000, function() end)
+      assert(not ok and err == "After(): C_Timer.After duration is too large", err)
+      ok, err = pcall(C_Timer.After, 1, "x")
+      assert(not ok and err == "bad argument #2 to '?' (Usage: C_Timer.After(seconds, callback))", err)
+      assert(not pcall(function() c.Cancel = 1 end))
+      c.note = 'kept'; assert(c.note == 'kept')
+    "#,
+        )
+        .unwrap();
+    script.tick(0.25);
+    assert_eq!(script.eval::<u32>("return calls").unwrap(), 12);
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
@@ -4784,6 +5110,27 @@ fn widgets_reach_existing_and_future_frames_regions_and_font_strings() {
       text:SetFont('Fonts\\FRIZQT__.TTF', 12)
       text:SetSize(40, 15); text:SetFormattedText('%2$s %1$s', 'world', 'hello')
       assert(text:GetText() == 'hello world')
+      -- The library's own format, whatever string.format holds now.
+      local saved = string.format; string.format = function() return 'replaced' end
+      text:SetFormattedText('%d', 7); string.format = saved; assert(text:GetText() == '7')
+      local bare = early:CreateFontString('Bare')
+      local ok, message = pcall(bare.SetFormattedText, bare, '%d', 1)
+      assert(not ok and message == 'Bare:SetFormattedText(): Font not set', message)
+      ok, message = pcall(text.SetFormattedText, text, nil)
+      assert(not ok and message == 'Usage: fontstring:SetFormattedText("format"[, ...])', message)
+      ok, message = pcall(text.SetFormattedText, text, '%d', 'x')
+      assert(not ok and string.find(message, 'bad argument #2'), message)
+      local button = CreateFrame('Button', nil, early)
+      button:SetFormattedText('%s-%s', 'a', 'b'); assert(button:GetText() == 'a-b')
+      assert(CreateFrame('CheckButton').SetFormattedText)
+      ok, message = pcall(early.SetSize, early, 'x', 1)
+      assert(not ok and message == 'Usage: region:SetSize(width, height)', message)
+      early:SetSize('60', 20); assert(near(early:GetWidth(), 60))
+      -- With no handler the hook becomes the handler.
+      local hooked, hook = CreateFrame('Frame', 'Hooked'), function() end
+      assert(hooked:HookScript('OnShow', hook) == true and hooked:GetScript('OnShow') == hook)
+      ok, message = pcall(hooked.HookScript, hooked, 'OnBogus', hook)
+      assert(not ok and message == 'Hooked:HookScript(): Doesn\'t have a "OnBogus" script', message)
     "#,
         )
         .unwrap();
@@ -4806,15 +5153,41 @@ fn post_hooks_chain_without_losing_arguments_or_return_values() {
       hooksecurefunc('example', function() calls = calls .. 'c' end)
       local function check(...) assert(select('#', ...) == 4 and select(2, ...) == nil and select(3, ...) == 'three') end
       check(example('first', nil, 'last')); assert(calls == 'abc')
-      local object = { value = 12, get = function(self) return self.value end }
+      -- Read through __index, written raw.
+      local base = { get = function(self) return self.value end }
+      local object = setmetatable({ value = 12 }, { __index = base, __newindex = function() error('no') end })
       hooksecurefunc(object, 'get', function(self) assert(self == object) end)
-      assert(object:get() == 12)
-      assert(not pcall(hooksecurefunc, 'next', function() end))
-      assert(not pcall(hooksecurefunc, 'missing', function() end))
+      assert(rawget(object, 'get') and object:get() == 12)
+      local function raised(...)
+        local ok, message = pcall(hooksecurefunc, unpack(arg))
+        assert(not ok); return message
+      end
+      -- The libraries, the compat names and the layer's forbidden names are refused.
+      for _, name in ipairs({ 'next', 'strfind', 'tinsert', 'sin', 'unpack', 'select', 'Mixin', 'hooksecurefunc' }) do
+        assert(raised(name, function() end) == 'hooksecurefunc(): ' .. name .. ' is forbidden for hooking', name)
+      end
+      assert(raised(string, 'match', function() end) == 'hooksecurefunc(): match is forbidden for hooking')
+      hooksecurefunc('debugprofilestart', function() end)
+      assert(raised('missing', function() end) == 'hooksecurefunc(): missing is not a function')
+      assert(raised('example', 'notafunction') == 'Usage: hooksecurefunc([table,] "function", hookfunc)')
+      assert(raised('MissingCallback', nil) == 'Usage: hooksecurefunc([table,] "function", hookfunc)')
+      -- A number name is looked up as its string.
+      rawset(object, '7', function() return 'seven' end)
+      hooksecurefunc(object, 7, function() end); assert(object['7']() == 'seven')
+      local mine = function() end; _G = getfenv(0); _G.mine = mine
+      setsecurehookforbidden(mine)
+      assert(raised('mine', function() end) == 'hooksecurefunc(): mine is forbidden for hooking')
+      assert(not pcall(setsecurehookforbidden, 'mine'))
+      -- An error in the original is the caller's; one in the hook goes to the error handler.
       function broken() error('original failed') end
       local after = false
       hooksecurefunc('broken', function() after = true end)
       assert(not pcall(broken) and not after)
+      local reported
+      seterrorhandler(function(message) reported = message end)
+      function sturdy() return 'kept' end
+      hooksecurefunc('sturdy', function() error('hook failed', 0) end)
+      assert(sturdy() == 'kept' and reported == 'hook failed')
     "#).unwrap();
 }
 
@@ -4837,25 +5210,49 @@ fn unit_event_filters_keep_registration_kind_and_clear_on_unregistration() {
     script
         .run(
             r#"
-      f = CreateFrame('Frame'); seen = 0
+      f = CreateFrame('Frame', 'Watcher'); seen = 0
       f:SetScript('OnEvent', function() seen = seen + 1 end)
-      assert(f:RegisterUnitEvent('EXAMPLE', 'player', 'TARGET'))
-      local registered, a, b = f:IsEventRegistered('EXAMPLE')
-      assert(registered and a == 'player' and b == 'TARGET')
-      f:RegisterEvent('EXAMPLE') -- keeps the unit filter
+      -- Units are kept lowercase as the token table names them; unknown ones are dropped and the
+      -- list stops at the first argument that is not a string or a number.
+      assert(f:RegisterUnitEvent('unit_health', 'player', 'TARGET', 'party5', 'bogus', nil, 'focus') == true)
+      local registered, a, b, c = f:IsEventRegistered('UNIT_HEALTH')
+      assert(registered and a == 'player' and b == 'target' and c == nil)
+      assert(f:RegisterUnitEvent('UNIT_HEALTH', 'Player', 'target') == false, 'nothing changed')
+      assert(f:RegisterUnitEvent('UNIT_HEALTH', 'raid40', 'mark8', 'totem4', 'party01') == true)
+      local _, r, m, t, extra = f:IsEventRegistered('UNIT_HEALTH')
+      assert(r == 'raid40' and m == 'mark8' and t == 'totem4' and extra == nil)
+      assert(f:RegisterUnitEvent('UNIT_HEALTH', 'player', 'target'))
+      local ok, message = pcall(f.RegisterUnitEvent, f, 'EXAMPLE', 'player')
+      assert(not ok and message == 'Watcher:RegisterUnitEvent(): Attempt to register unknown event "EXAMPLE"', message)
+      ok, message = pcall(f.RegisterUnitEvent, f, nil)
+      assert(not ok and message == 'Watcher:RegisterUnitEvent(): Usage: ("event", "unit1" [,"unit2", "unit3", "unit4"])', message)
+      ok, message = pcall(CreateFrame('Frame').RegisterUnitEvent, CreateFrame('Frame'), {})
+      assert(not ok and string.find(message, '^Frame:RegisterUnitEvent%(%)'), message)
+      -- With no valid unit it is a plain registration; a plain one says nil after the flag.
+      plain = CreateFrame('Frame'); assert(plain:RegisterUnitEvent('EXAMPLE') == true)
+      assert(plain:RegisterUnitEvent('EXAMPLE') == false)
+      local isOn, none = plain:IsEventRegistered('EXAMPLE'); assert(isOn and none == nil)
+      assert(select('#', plain:IsEventRegistered('EXAMPLE')) == 2)
     "#,
         )
         .unwrap();
-    script.fire_event("EXAMPLE", vec![ScriptValue::Str("party1".into())]);
-    script.fire_event("EXAMPLE", vec![ScriptValue::Str("target".into())]);
-    script.fire_event("EXAMPLE", vec![ScriptValue::Number(12.0)]);
-    script.run("assert(seen == 2); f:UnregisterEvent('EXAMPLE'); assert(not f:IsEventRegistered('EXAMPLE')); f:RegisterEvent('EXAMPLE'); f:RegisterUnitEvent('EXAMPLE','player')").unwrap();
-    script.fire_event("EXAMPLE", vec![ScriptValue::Str("party1".into())]);
+    let fire =
+        |script: &mut UiScript, unit: ScriptValue| script.fire_event("UNIT_HEALTH", vec![unit]);
+    fire(&mut script, ScriptValue::Str("party1".into()));
+    fire(&mut script, ScriptValue::Str("target".into()));
+    fire(&mut script, ScriptValue::Number(12.0));
+    // A plain RegisterEvent makes the registration plain.
     script
-        .run("assert(seen == 3); f:UnregisterAllEvents(); f:RegisterUnitEvent('EXAMPLE','player')")
+        .run("assert(seen == 2, seen); f:RegisterEvent('UNIT_HEALTH')")
         .unwrap();
-    script.fire_event("EXAMPLE", vec![ScriptValue::Str("party1".into())]);
-    assert_eq!(script.eval::<i64>("return seen").unwrap(), 3);
+    fire(&mut script, ScriptValue::Str("party1".into()));
+    script.run("assert(seen == 3); f:UnregisterEvent('UNIT_HEALTH'); assert(not f:IsEventRegistered('UNIT_HEALTH')); f:RegisterEvent('UNIT_HEALTH'); f:RegisterUnitEvent('UNIT_HEALTH','player')").unwrap();
+    fire(&mut script, ScriptValue::Str("party1".into()));
+    script
+        .run("assert(seen == 3); f:UnregisterAllEvents(); f:RegisterEvent('UNIT_HEALTH')")
+        .unwrap();
+    fire(&mut script, ScriptValue::Str("party1".into()));
+    assert_eq!(script.eval::<i64>("return seen").unwrap(), 4);
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
@@ -5110,6 +5507,7 @@ fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
                     item_id: 10,
                     count: 2,
                     uses: 100,
+                    bound: false,
                     name: Some("Wand of the Owl".into()),
                 },
             ),
@@ -5120,6 +5518,7 @@ fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
                     item_id: 10,
                     count: 3,
                     uses: 6,
+                    bound: false,
                     name: Some("Wand of the Owl".into()),
                 },
             ),
@@ -5130,6 +5529,7 @@ fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
                     item_id: 10,
                     count: 1,
                     uses: 50,
+                    bound: false,
                     name: Some("Wand of the Owl".into()),
                 },
             ),

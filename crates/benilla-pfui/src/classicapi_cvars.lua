@@ -1,12 +1,10 @@
-local register = ...
--- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.24.3), so its
+-- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.25.5), so its
 -- Settings window and the addons that read them find every one. They are the engine's, as
 -- ClassicAPI's are, so they leave the scripts' RegisterCVar budget of 30 to the addons; a CVar the
--- client already has keeps its own. Of these, benilla acts on countdownForCooldowns (cooldown.lua), the three
--- autoComplete settings (autocomplete.lua) and the bag-sort ones (bagsort.lua); the others are
--- kept with no effect yet: soft targeting and target priority, auto-target and key-down action
--- buttons, the nameplate filters, the damage meter and combat log file, the frame-rate caps and
--- the rest of ClassicAPI's own features.
+-- client already has keeps its own. `SURFACE.tsv` says which ones the layer acts on; the others
+-- are stored for the FINAL.md session that builds their feature.
+-- Follows ClassicAPI's CVar registrations (`CVar::Factory::Register` and the modules' helpers).
+local register = ...
 local cvars = {
   -- action/UseKeyDown.cpp, ui/ShakeStrength.cpp
   ActionButtonUseKeyDown = "0", ShakeStrengthUI = "1.000000",
@@ -20,6 +18,9 @@ local cvars = {
   SoftTargetWorldtextNearScale = "1", SoftTargetWorldtextSize = "32",
   SoftTargetInteract = "0", SoftTargetInteractArc = "0", SoftTargetInteractRange = "10",
   SoftTargetInteractRangeIsHard = "0",
+  -- target/SoftTargetTooltip.cpp
+  SoftTargetTooltipInteract = "0", SoftTargetTooltipLocked = "0", SoftTargetTooltipEnemy = "0",
+  SoftTargetTooltipFriend = "0", SoftTargetTooltipDurationMs = "2000",
   -- nameplate/Filter.cpp, NameColor.cpp; frame/Alpha.cpp
   SoftTargetNameplateFriend = "0", SoftTargetNameplateInteract = "0",
   nameplateShowEnemyGuardians = "1", nameplateShowEnemyMinions = "1",

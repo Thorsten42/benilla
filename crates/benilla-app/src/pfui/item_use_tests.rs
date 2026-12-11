@@ -81,6 +81,7 @@ fn fixture(bind: bool) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
                     name: Some("Test item".into()),
                     count: 1,
                     uses: 0,
+                    bound: false,
                 },
             ),
             (
@@ -91,6 +92,7 @@ fn fixture(bind: bool) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
                     name: Some("Test item".into()),
                     count: 1,
                     uses: 0,
+                    bound: false,
                 },
             ),
         ],

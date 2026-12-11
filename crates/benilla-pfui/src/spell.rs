@@ -13,8 +13,10 @@ mod states;
 
 /// Effect columns the catalog keeps for the layer's own reads (IsDressableItem) that ClassicAPI's
 /// `C_Spell.GetSpellEffectInfo` does not list (`spell/EffectInfo.cpp`): Spell.dbc's
-/// `EffectItemType` and `EffectTriggerSpell`.
-const INTERNAL_EFFECT_FIELDS: [&str; 2] = ["itemType", "triggerSpell"];
+/// `EffectItemType` and `EffectTriggerSpell`, and for loss of control `EffectMechanic`.
+const INTERNAL_EFFECT_FIELDS: [&str; 3] = ["itemType", "triggerSpell", "mechanic"];
+/// Registry key of the function `engine_tail.lua`'s loss of control reads a spell through.
+pub const SPELL_CONTROL: &str = "benilla.pfui.spell_control";
 /// `SPELL_EFFECT_LEARN_SPELL` and `SPELL_EFFECT_CREATE_ITEM`.
 const EFFECT_LEARN_SPELL: f64 = 36.0;
 const EFFECT_CREATE_ITEM: f64 = 24.0;
@@ -36,6 +38,12 @@ pub struct Spell {
     pub funnel: bool,
     /// How the spell moves the swing clock when it goes off.
     pub swing: Option<crate::swing::Kind>,
+    /// `School` (column 1), the school index 0..6.
+    pub school: u32,
+    /// `Mechanic` (column 5), a `SpellMechanic.dbc` id.
+    pub mechanic: u32,
+    /// `PreventionType` (column 165): 1 silence, 2 pacify.
+    pub prevention_type: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +104,7 @@ impl Catalog {
                     // Read by the layer itself, not in GetSpellEffectInfo ([`INTERNAL_EFFECT_FIELDS`]).
                     ("itemType", 103, false, false),
                     ("triggerSpell", 109, false, false),
+                    ("mechanic", 79, false, false),
                 ] {
                     let value = number(row, col + i)?;
                     let value = if float {
@@ -133,6 +142,9 @@ impl Catalog {
                         number(row, 8)?,
                         number(row, 21)?,
                     ),
+                    school: number(row, 1)?,
+                    mechanic: number(row, 5)?,
+                    prevention_type: number(row, 165)?,
                 },
             );
         }
@@ -307,6 +319,31 @@ impl Catalog {
                     }
                     result.set(index + 1, effect)?;
                 }
+                Ok(Some(result))
+            })?,
+        )?;
+        // What `C_LossOfControl` reads of a spell (`lossofcontrol/Info.cpp`): its icon, school,
+        // mechanic and PreventionType, and each effect's aura type and mechanic; nil for no row.
+        let r = records.clone();
+        lua.set_named_registry_value(
+            SPELL_CONTROL,
+            lua.create_function(move |lua, id: u32| {
+                let Some(spell) = r.get(&id) else {
+                    return Ok(None);
+                };
+                let result = lua.create_table()?;
+                result.set("icon", spell.icon.clone())?;
+                result.set("school", spell.school)?;
+                result.set("mechanic", spell.mechanic)?;
+                result.set("prevention", spell.prevention_type)?;
+                let effects = lua.create_table()?;
+                for (index, fields) in spell.effects.iter().enumerate() {
+                    let effect = lua.create_table()?;
+                    effect.set("aura", fields.get("auraName").copied().unwrap_or(0.0))?;
+                    effect.set("mechanic", fields.get("mechanic").copied().unwrap_or(0.0))?;
+                    effects.set(index + 1, effect)?;
+                }
+                result.set("effects", effects)?;
                 Ok(Some(result))
             })?,
         )?;

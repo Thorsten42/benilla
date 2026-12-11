@@ -348,6 +348,9 @@ mod tests {
             power_type: 0,
             funnel: false,
             swing: None,
+            school: 0,
+            mechanic: 0,
+            prevention_type: 0,
         }
     }
 

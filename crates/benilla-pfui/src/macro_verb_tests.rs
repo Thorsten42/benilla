@@ -45,6 +45,7 @@ fn fixture() -> UiScript {
                 name: Some("An Item of Testing".into()),
                 count: 1,
                 uses: 0,
+                bound: false,
             },
         )],
     );
@@ -157,13 +158,27 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
 
 #[test]
 fn an_items_use_spell_and_a_click_frame_resolve() {
-    let script = fixture();
+    let mut script = fixture();
+    // Item::Spell answers only from the cached record (`PeekRecord`).
+    script.set_item_template(
+        12345,
+        benilla_ui::script::ItemTemplateView {
+            name: "An Item of Testing".into(),
+            ..Default::default()
+        },
+    );
     items::set_use_spell(script.lua(), 12345, 8690);
     script
         .run(
             r#"
+        -- A spell with no name answers nothing (Spell.cpp's SpellNameForID).
+        assert(C_Item.GetItemSpell(12345) == nil)
+        GetSpellInfo = function(id) if id == 8690 then return "Hearthstone" end end
         assert(select(2, C_Item.GetItemSpell(12345)) == 8690)
+        -- A carried item's name, any case (a deviation: CLASSICAPI-FINDINGS.md 5).
         assert(select(2, C_Item.GetItemSpell("an item of testing")) == 8690)
+        assert(C_Item.GetItemSpell("an item not carried") == nil)
+        assert(select(2, C_Item.GetItemSpell("item:12345")) == 8690)
         assert(C_Item.GetItemSpell(54321) == nil and GetItemSpell == C_Item.GetItemSpell)
         assert(C_Item.IsEquippableItem(54321) == false)
         local button = CreateFrame("Button", "ClickMe")
