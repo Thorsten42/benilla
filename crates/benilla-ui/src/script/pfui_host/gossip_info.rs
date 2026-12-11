@@ -9,9 +9,13 @@
 //! engine's pending latch, which its own option selector tests); outside one every list is empty
 //! and every selector does nothing.
 //!
-//! Deviations: ClassicAPI also serves a quest-greeting window (`SMSG_QUESTGIVER_QUEST_LIST`)
-//! through the quest lists; here those lists stay empty for it. `questInfoID` is 0, ClassicAPI's
-//! answer for a quest not in the cache, and the gossip points of interest are never set.
+//! A quest greeting (`SMSG_QUESTGIVER_QUEST_LIST`) is served too while no gossip window is live
+//! and the questgiver window is open for the greeting's NPC: its quest lists, `GetText` (the
+//! greeting's text) and the quest selectors (the stock greeting selectors); it has no options.
+//! `questInfoID` is the cached quest record's `QuestInfo` id, 0 when not cached. The gossip points
+//! of interest and `DYNAMIC_GOSSIP_POI_UPDATED` (`gossip/Poi.cpp`) are `FINAL.md` E8.
+//!
+//! Follows ClassicAPI's `gossip/Info.cpp`.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -20,13 +24,15 @@ use crate::script::live::{ask, LiveQuery};
 /// The open gossip window's rows as the message wrote them, `None` with no live window.
 pub struct GossipInfoQuery;
 
-/// One live gossip window.
+/// One live gossip window or quest greeting.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GossipInfo {
-    /// `(wire index, icon, label)` per used slot, in slot order.
+    /// `(wire index, icon, label)` per used slot, in slot order; none for a greeting.
     pub options: Vec<(u32, u8, String)>,
-    /// `(quest id, dialog-status icon, level, title)` per row, in packet order.
-    pub quests: Vec<(u32, u32, u32, String)>,
+    /// `(quest id, dialog-status icon, level, title, QuestInfo id)` per row, in packet order.
+    pub quests: Vec<(u32, u32, u32, String, u32)>,
+    /// A quest greeting's session, not a gossip window's.
+    pub greeting: bool,
 }
 
 impl LiveQuery for GossipInfoQuery {
@@ -61,7 +67,9 @@ fn quest_list(lua: &Lua, active: bool) -> mlua::Result<Table> {
     let Some(info) = live(lua) else {
         return Ok(out);
     };
-    for (id, icon, level, title) in info.quests.iter().filter(|q| is_active(q.1) == active) {
+    for (id, icon, level, title, quest_info) in
+        info.quests.iter().filter(|q| is_active(q.1) == active)
+    {
         let row = lua.create_table()?;
         row.set("title", title.as_str())?;
         row.set("questLevel", *level)?;
@@ -77,7 +85,7 @@ fn quest_list(lua: &Lua, active: bool) -> mlua::Result<Table> {
         row.set("questID", *id)?;
         row.set("isImportant", false)?;
         row.set("isMeta", false)?;
-        row.set("questInfoID", 0)?;
+        row.set("questInfoID", *quest_info)?;
         out.raw_set(out.raw_len() + 1, row)?;
     }
     Ok(out)
@@ -121,10 +129,11 @@ fn select_quest(lua: &Lua, id: Value, active: bool, usage: &str) -> mlua::Result
         .filter(|q| is_active(q.1) == active)
         .position(|q| f64::from(q.0) == target.trunc());
     if let Some(place) = place {
-        let name = if active {
-            "SelectGossipActiveQuest"
-        } else {
-            "SelectGossipAvailableQuest"
+        let name = match (info.greeting, active) {
+            (false, true) => "SelectGossipActiveQuest",
+            (false, false) => "SelectGossipAvailableQuest",
+            (true, true) => "SelectActiveQuest",
+            (true, false) => "SelectAvailableQuest",
         };
         select(lua, name, place + 1, Value::Nil)?;
     }
@@ -141,12 +150,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             t
         }
     };
-    // The greeting buffer the stock getter reads, kept past the close.
+    // The greeting buffer the stock getter reads, kept past the close: the quest greeting's while
+    // only its session is live, else the gossip window's.
     ns.set(
         "GetText",
         lua.create_function(|lua, ()| {
+            let getter = if live(lua).is_some_and(|info| info.greeting) {
+                "GetGreetingText"
+            } else {
+                "GetGossipText"
+            };
             lua.globals()
-                .get::<mlua::Function>("GetGossipText")?
+                .get::<mlua::Function>(getter)?
                 .call::<Value>(())
         })?,
     )?;
@@ -188,10 +203,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     let available = lua.create_function(|lua, ()| Ok(count_quests(lua, false)))?;
     let active = lua.create_function(|lua, ()| Ok(count_quests(lua, true)))?;
-    ns.set("GetNumAvailableQuests", available.clone())?;
-    ns.set("GetNumActiveQuests", active.clone())?;
-    g.set("GetNumGossipAvailableQuests", available)?;
-    g.set("GetNumGossipActiveQuests", active)?;
+    ns.set("GetNumAvailableQuests", available)?;
+    ns.set("GetNumActiveQuests", active)?;
+    // The 2.0 globals count the gossip window's lists only.
+    let gossip_count = |active: bool| {
+        move |lua: &Lua, ()| {
+            Ok(if live(lua).is_some_and(|info| info.greeting) {
+                0
+            } else {
+                count_quests(lua, active)
+            })
+        }
+    };
+    g.set(
+        "GetNumGossipAvailableQuests",
+        lua.create_function(gossip_count(false))?,
+    )?;
+    g.set(
+        "GetNumGossipActiveQuests",
+        lua.create_function(gossip_count(true))?,
+    )?;
     // By the option's wire index; a stale id or a closed window sends nothing. `text` is the code
     // a coded option asks for, `confirmed` answers a box 1.12 options do not have.
     ns.set(
@@ -263,7 +294,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .call::<()>(())
         })?,
     )?;
-    // No gossip point of interest is ever set here.
+    // The point of interest is E8's; until then no marker is ever set.
     ns.set(
         "GetPoiForUiMapID",
         lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?,
