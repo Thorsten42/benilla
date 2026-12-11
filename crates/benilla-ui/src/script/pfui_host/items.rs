@@ -23,7 +23,7 @@ mod actions;
 
 #[path = "item_locations.rs"]
 mod locations;
-pub(super) use actions::{instance, request_use};
+pub(super) use actions::{instance, request_use, use_at_cursor};
 
 /// The host calls this once after the stock inventory feeds have delivered their events.
 pub fn dispatch_inventory_events(lua: &Lua) {
