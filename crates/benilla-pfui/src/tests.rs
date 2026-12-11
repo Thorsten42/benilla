@@ -2456,6 +2456,97 @@ fn aura_tooltip_index_follows_the_modern_order() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// ClassicAPI's tooltip setters (`spell/Tooltip.cpp`, `unit/Tooltip.cpp`): `SetSpellByID` and
+/// `AddSpellByID` take a number from 0 up and raise SetSpellByID's message otherwise, answer 1 or
+/// nil, and the append keeps the lines before it; `SetUnitAura` counts the whole filter, leaves
+/// the tooltip on a miss, raises its usage, and adds the time left under an aura with an end.
+#[test]
+fn tooltip_setters_follow_classicapis_arguments_filters_and_time_line() {
+    use benilla_ui::script::{pfui_host::auras::Aura, AuraState, SpellTooltipView, UnitGuids};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 5,
+        ..Default::default()
+    });
+    for (id, name) in [(201, "Mark"), (202, "Rejuvenation"), (203, "Thorns")] {
+        script.set_spell_tooltip(
+            id,
+            SpellTooltipView {
+                name: name.into(),
+                ..Default::default()
+            },
+        );
+    }
+    let buff = |slot: u8, spell_id: u32, name: &str, source: Option<u64>, ends: f64| Aura {
+        crowd_control: false,
+        self_only: false,
+        applies_aura: false,
+        immunities: Vec::new(),
+        slot,
+        state: AuraState {
+            spell_id,
+            slot,
+            name: Some(name.into()),
+            helpful: true,
+            duration: if ends > 0.0 { 600.0 } else { 0.0 },
+            expiration_time: ends,
+            ..Default::default()
+        },
+        source_guid: source,
+    };
+    crate::aura_tests::feed_sourced(
+        script.lua(),
+        5,
+        vec![
+            buff(0, 201, "Mark", None, 0.0),
+            buff(1, 202, "Rejuvenation", Some(3), 0.0),
+            buff(2, 203, "Thorns", Some(3), 90.0),
+        ],
+    );
+    script
+        .run(
+            r#"
+        SPELL_TIME_REMAINING_MIN = "%d min"
+        SPELL_TIME_REMAINING_SEC = "%d sec"
+        -- The stock `GetText` (LocaleProperties.lua), reduced to the key itself.
+        function GetText(token) return getglobal(token) end
+        local tip=CreateFrame('GameTooltip','ProbeSetterTip',nil,'TestTooltipTemplate')
+        local function lines()
+          local out={}
+          for i=1,tip:NumLines() do out[i]=getglobal('ProbeSetterTipTextLeft'..i):GetText() end
+          return table.concat(out,'|')
+        end
+        local function owned() tip:SetOwner(WorldFrame or CreateFrame('Frame'),'ANCHOR_NONE') end
+        -- The spell setters.
+        owned()
+        assert(tip:SetSpellByID('202') == nil and lines()=='Rejuvenation')
+        local ok, err = pcall(tip.SetSpellByID, tip, -1)
+        assert(not ok and err:find('Invalid spell ID in ProbeSetterTip:SetSpellByID', 1, true), err)
+        ok, err = pcall(tip.AddSpellByID, tip, 'x')
+        assert(not ok and err:find('Invalid spell ID in ProbeSetterTip:SetSpellByID', 1, true), err)
+        tip:AddSpellByID(201)
+        assert(lines()=='Rejuvenation|Mark', lines())
+        -- The whole filter counts: the player's own Thorns is PLAYER's second.
+        owned()
+        tip:SetUnitAura('target', 2, 'HELPFUL|PLAYER')
+        assert(lines()=='Thorns|2 min', lines())
+        -- No filter is HELPFUL; an index past the list leaves the tooltip as it was.
+        tip:SetUnitAura('target', 9)
+        assert(lines()=='Thorns|2 min', lines())
+        owned()
+        tip:SetUnitAura('target', 3)
+        assert(lines()=='Mark', lines())
+        ok, err = pcall(tip.SetUnitAura, tip, 'target', {})
+        assert(not ok and err:find('Usage: GameTooltip:SetUnitAura("unit", index [, "filter"])', 1, true), err)
+        ok, err = pcall(tip.SetUnitAura, tip, nil, 1)
+        assert(not ok and err:find('Usage: GameTooltip:SetUnitAura', 1, true), err)
+    "#,
+        )
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
 /// ClassicAPI's aura instance IDs (`aura/Instance.cpp`): a slot keeps its ID while it holds the
 /// same spell, new stacks and all, and a new spell there gets a fresh one. The by-ID getters and
 /// tooltip setters find the aura by it, the filter decides, and a Buff/Debuff form forces its
