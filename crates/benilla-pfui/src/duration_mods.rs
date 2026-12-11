@@ -17,6 +17,8 @@
 //! respec with no new registration.
 //! The host adds Turtle's built-in exact-ID rules ([`TURTLE`]) and applies every rule at a spell-go,
 //! to the combat log's instance table, which the aura getters read.
+//!
+//! Follows ClassicAPI's `aura/Source.cpp`, `turtle/DurationMods.cpp`.
 
 use mlua::{Lua, Value};
 
@@ -143,7 +145,14 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: mlua::Variadic<Value>| {
             let at = |i: usize| args.get(i).unwrap_or(&Value::Nil);
             let nums: Option<Vec<f64>> = (0..5).map(|i| number(at(i))).collect();
-            let (Some(nums), Value::String(op)) = (nums, at(5)) else {
+            // The op is any string, a number included (`lua_isstring`); only the four names
+            // count.
+            let op = match at(5) {
+                Value::String(op) => Some(op.to_string_lossy()),
+                Value::Integer(_) | Value::Number(_) => Some(String::new()),
+                _ => None,
+            };
+            let (Some(nums), Some(op)) = (nums, op) else {
                 return Err(mlua::Error::runtime(
                     "Usage: C_UnitAuras.RegisterAuraDurationModifierByTrigger(triggerFamily, \
                      triggerSchool, affectedFamily, affectedFamilyFlags, affectedIcon, op[, \
@@ -151,7 +160,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             let value = number(at(6)).unwrap_or(0.0);
-            let op = match op.to_str()?.to_ascii_lowercase().as_str() {
+            let op = match op.to_ascii_lowercase().as_str() {
                 "refresh" => Op::Refresh,
                 "reduce" => Op::Reduce(value),
                 "set" => Op::Set(value),
@@ -174,7 +183,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(mut rules) = lua.app_data_mut::<Rules>() else {
                 return Ok(false);
             };
-            if rules.0.contains(&rule) {
+            // An identical trigger and aura replaces that rule's op, value and gate.
+            if let Some(same) = rules.0.iter_mut().find(|r| {
+                (r.trigger_spell, r.trigger_family, r.trigger_school)
+                    == (rule.trigger_spell, rule.trigger_family, rule.trigger_school)
+                    && (r.family, r.mask, r.icon) == (rule.family, rule.mask, rule.icon)
+            }) {
+                *same = rule;
                 return Ok(true);
             }
             if rules.0.len() >= MAX_RULES {
