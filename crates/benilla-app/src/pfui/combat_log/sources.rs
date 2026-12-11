@@ -412,6 +412,54 @@ impl Sources {
             .map_or(0, |i| self.list[i].caster)
     }
 
+    /// `Get`: the caster, applied duration and expiry of the instance `slot` holds (the seated
+    /// one, else the unit's sole one of the spell), as `UnitAura` reports them.
+    pub(super) fn get(
+        &self,
+        target: u64,
+        spell: u32,
+        slot: u8,
+    ) -> Option<(u64, Option<Duration>, Option<Instant>)> {
+        let i = &self.list[self.instance(target, spell, slot)?];
+        Some((i.caster, i.duration, i.expires))
+    }
+
+    /// `RefreshDurationByFamily`: `caster`'s first instance on `unit` of the auras `to` names
+    /// goes back to its own applied time (the server's `RefreshHolder`), one with no caster is
+    /// claimed, and the refresh is signalled; an instance with no time is left. Its spell, if any.
+    pub(super) fn refresh_family(
+        &mut self,
+        unit: u64,
+        to: Selector,
+        caster: u64,
+        now: Instant,
+        facts: &impl Facts,
+    ) -> Option<u32> {
+        if unit == 0 || (to.mask == 0 && to.icon == 0) || caster == 0 {
+            return None;
+        }
+        let i = self.list.iter().position(|e| {
+            e.target == unit
+                && (e.caster == 0 || e.caster == caster)
+                && facts.fits(e.spell, to)
+                && e.duration.is_some()
+        })?;
+        let e = &mut self.list[i];
+        if e.caster == 0 {
+            e.caster = caster;
+        }
+        e.expires = e.duration.map(|d| now + d);
+        e.at = now;
+        let spell = e.spell;
+        self.signal(i);
+        Some(spell)
+    }
+
+    /// The units any instance names.
+    pub(super) fn units(&self) -> std::collections::HashSet<u64> {
+        self.list.iter().map(|i| i.target).collect()
+    }
+
     /// `Evict`: the aura left `slot`, and its instance goes.
     pub(super) fn remove(&mut self, target: u64, spell: u32, slot: u8) {
         if let Some(i) = self.instance(target, spell, slot) {
@@ -899,6 +947,42 @@ mod tests {
         assert_eq!(sources.take_refreshed(), [(8, 1978, Some(0))]);
         sources.rule(8, 4, STING, Edit::Remove, ms(8000), &Dbc);
         assert!(sources.list.is_empty());
+    }
+
+    /// Carnage's refresh (`RefreshDurationByFamily`): the caster's own instance goes back to its
+    /// own applied time from now, a caster-less one is claimed, another caster's and one with no
+    /// time are left; `get` reads what the getters are given.
+    #[test]
+    fn a_family_refresh_restores_the_casters_own_applied_time() {
+        let ms = clock();
+        let mut sources = Sources::default();
+        sources.cast(9, 1978, 2, ms(0), &Dbc);
+        sources.apply(9, 1978, 32, 7, ms(100), &Dbc, NOBODY);
+        assert_eq!(
+            sources.refresh_family(9, STING, 7, ms(5000), &Dbc),
+            None,
+            "another caster's"
+        );
+        assert_eq!(
+            sources.refresh_family(9, STING, 2, ms(5000), &Dbc),
+            Some(1978)
+        );
+        assert_eq!(
+            sources.get(9, 1978, 32),
+            Some((2, Some(Duration::from_secs(15)), Some(ms(20_000))))
+        );
+        assert_eq!(sources.take_refreshed(), [(9, 1978, Some(32))]);
+        // Nothing named the second unit's sting: the refresh claims it.
+        sources.apply(8, 1978, 33, 7, ms(6000), &Dbc, NOBODY);
+        sources.list[1].timed(Some(Duration::from_secs(12)), ms(6000));
+        assert_eq!(sources.caster(8, 1978, 33), 0);
+        assert_eq!(
+            sources.refresh_family(8, STING, 2, ms(7000), &Dbc),
+            Some(1978)
+        );
+        assert_eq!(sources.get(8, 1978, 33).map(|g| g.0), Some(2));
+        assert_eq!(sources.get(8, 1978, 33).and_then(|g| g.2), Some(ms(19_000)));
+        assert_eq!(sources.refresh_family(8, STING, 0, ms(7000), &Dbc), None);
     }
 
     /// The sweep drops an instance whose time ran out on a unit no longer showing its spell,
