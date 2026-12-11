@@ -136,6 +136,12 @@ pub(crate) struct StandBoxHeight(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct OverheadFallback(pub(crate) f32);
 
+/// The model's vertex box, model-local WoW yards before scale, `[min, max]`: the bounds the engine
+/// stores when the model loads (`+0xC0`), all zero until it loads.
+#[cfg(feature = "pfui")]
+#[derive(Component)]
+pub(crate) struct ModelBox(pub(crate) [[f32; 3]; 2]);
+
 /// The client's per-attachment z-bias table (`0x862708`, ids `0..=0x24`): how far above the unit's
 /// position a sound plays when its model lacks the attachment asked for.
 const ATTACH_Z_BIAS: [f32; 37] = [
