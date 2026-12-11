@@ -72,6 +72,13 @@ pub enum ClickAction {
         guid: u64,
         hops: usize,
     },
+    /// `C_Item.UseAtUnit` and `UseItemByName` at a unit: the item used at `unit`, a ground-target
+    /// use committed at its feet when `place_ground`, else its reticle left up.
+    ItemAtUnit {
+        guid: u64,
+        unit: u64,
+        place_ground: bool,
+    },
     Macro {
         input: String,
         named: bool,
