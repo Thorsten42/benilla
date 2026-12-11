@@ -10,6 +10,15 @@ pub mod addons;
 pub mod area_loot;
 pub mod attention;
 pub mod attributes;
+
+/// Registry key of the set of event names ClassicAPI and Nampower reserve in the engine's table.
+pub const RESERVED_EVENTS: &str = "benilla.pfui.reserved_events";
+
+/// 1.12 Lua's `luaL_argerror` text (`bad argument #%d to `%s' (%s)`), as a C function raises it:
+/// `luaL_where` adds no position for a C frame.
+pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
+    format!("bad argument #{slot} to `{function}' ({message})")
+}
 pub mod auras;
 mod bubbles;
 pub mod casts;
