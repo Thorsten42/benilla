@@ -1,9 +1,11 @@
 //! Quest details are a pure cache probe over server templates, separate from the visible log.
 //!
-//! Follows ClassicAPI's `quest/TurnedIn.cpp`, `quest/Log.cpp`.
+//! Follows ClassicAPI's `quest/TurnedIn.cpp`, `quest/Log.cpp`, `quest/LogEvents.cpp`,
+//! `quest/Details.cpp`.
 
+use crate::script::binding_abi::number_arg;
 use crate::script::{Model, ScriptValue};
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use std::collections::HashMap;
 
 #[derive(Clone, Default)]
@@ -37,42 +39,48 @@ pub struct Detail {
 #[derive(Default)]
 struct Cache(HashMap<u32, Detail>);
 
+/// One slot change, in slot order, as the engine's per-slot observer raises them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Accepted(u32),
+    Removed(u32),
+}
+
 #[derive(Default)]
 struct Lifecycle {
     slots: Option<Vec<(u32, u8)>>,
-    accepted: Vec<u32>,
-    removed: Vec<u32>,
+    /// Changes not raised yet; an accept waits here until its quest has a log row.
+    queue: Vec<Change>,
 }
 
-/// Compare authoritative descriptor slots, including quests under collapsed headers.
-/// Initial login and reload snapshots are silent; a delayed template is not a new accept.
+/// The engine's quest slot observer (`0x5ddd80`), which ClassicAPI hooks (`quest/LogEvents.cpp`),
+/// slot by slot: a slot that took a quest from empty, or whose quest lost the state byte's `0x02`
+/// bit (`0x5dde2a`-`0x5dde34`), is an accept; a slot whose quest left it, cleared or replaced, is a
+/// removal. The first snapshot after a login or reload is silent.
 pub fn observe_log_slots(lua: &Lua, slots: Vec<(u32, u8)>) {
     let Some(mut life) = lua.app_data_mut::<Lifecycle>() else {
         return;
     };
     if let Some(prior) = life.slots.take() {
-        for &(id, _) in &prior {
-            if id != 0 && !slots.iter().any(|&(now, _)| now == id) {
-                life.accepted.retain(|pending| *pending != id);
-                life.removed.push(id);
+        for (i, &(id, state)) in slots.iter().enumerate() {
+            let (was, was_state) = prior.get(i).copied().unwrap_or_default();
+            let accepted =
+                id != 0 && (was == 0 || (id == was && state & 2 == 0 && was_state & 2 != 0));
+            if accepted && !life.queue.contains(&Change::Accepted(id)) {
+                life.queue.push(Change::Accepted(id));
             }
-        }
-        for &(id, flags) in &slots {
-            let previous = prior.iter().find(|&&(was, _)| was == id);
-            // ClassicAPI also announces a return from complete to incomplete. The stock
-            // slot watcher announces cleared FAIL; both are actual state transitions.
-            let accepted = previous.is_none()
-                || previous.is_some_and(|&(_, old)| old & 3 != 0 && flags & 3 == 0);
-            if id != 0 && accepted && !life.accepted.contains(&id) {
-                life.accepted.push(id);
+            if was != 0 && id != was {
+                life.queue.retain(|change| *change != Change::Accepted(was));
+                life.queue.push(Change::Removed(was));
             }
         }
     }
     life.slots = Some(slots);
 }
 
-/// The host calls this after the stock quest-log and acceptance-message feeds. Pending accepts
-/// wait for a cached row; folding alone never removes a quest. A folded row's index is 0 here
+/// The host calls this after the stock quest-log and acceptance-message feeds, so an accept
+/// trails the "Quest accepted" line. An accept whose quest has no log row yet waits for one (the
+/// DLL's deferred cache callback); a removal is raised at once. A folded row's index is 0 here
 /// because the stock public log has no index for it; its questID remains available to pfUI.
 pub fn dispatch_log_events(lua: &Lua) {
     let mut events = Vec::new();
@@ -80,24 +88,27 @@ pub fn dispatch_log_events(lua: &Lua) {
         let Some(mut life) = lua.app_data_mut::<Lifecycle>() else {
             return;
         };
-        for id in std::mem::take(&mut life.removed) {
-            events.push(("QUEST_REMOVED", vec![ScriptValue::Int(i64::from(id))]));
-        }
         let model = lua.app_data_ref::<Model>().expect("model");
-        life.accepted.retain(|id| {
-            let index = model
-                .quest_log
-                .entries
-                .iter()
-                .position(|row| !row.is_header && row.quest_id == *id)
-                .map(|index| index as i64 + 1)
-                .or_else(|| model.quest_log.hidden_quest_ids.contains(id).then_some(0));
-            let Some(index) = index else { return true };
-            events.push((
-                "QUEST_ACCEPTED",
-                vec![ScriptValue::Int(index), ScriptValue::Int(i64::from(*id))],
-            ));
-            false
+        life.queue.retain(|change| match *change {
+            Change::Removed(id) => {
+                events.push(("QUEST_REMOVED", vec![ScriptValue::Int(i64::from(id))]));
+                false
+            }
+            Change::Accepted(id) => {
+                let index = model
+                    .quest_log
+                    .entries
+                    .iter()
+                    .position(|row| !row.is_header && row.quest_id == id)
+                    .map(|index| index as i64 + 1)
+                    .or_else(|| model.quest_log.hidden_quest_ids.contains(&id).then_some(0));
+                let Some(index) = index else { return true };
+                events.push((
+                    "QUEST_ACCEPTED",
+                    vec![ScriptValue::Int(index), ScriptValue::Int(i64::from(id))],
+                ));
+                false
+            }
         });
     }
     for (name, args) in events {
@@ -143,7 +154,10 @@ fn data(lua: &Lua, detail: &Detail) -> mlua::Result<Table> {
     table.set("questID", detail.quest_id)?;
     table.set("title", detail.title.as_str())?;
     table.set("level", detail.level)?;
-    table.set("questType", detail.tag.as_deref())?;
+    table.set(
+        "questType",
+        detail.tag.as_deref().filter(|tag| !tag.is_empty()),
+    )?;
     table.set("rewardMoney", detail.money.max(0))?;
     table.set(
         "requiredMoney",
@@ -160,7 +174,7 @@ fn data(lua: &Lua, detail: &Detail) -> mlua::Result<Table> {
     table.set("isSharable", detail.flags & 8 != 0)?;
     table.set("description", detail.description.as_str())?;
     table.set("objectives", detail.objectives.as_str())?;
-    table.set("completionText", detail.completion.as_str())?;
+    table.set("endText", detail.completion.as_str())?;
     if let Some((map, x, y, opt)) = detail.poi.filter(|(map, _, _, _)| *map != 0) {
         let poi = lua.create_table()?;
         poi.set("mapID", map)?;
@@ -190,7 +204,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let namespace = lua.create_table()?;
     namespace.set(
         "GetQuestIDForLogIndex",
-        lua.create_function(|lua, index: i64| {
+        lua.create_function(|lua, index: Value| {
+            let index = number_arg(lua, index, "Usage: GetQuestIDForLogIndex(index)")?;
             let model = lua.app_data_ref::<Model>().expect("model");
             Ok(usize::try_from(index)
                 .ok()
@@ -201,7 +216,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     namespace.set(
         "GetQuestDetails",
-        lua.create_function(|lua, id: i64| {
+        lua.create_function(|lua, id: Value| {
+            let id = number_arg(lua, id, "Usage: C_QuestLog.GetQuestDetails(questID)")?;
             let cache = lua.app_data_ref::<Cache>().expect("quest cache");
             u32::try_from(id)
                 .ok()
