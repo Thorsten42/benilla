@@ -3906,3 +3906,40 @@ fn script_attributes_bind_once_at_load() {
         )
         .unwrap();
 }
+
+#[test]
+fn a_message_keeps_its_extra_arguments_and_a_back_fill_goes_in_as_the_oldest() {
+    let script = extended();
+    script
+        .run(
+            r##"
+        local f = CreateFrame("ScrollingMessageFrame", "HistoryFrame", UIParent)
+        f:SetWidth(200) f:SetHeight(100) f:SetMaxLines(4)
+        f:AddMessage("one", 1, 0, 0, 7, "x")
+        f:AddMessage("two", 0, 1, 0)
+        local t, r, g, b, id, extra = f:GetMessageInfo(1)
+        assert(t == "one" and r == 1 and g == 0 and b == 0 and id == 7 and extra == "x")
+        assert(select("#", f:GetMessageInfo("2")) == 4)
+        assert(select("#", f:GetMessageInfo(1.5)) == 0 and select("#", f:GetMessageInfo(3)) == 0)
+        local ok, err = pcall(f.GetMessageInfo, f, "x")
+        assert(not ok and string.find(err, "Usage: HistoryFrame:GetMessageInfo(index)", 1, true))
+        f:BackFillMessage("zero", 0, 0, 1, "old")
+        t, r, g, b, extra = f:GetMessageInfo(1)
+        assert(t == "zero" and b == 1 and extra == "old")
+        assert(f:GetMessageInfo(2) == "one" and select(5, f:GetMessageInfo(2)) == 7)
+        f:BackFillMessage("minus")
+        assert(f:GetMessageInfo(1) == "minus" and select("#", f:GetMessageInfo(1)) == 4)
+        -- Full: the back fill is older than every kept message.
+        f:BackFillMessage("dropped")
+        assert(f:GetMessageInfo(1) == "minus" and f:GetMessageInfo(4) == "two")
+        -- The ring drops the oldest, and its extras with it.
+        f:AddMessage("three")
+        assert(f:GetMessageInfo(1) == "zero" and select(5, f:GetMessageInfo(1)) == "old")
+        assert(f:GetMessageInfo(4) == "three" and select("#", f:GetMessageInfo(4)) == 4)
+        f:AddMessage("")
+        assert(f:GetMessageInfo(4) == "three")
+    "##,
+        )
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
