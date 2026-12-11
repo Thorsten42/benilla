@@ -10,11 +10,20 @@ use benilla_ui::script::{
 /// names nobody, and the call is dropped.
 pub(crate) fn normalize_targets(call: ScriptCall, cast: &ScriptCast) -> Option<ScriptCall> {
     Some(match call {
+        // `UseItemByName`'s target chain: a chain naming nobody is no target, and the item is
+        // still used (`GuidForToken` answers 0); a unit no longer held is refused, as the
+        // engine's use refuses a GUID it does not hold.
         ScriptCall::PfuiClick(ClickAction::TargetItem { guid, hops }) => {
-            let target = cast.targeting.pfui_selected_target(hops)?;
-            ScriptCall::PfuiClick(ClickAction::Item {
-                guid,
-                target: Some(target),
+            ScriptCall::PfuiClick(match cast.targeting.pfui_chain_guid(hops) {
+                Some(unit) => {
+                    cast.targeting.pfui_context(unit)?;
+                    ClickAction::ItemAtUnit {
+                        guid,
+                        unit,
+                        place_ground: true,
+                    }
+                }
+                None => ClickAction::Item { guid, target: None },
             })
         }
         ScriptCall::PfuiClick(ClickAction::TargetSpell {
@@ -60,6 +69,7 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
         ClickAction::Cast { .. }
         | ClickAction::Item { .. }
         | ClickAction::ItemAtPoint { .. }
+        | ClickAction::ItemAtUnit { .. }
         | ClickAction::OpenTradeLink { .. }
         | ClickAction::StartAttack { .. }
         | ClickAction::StopAttack
