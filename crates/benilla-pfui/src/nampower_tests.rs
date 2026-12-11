@@ -437,7 +437,7 @@ fn named_unit_casts_bind_guid_and_unknown_units_never_fall_back_to_selection() {
 }
 
 #[test]
-fn observed_sources_enrich_real_auras_and_server_duration_wins_over_dbc() {
+fn a_source_names_the_players_caster_and_only_the_server_times_the_aura() {
     use benilla_ui::script::{pfui_host::auras as host, AuraState};
     let mut script = fixture();
     script.tick(10.0);
@@ -472,13 +472,26 @@ fn observed_sources_enrich_real_auras_and_server_duration_wins_over_dbc() {
         )
     };
     feed(0.0, 0.0);
-    application(script.lua(), 4, 3, 139, 15000);
+    // The caster comes from the source; the player's timing only from the server's packet.
+    host::set_sources(
+        script.lua(),
+        3,
+        std::collections::HashMap::from([(
+            1,
+            host::Source {
+                spell: 139,
+                caster: 4,
+                duration: 15.0,
+                expires: 25.0,
+            },
+        )]),
+    );
     auras(script.lua(), 3, vec![raw]);
     script
         .run(
             r#"
       local a=C_UnitAuras.GetAuraDataBySlot('player',1)
-      assert(a.sourceGUID=='0x0000000000000004' and a.duration==15 and a.expirationTime==25)
+      assert(a.sourceGUID=='0x0000000000000004' and a.duration==0 and a.expirationTime==0)
     "#,
         )
         .unwrap();
@@ -496,6 +509,8 @@ fn observed_sources_enrich_real_auras_and_server_duration_wins_over_dbc() {
         .run("local id,left=GetPlayerAuraDuration(1);assert(id==139 and left==15000)")
         .unwrap();
     auras(script.lua(), 3, vec![]);
+    // The instance went with the aura, and the host says so.
+    host::set_sources(script.lua(), 3, std::collections::HashMap::new());
     feed(0.0, 0.0);
     auras(script.lua(), 3, vec![raw]);
     script
@@ -504,16 +519,9 @@ fn observed_sources_enrich_real_auras_and_server_duration_wins_over_dbc() {
 }
 
 #[test]
-fn duration_rules_register_match_and_edit_the_casters_observed_aura() {
+fn duration_rules_register_and_match_their_trigger_and_auras() {
     use crate::duration_mods::{self as mods, Facts, Op};
-    use benilla_ui::script::{pfui_host::auras as host, AuraState};
-    let mut script = fixture();
-    script.set_unit_guids(&UnitGuids {
-        player: 3,
-        target: 5,
-        held: std::collections::HashMap::from([(3, 0), (5, 0)]),
-        ..Default::default()
-    });
+    let script = fixture();
     script
         .run(
             r#"local R = C_UnitAuras.RegisterAuraDurationModifierByTrigger
@@ -558,73 +566,6 @@ fn duration_rules_register_match_and_edit_the_casters_observed_aura() {
     assert!(turtle
         .iter()
         .any(|r| r.triggered_by(19574, None) && r.op == Op::Set(18.0)));
-
-    script.tick(10.0);
-    let raw = Aura {
-        slot: 33,
-        spell: 15258,
-        stacks: 5,
-        level: 60,
-        visible: true,
-    };
-    host::set_auras(
-        script.lua(),
-        5,
-        Some(vec![host::Aura {
-            slot: 33,
-            source_guid: None,
-            crowd_control: false,
-            self_only: false,
-            applies_aura: false,
-            immunities: Vec::new(),
-            state: AuraState {
-                spell_id: 15258,
-                name: Some("Shadow Vulnerability".into()),
-                count: 5,
-                ..Default::default()
-            },
-        }]),
-    );
-    application(script.lua(), 3, 5, 15258, 15000);
-    auras(script.lua(), 5, vec![raw]);
-    let timing = |script: &UiScript| -> (f64, f64) {
-        script
-            .lua()
-            .load("local a = C_UnitAuras.GetAuraDataBySlot('target', 33); return a.duration, a.expirationTime")
-            .eval()
-            .unwrap()
-    };
-    assert_eq!(timing(&script), (15.0, 25.0));
-    script.tick(5.0);
-    let only = |s: u32| s == 15258;
-    modify(script.lua(), 5, 3, only, Op::Refresh);
-    assert_eq!(
-        timing(&script),
-        (15.0, 30.0),
-        "back to the full duration from now"
-    );
-    modify(script.lua(), 5, 3, only, Op::Reduce(3.0));
-    assert_eq!(timing(&script), (15.0, 27.0));
-    modify(script.lua(), 5, 4, only, Op::Refresh);
-    assert_eq!(
-        timing(&script),
-        (15.0, 27.0),
-        "another caster's rule leaves it"
-    );
-    modify(script.lua(), 5, 3, only, Op::Set(20.0));
-    assert_eq!(timing(&script), (20.0, 35.0));
-    modify(script.lua(), 5, 3, only, Op::Reduce(100.0));
-    assert_eq!(
-        timing(&script),
-        (20.0, 35.0),
-        "a shave past the end is the server's removal"
-    );
-    auras(script.lua(), 5, vec![raw]);
-    assert_eq!(
-        timing(&script),
-        (20.0, 35.0),
-        "the next descriptor update keeps the edit"
-    );
 }
 
 #[test]
