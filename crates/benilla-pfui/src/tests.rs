@@ -1164,7 +1164,9 @@ fn focus_power_events_report_only_the_resource_that_changed() {
       assert(Enum.PowerType.Happiness == 27 and Enum.PowerType.ComboPoints == 4)
       assert(UnitPower('target') == 80 and UnitPowerMax('target', 27) == 1050)
       assert(UnitPower('target', 27) == 0, 'not the display power, not the pet: gated')
-      assert(UnitPower('target', Enum.PowerType.ComboPoints) == 0 and UnitPower('target', 99) == 0)
+      assert(UnitPower('target', Enum.PowerType.ComboPoints) == 0 and UnitPower('target', 29) == 0)
+      assert(not pcall(UnitPower, 'target', 99) and not pcall(UnitPower, 'target', 'Mana'))
+      assert(UnitPower('target', 256 + 2) == 80, 'the type is its low byte')
     "#,
         )
         .unwrap();
@@ -1297,7 +1299,7 @@ fn raw_fields_and_minion_queries_preserve_server_values() {
                 guid: 5,
                 exists: true,
                 has_object: true,
-                flags: 0x2000_0000,
+                dynamic_flags: 0x20,
                 owner: 3,
                 ..Default::default()
             },
@@ -1326,6 +1328,7 @@ fn raw_fields_and_minion_queries_preserve_server_values() {
     script.run(r#"
         assert(UnitIsFeignDeath('target') and UnitIsMinion('target'))
         assert(not UnitIsMinion('player') and not UnitIsFeignDeath('mark9'))
+        assert(UnitIsMinion(5) == false and not pcall(UnitIsFeignDeath, nil))
         assert(GetUnitField('target','health')==1337 and GetPlayerGuid()=='0x0000000000000003')
         local ids=GetUnitField('0x00000005','aura'); local apps=GetUnitField('target','auraApplications')
         assert(#ids==48 and ids[33]==123 and ids[32]==0 and #apps==48 and apps[33]==17)
@@ -1540,40 +1543,66 @@ fn a_model_scene_loads_and_mounts_are_their_spells() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
-/// ClassicAPI's `UnitDistanceSquared`: the raw squared distance from the player and whether a
-/// position was read; the player is (0, true), a unit with none (0, false) (`unit/Range.cpp`).
+/// ClassicAPI's `UnitDistanceSquared` and `UnitInRange` (`unit/Range.cpp`): the squared distance
+/// over the ground, rounded, and whether it was checked (the player and a group unit always); the
+/// range test only for a group unit, 40 yards plus both combat reaches in 3D.
 #[test]
-fn unit_distance_squared_reads_the_units_reach() {
-    use benilla_ui::script::{UnitGuids, UnitReach};
+fn unit_distance_and_range_read_the_positions() {
+    use benilla_ui::script::live::LiveAsk;
+    use benilla_ui::script::pfui_host::unit_position::{UnitCombatReachQuery, UnitPositionQuery};
+    use benilla_ui::script::{CallHost, CallTail, ScriptCall, UnitGuids};
+    struct World;
+    impl CallHost for World {
+        fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+            None
+        }
+        fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+            ask.answer(|q: &UnitPositionQuery| {
+                Some(match q.0 {
+                    3 => Some(([0.0, 0.0, 0.0], Some(1))),
+                    5 => Some(([30.2, 0.0, 40.0], Some(1))),
+                    6 => Some(([41.0, 0.0, 0.0], Some(1))),
+                    7 => Some(([10.0, 10.0, 0.0], Some(0))),
+                    _ => None,
+                })
+            }) || ask
+                .answer(|q: &UnitCombatReachQuery| Some(matches!(q.0, 3 | 5 | 6).then_some(1.5)))
+        }
+    }
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
         player: 3,
         target: 5,
-        mouseover: 6,
+        party: [6, 7, 0, 0],
+        held: std::collections::HashMap::from([(3, 0), (5, 0), (6, 0)]),
         ..Default::default()
     });
-    script.set_unit_reach(
-        [(
-            5,
-            UnitReach {
-                dist_sq: 900.0,
-                inspectable: false,
-            },
-        )]
-        .into_iter()
-        .collect(),
-    );
-    script
-        .run(
+    script.set_party(benilla_ui::script::PartyState {
+        members: [6, 7]
+            .map(|guid| benilla_ui::script::PartyMemberInfo {
+                guid,
+                name: format!("Member{guid}"),
+            })
+            .into(),
+        ..Default::default()
+    });
+    script.hosted(&mut World, |s| {
+        s.run(
             r#"
-        local d, ok = UnitDistanceSquared('target'); assert(d == 900 and ok == true)
+        local d, ok = UnitDistanceSquared('target'); assert(d == 912 and ok == true, d)
         d, ok = UnitDistanceSquared('player'); assert(d == 0 and ok == true)
         d, ok = UnitDistanceSquared('mouseover'); assert(d == 0 and ok == false)
-        d, ok = UnitDistanceSquared('party1'); assert(d == 0 and ok == false)
+        d, ok = UnitDistanceSquared('party1'); assert(d == 1681 and ok == true)
+        d, ok = UnitDistanceSquared('party2'); assert(d == 0 and ok == true, 'another map')
         assert(not pcall(UnitDistanceSquared))
+        local inRange, checked = UnitInRange('party1'); assert(inRange and checked, 'within reach')
+        inRange, checked = UnitInRange('party2'); assert(not inRange and checked, 'out of view')
+        inRange, checked = UnitInRange('target'); assert(not inRange and not checked, 'no member')
+        assert(not pcall(UnitInRange, nil))
         "#,
         )
-        .unwrap();
+        .unwrap()
+    });
 }
 
 /// ClassicAPI's `C_Item.GetStackCount`: the stack in one slot, here by the item's GUID as
@@ -3212,9 +3241,10 @@ fn typed_power_uses_each_resource_and_local_guid_checks_do_not_guess() {
         assert(UnitPower('player',1)==7 and UnitPower('player',1,true)==75)
         assert(UnitPowerMax('player',1)==100 and UnitPowerMax('player',1,true)==1000)
         assert(UnitPower('0x0000000000000003',0)==130)
-        assert(UnitPower('player',-1)==0 and UnitPowerMax('player',5)==0)
-        assert(IsPlayerGuid('player') and IsPlayerGuid('0x0000000000000003'))
-        assert(not IsPlayerGuid('target') and not IsPlayerGuid(nil) and not IsPlayerGuid('bad'))
+        assert(not pcall(UnitPower,'player',-1) and UnitPowerMax('player',5)==0)
+        assert(not pcall(UnitPower) and UnitPower('player',1,1)==75)
+        assert(IsPlayerGuid(UnitGUID('player')) and IsPlayerGuid(GetPlayerGuid()))
+        assert(not IsPlayerGuid('player') and not IsPlayerGuid(nil) and not IsPlayerGuid('bad'))
     "#,
         )
         .unwrap();
