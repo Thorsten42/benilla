@@ -220,8 +220,11 @@ fn spellbook_slot_lookup_prefers_the_player_book_and_rejects_unknown_ids() {
         assert(slot == 3 and kind == "spell")
         slot, kind = FindSpellBookSlotByID(2649)
         assert(slot == 1 and kind == "pet")
-        assert(FindSpellBookSlotByID(999) == nil and FindSpellBookSlotByID(0) == nil)
-        assert(FindSpellBookSlotByID("143") == 3 and FindSpellBookSlotByID(nil) == nil)
+        assert(select('#', FindSpellBookSlotByID(999)) == 0 and FindSpellBookSlotByID(0) == nil)
+        assert(FindSpellBookSlotByID("143") == 3 and FindSpellBookSlotByID(143.7) == 3)
+        assert(not pcall(FindSpellBookSlotByID, nil))
+        assert(IsSpellKnown(143) and not IsSpellKnown(143, true) and IsSpellKnown(2649, 1))
+        assert(not pcall(IsSpellKnown, "x"))
     "#,
         )
         .unwrap();
