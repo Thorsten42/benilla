@@ -401,23 +401,37 @@ fn quest_events_ignore_bulk_sync_wait_for_templates_and_keep_turnin_before_remov
     quests::dispatch_log_events(script.lua());
     // The accept names the log row the quest sits on as the rebuild ordered it.
     script.run("assert(#events==1 and events[1][1]=='QUEST_ACCEPTED' and C_QuestLog.GetQuestIDForLogIndex(events[1][2])==783 and events[1][3]==783)").unwrap();
-    // Header folds and raw-slot reordering are presentation changes, never accepts/removals.
-    quests::observe_log_slots(script.lua(), vec![(783, 0), (7, 0)]);
+    // The engine's gate reads the state byte's 0x02 bit alone: set then cleared re-announces,
+    // the 0x01 bit announces nothing.
+    quests::observe_log_slots(script.lua(), vec![(7, 1), (783, 2)]);
+    quests::dispatch_log_events(script.lua());
+    quests::observe_log_slots(script.lua(), vec![(7, 0), (783, 2)]);
     quests::dispatch_log_events(script.lua());
     script.run("assert(#events==1)").unwrap();
-    quests::turned_in(script.lua(), 783, 40, 12);
-    quests::observe_log_slots(script.lua(), vec![(0, 0), (7, 0)]);
-    quests::dispatch_log_events(script.lua());
-    script.run(r#"
-      assert(#events==3 and events[2][1]=='QUEST_TURNED_IN' and events[2][2]==783 and events[2][3]==40 and events[2][4]==12)
-      assert(events[3][1]=='QUEST_REMOVED' and events[3][2]==783)
-    "#).unwrap();
-    // A quest accepted and removed while its template is cold must never surface later.
-    quests::observe_log_slots(script.lua(), vec![(99, 0), (7, 0)]);
-    quests::observe_log_slots(script.lua(), vec![(0, 0), (7, 0)]);
+    quests::observe_log_slots(script.lua(), vec![(7, 0), (783, 0)]);
     quests::dispatch_log_events(script.lua());
     script
-        .run("assert(#events==4 and events[4][1]=='QUEST_REMOVED' and events[4][2]==99)")
+        .run("assert(#events==2 and events[2][1]=='QUEST_ACCEPTED' and events[2][3]==783)")
+        .unwrap();
+    quests::turned_in(script.lua(), 783, 40, 12);
+    quests::observe_log_slots(script.lua(), vec![(7, 0), (0, 0)]);
+    quests::dispatch_log_events(script.lua());
+    script.run(r#"
+      assert(#events==4 and events[3][1]=='QUEST_TURNED_IN' and events[3][2]==783 and events[3][3]==40 and events[3][4]==12)
+      assert(events[4][1]=='QUEST_REMOVED' and events[4][2]==783)
+    "#).unwrap();
+    // A quest accepted and removed while its template is cold must never surface later.
+    quests::observe_log_slots(script.lua(), vec![(7, 0), (99, 0)]);
+    quests::observe_log_slots(script.lua(), vec![(7, 0), (0, 0)]);
+    quests::dispatch_log_events(script.lua());
+    script
+        .run("assert(#events==5 and events[5][1]=='QUEST_REMOVED' and events[5][2]==99)")
+        .unwrap();
+    // A slot replaced in one update removes its old quest and accepts nothing.
+    quests::observe_log_slots(script.lua(), vec![(783, 0), (0, 0)]);
+    quests::dispatch_log_events(script.lua());
+    script
+        .run("assert(#events==6 and events[6][1]=='QUEST_REMOVED' and events[6][2]==7)")
         .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
@@ -3969,6 +3983,9 @@ fn quest_details_read_cached_templates_independently_of_log_selection() {
         d.requirements[1].id=123
         assert(C_QuestLog.GetQuestDetails(42).requirements[1].id==99)
         assert(C_QuestLog.GetQuestDetails(-1)==nil and C_QuestLog.GetQuestDetails(999)==nil)
+        assert(d.endText=='' and d.completionText==nil)
+        assert(not pcall(C_QuestLog.GetQuestDetails) and not pcall(C_QuestLog.GetQuestIDForLogIndex, 'x'))
+        assert(C_QuestLog.GetQuestDetails('42').questID==42)
     "#).unwrap();
     set_details(script.lua(), []);
     script
