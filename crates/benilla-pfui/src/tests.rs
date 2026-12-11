@@ -1786,6 +1786,50 @@ fn guid_registrations_take_their_units_events() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// ClassicAPI's `Deliver`: a GUID's listeners in the order they started listening, each asked
+/// again at its turn, and `Guid::Parse`'s 8 or 16 hex digits (`frame/GuidEvent.cpp`).
+#[test]
+fn guid_listeners_go_in_their_order_and_a_dropped_one_is_skipped() {
+    use benilla_ui::script::{ScriptValue, UnitGuids};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        ..Default::default()
+    });
+    script
+        .run(r#"
+        seen = {}
+        frames = {}
+        for i = 1, 6 do
+          local f = CreateFrame('Frame')
+          f:SetScript('OnEvent', function()
+            table.insert(seen, i)
+            if i == 2 then frames[4]:UnregisterGUIDEvent('UNIT_COMBAT') end
+          end)
+          assert(f:RegisterGUIDEvent('UNIT_COMBAT', i == 5 and '0x00000003' or '0x0000000000000003'))
+          frames[i] = f
+        end
+        assert(not pcall(frames[1].RegisterGUIDEvent, frames[1], 'UNIT_COMBAT', '0x003'))
+        assert(not pcall(frames[1].RegisterGUIDEvent, frames[1], 'UNIT_COMBAT', '0x+000000000000003'))
+        -- A changed registration keeps the GUIDs it still names in their place.
+        assert(frames[1]:RegisterGUIDEvent('UNIT_COMBAT', '0x0000000000000003', '0x0000000000000009'))
+        "#)
+        .unwrap();
+    script.fire_event(
+        "UNIT_COMBAT",
+        vec![
+            ScriptValue::Str("player".into()),
+            ScriptValue::Str("WOUND".into()),
+            ScriptValue::Str("".into()),
+            ScriptValue::Number(1.0),
+            ScriptValue::Number(0.0),
+        ],
+    );
+    let seen: String = script.eval("return table.concat(seen, ',')").unwrap();
+    assert_eq!(seen, "1,2,3,5,6");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
 /// A unit under two tokens hands its event over once per token: the GUID's listeners take one of
 /// the copies, and two events of the frame that differ in an argument both arrive.
 #[test]
