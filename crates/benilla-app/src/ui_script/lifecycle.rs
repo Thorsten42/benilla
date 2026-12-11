@@ -2181,6 +2181,7 @@ mod tests {
             remaining_ms: 570_000,
             duration_ms: 600_000,
             enabled: true,
+            global: false,
         };
         let triple = armed
             .ui_triple(clock.anchor, clock.ui_now)

@@ -1,4 +1,7 @@
-//! Nampower 3's pfUI event contract. No Windows code or DLL is loaded.
+//! Nampower's aura, death and cast-info events and `DisenchantAll`. No Windows code or DLL is
+//! loaded.
+//!
+//! Follows Nampower's `auras.cpp`, `player_scripts.cpp`.
 
 use benilla_ui::script::{pfui_host, ScriptValue};
 use mlua::{Lua, Value};
@@ -18,7 +21,6 @@ struct State {
     auras: HashMap<u64, Vec<Aura>>,
     targets: HashMap<u64, u64>,
     gcd_end: f64,
-    health: HashMap<u64, u32>,
     durations: HashMap<u8, (u32, f64)>,
 }
 
@@ -165,9 +167,15 @@ fn install_disenchant_all(lua: &Lua) -> mlua::Result<()> {
             if !knows {
                 return Err(mlua::Error::runtime("You do not have the Disenchant spell"));
             }
+            // `lua_isnumber` takes a numeric string too.
             let include_soulbound = match soulbound {
                 Value::Integer(n) => n != 0,
                 Value::Number(n) => n != 0.0,
+                Value::String(s) => s
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .is_some_and(|n| n != 0.0),
                 _ => false,
             };
             if let Some(mut asks) = lua.app_data_mut::<DisenchantAsks>() {
@@ -199,18 +207,16 @@ pub fn update_duration(lua: &Lua, slot: u8, spell: u32, remaining_ms: u32) {
     }
 }
 
-pub fn health(lua: &Lua, guid: u64, health: u32) {
-    let previous = lua
-        .app_data_mut::<State>()
-        .and_then(|mut state| state.health.insert(guid, health));
-    if health == 0 && previous.is_some_and(|health| health > 0) {
-        fire(
-            lua,
-            None,
-            "UNIT_DIED",
-            vec![ScriptValue::Str(format!("0x{guid:016X}"))],
-        );
-    }
+/// `UNIT_DIED`, after the engine's combat-log death call (`UnitCombatLogUnitDead`, `0x62c160`)
+/// for the unit it names: every alive-to-dead edge the health watcher takes, a death line printed
+/// or not.
+pub fn unit_died(lua: &Lua, guid: u64) {
+    fire(
+        lua,
+        None,
+        "UNIT_DIED",
+        vec![ScriptValue::Str(format!("0x{guid:016X}"))],
+    );
 }
 
 pub fn player(lua: &Lua) -> u64 {
@@ -359,7 +365,6 @@ pub fn retain_units(lua: &Lua, present: &HashSet<u64>) {
     if let Some(mut state) = lua.app_data_mut::<State>() {
         state.auras.retain(|guid, _| present.contains(guid));
         state.targets.retain(|guid, _| present.contains(guid));
-        state.health.retain(|guid, _| present.contains(guid));
     }
 }
 

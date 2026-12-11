@@ -130,7 +130,10 @@ fn feed(
                             form: object.0.unit_shapeshift_form(),
                             mount_display: object.0.unit_mount_display_id(),
                             sheath: object.0.unit_sheath_state().unwrap_or(0),
-                            auras: object.0.unit_aura_ids().collect(),
+                            stealthed: object.0.unit_is_stealthed(),
+                            auras: (0..benilla_protocol::messages::UNIT_AURA_SLOTS)
+                                .map(|slot| object.0.unit_aura(slot).map_or(0, |a| a.spell_id))
+                                .collect(),
                             applications: (0u16..48)
                                 .map(|slot| {
                                     let word = words[(slot / 4) as usize];

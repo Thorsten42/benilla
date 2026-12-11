@@ -201,9 +201,19 @@ impl Catalog {
         let max_rank = rank.and(fields.next()).and_then(|f| f.parse::<u32>().ok());
         let guid = max_rank
             .and(fields.next())
-            .and_then(|f| u64::from_str_radix(f, 16).ok())
+            // `strtoull(…, 16)` takes an optional `0x`.
+            .and_then(|f| {
+                let f = f
+                    .strip_prefix("0x")
+                    .or_else(|| f.strip_prefix("0X"))
+                    .unwrap_or(f);
+                u64::from_str_radix(f, 16).ok()
+            })
             .filter(|guid| *guid != 0)?;
         let bits = link.rsplit(':').next()?.as_bytes();
+        // Deviation: the DLL maps the opener to its line through the row for the linker's race
+        // and class from the name cache; this takes the opener's first row (profession rows
+        // carry no masks).
         let (line, _) = self.by_spell.get(&opener)?.first()?;
         let rows = self.lines.get(line)?;
         if bits.len() != rows.len().div_ceil(6) {
@@ -257,6 +267,8 @@ impl Catalog {
         let known: BTreeSet<u32> = units::known_spells(lua).into_iter().collect();
         // The opener: a known profession spell of the window's kind, its line from its row for the
         // player; the TradeSkill window's must be the open line.
+        // Deviation: the DLL names the spell the window was cast with; this takes the highest
+        // known opener of the open line or craft type. Every rank maps to the same line.
         let (spell, line) = known.iter().rev().find_map(|spell| {
             let opener = self.openers.get(spell)?;
             if opener.craft_type != if craft { open } else { 0 } {
@@ -456,6 +468,13 @@ mod tests {
             catalog.read_link("trade:3908:120:150:0:DB"),
             None,
             "no linker"
+        );
+        assert_eq!(
+            catalog
+                .read_link("trade:3908:120:150:0xC0FFEE:DB")
+                .map(|read| read.guid),
+            Some(0xC0FFEE),
+            "strtoull's 0x"
         );
         script
             .run(

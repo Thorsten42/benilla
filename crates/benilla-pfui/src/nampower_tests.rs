@@ -405,19 +405,13 @@ fn cast_query_shares_gettime_epoch_and_does_not_confuse_long_cooldowns_with_gcd(
 }
 
 #[test]
-fn death_edges_require_a_live_to_dead_transition_and_reset_on_session_end() {
+fn unit_died_names_the_unit_of_each_death_call() {
     let script = fixture();
     script.run("listener:RegisterEvent('UNIT_DIED')").unwrap();
-    health(script.lua(), 4, 0);
-    health(script.lua(), 4, 100);
-    health(script.lua(), 4, 0);
-    health(script.lua(), 4, 0);
+    unit_died(script.lua(), 4);
     script
         .run("assert(#rows==1 and rows[1][2]=='0x0000000000000004')")
         .unwrap();
-    reset(script.lua());
-    health(script.lua(), 4, 0);
-    script.run("assert(#rows==1)").unwrap();
 }
 
 #[test]
