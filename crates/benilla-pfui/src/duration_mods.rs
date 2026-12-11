@@ -15,14 +15,8 @@
 //! which answers whether the rule was taken (at most 128). A rule with a required spell does
 //! nothing while the player does not know it, read at each trigger, so a talent gate follows a
 //! respec with no new registration.
-//! The host adds Turtle's built-in exact-ID rules ([`TURTLE`]) and applies every rule at a spell-go.
-// Deviation: ClassicAPI also arms a trigger's targets so a rule re-applies to an aura the trigger
-// itself creates moments later (Bestial Wrath's Scent of Blood); here a rule edits only an aura
-// that is already there.
-// Deviation: ClassicAPI (v1.25.5, `ArmTargetTriggers`) arms the units the player's spells hit for
-// the auras the player's target-trigger talents cast (Improved Scorch's Fire Vulnerability, Shadow
-// Weaving's Shadow Vulnerability), so the player is their caster, and refreshes the player's copy
-// at each hit of a talent at a 100% chance; here those auras keep no caster and their first timing.
+//! The host adds Turtle's built-in exact-ID rules ([`TURTLE`]) and applies every rule at a spell-go,
+//! to the combat log's instance table, which the aura getters read.
 
 use mlua::{Lua, Value};
 
@@ -189,12 +183,115 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             rules.0.push(rule);
             Ok(true)
         })?,
+    )?;
+    lua.set_app_data(ComboDurations::default());
+    api.set(
+        "RegisterComboDuration",
+        lua.create_function(|lua, args: mlua::Variadic<Value>| {
+            let at = |i: usize| args.get(i).unwrap_or(&Value::Nil);
+            let (Some(spell), Some(base), Some(max)) =
+                (number(at(0)), number(at(1)), number(at(2)))
+            else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_UnitAuras.RegisterComboDuration(spellID, baseSeconds, maxSeconds)",
+                ));
+            };
+            let (spell, base, max) = (spell as u32, (base * 1000.0) as i32, (max * 1000.0) as i32);
+            if spell == 0 || base < 0 || max <= 0 {
+                return Ok(false);
+            }
+            let Some(mut combos) = lua.app_data_mut::<ComboDurations>() else {
+                return Ok(false);
+            };
+            if let Some(entry) = combos.0.iter_mut().find(|(id, _)| *id == spell) {
+                entry.1 = (base, max);
+                return Ok(true);
+            }
+            if combos.0.len() >= MAX_COMBO_DURATIONS {
+                return Ok(false);
+            }
+            combos.0.push((spell, (base, max)));
+            Ok(true)
+        })?,
     )
+}
+
+/// `kMaxOverrides` (`aura/ComboDuration.cpp`).
+const MAX_COMBO_DURATIONS: usize = 64;
+
+/// `C_UnitAuras.RegisterComboDuration`'s overrides: a finisher's milliseconds at zero and at five
+/// combo points, by spell.
+#[derive(Default)]
+struct ComboDurations(Vec<(u32, (i32, i32))>);
+
+/// The registered `(base, max)` milliseconds of `spell`'s combo-point duration.
+pub fn combo_override(lua: &Lua, spell: u32) -> Option<(i32, i32)> {
+    let combos = lua.app_data_ref::<ComboDurations>()?;
+    combos
+        .0
+        .iter()
+        .find(|(id, _)| *id == spell)
+        .map(|(_, v)| *v)
+}
+
+/// Turtle's reworked Rip (`turtle/ComboDuration.cpp`): its `SpellDuration.dbc` row is missing
+/// from the client's data, so its milliseconds at zero and five points are known values,
+/// consulted only for a dangling row.
+pub fn turtle_dangling_combo(spell: u32) -> Option<(i32, i32)> {
+    matches!(spell, 1079 | 9492 | 9493 | 9752 | 9894 | 9896).then_some((8000, 18000))
+}
+
+/// `TryComboScaledMs`'s formula: `base + (max - base) * points / 5`, for one to five points and
+/// a row with a combo range (`base != max`); `None` where the regular duration stands.
+pub fn combo_scaled_ms(base: i32, max: i32, points: u8) -> Option<i32> {
+    if !(1..=5).contains(&points) || base < 0 || max <= 0 || base == max {
+        return None;
+    }
+    let ms = base + (max - base) * i32::from(points) / 5;
+    (ms > 0).then_some(ms)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `TryComboScaledMs`: a fifth of the range a point, from 1 to 5 points, only for a row with
+    /// a range; Turtle's Rip from its known values.
+    #[test]
+    fn a_finisher_lasts_a_fifth_of_its_range_more_for_each_point() {
+        assert_eq!(combo_scaled_ms(6000, 22000, 1), Some(9200));
+        assert_eq!(combo_scaled_ms(6000, 22000, 5), Some(22000));
+        assert_eq!(combo_scaled_ms(6000, 22000, 0), None, "no points");
+        assert_eq!(combo_scaled_ms(6000, 22000, 6), None);
+        assert_eq!(combo_scaled_ms(12000, 12000, 3), None, "no range");
+        assert_eq!(combo_scaled_ms(-1, 12000, 3), None, "infinite");
+        let (base, max) = turtle_dangling_combo(9896).unwrap();
+        assert_eq!(combo_scaled_ms(base, max, 3), Some(14000));
+        assert_eq!(turtle_dangling_combo(1943), None);
+    }
+
+    /// `C_UnitAuras.RegisterComboDuration`: seconds in, a repeat replaces, nonsense is refused,
+    /// a missing number raises.
+    #[test]
+    fn a_registered_combo_duration_replaces_and_refuses_as_the_dll_does() {
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        let lua = script.lua();
+        lua.globals()
+            .set("C_UnitAuras", lua.create_table().unwrap())
+            .unwrap();
+        install(lua).unwrap();
+        script
+            .run(
+                r#"local R = C_UnitAuras.RegisterComboDuration
+          assert(R(1943, 6, 22) == true)
+          assert(R(1943, 8, "16") == true)
+          assert(R(0, 6, 22) == false and R(5, -1, 22) == false and R(5, 6, 0) == false)
+          assert(not pcall(R, 1943, 6))"#,
+            )
+            .unwrap();
+        assert_eq!(combo_override(lua, 1943), Some((8000, 16000)));
+        assert_eq!(combo_override(lua, 5), None);
+    }
 
     #[test]
     fn a_rule_with_a_required_spell_is_live_only_while_it_is_known() {
