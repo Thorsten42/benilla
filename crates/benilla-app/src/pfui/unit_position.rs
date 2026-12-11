@@ -1,7 +1,9 @@
 //! The host's half of ClassicAPI's `UnitPosition`
 //! ([`benilla_ui::script::pfui_host::unit_position`]): a held unit's world position at the call,
 //! the player's from the controller, any other's composed through its parents (a rider on a
-//! transport), and the current map; and `UnitCombatReach`'s reach, from the unit's own fields;
+//! transport), and the current map, else a group member's party-stats record (ClassicAPI's
+//! `Group::MemberStats::Position`: x and y in whole yards, z 0, `AreaTable.dbc`'s map of its
+//! area); and `UnitCombatReach`'s reach, from the unit's own fields;
 //! and `GetInstanceInfo`'s map, its `Map.dbc` name and type.
 
 use bevy::ecs::system::SystemParam;
@@ -25,10 +27,29 @@ pub(crate) struct UnitPositionLive<'w, 's> {
     outdoors: Option<Res<'w, crate::player::PlayerOutdoors>>,
     /// `Map.dbc`, for `GetInstanceInfo`'s map name and type; optional like the rest.
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+    /// The members' party-stats records, for a member out of view.
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    /// `AreaTable.dbc`, for a member record's map.
+    areas: Option<Res<'w, crate::area::AreaTableRes>>,
 }
 
 impl UnitPositionLive<'_, '_> {
-    fn position(&self, guid: u64) -> Option<([f32; 3], u32)> {
+    fn position(&self, guid: u64) -> Option<([f32; 3], Option<u32>)> {
+        self.in_view(guid).or_else(|| self.member_record(guid))
+    }
+
+    /// A member's record: its stored x and y, z 0, and its area's map (`DBC::AreaMap`).
+    fn member_record(&self, guid: u64) -> Option<([f32; 3], Option<u32>)> {
+        let record = self.group.as_deref()?.as_of_now().member_record(guid)?;
+        let (x, y) = record.position.unwrap_or_default();
+        let map = record.zone.and_then(|zone| {
+            let row = self.areas.as_deref()?.0.get(u32::from(zone))?;
+            Some(row.map_id)
+        });
+        Some(([f32::from(x), f32::from(y), 0.0], map))
+    }
+
+    fn in_view(&self, guid: u64) -> Option<([f32; 3], Option<u32>)> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;
         if !self.stores.get(entity).is_ok_and(|s| s.is_unit()) {
             return None;
@@ -43,7 +64,7 @@ impl UnitPositionLive<'_, '_> {
         };
         Some((
             benilla_assets::coords::bevy_to_wow(at),
-            self.map.as_deref()?.0,
+            Some(self.map.as_deref()?.0),
         ))
     }
 }
@@ -83,5 +104,84 @@ impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
                         .map(|outdoors| !outdoors.0),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_formats::{AreaTableCatalog, AreaTableRow};
+    use benilla_protocol::messages::{member_status, GroupMemberEntry, PartyMemberStatsInfo};
+    use bevy::ecs::system::RunSystemOnce;
+
+    const ME: u64 = 0x10;
+    const MEMBER: u64 = 0x1001;
+    const ASTRAY: u64 = 0x1002;
+
+    #[test]
+    fn a_member_out_of_view_reads_its_party_stats_record() {
+        let mut app = App::new();
+        app.init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::ui_party::GroupState>();
+        let me = app
+            .world_mut()
+            .spawn((crate::net::SelfPlayer, crate::net::Guid(ME)))
+            .id();
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        let entry = |guid| GroupMemberEntry {
+            name: format!("M{guid:x}"),
+            guid,
+            status: member_status::ONLINE,
+            flags: 0,
+        };
+        let mut group = app
+            .world_mut()
+            .resource_mut::<crate::ui_party::GroupState>();
+        group.apply_list(0, 0, vec![entry(MEMBER), entry(ASTRAY)], ME, None, Some(ME));
+        for (guid, zone) in [(MEMBER, 12), (ASTRAY, 9999)] {
+            group.apply_stats(
+                guid,
+                true,
+                PartyMemberStatsInfo {
+                    status: Some(member_status::ONLINE),
+                    zone: Some(zone),
+                    position: Some((-9449, 64)),
+                    ..Default::default()
+                },
+            );
+        }
+        app.world_mut()
+            .insert_resource(crate::area::AreaTableRes(AreaTableCatalog::from_rows(
+                vec![(
+                    12,
+                    AreaTableRow {
+                        map_id: 0,
+                        zone_id: 0,
+                        explore_flag: 0,
+                        flags: 0,
+                        faction_group_mask: 0,
+                        exploration_level: -1,
+                        name: "Elwynn Forest".into(),
+                    },
+                )],
+            )));
+        let read = app
+            .world_mut()
+            .run_system_once(|live: UnitPositionLive| {
+                [MEMBER, ASTRAY, 0x2000].map(|guid| live.position(guid))
+            })
+            .unwrap();
+        assert_eq!(
+            read,
+            [
+                Some(([-9449.0, 64.0, 0.0], Some(0))),
+                Some(([-9449.0, 64.0, 0.0], None)),
+                None,
+            ],
+            "whole yards and z 0; an unknown area has no map; no record, no position"
+        );
     }
 }
