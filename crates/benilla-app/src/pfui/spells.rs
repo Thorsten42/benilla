@@ -2,6 +2,7 @@
 
 use benilla_formats::{RangeTargets, SpellDisplay, SpellRange};
 use benilla_pfui::spell::runtime::{self, Cost};
+use benilla_ui::script::pfui_host::spell_effective::SpellInRangeQuery;
 use benilla_ui::script::UiScript;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
@@ -228,8 +229,7 @@ fn feed(
             let (min, max) =
                 mods.min_max_range(&spell.definition, spell.row.as_ref(), caster, targets)?;
             // `EngineHasRange`: a spell whose range is 0 to 0 (within 2^-22) has no answer.
-            const EPSILON: f32 = 1.0 / 4_194_304.0;
-            if min.abs() < EPSILON && max.abs() < EPSILON {
+            if min.abs() < RANGE_EPSILON && max.abs() < RANGE_EPSILON {
                 return None;
             }
             let distance = origin.distance_squared(*position);
@@ -237,6 +237,123 @@ fn feed(
         }) as runtime::RangeQuery
     });
     runtime::set_range_query(script.lua(), query);
+}
+
+/// `EngineHasRange`'s epsilon, 2^-22 (the DLL's `VAR_TWO_POW_MINUS_22`).
+const RANGE_EPSILON: f32 = 1.0 / 4_194_304.0;
+/// `PLAYER_FLAGS_GHOST`, which `AdmittedTarget` reads through the player's info block.
+const PLAYER_FLAGS_GHOST: u32 = 0x10;
+/// The effect implicit target `TargetWord` reads as aimed at the pet.
+const TARGET_PET: u32 = 5;
+
+/// The host's half of [`SpellInRangeQuery`], ClassicAPI's `Spell::Range::CastVsUnit`
+/// (`spell/Range.cpp`): the caster (the player, or the pet bar's unit for a pet-book spell), the
+/// engine's `GetMinMaxRange` with no target for `EngineHasRange`, `AdmittedTarget` (the pet for a
+/// spell aimed at it, a ghost's corpse, then the tests of the pre-check `0x6e4440`), and the
+/// compare `0x6e47b0`.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SpellRangeLive<'w, 's> {
+    targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
+    pet_bar: Option<Res<'w, crate::ui_pet::PetBar>>,
+    objects: Query<'w, 's, (&'static crate::net::Guid, &'static crate::net::ObjectStore)>,
+    range_units: crate::spell::RangeUnits<'w, 's>,
+}
+
+impl SpellRangeLive<'_, '_> {
+    fn in_range(&self, q: &SpellInRangeQuery) -> Option<bool> {
+        use crate::spell::range_check::{admits, precheck_mask};
+        let spells = self.spells.as_deref()?;
+        let mods = self.mods.as_deref()?;
+        let def = spells.catalog.get(q.spell)?;
+        let row = spells.ranges.get(def.range_index);
+        // `Pet()`: the pet bar's guid (`0xb714a0`).
+        let pet = self
+            .pet_bar
+            .as_deref()
+            .map(|bar| bar.spells.pet_guid)
+            .filter(|&guid| guid != 0);
+        // An ID takes the pet when its book holds the spell and the player's does not
+        // (`FindSpellbookSlot` searches the player's first).
+        let pet_caster = q.pet.unwrap_or_else(|| {
+            let in_pet_book = self.pet_bar.as_deref().is_some_and(|bar| {
+                bar.spells
+                    .spells
+                    .iter()
+                    .any(|e| e.is_spell() && e.action() == q.spell)
+            });
+            in_pet_book
+                && !self
+                    .actions
+                    .as_deref()
+                    .is_some_and(|a| a.spells.contains(&q.spell))
+        });
+        let context = |guid: u64| {
+            if pet_caster {
+                self.targeting.context_for_caster(pet?, Some(guid))
+            } else {
+                Some(self.targeting.context_at_guid(guid))
+            }
+        };
+        let ctx = context(q.guid)?;
+        ctx.rel.self_store?;
+        ctx.rel.target_store?;
+        // `EngineHasRange`: the bounds with no target, which fold the caster's own target.
+        // Deviation: a pet caster's bounds fold no attack target of the pet's.
+        let attack_target = if pet_caster {
+            None
+        } else {
+            self.range_units.caster_attack_target()
+        };
+        let targets = RangeTargets {
+            target: None,
+            attack_target,
+        };
+        let (min, max) = mods.min_max_range(def, row, ctx.range.caster, targets)?;
+        if min.abs() < RANGE_EPSILON && max.abs() < RANGE_EPSILON {
+            return None;
+        }
+        // `AdmittedTarget`: a spell aimed at the pet with no unit word measures to the pet.
+        let mut mask = precheck_mask(def);
+        let mut guid = q.guid;
+        if def.effect_implicit_target_a.contains(&TARGET_PET) && mask & 0x0002 == 0 {
+            guid = pet?;
+            mask |= 0x0002;
+        }
+        let mut ctx = if guid == q.guid { ctx } else { context(guid)? };
+        // A ghost under the ally-corpse word measures to its corpse, where one is held.
+        let ghost = ctx.rel.target_store.is_some_and(|store| {
+            store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
+                && store.0.player_flags() & PLAYER_FLAGS_GHOST != 0
+        });
+        if mask & 0x8000 != 0 && ghost {
+            let corpse = self.objects.iter().find_map(|(g, store)| {
+                (store.0.created_as() == Some(benilla_protocol::messages::ObjectType::Corpse)
+                    && store.0.corpse_owner() == Some(guid))
+                .then_some(g.0)
+            });
+            if let Some(corpse) = corpse {
+                guid = corpse;
+                ctx = context(guid)?;
+            }
+        }
+        let is_self = ctx.self_guid == Some(guid);
+        if !admits(def, mask, &ctx.rel, is_self) {
+            return None;
+        }
+        // `Compare`: no position on either side answers nil.
+        ctx.range.self_pos?;
+        ctx.range.target_pos?;
+        Some(ctx.range.refusal(def, row, mods).is_none())
+    }
+}
+
+impl crate::script_calls::live::LiveFamily for SpellRangeLive<'_, '_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        ask.answer(|q: &SpellInRangeQuery| Some(self.in_range(q)))
+    }
 }
 
 #[cfg(test)]
@@ -320,5 +437,112 @@ mod tests {
             (0.0, 30.0)
         );
         assert_eq!(feeds(app.world()), built, "and no rebuild between");
+    }
+
+    /// `C_Spell.IsSpellInRange` measures only a target the spell can be cast at
+    /// (`AdmittedTarget`, the pre-check's relation tests) and answers nil elsewhere, unlike the
+    /// action bar's pre-check, which passes such a target: an enemy spell (6) on the unit
+    /// compares, a heal (21) over a unit it cannot assist and a spell naming no unit (22) are
+    /// nil at any distance, a unit flagged 0x10000 is nil for all, and the player's own heal
+    /// compares at distance 0.
+    #[test]
+    fn is_spell_in_range_measures_only_an_admitted_target() {
+        use benilla_protocol::ObjectFields;
+        const FIREBALL: u32 = 133;
+        const MEND: u32 = 2054;
+        const NOVA: u32 = 122;
+        const OTHER_UNIT: u64 = 0x40;
+        let answers = |x: f32, flags: u32| {
+            let (mut app, _commands) = fixture();
+            let spell = |target: u32| SpellDisplay {
+                range_index: 4,
+                effect_implicit_target_a: [target, 0, 0],
+                ..Default::default()
+            };
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(FIREBALL, spell(6)), (MEND, spell(21)), (NOVA, spell(22))].into(),
+            );
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(
+                [(
+                    4,
+                    benilla_formats::SpellRange {
+                        min: 0.0,
+                        max: 30.0,
+                        flags: 0,
+                    },
+                )]
+                .into(),
+            );
+            app.insert_resource(spells);
+            let world = app.world_mut();
+            let other = world
+                .spawn((
+                    crate::net::Guid(OTHER_UNIT),
+                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                        (2, 0x9),
+                        (22, 100),
+                        (46, flags),
+                    ])),
+                    Transform::from_xyz(x, 0.0, 0.0),
+                    GlobalTransform::default(),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(OTHER_UNIT, other);
+            // A player as the relations read one (type, PvP flag): with no faction tables it
+            // can attack the creature and cannot assist it.
+            let me = world.resource::<crate::net::GuidIndex>().0[&crate::pfui::test_support::ME];
+            world
+                .entity_mut(me)
+                .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (2, 0x19),
+                    (22, 100),
+                    (46, 0x8),
+                ])));
+            world.insert_resource(crate::target::Selection {
+                target: Some(other),
+                guid: Some(OTHER_UNIT),
+                last: None,
+                lit: None,
+            });
+            world.non_send_resource_mut::<UiScript>().set_unit_guids(
+                &benilla_ui::script::UnitGuids {
+                    player: crate::pfui::test_support::ME,
+                    target: OTHER_UNIT,
+                    ..Default::default()
+                },
+            );
+            crate::pfui::test_support::run(
+                &mut app,
+                &format!(
+                    "R = {{}} for i, id in ipairs({{{FIREBALL}, {MEND}, {NOVA}}}) do \
+                     R[i] = tostring(C_Spell.IsSpellInRange(id, 'target')) end \
+                     R[4] = tostring(C_Spell.IsSpellInRange({MEND}, 'player')) \
+                     R[5] = tostring(C_Spell.IsSpellInRange({FIREBALL}, 'player'))"
+                ),
+            );
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<Vec<String>>("return R")
+                .unwrap()
+        };
+        assert_eq!(
+            answers(20.0, 0),
+            ["true", "nil", "nil", "true", "nil"],
+            "in range"
+        );
+        assert_eq!(
+            answers(60.0, 0),
+            ["false", "nil", "nil", "true", "nil"],
+            "far: the enemy compares, the heal does not admit it"
+        );
+        assert_eq!(
+            answers(20.0, 0x0001_0000),
+            ["nil", "nil", "nil", "true", "nil"],
+            "a unit flagged 0x10000 is never admitted"
+        );
     }
 }
