@@ -102,6 +102,9 @@ struct EnginePricer<'a> {
     /// The inline textures so far, which draw no glyph and step by their own width.
     #[cfg(feature = "pfui")]
     inline_w: f32,
+    /// Whether a glyph came since the row's start or its last texture (the outline's gap).
+    #[cfg(feature = "pfui")]
+    inline_after_glyph: bool,
 }
 
 impl<'a> EnginePricer<'a> {
@@ -115,6 +118,8 @@ impl<'a> EnginePricer<'a> {
             code_after: None,
             #[cfg(feature = "pfui")]
             inline_w: 0.0,
+            #[cfg(feature = "pfui")]
+            inline_after_glyph: false,
         }
     }
 
@@ -159,7 +164,14 @@ impl RowPricer for EnginePricer<'_> {
         let r = self.r;
         #[cfg(feature = "pfui")]
         {
-            self.inline_w += self.e.inline.advance_char(c, r.ppem, r.bake.radius);
+            let step =
+                self.e
+                    .inline
+                    .advance_char(c, r.ppem, r.bake.radius, self.inline_after_glyph);
+            if step > 0.0 {
+                self.inline_w += step;
+                self.inline_after_glyph = false;
+            }
         }
         match self.e.char_cell(r.face, r.ppem, c) {
             Some(cell) if !cell.glyphs.is_empty() => {
@@ -173,6 +185,10 @@ impl RowPricer for EnginePricer<'_> {
                     self.last = Some(*g);
                 }
                 self.code_after = None;
+                #[cfg(feature = "pfui")]
+                {
+                    self.inline_after_glyph = true;
+                }
                 true
             }
             _ => {

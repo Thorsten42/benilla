@@ -102,8 +102,6 @@ pub(super) fn emit(
     // A single-line editbox's region holds its window (`0x77d858`), drawn from the line origin,
     // unwrapped and cut at the box edge, focused or not; the focused box's selection goes behind
     // and its caret after.
-    #[cfg(feature = "pfui")]
-    crate::ui_text::inline_texture::set_scale(&mut atlas.lock(), host.scale * host.font_scale);
     let ebox = host.ebox.filter(|u| u.target == host.target);
     let mut draw_text: &str = text;
     let mut draw_rect = host.rect;
