@@ -60,6 +60,23 @@ pub fn bag_failure(lua: &Lua, guid: u64) {
     }
 }
 
+/// One `SMSG_INVENTORY_CHANGE_FAILURE`'s two item guids, for the equipment-set swap's watch
+/// (`equipmentset/Pending.cpp`); only the last few are kept between its reads.
+pub fn inventory_refused(lua: &Lua, guids: [u64; 2]) {
+    if let Some(mut extras) = lua.app_data_mut::<Extras>() {
+        let refusals = &mut extras.refusals;
+        refusals.extend(guids.into_iter().filter(|&guid| guid != 0));
+        let over = refusals.len().saturating_sub(16);
+        refusals.drain(..over);
+    }
+}
+
+pub(super) fn take_refusals(lua: &Lua) -> Vec<u64> {
+    lua.app_data_mut::<Extras>()
+        .map(|mut extras| std::mem::take(&mut extras.refusals))
+        .unwrap_or_default()
+}
+
 pub fn take_bag_failures(lua: &Lua) -> Vec<u64> {
     lua.app_data_mut::<Extras>()
         .map(|mut extras| std::mem::take(&mut extras.failures))
@@ -74,6 +91,7 @@ pub(super) struct Extras {
     pub(super) instances: HashMap<(i64, u32), Instance>,
     moves: Vec<ContainerMove>,
     failures: Vec<u64>,
+    refusals: Vec<u64>,
 }
 
 /// One real inventory object, including bank objects received at login.
@@ -83,6 +101,8 @@ pub struct Instance {
     pub count: u32,
     pub uses: u32,
     pub name: Option<String>,
+    /// `ITEM_FIELD_FLAGS & 1`, soulbound (ClassicAPI's `ITEM_FLAG_SOULBOUND`).
+    pub bound: bool,
 }
 
 /// Publish wire-only metadata before the stock template-arrival event.
@@ -108,52 +128,103 @@ pub fn set_use_spell(lua: &Lua, id: u32, spell_id: u32) {
     }
 }
 
-/// The on-use spell of `item`: an item id, an `item:` string or link, or the name of an item the
-/// player carries; `None` for an item without one or not cached.
+/// ClassicAPI's `GetItemSpell` lookup (`item/Spell.cpp`): the on-use (trigger 0) spell of the
+/// item an id, an `item:` string or a link names; nothing for an item without one. An uncached
+/// item answers nothing and is asked for.
+/// Deviation: a name finds the carried item (bags 0-4, then the equipped slots), any case, as the
+/// function's documentation says and ClassicAPI's castsequence relies on; the DLL's
+/// `ResolveItemID` drops a name (`CLASSICAPI-FINDINGS.md` 5).
 pub fn use_spell(lua: &Lua, item: Value) -> mlua::Result<Option<u32>> {
     let name = match &item {
-        Value::String(text) => Some(text.to_string_lossy().to_lowercase()),
+        Value::String(text) => Some(text.to_string_lossy()),
         _ => None,
     };
+    let Some(id) = id(lua, item)?.or_else(|| name.and_then(|name| carried(lua, &name))) else {
+        return Ok(None);
+    };
+    let Some(record) = cached(lua, Some(id), true) else {
+        return Ok(None);
+    };
+    // The record's own spell; the side table serves a record seated without one (tests).
     let extras = lua.app_data_ref::<Extras>().expect("pfUI item state");
-    let id = id(lua, item)?.or_else(|| {
-        extras
+    Ok(record
+        .use_spell
+        .or_else(|| extras.use_spells.get(&id).copied()))
+}
+
+/// The id of the first carried item whose display name is `name`, any case: bags 0-4 in slot
+/// order, then the equipped slots.
+fn carried(lua: &Lua, name: &str) -> Option<u32> {
+    let extras = lua.app_data_ref::<Extras>()?;
+    let bags = (0..=4).chain([crate::script::EQUIPMENT_BAG]);
+    bags.flat_map(|bag| {
+        let mut slots: Vec<_> = extras
             .instances
-            .values()
-            .find(|instance| {
-                instance
-                    .name
-                    .as_ref()
-                    .zip(name.as_ref())
-                    .is_some_and(|(have, wanted)| have.to_lowercase() == *wanted)
-            })
-            .map(|instance| instance.item_id)
-    });
-    Ok(id.and_then(|id| extras.use_spells.get(&id).copied()))
+            .iter()
+            .filter(|((b, _), _)| *b == bag)
+            .collect();
+        slots.sort_by_key(|((_, slot), _)| *slot);
+        slots
+    })
+    .find(|(_, item)| {
+        item.name
+            .as_deref()
+            .is_some_and(|have| have.to_lowercase() == name.to_lowercase())
+    })
+    .map(|(_, item)| item.item_id)
+}
+
+/// An item's level and bag family: the side table where the host published them, else the
+/// record's own (a record seated before this module was installed has no side entry).
+fn record_metadata(lua: &Lua, id: Option<u32>, record: &ItemTemplateView) -> (u32, u32) {
+    id.and_then(|id| metadata(lua, id))
+        .unwrap_or((record.item_level, record.bag_family))
 }
 
 fn metadata(lua: &Lua, id: u32) -> Option<(u32, u32)> {
     lua.app_data_ref::<Extras>()?.metadata.get(&id).copied()
 }
 
+/// C's `atoi`: leading blanks, a sign, then digits; 0 when none.
+fn atoi(text: &str) -> i64 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (sign, digits) = match text.as_bytes().first() {
+        Some(b'-') => (-1, &text[1..]),
+        Some(b'+') => (1, &text[1..]),
+        _ => (1, text),
+    };
+    let value = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |n, d| {
+            n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
+        });
+    sign * value
+}
+
+/// ClassicAPI's `Item::Arg::Resolve` (`item/Arg.cpp`): a number is truncated; a string holding
+/// `item:` (case as written) reads the number after it; any other string is `atoi`'d. An id
+/// below 1 names no item.
 fn id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
-    if let Some(number) = lua.coerce_number(value.clone())? {
-        return Ok(
-            (number.is_finite() && number >= 1.0 && number <= f64::from(u32::MAX))
-                .then_some(number as u32),
-        );
-    }
-    if let Value::String(text) = value {
-        let text = text.to_string_lossy().to_ascii_lowercase();
-        if let Some((_, tail)) = text.split_once("item:") {
-            return Ok(tail
-                .split(|c: char| !c.is_ascii_digit())
-                .next()
-                .and_then(|n| n.parse::<u32>().ok())
-                .filter(|n| *n > 0));
+    let number = match &value {
+        Value::Integer(_) | Value::Number(_) | Value::String(_) => {
+            lua.coerce_number(value.clone())?
         }
-    }
-    Ok(None)
+        _ => return Ok(None),
+    };
+    let id = match (number, &value) {
+        (Some(number), _) if number.is_finite() => number.trunc() as i64,
+        (Some(_), _) => 0,
+        (None, Value::String(text)) => {
+            let text = text.to_string_lossy();
+            match text.split_once("item:") {
+                Some((_, tail)) => atoi(tail),
+                None => atoi(&text),
+            }
+        }
+        (None, _) => 0,
+    };
+    Ok(u32::try_from(id).ok().filter(|id| *id > 0))
 }
 
 /// An item id from a number, an `item:` string or a link.
@@ -228,6 +299,20 @@ fn stack_count(lua: &Lua, value: Value) -> mlua::Result<u32> {
         }
         _ => Ok(0),
     }
+}
+
+/// The item in a bag slot (Lua bag numbering): its id, whether it is soulbound, and its display
+/// name.
+pub(crate) fn bag_slot(lua: &Lua, bag: i64, slot: u32) -> Option<(u32, bool, Option<String>)> {
+    let extras = lua.app_data_ref::<Extras>()?;
+    let item = extras.instances.get(&(bag, slot))?;
+    Some((item.item_id, item.bound, item.name.clone()))
+}
+
+/// The cached record of the item an argument names (as [`id`] reads it), never asked for: the
+/// DLL's `Item::PeekRecord`.
+pub(crate) fn cached_peek(lua: &Lua, value: Value) -> mlua::Result<Option<ItemTemplateView>> {
+    Ok(cached(lua, id(lua, value)?, false))
 }
 
 /// The VM's copy of item `id`'s record; a miss with `request` asks for it inside the getter's call,
@@ -346,15 +431,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "GetItemMaxStackSizeByID" => item.stackable,
                     "GetItemSellPriceByID" => item.sell_price,
                     "GetCurrentItemLevel" | "GetDetailedItemLevelInfo" => {
-                        match id.and_then(|id| metadata(lua, id)) {
-                            Some((level, _)) => level,
-                            None => return Ok(Value::Nil),
-                        }
+                        record_metadata(lua, id, &item).0
                     }
                     "GetItemFamily" => {
-                        let Some((_, family)) = id.and_then(|id| metadata(lua, id)) else {
-                            return Ok(Value::Nil);
-                        };
+                        let family = record_metadata(lua, id, &item).1;
                         if family == 0 {
                             0
                         } else {
@@ -458,6 +538,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(result))
         })?,
     )?;
+    // ClassicAPI's `C_Item.GetItemIconByID` (`item/Info.cpp`): the icon path of a cached item;
+    // an uncached one answers nil and is asked for.
+    api.set(
+        "GetItemIconByID",
+        lua.create_function(|lua, input: Value| match id(lua, input)? {
+            Some(id) => locations::icon(lua, id),
+            None => Ok(Value::Nil),
+        })?,
+    )?;
     api.set(
         "GetItemInfo",
         lua.create_function(|lua, input: Value| {
@@ -476,7 +565,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 string(lua, Some(&v.name))?,
                 string(lua, Some(&link))?,
                 Value::Integer(i64::from(v.quality)),
-                metadata(lua, id).map_or(Value::Nil, |(level, _)| Value::Integer(i64::from(level))),
+                Value::Integer(i64::from(record_metadata(lua, Some(id), &v).0)),
                 Value::Integer(i64::from(v.required_level)),
                 string(lua, v.item_type.as_deref())?,
                 string(lua, v.item_sub_type.as_deref())?,
