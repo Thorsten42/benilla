@@ -9,6 +9,8 @@
 //! death) gone from view; with a wipe once the group was seen fighting and no member in view is in
 //! combat with a boss still standing; and as a wipe at a loading screen. Every boss joining and
 //! every boss leaving at the end fires `INSTANCE_ENCOUNTER_ENGAGE_UNIT`, with no payload.
+//!
+//! Follows ClassicAPI's `combatlog/Encounter.cpp`, `unit/Boss.cpp`.
 // Deviation: ClassicAPI also writes ENCOUNTER_START / ENCOUNTER_END lines to the combat log file,
 // which this client does not write.
 
