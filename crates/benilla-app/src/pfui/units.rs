@@ -83,9 +83,9 @@ fn feed(
         let pet_book = pet_bar
             .iter()
             .flat_map(|bar| bar.spells.spells.iter().map(|entry| entry.action()));
-        benilla_ui::script::pfui_host::interrupts::set_stoppers(
+        benilla_ui::script::pfui_host::interrupts::set_capability(
             script.lua(),
-            super::interrupts::stoppers(
+            super::interrupts::capability(
                 actions.spells.iter().copied().chain(pet_book),
                 &spells.catalog,
             ),
