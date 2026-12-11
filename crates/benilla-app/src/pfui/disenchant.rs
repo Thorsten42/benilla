@@ -1,23 +1,25 @@
 //! Nampower's `DisenchantAll(itemIdOrName | quality, [includeSoulbound])`: Disenchant cast on every
-//! matching bag item, one after another ([`benilla_pfui::nampower`] takes the call; pfUI's
-//! `/disenchantall` makes it). Ported from grom's benilla-octo (`spell/disenchant.rs`), which
-//! reads the run off the DLL's own strings: the argument grammar, the stop reasons and the chat
-//! lines.
+//! matching bag item, one after another ([`benilla_pfui::nampower`] takes the call and resolves a
+//! name to its item ID; pfUI's `/disenchantall` makes it).
 //!
-//! - **The filter:** a number is an item ID; `greens`, `blues`, `purples` are the Uncommon, Rare
-//!   and Epic weapons and armor (class 2 and 4) and combine with `|`; any other text is an item
-//!   name. Quest items (class 12, or one that starts a quest) are always skipped, soulbound items
-//!   unless asked for: the DLL's documented protections (Nampower's `SCRIPTS.md`, `items.cpp`).
-//! - **A step:** the next matching item, bag 0 to 4 and slot by slot, is cast at as a player does
-//!   it: Disenchant through the ladder, which arms the targeting cursor, then the bag click's own
-//!   bind (`pick_item`), with every check that click makes. The chat says which item, and that
-//!   moving cancels.
-//! - **Its end:** the item leaving the bag is success, and the next step follows. An item still
-//!   there [`STEP_TIMEOUT`] after the cast is a failure that stops the run, as moving (which
-//!   cancels the cast) does. No item left stops it with "No more items to disenchant.". A cast the
-//!   player started is waited for, never fought.
-// Deviation: the DLL prints each step's line through a Lua chunk with the item's link; here the
-// host posts it as a system line with the item's name in brackets, not a clickable link.
+//! Follows Nampower's `player_scripts.cpp` (`TryDisenchant`) and `items.cpp`
+//! (`FindPlayerItem`, `FindPlayerDisenchantItem`).
+//!
+//! - **The filter:** an item ID takes that item, whatever it is; a quality set (`greens`, `blues`,
+//!   `purples`) takes Uncommon, Rare and Epic weapons and armor (class 2 and 4), never a quest
+//!   item (class 12, or one that starts a quest), and a soulbound one only when asked for.
+//! - **A step:** the next matching item, bag 0 to 4 and slot by slot, is announced through
+//!   `GetContainerItemLink` ("Disenchanting <link> move during cast to cancel.") and cast at as a
+//!   player does it: Disenchant through the ladder, which arms the targeting cursor, then the bag
+//!   click's own bind (`pick_item`), with every check that click makes.
+//! - **Its end:** no item left stops the run with "No more items to disenchant.".
+// Deviation: a step ends when its item leaves the bag (a stuck one stops the run after
+// [`STEP_TIMEOUT`] with "Disenchant interrupted or failed."); Nampower tries again 5 s after each
+// cast and stops silently at any Disenchant failure. A cast the player started is waited for.
+// Deviation: only the bags are searched. Nampower's `FindPlayerItem` looks at the worn slots
+// first (an ID or name run would cast at worn gear), then the bags, the open bank and the keyring.
+// Deviation: a backpack item's line names its link. Nampower passes the inventory slot (24-39)
+// to `GetContainerItemLink(0, …)`, which answers nil, so it prints no line for one.
 
 use std::time::{Duration, Instant};
 
@@ -38,51 +40,45 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
     ItemId(u32),
-    /// Lower-cased, matched against the lower-cased item name.
-    Name(String),
     Qualities(Vec<u32>),
 }
 
 impl Filter {
-    /// The DLL's grammar: a number is an ID, the three keywords (pipe-combined) are qualities, any
-    /// other text a name; a keyword mixed with anything else is a name too.
+    /// The ask as the layer hands it over: a number is an item ID (0 takes nothing); text whose
+    /// `|` tokens include `greens`, `blues` or `purples` (any case, untrimmed) is those qualities.
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        if let Ok(id) = text.trim().parse::<u32>() {
+        if let Ok(id) = text.parse::<u32>() {
             return (id != 0).then_some(Filter::ItemId(id));
         }
-        let qualities: Option<Vec<u32>> = text
-            .split('|')
-            .map(|part| match part.trim().to_ascii_lowercase().as_str() {
-                "greens" => Some(2),
-                "blues" => Some(3),
-                "purples" => Some(4),
-                _ => None,
-            })
-            .collect();
-        match qualities {
-            Some(q) if !q.is_empty() => Some(Filter::Qualities(q)),
-            _ => (!text.trim().is_empty()).then(|| Filter::Name(text.trim().to_lowercase())),
+        let mut qualities = Vec::new();
+        for token in text.split('|') {
+            for (word, quality) in [("greens", 2), ("blues", 3), ("purples", 4)] {
+                if token.eq_ignore_ascii_case(word) && !qualities.contains(&quality) {
+                    qualities.push(quality);
+                }
+            }
         }
+        (!qualities.is_empty()).then_some(Filter::Qualities(qualities))
     }
 
-    /// Whether the filter takes an item of `entry`, `quality`, `class` and `name`; a quest item
-    /// never (`start_quest` is the quest it starts, 0 for none).
+    /// Whether the filter takes an item of `entry`, `quality` and `class` (`start_quest` is the
+    /// quest it starts, 0 for none; `bound` whether it is soulbound and not asked for).
     pub(crate) fn takes(
         &self,
         entry: u32,
         quality: u32,
         class: u32,
         start_quest: u32,
-        name: &str,
+        bound: bool,
     ) -> bool {
-        if class == ITEM_CLASS_QUEST || start_quest != 0 {
-            return false;
-        }
         match self {
             Filter::ItemId(id) => entry == *id,
-            Filter::Name(want) => name.to_lowercase() == *want,
             Filter::Qualities(set) => {
-                matches!(class, ITEM_CLASS_WEAPON | ITEM_CLASS_ARMOR) && set.contains(&quality)
+                class != ITEM_CLASS_QUEST
+                    && start_quest == 0
+                    && !bound
+                    && matches!(class, ITEM_CLASS_WEAPON | ITEM_CLASS_ARMOR)
+                    && set.contains(&quality)
             }
         }
     }
@@ -182,19 +178,31 @@ pub(crate) struct DisenchantDrive<'w, 's> {
     ladder: crate::spell::CastLadder<'w, 's>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
     parked: ResMut<'w, crate::spell::targeting::EnchantConfirmItem>,
-    chat: Res<'w, crate::ui_chat::ChatLog>,
+}
+
+/// The chat line a frame's step leaves, which the DLL prints through `DEFAULT_CHAT_FRAME`.
+enum Line {
+    /// The step's item, by its bag and Lua slot.
+    Casting(i64, u32),
+    Stop(&'static str),
+}
+
+impl Line {
+    fn chunk(&self) -> String {
+        match self {
+            Line::Casting(bag, slot) => format!(
+                "local itemLink = GetContainerItemLink({bag}, {slot}); if itemLink then \
+                 DEFAULT_CHAT_FRAME:AddMessage(\"Disenchanting \" .. itemLink .. \" move during \
+                 cast to cancel.\") end"
+            ),
+            Line::Stop(text) => format!("DEFAULT_CHAT_FRAME:AddMessage(\"{text}\")"),
+        }
+    }
 }
 
 impl DisenchantDrive<'_, '_> {
-    fn say(&self, text: String) {
-        self.chat.push_display(crate::ui_chat::ChatEvent::text_only(
-            crate::ui_chat::ChatEventKind::System,
-            text,
-        ));
-    }
-
-    /// Take the runs the VM asked for, then one step.
-    fn drive(&mut self, asks: Vec<(String, bool)>) {
+    /// Take the runs the VM asked for, then one step, and the chat line it leaves.
+    fn drive(&mut self, asks: Vec<(String, bool)>) -> Option<Line> {
         for (filter, include_soulbound) in asks {
             match Filter::parse(&filter) {
                 Some(filter) => self.run.start(filter, include_soulbound),
@@ -202,12 +210,12 @@ impl DisenchantDrive<'_, '_> {
             }
         }
         if !self.run.running() {
-            return;
+            return None;
         }
         let now = Instant::now();
         let Some(store) = self.ladder.objects.player_fields() else {
             self.run.stop();
-            return;
+            return None;
         };
         let objects = &self.ladder.objects;
         let in_bags = |slot_guid: &dyn Fn(i64, u8) -> Option<u64>, guid: u64| {
@@ -224,12 +232,10 @@ impl DisenchantDrive<'_, '_> {
                     let entry = fields.object_entry()?;
                     // A record still on its way is skipped this frame, not refused.
                     let t = items.template(entry, guid, crate::query_cache::Ask::Read)?;
-                    if !include_soulbound && crate::items::already_bound(fields, t.flags, enchants)
-                    {
-                        return None;
-                    }
+                    let bound = !include_soulbound
+                        && crate::items::already_bound(fields, t.flags, enchants);
                     filter
-                        .takes(entry, t.quality, t.class, t.start_quest, &t.name)
+                        .takes(entry, t.quality, t.class, t.start_quest, bound)
                         .then(|| (guid, bag, u32::from(slot) + 1))
                 })
             })
@@ -238,19 +244,12 @@ impl DisenchantDrive<'_, '_> {
         let step = self
             .run
             .advance(now, in_flight, |g| in_bags(&slot_guid, g), next);
+        let mut announce = None;
         match step {
             Step::Idle | Step::Waiting => {}
-            Step::Stop(line) => self.say(line.to_string()),
+            Step::Stop(line) => announce = Some(Line::Stop(line)),
             Step::Cast { guid, bag, slot } => {
-                let name = objects
-                    .object(guid)
-                    .and_then(|f| f.object_entry())
-                    .and_then(|e| items.template(e, guid, crate::query_cache::Ask::Read))
-                    .map(|t| t.name.clone())
-                    .unwrap_or_default();
-                self.say(format!(
-                    "Disenchanting [{name}] move during cast to cancel."
-                ));
+                announce = Some(Line::Casting(bag, slot));
                 debug!("disenchant: casting at item {guid:#x} (bag {bag}, slot {slot})");
                 // As the player does it: the spell arms the item cursor through the ladder, then
                 // the bag click binds the item with every check that click makes.
@@ -272,6 +271,7 @@ impl DisenchantDrive<'_, '_> {
                 self.run.armed(guid, now);
             }
         }
+        announce
     }
 }
 
@@ -299,9 +299,14 @@ pub(crate) fn drive_disenchant(
     }
     vm.turn(|script, mut drive| {
         let asks = script
+            .as_deref()
             .map(|s| benilla_pfui::nampower::take_disenchant_asks(s.lua()))
             .unwrap_or_default();
-        drive.drive(asks);
+        if let (Some(line), Some(script)) = (drive.drive(asks), script) {
+            if let Err(error) = script.lua().load(line.chunk()).exec() {
+                debug!("disenchant: the chat line failed: {error}");
+            }
+        }
     });
 }
 
@@ -315,35 +320,32 @@ mod tests {
         assert_eq!(Filter::parse("0"), None);
         assert_eq!(Filter::parse("GREENS"), Some(Filter::Qualities(vec![2])));
         assert_eq!(
-            Filter::parse("greens | blues|purples"),
+            Filter::parse("greens|blues|purples"),
             Some(Filter::Qualities(vec![2, 3, 4]))
         );
+        // Tokens are not trimmed, and one keyword among other text is enough.
         assert_eq!(
-            Filter::parse("Linen Cloth"),
-            Some(Filter::Name("linen cloth".into()))
+            Filter::parse("greens | blues|purples"),
+            Some(Filter::Qualities(vec![4]))
         );
         assert_eq!(
             Filter::parse("greens|Linen Cloth"),
-            Some(Filter::Name("greens|linen cloth".into()))
+            Some(Filter::Qualities(vec![2]))
         );
-        assert_eq!(Filter::parse("  "), None);
+        assert_eq!(Filter::parse("Linen Cloth"), None);
         let greens = Filter::Qualities(vec![2, 4]);
-        assert!(greens.takes(1, 4, 2, 0, "a sword") && greens.takes(1, 2, 4, 0, "a robe"));
-        assert!(!greens.takes(1, 3, 2, 0, "x"), "blues are not asked for");
+        assert!(greens.takes(1, 4, 2, 0, false) && greens.takes(1, 2, 4, 0, false));
+        assert!(!greens.takes(1, 3, 2, 0, false), "blues are not asked for");
         assert!(
-            !greens.takes(1, 2, 9, 0, "a recipe"),
+            !greens.takes(1, 2, 9, 0, false),
             "quality mode takes weapons and armor only"
         );
-        assert!(!greens.takes(1, 2, 1, 0, "a bag"));
-        assert!(Filter::Name("linen cloth".into()).takes(2589, 1, 7, 0, "Linen Cloth"));
-        assert!(
-            !Filter::ItemId(7).takes(7, 2, 12, 0, "x"),
-            "a quest item, never"
-        );
-        assert!(
-            !Filter::ItemId(7).takes(7, 2, 4, 123, "x"),
-            "one that starts a quest, never"
-        );
+        assert!(!greens.takes(1, 2, 4, 0, true), "soulbound, not asked for");
+        assert!(!greens.takes(1, 2, 12, 0, false) && !greens.takes(1, 2, 4, 9, false));
+        // An item ID takes its item whatever it is (`FindPlayerItem` checks nothing else).
+        assert!(Filter::ItemId(7).takes(7, 2, 12, 0, true));
+        assert!(Filter::ItemId(7).takes(7, 2, 4, 123, false));
+        assert!(!Filter::ItemId(7).takes(8, 2, 4, 0, false));
     }
 
     #[test]

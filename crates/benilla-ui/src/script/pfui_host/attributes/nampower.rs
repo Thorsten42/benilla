@@ -81,9 +81,13 @@ pub(super) fn install(lua: &Lua, actions: &Table) -> mlua::Result<()> {
     )?;
     actions.set(
         "queueScript",
-        lua.create_function(|lua, (body, priority): (String, Option<u8>)| {
-            let priority = priority.unwrap_or(1);
-            if !(1..=3).contains(&priority) {
+        // Nampower's `Script_QueueScript` reads a number (a numeric string too) and truncates it.
+        // Deviation: an omitted priority is 1 and one outside 1..3 raises. Nampower keeps the
+        // last queued script's priority when none is given, and queues one outside 1..3 where no
+        // pass ever runs it (`RunQueuedScript` matches 1, 2 and 3 only).
+        lua.create_function(|lua, (body, priority): (String, Value)| {
+            let priority = lua.coerce_number(priority)?.map_or(1.0, f64::trunc);
+            if !(1.0..=3.0).contains(&priority) {
                 return Err(mlua::Error::runtime(
                     "QueueScript priority must be 1, 2 or 3",
                 ));
@@ -91,7 +95,10 @@ pub(super) fn install(lua: &Lua, actions: &Table) -> mlua::Result<()> {
             if !body.is_empty() {
                 crate::script::calls::submit(
                     lua,
-                    ScriptCall::PfuiClick(ClickAction::QueueScript { body, priority }),
+                    ScriptCall::PfuiClick(ClickAction::QueueScript {
+                        body,
+                        priority: priority as u8,
+                    }),
                 )?;
             }
             Ok(())

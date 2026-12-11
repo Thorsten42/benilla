@@ -109,7 +109,7 @@ fn retries_keep_the_bound_guid_and_never_fall_back_from_a_missing_unit() {
 }
 
 #[test]
-fn retries_stop_after_three_resends_or_two_seconds() {
+fn retries_stop_after_three_resends_or_half_a_second_after_the_send() {
     let (mut app, rx) = fixture();
     run(&mut app, "CastSpellByName('Heal2050',1)");
     assert_eq!(cast_packets(&rx), vec![HEAL]);
@@ -127,14 +127,21 @@ fn retries_stop_after_three_resends_or_two_seconds() {
         run(&mut app, "CastSpellByName('Heal2050',1)");
         assert_eq!(cast_packets(&rx), vec![HEAL]);
         if delay {
-            tick(&mut app, 2.01)
+            // The clock moves at the next frame.
+            tick(&mut app, 0.51);
+            run(&mut app, "");
         }
         verdict(&mut app, false, 0x3c);
         if !delay {
             tick(&mut app, 2.01)
         }
         run(&mut app, "");
-        assert!(cast_packets(&rx).is_empty());
+        // A retry queued in time goes out when its lane releases it, however late that is.
+        assert_eq!(
+            cast_packets(&rx),
+            if delay { vec![] } else { vec![HEAL] },
+            "delay {delay}"
+        );
     }
 }
 
@@ -347,7 +354,7 @@ fn a_local_refusal_is_never_remembered_as_a_server_retry() {
 }
 
 #[test]
-fn retries_observe_minimum_buffer_and_keep_the_first_sends_deadline() {
+fn retries_observe_minimum_buffer_and_each_send_opens_its_window() {
     let (mut app, rx) = fixture();
     run(
         &mut app,
@@ -363,12 +370,23 @@ fn retries_observe_minimum_buffer_and_keep_the_first_sends_deadline() {
     tick(&mut app, 0.02);
     run(&mut app, "");
     assert_eq!(cast_packets(&rx), vec![HEAL]);
-    tick(&mut app, 1.95);
+    // The resend opens its own half second (Nampower files it as a new cast in its history).
+    tick(&mut app, 0.45);
+    run(&mut app, "");
     verdict(&mut app, false, 0x3c);
+    run(&mut app, "");
+    tick(&mut app, 0.06);
+    run(&mut app, "");
+    assert_eq!(cast_packets(&rx), vec![HEAL]);
+    tick(&mut app, 0.51);
+    run(&mut app, "");
+    verdict(&mut app, false, 0x3c);
+    run(&mut app, "");
+    tick(&mut app, 0.06);
     run(&mut app, "");
     assert!(
         cast_packets(&rx).is_empty(),
-        "a resend cannot restart the two-second lifetime"
+        "past the resend's half second"
     );
 }
 

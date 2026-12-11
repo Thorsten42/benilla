@@ -1,11 +1,25 @@
 //! Bounded retries of our own sends, driven only by transient server verdicts.
+//!
+//! Follows Nampower's `spellevents.cpp` (`Spell_C_SpellFailedHook`): a cast the server answers
+//! `SPELL_FAILED_NOT_READY`, `ITEM_NOT_READY` or `SPELL_IN_PROGRESS` within 500 ms of its send
+//! is sent again, at most three times. A spell still cooling down is never retried (with cooldown
+//! queueing on and the cooldown inside its window it waits in its lane instead), and a non-GCD
+//! spell not when a cast of it succeeded within the last second. Nampower's "GCD active, not
+//! retrying" branch reads `gcdEndMs` after `ResetCastFlags` zeroed it, so it never holds a retry;
+//! none is built.
 
 use super::*;
 use crate::spell::cast_target::{resolve_cast_target, CastCandidates, CastWireTarget};
 
 const MAX_RETRIES: u8 = 3;
-const LIFETIME_MS: u64 = 2000;
+/// A failure answers a send this recent or it is not retried (`castStartTimeMs > now - 500`).
+const WINDOW_MS: u64 = 500;
+/// A non-GCD spell that succeeded this recently is not retried: the failure came of spamming it.
+const RECENT_SUCCESS: f64 = 1.0;
 const MAX_SENT: usize = 16;
+const ITEM_NOT_READY: u8 = 0x28;
+const NOT_READY: u8 = 0x3c;
+const SPELL_IN_PROGRESS: u8 = 0x61;
 
 pub(super) struct Sent {
     pub(super) queued: Queued,
@@ -87,17 +101,15 @@ pub(super) fn remember(script: &UiScript, a: &Attempt, cast: &crate::spell::Scri
     if api::cvar(script.lua(), "NP_RetryServerRejectedSpells") == 0.0 {
         return;
     }
+    // Each send opens its own window; a retry carries the count left.
     let budget = match a.policy {
         QueuePolicy::Never => return,
         QueuePolicy::Release {
-            retry: Some(budget),
+            retry: Some((left, _)),
             ..
-        } => budget,
-        _ => (MAX_RETRIES, now.saturating_add(LIFETIME_MS)),
+        } => (left, now.saturating_add(WINDOW_MS)),
+        _ => (MAX_RETRIES, now.saturating_add(WINDOW_MS)),
     };
-    if budget.0 == 0 || now >= budget.1 {
-        return;
-    }
     let Some(def) = cast
         .ladder
         .spells
@@ -136,11 +148,15 @@ pub(super) fn remember(script: &UiScript, a: &Attempt, cast: &crate::spell::Scri
 
 /// Acceptance can race a scheduled retry. Remove only retries, preserving newer user requests.
 pub(crate) fn accept(script: &UiScript, spell: u32) {
+    let now = api::now(script.lua());
     let old = {
         let Some(mut state) = script.lua().app_data_mut::<State>() else {
             return;
         };
         state.sent.remove(&spell);
+        // Nampower's `findNewestSuccessfulSpellId` times the success from its send; the answer
+        // is later by the round trip.
+        state.succeeded.insert(spell, now);
         let retry = |q: &Queued| q.spell == spell && q.retry.is_some();
         let mut old = Vec::new();
         if state.queued.as_ref().is_some_and(retry) {
@@ -164,32 +180,67 @@ pub(crate) fn accept(script: &UiScript, spell: u32) {
     }
 }
 
-pub(crate) fn reject(script: &UiScript, spell: u32, reason: u8) {
-    let Some(mut q) = script
-        .lua()
+/// The server refused our cast of `spell` with `reason`; `cooldown_ms` is the spell's own
+/// cooldown left, the GCD aside.
+/// Deviation: Nampower's `GetRemainingCooldownForSpell` means to leave the GCD out but compares
+/// the millisecond duration with 1.5, so the GCD counts there and a GCD spell refused "not ready"
+/// is never retried; the GCD is left out here.
+pub(crate) fn reject(script: &UiScript, spell: u32, reason: u8, cooldown_ms: u32) {
+    let lua = script.lua();
+    let Some(mut q) = lua
         .app_data_mut::<State>()
         .and_then(|mut state| state.sent.remove(&spell))
         .map(|sent| sent.queued)
     else {
         return;
     };
-    if !matches!(reason, 0x28 | 0x3c | 0x61)
-        || api::cvar(script.lua(), "NP_RetryServerRejectedSpells") == 0.0
-        || api::now(script.lua()) >= q.expires
-    {
+    if !matches!(reason, ITEM_NOT_READY | NOT_READY | SPELL_IN_PROGRESS) {
         return;
     }
-    let Some((remaining, deadline)) = q.retry else {
-        return;
-    };
-    if remaining == 0 {
-        return;
+    let now = api::now(lua);
+    if reason == NOT_READY && cooldown_ms > 0 {
+        // Still cooling down: queued for the cooldown's end inside the window, else dropped.
+        if api::cvar(lua, "NP_QueueSpellsOnCooldown") == 0.0
+            || f64::from(cooldown_ms) >= api::cvar(lua, "NP_CooldownQueueWindowMs")
+        {
+            return;
+        }
+        q.retry = None;
+    } else {
+        if api::cvar(lua, "NP_RetryServerRejectedSpells") == 0.0 {
+            return;
+        }
+        let Some((left, deadline)) = q.retry else {
+            return;
+        };
+        if left == 0 || (now * 1000.0) as u64 >= deadline {
+            return;
+        }
+        q.retry = Some((left - 1, deadline));
+        let blocked = match q.lane {
+            Lane::NonGcd => lua.app_data_ref::<State>().is_some_and(|state| {
+                state
+                    .succeeded
+                    .get(&spell)
+                    .is_some_and(|at| now - at < RECENT_SUCCESS)
+            }),
+            Lane::Normal => false,
+            // Deviation: an on-swing strike's retry waits in its own lane and ignores the GCD;
+            // Nampower files it as a normal cast, which would put a swing spell through the GCD
+            // queue and replace the normal spell queued there.
+            Lane::OnSwing => false,
+        };
+        if blocked {
+            return;
+        }
     }
-    q.retry = Some((remaining - 1, deadline));
+    q.ready_after = None;
+    q.expires = now + f64::from(cooldown_ms) / 1000.0 + 3.0;
     let lane = q.lane;
     {
-        let mut state = script.lua().app_data_mut::<State>().expect("queue");
-        // A later player request wins. Rejections must not replace it or reorder its lane.
+        let mut state = lua.app_data_mut::<State>().expect("queue");
+        // Deviation: a later player request wins; Nampower's retry overwrites the normal queue
+        // (`gLastNormalCastParams = *castParams`), dropping a spell queued since the send.
         match lane {
             Lane::Normal if state.queued.is_none() => state.queued = Some(q),
             Lane::OnSwing if state.on_swing.is_none() => state.on_swing = Some(q),
