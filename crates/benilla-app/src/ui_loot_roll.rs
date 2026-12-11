@@ -283,6 +283,17 @@ impl LootRolls {
         self.next_wait
     }
 
+    /// The id of the listed roll for `looted_target`'s `item_slot`: the store head's id a roll
+    /// start's later readers take (ClassicAPI's loot history, `OFF_LOOTROLL_ID`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn roll_id(&self, looted_target: u64, item_slot: u32) -> Option<u32> {
+        self.active
+            .iter()
+            .rev()
+            .find(|r| r.looted_target == looted_target && r.item_slot == item_slot)
+            .map(|r| r.roll_id)
+    }
+
     /// `SMSG_LOOT_START_ROLL` (`0x61b310`): list the roll under a fresh id, then look its item up
     /// with the callback `0x61b460` (`0x61b40e`), a hit opening it at once (`0x61b41c`). A duplicate
     /// `(looted_target, item_slot)` is ignored, as vmangos can re-send every active roll on
