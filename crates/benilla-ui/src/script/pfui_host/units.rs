@@ -303,6 +303,34 @@ pub fn token_from_guid(lua: &Lua, wanted: u64) -> Option<String> {
         .find(|token| guid(lua, token).ok().flatten() == Some(wanted))
 }
 
+/// ClassicAPI's `Spell::Arg::Resolve` with `NameToSpellID` (`spell/Arg.cpp`): a number (or a
+/// numeric string, `lua_isnumber`) truncates; a string holding `spell:` reads the digits after it
+/// (`atoi`); a string whose `atoi` is positive is that ID; any other string is a name the engine's
+/// resolver (`0x4b3bc0`, the macro parser's) finds in the player's book, then the pet's. `.1` is
+/// `Some` for a name: whether it came from the pet's book. Any other value, or a name in neither
+/// book, is 0.
+pub fn spell_arg(lua: &Lua, input: &Value) -> mlua::Result<(i64, Option<bool>)> {
+    if let Some(number) = lua.coerce_number(input.clone())? {
+        return Ok((number as i64, None));
+    }
+    let Value::String(input) = input else {
+        return Ok((0, None));
+    };
+    let text = input.to_string_lossy();
+    if let Some(at) = text.find("spell:") {
+        return Ok((i64::from(crate::crt::atoi(&text[at + 6..])), None));
+    }
+    let numeric = crate::crt::atoi(&text);
+    if numeric > 0 {
+        return Ok((i64::from(numeric), None));
+    }
+    Ok(
+        super::spell_named(lua, &text).map_or((0, Some(false)), |spell| {
+            (i64::from(spell.spell_id), Some(spell.pet))
+        }),
+    )
+}
+
 /// Modern spell identifiers still choose name/rank through the stock player spellbook.
 pub fn spell_identifier(lua: &Lua, input: Value) -> mlua::Result<Option<u32>> {
     if let Some(number) = lua.coerce_number(input.clone())? {
