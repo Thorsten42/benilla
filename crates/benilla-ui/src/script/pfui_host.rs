@@ -20,6 +20,7 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
     format!("bad argument #{slot} to `{function}' ({message})")
 }
 pub mod auras;
+pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 mod bubbles;
 pub mod casts;
 pub mod chat_event;
