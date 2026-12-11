@@ -1923,11 +1923,12 @@ fn gossip_info_lists_the_window_and_selects_by_id() {
     use benilla_ui::script::live::LiveAsk;
     use benilla_ui::script::pfui_host::gossip_info::{GossipInfo, GossipInfoQuery};
     use benilla_ui::script::{CallHost, CallTail, GossipCall, ScriptCall};
-    struct Npc(Vec<GossipCall>, Option<GossipInfo>);
+    struct Npc(Vec<GossipCall>, Option<GossipInfo>, Vec<String>);
     impl CallHost for Npc {
         fn apply(&mut self, _: &mut UiScript, call: ScriptCall) -> Option<CallTail> {
-            if let ScriptCall::Gossip(call) = call {
-                self.0.push(call);
+            match call {
+                ScriptCall::Gossip(call) => self.0.push(call),
+                other => self.2.push(format!("{other:?}")),
             }
             None
         }
@@ -1937,7 +1938,7 @@ fn gossip_info_lists_the_window_and_selects_by_id() {
         }
     }
     let mut script = extended();
-    let mut closed = Npc(Vec::new(), None);
+    let mut closed = Npc(Vec::new(), None, Vec::new());
     script.hosted(&mut closed, |s| {
         s.run(r#"
             assert(next(C_GossipInfo.GetOptions()) == nil and C_GossipInfo.GetNumOptions() == 0)
@@ -1951,11 +1952,13 @@ fn gossip_info_lists_the_window_and_selects_by_id() {
         Some(GossipInfo {
             options: vec![(3, 1, "Train me".into()), (7, 0, "Bye".into())],
             quests: vec![
-                (100, 2, 10, "Find it".into()),
-                (200, 4, 12, "Bring it".into()),
-                (300, 3, 11, "Still out".into()),
+                (100, 2, 10, "Find it".into(), 0),
+                (200, 4, 12, "Bring it".into(), 81),
+                (300, 3, 11, "Still out".into(), 0),
             ],
+            greeting: false,
         }),
+        Vec::new(),
     );
     script.hosted(&mut open, |s| {
         s.run(r#"
@@ -1965,7 +1968,7 @@ fn gossip_info_lists_the_window_and_selects_by_id() {
             assert(GetNumGossipOptions() == 2 and C_GossipInfo.GetNumAvailableQuests() == 1)
             local a, act = C_GossipInfo.GetAvailableQuests(), C_GossipInfo.GetActiveQuests()
             assert(#a == 1 and a[1].questID == 100 and a[1].questLevel == 10 and a[1].isComplete == nil)
-            assert(#act == 2 and act[1].questID == 200 and act[1].isComplete == true)
+            assert(#act == 2 and act[1].questID == 200 and act[1].isComplete == true and act[1].questInfoID == 81)
             assert(act[2].questID == 300 and act[2].isComplete == false and GetNumGossipActiveQuests() == 2)
             C_GossipInfo.SelectOption(7)
             C_GossipInfo.SelectOptionByIndex(1)
@@ -1996,6 +1999,37 @@ fn gossip_info_lists_the_window_and_selects_by_id() {
             },
         ]
     );
+    // A quest greeting: its lists and counts, no options, the 2.0 gossip counts at 0, and its
+    // quests picked through the stock greeting selectors.
+    let mut greeting = Npc(
+        Vec::new(),
+        Some(GossipInfo {
+            options: Vec::new(),
+            quests: vec![
+                (400, 2, 20, "Greeted".into(), 0),
+                (500, 4, 21, "Done".into(), 0),
+            ],
+            greeting: true,
+        }),
+        Vec::new(),
+    );
+    script.hosted(&mut greeting, |s| {
+        s.run(
+            r#"
+            assert(C_GossipInfo.GetNumOptions() == 0 and C_GossipInfo.GetNumAvailableQuests() == 1)
+            assert(GetNumGossipAvailableQuests() == 0 and GetNumGossipActiveQuests() == 0)
+            local act = C_GossipInfo.GetActiveQuests()
+            assert(#act == 1 and act[1].questID == 500 and act[1].isComplete == true)
+            C_GossipInfo.SelectAvailableQuest(400)
+        "#,
+        )
+        .unwrap()
+    });
+    assert!(
+        greeting.0.is_empty(),
+        "a greeting selects through the quest verbs"
+    );
+    assert_eq!(greeting.2.len(), 1, "{:?}", greeting.2);
 }
 
 /// pfUI's mirror bars read the value at the call (`mirrortimers.lua:11`): a draining breath bar
