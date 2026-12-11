@@ -1,17 +1,32 @@
 //! Feed `UnitHasIncomingResurrection` ([`benilla_pfui::resurrect`]) from the casts the session
-//! shows: a spell with a resurrection effect cast at a unit or a released player's corpse, from
-//! its start to its go, its failure, or the end of its cast time.
+//! shows, as ClassicAPI's `unit/IncomingResurrection.cpp` keeps them: a spell with a resurrection
+//! effect cast at a unit or a released player's corpse begins at its start and ends at its go or
+//! its failure (the same spell), one cast per caster; each begin and end signals the unit (the
+//! corpse's owner), and a cast whose caster left view ends.
+//! Deviation: a cast also ends half a second past its cast time. ClassicAPI ends an interrupted
+//! one at the caster's `ClearCastingSpell` (Turtle sends observers no failure packet), which this
+//! client does not see.
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
-use std::collections::HashMap;
 
 /// `SPELL_EFFECT_RESURRECT` and `SPELL_EFFECT_RESURRECT_NEW`.
 const RESURRECT: [u32; 2] = [18, 113];
 /// A cast whose go or failure never came counts this long past its cast time.
 const GRACE: f64 = 0.5;
+
+/// One caster's resurrection: the unit it signals (a corpse's owner, else the target), the spell,
+/// and when it lapses.
+#[derive(Clone, Copy)]
+struct Cast {
+    caster: u64,
+    target: u64,
+    unit: u64,
+    spell: u32,
+    lapses: f64,
+}
 
 #[derive(Resource, Default)]
 struct Events(Vec<SessionEvent>);
@@ -42,53 +57,13 @@ fn receive(In(event): In<SessionEvent>, mut events: ResMut<Events>) {
     }
 }
 
-/// The unit tokens that name `guid`: the player, the target, the focus, the pet, and the party and
-/// raid slots.
-fn tokens(
-    guid: u64,
-    me: u64,
-    pet: u64,
-    selection: &crate::target::Selection,
-    focus: Option<u64>,
-    group: &crate::ui_party::GroupState,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    if guid == me {
-        out.push("player".to_string());
-    }
-    if pet != 0 && guid == pet {
-        out.push("pet".to_string());
-    }
-    if selection.guid == Some(guid) {
-        out.push("target".to_string());
-    }
-    if focus == Some(guid) {
-        out.push("focus".to_string());
-    }
-    for (i, member) in group.party_slots().enumerate() {
-        if member.guid == guid {
-            out.push(format!("party{}", i + 1));
-        }
-    }
-    for (i, row) in group.raid_rows().enumerate() {
-        if row == guid {
-            out.push(format!("raid{}", i + 1));
-        }
-    }
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
 fn feed(
     script: Option<NonSend<UiScript>>,
     mut events: ResMut<Events>,
     time: Res<Time>,
     objects: crate::net::Objects,
     spells: Option<Res<crate::ui_action::Spells>>,
-    selection: Res<crate::target::Selection>,
-    group: Res<crate::ui_party::GroupState>,
-    me: Res<crate::net::SelfGuid>,
-    mut casts: Local<crate::ui_script::VmMemo<HashMap<u64, (u64, f64)>>>,
+    mut casts: Local<crate::ui_script::VmMemo<Vec<Cast>>>,
 ) {
     let Some(script) = script else {
         events.0.clear();
@@ -97,15 +72,16 @@ fn feed(
     let casts = casts.get(&script);
     let lua = script.lua();
     let now = time.elapsed_secs_f64();
-    // A corpse's cast names its owner.
-    let unit_of = |guid: u64| {
-        objects
-            .object(guid)
-            .and_then(|f| f.corpse_owner())
-            .filter(|owner| *owner != 0)
-            .unwrap_or(guid)
+    let mut signals: Vec<u64> = Vec::new();
+    // `End(caster, spellID)`: the caster's cast of the spell (any for 0) ends and signals.
+    let end = |casts: &mut Vec<Cast>, signals: &mut Vec<u64>, caster: u64, spell: u32| {
+        if let Some(i) = casts
+            .iter()
+            .position(|c| c.caster == caster && (spell == 0 || c.spell == spell))
+        {
+            signals.push(casts.remove(i).unit);
+        }
     };
-    let before: Vec<u64> = casts.values().map(|(target, _)| *target).collect();
     for event in events.0.drain(..) {
         match event {
             SessionEvent::SpellStart {
@@ -114,19 +90,46 @@ fn feed(
                 cast_time_ms,
                 target: Some(target),
                 ..
-            } => {
+            } if caster != 0 && target != 0 => {
                 let resurrects = spells
                     .as_ref()
                     .and_then(|s| s.catalog.get(spell_id))
                     .is_some_and(|d| d.effects.iter().any(|e| RESURRECT.contains(e)));
-                if resurrects && cast_time_ms > 0 {
-                    let ends = now + f64::from(cast_time_ms) / 1000.0 + GRACE;
-                    casts.insert(caster, (unit_of(target), ends));
+                if !resurrects {
+                    continue;
                 }
+                let lapses = now + f64::from(cast_time_ms) / 1000.0 + GRACE;
+                // `Begin`: the same cast again changes nothing; a caster's new one replaces its
+                // last.
+                if let Some(same) = casts
+                    .iter_mut()
+                    .find(|c| c.caster == caster && c.target == target && c.spell == spell_id)
+                {
+                    same.lapses = lapses;
+                    continue;
+                }
+                end(casts, &mut signals, caster, 0);
+                let unit = objects
+                    .object(target)
+                    .and_then(|f| f.corpse_owner())
+                    .filter(|owner| *owner != 0)
+                    .unwrap_or(target);
+                casts.push(Cast {
+                    caster,
+                    target,
+                    unit,
+                    spell: spell_id,
+                    lapses,
+                });
+                signals.push(unit);
             }
-            SessionEvent::SpellGo { caster, .. }
-            | SessionEvent::SpellFailedOther { caster, .. } => {
-                casts.remove(&caster);
+            SessionEvent::SpellGo {
+                caster, spell_id, ..
+            }
+            | SessionEvent::SpellFailedOther { caster, spell_id } => {
+                if spell_id != 0 {
+                    end(casts, &mut signals, caster, spell_id);
+                }
             }
             SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut => {
                 casts.clear();
@@ -135,17 +138,16 @@ fn feed(
             _ => {}
         }
     }
-    casts.retain(|_, (_, ends)| *ends > now);
-    let after: Vec<u64> = casts.values().map(|(target, _)| *target).collect();
-    let me = me.0.unwrap_or(0);
-    let pet = objects
-        .player_fields()
-        .and_then(|f| f.unit_summon())
-        .unwrap_or(0);
-    let focus = benilla_ui::script::pfui_host::units::custom_guid(lua, "focus").flatten();
-    for guid in before.iter().chain(&after) {
-        let names = tokens(*guid, me, pet, &selection, focus, &group);
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        benilla_pfui::resurrect::set(lua, *guid, after.contains(guid), &names);
+    // The world tick's sweep: a caster no longer in view, or (the deviation) a lapsed cast.
+    casts.retain(|c| {
+        let keep = c.lapses > now && objects.object(c.caster).is_some();
+        if !keep {
+            signals.push(c.unit);
+        }
+        keep
+    });
+    benilla_pfui::resurrect::set(lua, casts.iter().map(|c| c.unit));
+    for unit in signals {
+        benilla_pfui::resurrect::changed(lua, unit);
     }
 }

@@ -68,6 +68,9 @@ pub struct RawUnit {
     pub mount_display: u32,
     /// `UNIT_FIELD_BYTES_2` byte 0, the sheath state: 0 put away, 1 melee, 2 ranged.
     pub sheath: u8,
+    /// `UNIT_FIELD_BYTES_1` byte 3 bit `0x2`: stealthed.
+    pub stealthed: bool,
+    /// Each aura slot's spell, 0 for a slot not populated (`AURAFLAGS` clear).
     pub auras: Vec<u32>,
     pub applications: Vec<u8>,
 }
@@ -82,15 +85,6 @@ pub fn player_guid(lua: &Lua) -> u64 {
 pub fn player_raw(lua: &Lua) -> Option<RawUnit> {
     let player = lua.app_data_ref::<Model>()?.unit_guids.player;
     lua.app_data_ref::<Metadata>()?.raw.get(&player).cloned()
-}
-
-pub fn player_is_warrior(lua: &Lua) -> bool {
-    lua.app_data_ref::<Model>()
-        .and_then(|model| {
-            crate::script::unit::view(lua, &model, "player")
-                .and_then(|unit| unit.class_file.clone())
-        })
-        .is_some_and(|class| class == "WARRIOR")
 }
 
 /// The units the feed reported whose name `matches`, for a search by name.

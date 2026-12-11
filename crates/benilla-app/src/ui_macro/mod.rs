@@ -98,6 +98,8 @@ fn icon_source(
             }
             None => benilla_formats::load_macro_icons(None, data.as_deref()),
         };
+        #[cfg(feature = "pfui")]
+        let icons = question_mark_first(icons);
         info!(
             "ui_macro: {} macro icons in the chooser, listed in {:.0} ms",
             icons.len(),
@@ -105,6 +107,22 @@ fn icon_source(
         );
         icons
     })
+}
+
+/// ClassicAPI's seed (`macro/Icons.cpp`, after 3.3.5's loader): `INV_Misc_QuestionMark` joins the
+/// list, once without case, and stands first, so `#showtooltip`'s icon can be picked.
+#[cfg(feature = "pfui")]
+fn question_mark_first(mut icons: Vec<String>) -> Vec<String> {
+    const QUESTION_MARK: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+    let entry = match icons
+        .iter()
+        .position(|icon| icon.eq_ignore_ascii_case(QUESTION_MARK))
+    {
+        Some(at) => icons.remove(at),
+        None => QUESTION_MARK.to_string(),
+    };
+    icons.insert(0, entry);
+    icons
 }
 
 /// `(realm, character)` off the roster's login pick, keying the per-character files.

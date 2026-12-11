@@ -122,6 +122,9 @@ pub(crate) struct CooldownInfo {
     pub remaining_ms: u32,
     pub duration_ms: u32,
     pub enabled: bool,
+    /// A live global leg carries exactly the reported start and length (ClassicAPI's
+    /// `ReportsGlobalCooldown`, its `isOnGCD`).
+    pub global: bool,
 }
 
 impl CooldownInfo {
@@ -1021,6 +1024,7 @@ impl Cooldowns {
             remaining_ms: 0,
             duration_ms: 0,
             enabled: true,
+            global: false,
         };
         if spell.is_some_and(|s| s.cooldown_query_excluded()) {
             return out;
@@ -1081,6 +1085,13 @@ impl Cooldowns {
         }
         out.remaining_ms = ms(best_end.saturating_duration_since(now));
         out.enabled = enabled;
+        out.global = out.duration_ms != 0
+            && self.records.iter().any(|r| {
+                r.gcd_category == start_recovery_category
+                    && !r.gcd.is_zero()
+                    && r.recovery.start == out.start
+                    && ms(r.gcd) == out.duration_ms
+            });
         out
     }
 }
@@ -1185,6 +1196,8 @@ mod tests {
         assert_eq!((other.remaining_ms, other.duration_ms), (1000, 1500));
         let ch = cds.info(100, 0, Some(&charge()), mid);
         assert_eq!(ch.remaining_ms, 0, "no startRecoveryCategory — no GCD read");
+        // ClassicAPI's `isOnGCD`: the reported cooldown is the global leg's own.
+        assert!(fb.global && other.global && !ch.global);
 
         // The press gate reads the same getter; `0x6e1690` stays false with nothing parked.
         assert!(cds.not_ready(133, 0, 0, Some(&fireball()), mid));
@@ -1216,6 +1229,7 @@ mod tests {
         // Frost Nova's own button reads the longer, its own cooldown.
         let own = cds.info(122, 0, Some(&frost_nova), mid);
         assert_eq!((own.remaining_ms, own.duration_ms), (24_900, 25_000));
+        assert!(!own.global, "its own cooldown is no global leg");
     }
 
     #[test]

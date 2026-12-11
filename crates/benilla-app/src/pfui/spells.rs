@@ -89,6 +89,8 @@ fn feed(
                     .map(|(id, d)| {
                         (
                             id,
+                            // Deviation: a cost the cost SpellMod drives below 0 reads 0
+                            // (no cost); the DLL casts it to unsigned and shows billions.
                             Cost {
                                 kind: d.power_type as i32,
                                 amount: u32::try_from(crate::spell::usable::power_cost(
@@ -225,6 +227,11 @@ fn feed(
             };
             let (min, max) =
                 mods.min_max_range(&spell.definition, spell.row.as_ref(), caster, targets)?;
+            // `EngineHasRange`: a spell whose range is 0 to 0 (within 2^-22) has no answer.
+            const EPSILON: f32 = 1.0 / 4_194_304.0;
+            if min.abs() < EPSILON && max.abs() < EPSILON {
+                return None;
+            }
             let distance = origin.distance_squared(*position);
             Some(distance >= min * min && distance <= max * max)
         }) as runtime::RangeQuery
