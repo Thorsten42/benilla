@@ -1,4 +1,6 @@
 //! `C_ChatBubbles`, ClassicAPI's list of the chat bubbles, over the frames the engine builds.
+//!
+//! Follows ClassicAPI's `chatbubble/Info.cpp`.
 
 use crate::script::{object::frame_wrapper, Model};
 use mlua::Lua;
