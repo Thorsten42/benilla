@@ -777,6 +777,11 @@ pub(super) fn attach_entity_visuals(
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
             ));
+            // The model's box, which ClassicAPI's priority list reads (`+0xC0`).
+            #[cfg(feature = "pfui")]
+            commands
+                .entity(entity)
+                .insert(super::ModelBox(dm.map_or([[0.0; 3]; 2], |d| d.bbox_local)));
             // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
             commands.entity(entity).insert(super::StandBoxHeight(
                 dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),
