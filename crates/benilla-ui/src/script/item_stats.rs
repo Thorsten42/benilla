@@ -48,6 +48,9 @@ pub struct ItemTemplateView {
     pub sub_class_flags: u32,
     /// The first on-use (trigger 0) spell, ClassicAPI's `GetItemSpell` answer (`item/Spell.cpp`).
     pub use_spell: Option<u32>,
+    /// That block's `SpellCharges` (negative: the item is used up as the charges go), 0 for none;
+    /// ClassicAPI's `GetItemCount` counts charges for it (`item/Count.cpp`).
+    pub use_spell_charges: i32,
     /// `BagFamily` (`ItemBagFamily.dbc` id, 0 none), `GetItemFamily`'s bit.
     pub bag_family: u32,
     /// Template flags; `0x2` prints "Conjured Item".
