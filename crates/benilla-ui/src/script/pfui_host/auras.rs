@@ -54,6 +54,32 @@ struct Extras {
     instances: HashMap<u64, HashMap<u8, (u32, u32)>>,
     /// The last instance ID given out; IDs start at 1.
     last_instance: u32,
+    /// What `Aura::Source` says of each unit's slots, as the host last published it.
+    sources: HashMap<u64, HashMap<u8, Source>>,
+}
+
+/// ClassicAPI's `Aura::Source::Get` for one descriptor slot: the instance the slot holds, its
+/// caster, and its applied duration and expiry in `GetTime` seconds (both 0 for an aura with no
+/// time, or one whose expiry already passed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Source {
+    pub spell: u32,
+    pub caster: u64,
+    pub duration: f64,
+    pub expires: f64,
+}
+
+/// `ResolveTiming` (`aura/Data.cpp`): the caster from the slot's source; another unit's timing
+/// from it too, both 0 when it has none. The player's timing is the server's duration packet,
+/// which no source overrides.
+fn attribute(aura: &mut Aura, source: Option<&Source>, player: bool) {
+    let source = source.filter(|s| s.spell == aura.state.spell_id);
+    aura.source_guid = source.map(|s| s.caster).filter(|c| *c != 0);
+    if !player {
+        let (duration, expires) = source.map_or((0.0, 0.0), |s| (s.duration, s.expires));
+        aura.state.duration = duration;
+        aura.state.expiration_time = expires;
+    }
 }
 
 /// ClassicAPI's aura instance IDs: a slot's record follows its aura. A new spell in the slot ends
@@ -245,8 +271,10 @@ pub fn has_group_alias(lua: &Lua, guid: u64) -> bool {
     })
 }
 
-/// Enrich a streamed aura only after an observed successful cast names its source.
-pub fn annotate(lua: &Lua, guid: u64, spell: u32, caster: u64, duration: f64, expires: f64) {
+/// The host's word on `guid`'s slots from `Aura::Source` (the combat log's instance table), each
+/// frame it changes: the getters read each slot's caster and timing from it. An aura it changes
+/// is a `UNIT_AURA`, as the attribution arrives after the descriptor that listed the aura.
+pub fn set_sources(lua: &Lua, guid: u64, sources: HashMap<u8, Source>) {
     let player = lua
         .app_data_ref::<Model>()
         .is_some_and(|m| m.unit_guids.player == guid);
@@ -256,16 +284,16 @@ pub fn annotate(lua: &Lua, guid: u64, spell: u32, caster: u64, duration: f64, ex
             return;
         };
         if let Some(auras) = extras.by_guid.get_mut(&guid) {
-            for aura in auras.iter_mut().filter(|a| a.state.spell_id == spell) {
+            for aura in auras.iter_mut() {
                 let before = aura.clone();
-                aura.source_guid = Some(caster);
-                // A refresh updates remote timing; a player's duration packet stays authoritative.
-                if !player || aura.state.duration == 0.0 {
-                    aura.state.duration = duration;
-                    aura.state.expiration_time = expires;
-                }
+                attribute(aura, sources.get(&aura.slot), player);
                 changed |= *aura != before;
             }
+        }
+        if sources.is_empty() {
+            extras.sources.remove(&guid);
+        } else {
+            extras.sources.insert(guid, sources);
         }
     }
     if changed {
@@ -276,25 +304,7 @@ pub fn annotate(lua: &Lua, guid: u64, spell: u32, caster: u64, duration: f64, ex
                 vec![crate::script::ScriptValue::Str(token)],
             );
         }
-    }
-}
-
-/// A raw removal/reuse ends that application's ownership even if no modern feed ran between.
-pub fn forget_annotation(lua: &Lua, guid: u64, slot: u8, spell: u32) {
-    let player = lua
-        .app_data_ref::<Model>()
-        .is_some_and(|m| m.unit_guids.player == guid);
-    if let Some(mut extras) = lua.app_data_mut::<Extras>() {
-        if let Some(aura) = extras.by_guid.get_mut(&guid).and_then(|list| {
-            list.iter_mut()
-                .find(|aura| aura.slot == slot && aura.state.spell_id == spell)
-        }) {
-            aura.source_guid = None;
-            if !player {
-                aura.state.duration = 0.0;
-                aura.state.expiration_time = 0.0;
-            }
-        }
+        crate::script::pfui_host::guid_events::signal(lua, "UNIT_AURA", guid, &[]);
     }
 }
 
@@ -304,16 +314,13 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
         .app_data_ref::<Model>()
         .is_some_and(|m| m.unit_guids.player == guid);
     if let (Some(incoming), Some(extras)) = (&mut auras, lua.app_data_ref::<Extras>()) {
+        let sources = extras.sources.get(&guid);
         for aura in incoming {
+            attribute(aura, sources.and_then(|s| s.get(&aura.slot)), player);
             if let Some(old) = extras.by_guid.get(&guid).and_then(|list| {
                 list.iter()
                     .find(|old| old.slot == aura.slot && old.state.spell_id == aura.state.spell_id)
             }) {
-                aura.source_guid = aura.source_guid.or(old.source_guid);
-                if !player && aura.state.duration == 0.0 {
-                    aura.state.duration = old.state.duration;
-                    aura.state.expiration_time = old.state.expiration_time;
-                }
                 // Joining the two clocks can introduce sub-millisecond rounding drift.
                 if (aura.state.duration - old.state.duration).abs() < 0.001 {
                     aura.state.duration = old.state.duration;
@@ -645,6 +652,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             },
         )?,
     )?;
+    // `UnitBuff` / `UnitDebuff`: `UnitAura` with the range locked; the filter's other words
+    // still select.
+    for (name, range) in [("UnitBuff", "HELPFUL"), ("UnitDebuff", "HARMFUL")] {
+        api.set(
+            name,
+            lua.create_function(
+                move |lua, (unit, index, filter): (String, i64, Option<String>)| {
+                    let aura = index
+                        .checked_sub(1)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .and_then(|index| {
+                            list(lua, &unit, Some(&forced(filter.as_deref(), range)))
+                                .get(index)
+                                .cloned()
+                        });
+                    tuple(lua, &unit, aura)
+                },
+            )?,
+        )?;
+    }
     api.set(
         "GetAuraDataBySlot",
         lua.create_function(|lua, (unit, id): (String, Option<i64>)| {
@@ -780,7 +807,64 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .call::<Table>((r, g, b, 1.0))
         })?,
     )?;
-    lua.globals().set("C_UnitAuras", api)
+    lua.globals().set("C_UnitAuras", api)?;
+    lua.globals().set(
+        "CancelUnitBuff",
+        lua.create_function(
+            |lua, (unit, index, filter): (Value, Value, Option<String>)| {
+                let index = match index {
+                    Value::Integer(n) => Some(n),
+                    Value::Number(n) => Some(n as i64),
+                    Value::String(s) => s.to_str()?.trim().parse::<f64>().ok().map(|n| n as i64),
+                    _ => None,
+                };
+                let (Value::String(unit), Some(index)) = (unit, index) else {
+                    return Err(mlua::Error::runtime(
+                        "Usage: CancelUnitBuff(\"unit\", index[, \"filter\"])",
+                    ));
+                };
+                cancel_unit_buff(lua, &unit.to_str()?, index, filter.as_deref())
+            },
+        )?,
+    )
+}
+
+/// `CancelUnitBuff` (`aura/Api.cpp`, 4.3.4's `Script_CancelUnitBuff`): the player's own aura
+/// at `index` in the getters' order for `filter`, cancelled when its slot is cancelable or its
+/// spell is a channel's, the DLL's gate; any other unit does nothing.
+fn cancel_unit_buff(lua: &Lua, unit: &str, index: i64, filter: Option<&str>) -> mlua::Result<()> {
+    let player = lua
+        .app_data_ref::<Model>()
+        .map_or(0, |m| m.unit_guids.player);
+    if player == 0 || unit_guid(lua, unit) != Some(player) {
+        return Ok(());
+    }
+    let Some(aura) = index
+        .checked_sub(1)
+        .and_then(|i| usize::try_from(i).ok())
+        .and_then(|i| list(lua, unit, Some(&ranged(filter))).get(i).cloned())
+    else {
+        return Ok(());
+    };
+    if aura.state.cancelable || aura.state.channeled {
+        crate::script::aura::cancel_aura(lua, aura.state.spell_id)?;
+    }
+    Ok(())
+}
+
+/// `filter` with its range replaced by `range`, as `UnitBuff` and `UnitDebuff` lock it.
+fn forced(filter: Option<&str>, range: &str) -> String {
+    let mut kept: Vec<&str> = filter
+        .unwrap_or("")
+        .split(['|', ' '])
+        .filter(|token| !token.is_empty())
+        .filter(|token| {
+            let bare = token.strip_prefix('!').unwrap_or(token);
+            !bare.eq_ignore_ascii_case("HELPFUL") && !bare.eq_ignore_ascii_case("HARMFUL")
+        })
+        .collect();
+    kept.insert(0, range);
+    kept.join("|")
 }
 
 pub fn install_spell_cancel(lua: &Lua) -> mlua::Result<()> {
