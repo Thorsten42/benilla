@@ -20,7 +20,7 @@ pub(crate) mod line_of_sight;
 mod lockout;
 mod loot;
 #[cfg(feature = "nampower")]
-mod nampower;
+pub(crate) mod nampower;
 mod quests;
 mod resurrect;
 mod session_events;
@@ -270,11 +270,16 @@ fn feed_window_pixels(script: Option<NonSend<UiScript>>, pixels: Res<WindowPixel
     }
 }
 
-fn feed_clock(script: Option<NonSend<UiScript>>, clock: Res<crate::net::ServerTime>) {
+fn feed_clock(
+    script: Option<NonSend<UiScript>>,
+    clock: Res<crate::net::ServerTime>,
+    time: Res<Time>,
+) {
     let Some(script) = script else {
         return;
     };
-    if let Err(error) = benilla_pfui::clock::update(script.lua(), clock.0.pfui_local_epoch()) {
+    let now = time.elapsed_secs_f64();
+    if let Err(error) = benilla_pfui::clock::update(script.lua(), clock.0.pfui_local_epoch(), now) {
         benilla_ui::script::pfui_host::report_error(
             script.lua(),
             (format!("pfUI clock: {error}")).to_string(),

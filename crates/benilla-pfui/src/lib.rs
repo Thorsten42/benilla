@@ -782,40 +782,49 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.set_named_registry_value(INSTALLED, true)
 }
 
-/// The `ClassicAPI` table: every engine function under its own name, a namespace as a subtable,
-/// as the DLL binds each one twice. FrameXML and addons load later, so a global they replace
-/// still reads here as the engine's.
+/// The `ClassicAPI` table: each function ClassicAPI registers (`SURFACE.tsv`'s `global` and
+/// `table` rows) under its own name, a namespace's as a subtable, read back by value as the DLL's
+/// `MirrorRegistration` does at each registration. FrameXML and addons load later, so a global
+/// they replace still reads here as the layer's; a stock function the DLL does not register is
+/// not here.
 fn mirror(lua: &Lua) -> mlua::Result<()> {
     let mirror = lua.create_table()?;
-    for pair in lua.globals().pairs::<Value, Value>() {
-        let (name, value) = pair?;
-        let Value::String(key) = &name else {
+    let globals = lua.globals();
+    for line in include_str!("../SURFACE.tsv").lines() {
+        let mut fields = line.split('\t');
+        let (Some(kind), Some(name)) = (fields.next(), fields.next()) else {
             continue;
         };
-        match value {
-            Value::Function(_) => mirror.raw_set(name, value)?,
-            Value::Table(namespace) if key.to_string_lossy().starts_with("C_") => {
-                let copy = lua.create_table()?;
-                for entry in namespace.pairs::<Value, Value>() {
-                    let (field, value) = entry?;
-                    copy.raw_set(field, value)?;
+        match kind {
+            "global" => {
+                if let Value::Function(f) = globals.raw_get::<Value>(name)? {
+                    mirror.raw_set(name, f)?;
                 }
-                mirror.raw_set(name, copy)?;
+            }
+            "table" => {
+                let Some((table, field)) = name.split_once('.') else {
+                    continue;
+                };
+                let Value::Table(source) = globals.raw_get::<Value>(table)? else {
+                    continue;
+                };
+                let Value::Function(f) = source.raw_get::<Value>(field)? else {
+                    continue;
+                };
+                let sub = match mirror.raw_get::<Value>(table)? {
+                    Value::Table(sub) => sub,
+                    _ => {
+                        let sub = lua.create_table()?;
+                        mirror.raw_set(table, &sub)?;
+                        sub
+                    }
+                };
+                sub.raw_set(field, f)?;
             }
             _ => {}
         }
     }
-    for library in ["string", "table", "math", "coroutine"] {
-        if let Value::Table(namespace) = lua.globals().get::<Value>(library)? {
-            let copy = lua.create_table()?;
-            for entry in namespace.pairs::<Value, Value>() {
-                let (field, value) = entry?;
-                copy.raw_set(field, value)?;
-            }
-            mirror.raw_set(library, copy)?;
-        }
-    }
-    lua.globals().set("ClassicAPI", mirror)
+    globals.set("ClassicAPI", mirror)
 }
 
 /// Execute an addon file with its modern `(addonName, privateTable)` arguments. The caller owns

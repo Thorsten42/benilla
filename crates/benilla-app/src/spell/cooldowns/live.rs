@@ -7,7 +7,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_ui::script::{CooldownQuery, CooldownTriple};
+use benilla_ui::script::{CooldownQuery, CooldownTriple, GlobalCooldownQuery};
 
 use super::Cooldowns;
 use crate::query_cache::Ask;
@@ -101,10 +101,24 @@ impl CooldownLive<'_, '_> {
             CooldownQuery::PetSpell(_) => None,
         }
     }
+
+    /// [`GlobalCooldownQuery`]'s answer: the player's spell, with item 0, as [`Self::read`]'s
+    /// `Spell` arm reads it.
+    fn global(&self, spell: u32) -> Option<bool> {
+        let catalog = self.spells.as_deref().map(|s| &s.catalog);
+        let info = self.cooldowns.as_deref()?.info(
+            spell,
+            0,
+            catalog.and_then(|c| c.get(spell)),
+            std::time::Instant::now(),
+        );
+        Some(info.remaining_ms > 0 && info.global)
+    }
 }
 
 impl crate::script_calls::live::LiveFamily for CooldownLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &CooldownQuery| self.read(*q))
+            || ask.answer(|q: &GlobalCooldownQuery| self.global(q.0))
     }
 }

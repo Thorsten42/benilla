@@ -181,7 +181,7 @@ pub fn inspect_probed(
     };
     if let Some(data) = data {
         let chain = benilla_formats::Chain::open(data)?;
-        crate::icons::Catalog::from_paths(chain.list()?.into_iter().map(|p| p.name))
+        crate::icons::Catalog::from_paths(chain.enumerate_archive_files("Interface\\Icons\\"))
             .feed(compat.lua());
         let catalog = crate::creature::Catalog::read(
             &|path| chain.read(path).ok(),

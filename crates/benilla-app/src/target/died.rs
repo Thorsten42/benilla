@@ -77,6 +77,9 @@ pub(crate) fn died(world: &mut World, e: FieldChanged) {
     // `PresentUnitDeath` (`0x6058ae`): the death line (`0x62c160`), then for the active player
     // its tail (`0x6251c2`-`0x6251cc`).
     crate::ui_chat::combat::watch::death_line(world, e);
+    // Nampower hooks that call and signals `UNIT_DIED` after it.
+    #[cfg(feature = "nampower")]
+    crate::pfui::nampower::unit_died(world, e.guid);
     if own {
         crate::lanes::step(world, crate::death::signal_death_state);
     }

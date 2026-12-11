@@ -1,12 +1,14 @@
 //! `UnitHasIncomingResurrection`: whether a resurrection cast at the unit (or the corpse of a
-//! released player) is under way, as the client sees the casts ([`set`]).
+//! released player) is under way, as the client sees the casts. The host keeps the casts and
+//! names the units they aim at ([`set`]) and raises the change for a unit ([`changed`]).
 //!
 //! Follows ClassicAPI's `unit/IncomingResurrection.cpp`.
 
-use benilla_ui::script::{pfui_host, ScriptValue};
+use benilla_ui::script::pfui_host;
 use mlua::{Lua, Value};
 use std::collections::HashSet;
 
+/// The units a resurrection is being cast at: the target itself, or a corpse's owner.
 #[derive(Default)]
 struct Incoming(HashSet<u64>);
 
@@ -15,12 +17,19 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "UnitHasIncomingResurrection",
         lua.create_function(|lua, unit: Value| {
-            let Value::String(unit) = unit else {
-                return Ok(false);
+            // `IsString` else the usage, raised without a position (`Lua::Error`).
+            let text = match unit {
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => {
+                    lua.coerce_string(unit)?
+                }
+                _ => None,
             };
-            let guid = pfui_host::units::guid(lua, &unit.to_string_lossy())
-                .ok()
-                .flatten();
+            let Some(unit) = text.map(|s| s.to_string_lossy()) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: UnitHasIncomingResurrection(\"unit\")",
+                ));
+            };
+            let guid = pfui_host::units::guid(lua, &unit).ok().flatten();
             Ok(guid.is_some_and(|guid| {
                 lua.app_data_ref::<Incoming>()
                     .is_some_and(|incoming| incoming.0.contains(&guid))
@@ -29,30 +38,20 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )
 }
 
-/// Whether `guid` has a resurrection coming; a change raises `INCOMING_RESURRECT_CHANGED` once for
-/// each of `tokens`, the unit tokens that name it.
-pub fn set(lua: &Lua, guid: u64, incoming: bool, tokens: &[&str]) {
-    let changed = lua.app_data_mut::<Incoming>().is_some_and(|mut set| {
-        if incoming {
-            set.0.insert(guid)
-        } else {
-            set.0.remove(&guid)
-        }
-    });
-    if changed {
-        for token in tokens {
-            pfui_host::fire_pfui_event(
-                lua,
-                "INCOMING_RESURRECT_CHANGED",
-                vec![ScriptValue::Str((*token).to_string())],
-            );
-        }
+/// The units the casts in progress aim at, replacing the last set.
+pub fn set(lua: &Lua, units: impl IntoIterator<Item = u64>) {
+    if let Some(mut incoming) = lua.app_data_mut::<Incoming>() {
+        incoming.0 = units.into_iter().collect();
     }
+}
+
+/// A cast at `unit` began or ended: `INCOMING_RESURRECT_CHANGED` to every token naming it, then to
+/// the frames that registered its GUID (`Unit::Signal::Fire`).
+pub fn changed(lua: &Lua, unit: u64) {
+    pfui_host::fire_unit_event(lua, "INCOMING_RESURRECT_CHANGED", unit, Vec::new());
 }
 
 /// Forget every cast: a logout.
 pub fn clear(lua: &Lua) {
-    if let Some(mut set) = lua.app_data_mut::<Incoming>() {
-        set.0.clear();
-    }
+    set(lua, []);
 }

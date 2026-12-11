@@ -35,6 +35,7 @@ pub struct Spell {
     pub max_range: f32,
     pub cost: u32,
     pub power_type: i32,
+    /// `manaPerSecond` (column 34) above 0: the record's funnel, without the per-level term.
     pub funnel: bool,
     /// How the spell moves the swing clock when it goes off.
     pub swing: Option<crate::swing::Kind>,
@@ -44,6 +45,49 @@ pub struct Spell {
     pub mechanic: u32,
     /// `PreventionType` (column 165): 1 silence, 2 pacify.
     pub prevention_type: u32,
+}
+
+/// `ReadSpellInfo`'s cost, funnel, cast time and range for spell `id`.
+pub(crate) struct InfoValues {
+    pub cost: i32,
+    pub funnel: bool,
+    pub cast_ms: i32,
+    pub range: (f32, f32),
+}
+
+/// [`InfoValues`] for the active player where a host is lent: the cost and the per-second cost on
+/// the display scale (`0x6e7130`'s table), a positive per-second cost replacing the cost as a
+/// funnel's, a cost below 0 (no caster) read as 0. With no host, the record's values.
+pub(crate) fn info_values(lua: &Lua, id: u32, spell: &Spell) -> InfoValues {
+    let divisor = match spell.power_type {
+        1 => 10,
+        4 => 1000,
+        _ => 1,
+    };
+    let Some(e) = benilla_ui::script::pfui_host::spell_effective::spell_effective(lua, id) else {
+        return InfoValues {
+            cost: (spell.cost / divisor as u32) as i32,
+            funnel: spell.funnel,
+            cast_ms: if spell.attributes & 0x40 != 0 {
+                0
+            } else {
+                spell.cast_time
+            },
+            range: (spell.min_range, spell.max_range),
+        };
+    };
+    let per_second = e.per_second / divisor;
+    let funnel = per_second > 0;
+    InfoValues {
+        cost: if funnel {
+            per_second
+        } else {
+            (e.cost / divisor).max(0)
+        },
+        funnel,
+        cast_ms: e.cast_ms,
+        range: e.range,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -136,7 +180,7 @@ impl Catalog {
                     max_range: limits.get(&number(row, 36)?).map_or(0.0, |range| range.1),
                     cost: number(row, 32)?,
                     power_type: number(row, 31)? as i32,
-                    funnel: number(row, 8)? & 0x800 != 0,
+                    funnel: number(row, 34)? > 0,
                     swing: crate::swing::Kind::of(
                         number(row, 6)?,
                         number(row, 8)?,
@@ -177,13 +221,17 @@ impl Catalog {
                 data.set("name", spell.name.as_str())?;
                 data.set("rank", spell.rank.as_str())?;
                 data.set("spellID", id)?;
+                // Deviation: the DLL's `iconID` is the display icon (Attack's and an auto-repeat
+                // spell's weapon, a placeholder recipe's product); this is the spell's own.
                 data.set("iconID", spell.icon.as_deref())?;
-                data.set("castTime", spell.cast_time)?;
-                data.set("minRange", spell.min_range)?;
-                data.set("maxRange", spell.max_range)?;
-                data.set("cost", spell.cost)?;
+                data.set("originalIconID", spell.icon.as_deref())?;
+                let info = info_values(lua, id, spell);
+                data.set("castTime", info.cast_ms)?;
+                data.set("minRange", info.range.0)?;
+                data.set("maxRange", info.range.1)?;
+                data.set("cost", info.cost)?;
                 data.set("powerType", spell.power_type)?;
-                data.set("isFunnel", spell.funnel)?;
+                data.set("isFunnel", info.funnel)?;
                 Ok(Some(data))
             })?,
         )?;

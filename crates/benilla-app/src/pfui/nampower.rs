@@ -81,6 +81,16 @@ fn receive(
         _ => (),
     }
 }
+/// Nampower's `UNIT_DIED` hook, after the death line `0x62c160` for `guid`.
+pub(crate) fn unit_died(world: &mut World, guid: u64) {
+    let Some(script) = world.get_non_send_resource::<UiScript>() else {
+        return;
+    };
+    if api::installed(script.lua()) {
+        api::unit_died(script.lua(), guid);
+    }
+}
+
 fn guid(g: u64) -> V {
     V::Str(format!("0x{g:016X}"))
 }
@@ -442,9 +452,6 @@ fn aura_edges(
             continue;
         }
         present.insert(guid.0);
-        if let Some(health) = store.0.unit_health() {
-            api::health(script.lua(), guid.0, health);
-        }
         api::auras_at(
             script.lua(),
             guid.0,

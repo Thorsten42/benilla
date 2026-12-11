@@ -1,4 +1,5 @@
-//! The race/class/faction subset pfUI needs, read from the owner's localized DBCs.
+//! `C_CreatureInfo`'s race and faction lookups, read from the owner's DBCs in the client's locale
+//! slot, as the client's own string lookup reads them (an empty string is none).
 //!
 //! Follows ClassicAPI's `creature/Info.cpp`, `guid/CreatureInfo.cpp`.
 
@@ -6,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use benilla_dbc::{DbcParser, FieldType, Record, RecordSet, Schema, SchemaField, StringRef, Value};
-use mlua::{Lua, Table};
+use mlua::{Lua, MultiValue};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Race {
@@ -67,7 +68,7 @@ impl Catalog {
             for group in groups.records() {
                 let bit = number(group, 1)?;
                 let name = localized(&groups, group, 3, slot)?;
-                if bit < 32 && mask & (1 << bit) != 0 && !name.is_empty() {
+                if mask & (1 << (bit & 0x1f)) != 0 && !name.is_empty() {
                     faction = Some((string(&groups, group, 2)?, name));
                     break;
                 }
@@ -99,14 +100,18 @@ impl Catalog {
             "GetRaceInfo",
             lua.create_function(move |lua, id: mlua::Value| {
                 let id = numeric_id(lua, id)?;
-                let Some(race) = id.and_then(|id| races.get(&id)) else {
-                    return Ok(None::<Table>);
+                // No row, or a row with no file string, answers nothing.
+                let Some(race) = id
+                    .and_then(|id| races.get(&id))
+                    .filter(|r| !r.file.is_empty())
+                else {
+                    return Ok(MultiValue::new());
                 };
                 let table = lua.create_table()?;
-                table.set("raceID", race.id)?;
                 table.set("raceName", race.name.as_str())?;
                 table.set("clientFileString", race.file.as_str())?;
-                Ok(Some(table))
+                table.set("raceID", race.id)?;
+                Ok(MultiValue::from_iter([mlua::Value::Table(table)]))
             })?,
         )?;
         let races = self.races.clone();
@@ -118,29 +123,33 @@ impl Catalog {
                     .and_then(|id| races.get(&id))
                     .and_then(|r| r.faction.as_ref())
                 else {
-                    return Ok(None::<Table>);
+                    return Ok(MultiValue::new());
                 };
                 let table = lua.create_table()?;
-                table.set("groupTag", tag.as_str())?;
                 table.set("name", name.as_str())?;
-                Ok(Some(table))
+                table.set("groupTag", tag.as_str())?;
+                Ok(MultiValue::from_iter([mlua::Value::Table(table)]))
             })?,
         )?;
         api.set(
             "GetCreatureID",
             lua.create_function(benilla_ui::script::pfui_host::units::creature_id)?,
         )?;
-        // The DBC's class IDs order the list; the reference client has no such table.
+        // Deviation: ClassicAPI's addon defines this list (`Util/Constants.lua`, a fixed order) and
+        // the DLL does not; the layer sets it in the DBC's class order so pfUI runs in a VM
+        // without the addon (the headless audit). The addon's own list replaces it in play.
         lua.globals()
             .set("CLASS_SORT_ORDER", self.class_order.clone())?;
         lua.globals().set("C_CreatureInfo", api)
     }
 }
 
+/// A number argument (a numeric string too) truncated to an int, as `(int)lua_tonumber`; none for
+/// anything else or an id below 1.
 pub(crate) fn numeric_id(lua: &Lua, id: mlua::Value) -> mlua::Result<Option<u32>> {
     Ok(lua
         .coerce_number(id)?
-        .filter(|n| n.is_finite() && *n >= 1.0 && *n <= f64::from(u32::MAX))
+        .filter(|n| n.is_finite() && *n >= 1.0 && *n < 2_147_483_648.0)
         .map(|n| n as u32))
 }
 
@@ -181,15 +190,5 @@ pub(crate) fn localized(
     start: usize,
     slot: usize,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let preferred = string(rows, row, start + slot)?;
-    if !preferred.is_empty() {
-        return Ok(preferred);
-    }
-    for index in start..start + 8 {
-        let name = string(rows, row, index)?;
-        if !name.is_empty() {
-            return Ok(name);
-        }
-    }
-    Ok(String::new())
+    string(rows, row, start + slot)
 }

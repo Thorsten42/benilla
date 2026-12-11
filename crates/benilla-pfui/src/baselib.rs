@@ -1,4 +1,6 @@
-//! ClassicAPI 1.20's base-library additions that read the VM's stack, and `newproxy`.
+//! ClassicAPI's base-library additions that read the VM's stack, and `newproxy`.
+//!
+//! Follows ClassicAPI's `baselib/NewProxy.cpp`, `baselib/DebugLocals.cpp`.
 
 use mlua::benilla_lua::value::V;
 use mlua::benilla_lua::vm::{LuaError, Vm};
@@ -14,6 +16,8 @@ fn newproxy(vm: &mut Vm, nargs: usize) -> Result<usize, LuaError> {
     let meta = match vm.arg(nargs, 0).unpack() {
         V::Nil | V::Bool(false) => None,
         V::Bool(true) => Some(vm.heap.new_table(0, 0)),
+        // Deviation: the DLL takes any value whose metatable `newproxy(true)` made (a weak set of
+        // them in the registry), a table given such a metatable too; this takes a proxy alone.
         V::User(u) if vm.heap.user_tag(u) == Some(PROXY_TAG) && vm.heap.user(u).meta.is_some() => {
             vm.heap.user(u).meta
         }

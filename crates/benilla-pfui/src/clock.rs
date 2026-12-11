@@ -1,28 +1,54 @@
-//! Server-calendar display time. This deliberately differs from UTC unix timestamps.
+//! `C_DateAndTime.GetServerTimeLocal`: the realm's wall clock read as UTC, as ClassicAPI builds it
+//! from the broadcast game time (`EpochFromGameTime`): the minute's start, plus the whole seconds
+//! since the client saw that minute begin, at most 59; nothing before the realm gave a time.
 //!
-//! Follows ClassicAPI's `time/DateAndTime.cpp`.
+//! Follows ClassicAPI's `time/DateAndTime.cpp`, `time/Server.cpp`.
 
-use mlua::Lua;
-const CLOCK: &str = "benilla.pfui.server_local_time";
+use mlua::{Lua, MultiValue, Value};
+
+/// The minute the host fed last and the client time it was first seen at.
+#[derive(Default)]
+struct Clock {
+    minute: Option<f64>,
+    anchor: f64,
+    now: f64,
+}
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(Clock::default());
     let api = lua.create_table()?;
     api.set(
         "GetServerTimeLocal",
         lua.create_function(|lua, ()| {
-            lua.named_registry_value::<Option<f64>>(CLOCK)
-                .map(|time| time.map(|time| time.floor()))
+            let Some(clock) = lua.app_data_ref::<Clock>() else {
+                return Ok(MultiValue::new());
+            };
+            let Some(minute) = clock.minute else {
+                return Ok(MultiValue::new());
+            };
+            let seconds = (clock.now - clock.anchor).max(0.0).floor().min(59.0);
+            Ok(MultiValue::from_iter([Value::Number(minute + seconds)]))
         })?,
     )?;
     lua.globals().set("C_DateAndTime", api)
 }
 
-/// The host feeds the realm's current calendar epoch, advanced from LOGIN_SETTIMESPEED.
-pub fn update(lua: &Lua, epoch: Option<f64>) -> mlua::Result<()> {
+/// The host feeds the realm's calendar minute ([`epoch`]) and the client's clock in seconds; a
+/// minute that differs from the last one re-anchors the seconds, as `EpochFromGameTime` does.
+pub fn update(lua: &Lua, epoch: Option<f64>, now: f64) -> mlua::Result<()> {
     if epoch.is_some_and(|n| !n.is_finite()) {
         return Err(mlua::Error::runtime("invalid server calendar time"));
     }
-    lua.set_named_registry_value(CLOCK, epoch)
+    let Some(mut clock) = lua.app_data_mut::<Clock>() else {
+        return Ok(());
+    };
+    let minute = epoch.map(f64::floor);
+    if minute != clock.minute {
+        clock.minute = minute;
+        clock.anchor = now;
+    }
+    clock.now = now;
+    Ok(())
 }
 
 /// Convert the packet's zero-based 31-day serial to its actual Gregorian calendar date. Advance
