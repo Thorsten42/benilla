@@ -57,6 +57,17 @@ pub(super) fn compare_against_worn(
     let Some(slot) = found else {
         return Ok(Value::Nil);
     };
+    show_worn(lua, this, h, slot)
+}
+
+/// The worn item in `slot` under the "Currently Equipped" header, through `SetInventoryItem` with
+/// the header latch armed; the number 1.
+pub(super) fn show_worn(
+    lua: &Lua,
+    this: &Table,
+    h: crate::widget::FrameHandle,
+    slot: usize,
+) -> mlua::Result<Value> {
     {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         if let Ok(t) = crate::script::tooltip::tip_mut(&mut model, h) {
@@ -91,7 +102,7 @@ pub(super) fn offered_view(
 
 /// An InventoryType's compare candidate slots, as `GetInventorySlotInfo` ids: the reference's
 /// mask table `0x809200[InventoryType]`.
-fn equip_slots_for(inventory_type: u32) -> &'static [u32] {
+pub(super) fn equip_slots_for(inventory_type: u32) -> &'static [u32] {
     match inventory_type {
         1 => &[1],             // head
         2 => &[2],             // neck
