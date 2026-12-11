@@ -35,9 +35,13 @@ pub fn opener(lua: &Lua, craft: bool) -> u32 {
     if let Some(spell) = asked {
         return spell;
     }
-    let open = lua
-        .app_data_ref::<Model>()
-        .is_some_and(|m| if craft { m.craft_open } else { m.trade_skill_open });
+    let open = lua.app_data_ref::<Model>().is_some_and(|m| {
+        if craft {
+            m.craft_open
+        } else {
+            m.trade_skill_open
+        }
+    });
     let shown = lua.app_data_ref::<Linked>();
     match shown {
         Some(shown) if open => {
