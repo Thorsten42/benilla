@@ -22,7 +22,7 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
 pub mod auras;
 mod bubbles;
 pub mod casts;
-pub(crate) mod chat_event;
+pub mod chat_event;
 pub mod chat_name_colors;
 mod cursor;
 pub(crate) mod data_loads;

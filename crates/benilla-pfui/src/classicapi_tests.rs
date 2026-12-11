@@ -3908,6 +3908,60 @@ fn script_attributes_bind_once_at_load() {
 }
 
 #[test]
+fn a_chat_line_takes_a_line_id_and_its_senders_guid_as_it_fires() {
+    let mut script = extended();
+    let ten = |text: &str| -> Vec<ScriptValue> {
+        let mut args = vec![
+            ScriptValue::Str(text.into()),
+            ScriptValue::Str("Zaphot".into()),
+        ];
+        args.extend((0..4).map(|_| ScriptValue::Str(String::new())));
+        args.extend((0..2).map(|_| ScriptValue::Int(0)));
+        args.push(ScriptValue::Str(String::new()));
+        args.push(ScriptValue::Int(0));
+        args
+    };
+    script
+        .run(
+            r##"
+        seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("CHAT_MSG_SAY")
+        f:RegisterEvent("CHAT_MSG_SYSTEM")
+        f:SetScript("OnEvent", function()
+            local n = select("#", GetCurrentChatEvent())
+            local name, text = GetCurrentChatEvent()
+            seen[#seen + 1] = {event, arg11, arg12, GetCurrentChatGUID(), n, name, text,
+                select("#", GetCurrentChatGUID())}
+        end)
+        assert(select("#", GetCurrentChatGUID()) == 0)
+        assert(select("#", GetCurrentChatEvent()) == 0)
+    "##,
+        )
+        .unwrap();
+    // Unheard: still numbered.
+    script.fire_event("CHAT_MSG_WHISPER", ten("lost"));
+    {
+        let _sender =
+            benilla_ui::script::pfui_host::chat_event::SenderScope::new(script.lua(), 0x10);
+        script.fire_event("CHAT_MSG_SAY", ten("hello"));
+    }
+    script.fire_event("CHAT_MSG_SYSTEM", ten("notice"));
+    script
+        .run(
+            r##"
+        local a, b = seen[1], seen[2]
+        assert(a[1] == "CHAT_MSG_SAY" and a[2] == 2 and a[3] == "0x0000000000000010")
+        assert(a[4] == "0x0000000000000010" and a[5] == 13 and a[6] == "CHAT_MSG_SAY" and a[7] == "hello")
+        assert(b[1] == "CHAT_MSG_SYSTEM" and b[2] == 3 and b[3] == "" and b[4] == nil and b[8] == 0)
+        assert(select("#", GetCurrentChatEvent()) == 0)
+    "##,
+        )
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+#[test]
 fn a_message_keeps_its_extra_arguments_and_a_back_fill_goes_in_as_the_oldest() {
     let script = extended();
     script

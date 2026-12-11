@@ -225,6 +225,25 @@ fn macro_subject_guid(msg: &ChatMessage) -> u64 {
     }
 }
 
+/// The wire types whose sender ClassicAPI does not report: monster say, yell, emote and
+/// whisper, the raid boss emote and the raid boss whisper (`Chat::Dispatch::IsMonsterChat`).
+#[cfg(feature = "pfui")]
+fn is_monster_or_boss_whisper(chat_type: u8) -> bool {
+    use benilla_protocol::messages::{
+        CHAT_MSG_MONSTER_EMOTE, CHAT_MSG_MONSTER_SAY, CHAT_MSG_MONSTER_WHISPER,
+        CHAT_MSG_MONSTER_YELL, CHAT_MSG_RAID_BOSS_EMOTE, CHAT_MSG_RAID_BOSS_WHISPER,
+    };
+    matches!(
+        chat_type,
+        CHAT_MSG_MONSTER_SAY
+            | CHAT_MSG_MONSTER_YELL
+            | CHAT_MSG_MONSTER_EMOTE
+            | CHAT_MSG_MONSTER_WHISPER
+            | CHAT_MSG_RAID_BOSS_WHISPER
+            | CHAT_MSG_RAID_BOSS_EMOTE
+    )
+}
+
 /// Fire `CHAT_MSG_ADDON(prefix, message, distribution, sender)` (`0x49a95f`), not through
 /// [`route`]: it is no `ChatTypeInfo` key and takes four arguments, not ten.
 pub(super) fn fire_addon_message(
@@ -1945,6 +1964,12 @@ fn fire_one(
                 if let Some(record) = record {
                     record.apply(&mut event);
                 }
+                // ClassicAPI's sender: none for a monster line, whose last GUID is its target,
+                // or a boss whisper (`Chat::Dispatch::Sender`).
+                #[cfg(feature = "pfui")]
+                if !is_monster_or_boss_whisper(msg.chat_type) {
+                    event.set_sender(msg.sender_guid);
+                }
                 route(script, windows, &event);
                 // The bubble gets the same text: the reference spawns it in this path
                 // (`0x49acd9`).
@@ -2164,7 +2189,11 @@ fn fire_one(
                     },
                 );
                 // No sentence is a real outcome: `/sit` prints nothing.
-                let event = event?;
+                #[allow(unused_mut)]
+                let mut event = event?;
+                // ClassicAPI co-hooks the emote builder for its sender (`TextEmote_h`).
+                #[cfg(feature = "pfui")]
+                event.set_sender(performer);
                 route(script, windows, &event);
             }
             Pending::Combat(mut line) => {

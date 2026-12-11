@@ -307,6 +307,13 @@ pub(crate) fn show_chat_line_into(lua: &Lua, key: &'static str, text: String) {
 #[track_caller]
 pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     super::origin::check(event, Some(lua));
+    // ClassicAPI's arg12 on a chat line, named where it is raised.
+    #[cfg(feature = "pfui")]
+    let args = {
+        let mut args = args;
+        super::pfui_host::chat_event::name_sender(lua, event, &mut args);
+        args
+    };
     let model_mut = || lua.app_data_mut::<Model>().expect("model app_data set");
     let mut at = {
         let model = model_mut();
@@ -332,12 +339,22 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     #[cfg(not(feature = "pfui"))]
     let after = false;
     if at.is_none() && guid_unit.is_none() && !callbacks && !after {
+        // A chat line nobody hears still takes its line id.
+        #[cfg(feature = "pfui")]
+        super::pfui_host::chat_event::next_line(lua, event, &args);
         return;
     }
     if super::host::holding(lua) {
         super::calls::hold(lua, super::calls::Held::Event(event.to_string(), args));
         return;
     }
+    // ClassicAPI's arg11 on a chat line, numbered as it fires.
+    #[cfg(feature = "pfui")]
+    let args = {
+        let mut args = args;
+        super::pfui_host::chat_event::number_line(lua, event, &mut args);
+        args
+    };
     // A ClassicAPI client's `GetCurrentChatEvent` answers this event while its handlers run.
     #[cfg(feature = "pfui")]
     let _chat = super::pfui_host::chat_event::enter(lua, event, &args);
