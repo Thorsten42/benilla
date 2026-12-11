@@ -102,10 +102,20 @@ struct Enabled;
 #[derive(Resource, Default)]
 struct SessionFocus(benilla_ui::script::pfui_host::units::FocusMemory);
 
+/// ClassicAPI's `C_NewItems` set and pending pushes, which live as long as the process.
+#[derive(Resource, Default)]
+struct SessionNewItems(benilla_ui::script::pfui_host::items::new_items::NewItemsMemory);
+
 pub(crate) fn enable_vm(world: &World, script: &UiScript) {
     if world.contains_resource::<Enabled>() {
         if let Some(focus) = world.get_resource::<SessionFocus>() {
             benilla_ui::script::pfui_host::units::retain_focus(script.lua(), focus.0.clone());
+        }
+        if let Some(new_items) = world.get_resource::<SessionNewItems>() {
+            benilla_ui::script::pfui_host::items::new_items::retain(
+                script.lua(),
+                new_items.0.clone(),
+            );
         }
         if let Err(error) = script
             .lua()
@@ -166,6 +176,7 @@ impl Plugin for PfuiPlugin {
         // A start-up system, not here: the locale's chain open logs, and the log is up by then.
         app.add_systems(Startup, catalogs::warm);
         app.init_resource::<SessionFocus>();
+        app.init_resource::<SessionNewItems>();
         app.init_resource::<crate::ui_items::pfui::DeferredItemUse>();
         app.configure_sets(
             Update,
