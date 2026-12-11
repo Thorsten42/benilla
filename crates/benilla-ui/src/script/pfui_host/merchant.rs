@@ -25,10 +25,9 @@ fn junk(lua: &Lua) -> Vec<(i64, u32, u64)> {
             let quality = state
                 .quality
                 .or_else(|| model.item_templates.get(&item.item_id).map(|t| t.quality))?;
-            (item.guid != 0
-                && !crate::script::cursor::item_locked(&model, state.guid)
-                && quality == 0)
-                .then_some((bag, slot, item.guid))
+            // No lock test: the DLL counts and sells a locked grey item too (the server refuses
+            // the sale).
+            (item.guid != 0 && quality == 0).then_some((bag, slot, item.guid))
         })
         .collect();
     result.sort_unstable_by_key(|&(bag, slot, _)| (bag, slot));
@@ -39,7 +38,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let api = lua.create_table()?;
     api.set(
         "GetBuybackItemID",
-        lua.create_function(|lua, index: i64| {
+        lua.create_function(|lua, index: mlua::Value| {
+            let Some(index) = lua.coerce_number(index)? else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_MerchantFrame.GetBuybackItemID(slot)",
+                ));
+            };
+            let index = index as i64;
             let model = lua.app_data_ref::<Model>().expect("model");
             Ok(usize::try_from(index)
                 .ok()
