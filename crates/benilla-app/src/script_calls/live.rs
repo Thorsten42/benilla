@@ -163,6 +163,13 @@ live_reads! {
         /// resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]
         spell_range: Option<crate::pfui::spells::SpellRangeLive<'static, 'static>>,
+        /// ClassicAPI's `UnitInLineOfSight`, traced at the call; `Option`: the world's collision
+        /// holds plain resources a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        line_of_sight: Option<crate::pfui::line_of_sight::LineOfSightLive<'static, 'static>>,
+        /// `CastSpellNoToggle`'s self-aura toggle read.
+        #[cfg(feature = "pfui")]
+        spell_toggle: crate::pfui::clicks::SpellToggleLive<'static, 'static>,
         /// ClassicAPI's unit world positions.
         #[cfg(feature = "pfui")]
         unit_position: crate::pfui::unit_position::UnitPositionLive<'static, 'static>,

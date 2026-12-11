@@ -797,11 +797,11 @@ table	C_Loot.LootUnit	loot/Unit.cpp	built
 table	C_Loot.LootUnitItem	loot/UnitItem.cpp	built
 table	C_Loot.ScanNearbyLoot	loot/Scan.cpp	built
 table	C_LootHistory.Clear	loot/History.cpp	built
-table	C_LootHistory.GetExpiration	loot/History.cpp	D3
+table	C_LootHistory.GetExpiration	loot/History.cpp	built
 table	C_LootHistory.GetItem	loot/History.cpp	built
 table	C_LootHistory.GetNumItems	loot/History.cpp	built
 table	C_LootHistory.GetPlayerInfo	loot/History.cpp	built
-table	C_LootHistory.SetExpiration	loot/History.cpp	D3
+table	C_LootHistory.SetExpiration	loot/History.cpp	built
 table	C_LossOfControl.GetActiveLossOfControlData	lossofcontrol/Info.cpp	built
 table	C_LossOfControl.GetActiveLossOfControlDataByUnit	lossofcontrol/Info.cpp	D2
 table	C_LossOfControl.GetActiveLossOfControlDataCount	lossofcontrol/Info.cpp	built

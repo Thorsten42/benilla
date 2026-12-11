@@ -189,17 +189,25 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
     }
 }
 
-/// Whether casting `spell_id` would turn it off: its auto-repeat runs, its own cancelable aura is
-/// up, or it is the player's form. `CastSpellNoToggle` leaves those alone.
-fn toggled_on(cast: &ScriptCast, spell_id: u32) -> bool {
-    let ScriptCast { targeting, ladder } = cast;
-    if ladder.auto_repeat.0 == Some(spell_id) {
-        return true;
-    }
-    let ctx = targeting.context();
-    let (Some(spells), Some(store)) = (ladder.spells.as_ref(), ctx.rel.self_store) else {
-        return false;
-    };
+/// The spell's self-aura toggle (its own cancelable aura up, or the player's form is the spell's),
+/// as `CastSpellNoToggle` asks it inside the call (`SpellToggleQuery`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SpellToggleLive<'w, 's> {
+    spells: Option<bevy::prelude::Res<'w, crate::ui_action::Spells>>,
+    me: bevy::prelude::Query<
+        'w,
+        's,
+        &'static crate::net::ObjectStore,
+        bevy::prelude::With<crate::net::SelfPlayer>,
+    >,
+}
+
+/// Whether `spell_id`'s own aura or form toggle is on for the player `store`.
+fn aura_toggle_on(
+    spells: &crate::ui_action::Spells,
+    store: &crate::net::ObjectStore,
+    spell_id: u32,
+) -> bool {
     let Some(def) = spells.catalog.get(spell_id) else {
         return false;
     };
@@ -211,6 +219,32 @@ fn toggled_on(cast: &ScriptCast, spell_id: u32) -> bool {
             spells.forms.get(&u32::from(form)),
         )
         .is_some()
+}
+
+impl crate::script_calls::live::LiveFamily for SpellToggleLive<'_, '_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        ask.answer(
+            |q: &benilla_ui::script::pfui_host::macro_verbs::SpellToggleQuery| {
+                let spells = self.spells.as_deref()?;
+                let store = self.me.single().ok()?;
+                Some(aura_toggle_on(spells, store, q.0))
+            },
+        )
+    }
+}
+
+/// Whether casting `spell_id` would turn it off: its auto-repeat runs, its own cancelable aura is
+/// up, or it is the player's form. `CastSpellNoToggle` leaves those alone.
+fn toggled_on(cast: &ScriptCast, spell_id: u32) -> bool {
+    let ScriptCast { targeting, ladder } = cast;
+    if ladder.auto_repeat.0 == Some(spell_id) {
+        return true;
+    }
+    let ctx = targeting.context();
+    let (Some(spells), Some(store)) = (ladder.spells.as_ref(), ctx.rel.self_store) else {
+        return false;
+    };
+    aura_toggle_on(spells, store, spell_id)
 }
 
 /// The spell at the unit `guid`; a ground-target spell lands at its feet when `place_ground` (the

@@ -35,5 +35,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    engine.set(
+        "totem_span",
+        lua.create_function(|lua, slot: usize| {
+            Ok(
+                super::totems::span(lua, slot).map_or((None, None), |(start, duration)| {
+                    (Some(start), Some(duration))
+                }),
+            )
+        })?,
+    )?;
     lua.set_named_registry_value(DURATION_ENGINE, engine)
 }

@@ -85,7 +85,6 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
             r#"
         assert(C_Spell.CastAtUnit(133, "target") == true)
         assert(C_Spell.CastAtUnit(133, "player", false) == true)
-        assert(CastSpellNoToggle("!133") == true)
         assert(C_Spell.CastAtUnit(133, "party1") == false)
         assert(not pcall(C_Spell.CastAtUnit, 133, "nobody"))
         assert(C_Spell.CastAtCursor(133) == false)
@@ -107,16 +106,15 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
     };
     let calls = script.take_script_calls();
     assert_eq!(
-        calls[..4],
+        calls[..3],
         [
             cast(Some(4), true, false),
             cast(Some(3), false, false),
-            cast(None, true, true),
             cast(None, false, false),
         ]
     );
     assert!(matches!(
-        calls[4..6],
+        calls[3..5],
         [
             ScriptCall::PfuiClick(ClickAction::StartAttack {
                 target: Some(4),
@@ -126,7 +124,7 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
         ]
     ));
     assert_eq!(
-        calls[6..],
+        calls[5..],
         [
             ScriptCall::PfuiClick(ClickAction::StopAttack),
             ScriptCall::PfuiClick(ClickAction::Item {

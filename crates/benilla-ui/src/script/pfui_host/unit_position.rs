@@ -1,9 +1,9 @@
 //! ClassicAPI's `UnitPosition(unit)` and `C_PlayerInfo.UnitPosition` (`unit/Position.cpp`): the
 //! world position of any unit in view in stored order, x (north), y (west), z (up), and the map
-//! you are on; always four values, four nils for a unit not in view. The host reads the position
-//! at the call ([`UnitPositionQuery`]). pfUI's radar and its Prayer of Healing prediction read it.
-//! Deviation: a group member out of view has no position here; ClassicAPI reads its party-stats
-//! record (whole yards, z 0, the record's map).
+//! you are on; a group member out of view reads its party-stats record (whole yards, z 0, the map
+//! of the record's area, nil for an unknown area); always four values, four nils for anyone else.
+//! The host reads the position at the call ([`UnitPositionQuery`]). pfUI's radar and its Prayer
+//! of Healing prediction read it.
 //!
 //! Also ClassicAPI's `UnitCombatReach(unit)` (`unit/CombatReach.cpp`): the unit's combat reach in
 //! yards, nothing when the token names no unit in view ([`UnitCombatReachQuery`]). pfUI takes its
@@ -19,13 +19,13 @@ use mlua::{Lua, MultiValue, Value};
 
 use crate::script::live::{ask, LiveQuery};
 
-/// The unit `guid`'s world position (x north, y west, z up) and the map it is on, `None` when the
-/// client holds no position for it.
+/// The unit `guid`'s world position (x north, y west, z up) and the map it is on (`None` for a
+/// member record whose area names no map), `None` when the client holds no position for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnitPositionQuery(pub u64);
 
 impl LiveQuery for UnitPositionQuery {
-    type Answer = Option<([f32; 3], u32)>;
+    type Answer = Option<([f32; 3], Option<u32>)>;
 }
 
 /// The unit `guid`'s combat reach (`UNIT_FIELD_COMBATREACH`), `None` when the client holds no unit
@@ -82,7 +82,7 @@ fn unit_position(lua: &Lua, unit: Value) -> mlua::Result<MultiValue> {
         Value::Number(f64::from(x)),
         Value::Number(f64::from(y)),
         Value::Number(f64::from(z)),
-        Value::Integer(i64::from(map)),
+        map.map_or(Value::Nil, |map| Value::Integer(i64::from(map))),
     ]))
 }
 

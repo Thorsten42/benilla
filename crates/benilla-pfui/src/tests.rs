@@ -866,103 +866,212 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// A stand-in item record for the loot history: a plain `item:` link, bind-on-pickup or not.
+struct LootRecord(bool);
+
+impl super::loot::Record for LootRecord {
+    fn link(&self, suffix: i32, seed: u32) -> String {
+        format!("item:123:0:{suffix}:{seed}")
+    }
+    fn bind_on_pickup(&self) -> bool {
+        self.0
+    }
+}
+
+/// ClassicAPI's loot history (`loot/History.cpp`): rows per group member at the start, a roll
+/// only on a row, the decided sort (winner, need > greed > pass, roll, group order), the vote
+/// and dice reads, and names at the call.
 #[test]
-fn loot_history_preserves_roll_identity_results_and_winner_without_a_prior_vote() {
-    use super::loot::{self, Event, Key, Player};
-    let script = extended();
-    script.run(r#"
-      changed=0; complete=0; full=0
-      local f=CreateFrame('Frame')
-      f:RegisterEvent('LOOT_HISTORY_FULL_UPDATE'); f:RegisterEvent('LOOT_HISTORY_ROLL_CHANGED'); f:RegisterEvent('LOOT_HISTORY_ROLL_COMPLETE')
-      f:SetScript('OnEvent',function(self,event,item,player)
-        if event=='LOOT_HISTORY_FULL_UPDATE' then full=full+1
-        elseif event=='LOOT_HISTORY_ROLL_CHANGED' then assert(item==1); changed=changed+1
-        else assert(item==1); complete=complete+1 end
-      end)
-    "#).unwrap();
-    let key = Key { target: 7, slot: 3 };
-    loot::observe(script.lua(), key, 123, -5, 2., Event::Start);
-    loot::observe(script.lua(), key, 123, -5, 3., Event::Start);
-    let mut player = Player {
-        guid: 3,
-        name: Some("Player".into()),
-        class: Some("WARRIOR".into()),
-        kind: 1,
-        roll: 0,
-        is_me: true,
-    };
-    loot::observe(script.lua(), key, 123, -5, 3., Event::Roll(player.clone()));
-    player.name = None;
-    player.class = None;
-    player.roll = 42;
-    loot::observe(script.lua(), key, 123, -5, 4., Event::Roll(player));
-    loot::observe(
-        script.lua(),
-        key,
-        123,
-        -5,
-        5.,
-        Event::Won(Player {
-            guid: 8,
-            name: Some("Winner".into()),
-            class: Some("MAGE".into()),
-            kind: 1,
-            roll: 98,
-            is_me: false,
-        }),
-    );
-    loot::observe(
-        script.lua(),
-        key,
-        123,
-        -5,
-        5.5,
-        Event::Roll(Player {
-            guid: 3,
-            name: None,
-            class: None,
-            kind: 1,
-            roll: 0,
-            is_me: true,
-        }),
-    );
-    loot::observe(script.lua(), key, 123, -5, 5.5, Event::Passed);
+fn loot_history_keeps_the_dlls_store() {
+    use super::loot::{self, Key};
+    let mut script = extended();
+    script.set_unit_guids(&benilla_ui::script::UnitGuids {
+        player: 3,
+        ..Default::default()
+    });
     script
         .run(
             r#"
-      local id,link,players,done,winner,time=C_LootHistory.GetItem(1)
-      assert(id==1 and link=='item:123:0:-5:0' and players==2 and done and winner==2 and time==2)
-      local name,class,kind,roll,won,me=C_LootHistory.GetPlayerInfo(1,1)
-      assert(name=='Player' and class=='WARRIOR' and kind==1 and roll==42 and not won and me)
-      assert(C_LootHistory.GetPlayerInfo(1,2)=='Winner' and C_LootHistory.GetItem(2)==nil)
-      assert(C_LootHistory.GetItem(-1)==nil and C_LootHistory.GetPlayerInfo(1,0)==nil)
-      assert(full==1 and changed==4 and complete==1)
-      C_LootHistory.Clear(); assert(full==2 and C_LootHistory.GetNumItems()==0)
+      full=0; changed={}; complete=0
+      local f=CreateFrame('Frame')
+      for _,e in ipairs({'LOOT_HISTORY_FULL_UPDATE','LOOT_HISTORY_ROLL_CHANGED','LOOT_HISTORY_ROLL_COMPLETE'}) do f:RegisterEvent(e) end
+      f:SetScript('OnEvent',function()
+        if event=='LOOT_HISTORY_FULL_UPDATE' then full=full+1
+        elseif event=='LOOT_HISTORY_ROLL_CHANGED' then table.insert(changed,arg1..':'..arg2)
+        else complete=complete+1 end
+      end)
     "#,
         )
         .unwrap();
-    loot::observe(script.lua(), key, 123, -5, 6., Event::Passed);
-    script.run("local id,_,_,done,winner=C_LootHistory.GetItem(1); assert(id==2 and done and winner==nil)").unwrap();
+    super::player_cache::observe_name(script.lua(), 7, "Alice", Some("MAGE"), 1, 0).unwrap();
+    let key = Key { target: 9, slot: 1 };
+    // Out of a group nothing is added.
+    loot::started(
+        script.lua(),
+        key,
+        10,
+        123,
+        -5,
+        0,
+        &[],
+        Some(&LootRecord(false)),
+    );
+    loot::started(
+        script.lua(),
+        key,
+        11,
+        123,
+        -5,
+        0,
+        &[3, 7, 8],
+        Some(&LootRecord(false)),
+    );
+    loot::rolled(script.lua(), key, 7, 128, 2); // greed vote
+    loot::rolled(script.lua(), key, 3, 0, 0); // need vote
+    loot::rolled(script.lua(), key, 9, 50, 1); // no row: nothing
+    loot::rolled(script.lua(), key, 3, 42, 1); // need dice
+    loot::rolled(script.lua(), key, 7, 17, 2); // greed dice
+    script
+        .run(
+            r#"
+      assert(C_LootHistory.GetNumItems()==1 and full==1)
+      assert(table.concat(changed,' ')=='1:2 1:1 1:1 1:2', table.concat(changed,' '))
+      local name,class,kind,roll,won,me=C_LootHistory.GetPlayerInfo(1,1)
+      assert(kind==1 and roll==nil and not won and me, 'open: no dice yet')
+      assert(select(3,C_LootHistory.GetPlayerInfo(1,3))==nil, 'no vote on an open roll')
+    "#,
+        )
+        .unwrap();
+    loot::decided(script.lua(), key, 3);
+    loot::decided(script.lua(), key, 7);
+    script
+        .run(
+            r#"
+      local id,link,n,done,winner,ml,cur=C_LootHistory.GetItem(1)
+      assert(id==11 and link=='item:123:0:-5:0' and n==3 and done and winner==1 and ml==false and cur==false)
+      assert(select(4,C_LootHistory.GetPlayerInfo(1,1))==42 and select(5,C_LootHistory.GetPlayerInfo(1,1)))
+      local name,class,kind,roll,won,me=C_LootHistory.GetPlayerInfo(1,2)
+      assert(name=='Alice' and class=='MAGE' and kind==2 and roll==17 and not won and not me)
+      local name,class,kind,roll=C_LootHistory.GetPlayerInfo(1,3)
+      assert(name==nil and class==nil and kind==0 and roll==nil, 'decided: no vote reads pass')
+      assert(complete==1, 'a second result is ignored')
+      assert(C_LootHistory.GetItem(2)==nil and C_LootHistory.GetItem(0)==nil and C_LootHistory.GetPlayerInfo(1,4)==nil)
+      assert(not pcall(C_LootHistory.GetItem,'x') and not pcall(C_LootHistory.GetPlayerInfo,1))
+    "#,
+        )
+        .unwrap();
+    // A second start for the same loot slot replaces it; the newest is index 1.
+    loot::started(
+        script.lua(),
+        Key { target: 9, slot: 2 },
+        12,
+        123,
+        0,
+        0,
+        &[3],
+        Some(&LootRecord(false)),
+    );
+    loot::started(
+        script.lua(),
+        key,
+        13,
+        123,
+        0,
+        0,
+        &[3],
+        Some(&LootRecord(false)),
+    );
+    script
+        .run(
+            r#"
+      assert(C_LootHistory.GetNumItems()==2 and C_LootHistory.GetItem(1)==13 and C_LootHistory.GetItem(2)==12)
+      C_LootHistory.Clear(); assert(C_LootHistory.GetNumItems()==0)
+    "#,
+        )
+        .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// The trim runs on an add and on `SetExpiration`: past `numItemsToSave`, only items at least
+/// `secondsToSave` old go. The defaults are 10 and 600.
 #[test]
-fn loot_ring_eviction_changes_indices_without_changing_roll_ids_and_reload_resets() {
-    use super::loot::{self, Event, Key};
+fn loot_history_trims_old_items_past_the_count() {
+    use super::loot::{self, Key};
     let script = extended();
-    for slot in 1..=130 {
-        loot::observe(
+    for slot in 1..=12 {
+        loot::started(
             script.lua(),
             Key { target: 5, slot },
+            slot,
             100,
             0,
-            slot as f64,
-            Event::Start,
+            0,
+            &[3],
+            Some(&LootRecord(false)),
         );
     }
-    script.run("assert(C_LootHistory.GetNumItems()==128 and C_LootHistory.GetItem(1)==3 and C_LootHistory.GetItem(128)==130)").unwrap();
+    script
+        .run(
+            r#"
+      local n,s=C_LootHistory.GetExpiration(); assert(n==10 and s==600)
+      assert(C_LootHistory.GetNumItems()==12, 'nothing old enough to go')
+      C_LootHistory.SetExpiration(2, 0)
+      assert(C_LootHistory.GetNumItems()==2 and C_LootHistory.GetItem(1)==12 and C_LootHistory.GetItem(2)==11)
+      assert(not pcall(C_LootHistory.SetExpiration, 2))
+    "#,
+        )
+        .unwrap();
     extended()
         .run("assert(C_LootHistory.GetNumItems()==0)")
+        .unwrap();
+}
+
+/// `LOOT_HISTORY_AUTO_SHOW(rollID, nil)` for a bind-on-pickup item: at the add when its record is
+/// cached, else once when it lands (with a `FULL_UPDATE` for its link).
+#[test]
+fn loot_history_auto_show_waits_for_an_uncached_record() {
+    use super::loot::{self, Key};
+    let script = extended();
+    script
+        .run(r#"
+        shown = {}; full = 0
+        local f = CreateFrame('Frame'); f:RegisterEvent('LOOT_HISTORY_AUTO_SHOW'); f:RegisterEvent('LOOT_HISTORY_FULL_UPDATE')
+        f:SetScript('OnEvent', function()
+          if event == 'LOOT_HISTORY_FULL_UPDATE' then full = full + 1
+          else table.insert(shown, tostring(arg1) .. ' ' .. tostring(arg2)) end
+        end)
+        "#)
+        .unwrap();
+    loot::started(
+        script.lua(),
+        Key { target: 9, slot: 1 },
+        21,
+        19019,
+        0,
+        0,
+        &[3],
+        Some(&LootRecord(true)),
+    );
+    loot::started(
+        script.lua(),
+        Key { target: 9, slot: 2 },
+        22,
+        19020,
+        0,
+        0,
+        &[3],
+        None,
+    );
+    assert_eq!(loot::awaiting(script.lua()), vec![19020]);
+    script
+        .run("assert(select(2, C_LootHistory.GetItem(1)) == nil and full == 2)")
+        .unwrap();
+    loot::item_loaded(script.lua(), 19020, &LootRecord(true));
+    loot::item_loaded(script.lua(), 19020, &LootRecord(true));
+    let shown: String = script.eval("return table.concat(shown, ';')").unwrap();
+    assert_eq!(shown, "21 nil;22 nil");
+    script
+        .run("assert(select(2, C_LootHistory.GetItem(1)) == 'item:123:0:0:0' and full == 3)")
         .unwrap();
 }
 
@@ -1202,29 +1311,6 @@ fn raw_fields_and_minion_queries_preserve_server_values() {
         assert(#ids==48 and ids[33]==123 and ids[32]==0 and #apps==48 and apps[33]==17)
         assert(GetUnitField('mark9','health')==nil)
     "#).unwrap();
-}
-
-/// ClassicAPI's `LOOT_HISTORY_AUTO_SHOW(rollID, nil)` goes once per roll, with the history's id
-/// for it (`loot/History.cpp`); a roll not in the history shows nothing.
-#[test]
-fn loot_history_auto_show_goes_once_per_roll() {
-    use crate::loot::{self, Event, Key};
-    let script = extended();
-    script
-        .run(r#"
-        shown = {}
-        local f = CreateFrame('Frame'); f:RegisterEvent('LOOT_HISTORY_AUTO_SHOW')
-        f:SetScript('OnEvent', function() table.insert(shown, tostring(arg1) .. ' ' .. tostring(arg2)) end)
-        "#)
-        .unwrap();
-    let key = Key { target: 9, slot: 2 };
-    loot::observe(script.lua(), key, 19019, 0, 1.0, Event::Start);
-    loot::auto_show(script.lua(), key);
-    loot::auto_show(script.lua(), key);
-    loot::auto_show(script.lua(), Key { target: 9, slot: 3 });
-    let shown: String = script.eval("return table.concat(shown, ';')").unwrap();
-    let id: i64 = script.eval("return (C_LootHistory.GetItem(1))").unwrap();
-    assert_eq!(shown, format!("{id} nil"));
 }
 
 /// ClassicAPI's `C_ColorUtil.WrapTextInColor` / `WrapTextInColorCode` (`color/Util.cpp`), which its
@@ -1981,7 +2067,24 @@ fn totem_queries_distinguish_tools_from_active_summons_and_target_real_guids() {
     };
     let mut script = extended();
     totems::set(script.lua(), std::array::from_fn(|_| None), [5176, 0, 0, 0]);
-    script.run("local have,name,start,duration,icon,rate,id=GetTotemInfo(FIRE_TOTEM_SLOT); assert(not have and name=='' and start==0 and duration==0 and icon==nil and rate==1 and id==0)").unwrap();
+    script.run("local have,name,start,duration,icon,rate,id=GetTotemInfo(FIRE_TOTEM_SLOT); assert(not have and name=='' and start==0 and duration==0 and icon=='' and rate==1 and id==0)").unwrap();
+    for call in [
+        "GetTotemInfo(0)",
+        "GetTotemInfo(5)",
+        "GetTotemTimeLeft(5)",
+        "TargetTotem(0)",
+    ] {
+        let error = script.run(call).unwrap_err().to_string();
+        assert!(
+            error.contains("Totem slot must be in range of 1 to 4"),
+            "{call}: {error}"
+        );
+    }
+    assert!(script
+        .run("GetTotemInfo('x')")
+        .unwrap_err()
+        .to_string()
+        .contains("Usage: GetTotemInfo(slot)"));
     items::set_instances(
         script.lua(),
         [(
@@ -2004,9 +2107,9 @@ fn totem_queries_distinguish_tools_from_active_summons_and_target_real_guids() {
     let active = Totem {
         spell_id: 3599,
         guid: Some(77),
-        name: "Searing Totem".into(),
+        name: Some("Searing Totem".into()),
         icon: Some("Icon".into()),
-        start: 2.,
+        start: 2.6,
         duration: 30.,
     };
     totems::set(
@@ -2015,6 +2118,23 @@ fn totem_queries_distinguish_tools_from_active_summons_and_target_real_guids() {
         [5176, 0, 0, 0],
     );
     script.run("local have,name,start,duration,icon,rate,id=GetTotemInfo(1); assert(have and name=='Searing Totem' and start==2 and duration==30 and icon=='Icon' and id==3599); TargetTotem(1)").unwrap();
+    // A totem down reads `true` whatever the tools, and its name is nil until the creature is seen.
+    let unseen = Totem {
+        spell_id: 3599,
+        guid: None,
+        name: None,
+        icon: Some("Icon".into()),
+        start: 2.6,
+        duration: 30.,
+    };
+    totems::set(
+        script.lua(),
+        [None, Some(unseen), None, None],
+        [5176, 0, 0, 0],
+    );
+    script
+        .run("local have,name=GetTotemInfo(2); assert(have==true and name==nil)")
+        .unwrap();
     assert_eq!(
         script.take_script_calls(),
         vec![ScriptCall::Select {
@@ -4134,55 +4254,6 @@ fn real_name_answers_populate_opt_in_cache_and_correct_wire_gender() {
         .unwrap();
     let stock = UiScript::new().unwrap();
     assert!(!player_cache::observe_name(stock.lua(), 8, "Betta", Some("MAGE"), 1, 0).unwrap());
-}
-
-#[test]
-fn late_loot_identity_updates_finished_rolls_once_without_changing_results() {
-    use super::loot::{self, Event, Key, Player};
-    let script = extended();
-    script.run(r#"
-      identityChanges=0; completions=0
-      local f=CreateFrame('Frame'); f:RegisterEvent('LOOT_HISTORY_ROLL_CHANGED'); f:RegisterEvent('LOOT_HISTORY_ROLL_COMPLETE')
-      f:SetScript('OnEvent',function(self,event,item,player)
-        assert(item==1)
-        if event=='LOOT_HISTORY_ROLL_CHANGED' then assert(player==1); identityChanges=identityChanges+1
-        else completions=completions+1 end
-      end)
-    "#).unwrap();
-    loot::observe(
-        script.lua(),
-        Key {
-            target: 99,
-            slot: 1,
-        },
-        123,
-        0,
-        10.,
-        Event::Won(Player {
-            guid: 7,
-            name: None,
-            class: None,
-            kind: 1,
-            roll: 88,
-            is_me: false,
-        }),
-    );
-    script.run("assert(C_LootHistory.GetPlayerInfo(1,1)==nil and identityChanges==1 and completions==1)").unwrap();
-    loot::resolve_player(script.lua(), 8, "Someone", Some("MAGE"));
-    loot::resolve_player(script.lua(), 7, "", Some("MAGE"));
-    loot::resolve_player(script.lua(), 7, "Alice", Some("MAGE"));
-    loot::resolve_player(script.lua(), 7, "Renamed", Some("WARRIOR"));
-    script
-        .run(
-            r#"
-      local name,class,kind,roll,winner,me=C_LootHistory.GetPlayerInfo(1,1)
-      assert(name=='Alice' and class=='MAGE' and kind==1 and roll==88 and winner and not me)
-      local id,link,count,done,winningIndex,time=C_LootHistory.GetItem(1)
-      assert(id==1 and count==1 and done and winningIndex==1 and time==10)
-      assert(identityChanges==2 and completions==1)
-    "#,
-        )
-        .unwrap();
 }
 
 #[test]
