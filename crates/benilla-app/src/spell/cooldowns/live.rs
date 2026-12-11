@@ -102,11 +102,16 @@ impl CooldownLive<'_, '_> {
         }
     }
 
-    /// [`GlobalCooldownQuery`]'s answer: the player's spell, with item 0, as [`Self::read`]'s
-    /// `Spell` arm reads it.
-    fn global(&self, spell: u32) -> Option<bool> {
+    /// [`GlobalCooldownQuery`]'s answer: the spell, with item 0, on the player's list as
+    /// [`Self::read`]'s `Spell` arm reads it, or the pet's as its `PetSpell` arm does.
+    fn global(&self, spell: u32, pet: bool) -> Option<bool> {
         let catalog = self.spells.as_deref().map(|s| &s.catalog);
-        let info = self.cooldowns.as_deref()?.info(
+        let list = if pet {
+            &self.pet.as_deref()?.cooldowns
+        } else {
+            self.cooldowns.as_deref()?
+        };
+        let info = list.info(
             spell,
             0,
             catalog.and_then(|c| c.get(spell)),
@@ -119,6 +124,6 @@ impl CooldownLive<'_, '_> {
 impl crate::script_calls::live::LiveFamily for CooldownLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &CooldownQuery| self.read(*q))
-            || ask.answer(|q: &GlobalCooldownQuery| self.global(q.0))
+            || ask.answer(|q: &GlobalCooldownQuery| self.global(q.0, q.1))
     }
 }
