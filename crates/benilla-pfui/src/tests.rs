@@ -1581,21 +1581,23 @@ fn unit_distance_squared_reads_the_units_reach() {
 /// (`item/StackCount.cpp`).
 #[test]
 fn stack_count_reads_the_items_own_stack() {
-    use benilla_ui::script::pfui_host::items::{self, Instance};
-    let script = extended();
-    items::set_instances(
-        script.lua(),
-        [(
-            (0, 1),
-            Instance {
-                guid: 0x4000_0000_0000_0042,
-                item_id: 4306,
-                count: 17,
-                uses: 0,
-                bound: false,
-                name: None,
-            },
-        )],
+    use benilla_ui::script::{ContainerSlot, ContainerState};
+    let mut script = extended();
+    script.set_container(
+        0,
+        Some(ContainerState {
+            num_slots: 16,
+            slots: std::collections::HashMap::from([(
+                1,
+                ContainerSlot {
+                    guid: 0x4000_0000_0000_0042,
+                    item_id: 4306,
+                    count: 17,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }),
     );
     script
         .run(
@@ -1604,7 +1606,77 @@ fn stack_count_reads_the_items_own_stack() {
         assert(C_Item.GetStackCount('0x4000000000000043') == 0)
         assert(C_Item.GetStackCount({bagID = 3, slotIndex = 9}) == 0)
         assert(C_Item.GetStackCount(nil) == 0 and C_Item.GetStackCount(4306) == 0)
+        assert(C_Item.GetStackCount({bagID = 0, slotIndex = 1}) == 17)
+        assert(C_Item.GetStackCount({bagID = "0", slotIndex = 1}) == 17)
         "#,
+        )
+        .unwrap();
+}
+
+/// ClassicAPI's argument rules for the id getters (`item/Equipment.cpp`, `Uniqueness.cpp`,
+/// `Data.cpp`, `player/CanUseItem.cpp`, `container/*.cpp`, `item/Openable.cpp`): an equipped item
+/// matches by id or by its full name; uniqueness takes a number alone; a wrapped gift opens.
+#[test]
+fn item_getters_take_classicapis_arguments() {
+    use benilla_ui::script::{ContainerSlot, ContainerState, InvSlotView, ItemTemplateView};
+    let mut script = extended();
+    script.set_item_template(
+        5000,
+        ItemTemplateView {
+            name: "Gift".into(),
+            flags: 0x200,
+            max_count: 1,
+            ..Default::default()
+        },
+    );
+    let mut worn: benilla_ui::script::InventorySlots = Default::default();
+    worn[1] = Some(InvSlotView {
+        item_id: 10,
+        name: Some("Cap of the Owl".into()),
+        ..Default::default()
+    });
+    script.set_inventory_slots(worn);
+    script.set_container(
+        0,
+        Some(ContainerState {
+            num_slots: 16,
+            slots: std::collections::HashMap::from([(
+                1,
+                ContainerSlot {
+                    item_id: 5000,
+                    flags: 0x8,
+                    count: 1,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+        assert(C_Item.IsEquippedItem(10) and C_Item.IsEquippedItem("item:10"))
+        assert(C_Item.IsEquippedItem("cap of the owl") and not C_Item.IsEquippedItem("Cap"))
+        assert(C_Item.IsEquippedItem(nil) == false and C_Item.IsEquippedItem(11) == false)
+        local unique, name, count, id = C_Item.GetItemUniquenessByID(5000)
+        assert(unique == true and name == nil and count == 1 and id == nil)
+        assert(select('#', C_Item.GetItemUniquenessByID("item:5000")) == 0)
+        assert(not pcall(C_Item.IsItemDataCachedByID, nil))
+        assert(C_Item.IsItemDataCachedByID("item:5000") == true)
+        local ok, err = pcall(C_PlayerInfo.CanUseItem, {})
+        assert(not ok and string.find(err, "C_PlayerInfo.CanUseItem(itemID)", 1, true))
+        assert(not pcall(C_PlayerInfo.CanUseItem, 2^40))
+        assert(C_PlayerInfo.CanUseItem(99) == false)
+        assert(C_Container.GetContainerItemID(0, 1) == 5000)
+        assert(select('#', C_Container.GetContainerItemID(0, 2)) == 0)
+        ok, err = pcall(C_Container.GetContainerItemID, 0)
+        assert(not ok and string.find(err, "Usage: C_Container.GetContainerItemID", 1, true))
+        local openable, canOpen = C_Container.IsContainerItemOpenable(0, 1)
+        assert(openable == true and canOpen == true, "a wrapped gift opens")
+        assert(C_Container.GetContainerItemCharges(0, 1) == 1)
+        assert(not pcall(C_Container.MoveItem, 0, 1, 0, 2))
+        assert(not pcall(C_Container.SwapItems, 0, 1, 0))
+    "#,
         )
         .unwrap();
 }
@@ -1637,7 +1709,7 @@ fn item_locations_name_a_bag_slot_an_equipment_slot_and_a_guid() {
                 ContainerSlot {
                     item_id: 6948,
                     guid: 0x4000_0000_0000_0042,
-                    link: Some("|cffffffff|Hitem:6948:0:0:0|h[Hearthstone]|h|r".into()),
+                    link: Some("|cffffffff|Hitem:6948:0:0:0|h[Hearthstone of Testing]|h|r".into()),
                     count: 1,
                     ..Default::default()
                 },
@@ -1654,10 +1726,37 @@ fn item_locations_name_a_bag_slot_an_equipment_slot_and_a_guid() {
         ..Default::default()
     });
     script.set_inventory_slots(worn);
+    script.set_item_template(
+        805,
+        ItemTemplateView {
+            name: "Mining Sack".into(),
+            class: 1,
+            subclass: 6,
+            ..Default::default()
+        },
+    );
+    script.set_random_properties(HashMap::from([(
+        5,
+        benilla_ui::script::RandomPropertyView {
+            suffix: "of the Bear".into(),
+            ..Default::default()
+        },
+    )]));
     script
         .run(
             r#"
+        ITEM_SUFFIX_TEMPLATE = "%s %s"
         local bag, head = {bagID = 0, slotIndex = 1}, {equipmentSlotIndex = 1}
+        -- The location forms read the place (the name with the instance's suffix); the ByID
+        -- forms read an id or an item string, its third field the suffix.
+        assert(C_Item.GetItemName(bag) == "Hearthstone of Testing")
+        assert(select('#', C_Item.GetItemName({bagID = 0, slotIndex = 2})) == 0)
+        assert(C_Item.GetItemID(bag) == 6948 and C_Item.GetItemID({bagID = 0, slotIndex = 2}) == nil)
+        assert(C_Item.GetItemNameByID(6948) == "Hearthstone")
+        assert(C_Item.GetItemNameByID("|Hitem:6948:0:5:0|h[x]|h") == "Hearthstone of the Bear")
+        assert(C_Item.GetItemQuality(bag) == 1 and C_Item.GetItemQualityByID("item:6948") == 1)
+        assert(select('#', C_Item.GetItemQualityByID(0)) == 0)
+        assert(C_Item.GetItemFamily(805) == 4096, "a Turtle mining bag reads its subclass")
         assert(C_Item.DoesItemExist(bag) and C_Item.DoesItemExist(head))
         assert(C_Item.DoesItemExist({bagID = 0, slotIndex = 2}) == false)
         assert(C_Item.DoesItemExist(nil) == false and C_Item.DoesItemExist(6948) == false)
@@ -1678,7 +1777,8 @@ fn item_locations_name_a_bag_slot_an_equipment_slot_and_a_guid() {
         at = C_Item.GetItemLocation("0x4000000000000051")
         assert(at.equipmentSlotIndex == 1 and at.bagID == nil)
         assert(C_Item.GetItemLocation("0x4000000000000099") == nil)
-        for _, call in ipairs({"GetItemLink", "GetItemGUID", "GetItemIcon", "GetItemMaxStackSize", "LockItem", "UnlockItem"}) do
+        for _, call in ipairs({"GetItemLink", "GetItemGUID", "GetItemIcon", "GetItemMaxStackSize", "LockItem", "UnlockItem",
+                "GetItemID", "GetItemName", "GetItemQuality", "GetItemInventoryType", "GetCurrentItemLevel"}) do
             local ok, err = pcall(C_Item[call], 5)
             assert(not ok and string.find(err, "Usage: C_Item." .. call .. "(itemLocation)", 1, true), call)
         end
@@ -5791,7 +5891,7 @@ fn item_queries_wait_for_real_cache_arrivals_and_preserve_the_wide_tuple() {
 #[test]
 fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
     use benilla_ui::script::pfui_host::items::{set_instances, Instance};
-    let script = extended();
+    let mut script = extended();
     set_instances(
         script.lua(),
         [
@@ -5835,12 +5935,26 @@ fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
             r#"
         assert(C_Item.GetItemCount(10)==3)
         assert(C_Item.GetItemCount('item:10',true)==6)
-        assert(C_Item.GetItemCount('WAND OF THE OWL',true,true)==156)
+        -- An uncached record counts the stacks: whether the item spends charges is the record's.
+        assert(C_Item.GetItemCount('WAND OF THE OWL',true,true)==6)
         assert(C_Item.GetItemCount('Wand')==0)
+        assert(C_Item.GetItemCount(10,1,nil)==6, "any true value takes the bank")
         assert(C_Container.GetContainerItemCharges(0,1)==100)
         assert(C_Container.GetContainerItemCharges(0,2)==nil)
     "#,
         )
+        .unwrap();
+    script.set_item_template(
+        10,
+        benilla_ui::script::ItemTemplateView {
+            name: "Wand".into(),
+            stackable: 1,
+            use_spell_charges: -1,
+            ..Default::default()
+        },
+    );
+    script
+        .run("assert(C_Item.GetItemCount('item:10',true,true)==156)")
         .unwrap();
     set_instances(script.lua(), []);
     script
