@@ -1,6 +1,6 @@
 //! Aggregate stock bag events and compare actual equipment instance GUIDs after the stock feeds.
 //!
-//! Follows ClassicAPI's `bag/UpdateDelayed.cpp`.
+//! Follows ClassicAPI's `bag/UpdateDelayed.cpp`, `player/Equipment.cpp`.
 
 use super::Model;
 use crate::script::ScriptValue;
@@ -48,7 +48,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// Called after the stock bag and paperdoll snapshots. One bag event per frame; equipment
-/// payloads follow ClassicAPI's `(slot, 1-or-nil)`, including same-entry instance swaps.
+/// payloads follow ClassicAPI's `(slot, hasCurrent)`, including same-entry instance swaps.
 pub(super) fn dispatch(lua: &Lua) {
     // VM creation precedes the optional adapter's staged installation, including at login.
     if lua.app_data_ref::<State>().is_none() {
@@ -74,19 +74,19 @@ pub(super) fn dispatch(lua: &Lua) {
             }
         }
         state.owner = owner;
+        // Deviation: a pending BAG_UPDATE_DELAYED is held while the layer's bag worker still
+        // paces queued moves (`C_Container` sorts and moves run one server round trip at a time
+        // here, where the DLL's engine calls finish inside the call), so pfUI's placement phase
+        // does not start on the first partial acknowledgement.
         let bags = !state.bag_busy && std::mem::take(&mut state.bags);
         (bags, changed)
     };
+    // `hasCurrent` is a real bool (`FireIdSuccess`).
     for (slot, equipped) in changed {
-        let present = if equipped {
-            ScriptValue::Int(1)
-        } else {
-            ScriptValue::Nil
-        };
         super::super::fire_pfui_event(
             lua,
             "PLAYER_EQUIPMENT_CHANGED",
-            vec![ScriptValue::Int(slot as i64), present],
+            vec![ScriptValue::Int(slot as i64), ScriptValue::Bool(equipped)],
         );
     }
     if bags {

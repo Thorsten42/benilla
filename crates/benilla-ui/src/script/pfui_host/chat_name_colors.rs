@@ -6,6 +6,8 @@
 //! trailing Y or N, which the app reads and writes ([`load`], [`flag`]), and every entry is
 //! announced when the chat settings load ([`announce`]). ClassicAPI's chat frame does the
 //! colouring.
+//!
+//! Follows ClassicAPI's `chat/ColorNameByClass.cpp`.
 
 use std::collections::HashMap;
 
@@ -79,12 +81,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     ))
                 }
             };
-            let on = match on {
-                Value::Nil | Value::Boolean(false) => false,
-                Value::Integer(n) => n != 0,
-                Value::Number(n) => n != 0.0,
-                _ => true,
-            };
+            // `ToFlag`: a number truncated, a string by its keyword, any other type false.
+            let on = crate::script::binding_abi::bool_or_default(Some(&on), false);
             let Some(name) = entry(lua, &kind) else {
                 return Ok(());
             };
