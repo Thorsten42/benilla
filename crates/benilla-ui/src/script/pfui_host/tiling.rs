@@ -1,6 +1,8 @@
 //! The engine half of ClassicAPI's `texture:SetHorizTile`/`SetVertTile`: a tiled texture's file
 //! loads repeating, and the per-frame pass (`benilla-pfui`'s `modern_widgets.lua`) learns the
 //! image's pixel size to set the repeat count as texture coordinates.
+//!
+//! Follows ClassicAPI's `texture/Tile.cpp`.
 
 use crate::script::region::region_handle_of;
 use crate::script::texel::TexSet;
