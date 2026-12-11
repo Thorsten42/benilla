@@ -1,4 +1,8 @@
-//! Summons follow successful casts, DBC effects and the actual owner/entry object lifetime.
+//! The player's totem slots: a totem summon the player casts (`Spell.dbc` effects 87-90) takes its
+//! element's slot, the scan finds its creature (the summon's entry, owned by the player), and the
+//! slot empties when that creature leaves the object list, or at the duration when it never came.
+//!
+//! Follows ClassicAPI's `totem/Tracker.cpp` and `totem/Owner.cpp`.
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -103,19 +107,23 @@ fn receive(
     }
 }
 
-/// Whether the object `guid` is `totem`'s: the one it already holds, else one of its entry the
-/// player owns that is not the totem its cast replaced.
+/// Whether the object `guid` is `totem`'s: the one it already holds, else one of its entry that is
+/// the player's totem (`Owner::OfTotem`: made by a totem summon, its owner the charmer or else the
+/// creator) and not the totem its cast replaced.
 fn totem_object(
     totem: &Active,
     guid: u64,
     entry: Option<u32>,
-    owners: [Option<u64>; 2],
+    owner: Option<u64>,
+    is_totem: bool,
     me: Option<u64>,
 ) -> bool {
     totem.guid.is_none_or(|seen| guid == seen)
         && totem.replaced != Some(guid)
         && entry == Some(totem.entry)
-        && me.is_some_and(|me| owners.contains(&Some(me)))
+        && is_totem
+        && me.is_some()
+        && owner == me
 }
 
 fn feed(
@@ -124,6 +132,7 @@ fn feed(
     me: Res<crate::net::SelfGuid>,
     spells: Option<Res<crate::ui_action::Spells>>,
     actions: Res<crate::ui_action::PlayerActions>,
+    names: Option<Res<crate::names::NameCache>>,
     objects: Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
     clock: Res<crate::ui_script::UiClock>,
 ) {
@@ -133,27 +142,46 @@ fn feed(
         state.active = std::array::from_fn(|_| None);
     }
     let now = Instant::now();
-    for active in &mut state.active {
+    let summons_totem = |spell: u32| {
+        spells
+            .as_ref()
+            .and_then(|spells| spells.catalog.get(spell))
+            .is_some_and(|display| summon(display).is_some())
+    };
+    let mut names_of = [None, None, None, None];
+    for (slot, active) in state.active.iter_mut().enumerate() {
         let Some(totem) = active else { continue };
-        let elapsed = now.duration_since(totem.start).as_secs_f64();
-        let guid = objects
-            .iter()
-            .find(|(guid, store)| {
-                totem_object(
-                    totem,
-                    guid.0,
-                    store.0.object_entry(),
-                    [store.0.unit_summoned_by(), store.0.unit_created_by()],
-                    me.0,
-                )
-            })
-            .map(|(guid, _)| guid.0);
-        if (totem.duration > 0. && elapsed >= totem.duration)
-            || (totem.guid.is_some() && guid.is_none())
-        {
-            *active = None;
-        } else {
-            totem.guid = guid.or(totem.guid);
+        let found = objects.iter().find(|(guid, store)| {
+            totem_object(
+                totem,
+                guid.0,
+                store.0.object_entry(),
+                store.0.unit_charmed_by().or(store.0.unit_created_by()),
+                store.0.unit_created_by_spell().is_some_and(summons_totem),
+                me.0,
+            )
+        });
+        match (totem.guid, found) {
+            // `CGUnit_C::Disable` → `DestroyTotem`: the creature left the object list.
+            (Some(_), None) => *active = None,
+            // Never seen: the duration is all there is.
+            (None, None)
+                if totem.duration > 0.
+                    && now.duration_since(totem.start).as_secs_f64() >= totem.duration =>
+            {
+                *active = None
+            }
+            (_, Some((guid, store))) => {
+                totem.guid = Some(guid.0);
+                // `CGUnit_C::GetUnitName`, re-read every tick: the creature record's name.
+                names_of[slot] = store.0.object_entry().and_then(|entry| {
+                    names
+                        .as_ref()?
+                        .creature_record(entry)
+                        .map(|record| record.name.clone())
+                });
+            }
+            (None, None) => {}
         }
     }
     let mut tools = [0; 4];
@@ -179,9 +207,7 @@ fn feed(
             Totem {
                 spell_id: active.spell,
                 guid: active.guid,
-                name: display
-                    .map(|display| display.name.clone())
-                    .unwrap_or_default(),
+                name: names_of[slot].clone(),
                 icon: display.and_then(|display| display.icon.clone()),
                 start: clock.ui_now + offset,
                 duration: active.duration,
@@ -206,25 +232,16 @@ mod tests {
             guid: None,
             replaced: Some(0x10),
         };
-        let owned = [Some(1), None];
-        assert!(!totem_object(&totem, 0x10, Some(2523), owned, Some(1)));
-        assert!(totem_object(&totem, 0x11, Some(2523), owned, Some(1)));
-        assert!(!totem_object(&totem, 0x11, Some(9999), owned, Some(1)));
-        assert!(!totem_object(
-            &totem,
-            0x11,
-            Some(2523),
-            [Some(2), None],
-            Some(1)
-        ));
+        let me = Some(1);
+        assert!(!totem_object(&totem, 0x10, Some(2523), me, true, me));
+        assert!(totem_object(&totem, 0x11, Some(2523), me, true, me));
+        assert!(!totem_object(&totem, 0x11, Some(9999), me, true, me));
+        assert!(!totem_object(&totem, 0x11, Some(2523), Some(2), true, me));
+        // A creature of the entry the player made by any spell but a totem summon is no totem.
+        assert!(!totem_object(&totem, 0x11, Some(2523), me, false, me));
+        assert!(!totem_object(&totem, 0x11, Some(2523), None, true, None));
         totem.guid = Some(0x11);
-        assert!(!totem_object(&totem, 0x12, Some(2523), owned, Some(1)));
-        assert!(totem_object(
-            &totem,
-            0x11,
-            Some(2523),
-            [None, Some(1)],
-            Some(1)
-        ));
+        assert!(!totem_object(&totem, 0x12, Some(2523), me, true, me));
+        assert!(totem_object(&totem, 0x11, Some(2523), me, true, me));
     }
 }

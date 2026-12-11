@@ -102,7 +102,7 @@ fn totem_time_left_tokens_and_cast_by_id() {
     let searing = Totem {
         spell_id: 3599,
         guid: Some(0xF130_0000_0000_0077),
-        name: "Searing Totem".into(),
+        name: Some("Searing Totem".into()),
         icon: None,
         start: 2.0,
         duration: 30.0,
@@ -112,7 +112,7 @@ fn totem_time_left_tokens_and_cast_by_id() {
         .run(
             r#"
         assert(GetTotemTimeLeft(1) == 22 and GetTotemTimeLeft(2) == 0)
-        assert(select('#', GetTotemTimeLeft(5)) == 0 and not pcall(GetTotemTimeLeft))
+        assert(not pcall(GetTotemTimeLeft, 5) and not pcall(GetTotemTimeLeft))
         assert(UnitGUID('totem1') == '0xF130000000000077' and UnitGUID('totem2') == nil)
         assert(not pcall(UnitExists, 'totem5'))
         assert(CastSpellByID(9999) == nil, 'not in a book')
@@ -1568,4 +1568,48 @@ fn override_bindings_stand_in_front_of_the_saved_ones() {
         assert(not pcall(ClearOverrideBindings, {}))"#,
         )
         .unwrap();
+}
+
+/// ClassicAPI's `CastSpellNoToggle` (`spell/CastNoToggle.cpp`): a running auto-repeat answers
+/// without a cast (true for its own spell, by ID or by name up to a rank, false for another's), a
+/// number casts by its name at the highest rank, a non-name argument raises, and a cast returns
+/// false (the toggle comes on only once the cast applies).
+#[test]
+fn cast_spell_no_toggle_follows_the_dlls_checks() {
+    use benilla_ui::script::{pfui_host::attributes::ClickAction, CastView, ScriptCall};
+    let mut script = extended();
+    book(&mut script);
+    script
+        .run(
+            r#"
+        assert(CastSpellNoToggle(133) == false)
+        assert(CastSpellNoToggle(0) == false and CastSpellNoToggle("") == false)
+        assert(CastSpellNoToggle("Nothing Known") == false)
+        assert(not pcall(CastSpellNoToggle, {}))
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        script.take_script_calls(),
+        vec![ScriptCall::PfuiClick(ClickAction::CastAt {
+            spell_id: 143,
+            target: None,
+            place_ground: true,
+            no_toggle: true,
+        })]
+    );
+    script.set_cast_view(CastView {
+        auto_repeat: Some(143),
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"
+        assert(CastSpellNoToggle(143) == true and CastSpellNoToggle(133) == false)
+        assert(CastSpellNoToggle("! fireball (Rank 2)") == true)
+        assert(CastSpellNoToggle("Find Herbs") == false)
+    "#,
+        )
+        .unwrap();
+    assert!(script.take_script_calls().is_empty());
 }
