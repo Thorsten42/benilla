@@ -47,7 +47,7 @@ global	ConsoleIsActive	console/Shell.cpp	out:console
 global	ConsolePrintAllMatchingCommands	console/Commands.cpp	out:console
 global	CopyToClipboard	clipboard/Copy.cpp	built
 global	CreateFromMixins	baselib/Mixin.cpp	built
-global	CursorHasMacro	cursor/Info.cpp	D4
+global	CursorHasMacro	cursor/Info.cpp	built
 global	Dismount	unit/State.cpp	built
 global	ExpandAllFactionHeaders	faction/Headers.cpp	built
 global	FillLocalizedClassList	classes/Info.cpp	built
