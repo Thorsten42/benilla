@@ -3,6 +3,8 @@
 //! caster level, spell power or talents), nil for a spell with no description. The host expands the
 //! tokens ([`SpellDescriptionQuery`]); each keyed template it leaves is read from the VM's strings
 //! here, as a tooltip line reads it.
+//!
+//! Follows ClassicAPI's `spell/Description.cpp`.
 
 use mlua::Lua;
 
