@@ -167,6 +167,10 @@ live_reads! {
         /// holds plain resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]
         line_of_sight: Option<crate::pfui::line_of_sight::LineOfSightLive<'static, 'static>>,
+        /// ClassicAPI's `UnitChannelInfo` for a channel seen only through its field; `Option`:
+        /// the object index is a plain resource a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        field_channel: Option<crate::pfui::casts::FieldChannelLive<'static, 'static>>,
         /// `CastSpellNoToggle`'s self-aura toggle read.
         #[cfg(feature = "pfui")]
         spell_toggle: crate::pfui::clicks::SpellToggleLive<'static, 'static>,

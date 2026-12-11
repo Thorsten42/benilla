@@ -76,6 +76,12 @@ enum Item {
         spell: u32,
         ms: i32,
     },
+    /// `MSG_CHANNEL_UPDATE`'s pushback of the player's channel `spell` to `remaining` ms.
+    ChannelPushback {
+        spell: u32,
+        remaining: u32,
+        at: Instant,
+    },
 }
 
 #[derive(Resource, Default)]
@@ -329,6 +335,7 @@ pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::SpellGo, receive);
     app.net_handler(SessionEventKind::CastResult, receive);
     app.net_handler(SessionEventKind::AuraDuration, receive);
+    app.net_handler(SessionEventKind::ChannelUpdate, receive);
     // After the net plugin's own handler, whose notify pass writes what this one reads.
     app.net_handler(SessionEventKind::ObjectUpdateEnd, watched);
     app.net_handler(SessionEventKind::Disconnected, receive);
@@ -341,7 +348,12 @@ pub(super) fn register(app: &mut App) {
     );
 }
 
-fn receive(In(event): In<SessionEvent>, mut events: ResMut<Events>, objects: crate::net::Objects) {
+fn receive(
+    In(event): In<SessionEvent>,
+    mut events: ResMut<Events>,
+    objects: crate::net::Objects,
+    channel: Option<Res<crate::spell::ActiveChannel>>,
+) {
     let health = struck(&event)
         .and_then(|guid| objects.object(guid))
         .and_then(|f| Some((f.unit_health()?, f.unit_max_health()?)));
@@ -368,6 +380,17 @@ fn receive(In(event): In<SessionEvent>, mut events: ResMut<Events>, objects: cra
                 spell,
                 ms: remaining_ms,
             });
+        }
+        // `ParseChannelUpdate`: a pushback shortens the channel's auras on its targets too.
+        SessionEvent::ChannelUpdate { remaining_ms } if remaining_ms != 0 => {
+            let now = Instant::now();
+            if let Some(spell) = channel.and_then(|c| c.current(now)) {
+                events.0.push(Item::ChannelPushback {
+                    spell,
+                    remaining: remaining_ms,
+                    at: now,
+                });
+            }
         }
         SessionEvent::AttackerState(_)
         | SessionEvent::SpellDamageLog(_)
@@ -1428,6 +1451,19 @@ fn feed(
             }
             // `aura/Data.cpp`: a duration for a slot that held its aura already, and had a
             // duration before, is the server setting the aura's time again.
+            Item::ChannelPushback {
+                spell,
+                remaining,
+                at,
+            } => {
+                auras.sources.restamp_channel(
+                    me,
+                    spell,
+                    Duration::from_millis(u64::from(remaining)),
+                    at,
+                );
+                continue;
+            }
             Item::Duration { slot, spell, ms } => {
                 if usize::from(slot) < SLOTS {
                     let span = u32::try_from(ms).unwrap_or(0);
