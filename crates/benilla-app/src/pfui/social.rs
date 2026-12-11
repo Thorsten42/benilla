@@ -38,5 +38,4 @@ fn receive(In(event): In<SessionEvent>, script: Option<NonSend<UiScript>>) {
             (format!("pfUI name cache: {error}")).to_string(),
         );
     }
-    benilla_pfui::loot::resolve_player(script.lua(), guid, &name, class);
 }

@@ -944,7 +944,7 @@ pub(super) fn quality_color(quality: u32) -> &'static str {
 /// `"%s|Hitem:%d:%d:%d:%d|h[%s]|h%s"` (`0x8549c8`), the colour escape, item id, enchant id,
 /// random-property id, suffix factor, name, then the `|r` reset (`0x844538`). Each number prints
 /// as `%d`, signed.
-pub(super) fn item_link_full(
+pub(crate) fn item_link_full(
     item_id: u32,
     enchant_id: u32,
     random_property_id: u32,
