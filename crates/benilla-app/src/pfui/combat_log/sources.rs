@@ -207,6 +207,26 @@ impl Sources {
         }
     }
 
+    /// `RestampPlayerChannel`: the player's channel `spell` pushed back to `remaining` ends its
+    /// auras on every target it hit then too (the server's `DelaySpellAuraHolder`).
+    pub(super) fn restamp_channel(
+        &mut self,
+        player: u64,
+        spell: u32,
+        remaining: Duration,
+        now: Instant,
+    ) {
+        if player == 0 || spell == 0 {
+            return;
+        }
+        for i in &mut self.list {
+            if i.caster == player && i.spell == spell {
+                i.expires = Some(now + remaining);
+                i.at = now;
+            }
+        }
+    }
+
     /// The frame's refreshes, for `FlushRefreshes`.
     pub(super) fn take_refreshed(&mut self) -> Vec<(u64, u32, Option<u8>)> {
         std::mem::take(&mut self.refreshed)
@@ -742,6 +762,25 @@ mod tests {
         assert_eq!(sources.caster(9, 172, 33), 2);
         sources.remove(9, 172, 33);
         assert!(sources.list.is_empty());
+    }
+
+    /// `RestampPlayerChannel`: a pushback ends the player's channel's auras on every target at
+    /// the new remaining time, and leaves another caster's and another spell's alone.
+    #[test]
+    fn a_channel_pushback_shortens_the_players_channel_auras() {
+        let ms = clock();
+        let mut sources = Sources::default();
+        for target in [8, 9] {
+            sources.cast(target, 689, 7, ms(0), &Dbc);
+            sources.apply(target, 689, 32, 7, ms(100), &Dbc, NOBODY);
+        }
+        sources.cast(9, 689, 2, ms(0), &Dbc);
+        sources.apply(9, 689, 33, 7, ms(100), &Dbc, NOBODY);
+        sources.restamp_channel(7, 689, Duration::from_secs(2), ms(1000));
+        for target in [8, 9] {
+            assert_eq!(sources.get(target, 689, 32).unwrap().2, Some(ms(3000)));
+        }
+        assert_eq!(sources.get(9, 689, 33).unwrap().2, Some(ms(18000)));
     }
 
     /// An aura no cast named has no caster until a cast adopts its lone instance; a capture
