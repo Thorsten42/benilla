@@ -67,6 +67,8 @@ struct State {
     on_swing: Option<Queued>,
     on_swing_after: f64,
     sent: std::collections::HashMap<u32, retries::Sent>,
+    /// When each spell's cast last succeeded, for the non-GCD retry rule.
+    succeeded: std::collections::HashMap<u32, f64>,
     policy: QueuePolicy,
     generation: u64,
     ground_generation: u64,
