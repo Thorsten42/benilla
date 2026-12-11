@@ -30,6 +30,22 @@ impl LiveQuery for SpellEffectiveQuery {
     type Answer = Option<SpellEffective>;
 }
 
+/// ClassicAPI's `Spell::Range::CastVsUnit` (`spell/Range.cpp`) for `C_Spell.IsSpellInRange`: spell
+/// `spell` cast at the unit `guid` resolves to. `pet` is the book a name was found in; `None` for
+/// an ID, which takes the pet when the pet's book holds it and the player's does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpellInRangeQuery {
+    pub spell: u32,
+    pub guid: u64,
+    pub pet: Option<bool>,
+}
+
+/// In range, out of range, or `None` where the DLL answers nil: no caster or target, a spell with
+/// no range, a target the spell cannot be cast at, or no position to compare.
+impl LiveQuery for SpellInRangeQuery {
+    type Answer = Option<bool>;
+}
+
 /// Spell `id`'s values now; `None` with no host or no such spell.
 pub fn spell_effective(lua: &Lua, id: u32) -> Option<SpellEffective> {
     ask(lua, &SpellEffectiveQuery(id)).flatten()

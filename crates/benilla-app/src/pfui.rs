@@ -29,7 +29,7 @@ pub(crate) mod soft_target;
 #[cfg(feature = "nampower")]
 pub(crate) mod spell_queue;
 pub(crate) mod spell_text;
-mod spells;
+pub(crate) mod spells;
 mod swing;
 #[cfg(test)]
 pub(crate) mod test_support;

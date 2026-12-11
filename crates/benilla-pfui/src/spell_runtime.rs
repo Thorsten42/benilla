@@ -2,6 +2,7 @@
 //!
 //! Follows ClassicAPI's `spell/InRange.cpp`, `spell/Usable.cpp`, `spell/Cooldown.cpp`.
 
+use benilla_ui::script::pfui_host::spell_effective::SpellInRangeQuery;
 use benilla_ui::script::pfui_host::units;
 use benilla_ui::script::{CooldownQuery, GlobalCooldownQuery};
 use mlua::{Lua, Table, Value};
@@ -182,15 +183,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Number(n) => n.to_string(),
                 _ => return Ok(None),
             };
-            let guid = units::guid(lua, &token)?;
-            let id = units::spell_identifier(lua, input)?;
+            let Some(guid) = units::guid(lua, &token)? else {
+                return Ok(None);
+            };
+            // `Spell::Arg::Resolve`: an ID takes its book from the host; a name the book the
+            // resolver found it in.
+            let (id, pet) = units::spell_arg(lua, &input)?;
+            let Some(spell) = u32::try_from(id).ok().filter(|id| *id > 0) else {
+                return Ok(None);
+            };
+            let query = SpellInRangeQuery { spell, guid, pet };
+            if let Some(answer) = benilla_ui::script::live::ask(lua, &query) {
+                return Ok(answer);
+            }
+            // With no host lent, the frame's measure from the player, ungated.
             let state = lua.app_data_ref::<Runtime>().expect("spell runtime");
-            // Deviation: the DLL's target gate (`AdmittedTarget`, CheckSpellTargetRange
-            // 0x6e4440 answering nil where it does not compare) and a pet spell's measure from
-            // the pet are not built; every unit is measured from the player.
-            Ok(id
-                .zip(guid)
-                .and_then(|(id, guid)| state.range.as_ref()?.as_ref()(id, guid)))
+            Ok(state.range.as_ref().and_then(|range| range(spell, guid)))
         })?,
     )
 }
