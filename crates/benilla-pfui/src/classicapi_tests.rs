@@ -1739,16 +1739,16 @@ fn ui_scale_applies_fire_the_scale_pair() {
         .unwrap();
 }
 
-/// ClassicAPI's notInterruptible: a known interrupt stops a silenceable
-/// cast until the caster wears an immunity that blocks it, a hostile immunity blocks only with the
-/// both-polarities attribute, a cast nothing can stop reads uninterruptible, and the target's
-/// changes during a cast fire UNIT_SPELLCAST_(NOT_)INTERRUPTIBLE.
+/// ClassicAPI's notInterruptible: a known interrupt stops a silenceable cast until the caster
+/// wears an immunity that strips its school, whatever the aura's polarity; a silence in another
+/// school passes; a cast nothing can stop reads uninterruptible; and the target's changes during
+/// a cast fire UNIT_SPELLCAST_(NOT_)INTERRUPTIBLE.
 #[test]
 fn not_interruptible_follows_known_interrupts_and_the_casters_immunities() {
     use benilla_ui::script::pfui_host::{
         auras::{self, Aura},
         casts,
-        interrupts::{self, Immunity, Stopper},
+        interrupts::{self, Capability, Immunity},
         units,
     };
     use benilla_ui::script::{AuraState, UnitGuids, UnitState};
@@ -1782,17 +1782,13 @@ fn not_interruptible_follows_known_interrupts_and_the_casters_immunities() {
         channel: false,
         silenceable,
     };
-    let immune = |aura, misc, helpful, both_polarities| Aura {
+    let immune = |aura, misc, helpful| Aura {
         slot: 0,
         crowd_control: false,
         source_guid: None,
         self_only: false,
         applies_aura: true,
-        immunities: vec![Immunity {
-            aura,
-            misc,
-            both_polarities,
-        }],
+        immunities: vec![Immunity { aura, misc }],
         state: AuraState {
             spell_id: 642,
             name: Some("Shield".into()),
@@ -1819,37 +1815,41 @@ fn not_interruptible_follows_known_interrupts_and_the_casters_immunities() {
     casts::set_casts(script.lua(), [(7, cast(true))]);
     // Without a known interrupt or silence the value is always false.
     assert_eq!(read(&mut script), Some(false));
-    let kick = Stopper {
-        silence: false,
-        school_mask: 1,
-        effect: 68,
-        effect_mechanic: 26,
-        ..Default::default()
+    let kick = Capability {
+        interrupt: 1,
+        silence: 0,
     };
-    interrupts::set_stoppers(script.lua(), vec![kick.clone()]);
+    interrupts::set_capability(script.lua(), kick);
     assert_eq!(read(&mut script), Some(false));
     script.tick(0.01);
-    // A helpful physical immunity blocks a physical interrupt.
-    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 1, true, false)]));
+    // A physical immunity strips a physical interrupt.
+    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 1, true)]));
     assert_eq!(read(&mut script), Some(true));
     script.tick(0.01);
-    // A hostile one does not, unless it blocks both polarities (Banish).
-    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 127, false, false)]));
-    assert_eq!(read(&mut script), Some(false));
-    script.tick(0.01);
-    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 127, false, true)]));
+    // A hostile one too (the DLL reads no polarity); an interrupt-mechanic immunity as well.
+    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 127, false)]));
     assert_eq!(read(&mut script), Some(true));
-    // An arcane silence passes a physical immunity.
-    let silence = Stopper {
-        silence: true,
-        school_mask: 64,
-        effect: 6,
-        effect_aura: 27,
-        ..kick
-    };
-    interrupts::set_stoppers(script.lua(), vec![kick, silence]);
-    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 1, true, false)]));
+    auras::set_auras(script.lua(), 7, Some(vec![immune(77, 26, true)]));
+    assert_eq!(read(&mut script), Some(true));
+    // An arcane silence passes a physical immunity, but not a silence-state immunity.
+    interrupts::set_capability(
+        script.lua(),
+        Capability {
+            interrupt: 1,
+            silence: 64,
+        },
+    );
+    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 1, true)]));
+    script.tick(0.01);
     assert_eq!(read(&mut script), Some(false));
+    auras::set_auras(
+        script.lua(),
+        7,
+        Some(vec![immune(39, 1, true), immune(38, 27, true)]),
+    );
+    assert_eq!(read(&mut script), Some(true));
+    auras::set_auras(script.lua(), 7, Some(vec![immune(39, 1, true)]));
+    script.tick(0.01);
     // A cast whose PreventionType is not silence cannot be stopped.
     casts::set_casts(script.lua(), [(7, cast(false))]);
     assert_eq!(read(&mut script), Some(true));
