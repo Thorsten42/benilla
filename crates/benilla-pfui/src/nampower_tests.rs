@@ -602,7 +602,9 @@ fn disenchant_all_queues_a_run_for_the_host_with_the_dlls_errors() {
       assert(not ok and string.find(err, "Usage: DisenchantAll", 1, true), err)
       assert(DisenchantAll("greens|blues") == 1)
       assert(DisenchantAll(4338, 1) == 1)
-      assert(DisenchantAll("Linen Cloth", true) == 1)"#,
+      assert(DisenchantAll("12", "1") == 1)
+      -- A name nothing carries starts nothing.
+      assert(DisenchantAll("Linen Cloth", 1) == 0)"#,
         )
         .unwrap();
     assert_eq!(
@@ -610,8 +612,34 @@ fn disenchant_all_queues_a_run_for_the_host_with_the_dlls_errors() {
         [
             ("greens|blues".to_string(), false),
             ("4338".to_string(), true),
-            ("Linen Cloth".to_string(), false)
+            ("12".to_string(), true),
         ]
+    );
+    // A carried item's name, any case, goes as its ID, and stays known once the item is gone.
+    benilla_ui::script::pfui_host::items::set_instances(
+        script.lua(),
+        [(
+            (0, 1),
+            benilla_ui::script::pfui_host::items::Instance {
+                guid: 0x4000_0000_0000_0001,
+                item_id: 11_288,
+                count: 1,
+                uses: 0,
+                bound: false,
+                name: Some("Greater Magic Wand".into()),
+            },
+        )],
+    );
+    script
+        .run(r#"assert(DisenchantAll("greater magic WAND", true) == 1)"#)
+        .unwrap();
+    benilla_ui::script::pfui_host::items::set_instances(script.lua(), []);
+    script
+        .run(r#"assert(DisenchantAll("Greater Magic Wand") == 1)"#)
+        .unwrap();
+    assert_eq!(
+        take_disenchant_asks(script.lua()),
+        [("11288".to_string(), false), ("11288".to_string(), false)]
     );
     assert!(take_disenchant_asks(script.lua()).is_empty(), "taken once");
 }

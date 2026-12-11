@@ -1,5 +1,7 @@
 //! One replaceable queued Lua script, ordered around the spell lanes.
 //! Nampower documents priority 1 before spells, 2 between the lanes and 3 after spells.
+//! Follows Nampower's `misc_scripts.cpp` (`Script_QueueScript`, `RunQueuedScript`) and
+//! `main.cpp`'s `InSpellQueueWindow` and `processQueues`.
 
 use super::{api, ClickAction, ScriptCall, UiScript};
 use crate::spell::ScriptCast;
@@ -36,17 +38,38 @@ fn run(body: String) -> ScriptCall {
     ScriptCall::PfuiClick(ClickAction::RunScript { body })
 }
 
+/// Nampower's `InSpellQueueWindow(cast, gcd, false)`: a channel against the channel window (never
+/// with channel queueing off), else the cast left if any, else the GCD left, each strictly inside
+/// the spell window; nothing running is outside it. A cast sent and not yet started stands in
+/// for the cast Nampower times from its send.
+fn in_window(script: &UiScript, cast: &ScriptCast) -> bool {
+    let lua = script.lua();
+    let now = api::now(lua) * 1000.0;
+    let active = benilla_ui::script::pfui_host::casts::player_cast(lua);
+    let left = active.as_ref().map_or(0.0, |c| (c.end_ms - now).max(0.0));
+    if active.as_ref().is_some_and(|c| c.channel) {
+        return api::cvar(lua, "NP_QueueChannelingSpells") != 0.0
+            && left < api::cvar(lua, "NP_ChannelQueueWindowMs");
+    }
+    let window = api::cvar(lua, "NP_SpellQueueWindowMs");
+    if left > 0.0 {
+        return left < window;
+    }
+    let gcd = cast.ladder.cooldowns.pfui_gcd_remaining_ms(133);
+    if gcd > 0.0 {
+        return gcd < window;
+    }
+    cast.ladder.pending.current().is_some()
+}
+
 pub(super) fn intercept(
     script: &UiScript,
     cast: &ScriptCast,
     body: String,
     priority: u8,
 ) -> Option<ScriptCall> {
-    let remaining = remaining_ms(script, cast);
-    // Outside the ordinary window QueueScript behaves like RunScript immediately.
-    if (remaining == 0.0 && cast.ladder.pending.current().is_none())
-        || remaining > api::cvar(script.lua(), "NP_SpellQueueWindowMs")
-    {
+    // Outside the window QueueScript behaves like RunScript immediately.
+    if !in_window(script, cast) {
         return Some(run(body));
     }
     initialize(script);
