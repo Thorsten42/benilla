@@ -439,6 +439,98 @@ mod tests {
         assert_eq!(feeds(app.world()), built, "and no rebuild between");
     }
 
+    /// A spell in the pet's book alone takes the pet's path (`spell/Usable.cpp` `ComputePet`,
+    /// `spell/Cooldown.cpp`): usable while the pet can act and its focus covers the cost, short of
+    /// power `noMana`, and its cooldown off the pet's list.
+    #[test]
+    fn a_pet_spell_reads_the_pets_power_and_list() {
+        const CLAW: u32 = 16_827;
+        const PET: u64 = 0xF140_0000_0000_002A;
+        let (mut app, _commands) = fixture();
+        let claw = || SpellDisplay {
+            name: "Claw".into(),
+            power_type: 2,
+            mana_cost: 25,
+            recovery_ms: 30_000,
+            ..Default::default()
+        };
+        {
+            let world = app.world_mut();
+            // The fixture's book, with the pet's spell beside it.
+            let heal = |id: u32| SpellDisplay {
+                name: format!("Heal{id}"),
+                start_recovery_category: 133,
+                start_recovery_ms: 1500,
+                implicit_target_a1: 1,
+                ..Default::default()
+            };
+            world.resource_mut::<crate::ui_action::Spells>().catalog =
+                benilla_formats::SpellCatalog::from_displays(
+                    [
+                        (HEAL, heal(HEAL)),
+                        (
+                            crate::pfui::test_support::OTHER,
+                            heal(crate::pfui::test_support::OTHER),
+                        ),
+                        (CLAW, claw()),
+                    ]
+                    .into(),
+                );
+            let mut bar = crate::ui_pet::PetBar::default();
+            bar.spells.pet_guid = PET;
+            bar.spells.spells = vec![benilla_protocol::messages::PetActionEntry::from(CLAW)];
+            bar.cooldowns
+                .start_spell(CLAW, &claw(), 0, Instant::now(), None);
+            world.insert_resource(bar);
+            let pet = world
+                .spawn((
+                    crate::net::Guid(PET),
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (12, crate::pfui::test_support::ME as u32),
+                        (25, 40),
+                    ])),
+                    Transform::default(),
+                    GlobalTransform::default(),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(PET, pet);
+        }
+        crate::pfui::test_support::run(
+            &mut app,
+            &format!(
+                "u1, m1 = C_Spell.IsSpellUsable({CLAW}) \
+                 cd = C_Spell.GetSpellCooldown({CLAW}).duration"
+            ),
+        );
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script
+                .eval::<(bool, bool, f64)>("return u1, m1, cd")
+                .unwrap(),
+            (true, false, 30.0)
+        );
+        // Focus short of the cost: noMana.
+        let pet = app.world().resource::<crate::net::GuidIndex>().0[&PET];
+        *app.world_mut()
+            .get_mut::<crate::net::ObjectStore>(pet)
+            .unwrap() = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (12, crate::pfui::test_support::ME as u32),
+            (25, 10),
+        ]));
+        crate::pfui::test_support::run(
+            &mut app,
+            &format!("u2, m2 = C_Spell.IsSpellUsable({CLAW})"),
+        );
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script.eval::<(bool, bool)>("return u2, m2").unwrap(),
+            (false, true)
+        );
+    }
+
     /// `C_Spell.IsSpellInRange` measures only a target the spell can be cast at
     /// (`AdmittedTarget`, the pre-check's relation tests) and answers nil elsewhere, unlike the
     /// action bar's pre-check, which passes such a target: an enemy spell (6) on the unit
