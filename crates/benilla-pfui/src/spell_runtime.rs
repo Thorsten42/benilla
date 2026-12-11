@@ -3,13 +3,14 @@
 //! Follows ClassicAPI's `spell/InRange.cpp`, `spell/Usable.cpp`, `spell/Cooldown.cpp`.
 
 use benilla_ui::script::pfui_host::units;
-use benilla_ui::script::CooldownQuery;
+use benilla_ui::script::{CooldownQuery, GlobalCooldownQuery};
 use mlua::{Lua, Table, Value};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub struct Cost {
     pub kind: i32,
+    /// The engine's cost on the stored scale (rage in tenths).
     pub amount: u32,
     pub percent: u32,
 }
@@ -77,23 +78,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(cost) = state.costs.get(&id) else {
                 return Ok(None);
             };
-            if cost.amount == 0 && cost.percent == 0 {
+            // The engine's cost is stored (rage in tenths); the getter shows it on the display
+            // scale, `0x6e7130`'s table.
+            let divisor = match cost.kind {
+                1 => 10,
+                4 => 1000,
+                _ => 1,
+            };
+            let amount = cost.amount / divisor;
+            if amount == 0 && cost.percent == 0 {
                 return Ok(None);
             }
             let entry = lua.create_table()?;
-            entry.set("type", cost.kind)?;
-            let name = match cost.kind {
-                -2 => "HEALTH",
+            // `TypeOfSlot`: the happiness slot is `Enum.PowerType.Happiness`, 27.
+            let kind = if cost.kind == 4 { 27 } else { cost.kind };
+            entry.set("type", kind)?;
+            let name = match kind {
                 0 => "MANA",
                 1 => "RAGE",
                 2 => "FOCUS",
                 3 => "ENERGY",
-                4 => "HAPPINESS",
-                _ => "NONE",
+                27 => "HAPPINESS",
+                _ => "UNKNOWN",
             };
             entry.set("name", name)?;
-            entry.set("cost", cost.amount)?;
-            entry.set("minCost", cost.amount)?;
+            entry.set("cost", amount)?;
+            entry.set("minCost", amount)?;
             entry.set("costPercent", cost.percent)?;
             entry.set("costPerSec", 0)?;
             entry.set("requiredAuraID", 0)?;
@@ -109,6 +119,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(id) = units::spell_identifier(lua, input)? else {
                 return Ok(None);
             };
+            // Deviation: the DLL asks the pet's list for a spell in the pet's book; this reads the
+            // player's alone.
             let fed = lua
                 .app_data_ref::<Runtime>()
                 .expect("spell runtime")
@@ -136,6 +148,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             result.set("duration", duration)?;
             result.set("isEnabled", enabled)?;
             result.set("modRate", 1.0)?;
+            // Where no host is lent, no global leg is known.
+            let global = duration > 0.0
+                && benilla_ui::script::live::ask(lua, &GlobalCooldownQuery(id)).unwrap_or(false);
+            result.set("isOnGCD", global)?;
             Ok(Some(result))
         })?,
     )?;
@@ -143,6 +159,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsSpellUsable",
         lua.create_function(|lua, input: Value| {
             let id = units::spell_identifier(lua, input)?;
+            // Deviation: rows exist for the player's known spells only; a pet spell, which the DLL
+            // answers from the pet's power and `PetActionsUsable`, reads unusable.
             Ok(id
                 .and_then(|id| {
                     lua.app_data_ref::<Runtime>()
@@ -156,10 +174,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     api.set(
         "IsSpellInRange",
-        lua.create_function(|lua, (input, token): (Value, String)| {
+        lua.create_function(|lua, (input, token): (Value, Value)| {
+            // `IsString`: a number names a unit as its text; anything else is no unit, no answer.
+            let token = match token {
+                Value::String(s) => s.to_str()?.to_string(),
+                Value::Integer(n) => n.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return Ok(None),
+            };
             let guid = units::guid(lua, &token)?;
             let id = units::spell_identifier(lua, input)?;
             let state = lua.app_data_ref::<Runtime>().expect("spell runtime");
+            // Deviation: the DLL's target gate (`AdmittedTarget`, CheckSpellTargetRange
+            // 0x6e4440 answering nil where it does not compare) and a pet spell's measure from
+            // the pet are not built; every unit is measured from the player.
             Ok(id
                 .zip(guid)
                 .and_then(|(id, guid)| state.range.as_ref()?.as_ref()(id, guid)))
