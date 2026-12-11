@@ -1,6 +1,6 @@
 use benilla_ui::script::{
     pfui_host::{items, units},
-    FactionEntry, InvSlotView, InventorySlots, ReputationState, UiScript, UnitGuids,
+    InvSlotView, InventorySlots, UiScript, UnitGuids,
 };
 
 fn watching(player: u64) -> UiScript {
@@ -50,99 +50,68 @@ fn form(script: &UiScript, guid: u64, form: u8) {
 }
 
 fn seen(script: &UiScript) -> String {
-    items::dispatch_inventory_events(script.lua());
     script.eval::<String>("return drain()").unwrap()
 }
 
 #[test]
-fn form_changes_announce_once_with_the_new_form_readable() {
+fn a_bonus_bar_update_announces_a_form_byte_that_moved() {
     let mut script = watching(3);
+    // No player held: the byte reads unresolved and nothing fires.
+    script.fire_event("UPDATE_BONUS_ACTIONBAR", Vec::new());
     assert_eq!(seen(&script), "");
     form(&script, 3, 0);
-    assert_eq!(seen(&script), "", "the first reading is a baseline");
+    script.fire_event("UPDATE_BONUS_ACTIONBAR", Vec::new());
+    assert_eq!(
+        seen(&script),
+        "UPDATE_SHAPESHIFT_FORM:nil:nil:nil:0",
+        "the first read differs from the unread -1"
+    );
+    script.fire_event("UPDATE_BONUS_ACTIONBAR", Vec::new());
+    assert_eq!(seen(&script), "", "the same byte is no change");
     form(&script, 3, 17);
+    assert_eq!(seen(&script), "", "only the bonus bar's update reads it");
+    script.fire_event("UPDATE_BONUS_ACTIONBAR", Vec::new());
     assert_eq!(seen(&script), "UPDATE_SHAPESHIFT_FORM:nil:nil:nil:17");
-    assert_eq!(seen(&script), "");
-    form(&script, 3, 0);
-    assert_eq!(seen(&script), "UPDATE_SHAPESHIFT_FORM:nil:nil:nil:0");
-    // Another character's form is its own baseline.
-    script.set_unit_guids(&UnitGuids {
-        player: 4,
-        ..Default::default()
-    });
-    form(&script, 4, 1);
-    assert_eq!(seen(&script), "");
 }
 
 #[test]
-fn worn_durability_and_item_changes_coalesce_to_one_event() {
+fn every_alerts_recompute_is_followed_by_the_durability_event() {
     let mut script = watching(3);
-    let worn = |chest: Option<(u32, u32)>, legs: u32| {
+    script
+        .run(
+            r#"
+        local alerts = CreateFrame("Frame")
+        alerts:RegisterEvent("UPDATE_INVENTORY_ALERTS")
+        alerts:SetScript("OnEvent", function() seen[#seen + 1] = "ALERTS" end)
+    "#,
+        )
+        .unwrap();
+    script.set_inventory_slots({
         let mut slots: InventorySlots = Default::default();
         slots[5] = Some(InvSlotView {
             item_id: 10,
-            durability: chest,
-            ..Default::default()
-        });
-        slots[7] = Some(InvSlotView {
-            item_id: legs,
-            durability: Some((30, 30)),
+            durability: Some((41, 50)),
             ..Default::default()
         });
         slots
-    };
-    script.set_inventory_slots(worn(Some((50, 50)), 20));
-    assert_eq!(seen(&script), "", "the first snapshot is a baseline");
-    script.set_inventory_slots(worn(Some((50, 50)), 20));
-    assert_eq!(seen(&script), "");
-    script.set_inventory_slots(worn(Some((41, 50)), 21));
-    assert_eq!(seen(&script), "UPDATE_INVENTORY_DURABILITY:nil:nil:nil:41");
-    script.set_inventory_slots(Default::default());
-    assert_eq!(
-        seen(&script),
-        "UPDATE_INVENTORY_DURABILITY:nil:nil:nil:none"
-    );
+    });
+    for _ in 0..2 {
+        script.fire_event("UPDATE_INVENTORY_ALERTS", Vec::new());
+        assert_eq!(
+            seen(&script),
+            "ALERTS|UPDATE_INVENTORY_DURABILITY:nil:nil:nil:41",
+            "after the alerts' walk, with no change check"
+        );
+    }
 }
 
 #[test]
-fn standing_changes_report_the_delta_and_skip_the_login_sync() {
-    let entry = |faction_id, standing, is_header| FactionEntry {
-        faction_id,
-        rep_list_id: faction_id,
-        parent_id: 0,
-        name: "Faction".into(),
-        description: String::new(),
-        standing,
-        standing_id: 4,
-        bar_min: 0,
-        bar_max: 3000,
-        visible: true,
-        is_header,
-        at_war: false,
-        can_toggle_at_war: true,
-        inactive: false,
-    };
-    let mut script = watching(3);
-    let list = |script: &mut UiScript, values: &[(u32, i32)]| {
-        let mut entries: Vec<_> = values.iter().map(|(id, v)| entry(*id, *v, false)).collect();
-        entries.push(entry(900, 0, true));
-        script.set_reputation(ReputationState {
-            entries,
-            watched: None,
-        });
-    };
-    list(&mut script, &[(69, 100), (72, 500)]);
-    assert_eq!(seen(&script), "", "the login sync is a baseline");
-    list(&mut script, &[(69, 100), (72, 500)]);
-    assert_eq!(seen(&script), "");
-    list(&mut script, &[(69, 175), (72, 475)]);
+fn a_standing_change_reports_the_faction_its_total_and_the_change() {
+    let script = watching(3);
+    items::state_events::standing_changed(script.lua(), 69, 3175, 75);
+    items::state_events::standing_changed(script.lua(), 72, 475, -25);
     assert_eq!(
         seen(&script),
-        "FACTION_STANDING_CHANGED:69:175:75:|FACTION_STANDING_CHANGED:72:475:-25:"
+        "FACTION_STANDING_CHANGED:69:3175:75:|FACTION_STANDING_CHANGED:72:475:-25:"
     );
-    // A relisted table (another slot appears) is a new baseline, never a gain.
-    list(&mut script, &[(69, 300), (72, 475), (81, 10)]);
-    assert_eq!(seen(&script), "");
-    list(&mut script, &[(69, 300), (72, 475), (81, 60)]);
-    assert_eq!(seen(&script), "FACTION_STANDING_CHANGED:81:60:50:");
 }
