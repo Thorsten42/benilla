@@ -1,4 +1,6 @@
 //! The ten-value metadata tuple used by pfUI's spell library, including book-slot overloads.
+//!
+//! Follows ClassicAPI's `spell/Info.cpp`.
 
 use super::Spell;
 use mlua::{Lua, MultiValue, Value};
@@ -14,21 +16,24 @@ pub(super) fn install(lua: &Lua, records: Rc<BTreeMap<u32, Spell>>) -> mlua::Res
             else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil]));
             };
+            let info = super::info_values(lua, id, spell);
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&spell.name)?),
                 Value::String(lua.create_string(&spell.rank)?),
+                // Deviation: the DLL returns the display icon (Attack's and an auto-repeat spell's
+                // weapon, a placeholder recipe's product); this is the spell's own.
                 spell
                     .icon
                     .as_ref()
                     .map(|icon| lua.create_string(icon))
                     .transpose()?
                     .map_or(Value::Nil, Value::String),
-                Value::Integer(i64::from(spell.cost)),
-                Value::Boolean(spell.funnel),
+                Value::Integer(i64::from(info.cost)),
+                Value::Boolean(info.funnel),
                 Value::Integer(i64::from(spell.power_type)),
-                Value::Integer(i64::from(spell.cast_time)),
-                Value::Number(f64::from(spell.min_range)),
-                Value::Number(f64::from(spell.max_range)),
+                Value::Integer(i64::from(info.cast_ms)),
+                Value::Number(f64::from(info.range.0)),
+                Value::Number(f64::from(info.range.1)),
                 Value::Integer(i64::from(id)),
             ]))
         })?,
