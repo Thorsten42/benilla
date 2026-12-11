@@ -286,10 +286,13 @@ fn layout_text_quads_inner(
     let mut char_index: usize = 0;
     for (line, next) in &render_lines {
         #[cfg(feature = "pfui")]
-        let grown = e.inline.extra_height(line, r.ppem, dpi) * 0.5;
+        let (grown_above, grown_below) = super::inline_texture::split_growth(
+            e.inline.extra_height(line, r.ppem, dpi),
+            justify.v,
+        );
         #[cfg(feature = "pfui")]
         {
-            pen_y += grown;
+            pen_y += grown_above;
         }
         // First pass: lay the line at origin 0.
         let mut pending: Vec<PendingGlyph> = Vec::new();
@@ -307,6 +310,10 @@ fn layout_text_quads_inner(
             .flat_map(|cc| cc.glyphs.iter().copied())
             .collect();
         let mut k = 0usize;
+        // Whether a glyph drew since the line's start or its last texture: only then does a
+        // texture keep the outline's gap before it.
+        #[cfg(feature = "pfui")]
+        let mut after_glyph = false;
         for run in line {
             if run.text.is_empty() {
                 continue;
@@ -314,10 +321,17 @@ fn layout_text_quads_inner(
             let run_x0 = pen_dev / dpi;
             for ch in run.text.chars() {
                 #[cfg(feature = "pfui")]
-                if let Some(step) =
-                    inline.place(e, r.ppem, r.bake.radius, ch, pen_dev, run.color[3])
-                {
+                if let Some(step) = inline.place(
+                    e,
+                    r.ppem,
+                    r.bake.radius,
+                    ch,
+                    pen_dev,
+                    after_glyph,
+                    run.color[3],
+                ) {
                     pen_dev += step;
+                    after_glyph = false;
                     char_index += 1;
                     continue;
                 }
@@ -326,6 +340,10 @@ fn layout_text_quads_inner(
                     char_index += 1;
                     continue;
                 };
+                #[cfg(feature = "pfui")]
+                {
+                    after_glyph |= !cc.glyphs.is_empty();
+                }
                 let mut color = run.color;
                 if let Some((start, length)) = gradient {
                     color[3] *= gradient_alpha(char_index, start, length);
@@ -386,6 +404,8 @@ fn layout_text_quads_inner(
             &mut quads,
             origin_dev_x,
             (pen_y - baseline_in_cell) * dpi,
+            baseline_dev_y,
+            justify.v,
             dpi,
             z_key,
         );
@@ -401,15 +421,15 @@ fn layout_text_quads_inner(
                 // A link is hoverable across the whole of a tall texture inside it.
                 #[cfg(feature = "pfui")]
                 if let Some(span) = out.last_mut() {
-                    span.rect.min.y -= grown;
-                    span.rect.max.y += grown;
+                    span.rect.min.y -= grown_above;
+                    span.rect.max.y += grown_below;
                 }
             }
         }
         pen_y += pitch;
         #[cfg(feature = "pfui")]
         {
-            pen_y += grown;
+            pen_y += grown_below;
         }
     }
 
