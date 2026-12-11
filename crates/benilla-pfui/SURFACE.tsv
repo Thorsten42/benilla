@@ -1768,7 +1768,7 @@ method	FRAME:UnregisterGUIDEvent	frame/GuidEvent.cpp	built
 method	FUNCTIONCONTAINER:Cancel	event/FunctionContainer.cpp	built
 method	FUNCTIONCONTAINER:Invoke	event/FunctionContainer.cpp	built
 method	FUNCTIONCONTAINER:IsCancelled	event/FunctionContainer.cpp	built
-method	GAMETOOLTIP:AddSpellByID	spell/Tooltip.cpp	D2
+method	GAMETOOLTIP:AddSpellByID	spell/Tooltip.cpp	built
 method	GAMETOOLTIP:AddTexture	tooltip/AddTexture.cpp	D7
 method	GAMETOOLTIP:GetAnchorType	tooltip/Layout.cpp	built
 method	GAMETOOLTIP:GetGameObject	gameobject/Tooltip.cpp	D6

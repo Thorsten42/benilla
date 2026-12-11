@@ -171,6 +171,31 @@ pub(super) fn fill_aura(
 
 /// A setter's call of the aura builder: the clear (`0x52f88d`), the lines, the show (`0x534db9`,
 /// `0x532c12`, `0x532cf0`).
+/// ClassicAPI's aura tooltip (`unit/Tooltip.cpp` `ShowSlot`): the stock build of `aura`, then
+/// the time-left line `SetPlayerBuff` draws, with its formatter, while it has `remaining_ms`.
+#[cfg(feature = "pfui")]
+pub(crate) fn set_unit_aura(
+    lua: &Lua,
+    this: &Table,
+    aura: &super::AuraState,
+    remaining_ms: Option<u32>,
+) -> mlua::Result<()> {
+    let key = AuraKey {
+        spell_id: aura.spell_id,
+        level: aura.level,
+        stack: aura.count,
+    };
+    let remaining = remaining_ms.and_then(|ms| {
+        super::tooltip::duration_text(
+            ms,
+            "SPELL_TIME_REMAINING",
+            true,
+            crate::strings::Strings::Vm(lua),
+        )
+    });
+    set_aura(lua, this, key, aura.name.clone(), remaining)
+}
+
 fn set_aura(
     lua: &Lua,
     this: &Table,

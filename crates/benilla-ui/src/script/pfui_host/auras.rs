@@ -211,6 +211,15 @@ pub(crate) fn by_instance(lua: &Lua, token: &str, id: u32) -> Option<Aura> {
     self::slot(lua, token, i64::from(slot))
 }
 
+/// Whether `token` names a unit whose auras the layer holds, the DLL's live object
+/// (`Game::ResolveUnitToken`); a member out of view has none.
+pub(crate) fn held(lua: &Lua, token: &str) -> bool {
+    unit_guid(lua, token).is_some_and(|guid| {
+        lua.app_data_ref::<Extras>()
+            .is_some_and(|extras| extras.by_guid.contains_key(&guid))
+    })
+}
+
 /// Whether `filter` selects `aura` on `token`, by the list's own rules; a filter naming neither
 /// HELPFUL nor HARMFUL accepts both.
 pub(crate) fn selects(lua: &Lua, token: &str, aura: &Aura, filter: &str) -> bool {
