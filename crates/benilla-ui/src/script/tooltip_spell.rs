@@ -418,7 +418,7 @@ fn compact_tooltips(lua: &Lua) -> bool {
 /// triple in `GetTime` seconds: nonzero only while the cooldown runs, enabled with a start and a
 /// duration (`0x532e5a`..`0x532e81`, `0x5328aa`), else 0. An item action's block takes the same
 /// number (`0x5324d5`).
-pub(super) fn live_remaining_ms(cooldown: Option<(f64, f64, bool)>, now: f64) -> u32 {
+pub(crate) fn live_remaining_ms(cooldown: Option<(f64, f64, bool)>, now: f64) -> u32 {
     let Some((start, duration, true)) = cooldown else {
         return 0;
     };
@@ -688,10 +688,23 @@ pub(super) fn set_spell_by_id(
     set_spell_flagged(lua, this, spell_id, fallback_name, opts).map(|_| ())
 }
 
+/// ClassicAPI's `AddSpellByID` (4.3.4's append): the spell built after the tooltip's lines, with
+/// no clear, its name line as the ordinary header; the builder's return value.
+#[cfg(feature = "pfui")]
+pub(crate) fn append_spell(
+    lua: &Lua,
+    this: &Table,
+    spell_id: u32,
+    opts: SpellRenderOpts,
+) -> mlua::Result<bool> {
+    let h = frame_handle_of(lua, this)?;
+    fill_spell(lua, this, h, spell_id, None, opts)
+}
+
 /// [`set_spell_by_id`] answering the builder's return value (see [`render_spell`]). A view still
 /// in flight answers false: the wait paints the tooltip when the app answers, and the setter has
 /// returned by then.
-pub(super) fn set_spell_flagged(
+pub(crate) fn set_spell_flagged(
     lua: &Lua,
     this: &Table,
     spell_id: u32,
