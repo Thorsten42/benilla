@@ -7,12 +7,25 @@ use crate::widget::{FrameHandle, KindState};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 use std::collections::HashMap;
 
+/// The item a tooltip shows. An instance (a setter whose engine path stores the item's GUID)
+/// carries its dressed name and link; a link or row path stores the ID alone, and `GetItem`
+/// builds the basic link from the cached record (`item/Tooltip.cpp`).
 #[derive(Clone)]
 struct Item {
     id: u32,
     name: Option<String>,
     link: Option<String>,
 }
+
+/// The setters whose item is a live object, whose GUID the engine stores on the tooltip.
+const INSTANCE_SETTERS: &[&str] = &[
+    "SetBagItem",
+    "SetInventoryItem",
+    "SetBuybackItem",
+    "SetSendMailItem",
+    "SetTradePlayerItem",
+    "SetAuctionSellItem",
+];
 
 #[derive(Default)]
 struct Subjects {
@@ -255,6 +268,13 @@ fn subject(lua: &Lua, verb: &str, args: &MultiValue) -> mlua::Result<Option<Item
     let Some(id) = id_from_link.or(fallback).filter(|id| *id != 0) else {
         return Ok(None);
     };
+    if !INSTANCE_SETTERS.contains(&verb) {
+        return Ok(Some(Item {
+            id,
+            name: None,
+            link: None,
+        }));
+    }
     let view = model.item_templates.get(&id);
     let name = link
         .as_deref()
@@ -368,9 +388,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if name == "HasItem" {
                     return Ok(MultiValue::from_vec(vec![Value::Boolean(item.is_some())]));
                 }
-                let Some(item) = item else {
+                let Some(mut item) = item else {
                     return Ok(MultiValue::new());
                 };
+                // The no-GUID path: the basic link from the cached record, nothing (and the
+                // record asked for) while it is not cached.
+                if item.link.is_none() {
+                    let Some(view) = super::items::record_or_request(lua, item.id) else {
+                        return Ok(MultiValue::new());
+                    };
+                    item.link = Some(format!(
+                        "|c{}|Hitem:{}:0:0:0|h[{}]|h|r",
+                        super::items::quality_color(view.quality),
+                        item.id,
+                        view.name
+                    ));
+                    item.name = Some(view.name);
+                }
                 let value = |s: Option<String>| {
                     s.map(|s| lua.create_string(s).map(Value::String))
                         .unwrap_or(Ok(Value::Nil))
@@ -448,15 +482,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(guid) = guid else {
                     return Ok(MultiValue::new());
                 };
-                let name = tooltip
-                    .and_then(|t| t.left_lines.first())
-                    .and_then(|h| model.region_data.get(h))
-                    .and_then(|r| r.text.as_deref());
-                Ok(MultiValue::from_vec(vec![
-                    name.map(|name| lua.create_string(name).map(Value::String))
-                        .unwrap_or(Ok(Value::Nil))?,
-                    Value::String(lua.create_string(format!("0x{guid:016X}"))?),
-                ]))
+                drop(model);
+                // `ResolveUnitName`: the name `UnitName` gives for the GUID, never the header
+                // line an addon may have rewritten.
+                let guid = lua.create_string(format!("0x{guid:016X}"))?;
+                let name = lua
+                    .globals()
+                    .get::<Function>("UnitName")?
+                    .call::<Value>(guid.clone())?;
+                Ok(MultiValue::from_vec(vec![name, Value::String(guid)]))
             })?,
         )?;
     }
