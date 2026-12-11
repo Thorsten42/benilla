@@ -172,14 +172,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
     lua.set_named_registry_value("benilla.pfui.attribute_actions", actions)?;
+    // OnAttributeChanged runs as an engine script: its error goes to the error function and the
+    // log, and the SetAttribute that fired it returns normally.
     let invoke = lua.create_function(
         |lua, (frame, callback, name, value): (Table, Function, mlua::String, mlua::Value)| {
-            super::super::event::invoke_with_globals(
+            if let Err(e) = super::super::event::invoke_with_globals(
                 lua,
                 frame,
                 &callback,
                 vec![mlua::Value::String(name), value],
-            )
+            ) {
+                lua.app_data_mut::<Model>()
+                    .expect("model")
+                    .record_lua_error(&e);
+            }
+            Ok(())
         },
     )?;
     lua.set_named_registry_value("benilla.pfui.attribute_invoke", invoke)

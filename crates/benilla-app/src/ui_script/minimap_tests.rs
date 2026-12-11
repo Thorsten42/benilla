@@ -107,6 +107,7 @@ fn tracking_frame_follows_get_tracking_texture_across_player_auras_changed() {
         name: Some("Find Minerals".into()),
         icon: Some("Interface\\Icons\\Trade_Mining".into()),
         cancelable: true,
+        ..Default::default()
     }));
     s.fire_event("PLAYER_AURAS_CHANGED", vec![]);
     assert!(vis(&s), "a live tracking texture shows the icon");

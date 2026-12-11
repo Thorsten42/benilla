@@ -137,6 +137,11 @@ impl super::UiScript {
         // `0x703bc0` with 1: the threshold set to 0 (`0x703bd6`), so the collection runs now.
         self.lua.set_gc_threshold_kb(0);
         if armed {
+            // ClassicAPI's login fire of the scale pair, right before `PLAYER_LOGIN`.
+            #[cfg(feature = "pfui")]
+            if self.model_ref().arena.lookup("UIParent").is_some() {
+                self.ui_scale_applied();
+            }
             self.fire_event("PLAYER_LOGIN", Vec::new());
         }
         self.fire_event("PLAYER_ENTERING_WORLD", Vec::new());

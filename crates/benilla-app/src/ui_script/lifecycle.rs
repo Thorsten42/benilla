@@ -1428,6 +1428,7 @@ mod tests {
             spell_id: 2580,
             name: None,
             icon: Some("TRACK".into()),
+            active_icon: None,
             cancelable: false,
         }));
         let sink = notes.clone();
