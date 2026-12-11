@@ -65,6 +65,8 @@ fn nearest_named(lua: &Lua, name: &str, exact: bool) -> Option<u64> {
 }
 
 /// Click `guid` as the world's right button does; whether a unit was there to click.
+// Deviation: the answer is true once the click is handed to the host; the DLL answers
+// `OnSpriteRightClick`'s own verdict, which the host's click reaches only after the call.
 pub(crate) fn click(lua: &Lua, guid: u64) -> bool {
     let may_cast = crate::script::protected::select_may_cast(lua);
     let call = ScriptCall::PlateClick(PlateClick {
