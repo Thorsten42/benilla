@@ -28,6 +28,9 @@ use crate::widget::FrameHandle;
 struct GuidEvents {
     /// Each frame's GUIDs for each event, in the order given.
     by_frame: HashMap<(FrameHandle, String), Vec<u64>>,
+    /// The fire-time index, `g_byGuid`: each GUID's listeners (frame and event) in the order
+    /// they started listening; a changed registration keeps the GUIDs it still names in place.
+    listeners: Vec<(u64, FrameHandle, String)>,
     /// The `GetTime()` frame [`Self::delivered`] belongs to.
     delivered_at: f64,
     /// The events that went out this frame: the name, the GUID and the payload's key.
@@ -201,11 +204,46 @@ pub(crate) fn guid_string(guid: u64) -> String {
     format!("0x{guid:016X}")
 }
 
+/// `Guid::Parse`: `0x` and 8 or 16 hex digits; 0 is no GUID.
 fn parse_guid(text: &str) -> Option<u64> {
     let hex = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))?;
+    if !matches!(hex.len(), 8 | 16) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     u64::from_str_radix(hex, 16).ok().filter(|guid| *guid != 0)
+}
+
+impl GuidEvents {
+    /// `Set`: makes `guids` the frame's GUIDs for `event` (none drops the registration); true
+    /// when that changed anything.
+    fn set(&mut self, frame: FrameHandle, event: &str, guids: Vec<u64>) -> bool {
+        let key = (frame, event.to_string());
+        let old = self.by_frame.get(&key).cloned().unwrap_or_default();
+        if old == guids {
+            return false;
+        }
+        self.listeners.retain(|(guid, f, e)| {
+            !(*f == frame && e == event && old.contains(guid) && !guids.contains(guid))
+        });
+        for guid in guids.iter().filter(|guid| !old.contains(guid)) {
+            self.listeners.push((*guid, frame, event.to_string()));
+        }
+        if guids.is_empty() {
+            self.by_frame.remove(&key);
+        } else {
+            self.by_frame.insert(key, guids);
+        }
+        true
+    }
+
+    /// `StillListening`: whether the frame's registration for `event` still names `guid`.
+    fn still_listening(&self, frame: FrameHandle, event: &str, guid: u64) -> bool {
+        self.by_frame
+            .get(&(frame, event.to_string()))
+            .is_some_and(|guids| guids.contains(&guid))
+    }
 }
 
 /// Whether any frame registered a GUID for `event`, so a walk with no listener of its own still
@@ -288,10 +326,10 @@ pub(crate) fn signal_values(lua: &Lua, event: &str, guid: u64, rest: Vec<Value>)
             return;
         };
         let frames: Vec<FrameHandle> = state
-            .by_frame
+            .listeners
             .iter()
-            .filter(|((_, e), guids)| e == event && guids.contains(&guid))
-            .map(|((frame, _), _)| *frame)
+            .filter(|(g, _, e)| *g == guid && e == event)
+            .map(|(_, frame, _)| *frame)
             .collect();
         if frames.is_empty() {
             return;
@@ -317,7 +355,14 @@ pub(crate) fn signal_values(lua: &Lua, event: &str, guid: u64, rest: Vec<Value>)
     let globals = lua.globals();
     let saved = globals.get::<Value>("event").ok();
     let _ = globals.set("event", event);
+    // A snapshot, asked again at each frame's turn: a handler can register and unregister.
     for frame in frames {
+        let listening = lua
+            .app_data_ref::<GuidEvents>()
+            .is_some_and(|state| state.still_listening(frame, event, guid));
+        if !listening {
+            continue;
+        }
         let id = lua
             .app_data_ref::<Model>()
             .and_then(|model| model.frame_to_id.get(&frame).copied());
@@ -348,6 +393,19 @@ fn method_error(frame: &Table, method: &str, message: &str) -> mlua::Error {
     mlua::Error::runtime(format!("{name}:{method}(): {message}"))
 }
 
+/// A `lua_isstring` argument (a number too) as its text, `None` for anything else.
+fn lua_string(lua: &Lua, value: Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(_) | Value::Number(_) => lua
+            .coerce_string(value)
+            .ok()
+            .flatten()
+            .map(|s| s.to_string_lossy()),
+        _ => None,
+    }
+}
+
 const REGISTER_USAGE: &str = "Usage: (\"event\", \"guid1\" [, \"guid2\", ...])";
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -358,17 +416,14 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "RegisterGUIDEvent",
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             let mut args = args.into_iter();
-            let Some(Value::String(event)) = args.next() else {
+            let Some(event) = args.next().and_then(|v| lua_string(lua, v)) else {
                 return Err(method_error(&this, "RegisterGUIDEvent", REGISTER_USAGE));
             };
-            let Some(event) = unit_event_name(&event.to_string_lossy()).map(str::to_string) else {
+            let Some(event) = unit_event_name(&event).map(str::to_string) else {
                 return Err(method_error(
                     &this,
                     "RegisterGUIDEvent",
-                    &format!(
-                        "Attempt to register unknown event \"{}\"",
-                        event.to_string_lossy()
-                    ),
+                    &format!("Attempt to register unknown event \"{event}\""),
                 ));
             };
             // GUIDs up to the first value that is not a string, each once; a string that is no
@@ -389,23 +444,23 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let frame = frame_handle_of(lua, &this)?;
             let mut state = lua.app_data_mut::<GuidEvents>().expect("installed");
-            let old = state.by_frame.insert((frame, event), guids.clone());
-            Ok(old.as_ref() != Some(&guids))
+            Ok(state.set(frame, &event, guids))
         })?,
     )?;
     frames.set(
         "UnregisterGUIDEvent",
         lua.create_function(|lua, (this, event): (Table, Value)| {
-            let Value::String(event) = event else {
+            let Some(event) = lua_string(lua, event) else {
                 return Err(mlua::Error::runtime(
                     "bad argument #2 to 'UnregisterGUIDEvent' (Usage: self:UnregisterGUIDEvent(eventName))",
                 ));
             };
             let frame = frame_handle_of(lua, &this)?;
-            lua.app_data_mut::<GuidEvents>()
-                .expect("installed")
-                .by_frame
-                .remove(&(frame, event_key(&event.to_string_lossy())));
+            if let Some(event) = unit_event_name(&event) {
+                lua.app_data_mut::<GuidEvents>()
+                    .expect("installed")
+                    .set(frame, event, Vec::new());
+            }
             Ok(())
         })?,
     )?;
@@ -413,7 +468,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     frames.set(
         "IsGUIDEventRegistered",
         lua.create_function(|lua, (this, event): (Table, Value)| {
-            let Value::String(event) = event else {
+            let Some(event) = lua_string(lua, event) else {
                 return Err(mlua::Error::runtime(
                     "bad argument #2 to 'IsGUIDEventRegistered' (Usage: local isRegistered, (guids)* = self:IsGUIDEventRegistered(eventName))",
                 ));
@@ -423,7 +478,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<GuidEvents>()
                 .expect("installed")
                 .by_frame
-                .get(&(frame, event_key(&event.to_string_lossy())))
+                .get(&(frame, event_key(&event)))
                 .cloned();
             let Some(guids) = guids else {
                 return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Nil]));
@@ -442,10 +497,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(move |lua, (this, rest): (Table, MultiValue)| {
             unregister_all.call::<()>((this.clone(), rest))?;
             let frame = frame_handle_of(lua, &this)?;
-            lua.app_data_mut::<GuidEvents>()
-                .expect("installed")
-                .by_frame
-                .retain(|(f, _), _| *f != frame);
+            let mut state = lua.app_data_mut::<GuidEvents>().expect("installed");
+            state.by_frame.retain(|(f, _), _| *f != frame);
+            state.listeners.retain(|(_, f, _)| *f != frame);
             Ok(())
         })?,
     )?;
