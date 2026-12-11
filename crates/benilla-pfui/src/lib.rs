@@ -66,6 +66,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "GetLooseMacroIcons",
         "GetLooseMacroItemIcons",
         "GetCursorInfo",
+        "CursorHasMacro",
         "INVSLOTS_EQUIPABLE_IN_COMBAT",
         "HEARTHSTONE_ITEM_ID",
         "C_LootHistory",
