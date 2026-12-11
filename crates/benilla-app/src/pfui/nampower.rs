@@ -106,6 +106,7 @@ fn feed(
     spells: Option<Res<crate::ui_action::Spells>>,
     objects: crate::net::Objects,
     mods: Res<crate::spell::SpellModifiers>,
+    cooldowns: Option<Res<crate::spell::Cooldowns>>,
     mut channel: Local<crate::ui_script::VmMemo<Option<(u32, u64)>>>,
 ) {
     let Some(script) = script else {
@@ -258,7 +259,25 @@ fn feed(
                 if success {
                     super::spell_queue::accept(&script, spell_id);
                 } else {
-                    super::spell_queue::reject(&script, spell_id, reason.unwrap_or(0));
+                    // The spell's own cooldown; the GCD's leg (`global`) is left out.
+                    let cooldown = spells
+                        .as_ref()
+                        .and_then(|s| s.catalog.get(spell_id))
+                        .zip(cooldowns.as_ref())
+                        .map_or(0, |(def, c)| {
+                            let info = c.info(
+                                spell_id,
+                                0,
+                                Some(def),
+                                bevy::platform::time::Instant::now(),
+                            );
+                            if info.global {
+                                0
+                            } else {
+                                info.remaining_ms
+                            }
+                        });
+                    super::spell_queue::reject(&script, spell_id, reason.unwrap_or(0), cooldown);
                     api::fire(
                         lua,
                         None,
