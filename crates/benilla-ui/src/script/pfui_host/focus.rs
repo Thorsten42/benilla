@@ -184,7 +184,7 @@ const NOT_SELECTABLE: u32 = 0x0200_0000;
 
 /// Whether `guid` is the player, the pet, a party or raid member or one of their pets: the engine's
 /// rule for keeping a unit that left the object table (`FUN_UNIT_IS_GROUP_MEMBER_OR_PET`).
-fn group_member_or_pet(model: &Model, guid: u64) -> bool {
+pub(super) fn group_member_or_pet(model: &Model, guid: u64) -> bool {
     let g = &model.unit_guids;
     guid == g.player
         || guid == g.pet
