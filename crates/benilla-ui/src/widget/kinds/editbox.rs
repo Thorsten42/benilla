@@ -677,7 +677,7 @@ impl EditBoxState {
         Some(if self.password {
             String::new()
         } else {
-            crate::markup::strip_control_codes(&self.text[a..b], crate::markup::strip::CLIPBOARD)
+            copy_text(&self.text[a..b])
         })
     }
 
@@ -1115,6 +1115,19 @@ fn snap_down(s: &str, i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+/// What Ctrl+C copies of `text`: `GxuStripControlCodes` with mask `0x500` (`0x77e230`).
+#[cfg(not(feature = "pfui"))]
+fn copy_text(text: &str) -> String {
+    crate::markup::strip_control_codes(text, crate::markup::strip::CLIPBOARD)
+}
+
+/// What Ctrl+C copies of `text`: ClassicAPI patches the copy mask to `0x1500`, so its
+/// inline-texture escapes go too (`text/InlineTexture.cpp`).
+#[cfg(feature = "pfui")]
+fn copy_text(text: &str) -> String {
+    crate::script::pfui_host::inline_texture::strip_copy(text)
 }
 
 #[cfg(test)]
