@@ -716,9 +716,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(_) | Value::Number(_) => {
                     let number = lua.coerce_number(input.clone())?.unwrap_or(f64::NAN);
                     if !(-2_147_483_648.0..=2_147_483_647.0).contains(&number) {
-                        return Err(mlua::Error::runtime(format!(
-                            "bad argument #1 to 'CanUseItem' (outside of expected range \
-                             -2147483648 to 2147483647 - {USAGE})"
+                        return Err(mlua::Error::runtime(super::arg_error(
+                            1,
+                            "CanUseItem",
+                            &format!(
+                                "outside of expected range -2147483648 to 2147483647 - {USAGE}"
+                            ),
                         )));
                     }
                     u32::try_from(number.trunc() as i64).ok()
@@ -726,14 +729,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::String(_) => match id(lua, input.clone())? {
                     Some(item) => Some(item),
                     None => {
-                        return Err(mlua::Error::runtime(format!(
-                            "bad argument #1 to 'CanUseItem' ({USAGE})"
+                        return Err(mlua::Error::runtime(super::arg_error(
+                            1,
+                            "CanUseItem",
+                            USAGE,
                         )))
                     }
                 },
                 _ => {
-                    return Err(mlua::Error::runtime(format!(
-                        "bad argument #1 to 'CanUseItem' ({USAGE})"
+                    return Err(mlua::Error::runtime(super::arg_error(
+                        1,
+                        "CanUseItem",
+                        USAGE,
                     )))
                 }
             };
