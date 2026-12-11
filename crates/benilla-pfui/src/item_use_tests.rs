@@ -3,8 +3,25 @@ use benilla_ui::script::{
         attributes::ClickAction,
         items::{self, Instance},
     },
-    ContainerSlot, ContainerState, ScriptCall, UiScript, UnitGuids, EQUIPMENT_BAG,
+    ContainerSlot, ContainerState, InvSlotView, ScriptCall, UiScript, UnitGuids, EQUIPMENT_BAG,
 };
+
+fn bag(num_slots: u32, item_id: u32, guid: u64) -> Option<ContainerState> {
+    Some(ContainerState {
+        num_slots,
+        slots: [(
+            1,
+            ContainerSlot {
+                item_id,
+                count: 1,
+                guid,
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    })
+}
 
 fn fixture() -> UiScript {
     let mut script = UiScript::new().unwrap();
@@ -15,22 +32,16 @@ fn fixture() -> UiScript {
         target: 4,
         ..Default::default()
     });
-    script.set_container(
-        0,
-        Some(ContainerState {
-            num_slots: 2,
-            slots: [(
-                1,
-                ContainerSlot {
-                    item_id: 12345,
-                    count: 1,
-                    ..Default::default()
-                },
-            )]
-            .into(),
-            ..Default::default()
-        }),
-    );
+    script.set_container(0, bag(2, 12345, 0x4000000000000001));
+    script.set_container(1, bag(2, 12345, 0x4000000000000002));
+    let mut worn: benilla_ui::script::InventorySlots = Default::default();
+    worn[13] = Some(InvSlotView {
+        item_id: 56789,
+        guid: 0x4000000000000003,
+        name: Some("A Trinket".into()),
+        ..Default::default()
+    });
+    script.set_inventory_slots(worn);
     items::set_instances(
         script.lua(),
         [
@@ -100,18 +111,78 @@ fn item_references_bind_the_first_carried_instance_or_the_exact_location() {
         let mut script = fixture();
         script
             .run(&format!(
-                "assert(C_Item.UseItemByName({input},'player')==nil)"
+                "assert(select('#', C_Item.UseItemByName({input},'player'))==0)"
             ))
             .unwrap();
         assert_eq!(
             script.take_script_calls(),
-            vec![ScriptCall::PfuiClick(ClickAction::Item {
+            vec![ScriptCall::PfuiClick(ClickAction::ItemAtUnit {
                 guid,
-                target: Some(3)
+                unit: 3,
+                place_ground: true,
             })],
             "{input}"
         );
     }
+}
+
+#[test]
+fn a_unit_naming_nobody_is_no_target_and_cursor_places_at_the_cursor() {
+    let item = |target| {
+        vec![ScriptCall::PfuiClick(ClickAction::Item {
+            guid: 0x4000000000000001,
+            target,
+        })]
+    };
+    for unit in ["'party3'", "'nonsense'", "{}", "nil", "true"] {
+        let mut script = fixture();
+        script
+            .run(&format!("C_Item.UseItemByName(12345,{unit})"))
+            .unwrap();
+        assert_eq!(script.take_script_calls(), item(None), "{unit}");
+    }
+    let mut script = fixture();
+    script.run("C_Item.UseItemByName(12345,'CURSOR')").unwrap();
+    assert_eq!(
+        script.take_script_calls(),
+        item(None),
+        "no ground under the cursor"
+    );
+    benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(
+        script.lua(),
+        Some([1.0, 2.0, 3.0]),
+    );
+    script.run("C_Item.UseItemByName(12345,'cursor')").unwrap();
+    assert_eq!(
+        script.take_script_calls(),
+        vec![ScriptCall::PfuiClick(ClickAction::ItemAtPoint {
+            guid: 0x4000000000000001,
+            point: [1.0, 2.0, 3.0],
+        })]
+    );
+    // `C_Item.UseAtUnit`: only an explicit false leaves the reticle; no unit is false.
+    for (args, place) in [
+        ("'player'", true),
+        ("'player',nil", true),
+        ("'player',false", false),
+    ] {
+        script
+            .run(&format!("assert(C_Item.UseAtUnit(12345,{args})==true)"))
+            .unwrap();
+        assert_eq!(
+            script.take_script_calls(),
+            vec![ScriptCall::PfuiClick(ClickAction::ItemAtUnit {
+                guid: 0x4000000000000001,
+                unit: 3,
+                place_ground: place,
+            })],
+            "{args}"
+        );
+    }
+    script
+        .run("assert(C_Item.UseAtUnit(12345,'party3')==false and C_Item.UseAtUnit(12345,{})==false and C_Item.UseAtUnit(1,'player')==false)")
+        .unwrap();
+    assert!(script.take_script_calls().is_empty());
 }
 
 #[test]
@@ -126,6 +197,12 @@ fn invalid_missing_bank_and_locked_items_cannot_invent_an_item_use() {
         "98765",
         "'0x4000000000000004'",
         "true",
+        // An ID or a name looks in the bags alone; worn items need a location.
+        "56789",
+        "'A Trinket'",
+        // `0x` with neither 8 nor 16 hex digits is a name, which no item carries.
+        "'0x4000000000000002f'",
+        "'0x12'",
     ] {
         let mut script = fixture();
         script
@@ -134,25 +211,6 @@ fn invalid_missing_bank_and_locked_items_cannot_invent_an_item_use() {
         assert!(script.take_script_calls().is_empty(), "{input}");
     }
     let mut script = fixture();
-    script.run("C_Item.UseItemByName(12345,'party3')").unwrap();
-    assert!(script.take_script_calls().is_empty());
-    script.set_container(
-        0,
-        Some(ContainerState {
-            num_slots: 2,
-            slots: [(
-                1,
-                ContainerSlot {
-                    item_id: 12345,
-                    count: 1,
-                    guid: 0x4000_0000_0000_0001,
-                    ..Default::default()
-                },
-            )]
-            .into(),
-            ..Default::default()
-        }),
-    );
     script.lock_item(0x4000_0000_0000_0001);
     script.run("C_Item.UseItemByName(12345)").unwrap();
     assert!(
