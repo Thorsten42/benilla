@@ -4749,6 +4749,14 @@ fn frame_spell_and_macro_actions_capture_guid_without_changing_selection() {
         ],
         ..Default::default()
     });
+    script.set_macros(benilla_ui::script::MacroState::from_scopes(
+        vec![benilla_ui::script::MacroView {
+            name: "Named".into(),
+            body: "/cast Heal".into(),
+            ..Default::default()
+        }],
+        Vec::new(),
+    ));
     script.run(r#"
       clickFrame=CreateFrame('Button'); local f=clickFrame
       clicks=0; f:SetScript('OnClick',function() clicks=clicks+1 end)
@@ -4758,7 +4766,10 @@ fn frame_spell_and_macro_actions_capture_guid_without_changing_selection() {
       f:SetAttribute('spell1','Unknown'); f:Click('LeftButton'); assert(clicks==0)
       f:SetAttribute('unit','party2'); f:SetAttribute('spell1',100); f:Click('LeftButton')
       f:ClearAttribute('unit'); f:SetAttribute('spell1','100'); f:Click('LeftButton')
-      f:SetAttribute('type1','macro'); f:SetAttribute('macro1','Named'); f:Click('LeftButton')
+      f:SetAttribute('type1','macro'); f:SetAttribute('macro1','Missing'); f:Click('LeftButton')
+      -- A saved macro that names nothing is no verb: the chained OnClick runs.
+      assert(clicks==1); clicks=0
+      f:SetAttribute('macro1','Named'); f:Click('LeftButton')
       f:SetAttribute('macrotext1','/cast Heal'); f:SetAttribute('unit','party1'); f:Click('LeftButton')
       assert(clicks==0 and UnitGUID('target')=='0x0000000000000005')
     "#).unwrap();
@@ -4841,25 +4852,13 @@ fn click_macros_use_real_bodies_and_scope_lua_target_reads_even_on_error() {
     attributes::run_macro(script.lua(), "1", true, Some(4)).unwrap();
     script.run("assert(#lines==4)").unwrap();
     attributes::run_macro(script.lua(), "Missing", true, Some(4)).unwrap();
+    // The DLL's verb runs the text itself; an addon's global RunMacro is never asked.
     script
-        .run(
-            r#"
-      assert(#lines==4)
-      function RunMacro(input)
-        assert(input=='addon syntax' and UnitName('target')=='Clicked')
-        addonRan=true; error('macro failure')
-      end
-    "#,
-        )
+        .run("assert(#lines==4); function RunMacro() error('not asked') end")
         .unwrap();
-    assert!(attributes::run_macro(script.lua(), "addon syntax", false, Some(4)).is_err());
-    script.run("assert(addonRan and UnitName('target')=='Original' and UnitGUID('target')=='0x0000000000000005' and #lines==4)").unwrap();
+    attributes::run_macro(script.lua(), "/say plain", false, Some(4)).unwrap();
     script
-        .run("RunMacro=function() assert(UnitGUID('target')==nil and UnitName('target')==nil) end")
-        .unwrap();
-    attributes::run_macro(script.lua(), "empty selection", false, None).unwrap();
-    script
-        .run("assert(UnitName('target')=='Original')")
+        .run("assert(#lines==5 and lines[5]=='/say plain' and UnitName('target')=='Original')")
         .unwrap();
 }
 
