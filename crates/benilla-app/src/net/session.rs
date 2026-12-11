@@ -924,6 +924,7 @@ fn on_reputation_delta(
                 old,
                 standing,
                 factions.as_deref(),
+                facts.as_ref().map(|me| (me.race, me.class)),
                 &chat_log,
             ),
             Said::Line(line) => {
