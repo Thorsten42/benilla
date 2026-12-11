@@ -243,6 +243,11 @@ fn open_view(
         hide_subclass: sub_classes.is_some_and(|c| c.hides_name(t.class, t.subclass)),
         sub_class_flags: sub_classes.map_or(0, |c| c.flags(t.class, t.subclass)),
         use_spell: t.use_spell.map(|u| u.spell_id),
+        use_spell_charges: t
+            .spells
+            .iter()
+            .find(|s| s.trigger == 0)
+            .map_or(0, |s| s.charges),
         bag_family: t.bag_family,
         // `GetItemInfo`'s type pair, as it reads them as it runs.
         item_type: super::live::ClassNames {

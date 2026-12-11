@@ -11,7 +11,8 @@ end
 local Methods = {}
 function Methods:GetItemID()
   if self.id then return self.id end
-  return C_Item.GetItemID(self.location)
+  if self.location then return C_Item.GetItemID(self.location) end
+  return nil
 end
 function Methods:IsItemEmpty()
   local id = self:GetItemID()
