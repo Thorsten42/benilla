@@ -2373,14 +2373,13 @@ fn interact_unit_clicks_the_unit_it_names() {
 }
 
 /// ClassicAPI's `C_Loot` calls (`loot/`): a walk queues once and reads in progress until the host
-/// ends it, mounted refuses it, the results read as ClassicAPI's tables, `LootUnit` is the
-/// right-click on the corpse, and a bad GUID is the usage error.
+/// ends it, mounted refuses it, the results read as ClassicAPI's tables, `LootUnit` and
+/// `LootUnitItem` queue the host's loot request (one item request at a time), and a bad GUID is
+/// the usage error.
 #[test]
 fn c_loot_queues_walks_and_reads_the_hosts_results() {
-    use benilla_ui::script::nameplate::{PlateAction, PlateClick};
     use benilla_ui::script::pfui_host::area_loot::{self, LootRequest, ScannedCorpse};
-    use benilla_ui::script::ScriptCall;
-    let mut script = extended();
+    let script = extended();
     area_loot::set_nearby(script.lua(), vec![0xF130_0000_0000_0007]);
     script
         .run(
@@ -2390,6 +2389,8 @@ fn c_loot_queues_walks_and_reads_the_hosts_results() {
         assert(C_Loot.LootAllCorpses(3) == true and C_Loot.IsScanInProgress() == true)
         assert(C_Loot.ScanNearbyLoot() == false and C_Loot.LootAllCorpses() == false)
         assert(C_Loot.LootUnitItem("0xF130000000000007", 2589) == true)
+        assert(C_Loot.LootUnitItem("0xF130000000000007", 2590) == false)
+        C_Loot.LootUnit("0xF130000000000008")
         assert(not pcall(C_Loot.LootUnit, "nope") and not pcall(C_Loot.LootUnitItem, "0x1"))"#,
         )
         .unwrap();
@@ -2400,6 +2401,9 @@ fn c_loot_queues_walks_and_reads_the_hosts_results() {
             LootRequest::UnitItem {
                 guid: 0xF130_0000_0000_0007,
                 item_id: 2589
+            },
+            LootRequest::Unit {
+                guid: 0xF130_0000_0000_0008
             },
         ]
     );
@@ -2422,18 +2426,9 @@ fn c_loot_queues_walks_and_reads_the_hosts_results() {
         assert(r[1].guid == "0x0000000000000007" and r[1].coin == 120)
         assert(r[1].items[1].itemID == 2589 and r[1].items[1].count == 4)
         assert(string.find(r[1].items[1].link, "Linen Cloth", 1, true))
-        assert(C_Loot.IsScanInProgress() == false)
-        C_Loot.LootUnit("0xF130000000000007")"#,
+        assert(C_Loot.IsScanInProgress() == false)"#,
         )
         .unwrap();
-    assert!(script.take_script_calls().iter().any(|call| matches!(
-        call,
-        ScriptCall::PlateClick(PlateClick {
-            guid: 0xF130_0000_0000_0007,
-            action: PlateAction::Interact,
-            ..
-        })
-    )));
 }
 
 /// ClassicAPI's soft-target tokens and events (`target/SoftUnit.cpp`, `SoftInteract.cpp`): the
