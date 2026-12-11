@@ -30,6 +30,8 @@ struct Found {
     item_id: u32,
     /// The item object's guid, 0 while it has not streamed.
     guid: u64,
+    /// Its stack, `ITEM_FIELD_STACK_COUNT`.
+    count: u32,
 }
 
 /// `IsLocationArg`: a table or a string.
@@ -70,6 +72,7 @@ fn equipment(lua: &Lua, model: &Model, slot: usize) -> Option<Found> {
         place: Place::Equipment(slot),
         item_id: view.item_id,
         guid,
+        count: view.count,
     })
 }
 
@@ -80,6 +83,7 @@ fn bag(lua: &Lua, model: &Model, bag: i64, slot: u32) -> Option<Found> {
         place: Place::Bag(bag, slot),
         item_id: held.item_id,
         guid: held.guid,
+        count: held.count,
     })
 }
 
@@ -103,6 +107,7 @@ fn by_guid(lua: &Lua, model: &Model, guid: u64) -> Option<Found> {
             place: Place::Bag(bag, slot),
             item_id: item.item_id,
             guid,
+            count: item.count,
         })
 }
 
@@ -133,6 +138,29 @@ fn located(lua: &Lua, call: &str, value: &Value) -> mlua::Result<Option<Found>> 
         return Err(usage(call));
     }
     Ok(resolve(lua, value))
+}
+
+/// The item id a location getter reads (`Item::ID::FromCGItem(Item::Location::Resolve(..))`): the
+/// call's usage error for no location, `None` for a place that holds no item.
+pub(super) fn located_item(lua: &Lua, call: &str, value: &Value) -> mlua::Result<Option<u32>> {
+    Ok(located(lua, call, value)?
+        .map(|found| found.item_id)
+        .filter(|id| *id > 0))
+}
+
+/// `item/StackCount.cpp`: the stack at a location, 0 for no location or an empty place.
+pub(super) fn stack_count(lua: &Lua, value: &Value) -> u32 {
+    if !is_location(value) {
+        return 0;
+    }
+    resolve(lua, value).map_or(0, |found| found.count)
+}
+
+/// The name inside a link's `|h[…]|h`, `None` when empty.
+fn link_name(link: &str) -> Option<&str> {
+    let (_, rest) = link.split_once("|h[")?;
+    let (name, _) = rest.split_once("]|h")?;
+    (!name.is_empty()).then_some(name)
 }
 
 /// `LocationItemIDOrError` (`item/Data.cpp`): the item id at a location, else `usage` raised, for
@@ -249,10 +277,30 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
         "GetItemMaxStackSize",
         lua.create_function(|lua, value: Value| {
             let Some(found) = located(lua, "GetItemMaxStackSize", &value)? else {
-                return Ok(Value::Nil);
+                return Ok(MultiValue::new());
             };
-            Ok(super::cached(lua, Some(found.item_id), true)
-                .map_or(Value::Nil, |item| Value::Integer(i64::from(item.stackable))))
+            Ok(super::returns(
+                super::cached(lua, Some(found.item_id), true)
+                    .map(|item| Value::Integer(i64::from(item.stackable))),
+            ))
+        })?,
+    )?;
+    // `item/Name.cpp`: the instance's name, its random suffix included, as the engine's builder
+    // writes it into the place's link (`NameFromCGItem`); while that is empty, the record's name.
+    api.set(
+        "GetItemName",
+        lua.create_function(|lua, value: Value| {
+            let Some(found) = located(lua, "GetItemName", &value)? else {
+                return Ok(MultiValue::new());
+            };
+            if let Value::String(link) = link(lua, found.place)? {
+                if let Some(name) = link_name(&link.to_string_lossy()) {
+                    return Ok(MultiValue::from_vec(vec![Value::String(
+                        lua.create_string(name)?,
+                    )]));
+                }
+            }
+            super::name_for_id(lua, found.item_id, 0)
         })?,
     )?;
     // The id inside an id, an `item:` string or a link, the record not needed; nothing otherwise.
