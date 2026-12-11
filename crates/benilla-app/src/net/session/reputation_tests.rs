@@ -254,6 +254,28 @@ fn seat(app: &mut App, flags: u8, standing: i32) {
         .set_slots(&slots);
 }
 
+/// ClassicAPI's `FACTION_STANDING_CHANGED` follows the line it hooks (`0x62c5f0`), with the
+/// faction's total, base plus stored (`FUN_REPUTATION_GET_STANDING`), and the signed change.
+#[cfg(feature = "pfui")]
+#[test]
+fn the_reputation_line_is_followed_by_classicapis_standing_event() {
+    use benilla_formats::{faction_flags::VISIBLE, FactionCatalog};
+    let mut app = synthetic_app();
+    let catalog = FactionCatalog::from_rows(Default::default(), Default::default())
+        .with_reputation(72, SLOT as i32, 1, 3000)
+        .with_faction_text(72, 0, "Stormwind", "");
+    app.insert_resource(crate::target::Factions::from_catalog(catalog));
+    seat(&mut app, VISIBLE, 100);
+    delta(&mut app, SLOT as u32, 175);
+    assert_eq!(chat(&app).pending_kinds(), ["combat", "standing changed"]);
+    assert_eq!(chat(&app).pending_standing_changes(), [(72, 3175, 75)]);
+    delta(&mut app, SLOT as u32, 150);
+    assert_eq!(
+        chat(&app).pending_standing_changes(),
+        [(72, 3175, 75), (72, 3150, -25)]
+    );
+}
+
 /// `SMSG_SET_FACTION_STANDING`'s war rule (`0x4d5833`-`0x4d5849`), on the rank after the entry
 /// (`0x4d63a0`): below 2, Hostile or Hated, sets the at-war bit whatever the rank was; a rank that
 /// rose clears it; any other move leaves it as it was, the pane's or the server's.
