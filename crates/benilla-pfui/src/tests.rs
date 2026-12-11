@@ -1920,10 +1920,7 @@ fn totem_queries_distinguish_tools_from_active_summons_and_target_real_guids() {
 /// `EngineIndexForSlot`), so the tooltip names the aura the icon shows.
 #[test]
 fn aura_tooltip_index_follows_the_modern_order() {
-    use benilla_ui::script::{
-        pfui_host::auras::{self, Aura},
-        AuraState, SpellTooltipView, UnitGuids,
-    };
+    use benilla_ui::script::{pfui_host::auras::Aura, AuraState, SpellTooltipView, UnitGuids};
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
         player: 3,
@@ -1955,13 +1952,13 @@ fn aura_tooltip_index_follows_the_modern_order() {
         );
     }
     // Slot 0 from someone unseen, slot 1 the player's own cast.
-    auras::set_auras(
+    crate::aura_tests::feed_sourced(
         script.lua(),
         5,
-        Some(vec![
+        vec![
             buff(0, 201, "Mark", None),
             buff(1, 202, "Rejuvenation", Some(3)),
-        ]),
+        ],
     );
     script
         .run(
@@ -4315,15 +4312,15 @@ fn modern_auras_keep_descriptor_slots_and_report_only_known_casters_and_timers()
             ..Default::default()
         },
     };
-    auras::set_auras(
+    crate::aura_tests::feed_sourced(
         script.lua(),
         5,
-        Some(vec![
+        vec![
             aura(31, 101, true, None),
             aura(0, 100, true, None),
             aura(5, 103, false, Some(4)),
             aura(33, 102, false, Some(3)),
-        ]),
+        ],
     );
     script.run(r#"
       local token,first,second=C_UnitAuras.GetAuraSlots('target','HELPFUL')
@@ -4359,12 +4356,12 @@ fn modern_auras_keep_descriptor_slots_and_report_only_known_casters_and_timers()
       assert(r==0.2 and g==0.6 and b==1 and a==1)
     "#).unwrap();
     // Removing an earlier slot does not renumber a still-occupied slot.
-    auras::set_auras(script.lua(), 5, Some(vec![aura(31, 101, true, None)]));
+    crate::aura_tests::feed_sourced(script.lua(), 5, vec![aura(31, 101, true, None)]);
     script.run("local _,slot=C_UnitAuras.GetAuraSlots('target'); assert(slot==31 and C_UnitAuras.GetAuraDataBySlot('target',0)==nil)").unwrap();
     let mut timed = aura(7, 200, true, None);
     timed.state.duration = 40.0;
     timed.state.expiration_time = 90.0;
-    auras::set_auras(script.lua(), 3, Some(vec![timed]));
+    crate::aura_tests::feed_sourced(script.lua(), 3, vec![timed]);
     script.set_now(55.0);
     script.run("local info=C_UnitAuras.GetAuraDataByIndex('player',1); assert(info.duration==40 and info.expirationTime==90)").unwrap();
     auras::set_auras(script.lua(), 5, None);
