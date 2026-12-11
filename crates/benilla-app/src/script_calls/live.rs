@@ -159,6 +159,10 @@ live_reads! {
         /// ClassicAPI's `GetSpellInfo` values for the active player.
         #[cfg(feature = "pfui")]
         spell_info: crate::pfui::spell_text::SpellInfoLive<'static, 'static>,
+        /// ClassicAPI's `C_Spell.IsSpellInRange`; `Option`: the targeting inputs hold plain
+        /// resources a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        spell_range: Option<crate::pfui::spells::SpellRangeLive<'static, 'static>>,
         /// ClassicAPI's unit world positions.
         #[cfg(feature = "pfui")]
         unit_position: crate::pfui::unit_position::UnitPositionLive<'static, 'static>,

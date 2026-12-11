@@ -2,7 +2,7 @@
 //!
 //! Follows ClassicAPI's `spell/Info.cpp`, `spell/Lookup.cpp`.
 
-use crate::creature::{localized, number, numeric_id, rows, string};
+use crate::creature::{localized, number, rows, string};
 use mlua::{Lua, Table, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -88,6 +88,14 @@ pub(crate) fn info_values(lua: &Lua, id: u32, spell: &Spell) -> InfoValues {
         cast_ms: e.cast_ms,
         range: e.range,
     }
+}
+
+/// `Spell::Arg::ResolveSpellID` (`spell/Arg.cpp`), which every `C_Spell` getter here but
+/// `DoesSpellExist` reads its argument with: an ID, a link or a name in either book; `None` for
+/// an answer below 1.
+fn resolved(lua: &Lua, input: &Value) -> mlua::Result<Option<u32>> {
+    let (id, _) = benilla_ui::script::pfui_host::units::spell_arg(lua, input)?;
+    Ok(u32::try_from(id).ok().filter(|id| *id > 0))
 }
 
 #[derive(Clone, Debug)]
@@ -213,7 +221,7 @@ impl Catalog {
             "GetSpellInfo",
             lua.create_function(move |lua, input: Value| {
                 let Some((id, spell)) =
-                    numeric_id(lua, input)?.and_then(|id| r.get(&id).map(|spell| (id, spell)))
+                    resolved(lua, &input)?.and_then(|id| r.get(&id).map(|spell| (id, spell)))
                 else {
                     return Ok(None);
                 };
@@ -293,8 +301,7 @@ impl Catalog {
             api.set(
                 name,
                 lua.create_function(move |lua, id: Value| {
-                    let id = numeric_id(lua, id)?;
-                    let spell = id.and_then(|id| records.get(&id));
+                    let spell = resolved(lua, &id)?.and_then(|id| records.get(&id));
                     Ok(spell
                         .and_then(|s| match name {
                             "GetSpellName" => Some(s.name.as_str()).filter(|s| !s.is_empty()),
@@ -309,7 +316,7 @@ impl Catalog {
         api.set(
             "GetSpellDispelType",
             lua.create_function(move |lua, id: Value| {
-                Ok(numeric_id(lua, id)?
+                Ok(resolved(lua, &id)?
                     .and_then(|id| r.get(&id))
                     .map_or(0, |s| s.dispel))
             })?,
@@ -318,7 +325,7 @@ impl Catalog {
         api.set(
             "IsSpellPassive",
             lua.create_function(move |lua, id: Value| {
-                Ok(numeric_id(lua, id)?
+                Ok(resolved(lua, &id)?
                     .and_then(|id| r.get(&id))
                     .is_some_and(|s| s.attributes & 0x40 != 0))
             })?,
@@ -327,7 +334,7 @@ impl Catalog {
         api.set(
             "IsNextMeleeSpell",
             lua.create_function(move |lua, id: Value| {
-                Ok(numeric_id(lua, id)?
+                Ok(resolved(lua, &id)?
                     .and_then(|id| r.get(&id))
                     .is_some_and(|s| s.attributes & 0x404 != 0))
             })?,
@@ -336,7 +343,7 @@ impl Catalog {
         api.set(
             "GetSpellReagents",
             lua.create_function(move |lua, id: Value| {
-                let Some(spell) = numeric_id(lua, id)?.and_then(|id| r.get(&id)) else {
+                let Some(spell) = resolved(lua, &id)?.and_then(|id| r.get(&id)) else {
                     return Ok(None);
                 };
                 let result = lua.create_table()?;
@@ -354,7 +361,7 @@ impl Catalog {
         api.set(
             "GetSpellEffectInfo",
             lua.create_function(move |lua, id: Value| {
-                let Some(spell) = numeric_id(lua, id)?.and_then(|id| r.get(&id)) else {
+                let Some(spell) = resolved(lua, &id)?.and_then(|id| r.get(&id)) else {
                     return Ok(None);
                 };
                 let result = lua.create_table()?;
@@ -403,21 +410,16 @@ impl Catalog {
         api.set(
             "IsSpellDataCached",
             lua.create_function(move |lua, spell: Value| {
-                let id = benilla_ui::script::pfui_host::units::spell_identifier(lua, spell)?;
-                Ok(id.is_some_and(|id| r.contains_key(&id)))
+                Ok(resolved(lua, &spell)?.is_some_and(|id| r.contains_key(&id)))
             })?,
         )?;
         // ClassicAPI's `C_Spell.GetSpellDescription(spellIdentifier)` (`spell/Description.cpp`): the
         // description at base values, nil for no such spell or none; `...ForItemLocation` gives
         // the same text and raises its usage error when the location is not a table or a string.
         let description = |lua: &mlua::Lua, spell: Value| -> mlua::Result<Option<String>> {
-            Ok(
-                benilla_ui::script::pfui_host::units::spell_identifier(lua, spell)?.and_then(
-                    |id| {
-                        benilla_ui::script::pfui_host::spell_description::spell_description(lua, id)
-                    },
-                ),
-            )
+            Ok(resolved(lua, &spell)?.and_then(|id| {
+                benilla_ui::script::pfui_host::spell_description::spell_description(lua, id)
+            }))
         };
         api.set(
             "GetSpellDescription",
@@ -454,13 +456,9 @@ impl Catalog {
         api.set(
             "RequestLoadSpellData",
             lua.create_function(move |lua, spell: Value| {
-                let id = match &spell {
-                    Value::Integer(_) | Value::Number(_) => lua
-                        .coerce_integer(spell)?
-                        .and_then(|id| u32::try_from(id).ok()),
-                    _ => benilla_ui::script::pfui_host::units::spell_identifier(lua, spell)?,
+                let Some(id) = resolved(lua, &spell)? else {
+                    return Ok(());
                 };
-                let Some(id) = id else { return Ok(()) };
                 let found = r.contains_key(&id);
                 benilla_ui::script::pfui_host::fire_pfui_event(
                     lua,

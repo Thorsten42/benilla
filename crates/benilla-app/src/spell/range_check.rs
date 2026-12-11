@@ -54,13 +54,22 @@ pub(crate) fn passes_range_precheck(
     is_self: bool,
     in_range: impl FnOnce() -> bool,
 ) -> bool {
-    let Some(store) = rel.target_store else {
+    if rel.target_store.is_none() {
         return true;
+    }
+    !admits(def, precheck_mask(def), rel, is_self) || in_range()
+}
+
+/// Whether `mask` admits `rel`'s target, the tests [`passes_range_precheck`] lists: true where
+/// `0x6e4440` goes on to compare. ClassicAPI's `AdmittedTarget` (`spell/Range.cpp`) runs the same
+/// tests and answers nil where they fail. No target is not admitted.
+pub(crate) fn admits(def: &SpellDisplay, mask: u16, rel: &TargetRelations, is_self: bool) -> bool {
+    let Some(store) = rel.target_store else {
+        return false;
     };
-    let mask = precheck_mask(def);
     let fields = &store.0;
     let is_player = fields.object_type() == Some(ObjectType::Player);
-    let compares = if store.is_unit() {
+    if store.is_unit() {
         let alive = unit_alive(fields);
         if fields.unit_flags() & 0x0001_0000 != 0
             || !def.admits_creature_type(rel.types.of(store))
@@ -70,7 +79,7 @@ pub(crate) fn passes_range_precheck(
                 && mask & 0x8600 == 0
                 && !def.allows_dead_target())
         {
-            return true;
+            return false;
         }
         let assist = || rel.assistable(is_self);
         if mask & 0x0008 != 0 && rel.in_party(is_self) && assist()
@@ -94,8 +103,7 @@ pub(crate) fn passes_range_precheck(
             || (mask & 0x0200 != 0 && unclaimed && !friendly())
     } else {
         false
-    };
-    !compares || in_range()
+    }
 }
 
 /// `0x4e56f0`'s answer for a slot's spell once the player is held: 0 when the pre-check refuses the
