@@ -334,6 +334,10 @@ pub(crate) struct ChatEvent {
     /// [`super::feed::deliver`] changes it: the reference's notice arms read `slot+0x9c` for the
     /// token (`0x49c0c2`) before they write it (`0x49bb20`).
     pub slot_state: Option<super::edit::SlotState>,
+    /// ClassicAPI's arg12 source (`Chat::EventArgs::SenderScope`): the sender's GUID for a player
+    /// sender that is no GM-tagged line, else 0.
+    #[cfg(feature = "pfui")]
+    pub sender_guid: u64,
 }
 
 impl ChatEvent {
@@ -379,6 +383,17 @@ impl ChatEvent {
             ScriptValue::Str(self.channel_base.clone()),
             ScriptValue::Int(i64::from(self.instance)),
         ]
+    }
+
+    /// [`Self::sender_guid`] for a sender GUID and the line's flag: a player GUID (high word 0)
+    /// and no "GM" tag (`SenderScope`'s `IsPlayer && !IsStaffFlag`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn set_sender(&mut self, guid: u64) {
+        self.sender_guid = if guid != 0 && guid >> 48 == 0 && self.flag != "GM" {
+            guid
+        } else {
+            0
+        };
     }
 }
 
