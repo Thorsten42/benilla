@@ -133,6 +133,15 @@ enum Pending {
     /// One combat-log line, written by its formatter at the packet or at its item's callback
     /// ([`crate::combat_log`]); a line whose item missed waits in the wait list, not here.
     Combat(Box<super::combat::PendingCombat>),
+    /// ClassicAPI's `FACTION_STANDING_CHANGED`, queued behind the reputation line it follows
+    /// (`FireNotify_h` raises it once `0x62c5f0` has printed): the `Faction.dbc` id, the standing
+    /// now (base plus stored) and the signed change.
+    #[cfg(feature = "pfui")]
+    StandingChanged {
+        faction: u32,
+        standing: i32,
+        delta: i32,
+    },
     /// A ready event (client-composed lines; name-carrying notices).
     Event(ChatEvent),
     /// A ready line the display latch holds (`0x49cae0`): a defence broadcast's (`0x49dcc0`,
@@ -788,6 +797,16 @@ impl ChatLog {
         });
     }
 
+    /// Queue ClassicAPI's `FACTION_STANDING_CHANGED` behind the reputation line just queued.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn push_standing_changed(&self, faction: u32, standing: i32, delta: i32) {
+        self.q().push(Pending::StandingChanged {
+            faction,
+            standing,
+            delta,
+        });
+    }
+
     /// Queue a reputation rank line (`FACTION_STANDING_CHANGED`) for the drain to fill.
     pub(crate) fn push_standing(&self, faction: &str, rank: u8, female: bool) {
         self.q().push(Pending::Standing {
@@ -833,6 +852,8 @@ impl ChatLog {
                 Pending::Discovery { .. } => "discovery",
                 Pending::Standing { .. } => "standing",
                 Pending::Combat(_) => "combat",
+                #[cfg(feature = "pfui")]
+                Pending::StandingChanged { .. } => "standing changed",
                 Pending::Event(_) => "event",
                 Pending::Display(_) => "display",
                 Pending::Broadcast(_) => "broadcast",
@@ -921,6 +942,24 @@ impl ChatLog {
             .map(|q| &q.item)
             .filter_map(|p| match p {
                 Pending::Combat(line) => Some((**line).clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The parked `FACTION_STANDING_CHANGED`s as `(faction, standing, delta)`, in order.
+    #[cfg(all(test, feature = "pfui"))]
+    pub(crate) fn pending_standing_changes(&self) -> Vec<(u32, i32, i32)> {
+        self.q()
+            .pending
+            .iter()
+            .map(|q| &q.item)
+            .filter_map(|p| match p {
+                Pending::StandingChanged {
+                    faction,
+                    standing,
+                    delta,
+                } => Some((*faction, *standing, *delta)),
                 _ => None,
             })
             .collect()
@@ -2231,6 +2270,17 @@ fn fire_one(
                     super::combat::Filled::Ready => write_combat_line(script, windows, &line),
                 }
             }
+            #[cfg(feature = "pfui")]
+            Pending::StandingChanged {
+                faction,
+                standing,
+                delta,
+            } => benilla_ui::script::pfui_host::items::state_events::standing_changed(
+                script.lua(),
+                faction,
+                standing,
+                delta,
+            ),
             Pending::Standing {
                 faction,
                 rank,

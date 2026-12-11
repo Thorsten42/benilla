@@ -1015,18 +1015,21 @@ pub(crate) fn faction_standing(
 ) {
     for &(list_id, standing) in deltas.iter().take(1) {
         let (flags, old) = reputations.slot(list_id as usize);
-        faction_standing_change(list_id, flags, old, standing, factions, log);
+        faction_standing_change(list_id, flags, old, standing, factions, None, log);
     }
 }
 
 /// The line of one entry whose slot was `old` under `flags`, for the handler that prints it
 /// where `0x4d6330` does: with the new standing stored (`0x4d634a`) and the flags not yet moved.
+/// `me` is the player's race and class, whose base the pfUI extension's event adds.
+#[cfg_attr(not(feature = "pfui"), allow(unused_variables))]
 pub(crate) fn faction_standing_change(
     list_id: u32,
     flags: u8,
     old: i32,
     standing: i32,
     factions: Option<&crate::target::ring::Factions>,
+    me: Option<(u8, u8)>,
     log: &ChatLog,
 ) {
     let Some(catalog) = factions.map(|f| f.catalog()) else {
@@ -1042,11 +1045,13 @@ pub(crate) fn faction_standing_change(
     let Ok(index) = i32::try_from(list_id) else {
         return;
     };
-    let Some(name) = catalog
+    let Some((id, info)) = catalog
         .reputation_factions()
         .find(|(_, f)| f.rep_index == index)
-        .and_then(|(id, _)| catalog.faction_name(id))
     else {
+        return;
+    };
+    let Some(name) = catalog.faction_name(id) else {
         return;
     };
     log.push_combat(combat::PendingCombat {
@@ -1069,6 +1074,13 @@ pub(crate) fn faction_standing_change(
         tries: 0,
         word: Some(LineWord::text_number("FACTION", name, delta)),
     });
+    // ClassicAPI's event after the line, with `FUN_REPUTATION_GET_STANDING`'s base plus stored.
+    #[cfg(feature = "pfui")]
+    log.push_standing_changed(
+        id,
+        me.map_or(0, |(race, class)| info.base_for(race, class)) + standing,
+        delta,
+    );
 }
 
 /// The tail every arm ends in: build the queued line (dropping a class-9 endpoint) and park it

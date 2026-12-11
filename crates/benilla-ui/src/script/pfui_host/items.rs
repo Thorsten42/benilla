@@ -16,7 +16,7 @@ mod new_items;
 mod events;
 
 #[path = "state_events.rs"]
-mod state_events;
+pub mod state_events;
 
 #[path = "item_actions.rs"]
 mod actions;
@@ -28,7 +28,6 @@ pub(super) use actions::{instance, request_use};
 /// The host calls this once after the stock inventory feeds have delivered their events.
 pub fn dispatch_inventory_events(lua: &Lua) {
     events::dispatch(lua);
-    state_events::dispatch(lua);
 }
 
 /// Public-slot GUIDs come directly from the player descriptor, even before item objects arrive.
@@ -413,7 +412,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     new_items::install(lua)?;
     equipment::install(lua)?;
     events::install(lua)?;
-    state_events::install(lua);
+    state_events::install(lua)?;
     let api = lua.create_table()?;
     actions::install(lua, &api)?;
     locations::install(lua, &api)?;

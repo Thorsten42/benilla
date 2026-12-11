@@ -39,6 +39,10 @@ pub(crate) struct CraftOpen {
     pub(crate) craft_type: u32,
     /// The book a profession link shows in place of the player's own; a stock client has none.
     pub(crate) linked: Option<crate::ui_tradeskill::LinkedBook>,
+    /// The profession spell last cast at the window, or the link's opener: what the pfUI
+    /// extension's link names (ClassicAPI's `Window.cpp`, 3.3.5's `m_spellID`).
+    #[cfg(feature = "pfui")]
+    pub(crate) opener: u32,
 }
 
 /// A craft getter's lookup of a record in flight, inside its call
@@ -604,7 +608,20 @@ impl crate::script_calls::live::LiveFamily for CraftLive<'_, '_> {
             })
             || ask.answer(|q: &CraftNameQuery| reads.name_now(q.0))
             || ask.answer(|_: &CraftDisplayLineQuery| reads.display_line_now(open.linked.as_ref()))
+            || answer_opener(open, ask)
     }
+}
+
+/// The pfUI extension's opener of the open window ([`CraftOpen::opener`]), 0 while closed.
+#[cfg(feature = "pfui")]
+fn answer_opener(open: &CraftOpen, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+    use benilla_ui::script::pfui_host::professions::CraftOpenerQuery;
+    ask.answer(|_: &CraftOpenerQuery| Some(open.line.map_or(0, |_| open.opener)))
+}
+
+#[cfg(not(feature = "pfui"))]
+fn answer_opener(_: &CraftOpen, _: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+    false
 }
 
 /// `DoCraft(index)` past its row (`0x4f7d10`): the row's cast through `CastSpellAsActivePlayer`

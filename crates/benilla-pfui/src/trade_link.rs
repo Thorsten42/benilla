@@ -255,41 +255,31 @@ impl Catalog {
         ))
     }
 
-    /// The link for the open TradeSkill window, or the open Craft window with `craft`.
+    /// The player's link for the spell that opened the TradeSkill window, or the Craft window
+    /// with `craft` (3.3.5's `GetTradeSkillListLink`): the spell's line from its row for the
+    /// player's race and class, the player's own rank in it, and the line's rows the player knows;
+    /// `None` with no window open, no player, or no row.
     fn link(&self, lua: &Lua, craft: bool) -> Option<String> {
         use benilla_ui::script::pfui_host::{professions, units};
-        let (open, rank, max_rank) = if craft {
-            professions::open_craft(lua)?
-        } else {
-            professions::open_trade_skill(lua)?
-        };
-        let (race, class) = self.player(lua)?;
-        let known: BTreeSet<u32> = units::known_spells(lua).into_iter().collect();
-        // The opener: a known profession spell of the window's kind, its line from its row for the
-        // player; the TradeSkill window's must be the open line.
-        // Deviation: the DLL names the spell the window was cast with; this takes the highest
-        // known opener of the open line or craft type. Every rank maps to the same line.
-        let (spell, line) = known.iter().rev().find_map(|spell| {
-            let opener = self.openers.get(spell)?;
-            if opener.craft_type != if craft { open } else { 0 } {
-                return None;
-            }
-            let (line, _) = self
-                .by_spell
-                .get(spell)?
-                .iter()
-                .find(|(_, row)| row.admits(race, class))?;
-            (craft || *line == open).then_some((*spell, *line))
-        })?;
-        let rows = self.lines.get(&line)?;
+        let spell = professions::opener(lua, craft);
+        let opener = self.openers.get(&spell)?;
         let guid = units::player_guid(lua);
         if guid == 0 {
             return None;
         }
+        let (race, class) = self.player(lua)?;
+        let (line, _) = self
+            .by_spell
+            .get(&spell)?
+            .iter()
+            .find(|(_, row)| row.admits(race, class))?;
+        let rows = self.lines.get(line)?;
+        let (rank, max_rank) = professions::player_rank(lua, *line);
+        let known: BTreeSet<u32> = units::known_spells(lua).into_iter().collect();
         Some(format!(
             "|cffffd000|Htrade:{spell}:{rank}:{max_rank}:{guid:X}:{}|h[{}]|h|r",
             bits(rows, &known, race, class),
-            self.openers[&spell].name
+            opener.name
         ))
     }
 }
@@ -367,8 +357,11 @@ mod tests {
     }
 
     #[test]
-    fn the_open_windows_link_names_its_opener_ranks_guid_and_known_rows() {
-        use benilla_ui::script::{pfui_host::units, TradeSkillState, UiScript, UnitGuids};
+    fn the_open_windows_link_names_its_opener_the_players_ranks_guid_and_known_rows() {
+        use benilla_ui::script::{
+            pfui_host::{professions, units},
+            SkillEntry, SkillsState, TradeSkillState, UiScript, UnitGuids,
+        };
         let mut script = UiScript::new().unwrap();
         crate::install(&script).unwrap();
         let spells = crate::spell::Catalog(BTreeMap::from([
@@ -401,19 +394,58 @@ mod tests {
                  assert(GetTradeSkillListLink() == nil)",
             )
             .unwrap();
+        // The window shows a linker's 120/150; the link carries the player's own slot, each half
+        // plus the permanent bonus.
+        script.set_skills(SkillsState {
+            entries: vec![SkillEntry {
+                skill_id: 197,
+                name: "Tailoring".into(),
+                value: 70,
+                max: 150,
+                mono: false,
+                temp_bonus: 0,
+                perm_bonus: 5,
+                min_level: 0,
+                cost_index: 0,
+                category_id: 11,
+                category_name: "Professions".into(),
+                category_order: 0,
+                description: String::new(),
+                abandonable: false,
+                step: 1,
+                flags: 0,
+                tier_id: 0,
+            }],
+        });
         script.set_trade_skill(Some(TradeSkillState {
             line: 197,
             line_name: "Tailoring".into(),
-            rank: 75,
+            rank: 120,
             max_rank: 150,
             recipes: Vec::new(),
         }));
+        // No opener recorded: the DLL's spell 0 has no record.
+        script
+            .run("assert(GetTradeSkillListLink() == nil)")
+            .unwrap();
+        professions::set_opener(script.lua(), false, 3908);
+        professions::set_opener(script.lua(), true, 7411);
         script
             .run(
                 r#"
             local link = GetTradeSkillListLink()
-            assert(link == "|cffffd000|Htrade:3908:75:150:1234:D|h[Tailoring]|h|r", link)
+            assert(link == "|cffffd000|Htrade:3908:75:155:1234:D|h[Tailoring]|h|r", link)
             assert(GetCraftListLink() == nil and IsTradeSkillLinked() == false)
+        "#,
+            )
+            .unwrap();
+        // A line no slot holds links at 0/0.
+        script.set_skills(SkillsState::default());
+        script
+            .run(
+                r#"
+            local link = GetTradeSkillListLink()
+            assert(link == "|cffffd000|Htrade:3908:0:0:1234:D|h[Tailoring]|h|r", link)
         "#,
             )
             .unwrap();
