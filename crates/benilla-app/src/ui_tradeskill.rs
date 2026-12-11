@@ -46,6 +46,10 @@ pub(crate) struct TradeSkillOpen {
     pub(crate) line: Option<u32>,
     /// The book a profession link shows in place of the player's own; a stock client has none.
     pub(crate) linked: Option<LinkedBook>,
+    /// The profession spell last cast at the window, or the link's opener: what the pfUI
+    /// extension's link names (ClassicAPI's `Window.cpp`, 3.3.5's `m_spellID`).
+    #[cfg(feature = "pfui")]
+    pub(crate) opener: u32,
 }
 
 /// Another player's book a profession link (`|Htrade:…|h`, the pfUI extension's ClassicAPI links)
@@ -749,6 +753,22 @@ impl crate::script_calls::live::LiveFamily for TradeSkillLive<'_, '_> {
                 reads.recipe_of(q.0, line?, linked, false, clock)
             })
             || ask.answer(|_: &TradeSkillLineQuery| Some(reads.line_now(line.unwrap_or(0), linked)))
+            || self.answer_opener(ask)
+    }
+}
+
+impl TradeSkillLive<'_, '_> {
+    /// The pfUI extension's opener of the open window ([`TradeSkillOpen::opener`]), 0 while closed.
+    #[cfg(feature = "pfui")]
+    fn answer_opener(&self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::professions::TradeSkillOpenerQuery;
+        let open = &*self.open;
+        ask.answer(|_: &TradeSkillOpenerQuery| Some(open.line.map_or(0, |_| open.opener)))
+    }
+
+    #[cfg(not(feature = "pfui"))]
+    fn answer_opener(&self, _: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        false
     }
 }
 
@@ -887,12 +907,27 @@ impl TradeSkillSteps<'_, '_> {
             };
             // The player's own opener while a link shows opens the player's list, not closing.
             self.drop_link(script, craft_type);
+            #[cfg(feature = "pfui")]
+            self.set_opener(craft_type, spell_id);
             raised |= match craft_type {
                 0 => self.toggle_trade_skill(script, line),
                 _ => self.toggle_craft(script, line, craft_type),
             };
         }
         raised
+    }
+
+    /// The spell that opens the window of `craft_type` now, cast or linked: every cast sets it,
+    /// the one that closes too (ClassicAPI's `Window.cpp` `Cast`).
+    #[cfg(feature = "pfui")]
+    fn set_opener(&mut self, craft_type: u32, spell_id: u32) {
+        if craft_type == 0 {
+            if let Some(open) = self.open.as_deref_mut() {
+                open.opener = spell_id;
+            }
+        } else if let Some(open) = self.craft_open.as_deref_mut() {
+            open.opener = spell_id;
+        }
     }
 
     /// A link the window of `craft_type` shows, dropped, the window marked closed so that the
@@ -953,6 +988,7 @@ impl TradeSkillSteps<'_, '_> {
             craft_type != 0,
             Some(guid),
         );
+        self.set_opener(craft_type, opener);
         match craft_type {
             0 => self.toggle_trade_skill(script, line),
             _ => self.toggle_craft(script, line, craft_type),
