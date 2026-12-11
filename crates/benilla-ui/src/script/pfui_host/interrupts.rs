@@ -1,99 +1,81 @@
-//! ClassicAPI's `notInterruptible`: whether none of the interrupts and silences the player knows
-//! can stop a cast, by the spell's own data and the caster's immunity auras, as ClassicAPI
-//! decides it: an interrupt or a silence stops a cast whose `PreventionType` is silence
-//! (`Spell::EffectInterruptCast`, `Aura::HandleAuraModSilence`), unless an immunity aura of the
-//! caster blocks it (`Unit::IsImmuneToSpell`, `Unit::IsImmuneToSpellEffect`). The server's
-//! interrupt effect also tests the cast's interrupt flags, but in its own spell table, which a
-//! server can patch apart from the client's `Spell.dbc` (ClassicAPI a16b990: stock 1.12's
-//! Healing Ward lacks the bit that Turtle's and the server's carry), so the flags are not read.
-//! A creature's own immunities are server data the client never sees, so such a cast reads
-//! interruptible.
+//! ClassicAPI's `notInterruptible`, relative to the local player: whether none of the interrupts
+//! and silences the player knows can stop a cast. The player's capability is two school masks,
+//! one for spells with an interrupt effect and one for spells applying a silence aura; with both
+//! empty the value is never reported. A cast whose `PreventionType` is not silence cannot be
+//! stopped; otherwise the caster's immunity auras strip the masks, and the cast reads not
+//! interruptible when nothing is left. Interrupt flags are not read: the server tests its own
+//! spell table, which may differ from the client's `Spell.dbc` (stock 1.12's Healing Ward). A
+//! creature's own immunities are server data the client never sees, so such a cast reads
+//! interruptible. Follows ClassicAPI's `spell/Interruptible.cpp`.
 
 use super::auras::Aura;
 use super::casts::Cast;
 use mlua::Lua;
 
-/// One known way to stop a cast: a spell's interrupt effect or silence aura, and the facts of
-/// that spell an immunity is checked against.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Stopper {
-    /// `true` for a silence aura (`SPELL_AURA_MOD_SILENCE`), `false` for an interrupt effect.
-    pub silence: bool,
-    /// `1 << School`.
-    pub school_mask: u32,
-    pub mechanic: u32,
-    pub dispel: u32,
-    /// The effect's own type, applied aura and mechanic.
-    pub effect: u32,
-    pub effect_aura: u32,
-    pub effect_mechanic: u32,
-    /// The spell passes school immunities (`SPELL_ATTR_UNAFFECTED_BY_INVULNERABILITY`,
-    /// `SPELL_ATTR_EX_DISPEL_AURAS_ON_IMMUNITY`, `SPELL_ATTR_EX2_NO_SCHOOL_IMMUNITIES`).
-    pub ignores_school_immunity: bool,
+const SPELL_EFFECT_INTERRUPT_CAST: i32 = 68;
+const SPELL_AURA_MOD_SILENCE: i32 = 27;
+const MECHANIC_SILENCE: i32 = 9;
+const MECHANIC_INTERRUPT: i32 = 26;
+
+/// The schools (`1 << School`) of what the player can stop a cast with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capability {
+    /// Schools of the known spells with an interrupt effect.
+    pub interrupt: u32,
+    /// Schools of the known spells applying a silence aura.
+    pub silence: u32,
 }
 
-/// One immunity effect of an aura: its aura type (37 effect, 38 state, 39 school, 41 dispel,
-/// 77 mechanic, 147 mechanic mask) and misc value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Capability {
+    fn any(self) -> bool {
+        self.interrupt | self.silence != 0
+    }
+}
+
+/// One immunity effect of an aura: its aura type (37 effect, 38 state, 39 school, 77 mechanic)
+/// and misc value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Immunity {
     pub aura: u32,
     pub misc: i32,
-    /// `SPELL_ATTR_EX_IMMUNITY_TO_HOSTILE_AND_FRIENDLY_EFFECTS`: it blocks a hostile spell even
-    /// from a hostile aura (Banish).
-    pub both_polarities: bool,
 }
 
-#[derive(Default)]
-struct Stoppers(Vec<Stopper>);
-
-/// Replace the ways the player knows to stop a cast.
-pub fn set_stoppers(lua: &Lua, stoppers: Vec<Stopper>) {
-    lua.set_app_data(Stoppers(stoppers));
+/// Replace the player's capability.
+pub fn set_capability(lua: &Lua, capability: Capability) {
+    lua.set_app_data(capability);
 }
 
-fn blocks(immunity: &Immunity, helpful: bool, stopper: &Stopper) -> bool {
-    // The server compares the polarities of the immunity's spell and the stopper, which is
-    // always hostile; the aura's slot polarity stands for the first.
-    if !(helpful || immunity.both_polarities) {
-        return false;
-    }
-    let misc = immunity.misc as u32;
-    let mechanic_bit = |mechanic: u32| mechanic != 0 && misc & (1 << (mechanic - 1)) != 0;
-    match immunity.aura {
-        39 => !stopper.ignores_school_immunity && misc & stopper.school_mask != 0,
-        41 => misc == stopper.dispel,
-        77 => {
-            (stopper.mechanic != 0 && misc == stopper.mechanic)
-                || (stopper.effect_mechanic != 0 && misc == stopper.effect_mechanic)
+/// `capability` less what a caster wearing `auras` is immune to.
+pub fn strip(mut capability: Capability, auras: &[Aura]) -> Capability {
+    for immunity in auras.iter().flat_map(|aura| &aura.immunities) {
+        if !capability.any() {
+            break;
         }
-        147 => mechanic_bit(stopper.mechanic) || mechanic_bit(stopper.effect_mechanic),
-        37 => misc == stopper.effect,
-        38 => stopper.effect_aura != 0 && misc == stopper.effect_aura,
-        _ => false,
+        match (immunity.aura, immunity.misc) {
+            (37, SPELL_EFFECT_INTERRUPT_CAST) => capability.interrupt = 0,
+            (38, SPELL_AURA_MOD_SILENCE) => capability.silence = 0,
+            (39, schools) => {
+                capability.interrupt &= !(schools as u32);
+                capability.silence &= !(schools as u32);
+            }
+            (77, MECHANIC_INTERRUPT) => capability.interrupt = 0,
+            (77, MECHANIC_SILENCE) => capability.silence = 0,
+            _ => {}
+        }
     }
-}
-
-/// Whether `stopper` stops `cast` on a caster wearing `auras`.
-pub fn stops(stopper: &Stopper, cast: &Cast, auras: &[Aura]) -> bool {
-    cast.silenceable
-        && !auras.iter().any(|aura| {
-            aura.immunities
-                .iter()
-                .any(|immunity| blocks(immunity, aura.state.helpful, stopper))
-        })
+    capability
 }
 
 /// `notInterruptible` of `cast` on `caster`: `false` when the player knows no way to stop a cast.
 pub fn not_interruptible(lua: &Lua, caster: u64, cast: &Cast) -> bool {
-    let Some(stoppers) = lua.app_data_ref::<Stoppers>() else {
+    let Some(capability) = lua.app_data_ref::<Capability>().map(|c| *c) else {
         return false;
     };
-    if stoppers.0.is_empty() {
+    if !capability.any() {
         return false;
     }
-    let auras = super::auras::of_guid(lua, caster);
-    !stoppers
-        .0
-        .iter()
-        .any(|stopper| stops(stopper, cast, &auras))
+    if !cast.silenceable {
+        return true;
+    }
+    !strip(capability, &super::auras::of_guid(lua, caster)).any()
 }

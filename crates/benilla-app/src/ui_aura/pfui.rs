@@ -142,7 +142,7 @@ fn project(slot: u8, flags: u8, state: &AuraState, catalog: Option<&SpellCatalog
             .effects
             .iter()
             .any(|effect| matches!(effect, 6 | 27 | 35));
-        immunities = crate::pfui::interrupts::immunities(spell, active);
+        immunities = crate::pfui::interrupts::immunities(spell);
         crowd_control = !state.helpful
             && (control_effect
                 || mechanic(spell.mechanic)
