@@ -780,6 +780,16 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .get::<mlua::Function>("forbidLayer")?
         .call::<()>(())?;
     mirror(lua)?;
+    // The events ClassicAPI and Nampower reserve in the engine's event table, which
+    // `C_EventUtils.IsEventValid` looks names up in, read off the layer's state table.
+    let reserved = lua.create_table()?;
+    for row in include_str!("../SURFACE.tsv").lines() {
+        let mut fields = row.split('\t');
+        if let (Some("event" | "np-event"), Some(name)) = (fields.next(), fields.next()) {
+            reserved.raw_set(name, true)?;
+        }
+    }
+    lua.set_named_registry_value(benilla_ui::script::pfui_host::RESERVED_EVENTS, reserved)?;
     lua.set_named_registry_value(INSTALLED, true)
 }
 

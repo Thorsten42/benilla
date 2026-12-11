@@ -19,11 +19,7 @@ use mlua::{Lua, MultiValue, Value};
 /// caller raises with no position, as the DLL's C function does.
 pub const ADDON_RECORD: &str = "benilla.pfui.addon_record";
 
-/// 1.12 Lua's `luaL_argerror` text (`bad argument #%d to `%s' (%s)`), as a C function raises it:
-/// `luaL_where` adds no position for a C frame.
-fn arg_error(slot: u32, function: &str, message: &str) -> String {
-    format!("bad argument #{slot} to `{function}' ({message})")
-}
+use super::arg_error;
 
 fn refused(lua: &Lua, message: &str) -> mlua::Result<MultiValue> {
     Ok(MultiValue::from_vec(vec![
