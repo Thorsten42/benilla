@@ -1575,6 +1575,13 @@ fn override_bindings_stand_in_front_of_the_saved_ones() {
         .unwrap();
     assert_eq!(key_of(&script, "1").as_deref(), Some("ACTIONBUTTON1"));
     assert_eq!(key_of(&script, "2"), None);
+    // A press tries 4.3.4's reduced keys; a command the table lacks is passed over.
+    script
+        .run(
+            r#"assert(GetBindingByKey("ALT-SHIFT-1") == "ACTIONBUTTON1" and GetBindingByKey("CTRL-1") == "ACTIONBUTTON1")
+        assert(select('#', GetBindingByKey("2")) == 0 and not pcall(GetBindingByKey, nil))"#,
+        )
+        .unwrap();
     script
         .run(
             r#"assert(not pcall(SetOverrideBinding, nil, false, "1", "JUMP"))
