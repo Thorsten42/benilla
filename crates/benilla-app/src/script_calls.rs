@@ -1571,6 +1571,34 @@ impl CallHost for ScriptCallHost<'_, '_> {
                     crate::pfui::clicks::commit_ground_ladder(&mut cast.ladder, spell, point);
                 }
             }
+            // An item at a unit: a ground-target use lands at its feet when asked, else its reticle
+            // stays up (`Spell::Placement::FinishAtUnit`).
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::ItemAtUnit {
+                    guid,
+                    unit,
+                    place_ground,
+                },
+            ) => {
+                if place_ground {
+                    appliers.cursor().stop_targeting();
+                }
+                if let Some(open) = appliers.item_use().pfui_use_item(script, guid, Some(unit)) {
+                    tail = appliers.loot().open_item(script, open);
+                }
+                if place_ground {
+                    let mut cast = appliers.cast();
+                    let point = cast
+                        .targeting
+                        .pfui_context(unit)
+                        .and_then(|ctx| ctx.range.target_pos)
+                        .map(benilla_assets::coords::bevy_to_wow);
+                    if let (Some(spell), Some(point)) = (cast.ladder.ground.spell(), point) {
+                        crate::pfui::clicks::commit_ground_ladder(&mut cast.ladder, spell, point);
+                    }
+                }
+            }
             // A profession link clicked in chat: its window shows the linker's book.
             #[cfg(feature = "pfui")]
             ScriptCall::PfuiClick(

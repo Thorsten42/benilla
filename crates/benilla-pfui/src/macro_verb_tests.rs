@@ -127,9 +127,10 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
         calls[5..],
         [
             ScriptCall::PfuiClick(ClickAction::StopAttack),
-            ScriptCall::PfuiClick(ClickAction::Item {
+            ScriptCall::PfuiClick(ClickAction::ItemAtUnit {
                 guid: 0x4000000000000001,
-                target: Some(4),
+                unit: 4,
+                place_ground: true,
             }),
         ]
     );
