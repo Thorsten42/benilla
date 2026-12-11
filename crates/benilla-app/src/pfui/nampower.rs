@@ -1,4 +1,10 @@
-//! Project observed server packets into Nampower's documented pfUI event ABI.
+//! Nampower's spell, aura, heal and swing events (`spellevents.cpp`, `spellchannel.cpp`,
+//! `autoattack.cpp`, `auras.cpp`), projected from the packets the client receives. Follows
+//! Nampower v4.6.1.
+// Deviation: SPELL_START's item is always 0 and neither START nor GO carries its corpse target's
+// owner (the 9th and 8th argument): the event decoder keeps no item guid for a start and no corpse
+// target, and only NampowerSettings' debug print reads them. AUTO_ATTACK's sub-damage count is nil,
+// the decoder sums the blocks without keeping their number.
 
 use super::casts::duration;
 use crate::net::NetHandlerApp;
@@ -107,7 +113,7 @@ fn feed(
     objects: crate::net::Objects,
     mods: Res<crate::spell::SpellModifiers>,
     cooldowns: Option<Res<crate::spell::Cooldowns>>,
-    mut channel: Local<crate::ui_script::VmMemo<Option<(u32, u64)>>>,
+    mut channel: Local<crate::ui_script::VmMemo<Option<u32>>>,
 ) {
     let Some(script) = script else {
         events.0.clear();
@@ -132,6 +138,7 @@ fn feed(
                 api::target(lua, caster, target.unwrap_or(0));
                 let def = spells.as_ref().and_then(|s| s.catalog.get(spell_id));
                 let channel = def.is_some_and(|s| s.attributes_ex & 0x44 != 0);
+                let auto_repeat = def.is_some_and(|s| s.auto_repeat());
                 let duration = spells.as_ref().zip(def).map_or(0, |(s, d)| {
                     duration(
                         s,
@@ -155,11 +162,16 @@ fn feed(
                         guid(target.unwrap_or(0)),
                         int(cast_flags),
                         int(cast_time_ms),
-                        int(if channel { duration.max(0) } else { 0 }),
-                        int(if channel {
-                            1
-                        } else if def.is_some_and(|s| s.auto_repeat()) {
+                        int(if channel && !auto_repeat {
+                            duration.max(0)
+                        } else {
+                            0
+                        }),
+                        // Auto-repeat first, then channeled (`TriggerSpellStartEvent`).
+                        int(if auto_repeat {
                             2
+                        } else if channel {
+                            1
                         } else {
                             0
                         }),
@@ -212,15 +224,15 @@ fn feed(
                         (caster == me).then_some(&*mods),
                     );
                     for i in 0..3 {
-                        if !matches!(def.effects[i], 6 | 35 | 65 | 119 | 128 | 129) {
+                        if !AURA_EFFECTS.contains(&def.effects[i]) {
                             continue;
                         }
-                        let targets = if def.effect_implicit_target_a[i] == 1 {
-                            vec![caster]
-                        } else {
-                            hits.clone()
-                        };
-                        for target in targets.into_iter().collect::<HashSet<_>>() {
+                        for target in aura_cast_targets(
+                            caster,
+                            &hits,
+                            def.effect_implicit_target_a[i],
+                            def.effect_implicit_target_b[i],
+                        ) {
                             let cap = objects.object(target).map_or(0, |store| {
                                 let buffs = store.unit_auras().filter(|a| a.slot < 32).count();
                                 let debuffs = store.unit_auras().filter(|a| a.slot >= 32).count();
@@ -229,7 +241,7 @@ fn feed(
                             api::fire(
                                 lua,
                                 Some("NP_EnableAuraCastEvents"),
-                                if target == me {
+                                if target == me && me != 0 {
                                     "AURA_CAST_ON_SELF"
                                 } else {
                                     "AURA_CAST_ON_OTHER"
@@ -237,7 +249,7 @@ fn feed(
                                 vec![
                                     int(spell_id),
                                     guid(caster),
-                                    guid(target),
+                                    if target == 0 { V::Nil } else { guid(target) },
                                     int(def.effects[i]),
                                     int(def.effect_apply_aura[i]),
                                     int(def.effect_amplitude[i]),
@@ -278,12 +290,9 @@ fn feed(
                             }
                         });
                     super::spell_queue::reject(&script, spell_id, reason.unwrap_or(0), cooldown);
-                    api::fire(
-                        lua,
-                        None,
-                        "SPELL_FAILED_SELF",
-                        vec![int(spell_id), int(reason.unwrap_or(0)), int(1)],
-                    );
+                    if let Some(args) = failed_self(spell_id, reason.unwrap_or(0), true) {
+                        api::fire(lua, None, "SPELL_FAILED_SELF", args);
+                    }
                 }
             }
             SessionEvent::SpellFailedOther { caster, spell_id } => api::fire(
@@ -306,12 +315,20 @@ fn feed(
                 spell_id,
                 duration_ms,
             } => {
+                // The player's target (`UnitGetTargetGuid`); the channel object comes later.
                 let target = objects
                     .object(me)
-                    .and_then(|s| s.unit_channel_object())
+                    .and_then(|s| s.unit_target())
                     .unwrap_or(0);
                 api::target(lua, me, target);
-                *channel = (duration_ms > 0).then_some((spell_id, target));
+                // A far-sight channel (mind control and its kin) keeps no channel state, so its
+                // updates name spell 0.
+                let far_sight = spells
+                    .as_ref()
+                    .and_then(|s| s.catalog.get(spell_id))
+                    .is_none_or(|d| d.attributes_ex & SPELL_ATTR_EX_TOGGLE_FARSIGHT != 0)
+                    || matches!(spell_id, 19832 | 23014 | 13180);
+                *channel = (duration_ms > 0 && !far_sight).then_some(spell_id);
                 api::fire(
                     lua,
                     None,
@@ -320,13 +337,16 @@ fn feed(
                 );
             }
             SessionEvent::ChannelUpdate { remaining_ms } => {
-                // Stock has already torn down a completed channel by the time this feed runs.
-                let (spell, target) = channel.unwrap_or((0, 0));
+                // The engine's channel target as it stands (`ChannelTargetGuid`).
+                let target = objects
+                    .object(me)
+                    .and_then(|s| s.unit_channel_object())
+                    .unwrap_or(0);
                 api::fire(
                     lua,
                     None,
                     "SPELL_CHANNEL_UPDATE",
-                    vec![int(spell), guid(target), int(remaining_ms)],
+                    vec![int(channel.unwrap_or(0)), guid(target), int(remaining_ms)],
                 );
                 if remaining_ms == 0 {
                     *channel = None;
@@ -339,10 +359,11 @@ fn feed(
                     .map_or(0, |a| a.spell_id);
                 // A negative span is no duration (`ui_aura::AuraDurations::set`), 0 to the extension.
                 api::update_duration(lua, slot, spell, u32::try_from(remaining_ms).unwrap_or(0));
-                let expiration = if remaining_ms == 0 {
-                    0.0
+                // `GetWowTimeMs()` plus the span, 0 for none or a negative one.
+                let expiration = if remaining_ms > 0 {
+                    ((api::now(lua) * 1000.0) as i64 + i64::from(remaining_ms)) & 0xFFFF_FFFF
                 } else {
-                    api::now(lua) * 1000.0 + f64::from(remaining_ms)
+                    0
                 };
                 api::fire(
                     lua,
@@ -352,12 +373,7 @@ fn feed(
                     } else {
                         "DEBUFF_UPDATE_DURATION_SELF"
                     },
-                    vec![
-                        int(slot),
-                        int(remaining_ms),
-                        V::Number(expiration),
-                        int(spell),
-                    ],
+                    vec![int(slot), int(remaining_ms), int(expiration), int(spell)],
                 );
             }
             SessionEvent::SpellHealLog(h) => heal(
@@ -401,6 +417,46 @@ fn feed(
             _ => (),
         }
     }
+}
+
+/// The aura effects `doesSpellApplyAura` knows: APPLY_AURA and the area auras (party, pet, friend,
+/// enemy, raid).
+const AURA_EFFECTS: [u32; 6] = [6, 35, 119, 128, 129, 132];
+const SPELL_ATTR_EX_TOGGLE_FARSIGHT: u32 = 0x2000;
+const TARGET_NONE: u32 = 0;
+const TARGET_UNIT_CASTER: u32 = 1;
+
+/// `TriggerAuraCastEvent`'s targets for one effect: the caster for a caster target; one event with
+/// no target (0) when nothing was hit or the effect names none; the first hit for a single-unit
+/// target; every hit but the caster for an enemy area; else every hit.
+fn aura_cast_targets(caster: u64, hits: &[u64], a: u32, b: u32) -> Vec<u64> {
+    let single = (2..=6).contains(&a) || (11..=14).contains(&a) || matches!(a, 21 | 25 | 27);
+    let enemy_area = |t: u32| matches!(t, 15 | 16 | 24 | 28 | 36 | 54);
+    if a == TARGET_UNIT_CASTER {
+        vec![caster]
+    } else if hits.is_empty() || a == TARGET_NONE {
+        vec![0]
+    } else if single {
+        vec![hits[0]]
+    } else if enemy_area(a) || enemy_area(b) {
+        hits.iter().copied().filter(|t| *t != caster).collect()
+    } else {
+        hits.to_vec()
+    }
+}
+
+/// `Spell_C_SpellFailedHook`'s SPELL_FAILED_SELF arguments, `None` for what it leaves out: a fake
+/// failure (DONT_REPORT), Auto Shot's, and Arcane Surge's CANT_DO_THAT_YET after each success.
+pub(crate) fn failed_self(spell_id: u32, reason: u8, by_server: bool) -> Option<Vec<V>> {
+    const CANT_DO_THAT_YET: u8 = 0x12;
+    const DONT_REPORT: u8 = 0x17;
+    if reason == DONT_REPORT
+        || spell_id == 75
+        || (reason == CANT_DO_THAT_YET && (51933..=51936).contains(&spell_id))
+    {
+        return None;
+    }
+    Some(vec![int(spell_id), int(reason), int(i64::from(by_server))])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -492,4 +548,36 @@ fn aura_edges(
         );
     }
     api::retain_units(script.lua(), &present);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `TriggerAuraCastEvent`'s target rules: the caster for TARGET_UNIT_CASTER, one nil-target
+    /// event with no hits, the first hit for a single-unit target, every hit but the caster for an
+    /// enemy area (either implicit target), every hit otherwise.
+    #[test]
+    fn aura_cast_targets_follow_nampowers_rules() {
+        assert_eq!(aura_cast_targets(1, &[5, 6], 1, 0), vec![1]);
+        assert_eq!(aura_cast_targets(1, &[], 6, 0), vec![0]);
+        assert_eq!(aura_cast_targets(1, &[5], 0, 0), vec![0]);
+        assert_eq!(aura_cast_targets(1, &[5, 6], 25, 0), vec![5]);
+        assert_eq!(aura_cast_targets(1, &[1, 5, 6], 22, 15), vec![5, 6]);
+        assert_eq!(aura_cast_targets(1, &[1, 5], 20, 0), vec![1, 5]);
+        assert!(!AURA_EFFECTS.contains(&65), "65 is Health Funnel in 1.12");
+    }
+
+    /// SPELL_FAILED_SELF leaves out DONT_REPORT, Auto Shot and Arcane Surge's CANT_DO_THAT_YET.
+    #[test]
+    fn failed_self_drops_what_nampower_ignores() {
+        assert!(failed_self(133, 0x17, true).is_none());
+        assert!(failed_self(75, 0x0c, true).is_none());
+        assert!(failed_self(51934, 0x12, false).is_none());
+        assert!(failed_self(51934, 0x0c, false).is_some());
+        assert!(matches!(
+            failed_self(133, 0x0c, false).as_deref(),
+            Some([V::Int(133), V::Int(12), V::Int(0)])
+        ));
+    }
 }
