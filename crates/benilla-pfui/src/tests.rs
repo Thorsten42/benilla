@@ -724,8 +724,8 @@ fn cursor_info_reads_real_pickups_without_replacing_stock_cursor_state() {
       ClearCursor(); assert(GetCursorInfo()==nil and not CursorHasItem())
       local macro=C_Macro.CreateMacro('Probe','INV_Sword','/say test',false)
       PickupMacro(macro)
-      local kind,id=GetCursorInfo(); assert(kind=='macro' and id==macro)
-      ClearCursor(); DeleteMacro(macro)
+      local kind,id=GetCursorInfo(); assert(kind=='macro' and id==macro and CursorHasMacro())
+      ClearCursor(); assert(not CursorHasMacro()); DeleteMacro(macro)
       assert(INVSLOTS_EQUIPABLE_IN_COMBAT[16] and INVSLOTS_EQUIPABLE_IN_COMBAT[17] and INVSLOTS_EQUIPABLE_IN_COMBAT[18])
       assert(not INVSLOTS_EQUIPABLE_IN_COMBAT[5] and HEARTHSTONE_ITEM_ID==6948)
     "#).unwrap();
