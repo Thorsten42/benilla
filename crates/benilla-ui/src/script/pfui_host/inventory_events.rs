@@ -91,5 +91,7 @@ pub(super) fn dispatch(lua: &Lua) {
     }
     if bags {
         super::super::fire_pfui_event(lua, "BAG_UPDATE_DELAYED", vec![]);
+        // `C_NewItems`' bag-change subscriber, after the event.
+        super::new_items::resolve(lua);
     }
 }

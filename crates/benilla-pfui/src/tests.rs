@@ -2941,63 +2941,120 @@ fn spell_known_checks_the_visible_book_and_marker_queries_use_live_units() {
 }
 
 #[test]
-fn new_items_exclude_login_inventory_and_follow_guids_across_sorting() {
+fn new_items_come_from_item_pushes_and_stay_until_removed() {
     use benilla_ui::script::{
-        pfui_host::items::{self, Instance},
-        UnitGuids,
+        pfui_host::items::{self, new_items, Instance},
+        ScriptValue, UnitGuids,
     };
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
         player: 3,
         ..Default::default()
     });
-    let item = |guid| Instance {
+    let item = |guid, item_id, count| Instance {
         guid,
-        item_id: 38,
-        count: 1,
-        uses: 1,
+        item_id,
+        count,
+        uses: count,
         bound: false,
         name: None,
     };
+    // A frame whose bags changed: the layer's BAG_UPDATE_DELAYED, then the resolve.
+    let settle = |script: &mut benilla_ui::script::UiScript, slots: Vec<((i64, u32), Instance)>| {
+        items::set_instances(script.lua(), slots);
+        items::observe_equipment_guids(script.lua(), [0; 19]);
+        script.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]);
+        items::dispatch_inventory_events(script.lua());
+    };
     script.run("newEvents=0; local f=CreateFrame('Frame'); f:RegisterEvent('BAG_NEW_ITEMS_UPDATED'); f:SetScript('OnEvent',function() newEvents=newEvents+1 end)").unwrap();
-    items::set_instances(script.lua(), [((0, 1), item(101))]);
-    script.tick(2.);
-    items::set_instances(script.lua(), [((0, 1), item(101)), ((0, 2), item(102))]);
+    // The login's inventory: no push, nothing new.
+    settle(&mut script, vec![((0, 1), item(101, 38, 1))]);
     script
-        .run("assert(newEvents==1 and not C_NewItems.IsNewItem(0,1) and C_NewItems.IsNewItem(0,2))")
+        .run("assert(newEvents==0 and not C_NewItems.IsNewItem(0,1))")
         .unwrap();
-    items::set_instances(
-        script.lua(),
-        [
-            ((0, 1), item(102)),
-            ((0, 2), item(101)),
-            ((-1, 1), item(103)),
-        ],
-    );
-    script.run("assert(newEvents==1 and C_NewItems.IsNewItem(0,1) and not C_NewItems.IsNewItem(-1,1)); C_NewItems.RemoveNewItem(0,1); assert(newEvents==2)").unwrap();
-    items::set_instances(script.lua(), [((0, 1), item(101)), ((0, 2), item(102))]);
-    script.run("assert(not C_NewItems.IsNewItem(0,2) and not C_NewItems.IsNewItem(nil,'bad')); C_NewItems.ClearAll(); assert(newEvents==2)").unwrap();
-    items::set_instances(
-        script.lua(),
-        [
-            ((0, 1), item(101)),
-            ((0, 2), item(102)),
-            ((0, 3), item(104)),
-        ],
-    );
+    // A push to backpack slot 24 waits for its item, then flags it.
+    new_items::push(script.lua(), 3, 255, 24, 40);
+    settle(&mut script, vec![((0, 1), item(101, 38, 1))]);
+    script.run("assert(newEvents==0)").unwrap();
+    let mut bags = vec![((0, 1), item(101, 38, 1)), ((0, 2), item(102, 40, 1))];
+    settle(&mut script, bags.clone());
     script
-        .run("assert(newEvents==3 and C_NewItems.IsNewItem(0,3))")
+        .run("assert(newEvents==1 and C_NewItems.IsNewItem(0,2) and C_NewItems.IsNewItem('0','2'))")
         .unwrap();
-    items::set_instances(script.lua(), [((0, 1), item(101)), ((0, 2), item(102))]);
+    // A push of an item already new adds it again, and fires again.
+    new_items::push(script.lua(), 3, 255, 24, 40);
+    settle(&mut script, bags.clone());
+    script.run("assert(newEvents==2)").unwrap();
+    // Another item in the pushed slot resolves the push unflagged; a member's push is no push.
+    new_items::push(script.lua(), 3, 255, 25, 41);
+    new_items::push(script.lua(), 9, 255, 26, 42);
+    bags.push(((0, 3), item(103, 99, 1)));
+    bags.push(((0, 4), item(104, 42, 1)));
+    settle(&mut script, bags.clone());
     script
-        .run("assert(newEvents==4 and not C_NewItems.IsNewItem(0,3))")
+        .run("assert(newEvents==2 and not C_NewItems.IsNewItem(0,3) and not C_NewItems.IsNewItem(0,4))")
+        .unwrap();
+    // A push onto stacks flags the stack whose count went up.
+    bags.push(((0, 5), item(105, 50, 5)));
+    settle(&mut script, bags.clone());
+    new_items::push(script.lua(), 3, 255, u32::MAX, 50);
+    settle(&mut script, bags.clone());
+    script.run("assert(newEvents==2)").unwrap();
+    bags.pop();
+    bags.push(((0, 5), item(105, 50, 7)));
+    settle(&mut script, bags.clone());
+    script
+        .run("assert(newEvents==3 and C_NewItems.IsNewItem(0,5))")
+        .unwrap();
+    // The flag follows the GUID anywhere, and leaving the bags or another character keeps it.
+    settle(&mut script, vec![((-1, 1), item(102, 40, 1))]);
+    script
+        .run("assert(C_NewItems.IsNewItem(-1,1) and not C_NewItems.IsNewItem(-1,0))")
         .unwrap();
     script.set_unit_guids(&UnitGuids {
         player: 4,
         ..Default::default()
     });
-    items::set_instances(script.lua(), [((0, 1), item(105))]);
-    script.run("assert(not C_NewItems.IsNewItem(0,1))").unwrap();
+    settle(&mut script, bags.clone());
+    script
+        .run("assert(C_NewItems.IsNewItem(0,2) and C_NewItems.IsNewItem(0,5))")
+        .unwrap();
+    // Removals fire nothing.
+    script
+        .run("C_NewItems.RemoveNewItem(0,2); assert(not C_NewItems.IsNewItem(0,2) and C_NewItems.IsNewItem(0,5)); C_NewItems.ClearAll(); assert(newEvents==3 and not C_NewItems.IsNewItem(0,5))")
+        .unwrap();
+    // The usage errors.
+    script
+        .run(r#"
+        local ok, err = pcall(C_NewItems.IsNewItem, nil, 1)
+        assert(not ok and err:find("Usage: local isNew = C_NewItems.IsNewItem%(containerIndex, slotIndex%)"), err)
+        ok, err = pcall(C_NewItems.RemoveNewItem, 0, -1)
+        assert(not ok and err:find("Usage: C_NewItems.RemoveNewItem%(containerIndex, slotIndex%)"), err)
+    "#)
+        .unwrap();
+    // Every add fires, an item already new included, while the set holds fewer than 50.
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        ..Default::default()
+    });
+    let mut many = Vec::new();
+    for slot in (39..=62).chain(81..=112) {
+        let guid = 1000 + u64::from(slot);
+        new_items::push(script.lua(), 3, 255, slot, 77);
+        let place = if slot <= 62 {
+            (-1, slot - 38)
+        } else {
+            (-2, slot - 80)
+        };
+        many.push((place, item(guid, 77, 1)));
+    }
+    settle(&mut script, many.clone());
+    script.run("assert(newEvents==53, newEvents)").unwrap();
+    new_items::push(script.lua(), 3, 255, 39, 77);
+    settle(&mut script, many);
+    script
+        .run("assert(newEvents==53, 'a full set adds nothing')")
+        .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 

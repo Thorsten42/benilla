@@ -10,7 +10,7 @@ use std::collections::HashMap;
 mod equipment;
 
 #[path = "new_items.rs"]
-mod new_items;
+pub mod new_items;
 
 #[path = "inventory_events.rs"]
 mod events;
@@ -94,6 +94,7 @@ pub(super) struct Extras {
 }
 
 /// One real inventory object, including bank objects received at login.
+#[derive(Clone)]
 pub struct Instance {
     pub guid: u64,
     pub item_id: u32,
@@ -132,7 +133,6 @@ pub fn set_instances(lua: &Lua, slots: impl IntoIterator<Item = ((i64, u32), Ins
         extras.instances.clear();
         extras.instances.extend(slots);
     }
-    new_items::update(lua);
 }
 
 /// Publish an item template's first on-use (trigger 0) spell, which `GetItemSpell` answers.
