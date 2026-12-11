@@ -3347,15 +3347,27 @@ fn equipment_buttons_drag_swap_and_follow_set_edits_without_virtual_wire_actions
       api.PickupEquipmentSet(one)
       local kind,name=GetCursorInfo(); assert(kind=='equipmentset' and name=='First' and select('#',GetCursorInfo())==2)
       assert(not CursorHasItem() and not CursorHasSpell())
+      assert(#transitions==0, 'the diff runs on the world tick')
+    "#).unwrap();
+    script.tick(0.1);
+    script
+        .run(
+            r#"
+      assert(#transitions==1)
       assert(PlaceAction(1) and HasAction(1))
       assert(GetActionInfo(1)=='equipmentset' and GetActionText(1)=='First')
       assert(GetActionTexture(1)=='Interface\\Icons\\INV_Shirt_01')
-      ClearCursor()
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
+    script.tick(0.1);
+    script.run("ClearCursor()").unwrap();
     assert_eq!(script.take_action_sets(), [(1, 0)]);
     script.tick(0.1);
+    script.run("PickupSpell(1,'spell'); ClearCursor()").unwrap();
+    script.tick(0.1);
     script.run(r#"
-      assert(#transitions==3)
+      assert(#transitions==3, 'a change undone within one frame raises nothing')
       assert(transitions[1].n==4 and transitions[1][1]==nil and transitions[1][2]==12 and transitions[1][3]==0)
       assert(transitions[2][2]==3 and transitions[2][3]==12 and transitions[2][4]==one)
       assert(transitions[3][1]==1 and transitions[3][2]==0 and transitions[3][3]==3 and transitions[3][4]==133)
