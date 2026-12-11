@@ -4,10 +4,12 @@
 //! layout gives that character the texture's width and quad instead of a glyph.
 //!
 //! The grammar is the later clients'
-//! `|Tpath:size1:size2:xoff:yoff:texW:texH:left:right:top:bottom:r:g:b|t`, and the behaviour is the
-//! one ClassicAPI documents for the 1.12 client it patches: widths, heights and wraps count the
-//! icon, a tall icon grows its line, an EditBox shows the markup raw, and text another player
-//! typed draws no art.
+//! `|Tpath:height:width:xoff:yoff:texW:texH:left:right:top:bottom:r:g:b|t`, with the size, gap and
+//! seat rules ClassicAPI ports from 4.3.4: widths, heights and wraps count the icon, a tall icon
+//! grows its line, an EditBox shows the markup raw (written in the layer), and a chat line's
+//! escapes show as the text sent.
+//!
+//! Follows ClassicAPI's `text/InlineTexture.cpp` and `chat/IconFilter.cpp`.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -24,8 +26,8 @@ use super::markup::ColorRun;
 const FIRST: u32 = 0xF_0000;
 const LAST: u32 = 0xF_FFFD;
 
-/// Where a font-height icon's centre sits in its line, as a fraction of the font height.
-const CENTRE: f32 = 0.6;
+/// `ParseEmbeddedTexture`'s reference font: a written size is relative to a 14-unit font.
+const REFERENCE_FONT: f32 = 14.0;
 
 /// Whether `ch` stands for an inline texture: it has no glyph in any face.
 pub(super) fn is_placeholder(ch: char) -> bool {
@@ -34,8 +36,11 @@ pub(super) fn is_placeholder(ch: char) -> bool {
 
 struct Spec {
     path: String,
-    size1: f32,
-    size2: Option<f32>,
+    /// The written height; 0 or less is the font's.
+    height: f32,
+    /// The written width, `None` when the field is absent.
+    width: Option<f32>,
+    /// Device px, right and up, moving the drawn texture only.
     offset: (f32, f32),
     /// `[left, right, top, bottom]` in 0..1; `None` samples the whole texture.
     crop: Option<[f32; 4]>,
@@ -46,44 +51,78 @@ struct Spec {
 }
 
 impl Spec {
-    /// The later clients' size law over the text height, in device px.
-    fn size_dev(&self, ppem: u16, units_to_dev: f32) -> (f32, f32) {
-        let text_h = f32::from(ppem);
-        let dev = |units: f32| (units * units_to_dev).round().max(1.0);
-        match (self.size1 > 0.0, self.size2) {
-            (false, None) => (text_h, text_h),
-            (true, None) => (dev(self.size1), dev(self.size1)),
-            (false, Some(aspect)) if aspect > 0.0 => ((aspect * text_h).round(), text_h),
-            (false, Some(_)) => (text_h, text_h),
-            (true, Some(width)) if width > 0.0 => (dev(width), dev(self.size1)),
-            (true, Some(_)) => (text_h, dev(self.size1)),
-        }
+    /// `ResolveIconSize` in device px against the font's pixel height `ppem`: a written size
+    /// scales by `ppem / 14`; no height is the font's; an absent width is the height; a width
+    /// with the font's height is a ratio of it; a zero width is the font's height. Whole px, the
+    /// pen's grid (the DLL's next glyph starts at `floor(right + 0.5)`).
+    /// Deviation: the DLL multiplies by the string's layout scale once more (3.3.5's
+    /// `m_layoutScale`); this keeps 4.3.4's law, the scale counted once, in the font's height.
+    fn size_dev(&self, ppem: u16) -> (f32, f32) {
+        let font = f32::from(ppem);
+        let scale = font / REFERENCE_FONT;
+        let from_font = self.height <= 0.0;
+        let h = if from_font { font } else { self.height * scale };
+        let w = match self.width {
+            None => h,
+            Some(w) if w > 0.0 => {
+                if from_font {
+                    w * h
+                } else {
+                    w * scale
+                }
+            }
+            Some(_) => font,
+        };
+        (w.round().max(1.0), h.round().max(1.0))
     }
 }
 
-/// Parse the text between `|T` and `|t`.
+/// `ParseIcon`: the text between `|T` and `|t`, `path:height[:width:x:y:texW:texH:l:r:t:b:r:g:b]`.
+/// A path with no height field draws nothing (the span stays text).
 fn parse(body: &str) -> Option<Spec> {
-    let mut fields = body.split(':');
-    let path = fields.next().filter(|p| !p.is_empty())?.to_string();
-    let numbers: Vec<f32> = fields
-        .map(|f| f.trim().parse::<f32>().unwrap_or(0.0))
-        .collect();
-    let at = |i: usize| numbers.get(i).copied().unwrap_or(0.0);
-    let crop = (at(4) > 0.0 && at(5) > 0.0 && numbers.len() >= 10)
+    let (path, mut rest) = body.split_once(':')?;
+    if path.is_empty() {
+        return None;
+    }
+    let mut f: Vec<f32> = Vec::with_capacity(13);
+    while !rest.is_empty() && f.len() < 13 {
+        let (field, next) = rest.split_once(':').unwrap_or((rest, ""));
+        f.push(benilla_ui::script::pfui_host::inline_texture::atof(field));
+        rest = next;
+    }
+    let at = |i: usize| f.get(i).copied().unwrap_or(0.0);
+    let height = *f.first()?;
+    let crop = (f.len() >= 10 && at(4) > 0.0 && at(5) > 0.0)
         .then(|| [at(6) / at(4), at(7) / at(4), at(8) / at(5), at(9) / at(5)]);
+    let byte = |v: f32| (v.clamp(0.0, 255.0) + 0.5).floor() / 255.0;
     Some(Spec {
-        path,
-        size1: at(0),
-        size2: numbers.get(1).copied(),
+        path: path.to_string(),
+        height,
+        width: (f.len() >= 2).then(|| at(1)),
         offset: (at(2), at(3)),
         crop,
-        tint: if numbers.len() >= 13 {
-            [at(10) / 255.0, at(11) / 255.0, at(12) / 255.0]
+        tint: if f.len() >= 13 {
+            [byte(at(10)), byte(at(11)), byte(at(12))]
         } else {
             [1.0; 3]
         },
         handle: None,
     })
+}
+
+/// How a line's growth for a tall texture splits above and below it by the string's vertical
+/// justify: the texture's top on the line's top (all below), its bottom on the baseline (all
+/// above), or centred on the font height (half each).
+pub(super) fn split_growth(grown: f32, v: benilla_ui::script::JustifyV) -> (f32, f32) {
+    use benilla_ui::script::JustifyV;
+    match v {
+        JustifyV::Top => (0.0, grown),
+        JustifyV::Bottom => (grown, 0.0),
+        JustifyV::Middle => {
+            let above = grown * 0.5;
+            (above, grown - above)
+        }
+    }
 }
 
 /// The escapes one [`TextEngine`] has seen. Off until the extension enables it, so a stock client
@@ -94,9 +133,6 @@ pub(crate) struct Registry {
     /// The VM's atlases for `|A…|a` escapes, as of their generation.
     atlases: HashMap<String, benilla_ui::script::pfui_host::inline_texture::AtlasPiece>,
     atlas_generation: u64,
-    /// Device px per unit of an explicit size: the UI scale of the string being laid out times
-    /// the DPI, set by the callers that know it.
-    units_to_dev: f32,
     by_body: HashMap<String, char>,
     specs: Vec<Spec>,
 }
@@ -154,28 +190,35 @@ impl Registry {
         Some(ch)
     }
 
-    /// One character's step in device px: a placeholder's texture width with the outline's
-    /// clearance on either side, else nothing.
-    pub(super) fn advance_char(&self, ch: char, ppem: u16, radius: u8) -> f32 {
+    /// One character's step in device px: a placeholder's texture width, with the outline's
+    /// gap before it when a glyph precedes it (`SumIconAdvances`, `OutlinePadPen`), else nothing.
+    pub(super) fn advance_char(&self, ch: char, ppem: u16, radius: u8, after_glyph: bool) -> f32 {
         if self.specs.is_empty() {
             return 0.0;
         }
         self.spec(ch).map_or(0.0, |s| {
-            s.size_dev(ppem, self.units_to_dev).0 + 2.0 * f32::from(radius)
+            s.size_dev(ppem).0 + if after_glyph { f32::from(radius) } else { 0.0 }
         })
     }
 
     #[cfg(test)]
-    /// The device-px width the placeholders in `text` add to a line. An outlined font's ink
-    /// reaches `radius` past each glyph, so an icon keeps that much clear on either side.
+    /// The device-px width the placeholders in `text` add to a line, each after a glyph or not.
     pub(super) fn advance(&self, text: &str, ppem: u16, radius: u8) -> f32 {
         if self.specs.is_empty() {
             return 0.0;
         }
-        text.chars()
-            .filter_map(|c| self.spec(c))
-            .map(|s| s.size_dev(ppem, self.units_to_dev).0 + 2.0 * f32::from(radius))
-            .sum()
+        let mut after_glyph = false;
+        let mut sum = 0.0;
+        for c in text.chars() {
+            let step = self.advance_char(c, ppem, radius, after_glyph);
+            if step > 0.0 {
+                sum += step;
+                after_glyph = false;
+            } else {
+                after_glyph = true;
+            }
+        }
+        sum
     }
 
     /// The whole rows of a message frame the grown lines of `lines` add: its rows are the font
@@ -202,7 +245,7 @@ impl Registry {
             .iter()
             .flat_map(|run| run.text.chars())
             .filter_map(|c| self.spec(c))
-            .map(|s| s.size_dev(ppem, self.units_to_dev).1)
+            .map(|s| s.size_dev(ppem).1)
             .fold(0.0, f32::max);
         // Whole device px on each side, so the glyph rows stay on the pixel grid.
         ((tallest - f32::from(ppem)).max(0.0) * 0.5).ceil() * 2.0 / dpi
@@ -225,11 +268,6 @@ impl Registry {
     }
 }
 
-/// Set the scale an explicit `|T` size is in: screen px per UI unit of the string's owner.
-pub(crate) fn set_scale(e: &mut TextEngine, scale: f32) {
-    e.inline.units_to_dev = scale * e.dpi();
-}
-
 /// One laid-out line's inline textures, pending the line's justify shift.
 #[derive(Default)]
 pub(super) struct Line {
@@ -248,7 +286,9 @@ struct Placed {
 }
 
 impl Line {
-    /// Seat `ch` at the pen if it is a placeholder, and answer the pen's step in device px.
+    /// Seat `ch` at the pen if it is a placeholder, after the outline's gap when a glyph precedes
+    /// it, and answer the pen's step in device px.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn place(
         &mut self,
         e: &TextEngine,
@@ -256,20 +296,17 @@ impl Line {
         radius: u8,
         ch: char,
         pen_dev: f32,
+        after_glyph: bool,
         alpha: f32,
     ) -> Option<f32> {
         let spec = e.inline.spec(ch)?;
-        let scale = e.inline.units_to_dev;
-        let (w_dev, h_dev) = spec.size_dev(ppem, scale);
-        let ink = f32::from(radius);
+        let (w_dev, h_dev) = spec.size_dev(ppem);
+        let gap = if after_glyph { f32::from(radius) } else { 0.0 };
         self.pending.push(Placed {
-            x_dev: pen_dev + ink,
+            x_dev: pen_dev + gap,
             w_dev,
             h_dev,
-            offset_dev: (
-                (spec.offset.0 * scale).round(),
-                (spec.offset.1 * scale).round(),
-            ),
+            offset_dev: spec.offset,
             uv: spec.crop.map_or(UvRect::FULL, |[l, r, t, b]| {
                 UvRect::from_rect(Rect::new(l, t, r, b))
             }),
@@ -277,27 +314,35 @@ impl Line {
             color: [spec.tint[0], spec.tint[1], spec.tint[2], alpha],
             ppem,
         });
-        Some(w_dev + 2.0 * ink)
+        Some(gap + w_dev)
     }
 
-    /// Emit the line's textures against the glyph cell whose top is `cell_top_dev`. One no taller
-    /// than the font centres 0.6 of the font height down, where the text's own weight sits; a
-    /// taller one centres on the cell, and so in the line it grew. Only the string's alpha reaches
-    /// them, never its colour.
+    /// Emit the line's textures against the glyph cell whose top is `cell_top_dev` and the
+    /// baseline `baseline_dev`, by the string's vertical justify (4.3.4's three cases): top on
+    /// the cell's top, bottom on the baseline, or centred on the font height. The offsets move
+    /// the drawn texture only, in device px. Only the string's alpha reaches them, never its
+    /// colour.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit(
         &mut self,
         quads: &mut Vec<UiQuad>,
         origin_dev_x: f32,
         cell_top_dev: f32,
+        baseline_dev: f32,
+        v: benilla_ui::script::JustifyV,
         dpi: f32,
         z_key: u128,
     ) {
+        use benilla_ui::script::JustifyV;
         for p in self.pending.drain(..) {
             let Some(texture) = p.texture else { continue };
             let x = (origin_dev_x + p.x_dev + p.offset_dev.0) / dpi;
             let em = f32::from(p.ppem);
-            let centre = if p.h_dev > em { 0.5 } else { CENTRE };
-            let top = cell_top_dev.round() + (em * centre - p.h_dev * 0.5).round() - p.offset_dev.1;
+            let top = match v {
+                JustifyV::Top => cell_top_dev.round(),
+                JustifyV::Bottom => baseline_dev - p.h_dev,
+                JustifyV::Middle => cell_top_dev.round() + ((em - p.h_dev) * 0.5).round(),
+            } - p.offset_dev.1;
             let y = top / dpi;
             quads.push(UiQuad {
                 rect: Rect::new(x, y, x + p.w_dev / dpi, y + p.h_dev / dpi),
@@ -332,16 +377,16 @@ pub(crate) fn prepare(
         .resolve(|path| assets.sprite_texture(path, images));
 }
 
-/// Drop the escapes from a line another player typed: only the client's and its addons' own text
-/// draws art. Addon messages are data and pass untouched.
-pub(crate) fn strip_typed(sender_guid: u64, language: u32, text: &mut String) {
+/// `Chat::IconFilter::Sanitize`: every server-delivered chat line's escape openers are doubled
+/// (`||T`, `||A`), the bytes a typed pipe has, so they show as the literal text sent; an escaped
+/// pipe is left alone. Addon messages are data and pass untouched.
+pub(crate) fn sanitize_chat(language: u32, text: &mut String) {
     const ADDON: u32 = u32::MAX;
-    let from_player = sender_guid != 0 && sender_guid >> 48 == 0;
-    if !from_player || language == ADDON {
+    if language == ADDON {
         return;
     }
-    if let Cow::Owned(stripped) = benilla_ui::script::pfui_host::inline_texture::strip(text) {
-        *text = stripped;
+    if let Cow::Owned(defanged) = benilla_ui::script::pfui_host::inline_texture::raw(text) {
+        *text = defanged;
     }
 }
 
@@ -383,7 +428,6 @@ mod tests {
     fn enabled() -> Registry {
         Registry {
             enabled: true,
-            units_to_dev: 2.0,
             ..default()
         }
     }
@@ -456,15 +500,25 @@ mod tests {
     }
 
     #[test]
-    fn the_size_law_follows_the_text_height_and_the_unit_scale() {
-        let size = |body: &str| parse(body).expect("a spec").size_dev(14, 2.0);
-        assert_eq!(size("foo"), (14.0, 14.0));
-        assert_eq!(size("foo:0"), (14.0, 14.0));
-        assert_eq!(size("foo:0:0"), (14.0, 14.0));
+    fn the_size_law_is_relative_to_a_14_unit_font() {
+        // `ResolveIconSize` at a 28 px font: a written size counts twice.
+        let size = |body: &str| parse(body).expect("a spec").size_dev(28);
+        assert!(parse("foo").is_none(), "a path with no height is text");
+        assert!(parse("foo:").is_none(), "an empty height field is none");
+        assert_eq!(size("foo:0"), (28.0, 28.0));
+        assert_eq!(size("foo::"), (28.0, 28.0));
+        assert_eq!(size("foo:0:0"), (28.0, 28.0));
         assert_eq!(size("foo:24"), (48.0, 48.0));
         assert_eq!(size("foo:24:12"), (24.0, 48.0));
-        assert_eq!(size("foo:24:0"), (14.0, 48.0));
-        assert_eq!(size("foo:0:2"), (28.0, 14.0));
+        assert_eq!(size("foo:24:0"), (28.0, 48.0));
+        assert_eq!(size("foo:0:2"), (56.0, 28.0));
+        // `atof`: a number prefix counts, blanks lead, junk is 0.
+        assert_eq!(size("foo: 14px"), (28.0, 28.0));
+        assert_eq!(size("foo:x"), (28.0, 28.0));
+        let tint = parse("foo:0:0:0:0:0:0:0:0:0:0:300:-4:127.6")
+            .expect("a spec")
+            .tint;
+        assert_eq!(tint, [1.0, 0.0, 128.0 / 255.0]);
     }
 
     #[test]
@@ -496,7 +550,6 @@ mod tests {
             max_lines: 0,
         };
         e.inline.enabled = true;
-        set_scale(&mut e, 1.0);
         let plain = string_width(&mut e, "ab", spec, 0.0);
         let coin = "a|TInterface\\MoneyFrame\\UI-MoneyIcons:20:20:2:0:64:16:32:48:0:16|tb";
         let with_icon = string_width(&mut e, coin, spec, 0.0);
@@ -529,12 +582,12 @@ mod tests {
             non_space_wrap: false,
             max_lines: 0,
         };
-        let literal = measure_text(&mut e, "a|Tfoo:20|tb", None, spec).0;
+        // A written 28 on a 12 px font is 24 px (`ResolveIconSize`, relative to 14).
+        let literal = measure_text(&mut e, "a|Tfoo:28|tb", None, spec).0;
         e.inline.enabled = true;
-        set_scale(&mut e, 1.0);
         let plain = measure_text(&mut e, "ab", None, spec).0;
-        let with_icon = measure_text(&mut e, "a|Tfoo:20|tb", None, spec).0;
-        assert_eq!(with_icon, plain + 20.0);
+        let with_icon = measure_text(&mut e, "a|Tfoo:28|tb", None, spec).0;
+        assert_eq!(with_icon, plain + 24.0);
         assert!(literal > with_icon, "the disabled engine drew the bytes");
 
         let handle = Handle::<Image>::default();
@@ -555,10 +608,10 @@ mod tests {
             )
         };
         let plain_quads = draw(&mut e, "ab");
-        let quads = draw(&mut e, "a|Tfoo:20|tb");
+        let quads = draw(&mut e, "a|Tfoo:28|tb");
         assert_eq!(quads.len(), plain_quads.len() + 1);
         let icon = quads.iter().find(|q| e.inline.owns(q)).expect("the icon");
-        assert_eq!((icon.rect.width(), icon.rect.height()), (20.0, 20.0));
+        assert_eq!((icon.rect.width(), icon.rect.height()), (24.0, 24.0));
         assert_eq!(icon.color, [1.0, 1.0, 1.0, 0.5], "untinted, at the alpha");
         let tint = "|Tfoo:0:0:0:0:0:0:0:0:0:0:255:0:51|t";
         e.inline.substitute(tint);
@@ -573,39 +626,42 @@ mod tests {
                 .map(|q| q.rect.min.x)
                 .fold(f32::MIN, f32::max)
         };
-        assert_eq!(last(&quads), last(&plain_quads) + 20.0);
+        assert_eq!(last(&quads), last(&plain_quads) + 24.0);
 
         // A texture taller than the font grows its line, and the block with it.
         let one = measure_text(&mut e, "ab", None, spec).1;
         assert_eq!(
-            measure_text(&mut e, "a|Tfoo:20|tb", None, spec).1,
-            one + 8.0
+            measure_text(&mut e, "a|Tfoo:28|tb", None, spec).1,
+            one + 12.0
         );
         assert_eq!(measure_text(&mut e, "a|Tfoo:0|tb", None, spec).1, one);
-        let rows = draw(&mut e, "a|Tfoo:20|tb\n|Tfoo:20|t");
+        // Top justify: each texture's top on its line's top, the growth all below it.
+        let rows = draw(&mut e, "a|Tfoo:28|tb\n|Tfoo:28|t");
         let tops: Vec<f32> = rows
             .iter()
             .filter(|q| e.inline.owns(q))
             .map(|q| q.rect.min.y)
             .collect();
-        assert_eq!(tops, [0.0, 20.0], "two grown lines stack without overlap");
+        assert_eq!(tops, [0.0, 24.0], "two grown lines stack without overlap");
     }
 
+    /// `Chat::IconFilter::Sanitize`: every chat line's escapes show as the text sent, whoever
+    /// sent it; an escaped pipe stays as it is, and addon data passes untouched.
     #[test]
-    fn only_a_players_typed_line_loses_its_escapes() {
-        let typed = |guid: u64, language: u32| {
-            let mut text = "look |Tfoo:64|t here".to_string();
-            strip_typed(guid, language, &mut text);
+    fn a_chat_lines_escapes_show_as_text() {
+        let line = |language: u32, text: &str| {
+            let mut text = text.to_string();
+            sanitize_chat(language, &mut text);
             text
         };
-        assert_eq!(typed(5, 7), "look  here");
-        assert_eq!(typed(0, 0), "look |Tfoo:64|t here", "the client's own line");
+        assert_eq!(line(7, "look |Tfoo:64|t here"), "look ||Tfoo:64|t here");
+        assert_eq!(line(0, "a |A:gem:14|a"), "a ||A:gem:14|a");
+        assert_eq!(line(0, "a ||Tfoo:1|t"), "a ||Tfoo:1|t");
         assert_eq!(
-            typed(0xF130_0000_0000_0001, 0),
-            "look |Tfoo:64|t here",
-            "a creature"
+            line(u32::MAX, "look |Tfoo:64|t"),
+            "look |Tfoo:64|t",
+            "addon data"
         );
-        assert_eq!(typed(5, u32::MAX), "look |Tfoo:64|t here", "addon data");
     }
 
     #[test]
@@ -619,7 +675,7 @@ mod tests {
                 marks: 0,
             }]
         };
-        let tall = line(&mut registry, "a|Tfoo:12|t");
+        let tall = line(&mut registry, "a|Tfoo:24|t");
         let small = line(&mut registry, "a|Tfoo:0|t");
         // 24 device px on a 14 px font: 10 px over, one more row.
         assert_eq!(registry.extra_rows([tall].into_iter(), 14), 1);
@@ -629,12 +685,18 @@ mod tests {
     #[test]
     fn the_advance_sums_the_placeholders_of_a_line() {
         let mut registry = enabled();
-        let out = registry.substitute("x|Tfoo:0|ty|Tbar:10|t").into_owned();
-        assert_eq!(registry.advance(&out, 12, 0), 12.0 + 20.0);
+        let out = registry.substitute("x|Tfoo:0|ty|Tbar:14|t").into_owned();
+        assert_eq!(registry.advance(&out, 12, 0), 12.0 + 12.0);
         assert_eq!(
             registry.advance(&out, 12, 2),
-            12.0 + 20.0 + 8.0,
-            "outline ink"
+            12.0 + 12.0 + 4.0,
+            "the outline's gap after each glyph"
+        );
+        let first = registry.substitute("|Tfoo:0|tx").into_owned();
+        assert_eq!(
+            registry.advance(&first, 12, 2),
+            12.0,
+            "no gap at the line's start"
         );
         assert_eq!(registry.advance("xy", 12, 0), 0.0);
     }
