@@ -1,26 +1,32 @@
 //! `C_Macro.CreateMacro` and `C_Macro.EditMacro` through the stock verbs, which already take an
 //! icon by file name ([`super::icon_by_name`]), so the table, caps, ids and events stay theirs.
 //! The modern signatures differ in their arguments (`CreateMacro(name, icon, body, perCharacter)`
-//! has no `local` flag and an optional icon, `EditMacro` also names its macro by name) and in
-//! their failures, which answer nil: a full table, or a macro that is not there.
+//! has no `local` flag, `EditMacro` also names its macro by name and keeps its local flag), in the
+//! icon, which is a texture string only (any other value is none, or unchanged on an edit), and
+//! in their failures, which answer nil: an empty name, a full table, a macro that is not there.
 //!
 //! Follows ClassicAPI's `macro/Edit.cpp`.
 
 use mlua::{Function, Lua, MultiValue, Value};
 
-/// An icon given as a path: its bare file name, which the stock verbs put under
-/// `Interface\Icons\`. A number, or anything else, goes through as given.
+/// The icon to store: a string's bare file name, which the stock verbs put under
+/// `Interface\Icons\`; any other value is none (nil).
+// Deviation: a number is no icon, as the DLL's header documents; its code reads the icon with
+// `lua_isstring`, so it would store a number's text as the file name.
 fn icon(lua: &Lua, value: Value) -> mlua::Result<Value> {
-    let Value::String(texture) = &value else {
-        return Ok(value);
+    let texture = match &value {
+        Value::String(texture) => texture.to_string_lossy(),
+        _ => return Ok(Value::Nil),
     };
-    let texture = texture.to_string_lossy().replace('/', "\\");
-    match texture.rsplit('\\').next() {
-        Some(base) if !base.is_empty() && base.parse::<f64>().is_err() => {
-            Ok(Value::String(lua.create_string(base)?))
-        }
-        _ => Ok(value),
-    }
+    let base = texture.rsplit(['\\', '/']).next().unwrap_or_default();
+    Ok(Value::String(lua.create_string(base)?))
+}
+
+fn is_string(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::String(_) | Value::Integer(_) | Value::Number(_)
+    )
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -35,17 +41,24 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(move |lua, args: MultiValue| {
             let mut a: Vec<Value> = args.into_iter().collect();
             a.resize(4, Value::Nil);
+            if !is_string(&a[0]) {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_Macro.CreateMacro(name, iconTexture, body, isCharacterMacro)",
+                ));
+            }
             let per_character = a.pop().unwrap_or(Value::Nil);
-            a[1] = match std::mem::replace(&mut a[1], Value::Nil) {
+            // Deviation: a create with no icon string stores no icon in the DLL; the stock verb
+            // needs one, so the layer gives the question mark.
+            a[1] = match icon(lua, std::mem::replace(&mut a[1], Value::Nil))? {
                 Value::Nil => Value::String(lua.create_string("INV_Misc_QuestionMark")?),
-                given => icon(lua, given)?,
+                given => given,
             };
             a.push(Value::Nil);
             a.push(per_character);
-            // The stock verb raises on a full table; the modern one answers nil.
+            // The stock verb raises on an empty name and a full table; the modern one answers nil.
             Ok(create
-                .call::<MultiValue>(MultiValue::from_vec(a))
-                .unwrap_or_default())
+                .call::<Value>(MultiValue::from_vec(a))
+                .unwrap_or(Value::Nil))
         })?,
     )?;
     namespace.set(
@@ -53,16 +66,30 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(move |lua, args: MultiValue| {
             let mut a: Vec<Value> = args.into_iter().collect();
             a.resize(4, Value::Nil);
-            if let Value::String(_) = a[0] {
-                a[0] = index_by_name.call(a[0].clone())?;
-            }
+            a[0] = match &a[0] {
+                Value::Integer(_) | Value::Number(_) => a[0].clone(),
+                Value::String(s) => match lua.coerce_number(a[0].clone())? {
+                    Some(n) => Value::Number(n),
+                    None => index_by_name.call(Value::String(s.clone()))?,
+                },
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "Usage: C_Macro.EditMacro(index, name, iconTexture, body)",
+                    ))
+                }
+            };
             // A macro that is not there answers nil, where the stock verb answers the first empty
-            // slot's index.
-            if info.call::<Value>(a[0].clone())?.is_nil() {
-                return Ok(MultiValue::new());
+            // slot's index. The edit keeps the macro's own local flag, which the stock verb
+            // writes from its fifth argument.
+            let (name, _, _, local): (Value, Value, Value, Value) = info.call(a[0].clone())?;
+            if name.is_nil() {
+                return Ok(Value::Nil);
             }
             a[2] = icon(lua, std::mem::replace(&mut a[2], Value::Nil))?;
-            edit.call::<MultiValue>(MultiValue::from_vec(a))
+            a.push(local);
+            // Deviation: the index after the edit's re-sort, as the stock verb answers it; the
+            // DLL answers the index it was given (`CLASSICAPI-FINDINGS.md` 14).
+            edit.call::<Value>(MultiValue::from_vec(a))
         })?,
     )?;
     g.set("C_Macro", namespace)
