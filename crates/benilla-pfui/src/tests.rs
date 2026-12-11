@@ -278,7 +278,7 @@ fn inventory_events_coalesce_bags_and_compare_equipment_guids_after_bulk_sync() 
     items::dispatch_inventory_events(script.lua());
     script.run(r#"
       assert(bagEvents==1 and order[1]=='BAG_UPDATE' and order[2]=='BAG_UPDATE' and order[4]=='BAG_UPDATE_DELAYED')
-      assert(#equipmentEvents==1 and equipmentEvents[1][1]==16 and equipmentEvents[1][2]==1)
+      assert(#equipmentEvents==1 and equipmentEvents[1][1]==16 and equipmentEvents[1][2]==true)
     "#).unwrap();
     items::dispatch_inventory_events(script.lua());
     script
@@ -289,7 +289,7 @@ fn inventory_events_coalesce_bags_and_compare_equipment_guids_after_bulk_sync() 
     script.run("assert(#equipmentEvents==1)").unwrap();
     items::observe_equipment_guids(script.lua(), worn(0));
     items::dispatch_inventory_events(script.lua());
-    script.run("assert(#equipmentEvents==2 and equipmentEvents[2][1]==16 and equipmentEvents[2][2]==nil)").unwrap();
+    script.run("assert(#equipmentEvents==2 and equipmentEvents[2][1]==16 and equipmentEvents[2][2]==false)").unwrap();
     // A paced multi-merge must not start pfUI's placement phase on its first partial ACK.
     items::set_bag_busy(script.lua(), true);
     script.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]);
@@ -3416,13 +3416,15 @@ fn caster_stats_use_school_indices_and_current_unit_speed_snapshots() {
       for school=1,7 do assert(GetSpellBonusDamage(school)==expected[school]) end
       assert(GetSpellBonusDamage('3')==30)
       assert(not pcall(GetSpellBonusDamage) and not pcall(GetSpellBonusDamage,0))
-      assert(not pcall(GetSpellBonusDamage,8) and not pcall(GetSpellBonusDamage,1.5))
+      assert(not pcall(GetSpellBonusDamage,8) and GetSpellBonusDamage(3.5)==30, 'truncated')
+      assert(select(2, pcall(GetSpellBonusDamage,9)) == 'Usage: GetSpellBonusDamage(school)')
+      assert(not pcall(UnitSpellHaste) and not pcall(UnitSpellHaste, {}))
       assert(not pcall(GetSpellBonusDamage,0/0) and not pcall(GetSpellBonusDamage,math.huge))
       assert(not pcall(GetSpellBonusDamage,{}) and not pcall(GetSpellBonusDamage,'Fire'))
       assert(UnitSpellHaste('player')==0 and UnitSpellHaste('target')==100)
       assert(UnitSpellHaste('focus')==-50 and UnitSpellHaste('0x0000000000000005')==-50)
       assert(UnitSpellHaste('party4')==0 and UnitSpellHaste('invalid')==0)
-      assert(UnitSpellHaste(nil)==0 and UnitSpellHaste({})==0)
+      assert(UnitSpellHaste(5)==0, 'a number is a string')
     "#,
         )
         .unwrap();
@@ -4114,6 +4116,9 @@ fn reputation_structs_follow_visible_indices_folds_and_watched_slot_zero() {
         assert(C_Reputation.GetWatchedFactionData().factionID==72)
         assert(C_Reputation.GetFactionDataByIndex(0)==nil)
         assert(C_Reputation.GetFactionDataByIndex(-1)==nil)
+        assert(C_Reputation.GetFactionDataByIndex("1.7").factionID==469)
+        local ok, err = pcall(C_Reputation.GetFactionDataByIndex)
+        assert(not ok and string.find(err, "Usage: C_Reputation.GetFactionDataByIndex(factionSortIndex)", 1, true))
         ExpandFactionHeader(1)
         SetFactionInactive(2)
     "#,

@@ -9,8 +9,13 @@
 //!
 //! `GetRunningMacroButton` is the button a running macro was started with: nil for a macro an
 //! action button runs.
-// Deviation: ClassicAPI answers "LeftButton" for a macro a `SetBindingMacro` key runs; this client
-// does not tell the macro run its start, so that macro reads nil too.
+//!
+//! Follows ClassicAPI's `frame/ClickEvents.cpp`, `macro/RunBody.cpp`.
+// Deviation: `GetRunningMacroButton` reads nil for every macro. ClassicAPI's runner holds the
+// button `Run()` hands it for one body: `RunMacroText`'s, the secure button's `macro` verb's
+// click, and "LeftButton" for a `SetBindingMacro` key; that runner is FINAL.md D4's (the verb's
+// body runs line by line here, `attributes::run_macro`), and this client does not tell a bound
+// macro's run its start.
 
 use mlua::{Lua, Value};
 

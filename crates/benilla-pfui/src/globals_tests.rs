@@ -331,7 +331,7 @@ fn tracking_lists_book_spells_with_a_tracking_aura_and_casts_the_chosen_slot() {
 }
 
 #[test]
-fn faction_lookup_by_id_separates_met_unmet_and_absent_factions() {
+fn faction_lookup_by_id_reads_any_record_as_classicapi_does() {
     use benilla_ui::script::{FactionEntry, ReputationState};
     let entry = |faction_id, rep_list_id, visible, is_header| FactionEntry {
         faction_id,
@@ -360,15 +360,22 @@ fn faction_lookup_by_id_separates_met_unmet_and_absent_factions() {
     });
     script
         .run(
-            r#"
+            r##"
         local name, text, rank, low, high, value, war, toggle, header, collapsed, watched = GetFactionInfoByID(69)
         assert(name == "Faction 69" and text == "About" and rank == 5 and low == 3000 and high == 9000)
         assert(value == 4200 and war == nil and toggle == 1 and header == nil and collapsed == nil and watched == 1)
-        name, _, rank, low, high, value, war, toggle = GetFactionInfoByID(574)
-        assert(name == "Faction 574" and rank == 4 and low == 0 and high == 3000 and value == 0)
-        assert(war == nil and toggle == nil)
-        assert(GetFactionInfoByID(469) == nil and GetFactionInfoByID(1) == nil and GetFactionInfoByID(nil) == nil)
-    "#,
+        -- Unmet: the record's own standing, as ReadFactionData reads it.
+        name, _, rank, low, high, value, war, toggle, header, collapsed, watched = GetFactionInfoByID("574.9")
+        assert(name == "Faction 574" and rank == 5 and low == 3000 and high == 9000 and value == 4200)
+        assert(war == nil and toggle == 1 and header == nil and watched == nil)
+        -- A header answers all eleven, with its header flag.
+        name, _, _, _, _, _, _, _, header, collapsed = GetFactionInfoByID(469)
+        assert(name == "Faction 469" and header == 1 and collapsed == nil)
+        assert(GetFactionInfoByID(1) == nil)
+        assert(select("#", GetFactionInfoByID(1)) == 0)
+        local ok, err = pcall(GetFactionInfoByID, nil)
+        assert(not ok and string.find(err, "Usage: GetFactionInfoByID(factionID)", 1, true))
+    "##,
         )
         .unwrap();
 }
@@ -661,7 +668,9 @@ fn unit_speed_reads_the_fed_mover_and_zeroes_an_unseen_unit() {
         assert(current == 7 and run == 7 and flight == 0 and math.abs(swim - 4.7222) < .001)
         current, run, flight, swim = GetUnitSpeed("target")
         assert(current == 0 and run == 0 and flight == 0 and swim == 0)
-        assert(GetUnitSpeed("nonsense") == 0 and GetUnitSpeed(nil) == 0)
+        assert(GetUnitSpeed("nonsense") == 0)
+        local ok, err = pcall(GetUnitSpeed, nil)
+        assert(not ok and err == 'Usage: GetUnitSpeed("unit")')
     "#,
         )
         .unwrap();
