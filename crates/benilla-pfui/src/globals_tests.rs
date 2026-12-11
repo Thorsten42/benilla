@@ -672,6 +672,10 @@ fn hyperlink_compare_draws_the_worn_counterpart_and_reanchoring_keeps_the_text()
         (2, "Worn Ring", 11),
         (3, "Other Ring", 11),
         (99, "Helm", 1),
+        (20, "Offered Sword", 13),
+        (21, "Offered Shield", 14),
+        (22, "Worn Staff", 17),
+        (23, "Worn Dagger", 13),
     ] {
         script.set_item_template(
             id,
@@ -684,7 +688,11 @@ fn hyperlink_compare_draws_the_worn_counterpart_and_reanchoring_keeps_the_text()
         );
     }
     let mut slots: InventorySlots = Default::default();
-    for (slot, id, name) in [(11, 2, "Worn Ring"), (12, 3, "Other Ring")] {
+    for (slot, id, name) in [
+        (11, 2, "Worn Ring"),
+        (12, 3, "Other Ring"),
+        (16, 22, "Worn Staff"),
+    ] {
         slots[slot] = Some(InvSlotView {
             item_id: id,
             name: Some(name.into()),
@@ -728,7 +736,13 @@ fn hyperlink_compare_draws_the_worn_counterpart_and_reanchoring_keeps_the_text()
         assert(tip:SetHyperlinkCompareItem("item:1", 3) == nil and tip:SetHyperlinkCompareItem("item:1", 0) == nil)
         assert(tip:SetHyperlinkCompareItem("item:99") == nil, "nothing is worn in that slot")
         assert(tip:SetHyperlinkCompareItem("item:50") == nil and tip:SetHyperlinkCompareItem("junk") == nil)
-        assert(tip:SetHyperlinkCompareItem(nil) == nil)
+        local ok, err = pcall(tip.SetHyperlinkCompareItem, tip, nil)
+        assert(not ok and string.find(err, "Usage: GameTooltip:SetHyperlinkCompareItem", 1, true), err)
+        -- A one-hander with the main hand alone filled compares against it at offset 1 only; a
+        -- shield falls back to the worn two-hander. No class filter: a staff answers a shield.
+        assert(tip:SetHyperlinkCompareItem("item:20") == 1 and select(2, lines()) == "Worn Staff")
+        assert(tip:SetHyperlinkCompareItem("item:20", 2) == nil)
+        assert(tip:SetHyperlinkCompareItem("item:21") == 1 and select(2, lines()) == "Worn Staff")
         local unowned = CreateFrame("GameTooltip", "UnownedTip", UIParent, "TestTooltipTemplate")
         unowned:SetAnchorType("ANCHOR_RIGHT", 1, 1)
         assert(unowned:GetNumPoints() == 0)
