@@ -1,6 +1,8 @@
 //! The engine half of ClassicAPI's timer bars and eased fills (`statusBar:SetTimerDuration`,
 //! `SetValue(value, ExponentialEaseOut)`): the fill a bar shows apart from its value. The duration
 //! objects, text bindings and the per-frame pass are Lua (`benilla-pfui`'s `durations.lua`).
+//!
+//! Follows ClassicAPI's `statusbar/Display.cpp`.
 
 use crate::script::object::frame_handle_of;
 use crate::script::Model;

@@ -76,6 +76,8 @@ fn an_anchored_unscaled_size_reads_in_the_units_of_its_edges_at_any_scale() {
         assert(near(f:GetUnscaledHeight(), f:GetTop() - f:GetBottom()), f:GetUnscaledHeight())
         local w, h = f:GetUnscaledSize()
         assert(near(w, f:GetUnscaledWidth()) and near(h, f:GetUnscaledHeight()))
+        -- ignoreRect is any truthy value, as lua_toboolean reads it.
+        assert(f:GetUnscaledWidth(1) == f:GetUnscaledWidth(true))
         -- ClassicAPI 1.20: GetWidth/GetHeight keep 1.12's scaled read.
         assert(near(f:GetHeight(), (f:GetTop() - f:GetBottom()) * f:GetEffectiveScale()), f:GetHeight())
         assert(f:GetWidth(true) == 0 and f:GetHeight(true) == 0 and f:GetUnscaledHeight(true) == 0)
@@ -2801,7 +2803,8 @@ fn undress_slot_hands_a_valid_inventory_slot_to_the_dressing_room() {
         .run(
             r#"local dm = CreateFrame("DressUpModel", "DM", UIParent)
         dm:UndressSlot(16); dm:UndressSlot(0); dm:UndressSlot("5"); dm:UndressSlot(20)
-        assert(not pcall(dm.UndressSlot, dm))
+        local ok, err = pcall(dm.UndressSlot, dm)
+        assert(not ok and string.find(err, ":UndressSlot(slotIndex)", 1, true), err)
         assert(CreateFrame("PlayerModel").UndressSlot == nil, "a DressUpModel's alone")"#,
         )
         .unwrap();
