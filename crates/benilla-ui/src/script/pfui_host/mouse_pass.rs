@@ -13,6 +13,12 @@
 //! `benilla-pfui`'s `modern_widgets.lua` through [`MOUSE_HALVES`]) lets every button through the
 //! same way: ClassicAPI's click walk skips a frame with clicks off, so the press reaches the
 //! click-enabled frame under it.
+//!
+//! Deviation: the XML attribute `passThroughButtons` (with `enableMouseClicks`,
+//! `enableMouseMotion` and `propagateMouseInput`, `OnFrameNode`) is not read: the XML half of
+//! ClassicAPI's frame mouse input is FINAL.md's D7.
+//!
+//! Follows ClassicAPI's `frame/MouseInput.cpp`, `frame/ClickEvents.cpp`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -32,16 +38,32 @@ struct ClickOff(HashSet<FrameHandle>);
 /// Registry key of the table `modern_widgets.lua` takes: `setClickOff(frame, off)`.
 pub const MOUSE_HALVES: &str = "benilla.pfui.mouse_halves";
 
-/// The mask bit of a WoW button name, `None` for a name that is no button.
+/// The mask bit of a WoW button name, any case (`ParseButtonName`): the three named buttons or
+/// `Button1`-`Button3`, `Button4`, `Button5`; `Button6`-`Button31` are buttons with no bit, and
+/// anything else is none.
 fn bit(button: &str) -> Option<u8> {
-    Some(match button {
-        "LeftButton" => 1,
-        "RightButton" => 2,
-        "MiddleButton" => 4,
-        "Button4" => 8,
-        "Button5" => 16,
-        _ => return None,
-    })
+    let is = |word: &str| button.eq_ignore_ascii_case(word);
+    if is("LeftButton") || is("Button1") {
+        return Some(1);
+    }
+    if is("RightButton") || is("Button2") {
+        return Some(2);
+    }
+    if is("MiddleButton") || is("Button3") {
+        return Some(4);
+    }
+    let digits = button
+        .get(..6)
+        .filter(|head| head.eq_ignore_ascii_case("Button"))
+        .and(button.get(6..))
+        .filter(|d| matches!(d.len(), 1 | 2) && d.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|d| !d.starts_with('0'))?;
+    match digits.parse::<u8>().ok()? {
+        4 => Some(8),
+        5 => Some(16),
+        6..=31 => Some(0),
+        _ => None,
+    }
 }
 
 /// Whether `frame` lets a press of `button` through.

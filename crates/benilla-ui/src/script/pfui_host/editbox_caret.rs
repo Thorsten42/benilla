@@ -3,7 +3,7 @@
 //! the characters before the caret, `ClearHighlightText()`, with `HasFocus()` and the global
 //! `GetCurrentKeyBoardFocus()`.
 //!
-//! Follows ClassicAPI's `editbox/Methods.cpp`.
+//! Follows ClassicAPI's `editbox/Methods.cpp`, `editbox/Focus.cpp`.
 // Deviation: an offset inside a UTF-8 character lands on that character's start and a negative
 // one on the start of the text, where the DLL hands the engine's setter the offset as given.
 

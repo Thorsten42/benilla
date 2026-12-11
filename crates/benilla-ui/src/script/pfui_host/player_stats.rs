@@ -68,6 +68,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetUnitSpeed",
         lua.create_function(|lua, unit: Value| {
+            // `IsString`: a string or a number, else the usage.
+            if !matches!(
+                unit,
+                Value::String(_) | Value::Integer(_) | Value::Number(_)
+            ) {
+                return Err(mlua::Error::runtime("Usage: GetUnitSpeed(\"unit\")"));
+            }
             let guid = lua.coerce_string(unit)?.and_then(|unit| {
                 super::units::guid(lua, &unit.to_string_lossy())
                     .ok()
@@ -84,18 +91,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetSpellBonusDamage",
         lua.create_function(|lua, school: Value| {
-            let number = lua
+            // A number truncated (`static_cast<int>`), anything else 0; schools 1-7 only.
+            let school = lua
                 .coerce_number(school)?
-                .filter(|n| n.is_finite() && n.fract() == 0.0 && (1.0..=7.0).contains(n))
-                .ok_or_else(|| {
-                    mlua::Error::runtime("Usage: GetSpellBonusDamage(school), school must be 1..7")
-                })?;
-            Ok(lua.app_data_ref::<Stats>().expect("player stats").damage[number as usize - 1])
+                .map_or(0, crate::script::binding_abi::ftol);
+            let Some(index) = usize::try_from(school - 1).ok().filter(|i| *i < 7) else {
+                return Err(mlua::Error::runtime("Usage: GetSpellBonusDamage(school)"));
+            };
+            Ok(lua.app_data_ref::<Stats>().expect("player stats").damage[index])
         })?,
     )?;
     lua.globals().set(
         "UnitSpellHaste",
         lua.create_function(|lua, unit: Value| {
+            // `IsString`: a string or a number, else the usage.
+            if !matches!(
+                unit,
+                Value::String(_) | Value::Integer(_) | Value::Number(_)
+            ) {
+                return Err(mlua::Error::runtime("Usage: UnitSpellHaste(\"unit\")"));
+            }
             let guid = lua.coerce_string(unit)?.and_then(|unit| {
                 super::units::guid(lua, &unit.to_string_lossy())
                     .ok()

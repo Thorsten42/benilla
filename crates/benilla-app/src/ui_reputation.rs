@@ -161,6 +161,42 @@ impl ReputationLive<'_, '_> {
         Some(FactionRead { entry, watched })
     }
 
+    /// ClassicAPI's `ReadFactionData` of any `Faction.dbc` record as of here: the base plus the
+    /// wire standing for a record with a list index under 64, else 0, the band of that standing,
+    /// and the slot's flags; `None` without the player or the catalog, `Some(None)` for no record.
+    #[cfg(feature = "pfui")]
+    fn record(&self, id: u32) -> Option<Option<benilla_ui::script::pfui_host::FactionRecord>> {
+        use benilla_formats::faction_flags as flag;
+        let (reputations, factions) = (self.reputations.as_deref()?, self.factions.as_deref()?);
+        let (race, class, _) = self.player()?;
+        let catalog = factions.catalog();
+        let Some(info) = catalog.faction(id) else {
+            return Some(None);
+        };
+        let standing = faction_standing(catalog, reputations, race, class, id);
+        let rank = benilla_formats::reputation_rank(standing);
+        let flags = usize::try_from(info.rep_index)
+            .ok()
+            .filter(|&i| i < 64)
+            .map(|i| reputations.slot(i).0);
+        Some(Some(benilla_ui::script::pfui_host::FactionRecord {
+            faction_id: id,
+            rep_list_index: info.rep_index,
+            name: catalog.faction_name(id).unwrap_or_default().to_string(),
+            description: catalog
+                .faction_description(id)
+                .unwrap_or_default()
+                .to_string(),
+            reaction: rank + 1,
+            threshold: RANK_BOUNDS[rank as usize],
+            next_threshold: RANK_BOUNDS[rank as usize + 1],
+            standing,
+            at_war: flags.is_some_and(|f| f & flag::AT_WAR != 0),
+            can_toggle_at_war: flags
+                .is_some_and(|f| f & flag::PEACE_FORCED == 0 && standing >= -3000),
+        }))
+    }
+
     /// The list as of here: every faction the player has a slot for, sorted by id, with the
     /// standings the quest log reads; `None` without the player or the catalog.
     fn book(&self) -> Option<Book> {
@@ -188,6 +224,10 @@ impl ReputationLive<'_, '_> {
 
 impl crate::script_calls::live::LiveFamily for ReputationLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(|q: &benilla_ui::script::pfui_host::FactionRecordQuery| self.record(q.0)) {
+            return true;
+        }
         ask.answer(|q: &FactionQuery| self.faction(*q))
             || ask.answer(|_: &ReputationBook| self.book())
     }
