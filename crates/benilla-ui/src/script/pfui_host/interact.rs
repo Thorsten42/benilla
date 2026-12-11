@@ -10,11 +10,16 @@
 //! "soft…" or "any…" token fires `PLAYER_SOFT_TARGET_INTERACTION`. The click is the nameplate
 //! click's script call, the same engine leg. `InteractUnit` answers 1 or nil, the manager's
 //! form true or false: whether a unit was found to click.
+//!
+//! Follows ClassicAPI's `unit/Interact.cpp`.
 // A soft interact pick that is a GameObject (a herb, a mailbox) is clicked too: the engine leg
 // uses it without selecting it.
 //
 // Deviation: ClassicAPI's "mouseover" and name search also reach game objects and corpses; here
 // they find units only.
+// Deviation: a loose call selects for a loose reason (`Target::Reason::SelectFor`), so a target the
+// player chose stays while the interaction runs; target reasons are FINAL.md E1's, and until then
+// the click selects as the plain right-click does.
 
 use mlua::{Lua, Value};
 
@@ -40,6 +45,10 @@ fn resolve(lua: &Lua, token: &str, exact: bool) -> Option<u64> {
 /// The nearest unit whose name starts with `name` (equals it with `exact`), without regard to
 /// case: by the reach map's distance, a unit with none last.
 fn nearest_named(lua: &Lua, name: &str, exact: bool) -> Option<u64> {
+    // `FindGuidByName`: an empty name names nothing.
+    if name.is_empty() {
+        return None;
+    }
     let candidates: Vec<u64> = super::units::named_units(lua, |unit| {
         let unit = unit.to_ascii_lowercase();
         if exact {
@@ -80,13 +89,10 @@ fn token_arg(value: &Value, usage: &str) -> mlua::Result<String> {
     }
 }
 
+/// `Game::Lua::ToFlag`: the engine's script-flag reader, a number truncated, a string by its
+/// keyword, any other type false.
 fn flag(value: &Value) -> bool {
-    match value {
-        Value::Nil | Value::Boolean(false) => false,
-        Value::Integer(n) => *n != 0,
-        Value::Number(n) => *n != 0.0,
-        _ => true,
-    }
+    crate::script::binding_abi::bool_or_default(Some(value), false)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
