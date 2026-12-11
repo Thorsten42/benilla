@@ -156,6 +156,9 @@ live_reads! {
         /// ClassicAPI's spell descriptions at base values.
         #[cfg(feature = "pfui")]
         spell_text: crate::pfui::spell_text::SpellTextLive<'static>,
+        /// ClassicAPI's `GetSpellInfo` values for the active player.
+        #[cfg(feature = "pfui")]
+        spell_info: crate::pfui::spell_text::SpellInfoLive<'static, 'static>,
         /// ClassicAPI's unit world positions.
         #[cfg(feature = "pfui")]
         unit_position: crate::pfui::unit_position::UnitPositionLive<'static, 'static>,

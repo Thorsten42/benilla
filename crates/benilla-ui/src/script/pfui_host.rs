@@ -51,6 +51,7 @@ mod sizes;
 pub mod social;
 pub mod soft_targets;
 pub mod spell_description;
+pub mod spell_effective;
 mod talent_preview;
 pub mod text_metrics;
 pub mod tiling;

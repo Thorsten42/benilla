@@ -9,6 +9,8 @@
 //!
 //! `C_DeathRecap.GetRecapEvents`, `GetRecapLink`, `GetRecapMaxHealth` and `HasRecapEvents` find a
 //! recap by ID, the latest with none given. Logging out empties the slots and restarts the IDs.
+//!
+//! Follows ClassicAPI's `combatlog/DeathRecap.cpp`.
 // Deviation: a drain's amount is read as ClassicAPI reads it (its power type), and its overkill is
 // 0, as this log carries no alternate power type.
 
@@ -82,14 +84,9 @@ fn amount_and_overkill(subevent: &str, values: &[ScriptValue]) -> (i64, i64) {
     }
 }
 
+/// The player's guid from the host, never through a script's `UnitGUID`; none before the world.
 fn player_guid(lua: &Lua) -> Option<u64> {
-    let text: Option<String> = lua
-        .globals()
-        .get::<mlua::Function>("UnitGUID")
-        .and_then(|f| f.call(("player",)))
-        .ok()?;
-    let hex = text?;
-    u64::from_str_radix(hex.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+    Some(benilla_ui::script::pfui_host::units::player_guid(lua)).filter(|g| *g != 0)
 }
 
 /// The recap ID a death of `dest` carries: the player's makes one from the kept log, before its
@@ -166,10 +163,17 @@ fn find(log: &Log, id: Option<i64>) -> Option<&Recap> {
     log.recaps.slots.iter().flatten().find(|r| r.id == id)
 }
 
-fn recap_id(v: &Value) -> Option<i64> {
+/// The optional ID argument as `ArgRecap` reads it: a number, or a string that reads as one,
+/// truncated; anything else names the latest recap.
+fn recap_id(lua: &Lua, v: &Value) -> Option<i64> {
     match v {
         Value::Integer(n) => Some(*n),
         Value::Number(n) => Some(*n as i64),
+        Value::String(_) => lua
+            .coerce_number(v.clone())
+            .ok()
+            .flatten()
+            .map(|n| n as i64),
         _ => None,
     }
 }
@@ -240,7 +244,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetRecapEvents",
         lua.create_function(|lua, id: Value| {
             let log = lua.app_data_ref::<Log>();
-            let Some(recap) = log.as_deref().and_then(|l| find(l, recap_id(&id))) else {
+            let Some(recap) = log.as_deref().and_then(|l| find(l, recap_id(lua, &id))) else {
                 return Ok(mlua::MultiValue::new());
             };
             let list = lua.create_table()?;
@@ -255,7 +259,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, id: Value| {
             let found = lua
                 .app_data_ref::<Log>()
-                .and_then(|l| find(&l, recap_id(&id)).map(|r| r.id));
+                .and_then(|l| find(&l, recap_id(lua, &id)).map(|r| r.id));
             let global = |name: &str| -> String {
                 lua.globals()
                     .get::<Option<String>>(name)
@@ -278,7 +282,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, id: Value| {
             Ok(lua
                 .app_data_ref::<Log>()
-                .and_then(|l| find(&l, recap_id(&id)).map(|r| r.max_health))
+                .and_then(|l| find(&l, recap_id(lua, &id)).map(|r| r.max_health))
                 .unwrap_or(0.0))
         })?,
     )?;
@@ -287,7 +291,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, id: Value| {
             Ok(lua
                 .app_data_ref::<Log>()
-                .is_some_and(|l| find(&l, recap_id(&id)).is_some()))
+                .is_some_and(|l| find(&l, recap_id(lua, &id)).is_some()))
         })?,
     )?;
     lua.globals().set("C_DeathRecap", api)

@@ -41,6 +41,7 @@ fn form(script: &UiScript, guid: u64, form: u8) {
                 form,
                 mount_display: 0,
                 sheath: 0,
+                stealthed: false,
                 auras: Vec::new(),
                 applications: Vec::new(),
             },
