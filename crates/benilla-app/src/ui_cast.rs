@@ -464,7 +464,12 @@ impl CastReporter<'_, '_> {
                 }
                 #[cfg(feature = "pfui")]
                 CastReport::LocalFailure { spell_id, reason } => {
-                    out.push(pfui_sent::refused(self.lines.spells(), spell_id, reason));
+                    out.extend(pfui_sent::refused(
+                        script,
+                        self.lines.spells(),
+                        spell_id,
+                        reason,
+                    ));
                 }
             }
         }
