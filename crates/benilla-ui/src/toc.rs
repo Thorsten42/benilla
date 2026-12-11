@@ -186,6 +186,26 @@ impl Directive {
     }
 }
 
+/// ClassicAPI's generic TOC keys (`addons/Metadata.cpp`): its redirect of the chain's last
+/// compare, the `X-` one (`0x51ccfa`), lets a key that starts with one of 3.80.2's added prefixes
+/// reach the store as an `X-` key does, so the AddOn list reads them through `GetAddOnMetadata`.
+#[cfg(feature = "pfui")]
+fn classicapi_generic(d: &Directive) -> bool {
+    const ADDED: [&str; 5] = [
+        "IconTexture",
+        "IconAtlas",
+        "AddonCompartmentFunc",
+        "Category",
+        "Group",
+    ];
+    d.kind().is_none() && ADDED.iter().any(|p| starts_with_ci(&d.line, p))
+}
+
+#[cfg(not(feature = "pfui"))]
+fn classicapi_generic(_: &Directive) -> bool {
+    false
+}
+
 impl Toc {
     /// Parse manifest text; never fails, since any unrecognized line is a file entry.
     ///
@@ -227,7 +247,7 @@ impl Toc {
             Kind::Extra,
         ];
         for d in &self.directives {
-            if !d.kind().is_some_and(|k| reaches_the_map.contains(&k)) {
+            if !d.kind().is_some_and(|k| reaches_the_map.contains(&k)) && !classicapi_generic(d) {
                 continue;
             }
             let Some((key, value)) = d.metadata(locale) else {
@@ -786,5 +806,31 @@ mod tests {
         assert_eq!(Toc::parse(""), Toc::default());
         let toc = Toc::parse("# only a comment\n\n");
         assert!(toc.directives.is_empty() && toc.files.is_empty());
+    }
+
+    /// ClassicAPI's generic keys reach the map in the pfUI build (`addons/Metadata.cpp`); a typed
+    /// directive keeps its own reader.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn classicapis_generic_keys_reach_the_map() {
+        let toc = Toc::parse(
+            "## Group: G\n## Category: C\n## IconTexture: I\n## AddonCompartmentFuncOnEnter: F\n\
+             ## SavedVariables: V\n",
+        );
+        let keys: Vec<String> = toc
+            .metadata("Folder", 0)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "Title",
+                "Group",
+                "Category",
+                "IconTexture",
+                "AddonCompartmentFuncOnEnter"
+            ]
+        );
     }
 }
