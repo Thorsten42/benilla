@@ -3118,6 +3118,14 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
         assert(info.castTime==0 and info.maxRange==35 and info.minRange==0 and info.iconID=='Icon')
         assert(info.cost==30 and info.powerType==0 and not info.isFunnel)
         assert(C_Spell.GetSpellInfo(999)==nil and C_Spell.GetSpellInfo(0)==nil)
+        -- `ResolveSpellID`: a link, `spell:` anywhere, a string whose atoi is positive, a
+        -- truncated number; a name in no book is nothing.
+        assert(C_Spell.GetSpellInfo("|cff71d5ff|Hspell:2|h[Fireball]|h|r").spellID==2)
+        assert(C_Spell.GetSpellInfo("spell:1").spellID==1)
+        assert(C_Spell.GetSpellInfo(" 2abc").spellID==2 and C_Spell.GetSpellInfo(1.9).spellID==1)
+        assert(C_Spell.GetSpellInfo("Nothing")==nil and C_Spell.GetSpellInfo({})==nil)
+        assert(C_Spell.GetSpellName("spell:2")=="Fireball" and C_Spell.IsSpellPassive("1"))
+        assert(C_Spell.IsSpellDataCached("spell:1") and not C_Spell.IsSpellDataCached("spell:0"))
         local known=C_SpellBook.GetPlayerSpellsByAura(254)
         assert(#known==2 and known[1]==1 and known[2]==2)
         assert(#C_SpellBook.GetPlayerSpellsByAura(0)==0)
