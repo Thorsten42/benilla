@@ -156,6 +156,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(input) = input.filter(|input| !input.is_empty()) else {
                     return Ok(false);
                 };
+                // `Macro::Execute::Saved`: a saved macro that names nothing is no verb, and the
+                // click falls through to the handler the wiring chained.
+                if named && saved_body(lua, &input).is_none() {
+                    return Ok(false);
+                }
                 let Some(target) = target(lua, unit)? else {
                     return Ok(false);
                 };
@@ -192,23 +197,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value("benilla.pfui.attribute_invoke", invoke)
 }
 
-/// A macro sees the committed clicked target even though the ordinary frame feed ran earlier.
-/// Addon macro runners retain their own syntax; the fallback uses the stock chat-line event.
+/// `Macro::Execute::Saved`'s lookup: a string of digits alone is the macro's 1-based index, any
+/// other its name; the body of the macro it names.
+fn saved_body(lua: &Lua, input: &str) -> Option<String> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let index = if input.bytes().all(|b| b.is_ascii_digit()) {
+        // `atoi`: digits past an `int` saturate in the CRT; no table holds that many.
+        input.parse::<usize>().unwrap_or(usize::MAX)
+    } else {
+        model.macros.index_by_name(input)
+    };
+    model.macros.get(index).map(|m| m.body.clone())
+}
+
+/// The `macro` verb's run (`frame/Attributes.cpp`): `macrotext` or the saved macro's body, line
+/// by line as `EXECUTE_CHAT_LINE`, with the clicked unit selected; the selection is read off the
+/// committed target, as the frame feed has not run again yet.
+/// Deviation: the DLL runs the body through the engine's macro runner (`Macro::RunBody`, which
+/// skips `#` lines, honours `/stopmacro` and passes the clicked button); that runner is FINAL.md
+/// D4's (`RunMacroText`), and until then every non-empty line is sent.
 pub fn run_macro(lua: &Lua, input: &str, named: bool, target: Option<u64>) -> mlua::Result<()> {
     super::units::with_macro_target(lua, target, || {
-        if let Some(runner) = lua.globals().get::<Option<Function>>("RunMacro")? {
-            return runner.call(input);
-        }
         let body = if named {
-            let model = lua.app_data_ref::<Model>().expect("model");
-            let index = input
-                .parse::<usize>()
-                .ok()
-                .unwrap_or_else(|| model.macros.index_by_name(input));
-            let Some(macro_) = model.macros.get(index) else {
+            let Some(body) = saved_body(lua, input) else {
                 return Ok(());
             };
-            macro_.body.clone()
+            body
         } else {
             input.to_string()
         };
