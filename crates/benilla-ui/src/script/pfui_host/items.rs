@@ -253,67 +253,69 @@ pub(crate) fn location_item_or_usage(lua: &Lua, value: &Value, usage: &str) -> m
     locations::item_or_usage(lua, value, usage)
 }
 
-fn location_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
-    if let Value::Table(location) = value {
-        let bag: Option<i64> = location.get("bagID")?;
-        let slot: Option<u32> = location.get("slotIndex")?;
-        let model = lua.app_data_ref::<Model>().expect("model");
-        if let (Some(bag), Some(slot)) = (bag, slot) {
-            return Ok(crate::script::held::bag_slot(lua, &model, bag, slot)
-                .map(|s| s.item_id)
-                .filter(|id| *id != 0));
-        }
-        let equip: Option<usize> = location.get("equipmentSlotIndex")?;
-        return Ok(equip
-            .and_then(|i| crate::script::worn::worn_slot(lua, &model, i))
-            .map(|v| v.item_id));
-    }
-    id(lua, value)
+/// The random suffix `Item::Arg::Resolve` reads: in a string holding `item:`, the number after the
+/// second colon past the id (`id:enchant:suffix`), the walk stopping at a link's `|`; 0 otherwise.
+fn arg_suffix(value: &Value) -> i32 {
+    let Value::String(text) = value else {
+        return 0;
+    };
+    let text = text.to_string_lossy();
+    let Some((_, tail)) = text.split_once("item:") else {
+        return 0;
+    };
+    let tail = tail.split('|').next().unwrap_or("");
+    tail.split(':')
+        .nth(2)
+        .map_or(0, |field| i32::try_from(atoi(field)).unwrap_or(0))
 }
 
-/// ClassicAPI's `C_Item.GetStackCount(itemLocation)` (`item/StackCount.cpp`): the stack in one
-/// slot, the item's `ITEM_FIELD_STACK_COUNT`, where `GetItemCount` sums every stack of an id. The
-/// location is a bag and slot, an equipment slot, or an item GUID string as `GetItemGUID` writes
-/// it; anything else, or an empty slot, is 0.
-fn stack_count(lua: &Lua, value: Value) -> mlua::Result<u32> {
-    match value {
-        Value::Table(location) => {
-            let bag: Option<i64> = location.get("bagID")?;
-            let slot: Option<u32> = location.get("slotIndex")?;
-            let model = lua.app_data_ref::<Model>().expect("model");
-            if let (Some(bag), Some(slot)) = (bag, slot) {
-                return Ok(crate::script::held::bag_slot(lua, &model, bag, slot)
-                    .filter(|s| s.item_id != 0)
-                    .map_or(0, |s| s.count));
-            }
-            let equip: Option<usize> = location.get("equipmentSlotIndex")?;
-            Ok(equip
-                .and_then(|i| crate::script::worn::worn_slot(lua, &model, i))
-                .filter(|v| v.item_id != 0)
-                .map_or(0, |v| v.count))
-        }
-        Value::String(text) => {
-            let text = text.to_string_lossy();
-            let Some(guid) = text
-                .strip_prefix("0x")
-                .or_else(|| text.strip_prefix("0X"))
-                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-                .filter(|guid| *guid != 0)
-            else {
-                return Ok(0);
-            };
-            Ok(lua
-                .app_data_ref::<Extras>()
-                .and_then(|extras| {
-                    extras
-                        .instances
-                        .values()
-                        .find(|instance| instance.guid == guid)
-                        .map(|instance| instance.count)
-                })
-                .unwrap_or(0))
-        }
-        _ => Ok(0),
+/// One value, or none.
+fn returns(value: Option<Value>) -> MultiValue {
+    value.map_or_else(MultiValue::new, |value| MultiValue::from_vec(vec![value]))
+}
+
+/// `PushNameForItemID` (`item/Name.cpp`) with `suffix`, `NameFromIDSuffix`'s builder (`0x5d8b00`,
+/// [`crate::script::item_stats::suffixed_name`]): nothing for an uncached record (asked for) or an
+/// empty name.
+pub(super) fn name_for_id(lua: &Lua, id: u32, suffix: i32) -> mlua::Result<MultiValue> {
+    let Some(item) = record_or_request(lua, id) else {
+        return Ok(MultiValue::new());
+    };
+    let name = if suffix == 0 {
+        item.name
+    } else {
+        crate::script::item_stats::suffixed_name(lua, &item.name, suffix)
+    };
+    if name.is_empty() {
+        return Ok(MultiValue::new());
+    }
+    Ok(returns(Some(Value::String(lua.create_string(&name)?))))
+}
+
+/// `Item::BagFamily::BitmaskForRecord`: the record's `BagFamily`, else for a bag or quiver whose
+/// field is empty the family its subclass names (stock: soul, herb, enchanting and engineering
+/// bags, quiver and ammo pouch; `turtle/BagFamily.cpp`: Turtle's mining, leatherworking, meat and
+/// fish bags), as the modern bitmask `1 << (id - 1)`.
+/// Deviation: Turtle's four container subclasses (6-9) are mapped without `Turtle::Detected()`;
+/// stock 1.12 has no container subclass past 4, so no stock item reads them.
+fn family_bitmask(raw: u32, class: u32, subclass: u32) -> u32 {
+    let raw = match (raw, class, subclass) {
+        (0, 1, 1) => 3,
+        (0, 1, 2) => 6,
+        (0, 1, 3) => 7,
+        (0, 1, 4) => 8,
+        (0, 1, 6) => 13,
+        (0, 1, 7) => 12,
+        (0, 1, 8) => 10,
+        (0, 1, 9) => 11,
+        (0, 11, 2) => 1,
+        (0, 11, 3) => 2,
+        (raw, ..) => raw,
+    };
+    if raw == 0 {
+        0
+    } else {
+        1u32.checked_shl(raw - 1).unwrap_or(0)
     }
 }
 
@@ -416,8 +418,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     actions::install(lua, &api)?;
     locations::install(lua, &api)?;
     locations::install_global(lua)?;
-    api.set("GetItemID", lua.create_function(location_id)?)?;
-    api.set("GetStackCount", lua.create_function(stack_count)?)?;
+    // `item/ID.cpp`: a location only; nil for a place that holds no item.
+    api.set(
+        "GetItemID",
+        lua.create_function(|lua, value: Value| locations::located_item(lua, "GetItemID", &value))?,
+    )?;
+    api.set(
+        "GetStackCount",
+        lua.create_function(|lua, value: Value| Ok(locations::stack_count(lua, &value)))?,
+    )?;
     // ClassicAPI's `C_Item.DoesItemExistByID` (`item/Exists.cpp`): 1.12 has no client item
     // database, so any positive item id (a number or an `item:` string or link) exists; whether
     // its record is cached is `IsItemDataCachedByID`'s question. Never raises.
@@ -425,28 +434,41 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "DoesItemExistByID",
         lua.create_function(|lua, value: Value| Ok(id(lua, value).ok().flatten().is_some()))?,
     )?;
-    for name in [
-        "GetItemName",
+    // `item/Name.cpp`'s ByID form: the name with the argument's random suffix.
+    api.set(
         "GetItemNameByID",
-        "GetItemQuality",
-        "GetItemQualityByID",
-        "GetItemInventoryType",
-        "GetItemInventoryTypeByID",
-        "GetItemMaxStackSizeByID",
-        "GetItemSellPriceByID",
-        "GetCurrentItemLevel",
-        "GetDetailedItemLevelInfo",
-        "GetItemFamily",
+        lua.create_function(|lua, value: Value| match id(lua, value.clone())? {
+            Some(item) => name_for_id(lua, item, arg_suffix(&value)),
+            None => Ok(MultiValue::new()),
+        })?,
+    )?;
+    // One record field per getter (`Quality.cpp`, `InventoryType.cpp`, `MaxStackSize.cpp`,
+    // `SellPrice.cpp`, `Level.cpp`, `Info.cpp`): the location forms raise their usage error for
+    // no location; the ByID forms take an id, an `item:` string or a link. Nothing for no item or
+    // an uncached record, which is asked for.
+    for (name, location) in [
+        ("GetItemQuality", true),
+        ("GetItemQualityByID", false),
+        ("GetItemInventoryType", true),
+        ("GetItemInventoryTypeByID", false),
+        ("GetItemMaxStackSizeByID", false),
+        ("GetItemSellPriceByID", false),
+        ("GetCurrentItemLevel", true),
+        ("GetDetailedItemLevelInfo", false),
+        ("GetItemFamily", false),
     ] {
         api.set(
             name,
             lua.create_function(move |lua, input: Value| {
-                let id = location_id(lua, input)?;
+                let id = if location {
+                    locations::located_item(lua, name, &input)?
+                } else {
+                    id(lua, input)?
+                };
                 let Some(item) = cached(lua, id, true) else {
-                    return Ok(Value::Nil);
+                    return Ok(MultiValue::new());
                 };
                 let value = match name {
-                    "GetItemName" | "GetItemNameByID" => return string(lua, Some(&item.name)),
                     "GetItemQuality" | "GetItemQualityByID" => item.quality,
                     "GetItemInventoryType" | "GetItemInventoryTypeByID" => item.inventory_type,
                     "GetItemMaxStackSizeByID" => item.stackable,
@@ -455,73 +477,135 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         record_metadata(lua, id, &item).0
                     }
                     "GetItemFamily" => {
-                        let family = record_metadata(lua, id, &item).1;
-                        if family == 0 {
-                            0
-                        } else {
-                            1u32.checked_shl(family - 1).unwrap_or(0)
-                        }
+                        family_bitmask(record_metadata(lua, id, &item).1, item.class, item.subclass)
                     }
                     _ => unreachable!(),
                 };
-                Ok(Value::Integer(i64::from(value)))
+                Ok(returns(Some(Value::Integer(i64::from(value)))))
             })?,
         )?;
     }
+    // `item/Count.cpp`: the stacks of the item an id, an `item:` string or a link names, else of
+    // the first carried item whose name matches (`IDForName`), the bank too with a true second
+    // argument. With a true third, an unstackable item whose use spell spends its charges
+    // (negative `SpellCharges`) counts the charges left.
+    // Deviation: the third argument's reagent override (`Spell::CastCount::ForSpell`, the casts the
+    // carried reagents of the use spell allow) is not applied; the spell's reagents reach the
+    // layer with `C_Spell.GetSpellCastCount` (`FINAL.md` D2).
     api.set(
         "GetItemCount",
-        lua.create_function(
-            |lua, (input, bank, uses): (Value, Option<bool>, Option<bool>)| {
-                let item_id = id(lua, input.clone())?;
-                let name = match input {
-                    Value::String(s) if item_id.is_none() => {
-                        Some(s.to_string_lossy().to_lowercase())
-                    }
-                    _ => None,
-                };
-                let extras = lua.app_data_ref::<Extras>().expect("pfUI item state");
-                Ok(extras
-                    .instances
-                    .iter()
-                    .filter(|((bag, _), item)| {
-                        (bank == Some(true) || !(*bag == -1 || (5..=10).contains(bag)))
-                            && (item_id == Some(item.item_id)
-                                || name.as_ref().is_some_and(|n| {
-                                    item.name.as_ref().is_some_and(|s| s.to_lowercase() == *n)
-                                }))
+        lua.create_function(|lua, (input, bank, uses): (Value, Value, Value)| {
+            let truthy = |value: &Value| !matches!(value, Value::Nil | Value::Boolean(false));
+            let (bank, uses) = (truthy(&bank), truthy(&uses));
+            let name = match &input {
+                Value::String(text) => Some(text.to_string_lossy()),
+                _ => None,
+            };
+            let item_id = id(lua, input)?;
+            let extras = lua.app_data_ref::<Extras>().expect("pfUI item state");
+            let mut held: Vec<_> = extras
+                .instances
+                .iter()
+                .filter(|((bag, _), _)| bank || !(*bag == -1 || (5..=10).contains(bag)))
+                .collect();
+            held.sort_by_key(|(place, _)| **place);
+            let item_id = item_id.or_else(|| {
+                let name = name.filter(|name| !name.contains("item:"))?;
+                held.iter()
+                    .find(|(_, item)| {
+                        item.name
+                            .as_deref()
+                            .is_some_and(|own| own.eq_ignore_ascii_case(&name))
                     })
-                    .map(|(_, item)| {
-                        if uses == Some(true) {
-                            u64::from(item.uses)
-                        } else {
-                            u64::from(item.count)
-                        }
-                    })
-                    .sum::<u64>())
-            },
-        )?,
+                    .map(|(_, item)| item.item_id)
+            });
+            let Some(item_id) = item_id else {
+                return Ok(0u64);
+            };
+            let held: Vec<_> = held
+                .into_iter()
+                .filter(|(_, item)| item.item_id == item_id)
+                .map(|(_, item)| item)
+                .collect();
+            let total: u64 = held.iter().map(|item| u64::from(item.count)).sum();
+            if total == 0 || !uses {
+                return Ok(total);
+            }
+            drop(extras);
+            Ok(match cached(lua, Some(item_id), false) {
+                Some(record) if record.stackable <= 1 && record.use_spell_charges < 0 => {
+                    let extras = lua.app_data_ref::<Extras>().expect("pfUI item state");
+                    extras
+                        .instances
+                        .values()
+                        .filter(|item| item.item_id == item_id)
+                        .map(|item| u64::from(item.uses))
+                        .sum()
+                }
+                _ => total,
+            })
+        })?,
     )?;
+    // `item/Data.cpp`: an id, an `item:` string or a link, else the usage error.
     api.set(
         "IsItemDataCachedByID",
-        lua.create_function(|lua, input: Value| Ok(cached(lua, id(lua, input)?, false).is_some()))?,
+        lua.create_function(|lua, input: Value| {
+            if !matches!(
+                input,
+                Value::Integer(_) | Value::Number(_) | Value::String(_)
+            ) {
+                return Err(mlua::Error::runtime(
+                    "Usage: local isCached = C_Item.IsItemDataCachedByID(itemInfo)",
+                ));
+            }
+            Ok(cached(lua, id(lua, input)?, false).is_some())
+        })?,
     )?;
+    // `item/Equipment.cpp`: whether an equipped slot (1-19) holds the item an id names, or one
+    // whose name (its random suffix included) matches a name, any case.
     api.set(
         "IsEquippedItem",
         lua.create_function(|lua, input: Value| {
+            let name = match &input {
+                Value::String(text) => Some(text.to_string_lossy()),
+                _ => None,
+            };
             let id = id(lua, input)?;
+            let name = name.filter(|name| id.is_none() && !name.contains("item:"));
+            if id.is_none() && name.is_none() {
+                return Ok(false);
+            }
             let model = lua.app_data_ref::<Model>().expect("model");
-            Ok(id.is_some_and(|id| {
-                (1..20).any(|slot| {
-                    crate::script::worn::worn_slot(lua, &model, slot)
-                        .is_some_and(|s| s.item_id == id)
-                })
+            Ok((1..=19).any(|slot| {
+                crate::script::worn::worn_slot(lua, &model, slot)
+                    .filter(|worn| worn.item_id != 0)
+                    .is_some_and(|worn| match (id, &name) {
+                        (Some(id), _) => worn.item_id == id,
+                        (None, Some(name)) => worn
+                            .name
+                            .as_deref()
+                            .is_some_and(|own| own.eq_ignore_ascii_case(name)),
+                        (None, None) => false,
+                    })
             }))
         })?,
     )?;
+    // `item/Uniqueness.cpp`: a number only (an id, truncated); nothing for anything else or an
+    // uncached record, which is asked for.
     api.set(
         "GetItemUniquenessByID",
         lua.create_function(|lua, input: Value| {
-            let Some(item) = cached(lua, id(lua, input)?, true) else {
+            let number = match input {
+                Value::Integer(_) | Value::Number(_) | Value::String(_) => {
+                    lua.coerce_number(input)?
+                }
+                _ => None,
+            };
+            let item = number
+                .filter(|n| n.is_finite())
+                .and_then(|n| u32::try_from(n.trunc() as i64).ok())
+                .filter(|id| *id > 0);
+            let Some(item) = cached(lua, item, true) else {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_vec(vec![
@@ -545,11 +629,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let item = cached(lua, Some(id), false);
             let mut result = vec![Value::Integer(i64::from(id))];
             if let Some(item) = item {
+                // `item/Info.cpp`: the class name and the icon are "" when missing, the subclass
+                // name nil when its row is.
                 result.extend([
-                    string(lua, item.item_type.as_deref())?,
+                    string(lua, Some(item.item_type.as_deref().unwrap_or("")))?,
                     string(lua, item.item_sub_type.as_deref())?,
                     string(lua, Some(equip_token(item.inventory_type)))?,
-                    string(lua, item.icon.as_deref())?,
+                    string(lua, Some(item.icon.as_deref().unwrap_or("")))?,
                     Value::Integer(i64::from(item.class)),
                     Value::Integer(i64::from(item.subclass)),
                 ]);
@@ -568,31 +654,41 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             None => Ok(Value::Nil),
         })?,
     )?;
+    // `item/Info.cpp`: the record's 18 fields, the name and the link carrying the argument's
+    // random suffix (`NameFromIDSuffix`, `BasicFromIDSuffix`); nothing for no item or an uncached
+    // record, which is asked for.
     api.set(
         "GetItemInfo",
         lua.create_function(|lua, input: Value| {
+            let suffix = arg_suffix(&input);
             let Some(id) = id(lua, input)? else {
                 return Ok(MultiValue::new());
             };
             let Some(v) = cached(lua, Some(id), true) else {
                 return Ok(MultiValue::new());
             };
-            let link = format!(
-                "|c{}|Hitem:{id}:0:0:0|h[{}]|h|r",
-                quality_color(v.quality),
-                v.name
-            );
+            let name = if suffix == 0 {
+                v.name.clone()
+            } else {
+                crate::script::item_stats::suffixed_name(lua, &v.name, suffix)
+            };
+            let link = (!name.is_empty()).then(|| {
+                format!(
+                    "|c{}|Hitem:{id}:0:{suffix}:0|h[{name}]|h|r",
+                    quality_color(v.quality),
+                )
+            });
             Ok(MultiValue::from_vec(vec![
-                string(lua, Some(&v.name))?,
-                string(lua, Some(&link))?,
+                string(lua, Some(&name))?,
+                string(lua, link.as_deref())?,
                 Value::Integer(i64::from(v.quality)),
                 Value::Integer(i64::from(record_metadata(lua, Some(id), &v).0)),
                 Value::Integer(i64::from(v.required_level)),
-                string(lua, v.item_type.as_deref())?,
+                string(lua, Some(v.item_type.as_deref().unwrap_or("")))?,
                 string(lua, v.item_sub_type.as_deref())?,
                 Value::Integer(i64::from(v.stackable)),
                 string(lua, Some(equip_token(v.inventory_type)))?,
-                string(lua, v.icon.as_deref())?,
+                string(lua, Some(v.icon.as_deref().unwrap_or("")))?,
                 Value::Integer(i64::from(v.sell_price)),
                 Value::Integer(i64::from(v.class)),
                 Value::Integer(i64::from(v.subclass)),
@@ -610,10 +706,38 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set("C_Item", api)?;
     let player = lua.create_table()?;
+    // `player/CanUseItem.cpp`: a number in the int range, or a string naming an item, else the
+    // argument error; false for an uncached record (none is asked for) or before login.
     player.set(
         "CanUseItem",
         lua.create_function(|lua, input: Value| {
-            let Some(item) = cached(lua, id(lua, input)?, true) else {
+            const USAGE: &str = "Usage: local isUseable = C_PlayerInfo.CanUseItem(itemID)";
+            let item = match &input {
+                Value::Integer(_) | Value::Number(_) => {
+                    let number = lua.coerce_number(input.clone())?.unwrap_or(f64::NAN);
+                    if !(-2_147_483_648.0..=2_147_483_647.0).contains(&number) {
+                        return Err(mlua::Error::runtime(format!(
+                            "bad argument #1 to 'CanUseItem' (outside of expected range \
+                             -2147483648 to 2147483647 - {USAGE})"
+                        )));
+                    }
+                    u32::try_from(number.trunc() as i64).ok()
+                }
+                Value::String(_) => match id(lua, input.clone())? {
+                    Some(item) => Some(item),
+                    None => {
+                        return Err(mlua::Error::runtime(format!(
+                            "bad argument #1 to 'CanUseItem' ({USAGE})"
+                        )))
+                    }
+                },
+                _ => {
+                    return Err(mlua::Error::runtime(format!(
+                        "bad argument #1 to 'CanUseItem' ({USAGE})"
+                    )))
+                }
+            };
+            let Some(item) = cached(lua, item.filter(|id| *id > 0), false) else {
                 return Ok(false);
             };
             let book = super::player_book(lua);
@@ -627,66 +751,109 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set("C_PlayerInfo", player)?;
     let container = lua.create_table()?;
+    // `container/ID.cpp`, `Openable.cpp`, `Charges.cpp`: a bag and a slot, both numbers (else the
+    // usage error), truncated; the item there through the bank gates.
+    fn bag_slot_args(
+        lua: &Lua,
+        (bag, slot): (Value, Value),
+        usage: &'static str,
+    ) -> mlua::Result<Option<crate::script::ContainerSlot>> {
+        let bag = crate::script::binding_abi::number_arg(lua, bag, usage)?;
+        let slot = crate::script::binding_abi::number_arg(lua, slot, usage)?;
+        let model = lua.app_data_ref::<Model>().expect("model");
+        Ok(u32::try_from(slot)
+            .ok()
+            .and_then(|slot| crate::script::held::bag_slot(lua, &model, i64::from(bag), slot))
+            .filter(|held| held.item_id != 0))
+    }
     container.set(
         "GetContainerItemID",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
-            let model = lua.app_data_ref::<Model>().expect("model");
-            Ok(crate::script::held::bag_slot(lua, &model, bag, slot)
-                .map(|slot| slot.item_id)
-                .filter(|id| *id > 0))
-        })?,
-    )?;
-    container.set(
-        "IsContainerItemOpenable",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
-            let instance = {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                crate::script::held::bag_slot(lua, &model, bag, slot)
-            };
-            let Some(instance) = instance else {
-                return Ok((None, None));
-            };
-            let Some(item) = cached(lua, Some(instance.item_id), true) else {
-                return Ok((None, None));
-            };
-            let openable = item.flags & 4 != 0;
-            Ok((
-                Some(openable),
-                Some(openable && (item.lock_id == 0 || instance.flags & 4 != 0)),
+        lua.create_function(|lua, args: (Value, Value)| {
+            let held = bag_slot_args(
+                lua,
+                args,
+                "Usage: C_Container.GetContainerItemID(bagIndex, slotIndex)",
+            )?;
+            Ok(returns(
+                held.map(|held| Value::Integer(i64::from(held.item_id))),
             ))
         })?,
     )?;
+    // `item/Openable.cpp`: openable for the template's openable flag (`0x4`) or a wrapper
+    // (`0x200`) whose instance is wrapped (`0x8`); a locked one opens once unlocked (`0x4` on the
+    // instance). Nothing for an empty slot or an uncached record, which is asked for.
+    container.set(
+        "IsContainerItemOpenable",
+        lua.create_function(|lua, args: (Value, Value)| {
+            let Some(instance) = bag_slot_args(
+                lua,
+                args,
+                "Usage: C_Container.IsContainerItemOpenable(containerIndex, slotIndex)",
+            )?
+            else {
+                return Ok(MultiValue::new());
+            };
+            let Some(item) = cached(lua, Some(instance.item_id), true) else {
+                return Ok(MultiValue::new());
+            };
+            let openable = item.flags & 0x4 != 0;
+            let gift = item.flags & 0x200 != 0 && instance.flags & 0x8 != 0;
+            let can_open = gift || (openable && (item.lock_id == 0 || instance.flags & 0x4 != 0));
+            Ok(MultiValue::from_vec(vec![
+                Value::Boolean(openable || gift),
+                Value::Boolean(can_open),
+            ]))
+        })?,
+    )?;
+    // `item/Charges.cpp`: the stack times the uses per item (the spell charges, negated, when
+    // negative; else 1); nothing for an empty slot.
     container.set(
         "GetContainerItemCharges",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (Value, Value)| {
+            let usage = "Usage: C_Container.GetContainerItemCharges(containerIndex, slotIndex)";
+            let held = bag_slot_args(lua, (bag.clone(), slot.clone()), usage)?;
+            let bag = i64::from(crate::script::binding_abi::number_arg(lua, bag, usage)?);
+            let slot = u32::try_from(crate::script::binding_abi::number_arg(lua, slot, usage)?)
+                .unwrap_or(0);
+            // The item object's own count and charges; a slot whose object has not been fed yet
+            // counts one use per item.
             let uses = lua
                 .app_data_ref::<Extras>()
-                .and_then(|extras| extras.instances.get(&(bag, slot)).map(|item| item.uses));
-            if uses.is_some() {
-                return Ok(uses);
-            }
-            // nil for an empty slot; 0 for an item whose instance has not been fed yet, which the
-            // stock getter already shows.
-            let info: mlua::Function = lua.globals().get("GetContainerItemInfo")?;
-            let texture: Value = info.call((bag, slot))?;
-            Ok((!texture.is_nil()).then_some(0))
+                .and_then(|extras| extras.instances.get(&(bag, slot)).map(|item| item.uses))
+                .or(held.map(|held| held.count));
+            Ok(returns(uses.map(|uses| Value::Integer(i64::from(uses)))))
         })?,
     )?;
     for name in ["SwapItems", "MoveItem"] {
         container.set(
             name,
             lua.create_function(
-                move |lua,
-                      (src_bag, src_slot, dst_bag, dst_slot, count): (
-                    i64,
-                    u32,
-                    i64,
-                    u32,
-                    Option<u32>,
-                )| {
+                move |lua, (a, b, c, d, e): (Value, Value, Value, Value, Value)| {
+                    // `container/SwapItems.cpp`, `MoveItem.cpp`: four numbers (five with the
+                    // count), truncated, else the usage error.
+                    let usage = if name == "MoveItem" {
+                        "Usage: C_Container.MoveItem(srcBag, srcSlot, dstBag, dstSlot, count)"
+                    } else {
+                        "Usage: C_Container.SwapItems(srcBag, srcSlot, dstBag, dstSlot)"
+                    };
+                    let number = |v: Value| crate::script::binding_abi::number_arg(lua, v, usage);
+                    let (src_bag, src_slot, dst_bag, dst_slot) =
+                        (number(a)?, number(b)?, number(c)?, number(d)?);
+                    let count = if name == "MoveItem" {
+                        Some(number(e)?)
+                    } else {
+                        None
+                    };
+                    let (Ok(src_slot), Ok(dst_slot)) =
+                        (u32::try_from(src_slot), u32::try_from(dst_slot))
+                    else {
+                        return Ok(false);
+                    };
+                    let (src_bag, dst_bag) = (i64::from(src_bag), i64::from(dst_bag));
                     if name == "MoveItem" && !count.is_some_and(|c| c > 0 && c <= 255) {
                         return Ok(false);
                     }
+                    let count = count.map(|c| c as u32);
                     let model = lua.app_data_ref::<Model>().expect("model");
                     if (src_bag == -1
                         || dst_bag == -1
