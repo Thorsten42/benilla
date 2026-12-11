@@ -13,6 +13,8 @@
 //! Deviation: the time is `GetTime()`'s session clock, one value per frame, where ClassicAPI
 //! reads the tick count at the call; and the slots live with the VM, so a reload while a bar
 //! runs reads them empty until the next start.
+//!
+//! Follows ClassicAPI's `unit/MirrorTimer.cpp`.
 
 use mlua::{Lua, MultiValue, Value};
 
