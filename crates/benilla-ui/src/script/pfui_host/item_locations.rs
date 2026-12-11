@@ -39,12 +39,12 @@ fn is_location(value: &Value) -> bool {
     matches!(value, Value::Table(_) | Value::String(_))
 }
 
-/// A strict item GUID string: `0x` and 16 hex digits.
-fn parse_guid(text: &str) -> Option<u64> {
+/// A strict GUID string (`Guid::Parse`): `0x` and 8 or 16 hex digits.
+pub(super) fn parse_guid(text: &str) -> Option<u64> {
     let hex = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))?;
-    (hex.len() == 16)
+    (matches!(hex.len(), 8 | 16) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| u64::from_str_radix(hex, 16).ok())
         .flatten()
         .filter(|guid| *guid != 0)
@@ -126,6 +126,17 @@ fn resolve(lua: &Lua, value: &Value) -> Option<Found> {
         }
         _ => None,
     }
+}
+
+/// `ResolveLocationDetail` for a table or a GUID string: the item's container slot (an equipment
+/// slot under [`crate::script::EQUIPMENT_BAG`]) and its guid, `None` for an empty or unknown place
+/// and for an item that has not streamed.
+pub(super) fn slot_and_guid(lua: &Lua, value: &Value) -> Option<(i64, u32, u64)> {
+    let found = resolve(lua, value).filter(|found| found.guid != 0)?;
+    Some(match found.place {
+        Place::Equipment(slot) => (crate::script::EQUIPMENT_BAG, slot as u32, found.guid),
+        Place::Bag(bag, slot) => (bag, slot, found.guid),
+    })
 }
 
 fn usage(call: &str) -> mlua::Error {
