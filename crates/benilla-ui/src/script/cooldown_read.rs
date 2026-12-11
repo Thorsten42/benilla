@@ -30,9 +30,10 @@ pub enum CooldownQuery {
 pub type CooldownTriple = (i64, u32, bool);
 
 /// ClassicAPI's `isOnGCD` (`ReportsGlobalCooldown`): whether the cooldown `0x6e2ea0` reports for
-/// the player's spell is a live global leg's own start and length.
+/// the spell is a live global leg's own start and length, on the player's list, or the pet's when
+/// `.1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GlobalCooldownQuery(pub u32);
+pub struct GlobalCooldownQuery(pub u32, pub bool);
 
 impl crate::script::live::LiveQuery for GlobalCooldownQuery {
     type Answer = bool;
