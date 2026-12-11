@@ -1436,6 +1436,12 @@ fn explicit_item_and_quest_loads_answer_once_per_call() {
         C_Item.RequestLoadItemDataByID('item:2589')
         C_Item.RequestLoadItemDataByID(2589)
         C_QuestLog.RequestLoadQuestByID(783)
+        C_Item.RequestLoadItemDataByID('no link')
+        assert(not pcall(C_Item.RequestLoadItemDataByID))
+        assert(not pcall(C_Item.RequestLoadItemData, {bagID = 0, slotIndex = 9}))
+        assert(not pcall(C_Item.RequestLoadItemData, 5))
+        assert(not pcall(C_QuestLog.RequestLoadQuestByID, 'quest'))
+        C_QuestLog.RequestLoadQuestByID('0')
         "#)
         .unwrap();
     pfui_host::item_result(script.lua(), 2589, true);
@@ -1451,6 +1457,7 @@ fn explicit_item_and_quest_loads_answer_once_per_call() {
     assert_eq!(
         got,
         "ITEM_DATA_LOAD_RESULT 6948 true;ITEM_DATA_LOAD_RESULT 0 false;\
+         ITEM_DATA_LOAD_RESULT 0 false;\
          ITEM_DATA_LOAD_RESULT 2589 true;ITEM_DATA_LOAD_RESULT 2589 true;\
          QUEST_DATA_LOAD_RESULT 783 true;QUEST_DATA_LOAD_RESULT 783 true"
     );

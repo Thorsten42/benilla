@@ -4,10 +4,15 @@
 //! `C_Item.RequestLoadItemDataByID(item)` / `RequestLoadItemData(location)` (`item/Data.cpp`):
 //! `ITEM_DATA_LOAD_RESULT(itemID, success)` for each call, at once inside the call when the record
 //! is cached or the ID is 0 or less, else when the server's answer lands, once per call made
-//! while it waited. `GET_ITEM_INFO_RECEIVED`, the implicit loads' event, stays as it is.
+//! while it waited. `GET_ITEM_INFO_RECEIVED`, the implicit loads' event, stays as it is. The
+//! by-ID call raises its usage error for anything but a number or a string; the location call for
+//! a malformed location and for one holding no item.
 //!
 //! `C_QuestLog.RequestLoadQuestByID(questID)` (`quest/Data.cpp`): `QUEST_DATA_LOAD_RESULT(questID,
-//! true)` at once for a cached record, else when it lands, whatever the cache said.
+//! true)` at once for a cached record, else when it lands, whatever the cache said; anything
+//! `lua_isnumber` refuses raises the usage error.
+//!
+//! Follows ClassicAPI's `item/Data.cpp`, `quest/Data.cpp`.
 
 use std::collections::HashMap;
 
@@ -113,28 +118,49 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     item.set(
         "RequestLoadItemDataByID",
         lua.create_function(|lua, value: Value| {
+            // The DLL's `IsItemInfoArg`: a number or a string, else the usage error; an ID that
+            // reads 0 or less (an unparsable string too) answers `false` at once.
             let id = match &value {
-                Value::Integer(_) | Value::Number(_) => lua.coerce_integer(value)?,
-                _ => super::items::item_id(lua, value)?.map(i64::from),
+                Value::Integer(_) | Value::Number(_) => lua
+                    .coerce_number(value)?
+                    .filter(|n| n.is_finite())
+                    .map_or(0, |n| n.trunc() as i64),
+                Value::String(_) => super::items::item_id(lua, value)?.map_or(0, i64::from),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "Usage: C_Item.RequestLoadItemDataByID(itemInfo)",
+                    ));
+                }
             };
-            request_item(lua, id)
+            request_item(lua, Some(id))
         })?,
     )?;
     item.set(
         "RequestLoadItemData",
         lua.create_function(|lua, location: Value| {
-            let id = super::items::location_item_id(lua, location)?.map(i64::from);
-            request_item(lua, id)
+            let id = super::items::location_item_or_usage(
+                lua,
+                &location,
+                "Usage: C_Item.RequestLoadItemData(itemLocation)",
+            )?;
+            request_item(lua, Some(i64::from(id)))
         })?,
     )?;
     let quest = namespace(lua, "C_QuestLog")?;
     quest.set(
         "RequestLoadQuestByID",
         lua.create_function(|lua, id: Value| {
-            let Some(id) = lua
-                .coerce_integer(id)?
-                .and_then(|id| u32::try_from(id).ok())
-                .filter(|id| *id > 0)
+            // `lua_isnumber`: a number or a numeric string, else the usage error.
+            let number = match &id {
+                Value::Integer(_) | Value::Number(_) | Value::String(_) => lua.coerce_number(id)?,
+                _ => None,
+            };
+            let Some(number) = number else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_QuestLog.RequestLoadQuestByID(questID)",
+                ));
+            };
+            let Some(id) = (number.is_finite() && number >= 1.0).then(|| number.trunc() as u32)
             else {
                 return Ok(());
             };

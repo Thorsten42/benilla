@@ -3,6 +3,8 @@
 //! `IsRightAltKeyDown`, each 1 or nil, and `MODIFIER_STATE_CHANGED(key, down)` for each side that
 //! changed, `key` "LSHIFT", "RSHIFT", "LCTRL", "RCTRL", "LALT" or "RALT" and `down` 1 or 0, in that
 //! order. The host feeds the held sides once a frame ([`set_sides`]).
+//!
+//! Follows ClassicAPI's `input/Modifier.cpp`.
 
 use mlua::Lua;
 
