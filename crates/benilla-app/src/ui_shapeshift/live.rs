@@ -2,7 +2,8 @@
 //! [`benilla_ui::script::ShapeshiftList`] and [`benilla_ui::script::ShapeshiftForm`]: the stored
 //! form list as the registrar's learns leave it ([`crate::ui_action::PlayerActions::forms`]), and
 //! each entry's four values off the active player's store as of the drain's place, as `0x4b45c0`
-//! reads the form byte, the aura slots and the usability walk `0x6e3d60` inside the call.
+//! reads the form byte, the aura slots and the usability walk `0x6e3d60` inside the call; with
+//! pfUI, ClassicAPI's read of the form byte as well.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -93,6 +94,19 @@ impl StanceLive<'_, '_> {
 impl crate::script_calls::live::LiveFamily for StanceLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
         if ask.answer(|_: &ShapeshiftList| self.list()) {
+            return true;
+        }
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::units::PlayerFormQuery| {
+                Some(
+                    self.objects
+                        .player()
+                        .and_then(|e| self.stores.get(e).ok())
+                        .map(|store| store.0.unit_shapeshift_form()),
+                )
+            },
+        ) {
             return true;
         }
         ask.answer(|q: &ShapeshiftForm| self.form(q.0))
