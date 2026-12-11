@@ -247,9 +247,10 @@ pub(crate) fn item_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
     id(lua, value)
 }
 
-/// The item id at an item location (bag and slot, or equipment slot), else as [`item_id`].
-pub(crate) fn location_item_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
-    location_id(lua, value)
+/// The item id at an item location, else `usage` raised (`item/Data.cpp`'s
+/// `LocationItemIDOrError`).
+pub(crate) fn location_item_or_usage(lua: &Lua, value: &Value, usage: &str) -> mlua::Result<u32> {
+    locations::item_or_usage(lua, value, usage)
 }
 
 fn location_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {

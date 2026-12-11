@@ -135,6 +135,17 @@ fn located(lua: &Lua, call: &str, value: &Value) -> mlua::Result<Option<Found>> 
     Ok(resolve(lua, value))
 }
 
+/// `LocationItemIDOrError` (`item/Data.cpp`): the item id at a location, else `usage` raised, for
+/// a malformed location and for one that holds no item alike.
+pub(super) fn item_or_usage(lua: &Lua, value: &Value, usage: &str) -> mlua::Result<u32> {
+    is_location(value)
+        .then(|| resolve(lua, value))
+        .flatten()
+        .map(|found| found.item_id)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| mlua::Error::runtime(usage))
+}
+
 /// The link the stock getter of the item's place builds: `GetContainerItemLink` or
 /// `GetInventoryItemLink("player", slot)`, the engine's link builder ClassicAPI calls.
 fn link(lua: &Lua, place: Place) -> mlua::Result<Value> {
