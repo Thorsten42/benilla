@@ -70,8 +70,10 @@ fn numeric_formatter_follows_the_reference_examples() {
       assert(copy:FormatNumber(9.99) == "9.99" and t:FormatNumber(1) == "a")
       local ok, err = pcall(function() local x = C_StringUtil.CreateNumericRuleFormatter()
         x:AddBreakpoint({ threshold = 0, format = "%d %d" }); return x:FormatNumber(1) end)
-      assert(not ok and string.find(err, "NumericFormatter:FormatNumber():", 1, true))
-      assert(not pcall(function() f.extra = 1 end))
+      assert(not ok and string.find(err, "NumericFormatter:FormatNumber():", 1, true), tostring(err))
+      -- Fields are writable, methods are not.
+      f.extra = 1
+      assert(not pcall(function() f.FormatNumber = 1 end) and string.find(tostring(f), "^NumericRuleFormatter: "))
       -- pfUI's abbreviation formatter (api.lua).
       local a = C_StringUtil.CreateNumericRuleFormatter()
       a:SetBreakpoints({
@@ -107,11 +109,30 @@ fn duration_objects_read_their_span_with_both_modifiers() {
       assert(not d:IsZero() and copy:IsZero())
       copy:Assign(d)
       assert(copy:GetEndTime() == d:GetEndTime() and d:GetClock() == nil and not d:HasSecretValues())
-      assert(not pcall(d.SetTimeFromStart, d, "x", 1) and not pcall(d.SetTimeFromStart, d, 1, 1, 0))
+      local ok, err = pcall(d.SetTimeFromStart, d, "x", 1)
+      assert(not ok and err == "bad argument #2 to '?' (Usage: self:SetTimeFromStart(startTime, duration [, modRate]))", err)
+      ok, err = pcall(d.SetTimeFromStart, d, 1, 1, 1/0)
+      assert(not ok and string.find(err, "(must be a finite number - Usage:", 1, true), err)
       assert(not pcall(d.GetTotalDuration, d, 7))
       local f = C_StringUtil.CreateNumericRuleFormatter()
       f:AddBreakpoint({ threshold = 0, format = "%.1f" })
       assert(d:FormatRemainingDuration(f) == "2.0" and d:FormatTotalDuration(f) == "4.0")
+      -- The rate is stored as given; base time keeps the end of a span from an end, and a rate of
+      -- 0 reads as 1. A span by start and end has no rate.
+      d:SetTimeFromEnd(now + 2, 4, 0)
+      assert(d:GetModRate() == 0 and d:GetTotalDuration(Base) == 4, "rate 0")
+      d:SetTimeFromEnd(now + 2, 4, 2)
+      assert(d:GetEndTime(Base) == now + 2 and d:GetStartTime(Base) == now,
+        string.format("%.17g %.17g %.17g", now, d:GetEndTime(Base), d:GetStartTime(Base)))
+      d:SetTimeSpan(now, now + 1)
+      assert(d:GetModRate() == 1, "span rate")
+      -- Times are whole milliseconds; a negative duration wraps past 2^32.
+      d:SetTimeFromStart(5.0019, 1)
+      assert(math.abs(d:GetStartTime() - 5.001) < 1e-9, "ms")
+      d:SetTimeFromStart(now, -1)
+      assert(not d:IsZero() and math.abs(d:GetTotalDuration() - 4294966.296) < 1e-6, "wrap")
+      -- Two values on one span compare equal; a copy does not.
+      assert(d ~= d:Copy() and string.find(tostring(d), "^LuaDurationObject: "))
     "#,
         )
         .unwrap();
@@ -140,7 +161,7 @@ fn timer_bars_fill_from_their_duration_and_report_no_value() {
       local a, b = bar:GetMinMaxValues()
       assert(bar:GetValue() == 0 and a == 0 and b == 0)
       local d = bar:GetTimerDuration()
-      assert(d ~= span and d:GetEndTime() == span:GetEndTime())
+      assert(d == span and not rawequal(d, span) and d:GetEndTime() == span:GetEndTime())
       assert(not pcall(bar.SetTimerDuration, bar, {}) and not pcall(bar.SetTimerDuration, bar, span, 5))
     "#,
         )
@@ -163,9 +184,10 @@ fn timer_bars_fill_from_their_duration_and_report_no_value() {
       assert(changed == 0, "the timer runs no OnValueChanged")
       assert(bar:GetTimerDuration())
       bar:SetValue(50)
-      assert(bar:GetTimerDuration(), "SetValue keeps the timer")
+      assert(bar:GetTimerDuration() and bar:GetValue() == 0, "SetValue changes nothing on a timer bar")
       bar:SetMinMaxValues(0, 100)
-      assert(bar:GetTimerDuration() == nil and bar:GetValue() == 50)
+      assert(bar:GetTimerDuration() == nil and bar:GetValue() == 0, "the timer ends with no value")
+      bar:SetValue(50)
     "#,
         )
         .unwrap();
@@ -270,9 +292,11 @@ fn text_bindings_write_their_duration_text_each_frame() {
       local f = C_StringUtil.CreateNumericRuleFormatter()
       f:AddBreakpoint({ threshold = 0, format = "%d" })
       b:SetFormatter(f)
-      assert(b:GetFormattedText() == "0")
+      assert(b:GetFormattedText() == "" and not b:CanFormatText(), "no duration: the zero text or nothing")
       b:SetZeroDurationText("none"); b:SetExpiredText("done")
       assert(b:GetFormattedText() == "none")
+      local ok, err = pcall(b.SetTextFormat, b, "{} {}", { { property = 0, formatter = f } })
+      assert(not ok and err == "DurationTextBinding:SetTextFormat(): expected 2 format components for 1 placeholders", err)
       local d = C_DurationUtil.CreateDuration(); d:SetTimeFromStart(GetTime() - 5, 1)
       b:SetDuration(d)
       assert(b:GetFormattedText() == "done")

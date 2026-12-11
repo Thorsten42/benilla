@@ -28,6 +28,22 @@ fn owner_id(v: &Value) -> mlua::Result<Option<crate::layout::Handle>> {
     })
 }
 
+/// SetOwner's anchor names (`0x5311f0`..`0x53133f`), compared without case (`_stricmp`).
+pub(in crate::script) fn anchor_by_name(name: &str) -> Option<TooltipAnchor> {
+    Some(match name.to_ascii_uppercase().as_str() {
+        "ANCHOR_LEFT" => TooltipAnchor::Left,
+        "ANCHOR_RIGHT" => TooltipAnchor::Right,
+        "ANCHOR_BOTTOMLEFT" => TooltipAnchor::BottomLeft,
+        "ANCHOR_BOTTOMRIGHT" => TooltipAnchor::BottomRight,
+        "ANCHOR_TOPLEFT" => TooltipAnchor::TopLeft,
+        "ANCHOR_TOPRIGHT" => TooltipAnchor::TopRight,
+        "ANCHOR_CURSOR" => TooltipAnchor::Cursor,
+        "ANCHOR_NONE" => TooltipAnchor::None,
+        "ANCHOR_PRESERVE" => TooltipAnchor::Preserve,
+        _ => return None,
+    })
+}
+
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
@@ -67,30 +83,16 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let anchor = optional_string(lua, &anchor);
                 // The warning on an unknown name is ours; the reference is silent, and Lua sees
                 // no difference.
-                let anchor = match anchor
-                    .as_deref()
-                    .map(str::to_ascii_uppercase)
-                    .as_deref()
-                    .unwrap_or("")
-                {
-                    "ANCHOR_LEFT" => TooltipAnchor::Left,
-                    "ANCHOR_RIGHT" => TooltipAnchor::Right,
-                    "ANCHOR_BOTTOMLEFT" => TooltipAnchor::BottomLeft,
-                    "ANCHOR_BOTTOMRIGHT" => TooltipAnchor::BottomRight,
-                    "ANCHOR_TOPLEFT" => TooltipAnchor::TopLeft,
-                    "ANCHOR_TOPRIGHT" => TooltipAnchor::TopRight,
-                    "ANCHOR_CURSOR" => TooltipAnchor::Cursor,
-                    "ANCHOR_NONE" => TooltipAnchor::None,
-                    "ANCHOR_PRESERVE" => TooltipAnchor::Preserve,
-                    "" => TooltipAnchor::Left,
-                    other => {
+                let anchor = match anchor.as_deref() {
+                    None | Some("") => TooltipAnchor::Left,
+                    Some(name) => anchor_by_name(name).unwrap_or_else(|| {
                         lua.app_data_mut::<Model>()
                             .expect("model app_data")
                             .record_warning(format!(
-                                "SetOwner: unknown anchor '{other}' (mode 0, ANCHOR_LEFT)"
+                                "SetOwner: unknown anchor '{name}' (mode 0, ANCHOR_LEFT)"
                             ));
                         TooltipAnchor::Left
-                    }
+                    }),
                 };
                 // Each offset has its own `lua_isnumber` gate (`0x53134f`, `0x531388`), a miss
                 // keeping 0.
