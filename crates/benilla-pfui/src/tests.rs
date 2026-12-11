@@ -591,6 +591,12 @@ fn tooltip_subjects_follow_real_builders_clear_callbacks_and_retargeting() {
       assert(tip:HasItem() and not tip:HasUnit())
       tip:SetBagItem(0,9); assert(select(3,tip:GetItem())==38)
       tip:SetBagItem(0,2); assert(select(3,tip:GetItem())==99999)
+      -- A link path stores the ID alone: GetItem builds the basic link off the cached record
+      -- (`item/Tooltip.cpp`), never the text SetHyperlink was given.
+      tip:SetHyperlink('item:38:2:3:4')
+      assert(tip:HasItem())
+      name,link,id=tip:GetItem()
+      assert(name=='Shirt' and id==38 and link=='|cffffffff|Hitem:38:0:0:0|h[Shirt]|h|r', tostring(link))
       tip:Hide(); assert(not tip:HasItem() and tip:GetItem()==nil)
       tip:SetScript('OnShow',nil); tip:SetOwner(UIParent,'ANCHOR_NONE'); tip:SetUnit('target')
       assert(tip:HasUnit() and not tip:HasItem())
