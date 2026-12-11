@@ -1,6 +1,7 @@
 //! Real social GUIDs and the list-update event used by extension-owned friend notes.
 //!
-//! Follows ClassicAPI's `friendlist/Notes.cpp`, `friendlist/GetFriendInfo.cpp`.
+//! Follows ClassicAPI's `friendlist/Notes.cpp`, `friendlist/GetFriendInfo.cpp` and
+//! `friendlist/Who.cpp`.
 
 use mlua::{Lua, Table};
 
@@ -34,6 +35,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             crate::script::pfui_host::fire_pfui_event(lua, "FRIENDLIST_UPDATE", Vec::new());
             Ok(())
+        })?,
+    )?;
+    // `SetWhoToUI`'s flag, which `C_FriendList.SendWhoQueryByName` sets for its own query and
+    // puts back once the answers are in.
+    bridge.set(
+        "whoToUI",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<crate::script::Model>()
+                .is_some_and(|model| model.who_to_ui))
+        })?,
+    )?;
+    bridge.set(
+        "afterWhoList",
+        lua.create_function(|lua, pass: mlua::Function| {
+            super::set_after_walk(lua, "WHO_LIST_UPDATE", pass)
         })?,
     )?;
     lua.set_named_registry_value("benilla.pfui.social_bridge", bridge)

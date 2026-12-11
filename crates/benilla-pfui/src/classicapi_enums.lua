@@ -1,6 +1,9 @@
--- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.24.3), with its values, in
+-- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.25.5), with its values, in
 -- one place: the layer's modules and the ClassicAPI addon read these. Each line names the file that
 -- registers it. Loaded before any other chunk of the layer, which only adds tables of its own.
+-- `Enum.Base64Variant` (`encoding/Base64.cpp`) waits for the variant argument it names (D1), and
+-- `Constants.MoneyFormattingConstants` is numbers.lua's.
+-- Follows ClassicAPI's `RegisterIntegerEnum` and `RegisterConstants` calls (`Game.cpp`).
 Enum = Enum or {}
 local enums = {
   -- action/Find.cpp
@@ -230,7 +233,7 @@ local enums = {
 }
 for name, values in pairs(enums) do Enum[name] = values end
 
--- The Constants groups ClassicAPI's C++ registers (RegisterConstants, v1.24.3).
+-- The Constants groups ClassicAPI's C++ registers (RegisterConstants, v1.25.5).
 Constants = Constants or {}
 -- encoding/Limits.cpp
 Constants.EncodingLimits = { EncodingDecompressSizeLimit = 104857600, EncodingStackSizeLimit = 100 }

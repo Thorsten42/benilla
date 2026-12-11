@@ -119,11 +119,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     globals.set(
         "GetInboxItemID",
-        lua.create_function(|lua, index: i64| {
+        // A number truncated toward zero, else `Usage: GetInboxItemID(mailID)` (`InboxID.cpp`).
+        lua.create_function(|lua, index: Value| {
+            let index =
+                crate::script::binding_abi::index_arg(lua, index, "Usage: GetInboxItemID(mailID)")?;
             let model = lua.app_data_ref::<Model>().expect("model");
-            Ok(usize::try_from(index)
-                .ok()
-                .and_then(|index| index.checked_sub(1))
+            Ok(index
+                .checked_sub(1)
                 .and_then(|index| model.mail.as_ref()?.inbox.get(index))
                 .map(|row| row.item_id)
                 .filter(|id| *id != 0))

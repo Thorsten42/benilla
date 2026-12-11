@@ -1,83 +1,113 @@
--- Independently implemented frame attributes and actions in the engine's ordered call stream.
+-- Frame attributes: a case-free name -> value store per frame, `OnAttributeChanged`, and the
+-- unit-button click a `type*` attribute wires. SetAttribute fires OnAttributeChanged as
+-- (self, name, value) with this/arg1/arg2, with no recursion guard, a handler's error reported
+-- and not raised; SetAttributeNoHandler and ClearAttribute fire nothing. A string `unit` makes the
+-- frame hoverable for the mouseover the host reads. A string `type*` attribute (an optional
+-- alt-/ctrl-/shift- prefix, "type", an optional button digit 1-5) installs the click handler on
+-- the frame's OnClick, chaining the handler it replaces; a later SetScript replaces it in turn
+-- and the next `type*` set wires it again. A click resolves one verb from the modified
+-- attributes and owns the click when the verb acts; otherwise the chained handler runs.
+-- Follows ClassicAPI's `frame/Attributes.cpp`.
 local native, invoke, actions = ...
 local error = error
 local attributes = setmetatable({}, { __mode = 'k' })
 local handlers = setmetatable({}, { __mode = 'k' })
-local firing = setmetatable({}, { __mode = 'k' })
+-- Our click closures, so a re-wire never wraps its own.
+local ours = setmetatable({}, { __mode = 'k' })
 local getScript, setScript, hasScript = native.GetScript, native.SetScript, native.HasScript
 local methods = {}
 local function store(frame)
   attributes[frame] = attributes[frame] or {}
   return attributes[frame]
 end
-function methods:SetAttributeNoHandler(name, value)
-  if type(name) ~= 'string' then error('attribute name must be a string', 2) end
-  store(self)[name:lower()] = value
-  if name:lower() == 'unit' and type(value) == 'string' then self:EnableMouse(true) end
-  if name:lower():find('type', 1, true) then methods.wireClick(self) end
-  return true
+local function isString(v) return type(v) == 'string' or type(v) == 'number' end
+local function frameName(frame)
+  return (type(frame) == 'table' and frame.GetName and frame:GetName()) or '<unnamed>'
 end
-function methods:SetAttribute(name, value)
-  self:SetAttributeNoHandler(name, value)
-  local callback = handlers[self]
-  if callback and not firing[self] then
-    firing[self] = true
-    local ok, problem = pcall(invoke, self, callback, name:lower(), value)
-    firing[self] = nil
-    if not ok then error(problem, 2) end
+-- An optional prefix of alt-/ctrl-/shift-, then "type", then nothing or one digit 1 to 5.
+local function isTypeAttribute(name)
+  local rest, advanced = name, true
+  while advanced do
+    advanced = false
+    for _, p in ipairs({ 'alt-', 'ctrl-', 'shift-' }) do
+      if string.sub(rest, 1, string.len(p)) == p then rest, advanced = string.sub(rest, string.len(p) + 1), true end
+    end
   end
+  return rest == 'type' or string.find(rest, '^type[1-5]$') ~= nil
 end
-function methods.wireClick(frame)
-  -- The method wrapper preserves this dispatch when an addon replaces its OnClick.
-  local own = store(frame)
-  if not own.clickInstalled then
-    local previous = getScript(frame, 'OnClick')
-    own.previousClick = previous
-    own.clickInstalled = true
-    setScript(frame, 'OnClick', function(frame, button, ...)
-      if not methods.click(frame, button) and own.previousClick then
-        own.previousClick(frame, button, unpack(arg, 1, arg.n))
-      end
-    end)
+
+local function wireClick(frame)
+  local current = getScript(frame, 'OnClick')
+  if current and ours[current] then return end
+  local function onClick(self, button, ...)
+    if not methods.click(frame, button) and current then current(self, button, unpack(arg, 1, arg.n)) end
   end
+  ours[onClick] = true
+  pcall(setScript, frame, 'OnClick', onClick)
 end
+
+-- (self, name, value): the value must be present; SetAttribute("x", nil) clears.
+local function set(self, fire, usage, name, value, count)
+  if not isString(name) or count < 2 then error(string.format(usage, frameName(self)), 0) end
+  local key = string.lower(tostring(name))
+  store(self)[key] = value
+  if key == 'unit' then
+    if type(value) == 'string' then pcall(self.EnableMouse, self, true) end
+  elseif type(value) == 'string' and isTypeAttribute(key) then
+    wireClick(self)
+  end
+  local callback = fire and handlers[self]
+  if callback then pcall(invoke, self, callback, key, value) end
+end
+function methods:SetAttribute(...)
+  set(self, true, 'Usage: %s:SetAttribute("name", value)', arg[1], arg[2], arg.n)
+end
+function methods:SetAttributeNoHandler(...)
+  set(self, false, 'Usage: %s:SetAttributeNoHandler("name", value)', arg[1], arg[2], arg.n)
+end
+-- True when the attribute was set; fires no OnAttributeChanged.
 function methods:ClearAttribute(name)
+  if not isString(name) then error(string.format('Usage: %s:ClearAttribute("name")', frameName(self)), 0) end
   local own = store(self)
-  name = name:lower()
-  local exists = own[name] ~= nil
-  own[name] = nil
-  return exists
+  local key = string.lower(tostring(name))
+  local existed = own[key] ~= nil
+  own[key] = nil
+  return existed
 end
-function methods:GetAttribute(prefix, name, suffix)
+-- With exactly three arguments and a string name: prefix..name..suffix, "*"..name..suffix,
+-- prefix..name.."*", "*"..name.."*", then name; a nil prefix or suffix is empty.
+function methods:GetAttribute(...)
   local own = store(self)
-  if name == nil then return own[prefix:lower()] end
-  prefix, name, suffix = (prefix or ''):lower(), name:lower(), (suffix or ''):lower()
-  for _, key in ipairs({ prefix .. name .. suffix, '*' .. name .. suffix,
-    prefix .. name .. '*', '*' .. name .. '*', name }) do
-    if own[key] ~= nil then return own[key] end
+  if arg.n == 3 and isString(arg[2]) then
+    local prefix = isString(arg[1]) and string.lower(tostring(arg[1])) or ''
+    local name = string.lower(tostring(arg[2]))
+    local suffix = isString(arg[3]) and string.lower(tostring(arg[3])) or ''
+    for _, key in ipairs({ prefix .. name .. suffix, '*' .. name .. suffix,
+      prefix .. name .. '*', '*' .. name .. '*', name }) do
+      if own[key] ~= nil then return own[key] end
+    end
+    return nil
   end
+  if not isString(arg[1]) then error(string.format('Usage: %s:GetAttribute("name")', frameName(self)), 0) end
+  return own[string.lower(tostring(arg[1]))]
 end
 function methods:SetScript(kind, callback)
-  if kind:lower() == 'onattributechanged' then
-    if callback ~= nil and type(callback) ~= 'function' then error('script must be a function or nil', 2) end
+  if type(kind) == 'string' and string.lower(kind) == 'onattributechanged' then
+    if callback ~= nil and type(callback) ~= 'function' then error('script must be a function or nil', 0) end
     handlers[self] = callback
-  elseif kind:lower() == 'onclick' and attributes[self] and attributes[self].clickInstalled then
-    attributes[self].previousClick = callback
-  else
-    return setScript(self, kind, callback)
+    return
   end
+  return setScript(self, kind, callback)
 end
 function methods:GetScript(kind)
-  if kind:lower() == 'onattributechanged' then return handlers[self] end
-  if kind:lower() == 'onclick' and attributes[self] and attributes[self].clickInstalled then
-    return attributes[self].previousClick
-  end
+  if type(kind) == 'string' and string.lower(kind) == 'onattributechanged' then return handlers[self] end
   return getScript(self, kind)
 end
 function methods:HasScript(kind)
-  if kind:lower() == 'onattributechanged' then return 1 end
+  if type(kind) == 'string' and string.lower(kind) == 'onattributechanged' then return 1 end
   return hasScript(self, kind)
 end
+-- Defined by the ClassicAPI addon, which replaces this one at its load.
 local dropdown
 function ClassicAPI_ToggleUnitMenu(unit)
   if not UnitExists(unit) then return end
@@ -94,55 +124,121 @@ function ClassicAPI_ToggleUnitMenu(unit)
   end, 'MENU')
   ToggleDropDownMenu(1, nil, dropdown, 'cursor', 0, 0)
 end
-local buttons = { LeftButton = '1', RightButton = '2', MiddleButton = '3', Button4 = '4', Button5 = '5' }
+
+local suffixes = { rightbutton = '2', middlebutton = '3', button4 = '4', button5 = '5' }
+-- The C integer a value reads as (strtol for a string), or nil.
+local function toInt(v)
+  if type(v) == 'number' then
+    if v >= 0 then return math.floor(v) end
+    return math.ceil(v)
+  end
+  if type(v) == 'string' then
+    local _, _, digits = string.find(v, '^%s*([+-]?%d+)')
+    return digits and tonumber(digits) or nil
+  end
+end
+local function isCursor(unit) return type(unit) == 'string' and string.lower(unit) == 'cursor' end
+-- One verb per click; true when it owned the click.
 function methods.click(frame, button)
-  local suffix = buttons[button]
-  if not suffix then return false end
+  local suffix = suffixes[string.lower(tostring(button or ''))] or '1'
   local prefix = (IsAltKeyDown() and 'alt-' or '') .. (IsControlKeyDown() and 'ctrl-' or '')
     .. (IsShiftKeyDown() and 'shift-' or '')
   local own = store(frame)
-  local function value(name)
+  -- prefix..name..suffix, then name..suffix, then name.
+  local function raw(name)
     for _, key in ipairs({ prefix .. name .. suffix, name .. suffix, name }) do
       if own[key] ~= nil then return own[key] end
     end
   end
-  local verb, unit = value('type'), value('unit')
-  if verb == nil then return false end
-  if verb == 'target' then
-    if unit == 'none' then ClearTarget()
-    elseif unit then
-      if SpellIsTargeting() then SpellTargetUnit(unit)
-      elseif CursorHasItem() then DropItemOnUnit(unit)
-      else TargetUnit(unit) end
+  local function text(name)
+    for _, key in ipairs({ prefix .. name .. suffix, name .. suffix, name }) do
+      if isString(own[key]) then return tostring(own[key]) end
     end
+  end
+  local function int(name)
+    for _, key in ipairs({ prefix .. name .. suffix, name .. suffix, name }) do
+      local n = toInt(own[key])
+      if n then return n end
+    end
+  end
+  local verb = text('type')
+  if verb == nil then return false end
+  local unit = text('unit')
+  verb = string.lower(verb)
+  if verb == 'target' then
+    if not unit then return false end
+    if string.lower(unit) == 'none' then ClearTarget()
+    elseif SpellIsTargeting() then SpellTargetUnit(unit)
+    elseif CursorHasItem() then DropItemOnUnit(unit)
+    else TargetUnit(unit) end
   elseif verb == 'assist' then
-    if unit then AssistUnit(unit) end
+    if not unit then return false end
+    AssistUnit(unit)
   elseif verb == 'focus' then
-    if unit == 'none' then ClearFocus()
-    elseif unit then FocusUnit(unit) end
-  elseif verb == 'stopcasting' then SpellStopCasting()
-  elseif verb == 'menu' or verb == 'togglemenu' then
-    if unit then ClassicAPI_ToggleUnitMenu(unit) end
+    if not unit then return false end
+    if string.lower(unit) == 'none' then ClearFocus() else FocusUnit(unit) end
   elseif verb == 'spell' then
-    actions.spell(value('spell'), unit)
-  elseif verb == 'macro' then
-    local text = value('macrotext')
-    if text ~= nil then actions.macro(text, false, unit)
-    else actions.macro(value('macro'), true, unit) end
+    local spell = int('spell') or text('spell')
+    if spell == nil then return false end
+    -- An ID casts that exact rank, at the unit or on the current target; a name with no unit
+    -- goes through the global CastSpellByName.
+    if isCursor(unit) then C_Spell.CastAtCursor(spell)
+    elseif unit or type(spell) == 'number' then actions.spell(spell, unit)
+    else CastSpellByName(spell) end
   elseif verb == 'item' then
-    local item = value('item')
-    local bag, slot
-    if type(item) == 'string' then
-      bag, slot = item:match('^%s*(-?%d+)%s+(%d+)%s*$')
-    elseif item == nil then bag, slot = value('bag'), value('slot') end
-    if bag and slot then UseContainerItem(tonumber(bag), tonumber(slot))
-    else actions.item(item, unit) end
-  else return false end
+    local item = text('item')
+    if item ~= nil then
+      local _, _, bag, slot = string.find(item, '^%s*([+-]?%d+)%s+([+-]?%d+)[ \t]*$')
+      if bag then UseContainerItem(tonumber(bag), tonumber(slot))
+      elseif isCursor(unit) then C_Item.UseAtCursor(item)
+      else actions.item(item, unit) end
+    else
+      local bag, slot = int('bag'), int('slot')
+      if not (bag and slot) then return false end
+      UseContainerItem(bag, slot)
+    end
+  elseif verb == 'macro' then
+    local body = text('macrotext')
+    if body ~= nil then actions.macro(body, false, unit)
+    else
+      local saved = text('macro')
+      if saved == nil then return false end
+      return actions.macro(saved, true, unit) and true or false
+    end
+  elseif verb == 'stop' or verb == 'stopcasting' then SpellStopCasting()
+  elseif verb == 'action' then
+    local slot = int('action')
+    if not slot then return false end
+    UseAction(slot)
+  elseif verb == 'pet' then
+    local index = int('action')
+    if not index then return false end
+    CastPetAction(index)
+  elseif verb == 'click' then
+    local delegate = raw('clickbutton')
+    if type(delegate) ~= 'table' or type(delegate.Click) ~= 'function' then return false end
+    delegate:Click(button)
+  elseif verb == 'menu' or verb == 'togglemenu' then
+    if SpellIsTargeting() then SpellStopTargeting(); return true end
+    if not unit then return false end
+    ClassicAPI_ToggleUnitMenu(unit)
+  else
+    -- A custom action: a function stored as a raw field of the frame named by the verb.
+    local custom = rawget(frame, verb)
+    if type(custom) ~= 'function' then return false end
+    custom(frame, unit, button)
+  end
   return true
 end
+-- The unit a hovered frame with attributes stands for: FrameXML's
+-- `SecureButton_GetModifiedUnit(frame)` under the error handler, so `unitsuffix` and modified
+-- `unit` attributes count.
 function methods.hoveredUnit()
   local frame = GetMouseFocus()
-  local unit = frame and attributes[frame] and attributes[frame].unit
-  if type(unit) == 'string' then return unit end
+  if not (frame and attributes[frame]) then return nil end
+  local resolve = SecureButton_GetModifiedUnit
+  if type(resolve) ~= 'function' then return nil end
+  local ok, unit = xpcall(function() return resolve(frame) end, geterrorhandler())
+  if ok and type(unit) == 'string' and unit ~= '' then return unit end
 end
 return methods

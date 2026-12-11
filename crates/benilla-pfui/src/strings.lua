@@ -1,5 +1,6 @@
 -- Labels pfUI reads for features 1.12 has no text for. An install whose GlobalStrings define
 -- them overrides these when FrameXML loads; they are English in every locale otherwise.
+-- Follows ClassicAPI's addon `locales/` (no DLL file).
 EQUIPMENT_MANAGER = 'Equipment Manager'
 PAPERDOLL_EQUIPMENTMANAGER = 'Equipment Manager'
 PAPERDOLL_NEWEQUIPMENTSET = 'New Set'

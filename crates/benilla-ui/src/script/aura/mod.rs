@@ -118,6 +118,9 @@ pub struct TrackingState {
     pub name: Option<String>,
     /// The icon's extensionless MPQ path, `GetTrackingTexture`'s return.
     pub icon: Option<String>,
+    /// The spell's `ActiveIconID` icon, `None` when the column is 0; ClassicAPI's
+    /// `GetTrackingInfo` shows it for the tracker in effect.
+    pub active_icon: Option<String>,
     /// The wire's `AFLAG_CANCELABLE` on the aura's slot, `CancelTrackingBuff`'s gate.
     pub cancelable: bool,
 }
@@ -523,6 +526,7 @@ mod tests {
             name: Some("Find Minerals".into()),
             icon: Some("Interface\\Icons\\Trade_Mining".into()),
             cancelable: true,
+            ..Default::default()
         }));
         assert_eq!(
             s.eval::<String>("return GetTrackingTexture()").unwrap(),

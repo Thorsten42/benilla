@@ -1,4 +1,7 @@
--- Equipment-set buttons persist beside their character's sets. Server slots remain stock.
+-- Equipment sets on the action bar: a set on the cursor, placed, picked up, drawn and used
+-- (a use fires WEAR_EQUIPMENT_SET; equipping is the UI's job). The server keeps no set button,
+-- so the placements live beside the character's sets, and a slot the server fills wins.
+-- Follows ClassicAPI's `equipmentset/Action.cpp`.
 local bridge = ...
 local api = C_EquipmentSet
 local original = {}
@@ -31,22 +34,29 @@ local function button(slot)
   if not name or bridge.hasServerAction(slot) then bindings[slot]=nil; return end
   return id,name
 end
+-- `IconPath`: the stored name or path's last part, under Interface\Icons.
 local function icon(id)
   local _,path=api.GetEquipmentSetInfo(id)
   if not path then return end
-  if not string.find(path,'[\\/]') then path='Interface\\Icons\\'..path end
-  return path
+  local _,_,base=string.find(path,'([^\\/]*)$')
+  return 'Interface\\Icons\\'..base
 end
 local function changed(slot) bridge.event('ACTIONBAR_SLOT_CHANGED',slot) end
 function api.PickupEquipmentSet(id)
-  if not api.GetEquipmentSetInfo(id) then return end
+  if type(id)~='number' and not (type(id)=='string' and tonumber(id)) then
+    error('Usage: C_EquipmentSet.PickupEquipmentSet(setID)',0)
+  end
+  id=math.floor(tonumber(id))
+  if id<1 or not api.GetEquipmentSetInfo(id) then return end
   bridge.setCursor(id,icon(id))
 end
 function GetCursorInfo()
+  -- `PushEquipmentSetCursor`: nothing once the held set is gone.
   local id=bridge.heldSet()
   if id then
     local name=api.GetEquipmentSetInfo(id)
-    return 'equipmentset',name
+    if name then return 'equipmentset',name end
+    return
   end
   return original.GetCursorInfo()
 end
@@ -72,8 +82,8 @@ end
 function IsUsableAction(slot)
   local id=button(slot)
   if id then
-    if api.EquipmentSetContainsLockedItems(id) then return nil,nil end
-    return 1,nil
+    if bridge.setUsable(id) then return 1,nil end
+    return nil,nil
   end
   return original.IsUsableAction(slot)
 end
@@ -100,7 +110,8 @@ function PlaceAction(slot)
   local displaced=button(slot)
   if held then
     local bindings=buttons()
-    if not bindings or not api.GetEquipmentSetInfo(held) then return false end
+    -- `PlaceSet`: a set deleted while held only leaves the cursor.
+    if not bindings or not api.GetEquipmentSetInfo(held) then ClearCursor(); return false end
     -- Remove a real server action through its existing clear queue, retaining it on the cursor.
     bridge.displaceServerAction(slot)
     bindings[slot]=held
@@ -146,27 +157,14 @@ function bridge.tooltips:SetAction(slot)
   if id then self:SetEquipmentSet(name); return end
   return stockTooltip(self,slot)
 end
+-- `Repaint` and `ClearButtons`: a change redraws the set's buttons, a deleted set's go.
 local events=CreateFrame('Frame')
 events:RegisterEvent('EQUIPMENT_SETS_CHANGED')
-events:RegisterEvent('WEAR_EQUIPMENT_SET')
-events:SetScript('OnEvent',function(self,event,id)
-  if event=='WEAR_EQUIPMENT_SET' then
-    if api.EquipmentSetContainsLockedItems(id) or C_Spell and
-      (C_Spell.UnitCastingInfo('player') or C_Spell.ChannelInfo()) then
-      bridge.event('UI_ERROR_MESSAGE',ERR_CLIENT_LOCKED_OUT or "You can't do that right now.")
-    else api.UseEquipmentSet(id) end
-    return
-  end
+events:SetScript('OnEvent',function()
   local bindings=buttons()
-  if bindings then
-    for slot,setID in pairs(bindings) do
-      if not api.GetEquipmentSetInfo(setID) then bindings[slot]=nil end
-      changed(slot)
-    end
-  end
-  local held=bridge.heldSet()
-  if held then
-    if api.GetEquipmentSetInfo(held) then api.PickupEquipmentSet(held)
-    else ClearCursor() end
+  if not bindings then return end
+  for slot,setID in pairs(bindings) do
+    if not api.GetEquipmentSetInfo(setID) then bindings[slot]=nil end
+    changed(slot)
   end
 end)

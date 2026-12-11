@@ -4,7 +4,7 @@
 
 use super::{Extras, Model};
 use crate::script::{ContainerMove, ScriptValue, EQUIPMENT_BAG};
-use mlua::{Lua, MultiValue, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 pub(super) fn locked(lua: &Lua, model: &Model, bag: i64, slot: u32) -> bool {
     if bag == EQUIPMENT_BAG {
@@ -24,7 +24,8 @@ fn location(bag: i64, slot: u32) -> Option<u32> {
     Some(match bag {
         EQUIPMENT_BAG if slot <= 19 => 0x0010_0000 | slot,
         0..=4 => 0x0030_0000 | (bag as u32 * 256) | slot,
-        -1 => 0x0040_0000 | slot,
+        // The main bank carries the inventory slot id (`INVSLOT_BANK1` 40 onward).
+        -1 if slot <= 24 => 0x0040_0000 | (39 + slot),
         5..=10 => 0x0060_0000 | ((bag as u32 - 4) * 256) | slot,
         _ => return None,
     })
@@ -35,6 +36,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     bridge.set(
         "tooltips",
         lua.named_registry_value::<mlua::Table>(crate::script::tooltip::REG_TOOLTIP_METHODS)?,
+    )?;
+    // `GameTooltip:SetAnchorType(anchorType [, x [, y]])` (`tooltip/Layout.cpp`): the type must
+    // pass `lua_isstring`; each offset its own `lua_isnumber`, else 0.
+    bridge.set(
+        "set_anchor_type",
+        lua.create_function(|lua, (this, anchor, x, y): (Table, Value, Value, Value)| {
+            let h = crate::script::object::frame_handle_of(lua, &this)?;
+            let Some(name) = crate::script::binding_abi::optional_string(lua, &anchor) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GameTooltip:SetAnchorType( anchorType [,Xoffset] [,Yoffset] )",
+                ));
+            };
+            let offset =
+                |v| crate::script::binding_abi::is_number(lua, v).map_or(0.0, |n| n as f32);
+            crate::script::tooltip::set_anchor_type(
+                lua,
+                h,
+                crate::script::tooltip::anchor_by_name(&name),
+                offset(x),
+                offset(y),
+            );
+            Ok(())
+        })?,
     )?;
     bridge.set(
         "snapshot",
@@ -70,52 +94,75 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(snapshot)
         })?,
     )?;
+    // `Item::Swap`'s sends (`item/Swap.cpp`): one stock move, no lock test of its own; the
+    // server's refusal comes back through `refused`. A bank position needs the bank open.
     bridge.set(
-        "swap",
-        lua.create_function(|lua, (guid, target): (String, u32)| {
-            if !(1..=19).contains(&target) {
-                return Ok(false);
-            }
-            let guid = guid
-                .strip_prefix("0x")
-                .and_then(|text| u64::from_str_radix(text, 16).ok());
-            let Some(guid) = guid.filter(|guid| *guid != 0) else {
-                return Ok(false);
-            };
-            let source = {
-                let extras = lua.app_data_ref::<Extras>().expect("items");
-                extras
-                    .instances
-                    .iter()
-                    .find(|(_, item)| item.guid == guid)
-                    .map(|(&(bag, slot), _)| (bag, slot))
-            };
-            let Some((bag, slot)) = source else {
-                return Ok(false);
-            };
-            if !(bag == EQUIPMENT_BAG || (0..=4).contains(&bag))
-                || (bag == EQUIPMENT_BAG && slot == target)
-            {
-                return Ok(false);
-            }
-            {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                if locked(lua, &model, bag, slot) || locked(lua, &model, EQUIPMENT_BAG, target) {
+        "move",
+        lua.create_function(
+            |lua, (src_bag, src_slot, dst_bag, dst_slot): (i64, u32, i64, u32)| {
+                let to_paperdoll = dst_bag == EQUIPMENT_BAG && (1..=19).contains(&dst_slot);
+                let to_bag = (0..=4).contains(&dst_bag) && dst_slot > 0;
+                if !(to_paperdoll || to_bag)
+                    || !super::bag_position_available(lua, src_bag, src_slot)
+                {
                     return Ok(false);
                 }
-            }
-            // The stock move, applied in the call.
-            crate::script::calls::submit(
-                lua,
-                crate::script::ScriptCall::Item(crate::script::ItemCall::Move(ContainerMove {
-                    src_bag: bag,
-                    src_slot: slot,
-                    dst_bag: EQUIPMENT_BAG,
-                    dst_slot: target,
-                    count: None,
-                })),
-            )?;
-            Ok(true)
+                let held = lua
+                    .app_data_ref::<Extras>()
+                    .expect("items")
+                    .instances
+                    .get(&(src_bag, src_slot))
+                    .is_some_and(|item| item.guid != 0);
+                if !held || location(src_bag, src_slot).is_none() {
+                    return Ok(false);
+                }
+                // The stock move, applied in the call.
+                crate::script::calls::submit(
+                    lua,
+                    crate::script::ScriptCall::Item(crate::script::ItemCall::Move(ContainerMove {
+                        src_bag,
+                        src_slot,
+                        dst_bag,
+                        dst_slot,
+                        count: None,
+                    })),
+                )?;
+                Ok(true)
+            },
+        )?,
+    )?;
+    // `Tooltip::SetEvents::FireEquipmentSet`: the tooltip's OnTooltipSetEquipmentSet, no arguments.
+    bridge.set(
+        "fire_equipment_set",
+        lua.create_function(|lua, this: Table| {
+            let h = crate::script::object::frame_handle_of(lua, &this)?;
+            super::super::tooltip_subjects::fire_set(lua, h, "OnTooltipSetEquipmentSet");
+            Ok(())
+        })?,
+    )?;
+    // `Item::Location::BankerOpen`.
+    bridge.set(
+        "bank_open",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Model>()
+                .is_some_and(|model| model.bank.is_some()))
+        })?,
+    )?;
+    // The `SMSG_SET_PROFICIENCY` subclass mask of an item class (`VAR_PROFICIENCY_TABLE`), nil
+    // for a class no packet named.
+    bridge.set(
+        "proficiency",
+        lua.create_function(|lua, class: u32| {
+            Ok(crate::script::live::ask(lua, &crate::script::ProficiencyQuery(class)).flatten())
+        })?,
+    )?;
+    // The item guids of the inventory refusals since the last call (`Pending::OnPacket`).
+    bridge.set(
+        "refused",
+        lua.create_function(|lua, ()| {
+            let guids = super::take_refusals(lua);
+            lua.create_sequence_from(guids.into_iter().map(|guid| format!("0x{guid:016X}")))
         })?,
     )?;
     bridge.set(

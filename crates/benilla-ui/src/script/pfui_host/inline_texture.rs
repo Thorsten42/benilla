@@ -144,9 +144,53 @@ pub fn strip(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// What a copy keeps of `text` (ClassicAPI's strip co-hook with the copy mask `0x1500`, which
+/// it also patches into an edit box's Ctrl+C): each escape and each stray `|t` or `|a` closer
+/// removed (an escaped pipe kept as written), cut at a NUL, then `GxuStripControlCodes` with the
+/// colour and link bits.
+pub fn strip_copy(text: &str) -> String {
+    let spans = spans(text);
+    let bytes = text.as_bytes();
+    let mut kept = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i] != 0 {
+        if bytes[i] == b'|' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'|' {
+                kept.push_str("||");
+                i += 2;
+                continue;
+            }
+            if let Some(span) = spans.iter().find(|span| span.start == i) {
+                i = span.end;
+                continue;
+            }
+            if matches!(bytes[i + 1], b't' | b'a') {
+                i += 2;
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        kept.push(c);
+        i += c.len_utf8();
+    }
+    crate::markup::strip_control_codes(&kept, crate::markup::strip::CLIPBOARD)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_drops_escapes_stray_closers_colours_and_links() {
+        assert_eq!(strip_copy("a|Tfoo:16|tb|Abar|a!"), "ab!");
+        assert_eq!(strip_copy("x|ty|az"), "xyz");
+        assert_eq!(strip_copy("a||Tb|nc"), "a|Tb\nc");
+        assert_eq!(
+            strip_copy("|cff00ff00|Hitem:1|h[Sword]|h|r ok"),
+            "[Sword] ok"
+        );
+        assert_eq!(strip_copy("cut\0here"), "cut");
+    }
 
     #[test]
     fn spans_follow_the_token_walk() {

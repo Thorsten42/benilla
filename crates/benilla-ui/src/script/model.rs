@@ -435,6 +435,9 @@ pub(crate) struct Model {
     /// `GetTime()`'s session seconds, which only the host moves ([`super::UiScript::tick`],
     /// [`super::UiScript::set_now`]); off `_G`, as the reference's clock is the OS tick count.
     pub(crate) now: f64,
+    /// The seconds the current tick advanced, what this tick's `OnUpdate` scripts receive as
+    /// `elapsed`; set before the tick's events and walk.
+    pub(crate) tick_elapsed: f32,
     /// `GetGameTime()`'s `(hour, minute)`, pushed by the host as the game clock ticks; `None`
     /// until the server sets it.
     pub(crate) game_time: Option<(i32, i32)>,
@@ -1463,6 +1466,7 @@ impl Model {
             saved_instances: Vec::new(),
             raid_selection: 0,
             now: 0.0,
+            tick_elapsed: 0.0,
             game_time: None,
             zone: Default::default(),
             realm_pvp: false,
