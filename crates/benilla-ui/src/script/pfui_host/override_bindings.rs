@@ -10,6 +10,8 @@
 //! The owner is a frame. pfUI's page master overrides modifier chords of the action keys.
 //! ClassicAPI's typed forms (`SetOverrideBindingSpell` and kin) and the direct actions they bind
 //! are `FINAL.md` D4.
+//!
+//! Follows ClassicAPI's `bindings/Api.cpp`.
 // Deviation: the key dispatch keeps 1.12's exact chord and one retry; the DLL's co-hook walks
 // 4.3.4's reduced keys there too (`GetBindingByKey` walks them here).
 
