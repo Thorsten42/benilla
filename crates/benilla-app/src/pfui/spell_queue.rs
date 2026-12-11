@@ -450,26 +450,31 @@ pub(crate) fn intercept(
         ground,
         retry: None,
     };
-    let old = {
+    // Nampower's pushes: a replaced entry fires no POPPED; a non-GCD spell already queued only
+    // takes the new target and fires nothing (`findSpellId`); a matching category is replaced in
+    // place; a full queue drops its oldest entry (`CastQueue::push`).
+    {
         let mut state = script.lua().app_data_mut::<State>().expect("queue");
         if lane == Lane::Normal {
-            state.queued.replace(queued)
+            state.queued = Some(queued);
         } else if lane == Lane::OnSwing {
-            state.on_swing.replace(queued)
-        } else if let Some(index) = state.non_gcd.iter().position(|old| {
-            old.spell == id
-                || (replace_category && queued.category != 0 && old.category == queued.category)
-        }) {
-            Some(std::mem::replace(&mut state.non_gcd[index], queued))
-        } else if state.non_gcd.len() < 6 {
-            state.non_gcd.push_back(queued);
-            None
+            state.on_swing = Some(queued);
+        } else if let Some(old) = state.non_gcd.iter_mut().find(|old| old.spell == id) {
+            old.call = queued.call;
+            old.selection = queued.selection;
+            return None;
+        } else if let Some(old) = state
+            .non_gcd
+            .iter_mut()
+            .find(|old| replace_category && queued.category != 0 && old.category == queued.category)
+        {
+            *old = queued;
         } else {
-            return Some(queued.call);
+            if state.non_gcd.len() == 6 {
+                state.non_gcd.pop_front();
+            }
+            state.non_gcd.push_back(queued);
         }
-    };
-    if let Some(old) = old {
-        event(script, old.lane.popped(), old.spell)
     }
     event(script, lane.pushed(), id);
     None
