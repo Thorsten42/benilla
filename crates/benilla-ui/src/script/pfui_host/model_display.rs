@@ -3,6 +3,8 @@
 //! stable's display-only paperdoll uses ([`crate::script::Model::set_pane_display`]); `SetUnit`
 //! clears it again. Display 0 changes nothing. Installed by the layer, so a stock PlayerModel
 //! keeps 1.12's surface.
+//!
+//! Follows ClassicAPI's `model/DisplayInfo.cpp`.
 // Deviation: ClassicAPI's `SetCreature(creatureID [, displayID])` is not built: it reads the
 // creature cache's record, which the VM does not hold.
 
