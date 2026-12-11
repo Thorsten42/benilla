@@ -60,6 +60,17 @@ impl ReactiveList {
         }
     }
 
+    /// The entries whose stored answer is usable, in list order: what ClassicAPI's spell glows
+    /// read at `SPELL_UPDATE_USABLE` (`spell/ActivationOverlay.cpp`'s `UsableReactive`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn usable_ids(&self) -> Vec<u32> {
+        self.entries
+            .iter()
+            .filter(|e| e.usable)
+            .map(|e| e.spell_id)
+            .collect()
+    }
+
     /// `0x4b31c0`'s loop: each entry's answer from `usable`, stored when it moved (`0x4b320b`,
     /// `0x4b3231`), and the names that turned usable, in list order, each a `SPELL_ACTIVE`. The
     /// refresh's `SPELL_UPDATE_USABLE` follows whatever moved (`0x4b3241`).

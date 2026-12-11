@@ -6,7 +6,7 @@
 
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
-mod addons;
+pub mod addons;
 pub mod area_loot;
 pub mod attention;
 pub mod attributes;
@@ -30,6 +30,7 @@ pub(crate) mod guid_events;
 pub mod inline_texture;
 pub(crate) mod interact;
 pub mod interrupts;
+pub mod item_search;
 pub mod items;
 pub mod line_of_sight;
 pub mod macro_verbs;
@@ -41,7 +42,7 @@ mod model_display;
 mod model_keep;
 pub mod modifier_keys;
 pub(crate) mod mouse_button;
-pub(crate) mod mouse_pass;
+pub mod mouse_pass;
 pub(crate) mod override_bindings;
 pub mod player_stats;
 pub mod professions;
@@ -51,6 +52,7 @@ pub mod social;
 pub mod soft_targets;
 pub mod spell_description;
 mod talent_preview;
+pub mod text_metrics;
 pub mod tiling;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
@@ -73,6 +75,25 @@ pub fn report_error(lua: &Lua, message: String) {
         .record_error(message.clone());
 }
 
+/// The seconds the current tick advanced, the same value its `OnUpdate` scripts receive
+/// (ClassicAPI's `time/TickTime.cpp` reads the engine's frame-pass delta).
+pub fn tick_elapsed(lua: &Lua) -> f32 {
+    lua.app_data_ref::<super::Model>()
+        .map_or(0.0, |model| model.tick_elapsed)
+}
+
+/// The tracking spell in effect and the icon ClassicAPI's `GetTrackingInfo` shows for it: its
+/// `ActiveIconID` icon, else its own (`spell/Tracking.cpp`).
+pub fn tracking(lua: &Lua) -> Option<(u32, Option<String>)> {
+    let model = lua.app_data_ref::<super::Model>()?;
+    let tracking = model.tracking.as_ref()?;
+    let icon = tracking
+        .active_icon
+        .clone()
+        .or_else(|| tracking.icon.clone());
+    Some((tracking.spell_id, icon))
+}
+
 /// The registry key of the `C_Timer` queue's pass, which the extension's timers set.
 pub const TIMER_PASS: &str = "benilla.pfui.timer_pass";
 
@@ -87,6 +108,123 @@ pub(super) fn run_timers(lua: &Lua) {
     if let Err(e) = pass.call::<()>(()) {
         report_error(lua, e.to_string());
     }
+}
+
+/// Registry key of the layer's passes that follow an event's walk, by event name: ClassicAPI
+/// raises `ACTION_USABLE_CHANGED` right after the engine's bulk refresh signals
+/// (`action/UsableChanged.cpp`'s `FireUsable_h`), and counts a /who answer once the engine's
+/// handler ran (`friendlist/Who.cpp`'s `WhoResponse_h`).
+pub const AFTER_WALKS: &str = "benilla.pfui.after_walks";
+
+/// Set the pass that runs after `event`'s walk: the DLL's work that follows the engine's own
+/// handler (`ACTION_USABLE_CHANGED` after the usable walk, the end of a pending /who query).
+pub fn set_after_walk(lua: &Lua, event: &str, pass: Function) -> mlua::Result<()> {
+    let passes = match lua.named_registry_value::<Option<Table>>(AFTER_WALKS)? {
+        Some(passes) => passes,
+        None => {
+            let passes = lua.create_table()?;
+            lua.set_named_registry_value(AFTER_WALKS, passes.clone())?;
+            passes
+        }
+    };
+    passes.raw_set(event, pass)
+}
+
+fn after_pass(lua: &Lua, event: &str) -> Option<Function> {
+    lua.named_registry_value::<Option<Table>>(AFTER_WALKS)
+        .ok()
+        .flatten()?
+        .raw_get::<Option<Function>>(event)
+        .ok()
+        .flatten()
+}
+
+/// Whether `event` has a pass that runs after its walk.
+pub(crate) fn has_after_walk(lua: &Lua, event: &str) -> bool {
+    after_pass(lua, event).is_some()
+}
+
+/// Run `event`'s after-walk pass, its error recorded.
+pub(crate) fn after_walk(lua: &Lua, event: &str) {
+    let Some(pass) = after_pass(lua, event) else {
+        return;
+    };
+    if let Err(e) = pass.call::<()>(()) {
+        lua.app_data_mut::<super::Model>()
+            .expect("model")
+            .record_lua_error(&e);
+    }
+}
+
+/// ClassicAPI's `UI::Scale` (`ui/Scale.cpp`): every apply of the interface scale to `UIParent`
+/// (the sink `SetUiParentScale`) is followed by `DISPLAY_SIZE_CHANGED` and then
+/// `UI_SCALE_CHANGED`, whether or not the scale changed; `false` on a VM without the layer.
+pub(crate) fn ui_scale_applied(lua: &Lua) -> bool {
+    if !installed(lua).unwrap_or(false) {
+        return false;
+    }
+    super::tick::fire_event_into(lua, "DISPLAY_SIZE_CHANGED", Vec::new());
+    super::tick::fire_event_into(lua, "UI_SCALE_CHANGED", Vec::new());
+    true
+}
+
+/// The engine's reactive spells whose stored answer is usable (`VAR_REACTIVE_SPELL_ENTRIES`),
+/// as the usable refresh left them, read by the layer's glows at `SPELL_UPDATE_USABLE`.
+pub const REACTIVE_USABLE: &str = "benilla.pfui.reactive_usable";
+
+pub fn set_reactive_usable(lua: &Lua, ids: Vec<u32>) {
+    if let Ok(list) = lua.create_sequence_from(ids) {
+        let _ = lua.set_named_registry_value(REACTIVE_USABLE, list);
+    }
+}
+
+/// `Unit::Signal::HasListeners`: a frame registered for `event`, or a GUID registered for it.
+pub fn unit_event_listened(lua: &Lua, event: &str) -> bool {
+    has_listeners(lua, event) || guid_events::listened(lua, event)
+}
+
+/// ClassicAPI's spelling of `event` when it takes it as a unit event, matched without case.
+pub fn unit_event_name(event: &str) -> Option<&'static str> {
+    guid_events::unit_event_name(event)
+}
+
+/// Whether a font string has a font, the test its `SetText` makes before anything else.
+pub fn font_string_has_font(lua: &Lua, this: &Table) -> mlua::Result<bool> {
+    let rh = super::region::region_handle_of(lua, this)?;
+    let model = lua.app_data_ref::<super::Model>().expect("model");
+    Ok(super::font_block::has_font(&model, rh))
+}
+
+/// The GUIDs frames registered for `event` with `RegisterGUIDEvent`, as `UnitGUID` writes them.
+pub fn guid_listeners(lua: &Lua, event: &str) -> Vec<String> {
+    guid_events::guids_for(lua, event)
+        .into_iter()
+        .map(guid_events::guid_string)
+        .collect()
+}
+
+/// `Unit::Signal::FireGuidValues`: `event` to the frames that registered `guid`, the GUID as the
+/// unit.
+pub fn fire_guid_event(lua: &Lua, event: &str, guid: u64, rest: Vec<super::ScriptValue>) {
+    guid_events::signal(lua, event, guid, &rest);
+}
+
+/// `Unit::Signal::Fire`: `event` once for every token naming `guid` (4.3.4's
+/// `Script_SendUnitSignal`), and to the frames that registered the GUID.
+pub fn fire_unit_event(lua: &Lua, event: &str, guid: u64, rest: Vec<super::ScriptValue>) {
+    for token in units::event_tokens(lua, guid) {
+        let mut args = vec![super::ScriptValue::Str(token)];
+        args.extend(rest.iter().cloned());
+        fire_pfui_event(lua, event, args);
+    }
+    guid_events::signal(lua, event, guid, &rest);
+}
+
+/// Whether any frame is registered for `event` (`Event::Custom::HasListeners`).
+pub fn has_listeners(lua: &Lua, event: &str) -> bool {
+    lua.app_data_ref::<super::Model>()
+        .and_then(|model| model.event_to_frames.get(event).map(|l| !l.is_empty()))
+        .unwrap_or(false)
 }
 
 /// Extension-owned event payloads use the stock protected dispatcher and legacy argN globals.
@@ -277,6 +415,21 @@ pub fn queue_calls(script: &mut super::UiScript, calls: Vec<super::ScriptCall>) 
 }
 
 /// Whether `benilla-pfui::install` ran on this VM.
+/// A UI object's own name, read off the model as its `GetName` vtable slot answers it, never
+/// through a Lua `GetName` an addon can override: `None` for a value that is no live object
+/// (`ResolveObject` NULL), `Some(None)` for an object without a name.
+pub fn object_own_name(lua: &Lua, this: &mlua::Table) -> Option<Option<String>> {
+    let model = lua.app_data_ref::<super::Model>()?;
+    super::binding_abi::handle_name(&model, this)
+}
+
+/// The minimap's view radius in yards at its live zoom and view (`0x6da9b0`), what ClassicAPI's
+/// `C_Minimap.GetViewRadius` reads (`minimap/View.cpp`).
+pub fn minimap_radius(lua: &Lua) -> f32 {
+    lua.app_data_ref::<super::Model>()
+        .map_or(0.0, |model| model.minimap.radius_yd())
+}
+
 pub(crate) fn installed(lua: &Lua) -> mlua::Result<bool> {
     Ok(lua.named_registry_value::<Option<bool>>("benilla.pfui.installed")? == Some(true))
 }
@@ -370,19 +523,32 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     let methods: Table = lua.named_registry_value(super::REG_FRAME_METHODS)?;
     methods.set(
         "IsEventRegistered",
-        lua.create_function(|lua, (frame, event): (Table, String)| {
+        // Registered, then the units in their order or nil (`frame/UnitEvent.cpp`); the name is
+        // matched without case, as the engine matches it.
+        lua.create_function(|lua, (frame, event): (Table, Value)| {
+            let event = match event {
+                Value::String(s) => s.to_string_lossy(),
+                Value::Integer(i) => i.to_string(),
+                Value::Number(n) => lua.coerce_string(Value::Number(n))?.map_or_else(String::new, |s| s.to_string_lossy()),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #1 to `IsEventRegistered' (Usage: local isRegistered, (units)* = self:IsEventRegistered(eventName))",
+                    ))
+                }
+            };
             let handle = super::object::frame_handle_of(lua, &frame)?;
             let registered = lua
                 .app_data_ref::<super::Model>()
                 .expect("model")
                 .frame_events
                 .get(&handle)
-                .is_some_and(|events| events.contains(&event));
+                .is_some_and(|events| events.iter().any(|e| e.eq_ignore_ascii_case(&event)));
             let mut result = vec![Value::Boolean(registered)];
             if registered {
                 let filters: Table = lua.named_registry_value("benilla.pfui.unit_events")?;
                 if let Value::Table(events) = filters.raw_get::<Value>(frame)? {
-                    if let Value::Table(units) = events.raw_get::<Value>(event)? {
+                    let key = guid_events::unit_event_name(&event).map_or(event, str::to_string);
+                    if let Value::Table(units) = events.raw_get::<Value>(key)? {
                         result.extend(
                             units
                                 .sequence_values::<Value>()
@@ -390,6 +556,9 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
                         );
                     }
                 }
+            }
+            if result.len() == 1 {
+                result.push(Value::Nil);
             }
             Ok(MultiValue::from_vec(result))
         })?,
@@ -405,6 +574,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     durations::install(lua)?;
     sizes::install(lua)?;
     tiling::install(lua)?;
+    text_metrics::install(lua)?;
+    item_search::install(lua)?;
     // ClassicAPI's status bars: a bar texture lays out as its fill.
     if let Some(mut model) = lua.app_data_mut::<crate::script::Model>() {
         model.classicapi_fill_rects = true;

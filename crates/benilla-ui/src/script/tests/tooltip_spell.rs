@@ -225,6 +225,7 @@ fn tracking_hover_renders_gold_name_over_white_description() {
         name: Some("Find Minerals".into()),
         icon: Some("Interface\\Icons\\Trade_Mining".into()),
         cancelable: true,
+        ..Default::default()
     }));
     s.set_spell_tooltip(
         2580,

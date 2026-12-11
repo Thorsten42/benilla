@@ -337,6 +337,9 @@ impl ActionStateMemory {
 pub(crate) struct UsableSignals {
     usable_changed: bool,
     activated: Vec<String>,
+    /// The reactive entries usable now, for the ClassicAPI layer's glows.
+    #[cfg(feature = "pfui")]
+    reactive_usable: Option<Vec<u32>>,
 }
 
 impl UsableSignals {
@@ -347,6 +350,10 @@ impl UsableSignals {
         }
         for name in self.activated {
             crate::ui_unit::fire_combat_text(script, "SPELL_ACTIVE", Some(name), None);
+        }
+        #[cfg(feature = "pfui")]
+        if let Some(ids) = self.reactive_usable {
+            benilla_ui::script::pfui_host::set_reactive_usable(script.lua(), ids);
         }
         script.fire_event("SPELL_UPDATE_USABLE", vec![]);
     }
@@ -373,6 +380,8 @@ impl ActionStates<'_, '_> {
         UsableSignals {
             usable_changed,
             activated,
+            #[cfg(feature = "pfui")]
+            reactive_usable: self.reactive.as_ref().map(|r| r.0.usable_ids()),
         }
     }
 

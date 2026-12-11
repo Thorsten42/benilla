@@ -42,6 +42,7 @@ fn fixture() -> UiScript {
                     name: Some("An Item of Testing".into()),
                     count: 1,
                     uses: 0,
+                    bound: false,
                 },
             ),
             (
@@ -52,6 +53,7 @@ fn fixture() -> UiScript {
                     name: Some("An Item of Testing".into()),
                     count: 1,
                     uses: 0,
+                    bound: false,
                 },
             ),
             (
@@ -62,6 +64,7 @@ fn fixture() -> UiScript {
                     name: Some("A Trinket".into()),
                     count: 1,
                     uses: 0,
+                    bound: false,
                 },
             ),
             (
@@ -72,6 +75,7 @@ fn fixture() -> UiScript {
                     name: Some("Bank Only".into()),
                     count: 1,
                     uses: 0,
+                    bound: false,
                 },
             ),
         ],

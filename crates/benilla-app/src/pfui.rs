@@ -363,6 +363,7 @@ fn feed_inventory(
                         item_id,
                         count,
                         name,
+                        bound: item.item_flags().is_some_and(|f| f & 0x1 != 0),
                         uses: count.saturating_mul(if charges < 0 {
                             charges.unsigned_abs()
                         } else {

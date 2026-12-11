@@ -179,7 +179,7 @@ const UNIT_EVENTS: &[&str] = &[
 
 /// The list's spelling of `event`, matched without case as `UnitEventName` does; `None` for an
 /// event ClassicAPI does not take as a unit event.
-fn unit_event_name(event: &str) -> Option<&'static str> {
+pub(crate) fn unit_event_name(event: &str) -> Option<&'static str> {
     UNIT_EVENTS
         .iter()
         .copied()
@@ -238,6 +238,24 @@ pub(crate) fn unit_of(lua: &Lua, event: &str, arg1: Option<&ScriptValue>) -> Opt
     };
     let guid = super::auras::unit_guid(lua, token)?;
     listens(lua, event, guid).then_some(guid)
+}
+
+/// The GUIDs frames registered for `event`, in first-registered order.
+pub(crate) fn guids_for(lua: &Lua, event: &str) -> Vec<u64> {
+    let mut guids: Vec<u64> = Vec::new();
+    if let Some(state) = lua.app_data_ref::<GuidEvents>() {
+        for ((_, e), list) in &state.by_frame {
+            if e == event {
+                for guid in list {
+                    if !guids.contains(guid) {
+                        guids.push(*guid);
+                    }
+                }
+            }
+        }
+    }
+    guids.sort_unstable();
+    guids
 }
 
 /// The GUIDs any frame registered for some event.

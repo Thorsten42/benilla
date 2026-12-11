@@ -1,102 +1,79 @@
--- Nampower's documented addon ABI, implemented by Benilla rather than a loaded DLL.
+-- Nampower's addon surface, built by the layer rather than a loaded DLL.
+-- Follows Nampower's `main.cpp`, `spell_scripts.cpp`, `player_scripts.cpp` and `misc_scripts.cpp`.
 local bridge = ...
 local error = error
-local originalGet, originalSet, originalDefault = GetCVar, SetCVar, GetCVarDefault
-local originalStopCasting, originalStopTargeting = SpellStopCasting, SpellStopTargeting
-local defaults = {
-  np_enablespellstartevents = "0",
-  np_enablespellgoevents = "0",
-  np_enableauracastevents = "0",
-  np_enableautoattackevents = "0",
-  np_enablespellhealevents = "0",
-  np_queuecasttimespells = "1",
-  np_queueinstantspells = "1",
-  np_queuechannelingspells = "1",
-  np_queuetargetingspells = "1",
-  np_queueonswingspells = "0",
-  np_queuespellsoncooldown = "1",
-  np_spellqueuewindowms = "500",
-  np_channelqueuewindowms = "1500",
-  np_targetingqueuewindowms = "500",
-  np_onswingbuffercooldownms = "500",
-  np_cooldownqueuewindowms = "250",
-  np_minbuffertimems = "55",
-  np_nongcdbuffertimems = "100",
-  np_replacematchingnongcdcategory = "0",
-  np_quickcasttargetingspells = "0",
-  np_quickcastondoublecast = "0",
-  np_retryserverrejectedspells = "1",
-  -- The rest of Nampower 4.6.1's settings, which NampowerSettings' menu reads and writes: kept as
-  -- the player sets them, with no behaviour behind them here.
-  np_interruptchannelsoutsidequeuewindow = "0",
-  np_optimizebufferusingpackettimings = "0",
-  np_preventrightclicktargetchange = "0",
-  np_preventrightclickpvpattack = "0",
-  np_doublecasttoendchannelearly = "0",
-  np_spamprotectionenabled = "1",
-  np_enableuniteventspet = "1",
-  np_enableuniteventsparty = "1",
-  np_enableuniteventsraid = "1",
-  np_enableuniteventsmouseover = "1",
-  np_enableuniteventsguid = "1",
-  np_enableuniteventsguidfiltering = "0",
-  np_enablespellenergizeevents = "0",
-  np_preventmountingwhenbuffcapped = "1",
-  np_maxbufferincreasems = "30",
-  np_channellatencyreductionpercentage = "75",
-  np_nameplatedistance = "20",
-}
-local function settings()
-  BenillaPfuiDB = BenillaPfuiDB or {}
-  BenillaPfuiDB.nampower = BenillaPfuiDB.nampower or {}
-  return BenillaPfuiDB.nampower
+local register = bridge.registerCVar
+local originalStopCasting = SpellStopCasting
+local type, tonumber, tostring, floor = type, tonumber, tostring, math.floor
+
+-- Nampower 4.6.1's settings, registered as engine CVars with its defaults (`main.cpp`), so they
+-- are saved with the others and `GetCVar`/`SetCVar` answer them as any CVar. A value is kept as
+-- written; Nampower reads its integer (`atoi`). The ones NampowerSettings' menu sets but nothing
+-- here acts on yet are kept as the player sets them.
+for _, row in ipairs({
+  { "NP_QueueCastTimeSpells", "1" }, { "NP_QueueInstantSpells", "1" },
+  { "NP_QueueChannelingSpells", "1" }, { "NP_QueueTargetingSpells", "1" },
+  { "NP_QueueOnSwingSpells", "0" }, { "NP_QueueSpellsOnCooldown", "1" },
+  { "NP_InterruptChannelsOutsideQueueWindow", "0" }, { "NP_RetryServerRejectedSpells", "1" },
+  { "NP_QuickcastTargetingSpells", "0" }, { "NP_MinBufferTimeMs", "55" },
+  { "NP_NonGcdBufferTimeMs", "100" }, { "NP_MaxBufferIncreaseMs", "30" },
+  { "NP_SpellQueueWindowMs", "500" }, { "NP_ChannelQueueWindowMs", "1500" },
+  { "NP_TargetingQueueWindowMs", "500" }, { "NP_CooldownQueueWindowMs", "250" },
+  { "NP_EnableUnitEventsPet", "1" }, { "NP_EnableUnitEventsParty", "1" },
+  { "NP_EnableUnitEventsRaid", "1" }, { "NP_EnableUnitEventsMouseover", "1" },
+  { "NP_EnableUnitEventsGuid", "1" }, { "NP_EnableUnitEventsGuidFiltering", "0" },
+  { "NP_EnableAuraCastEvents", "0" }, { "NP_EnableAutoAttackEvents", "0" },
+  { "NP_EnableSpellStartEvents", "0" }, { "NP_EnableSpellGoEvents", "0" },
+  { "NP_EnableSpellHealEvents", "0" }, { "NP_EnableSpellEnergizeEvents", "0" },
+  { "NP_PreventMountingWhenBuffCapped", "1" }, { "NP_OnSwingBufferCooldownMs", "500" },
+  { "NP_ReplaceMatchingNonGcdCategory", "0" }, { "NP_OptimizeBufferUsingPacketTimings", "0" },
+  { "NP_PreventRightClickTargetChange", "0" }, { "NP_PreventRightClickPvPAttack", "0" },
+  { "NP_DoubleCastToEndChannelEarly", "0" }, { "NP_QuickcastOnDoubleCast", "0" },
+  { "NP_SpamProtectionEnabled", "1" }, { "NP_ChannelLatencyReductionPercentage", "75" },
+  -- `std::to_string` of the game's float, 20.
+  { "NP_NameplateDistance", "20.000000" },
+}) do
+  register(row[1], row[2])
 end
-function GetCVar(name)
-  local key = type(name) == "string" and string.lower(name)
-  if defaults[key] then return settings()[key] or defaults[key] end
-  return originalGet(name)
-end
-function GetCVarDefault(name)
-  local key = type(name) == "string" and string.lower(name)
-  if defaults[key] then return defaults[key] end
-  return originalDefault(name)
-end
-function SetCVar(name, value, scriptCvar)
-  local key = type(name) == "string" and string.lower(name)
-  if not defaults[key] then return originalSet(name, value, scriptCvar) end
+
+-- lua_isnumber, then the C cast's truncation toward zero.
+local function int(value)
   local n = tonumber(value)
-  if not n or n ~= n or n < 0 or n == math.huge then error("Invalid Nampower CVar value") end
-  if string.sub(defaults[key], 1) == "0" or defaults[key] == "1" then
-    n = n ~= 0 and 1 or 0
-  else
-    n = math.min(math.floor(n), 10000)
-  end
-  local text = tostring(n)
-  settings()[key] = text ~= defaults[key] and text or nil
+  if not n then return nil end
+  return n < 0 and -floor(-n) or floor(n)
 end
+
 function GetNampowerVersion() return 3, 0, 0 end
-function CastSpellByName(name, target)
-  bridge.namedCast(name, target, "automatic")
+-- Every by-name cast runs through the engine's CastSpellByName, whose usage error Nampower adds.
+local function named(name, target, policy)
+  if type(name) ~= "string" and type(name) ~= "number" then
+    error("Usage: CastSpellByName(name [, onSelfOrUnit])", 0)
+  end
+  bridge.namedCast(tostring(name), target, policy)
 end
+function CastSpellByName(name, target) named(name, target, "automatic") end
 function CastSpell(spell, book, unit)
   bridge.bookCast(spell, book, unit, "automatic")
 end
-function QueueSpellByName(name)
-  bridge.namedCast(name, nil, "force")
-end
-function CastSpellByNameNoQueue(name, target)
-  bridge.namedCast(name, target, "never")
-end
+function QueueSpellByName(name, target) named(name, target, "force") end
+function CastSpellByNameNoQueue(name, target) named(name, target, "never") end
 function CastSpellNoQueue(spell, book, unit)
   bridge.bookCast(spell, book, unit, "never")
 end
 function QueueScript(body, priority)
   bridge.queueScript(body, priority)
 end
+-- Nampower's hook clears its queues on every call, then runs the engine's, which stops only a
+-- cast in flight. It does not hook SpellStopTargeting.
 function SpellStopCasting()
   bridge.cancelQueue(false)
   return originalStopCasting()
 end
+-- Deviation: SpellStopTargeting also drops the layer's pending ground casts, then runs the
+-- engine's. Nampower retries a failed terrain cast inside the same call (`spellcast.cpp`), so
+-- nothing of it is left when the player presses Escape; the layer waits for the server's verdict
+-- across frames, and without this a retry would still land after the stop.
+local originalStopTargeting = SpellStopTargeting
 function SpellStopTargeting()
   bridge.cancelQueue(true)
   return originalStopTargeting()
@@ -108,8 +85,20 @@ BenillaNampowerCompatibility = {
 }
 function GetCastInfo() return bridge.castInfo() end
 function GetWowTimeMs() return math.floor(GetTime() * 1000) end
-function CancelPlayerAuraSpellId(spellId) C_Spell.CancelSpellByID(spellId) end
+-- 1 when the aura was cancelled; with no `ignoreMissing` of 1 only a spell in the player's first
+-- 32 aura slots is.
+function CancelPlayerAuraSpellId(spellId, ignoreMissing)
+  local id = int(spellId)
+  if not id then error("Usage: CancelPlayerAuraSpellId(spellId, [ignoreMissing])", 0) end
+  if id == 0 then return 0 end
+  if int(ignoreMissing) ~= 1 and not bridge.playerAuraIn32(id) then return 0 end
+  C_Spell.CancelSpellByID(id)
+  return 1
+end
+-- The slot's spell, its time left and its expiry in ms; nil past the 48 slots or with no player.
 function GetPlayerAuraDuration(slot)
-  local result = bridge.auraDuration(slot)
+  local index = int(slot)
+  if not index then error("Usage: GetPlayerAuraDuration(auraSlot)", 0) end
+  local result = bridge.auraDuration(index)
   if result then return unpack(result) end
 end

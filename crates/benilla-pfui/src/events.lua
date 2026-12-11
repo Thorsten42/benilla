@@ -1,277 +1,326 @@
--- ClassicAPI 1.20's state events that the client derives from what 1.12 already answers, each a
--- per-frame (or per-event) diff raised through the engine's dispatcher, as its API reference
--- specifies them: action range and usability, spell glows and alerts, unit range and sight, spell
--- haste, the mount display and the interface scale.
+-- ClassicAPI's state events that the client derives from what 1.12 already answers: action range
+-- and usability, spell glows and alerts, unit range and distance, and the interruptible flag of a
+-- watched cast. UNIT_SPELL_HASTE, PLAYER_MOUNT_DISPLAY_CHANGED and UI_SCALE_CHANGED are the
+-- host's, at the field feeds and the scale sink.
+-- Follows ClassicAPI's `action/RangeCheck.cpp`, `action/UsableChanged.cpp`,
+-- `spell/ActivationOverlay.cpp`, `unit/PolledEvent.cpp`, `unit/InRangeEvent.cpp`,
+-- `unit/DistanceCheck.cpp` and `spell/Cast.cpp` (`PollInterruptible`).
 local bridge = ...
 local fire = bridge.fire
 
--- One frame drives every diff after the frame's OnUpdate walk has run its own.
+-- One frame runs the world-tick passes after the frame's OnUpdate walk has run its own.
 local driver = CreateFrame("Frame")
 local passes = {}
 local function onFrame(pass) table.insert(passes, pass) end
+local function usage(text) error(text, 0) end
+local function trunc(n) if n < 0 then return math.ceil(n) end return math.floor(n) end
+local function number(v)
+  if type(v) == "number" then return v end
+  if type(v) == "string" then return tonumber(v) end
+end
 
 ---------------------------------------------------------------------------------------------------
--- ACTION_RANGE_CHECK_UPDATE: slot, isInRange, checksRange for the slots with an enable count.
+-- ACTION_RANGE_CHECK_UPDATE: slot, isInRange, checksRange for the slots with an enable count,
+-- checked every tick while a frame listens. Each enable makes the slot's next check fire.
 ---------------------------------------------------------------------------------------------------
-local rangeCount, rangeState, rangeFresh = {}, {}, {}
+local rangeSlots = {}
 C_ActionBar = C_ActionBar or {}
 function C_ActionBar.EnableActionRangeCheck(slot, enable)
-  slot = tonumber(slot)
-  if not slot or slot < 1 or slot > 120 or slot ~= math.floor(slot) then return end
-  local count = rangeCount[slot] or 0
+  local n = number(slot)
+  if not n then usage("Usage: C_ActionBar.EnableActionRangeCheck(slot, enable)") end
+  n = trunc(n)
+  if n < 1 or n > 120 then return end
+  local s = rangeSlots[n] or { refs = 0, last = "none" }
+  rangeSlots[n] = s
   if enable then
-    rangeCount[slot], rangeFresh[slot] = count + 1, true
-  elseif count > 0 then
-    rangeCount[slot] = count - 1
-    if count == 1 then rangeCount[slot], rangeState[slot], rangeFresh[slot] = nil, nil, nil end
+    s.refs, s.pending = s.refs + 1, true
+  elseif s.refs > 0 then
+    s.refs = s.refs - 1
   end
 end
 onFrame(function()
-  if not next(rangeCount) then return end
-  for slot in pairs(rangeCount) do
-    local answer = IsActionInRange(slot)
-    local state = answer == nil and "none" or (answer == 1 or answer == true) and "in" or "out"
-    if rangeFresh[slot] or state ~= rangeState[slot] then
-      rangeFresh[slot], rangeState[slot] = nil, state
-      fire("ACTION_RANGE_CHECK_UPDATE", slot, state == "in", state ~= "none")
+  if not next(rangeSlots) or not bridge.has_listeners("ACTION_RANGE_CHECK_UPDATE") then return end
+  for slot = 1, 120 do
+    local s = rangeSlots[slot]
+    if s and s.refs > 0 then
+      local answer = IsActionInRange(slot)
+      local state = answer == nil and "none" or (answer == 1 or answer == true) and "in" or "out"
+      if s.pending or state ~= s.last then
+        s.pending, s.last = nil, state
+        fire("ACTION_RANGE_CHECK_UPDATE", slot, state == "in", state ~= "none")
+      end
     end
   end
 end)
 
 ---------------------------------------------------------------------------------------------------
--- ACTION_USABLE_CHANGED: the slots whose IsUsableAction answer changed, right after
--- ACTIONBAR_UPDATE_USABLE; a slot's own change is ACTIONBAR_SLOT_CHANGED's, which only re-reads it.
+-- ACTION_USABLE_CHANGED: right after each ACTIONBAR_UPDATE_USABLE walk, the slots whose usable /
+-- noMana pair differs from the one stored, as `{ slot, usable, noMana }` entries in one list
+-- refilled each time. A slot's own refresh (ACTIONBAR_SLOT_CHANGED) stores its pair silently.
 ---------------------------------------------------------------------------------------------------
-local usable = {}
+local usable, changes = {}, {}
 local function usableOf(slot)
   local u, noMana = IsUsableAction(slot)
   return u and true or false, noMana and true or false
 end
-local usableFrame = CreateFrame("Frame")
-usableFrame:RegisterEvent("ACTIONBAR_UPDATE_USABLE")
-usableFrame:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
-usableFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-usableFrame:SetScript("OnEvent", function()
-  if event == "ACTIONBAR_SLOT_CHANGED" then
-    local slot = tonumber(arg1)
-    if slot and slot >= 1 and slot <= 120 then
-      local u, n = usableOf(slot)
-      usable[slot] = { u, n }
-    end
-    return
+local slotFrame = CreateFrame("Frame")
+slotFrame:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
+slotFrame:SetScript("OnEvent", function()
+  local slot = tonumber(arg1)
+  if slot and slot >= 1 and slot <= 120 then
+    local u, n = usableOf(slot)
+    usable[slot] = { u, n }
   end
-  local changes = {}
+end)
+bridge.after_usable(function()
+  local count = 0
   for slot = 1, 120 do
-    if HasAction(slot) then
-      local u, n = usableOf(slot)
-      local was = usable[slot]
-      if event == "ACTIONBAR_UPDATE_USABLE" and was and (was[1] ~= u or was[2] ~= n) then
-        table.insert(changes, { slot = slot, usable = u, noMana = n })
-      end
-      usable[slot] = { u, n }
-    else
-      usable[slot] = nil
+    local u, n = usableOf(slot)
+    local was = usable[slot]
+    if (was and was[1] or false) ~= u or (was and was[2] or false) ~= n then
+      count = count + 1
+      local entry = changes[count]
+      if type(entry) ~= "table" then entry = {}; changes[count] = entry end
+      entry.slot, entry.usable, entry.noMana = slot, u, n
     end
+    usable[slot] = { u, n }
   end
-  if table.getn(changes) > 0 then fire("ACTION_USABLE_CHANGED", changes) end
+  for i = table.getn(changes), count + 1, -1 do changes[i] = nil end
+  table.setn(changes, count)
+  if count > 0 and bridge.has_listeners("ACTION_USABLE_CHANGED") then
+    fire("ACTION_USABLE_CHANGED", changes)
+  end
 end)
 
 ---------------------------------------------------------------------------------------------------
--- Spell glows and alerts: a reactive spell (COMBAT_TEXT_UPDATE SPELL_ACTIVE) glows every
--- spellbook spell of its name while it stays usable; Shadow Trance glows Shadow Bolt and, with
--- Clearcasting, shows an alert.
+-- Spell glows and alerts, 4.3.4's `CGSpellActivationOverlay` on 1.12's sources: the engine's
+-- reactive spells that are usable glow every book spell of their name; Shadow Trance shows its
+-- art and glows Shadow Bolt, Clearcasting shows its art. A pass on SPELL_UPDATE_USABLE, on a
+-- spellbook change, on an aura change and at world entry; art first, then the glows.
 ---------------------------------------------------------------------------------------------------
-local glowing, glowByName = {}, {}
-local function bookIDs(name)
-  local ids, i = {}, 1
-  while true do
-    local spell = GetSpellName(i, "spell")
-    if not spell then break end
-    if spell == name then
-      local id = select(10, GetSpellInfo(i, "spell"))
-      if id then table.insert(ids, id) end
-    end
-    i = i + 1
-  end
-  return ids
-end
-local function glow(name, on, source)
-  local key = source .. ":" .. name
-  if on == (glowByName[key] ~= nil) then return end
-  if on then
-    local ids = bookIDs(name)
-    glowByName[key] = ids
-    for _, id in ipairs(ids) do
-      glowing[id] = (glowing[id] or 0) + 1
-      if glowing[id] == 1 then fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", id) end
-    end
-  else
-    local ids = glowByName[key]
-    glowByName[key] = nil
-    for _, id in ipairs(ids) do
-      glowing[id] = (glowing[id] or 1) - 1
-      if glowing[id] <= 0 then
-        glowing[id] = nil
-        fire("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", id)
-      end
-    end
-  end
-end
-C_SpellActivationOverlay = C_SpellActivationOverlay or {}
-function C_SpellActivationOverlay.IsSpellOverlayed(spellID) return glowing[tonumber(spellID)] ~= nil end
-IsSpellOverlayed = C_SpellActivationOverlay.IsSpellOverlayed
--- The two proc auras 1.12 keeps unchanged: aura, art, location, scale, and the spell it glows.
-local procs = {
+-- Cata's rows whose aura 1.12 has: the aura, its art, Enum.ScreenLocationType.LeftRight (9),
+-- scale 1, white, and the spell name its class mask selects (warlock flag 0x1 is Shadow Bolt).
+local rows = {
   { aura = 17941, texture = "Textures\\SpellActivationOverlays\\Nightfall", glows = 686 },
   { aura = 16870, texture = "Textures\\SpellActivationOverlays\\Natures_Grace" },
 }
-local alerts = {}
-local function hasAura(spellID)
-  for i = 1, 32 do
-    local name, _, _, _, _, _, _, _, _, id = C_UnitAuras.UnitAura("player", i, "HELPFUL")
-    if not name then return false end
-    if id == spellID then return true end
-  end
-  return false
-end
-local function scanProcs(redraw)
-  for _, proc in ipairs(procs) do
-    local on = hasAura(proc.aura)
-    if on ~= (alerts[proc.aura] == true) or (redraw and on) then
-      alerts[proc.aura] = on or nil
-      if on then
-        fire("SPELL_ACTIVATION_OVERLAY_SHOW", proc.aura, proc.texture, Enum.ScreenLocationType.LeftRight, 1, 255, 255, 255)
-      else
-        fire("SPELL_ACTIVATION_OVERLAY_HIDE", proc.aura)
-      end
-    end
-    if proc.glows then
-      local name = GetSpellInfo(proc.glows)
-      if name then glow(name, on, "proc" .. proc.aura) end
+local activeRows, usableKey, shownRows, glowing = {}, "", {}, {}
+local glowSet = {}
+local function playerAuras()
+  local ids = {}
+  for _, filter in ipairs({ "HELPFUL", "HARMFUL" }) do
+    for i = 1, 32 do
+      local name, _, _, _, _, _, _, _, _, id = C_UnitAuras.UnitAura("player", i, filter)
+      if not name then break end
+      if id then ids[id] = true end
     end
   end
+  return ids
 end
+local function spellName(id)
+  local name = GetSpellInfo(id)
+  return name
+end
+local function glowTargets(active, reactive)
+  local names = {}
+  for i, row in ipairs(rows) do
+    if active[i] and row.glows then
+      local name = spellName(row.glows)
+      if name then names[name] = true end
+    end
+  end
+  for _, id in ipairs(reactive) do
+    local name = spellName(id)
+    if name then names[name] = true end
+  end
+  local out, seen = {}, {}
+  if not next(names) then return out end
+  local i = 1
+  while true do
+    local info = C_SpellBook.GetSpellBookItemInfo(i, 0)
+    if not info then break end
+    if info.spellID and info.name and names[info.name] and not seen[info.spellID] then
+      seen[info.spellID] = true
+      table.insert(out, info.spellID)
+    end
+    i = i + 1
+  end
+  table.sort(out)
+  return out
+end
+local reconciling, again, againBook = false, false, false
+local function step(enterWorld, bookChanged)
+  local auras = playerAuras()
+  local active = {}
+  for i, row in ipairs(rows) do active[i] = auras[row.aura] or nil end
+  local reactive = bridge.reactive_usable()
+  local key = table.concat(reactive, ",")
+  local same = key == usableKey
+  for i = 1, table.getn(rows) do same = same and (active[i] == activeRows[i]) end
+  if not enterWorld and not bookChanged and same then return end
+  activeRows, usableKey = active, key
+  if enterWorld then
+    fire("SPELL_ACTIVATION_OVERLAY_HIDE")
+    shownRows = {}
+  end
+  local was = shownRows
+  shownRows = {}
+  for i, row in ipairs(rows) do
+    shownRows[i] = active[i]
+    if active[i] and not was[i] then
+      fire("SPELL_ACTIVATION_OVERLAY_SHOW", row.aura, row.texture,
+        Enum.ScreenLocationType.LeftRight, 1, 255, 255, 255)
+    elseif not active[i] and was[i] then
+      fire("SPELL_ACTIVATION_OVERLAY_HIDE", row.aura)
+    end
+  end
+  -- Published before the events, so a handler's IsSpellOverlayed agrees.
+  local before = glowing
+  glowing = glowTargets(active, reactive)
+  local now = {}
+  for _, id in ipairs(glowing) do now[id] = true end
+  local prior = glowSet
+  glowSet = now
+  for _, id in ipairs(before) do
+    if not now[id] then fire("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", id) end
+  end
+  for _, id in ipairs(glowing) do
+    if not prior[id] then fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", id) end
+  end
+end
+-- A handler of one of these events can change what the pass reads; that request runs once the
+-- outer pass is done.
+local function reconcile(enterWorld, bookChanged)
+  if reconciling then
+    again, againBook = true, againBook or bookChanged
+    return
+  end
+  reconciling = true
+  step(enterWorld, bookChanged)
+  while again do
+    local book = againBook
+    again, againBook = false, false
+    step(false, book)
+  end
+  reconciling = false
+end
+C_SpellActivationOverlay = C_SpellActivationOverlay or {}
+function C_SpellActivationOverlay.IsSpellOverlayed(spellID)
+  local n = number(spellID)
+  if not n then usage("Usage: IsSpellOverlayed(spellID)") end
+  return glowSet[trunc(n)] == true
+end
+IsSpellOverlayed = C_SpellActivationOverlay.IsSpellOverlayed
 local glowFrame = CreateFrame("Frame")
-glowFrame:RegisterEvent("COMBAT_TEXT_UPDATE")
 glowFrame:RegisterEvent("SPELL_UPDATE_USABLE")
+glowFrame:RegisterEvent("SPELLS_CHANGED")
 glowFrame:RegisterEvent("PLAYER_AURAS_CHANGED")
 glowFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 glowFrame:SetScript("OnEvent", function()
-  if event == "COMBAT_TEXT_UPDATE" and arg1 == "SPELL_ACTIVE" and arg2 then
-    glow(arg2, true, "reactive")
-  elseif event == "SPELL_UPDATE_USABLE" then
-    for key, ids in pairs(glowByName) do
-      local name = string.sub(key, 1, 9) == "reactive:" and string.sub(key, 10)
-      if name and not (C_Spell.IsSpellUsable(ids[1] or name)) then glow(name, false, "reactive") end
-    end
-  elseif event == "PLAYER_AURAS_CHANGED" then
-    scanProcs(false)
-  elseif event == "PLAYER_ENTERING_WORLD" then
-    -- Every active alert shows again after a HIDE with no spell, so a /reload redraws them.
-    fire("SPELL_ACTIVATION_OVERLAY_HIDE")
-    scanProcs(true)
-  end
+  if event == "PLAYER_ENTERING_WORLD" then reconcile(true)
+  elseif event == "SPELLS_CHANGED" then reconcile(false, true)
+  else reconcile(false) end
 end)
 
 ---------------------------------------------------------------------------------------------------
--- UNIT_IN_RANGE_UPDATE and UNIT_DISTANCE_CHECK_UPDATE over the group, their pets, pet, target
--- and focus: a change of UnitInRange's answer (the first check fires nothing) and of sight.
+-- UNIT_IN_RANGE_UPDATE and UNIT_DISTANCE_CHECK_UPDATE, polled every tick while a frame listens:
+-- the units are the tokens frames named with RegisterUnitEvent for the event (a plain
+-- registration names none) and the GUIDs registered with RegisterGUIDEvent. The answer is kept
+-- per GUID: a GUID's first check fires, later ones fire on a change; a fire goes out once for
+-- every token naming the GUID, or to the GUID's frames alone when only they asked. The answers
+-- are dropped while the player is out of the world.
 ---------------------------------------------------------------------------------------------------
-local inRange, inSight = {}, {}
-local function groupUnits()
-  local list = { "pet", "target", "focus" }
-  local raid = GetNumRaidMembers()
-  if raid > 0 then
-    for i = 1, raid do table.insert(list, "raid" .. i); table.insert(list, "raidpet" .. i) end
-  end
-  for i = 1, GetNumPartyMembers() do table.insert(list, "party" .. i); table.insert(list, "partypet" .. i) end
-  return list
-end
-local function isMember(unit) return string.find(unit, "^party%d") or string.find(unit, "^raid%d") end
-local rangeTick = 0
-onFrame(function(elapsed)
-  if not UnitGUID("player") then return end
-  rangeTick = rangeTick + elapsed
-  if rangeTick < 0.1 then return end
-  rangeTick = 0
-  local seen = {}
-  for _, unit in ipairs(groupUnits()) do
-    seen[unit] = true
-    local guid = UnitGUID(unit)
-    if guid then
-      local r = UnitInRange(unit) and true or false
-      local key = unit .. guid
-      if inRange[unit] and inRange[unit].key == key and inRange[unit].value ~= r then
-        fire("UNIT_IN_RANGE_UPDATE", unit, r)
+local function poller(name, check)
+  local answers = {}
+  return function()
+    if not UnitGUID("player") then answers = {}; return end
+    if not bridge.unit_listened(name) then return end
+    local tokens, lower = {}, {}
+    for _, events in pairs(bridge.unit_filters) do
+      local units = type(events) == "table" and events[name]
+      if type(units) == "table" then
+        for _, unit in ipairs(units) do
+          local key = string.lower(unit)
+          if not lower[key] then lower[key] = true; table.insert(tokens, unit) end
+        end
       end
-      inRange[unit] = { key = key, value = r }
-      if isMember(unit) and not string.find(unit, "pet") then
-        local v = UnitIsVisible(unit) and true or false
-        if inSight[unit] ~= nil and inSight[unit] ~= v then fire("UNIT_DISTANCE_CHECK_UPDATE", unit, v) end
-        inSight[unit] = v
+    end
+    local units, index = {}, {}
+    local function add(guid, byToken)
+      local at = index[guid]
+      if at then units[at].byToken = units[at].byToken or byToken; return end
+      table.insert(units, { guid = guid, byToken = byToken })
+      index[guid] = table.getn(units)
+    end
+    for _, token in ipairs(tokens) do
+      local guid = UnitGUID(token)
+      if guid then add(guid, true) end
+    end
+    for _, guid in ipairs(bridge.guid_listeners(name)) do add(guid, false) end
+    for _, unit in ipairs(units) do
+      local answer = check(unit.guid) and true or false
+      local was = answers[unit.guid]
+      if was == nil or was ~= answer then
+        answers[unit.guid] = answer
+        if unit.byToken then bridge.fire_unit(name, unit.guid, answer)
+        else bridge.fire_guid(name, unit.guid, answer) end
       end
-    else
-      inRange[unit], inSight[unit] = nil, nil
     end
   end
-  for unit in pairs(inRange) do if not seen[unit] then inRange[unit] = nil end end
-  for unit in pairs(inSight) do if not seen[unit] then inSight[unit] = nil end end
-end)
-
----------------------------------------------------------------------------------------------------
--- UNIT_SPELL_HASTE, PLAYER_MOUNT_DISPLAY_CHANGED and UI_SCALE_CHANGED: a change of
--- UnitSpellHaste for the player, target and focus, of the player's mounted state, and of
--- UIParent's scale or the screen's size (also a uiScale/useUiScale set that changed neither).
----------------------------------------------------------------------------------------------------
-local haste, mounted = {}, nil
-local scale, width, height, scaleSet
-local nativeSetCVar = SetCVar
-function SetCVar(name, value, ...)
-  local result = nativeSetCVar(name, value, unpack(arg))
-  local lower = type(name) == "string" and string.lower(name)
-  if lower == "uiscale" or lower == "useuiscale" then scaleSet = true end
-  return result
 end
-onFrame(function()
-  for _, unit in ipairs({ "player", "target", "focus" }) do
-    local h = UnitGUID(unit) and UnitSpellHaste and UnitSpellHaste(unit) or nil
-    if h and haste[unit] and haste[unit] ~= h then fire("UNIT_SPELL_HASTE", unit) end
-    haste[unit] = h
+onFrame(poller("UNIT_IN_RANGE_UPDATE", function(guid) return (UnitInRange(guid)) end))
+-- Within 250 yards, measured for the player and group units (members and their pets) only;
+-- every other unit is in distance, as is a unit with no position.
+-- Deviation: a group member on another map reads no position here, so it counts as in distance
+-- where the DLL's other-map record answers false.
+local function groupUnit(guid)
+  for i = 1, GetNumRaidMembers() do
+    if UnitGUID("raid" .. i) == guid or UnitGUID("raidpet" .. i) == guid then return true end
   end
-  if not UnitGUID("player") then return end
-  local m = IsMounted() and true or false
-  if mounted ~= nil and m ~= mounted then fire("PLAYER_MOUNT_DISPLAY_CHANGED") end
-  mounted = m
-  if not UIParent then return end
-  local s, w, h = UIParent:GetScale(), GetScreenWidth(), GetScreenHeight()
-  if scale and (scaleSet or s ~= scale or w ~= width or h ~= height) then fire("UI_SCALE_CHANGED") end
-  scale, width, height, scaleSet = s, w, h, nil
-end)
+  for i = 1, GetNumPartyMembers() do
+    if UnitGUID("party" .. i) == guid or UnitGUID("partypet" .. i) == guid then return true end
+  end
+  return false
+end
+onFrame(poller("UNIT_DISTANCE_CHECK_UPDATE", function(guid)
+  if guid ~= UnitGUID("player") and not groupUnit(guid) then return true end
+  local squared = UnitDistanceSquared(guid)
+  return squared < 62500
+end))
 
 ---------------------------------------------------------------------------------------------------
--- UNIT_SPELLCAST_INTERRUPTIBLE / UNIT_SPELLCAST_NOT_INTERRUPTIBLE: a change of the
--- notInterruptible value during the target's or focus's cast; a cast's first value fires nothing.
+-- UNIT_SPELLCAST_INTERRUPTIBLE / UNIT_SPELLCAST_NOT_INTERRUPTIBLE: the target's and the focus's
+-- cast, while a frame listens; a change of notInterruptible within the same cast fires once for
+-- every token naming the caster. A focus that is also the target is watched once, as the target.
 ---------------------------------------------------------------------------------------------------
-local shield = {}
-local function castShield(unit)
-  local name, _, _, startMs, _, _, castID, noInterrupt = C_Spell.UnitCastingInfo(unit)
-  if name then return "cast" .. tostring(castID) .. tostring(startMs), noInterrupt and true or false end
-  local spellID
+local watch = {}
+local function currentCast(unit)
+  local name, _, _, startMs, _, _, _, noInterrupt, spellID = C_Spell.UnitCastingInfo(unit)
+  if name then return spellID or name, startMs, noInterrupt and true or false end
   name, _, _, startMs, _, _, noInterrupt, spellID = C_Spell.UnitChannelInfo(unit)
-  if name then return "channel" .. tostring(spellID) .. tostring(startMs), noInterrupt and true or false end
+  if name then return spellID or name, startMs, noInterrupt and true or false end
 end
 onFrame(function()
-  if not UnitGUID("player") then return end
-  for _, unit in ipairs({ "target", "focus" }) do
+  if not bridge.unit_listened("UNIT_SPELLCAST_INTERRUPTIBLE")
+    and not bridge.unit_listened("UNIT_SPELLCAST_NOT_INTERRUPTIBLE") then
+    watch = {}
+    return
+  end
+  local target = UnitGUID("target")
+  for i, unit in ipairs({ "target", "focus" }) do
     local guid = UnitGUID(unit)
-    local key, value
-    if guid then key, value = castShield(unit) end
-    if key then key = guid .. key end
-    local was = shield[unit]
-    if key and was and was.key == key and was.value ~= value then
-      fire(value and "UNIT_SPELLCAST_NOT_INTERRUPTIBLE" or "UNIT_SPELLCAST_INTERRUPTIBLE", unit)
+    if i == 2 and guid == target then guid = nil end
+    local spell, start, value
+    if guid then spell, start, value = currentCast(unit) end
+    local w = watch[i]
+    if not spell then
+      watch[i] = nil
+    else
+      if w and w.guid == guid and w.spell == spell and w.start == start and w.value ~= value then
+        bridge.fire_unit(value and "UNIT_SPELLCAST_NOT_INTERRUPTIBLE" or "UNIT_SPELLCAST_INTERRUPTIBLE", guid)
+      end
+      watch[i] = { guid = guid, spell = spell, start = start, value = value }
     end
-    shield[unit] = key and { key = key, value = value } or nil
   end
 end)
 
