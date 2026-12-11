@@ -1083,6 +1083,19 @@ fn spell_miss(absorbed: i64, blocked: i64, resisted: i64) -> Option<(&'static st
     }
 }
 
+/// The miss suffix (`Miss` in `combatlog/File.cpp`): the miss type and the off-hand flag, then
+/// the amount after a resist or a block and the amount and base amount after an absorb, 0 where
+/// the writer has none (`SetMissInfo`); nothing more after any other miss.
+fn miss_suffix(kind: &'static str, off_hand: bool, amount: i64) -> Vec<V> {
+    let mut values = vec![V::Str(kind.into()), flag(off_hand)];
+    match kind {
+        "RESIST" | "BLOCK" => values.push(V::Int(amount)),
+        "ABSORB" => values.extend([V::Int(amount), V::Int(amount)]),
+        _ => {}
+    }
+    values
+}
+
 /// One hit's figures, as the damage suffix reads them.
 struct Hit {
     amount: u32,
@@ -1258,7 +1271,7 @@ impl Emit<'_, '_, '_> {
             "SPELL_MISSED"
         };
         let mut values = self.d.spell(spell_id).to_vec();
-        values.extend([V::Str(kind.into()), flag(false)]);
+        values.extend(miss_suffix(kind, false, 0));
         self.push(subevent, source, dest, Some(spell_id), values);
     }
 
@@ -1336,7 +1349,7 @@ impl Emit<'_, '_, '_> {
             "SPELL_MISSED"
         };
         let mut values = d.spell(spell).to_vec();
-        values.extend([V::Str(kind.into()), flag(false), V::Int(amount)]);
+        values.extend(miss_suffix(kind, false, amount));
         self.push(subevent, source, dest, Some(spell), values);
     }
 
@@ -1497,8 +1510,7 @@ fn feed(
                 let off_hand = a.hit_info & LEFT != 0;
                 match swing(&a, d.in_view(a.victim)) {
                     Some(Swing::Missed(kind, amount)) => {
-                        let mut values = vec![V::Str(kind.into()), flag(off_hand)];
-                        values.extend(amount.map(int));
+                        let values = miss_suffix(kind, off_hand, amount.unwrap_or(0));
                         e.push("SWING_MISSED", a.attacker, a.victim, None, values);
                     }
                     Some(Swing::Damage) => {
@@ -1686,7 +1698,7 @@ fn feed(
             // `ProcResist`: a resisted proc is a spell miss.
             SessionEvent::ProcResist(o) if !d.hidden(o.spell_id) => {
                 let mut values = d.spell(o.spell_id).to_vec();
-                values.extend([V::Str("RESIST".into()), flag(false)]);
+                values.extend(miss_suffix("RESIST", false, 0));
                 e.push("SPELL_MISSED", o.caster, o.target, Some(o.spell_id), values);
             }
             // `SpellOrDamageImmune`: a target immune to a damage shield's damage, or with the
@@ -1698,7 +1710,7 @@ fn feed(
                     "DAMAGE_SHIELD_MISSED"
                 };
                 let mut values = d.spell(o.spell_id).to_vec();
-                values.extend([V::Str("IMMUNE".into()), flag(false)]);
+                values.extend(miss_suffix("IMMUNE", false, 0));
                 e.push(subevent, o.caster, o.target, Some(o.spell_id), values);
             }
             SessionEvent::PartyKillLog(k) => {
@@ -2585,6 +2597,22 @@ mod tests {
         assert_eq!(spell_miss(0, 0, 0), None);
         assert_eq!(shown(250, 1), 25, "rage");
         assert_eq!(shown(250, 0), 250, "mana");
+    }
+
+    /// pfUI formats a resist's amount after `amountMissed ~= 0`: a resist from the spell-go miss
+    /// list or a resisted proc carries 0, never nothing.
+    #[test]
+    fn a_resist_block_or_absorb_miss_always_carries_its_amount() {
+        let n = |v: &[V]| v.len();
+        assert_eq!(n(&miss_suffix("RESIST", false, 0)), 3);
+        assert!(matches!(miss_suffix("RESIST", false, 0)[2], V::Int(0)));
+        assert_eq!(n(&miss_suffix("BLOCK", true, 30)), 3);
+        assert!(matches!(
+            miss_suffix("ABSORB", false, 55)[2..],
+            [V::Int(55), V::Int(55)]
+        ));
+        assert_eq!(n(&miss_suffix("DODGE", false, 0)), 2);
+        assert_eq!(n(&miss_suffix("IMMUNE", false, 0)), 2);
     }
 
     /// The watcher's call as the engine's handlers: a slot's lost aura is removed and its new
