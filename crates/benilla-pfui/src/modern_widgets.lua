@@ -1,6 +1,8 @@
 -- Widget methods a ClassicAPI client adds to 1.12's, which its Lua addon and pfUI call. A flag
 -- this engine does not draw (clipping, alpha gradients, masks) is kept, so its getter answers.
-local tables, tileEngine = ...
+-- Follows ClassicAPI's files named at each method (`frame/Modern.cpp` and the rest of `frame/`,
+-- `texture/`, `fontstring/Metrics.cpp`, `statusbar/`, `slider/`, `model/Camera.cpp`).
+local tables, tileEngine, textEngine, mouseHalves = ...
 -- Each table takes a method only where it has none: a native one stays.
 local function adding(target)
   return setmetatable({}, {
@@ -42,10 +44,12 @@ local function getter(name, default)
 end
 
 -- Regions: the rect, one point by name, and the cursor over it.
+-- `GetRect()` (`frame/Modern.cpp`): left and bottom from the edge getters, the unscaled extents;
+-- nothing for a region with no resolved rect.
 local function rect(self)
-  local left, bottom = self:GetLeft(), self:GetBottom()
-  if not left or not bottom then return nil end
-  return left, bottom, self:GetWidth(), self:GetHeight()
+  local left = self:GetLeft()
+  if left == nil then return end
+  return left, self:GetBottom(), self:GetUnscaledWidth(), self:GetUnscaledHeight()
 end
 local function points(self)
   local list = {}
@@ -57,139 +61,572 @@ local function points(self)
 end
 local region = {}
 region.GetRect = rect
+-- `GetScaledRect()`: the rect times the effective scale, nothing without one.
 function region:GetScaledRect()
   local left, bottom, width, height = rect(self)
-  if not left then return nil end
+  if left == nil then return end
   local scale = self:GetEffectiveScale()
   return left * scale, bottom * scale, width * scale, height * scale
 end
+-- Per-point anchors (`frame/Points.cpp`). A point name is one of the nine, in any case, else the
+-- method's usage error with the region's name.
+local POINTS = {
+  TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true, RIGHT = true,
+  BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true,
+}
+local function displayName(self) return self:GetName() or '<unnamed>' end
+local function pointArg(self, name, usage)
+  name = type(name) == 'number' and tostring(name) or name
+  local point = type(name) == 'string' and string.upper(name)
+  if not (point and POINTS[point]) then
+    error(string.format(usage, displayName(self)), 0)
+  end
+  return point
+end
+-- `IsRectValid()`: true exactly when GetLeft answers a number.
 function region:IsRectValid() return self:GetLeft() ~= nil end
+-- `GetPointByName(point)`: GetPoint's returns for that anchor, nothing when it has none.
 function region:GetPointByName(name)
+  local point = pointArg(self, name, 'Usage: %s:GetPointByName("point")')
   for _, p in ipairs(points(self)) do
-    if p[1] == name then return p[1], p[2], p[3], p[4], p[5] end
+    if p[1] == point then return p[1], p[2], p[3], p[4], p[5] end
   end
 end
+-- `ClearPoint(point)`: drops that anchor, the others kept.
 function region:ClearPoint(name)
-  local kept = {}
+  local point = pointArg(self, name, 'Usage: %s:ClearPoint("point")')
+  local kept, found = {}, false
   for _, p in ipairs(points(self)) do
-    if p[1] ~= name then tinsert(kept, p) end
+    if p[1] == point then found = true else tinsert(kept, p) end
   end
+  if not found then return end
   self:ClearAllPoints()
   for _, p in ipairs(kept) do self:SetPoint(p[1], p[2], p[3], p[4], p[5]) end
 end
+-- `AdjustPointsOffset(x, y)`: every anchor re-set with its offset moved; `ClearPointsOffset()`:
+-- every offset 0.
 function region:AdjustPointsOffset(dx, dy)
-  local list = points(self)
-  self:ClearAllPoints()
-  for _, p in ipairs(list) do self:SetPoint(p[1], p[2], p[3], (p[4] or 0) + dx, (p[5] or 0) + dy) end
+  if tonumber(dx) == nil or tonumber(dy) == nil then
+    error(string.format('Usage: %s:AdjustPointsOffset(x, y)', displayName(self)), 0)
+  end
+  dx, dy = tonumber(dx), tonumber(dy)
+  for _, p in ipairs(points(self)) do
+    self:SetPoint(p[1], p[2], p[3], (p[4] or 0) + dx, (p[5] or 0) + dy)
+  end
 end
 function region:ClearPointsOffset()
-  local list = points(self)
-  self:ClearAllPoints()
-  for _, p in ipairs(list) do self:SetPoint(p[1], p[2], p[3], 0, 0) end
+  for _, p in ipairs(points(self)) do self:SetPoint(p[1], p[2], p[3], 0, 0) end
 end
--- What a pool resets on a frame it reuses. Scripts stay: a pool also resets a new frame, and the
--- menu template's OnUpdate must outlive that.
+-- `SetToDefaults()` (`frame/Defaults.cpp`): a frame, texture or font string back in the state its
+-- class constructs it in, each value through the object's own method where its type has it.
+-- Deviation: scripts and attributes stay. ClassicAPI empties every script slot, and the menu
+-- template's XML `OnUpdate` must outlive the reset a pool gives a new frame here (logged for
+-- brues); a font string keeps its font (no engine call unlinks it).
+local function call(self, name, ...)
+  local method = self[name]
+  if type(method) == 'function' then method(self, unpack(arg, 1, arg.n)) end
+end
+local function ask(self, name)
+  local method = self[name]
+  return type(method) == 'function' and method(self) and true or false
+end
+local function resetRegion(self)
+  call(self, 'ClearAllPoints')
+  call(self, 'SetWidth', 0)
+  call(self, 'SetHeight', 0)
+  call(self, 'SetAlpha', 1)
+  call(self, 'SetPassThroughButtons')
+  call(self, 'Show')
+end
+local function clearButtonTexture(self, getter, highlight)
+  local get = self[getter]
+  local texture = type(get) == 'function' and get(self)
+  if type(texture) ~= 'table' then return end
+  call(texture, 'SetTexture', nil)
+  if highlight then
+    call(texture, 'SetDrawLayer', 'HIGHLIGHT')
+    call(texture, 'SetBlendMode', 'ADD')
+  end
+end
+local function resetFrame(self)
+  resetRegion(self)
+  local parent = self:GetParent()
+  call(self, 'SetScale', 1)
+  call(self, 'SetFrameStrata', 'MEDIUM')
+  call(self, 'SetUsingParentLevel', false)
+  call(self, 'SetFrameLevel', parent and parent:GetFrameLevel() + 1 or 0)
+  call(self, 'EnableMouse', false)
+  call(self, 'SetPropagateMouseMotion', false)
+  call(self, 'SetPropagateMouseClicks', false)
+  call(self, 'SetPropagateKeyboardInput', false)
+  if ask(self, 'IsMovable') or ask(self, 'IsResizable') then call(self, 'SetUserPlaced', false) end
+  call(self, 'SetMovable', false)
+  call(self, 'SetResizable', false)
+  call(self, 'SetClampedToScreen', false)
+  call(self, 'SetClampRectInsets', 0, 0, 0, 0)
+  call(self, 'SetHitRectInsets', 0, 0, 0, 0)
+  call(self, 'SetMinResize', 0, 0)
+  call(self, 'SetMaxResize', 0, 0)
+  call(self, 'SetToplevel', false)
+  call(self, 'SetClipsChildren', false)
+  call(self, 'ClearAlphaGradient')
+  call(self, 'SetHyperlinksEnabled', false)
+  call(self, 'SetDontSavePosition', false)
+  call(self, 'SetID', 0)
+  for _, layer in ipairs({ 'BACKGROUND', 'BORDER', 'ARTWORK', 'OVERLAY' }) do
+    call(self, 'EnableDrawLayer', layer)
+  end
+  call(self, 'DisableDrawLayer', 'HIGHLIGHT')
+  if self:IsObjectType('StatusBar') then
+    call(self, 'SetOrientation', 'HORIZONTAL')
+    call(self, 'SetFillStyle', 'STANDARD')
+    call(self, 'SetReverseFill', false)
+    call(self, 'SetMinMaxValues', 0, 1)
+    call(self, 'SetValue', 0)
+    call(self, 'SetStatusBarColor', 1, 1, 1, 1)
+    call(self, 'SetStatusBarDesaturation', 0)
+    call(self, 'SetRotatesTexture', false)
+  elseif self:IsObjectType('ScrollFrame') then
+    call(self, 'SetHorizontalScroll', 0)
+    call(self, 'SetVerticalScroll', 0)
+  elseif self:IsObjectType('EditBox') then
+    call(self, 'SetText', '')
+    call(self, 'SetTextColor', 1, 1, 1, 1)
+    call(self, 'SetShadowColor', 0, 0, 0, 1)
+    call(self, 'SetShadowOffset', 0, 0)
+    call(self, 'SetSpacing', 0)
+    call(self, 'SetJustifyH', 'LEFT')
+    call(self, 'SetJustifyV', 'MIDDLE')
+    call(self, 'SetIndentedWordWrap', false)
+    call(self, 'SetAutoFocus', true)
+    call(self, 'SetMultiLine', false)
+    call(self, 'SetNumeric', false)
+    call(self, 'SetPassword', false)
+    call(self, 'SetBlinkSpeed', 0.5)
+    call(self, 'SetTextInsets', 0, 0, 0, 0)
+    call(self, 'SetMaxBytes', 0)
+    call(self, 'SetMaxLetters', 0)
+    call(self, 'Enable')
+    call(self, 'ClearFocus')
+  end
+  if not self:IsObjectType('Button') then return end
+  local label = self.GetFontString and self:GetFontString()
+  -- The text goes through the font string itself, which refuses a string with no font: with
+  -- no font it holds no text.
+  if label then pcall(label.SetText, label, nil) end
+  call(self, 'SetNormalFontObject', nil)
+  call(self, 'SetHighlightFontObject', nil)
+  call(self, 'SetDisabledFontObject', nil)
+  call(self, 'Enable')
+  call(self, 'UnlockHighlight')
+  call(self, 'SetButtonState', 'NORMAL')
+  call(self, 'SetMotionScriptsWhileDisabled', false)
+  call(self, 'SetPushedTextOffset', 0, 0)
+  call(self, 'RegisterForClicks', 'LeftButtonUp')
+  call(self, 'RegisterForMouse', 'AnyUp', 'AnyDown')
+  clearButtonTexture(self, 'GetNormalTexture', false)
+  clearButtonTexture(self, 'GetPushedTexture', false)
+  clearButtonTexture(self, 'GetDisabledTexture', false)
+  clearButtonTexture(self, 'GetHighlightTexture', true)
+  call(self, 'SetChecked', false)
+end
+local function resetTexture(self)
+  resetRegion(self)
+  call(self, 'SetTexture', nil)
+  call(self, 'ClearTextureSlice')
+  call(self, 'SetTexCoord', 0, 1, 0, 1)
+  call(self, 'SetVertexColor', 1, 1, 1, 1)
+  call(self, 'SetBlendMode', 'BLEND')
+  call(self, 'SetDesaturation', 0)
+  call(self, 'SetRotation', 0, 0.5, 0.5)
+  call(self, 'SetHorizTile', false)
+  call(self, 'SetVertTile', false)
+  call(self, 'SetDrawLayer', 'BACKGROUND')
+end
+local function resetFontString(self)
+  pcall(self.SetText, self, nil)
+  resetRegion(self)
+  call(self, 'SetTextColor', 1, 1, 1, 1)
+  call(self, 'SetShadowColor', 0, 0, 0, 1)
+  call(self, 'SetShadowOffset', 0, 0)
+  call(self, 'SetJustifyH', 'CENTER')
+  call(self, 'SetJustifyV', 'MIDDLE')
+  call(self, 'SetSpacing', 0)
+  call(self, 'SetWordWrap', true)
+  call(self, 'SetNonSpaceWrap', false)
+  call(self, 'SetIndentedWordWrap', false)
+  call(self, 'SetMaxLines', 0)
+  call(self, 'SetRotation', 0)
+  call(self, 'SetDrawLayer', 'BACKGROUND')
+  call(self, 'ClearAlphaGradient')
+end
 function region:SetToDefaults()
-  self:ClearAllPoints()
-  self:SetWidth(0)
-  self:SetHeight(0)
-  self:SetAlpha(1)
-  if self.SetScale then self:SetScale(1) end
-  if self.EnableMouse then
-    self:EnableMouse(false)
-    self:EnableMouseWheel(false)
-    self:EnableKeyboard(false)
-    self:SetFrameStrata("MEDIUM")
-  end
-  if self.SetButtonState then
-    self:Enable()
-    self:UnlockHighlight()
-    self:SetButtonState("NORMAL")
-  end
-  if self.SetTexCoord then
-    self:SetTexCoord(0, 1, 0, 1)
-    self:SetVertexColor(1, 1, 1, 1)
+  if self:IsObjectType('Frame') then
+    resetFrame(self)
+  elseif self:IsObjectType('Texture') then
+    resetTexture(self)
+  elseif self:IsObjectType('FontString') then
+    resetFontString(self)
   end
   state[self] = nil
 end
-function region:GetDebugName()
-  return self:GetName() or tostring(self)
+-- Parent keys (`frame/ParentKey.cpp`): the string key the parent's table holds the region under,
+-- found by a raw walk of that table, an upper-case key over a lower-case one.
+local function startsUpper(key) return string.find(key, '^[A-Z]') ~= nil end
+local function findKey(self)
+  local parent = self:GetParent()
+  if type(parent) ~= 'table' then return nil end
+  local found
+  local key, value = next(parent)
+  while key ~= nil do
+    if type(key) == 'string' and value == self and (not found or (startsUpper(key) and not startsUpper(found))) then
+      found = key
+    end
+    key, value = next(parent, key)
+  end
+  return found
 end
+local function clearKeys(self)
+  local parent = self:GetParent()
+  if type(parent) ~= 'table' then return end
+  local key = findKey(self)
+  while key do
+    parent[key] = nil
+    key = findKey(self)
+  end
+end
+function region:GetParentKey() return findKey(self) end
+-- `SetParentKey(parentKey [, clearOtherKeys])`: parent[parentKey] = self (its __newindex runs);
+-- an empty key or no parent writes nothing.
+function region:SetParentKey(key, clearOthers)
+  if type(key) ~= 'string' and type(key) ~= 'number' then
+    error('Usage: self:SetParentKey(parentKey [, clearOtherKeys])', 0)
+  end
+  key = tostring(key)
+  if clearOthers then clearKeys(self) end
+  local parent = self:GetParent()
+  if key == '' or parent == nil then return end
+  parent[key] = self
+end
+function region:ClearParentKey() clearKeys(self) end
+-- `GetDebugName([preferParentKey])` (`frame/DebugName.cpp`): the global name (unless
+-- `preferParentKey` and a parent), else the parent's debug name and the key, or the table's
+-- address in lower-case hex; "Parent, Name" for a named region with no key; the address alone
+-- with no parent; "" under a parent whose name is "".
+local function address(object) return (string.gsub(tostring(object), '^%a+: 0?x?', '')) end
+function region:GetDebugName(preferKey)
+  preferKey = preferKey and true or false
+  local name, parent = self:GetName(), self:GetParent()
+  if name and (not preferKey or parent == nil) then return name end
+  local key = findKey(self)
+  local hasKey = key ~= nil
+  if not hasKey then key = string.lower(address(self)) end
+  if parent == nil then return key end
+  local parentName = parent.GetDebugName and parent:GetDebugName(preferKey) or address(parent)
+  if parentName == '' then return '' end
+  if not hasKey and name then return parentName .. ', ' .. name end
+  return parentName .. '.' .. key
+end
+-- `IsMouseOver([top, bottom, left, right])`: the cursor strictly inside the rect, each edge moved by
+-- its offset (a non-number is 0); false with no rect. The cursor is divided by the effective
+-- scale, as the edges are.
 function region:IsMouseOver(top, bottom, left, right)
-  local x0, y0, width, height = rect(self)
-  if not x0 then return false end
+  local x0, x1, y1, y0 = self:GetLeft(), self:GetRight(), self:GetTop(), self:GetBottom()
   local scale = self:GetEffectiveScale()
+  if not (x0 and x1 and y1 and y0) or scale == 0 then return false end
   local x, y = GetCursorPosition()
   x, y = x / scale, y / scale
-  return x >= x0 + (left or 0) and x <= x0 + width + (right or 0)
-    and y >= y0 + (bottom or 0) and y <= y0 + height + (top or 0)
+  x0, x1 = x0 + (tonumber(left) or 0), x1 + (tonumber(right) or 0)
+  y0, y1 = y0 + (tonumber(bottom) or 0), y1 + (tonumber(top) or 0)
+  return x > x0 and x < x1 and y > y0 and y < y1
 end
 for _, methods in ipairs(regions) do
   for name, func in pairs(region) do methods[name] = func end
 end
 
 -- Frames.
+-- The engine's loose flag reader (`0x6F1C10`, ClassicAPI's `ToFlag`): no argument is `default`,
+-- nil false, a boolean itself, a number nonzero once truncated, a string by its first character
+-- (0, f, n false; 1-9, t, y true, in any case) or the words off/disabled and on/enabled in any
+-- case; anything else `default`.
+local FIRST = {['0'] = false, f = false, n = false, t = true, y = true}
+local WORDS = {off = false, disabled = false, on = true, enabled = true}
+local function looseFlag(count, value, default)
+  if count < 1 then return default end
+  local kind = type(value)
+  if kind == 'nil' then return false end
+  if kind == 'boolean' then return value end
+  if kind == 'number' then return value ~= value or value >= 1 or value <= -1 end
+  if kind ~= 'string' then return default end
+  local first = string.lower(string.sub(value, 1, 1))
+  if first >= '1' and first <= '9' then return true end
+  if FIRST[first] ~= nil then return FIRST[first] end
+  local word = WORDS[string.lower(value)]
+  if word ~= nil then return word end
+  return default
+end
+local function flagSetter(name, default)
+  return function(self, ...) flags(self)[name] = looseFlag(arg.n, arg[1], default) end
+end
+local function boolGetter(name)
+  return function(self) return flags(self)[name] and true or false end
+end
+-- A setter whose value is required: none or nil raises its usage error.
+local function required(usage, count, value)
+  if count < 1 or value == nil then error(usage, 0) end
+end
+-- Wraps a native method in every widget table that has its own copy.
+local WIDGET_TABLES = {"frame", "button", "checkbutton", "tooltip", "editbox", "slider",
+  "statusbar", "model", "dressupmodel", "scrollingmessageframe"}
+local function wrapNative(name, make)
+  for _, key in ipairs(WIDGET_TABLES) do
+    local methods = tables[key]
+    local native = methods and rawget(methods, name)
+    if type(native) == "function" then rawset(methods, name, make(native)) end
+  end
+end
+
+-- `SetClampRectInsets(left, right, top, bottom)` (`frame/ClampRectInsets.cpp`): four numbers, all
+-- zero clears them; `GetClampRectInsets()` answers them, zeros when unset.
+-- Deviation: kept, not applied: the engine's screen clamp keeps the frame's own rect on screen.
 function frame:SetClampRectInsets(left, right, top, bottom)
-  flags(self).clampInsets = {left or 0, right or 0, top or 0, bottom or 0}
+  left, right, top, bottom = tonumber(left), tonumber(right), tonumber(top), tonumber(bottom)
+  if not (left and right and top and bottom) then
+    error('Usage: frame:SetClampRectInsets(left, right, top, bottom)', 0)
+  end
+  if left == 0 and right == 0 and top == 0 and bottom == 0 then
+    flags(self).clampInsets = nil
+  else
+    flags(self).clampInsets = {left, right, top, bottom}
+  end
 end
 function frame:GetClampRectInsets()
   local insets = flags(self).clampInsets or {0, 0, 0, 0}
   return insets[1], insets[2], insets[3], insets[4]
 end
-frame.SetClipsChildren = setter("clips")
-frame.DoesClipChildren = getter("clips", false)
+-- `SetClipsChildren(clips)` (`frame/ClipChildren.cpp`): a value is required, read as a Lua
+-- boolean.
+-- Deviation: kept, not applied: children draw and take the mouse outside the frame (D7).
+function frame:SetClipsChildren(...)
+  required('Usage: self:SetClipsChildren(clipsChildren)', arg.n, arg[1])
+  flags(self).clips = arg[1] and true or false
+end
+frame.DoesClipChildren = boolGetter("clips")
+-- `SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])`: SetMinResize, and SetMaxResize
+-- when both maxima are numbers.
 function frame:SetResizeBounds(minWidth, minHeight, maxWidth, maxHeight)
-  self:SetMinResize(minWidth or 0, minHeight or 0)
-  if maxWidth then self:SetMaxResize(maxWidth, maxHeight or maxWidth) end
-end
-frame.GetBoundsRect = rect
-function frame:GetEffectiveAlpha()
-  local alpha, at = 1, self
-  while at do
-    alpha = alpha * at:GetAlpha()
-    at = at:GetParent()
+  if tonumber(minWidth) == nil or tonumber(minHeight) == nil then
+    error('Usage: frame:SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])', 0)
   end
-  return alpha
+  self:SetMinResize(tonumber(minWidth), tonumber(minHeight))
+  if tonumber(maxWidth) ~= nil and tonumber(maxHeight) ~= nil then
+    self:SetMaxResize(tonumber(maxWidth), tonumber(maxHeight))
+  end
 end
-function frame:SetAlphaGradient() end
-function frame:ClearAlphaGradient() end
-function frame:HasAlphaGradient() return false end
-function frame:DesaturateHierarchy(amount)
+-- `GetBoundsRect()` (`frame/BoundsRect.cpp`, 4.3.4's walk): the smallest rect holding the frame,
+-- its shown regions and, through its shown children, theirs, a scroll frame's scroll child left
+-- out; in the frame's own units, nothing when the rect is empty. The walk starts from
+-- {FLT_MAX, FLT_MAX, 0, 0} in screen units.
+local FLT_MAX = 3.4028234663852886e38
+local function grow(object, scale, box)
+  local left, right = object:GetLeft(), object:GetRight()
+  local top, bottom = object:GetTop(), object:GetBottom()
+  if not (left and right and top and bottom) then return end
+  left, right, top, bottom = left * scale, right * scale, top * scale, bottom * scale
+  if left < box[1] then box[1] = left end
+  if right > box[3] then box[3] = right end
+  if bottom < box[2] then box[2] = bottom end
+  if top > box[4] then box[4] = top end
+end
+local function addBounds(self, box)
+  local scale = self:GetEffectiveScale()
+  grow(self, scale, box)
   for _, region in ipairs({self:GetRegions()}) do
-    if region.SetDesaturated then region:SetDesaturated(amount and amount > 0) end
+    if region:IsShown() then grow(region, scale, box) end
+  end
+  local scrollChild = self:IsObjectType('ScrollFrame') and self:GetScrollChild()
+  for _, child in ipairs({self:GetChildren()}) do
+    if child ~= scrollChild and child:IsShown() then addBounds(child, box) end
   end
 end
--- Click and motion enable one mouse flag in 1.12: either keeps it on.
-local function mouse(self, which, on)
-  local own = flags(self)
-  own[which] = on and true or false
-  local click = own.click
-  local motion = own.motion
-  if click == nil then click = self:IsMouseEnabled() and true or false end
-  if motion == nil then motion = click end
-  self:EnableMouse(click or motion)
+function frame:GetBoundsRect()
+  local box = {FLT_MAX, FLT_MAX, 0, 0}
+  addBounds(self, box)
+  if not (box[4] > box[2] and box[3] > box[1]) then return end
+  local scale = self:GetEffectiveScale()
+  return box[1] / scale, box[2] / scale, (box[3] - box[1]) / scale, (box[4] - box[2]) / scale
 end
-function frame:SetMouseClickEnabled(on) mouse(self, "click", on) end
-function frame:SetMouseMotionEnabled(on) mouse(self, "motion", on) end
-function frame:IsMouseClickEnabled() return self:IsMouseEnabled() and true or false end
-function frame:IsMouseMotionEnabled() return self:IsMouseEnabled() and true or false end
+-- `GetEffectiveAlpha()`: the byte the frame draws with, own alpha times the parent's drawn byte,
+-- truncated at each level, over 255.
+function frame:GetEffectiveAlpha()
+  local function drawn(at)
+    local own = math.floor(at:GetAlpha() * 255)
+    local parent = at:GetParent()
+    if not parent then return own end
+    return math.floor(own * drawn(parent) / 255)
+  end
+  return drawn(self) / 255
+end
+-- `SetAlphaGradient(index, gradient)` (`frame/AlphaGradient.cpp`): an index in int range and a
+-- table with finite `x` and `y`; indices 0 and 1 store their vector, any other only marks the
+-- frame. `ClearAlphaGradient()` drops it, `HasAlphaGradient()` answers whether one is set.
+-- Deviation: kept, not drawn: the frame draws at its plain alpha (D8).
+local GRADIENT_USAGE = 'Usage: self:SetAlphaGradient(index, gradient)'
+local function component(value)
+  value = tonumber(value)
+  if value and value == value and value >= -FLT_MAX and value <= FLT_MAX then return value end
+end
+function frame:SetAlphaGradient(...)
+  required(GRADIENT_USAGE, arg.n, arg[1])
+  local index = tonumber(arg[1])
+  if not (index and index >= -2147483648 and index <= 2147483647) then
+    error('outside of expected range -2147483648 to 2147483647 - ' .. GRADIENT_USAGE, 0)
+  end
+  local gradient = arg[2]
+  local x = type(gradient) == 'table' and component(gradient.x)
+  local y = type(gradient) == 'table' and component(gradient.y)
+  if not (x and y) then error(GRADIENT_USAGE, 0) end
+  local own = flags(self)
+  own.gradient = own.gradient or {}
+  index = index < 0 and math.ceil(index) or math.floor(index)
+  if index == 0 or index == 1 then own.gradient[index] = {x = x, y = y} end
+end
+function frame:ClearAlphaGradient() flags(self).gradient = nil end
+function frame:HasAlphaGradient() return flags(self).gradient ~= nil end
+-- Textures' desaturation amount (`texture/Desaturation.cpp`): clamped to 0..1, NaN 0, kept in
+-- 255ths with any amount above 0 at least one; the engine's flag is on for any level.
+-- Deviation: the engine's desaturation is on or off, so a partial amount draws fully grey (D8).
+local function desaturate(self, amount)
+  if amount ~= amount or amount < 0 then amount = 0 elseif amount > 1 then amount = 1 end
+  local level = math.floor(amount * 255 + 0.5)
+  if level == 0 and amount > 0 then level = 1 end
+  self:SetDesaturated(level > 0)
+  flags(self).desaturation = level
+end
+-- `DesaturateHierarchy(desaturation [, excludeRoot])` (`frame/DesaturateHierarchy.cpp`): the
+-- amount on every texture of the frame (unless `excludeRoot`) and of every frame under it. The
+-- amount is a finite number in float range.
+local DESATURATE_USAGE = 'Usage: self:DesaturateHierarchy(desaturation [, excludeRoot])'
+local function desaturateTree(self, amount, regions)
+  if regions then
+    for _, region in ipairs({self:GetRegions()}) do
+      if region:IsObjectType('Texture') then desaturate(region, amount) end
+    end
+  end
+  for _, child in ipairs({self:GetChildren()}) do desaturateTree(child, amount, true) end
+end
+function frame:DesaturateHierarchy(...)
+  required(DESATURATE_USAGE, arg.n, arg[1])
+  local amount = tonumber(arg[1])
+  if amount and amount ~= amount or amount == 1 / 0 or amount == -1 / 0 then
+    error('must be a finite number - ' .. DESATURATE_USAGE, 0)
+  end
+  if not amount or amount < -FLT_MAX or amount > FLT_MAX then
+    error(string.format('outside of expected range %e to %e - ', -FLT_MAX, FLT_MAX) .. DESATURATE_USAGE, 0)
+  end
+  desaturateTree(self, amount, not arg[2])
+end
+-- Click and motion as two halves of 1.12's one mouse bit (`frame/MouseInput.cpp`): the bit is on
+-- while either half is; `EnableMouse` sets both; `IsMouseEnabled` is nil while one half is off. A
+-- frame with clicks off lets every press through to the frame under it (`pfui_host::mouse_pass`).
+-- Deviation: a frame with motion off still takes the hover while its clicks are on (D7).
+local function mouseBit(self, native) return native(self) and true or false end
+local isMouseEnabled = tables.frame.IsMouseEnabled
+local function clickEnabled(self)
+  return mouseBit(self, isMouseEnabled) and not flags(self).clickOff
+end
+local function motionEnabled(self)
+  return mouseBit(self, isMouseEnabled) and not flags(self).motionOff
+end
+local function halves(self, click, motion)
+  local on = click or motion
+  if on ~= mouseBit(self, isMouseEnabled) then self:EnableMouse(on) end
+  local own = flags(self)
+  own.clickOff = on and not click or nil
+  own.motionOff = on and not motion or nil
+  mouseHalves.setClickOff(self, own.clickOff and true or false)
+end
+wrapNative('EnableMouse', function(native)
+  return function(self, ...)
+    local own = flags(self)
+    if own.clickOff then mouseHalves.setClickOff(self, false) end
+    own.clickOff, own.motionOff = nil, nil
+    return native(self, unpack(arg, 1, arg.n))
+  end
+end)
+wrapNative('IsMouseEnabled', function(native)
+  return function(self, ...)
+    local own = flags(self)
+    if own.clickOff or own.motionOff then return nil end
+    return native(self, unpack(arg, 1, arg.n))
+  end
+end)
+function frame:SetMouseClickEnabled(...)
+  halves(self, looseFlag(arg.n, arg[1], false), motionEnabled(self))
+end
+function frame:SetMouseMotionEnabled(...)
+  halves(self, clickEnabled(self), looseFlag(arg.n, arg[1], false))
+end
+frame.EnableMouseMotion = frame.SetMouseMotionEnabled
+function frame:IsMouseClickEnabled() return clickEnabled(self) end
+function frame:IsMouseMotionEnabled() return motionEnabled(self) end
 function frame:IsMouseMotionFocus() return GetMouseFocus() == self end
-frame.SetPropagateMouseMotion = setter("propagateMotion")
-frame.GetPropagateMouseMotion = getter("propagateMotion", false)
-frame.SetPropagateMouseClicks = setter("propagateClicks")
-frame.GetPropagateMouseClicks = getter("propagateClicks", false)
-frame.SetPropagateKeyboardInput = setter("propagateKeys")
-frame.GetPropagateKeyboardInput = getter("propagateKeys", false)
-frame.SetDontSavePosition = setter("dontSave")
-frame.GetDontSavePosition = getter("dontSave", false)
+-- `SetPropagateMouseMotion(propagate)` / `SetPropagateMouseClicks(propagate)`
+-- (`frame/MotionFocus.cpp`, `frame/MouseInput.cpp`): a value is required, read loosely.
+-- Deviation: kept, not applied: the engine gives motion and a press to the top frame alone (D7).
+function frame:SetPropagateMouseMotion(...)
+  required('Usage: self:SetPropagateMouseMotion(propagate)', arg.n, arg[1])
+  flags(self).propagateMotion = looseFlag(arg.n, arg[1], false)
+end
+frame.CanPropagateMouseMotion = boolGetter("propagateMotion")
+function frame:SetPropagateMouseClicks(...)
+  required('Usage: self:SetPropagateMouseClicks(propagate)', arg.n, arg[1])
+  flags(self).propagateClicks = looseFlag(arg.n, arg[1], false)
+end
+frame.CanPropagateMouseClicks = boolGetter("propagateClicks")
+-- `SetPropagateKeyboardInput([propagate])` (`frame/KeyboardPropagation.cpp`): no argument clears
+-- it.
+-- Deviation: kept, not applied: a frame with a key script still takes every key (D7).
+frame.SetPropagateKeyboardInput = flagSetter("propagateKeys", false)
+frame.GetPropagateKeyboardInput = boolGetter("propagateKeys")
+-- `SetDontSavePosition([dontSave])` (`frame/DontSavePosition.cpp`): no argument sets it; the
+-- getter answers 1 or nil.
+-- Deviation: kept, not applied: the layout cache still saves a user-placed frame's position.
+frame.SetDontSavePosition = flagSetter("dontSave", true)
+function frame:GetDontSavePosition() if flags(self).dontSave then return 1 end end
 
 -- Buttons.
+-- `SetEnabled(enabled)` (`frame/SetEnabled.cpp`): Enable or Disable by the value's truth.
 function button:SetEnabled(on)
   if on then self:Enable() else self:Disable() end
 end
-button.RegisterForMouse = setter("mouseButtons")
-button.SetMotionScriptsWhileDisabled = setter("motionWhileDisabled")
-button.GetMotionScriptsWhileDisabled = getter("motionWhileDisabled", false)
+-- `RegisterForMouse([button1, ...])` (`frame/MouseRegistration.cpp`): names a button button's
+-- presses or releases ("LeftButtonDown", "AnyUp", any case); any other argument raises the usage
+-- error.
+-- Deviation: kept, not applied: the engine runs a button's mouse scripts for every button (D7).
+local MOUSE_BUTTONS = {leftbutton = true, rightbutton = true, middlebutton = true,
+  button4 = true, button5 = true}
+local function mouseName(name)
+  if type(name) ~= 'string' then return false end
+  name = string.lower(name)
+  if name == 'anydown' or name == 'anyup' then return true end
+  local _, _, down = string.find(name, '^(.+)down$')
+  if down and MOUSE_BUTTONS[down] then return true end
+  local _, _, up = string.find(name, '^(.+)up$')
+  return up ~= nil and MOUSE_BUTTONS[up] == true
+end
+function button:RegisterForMouse(...)
+  for i = 1, arg.n do
+    if not mouseName(arg[i]) then error('Usage: self:RegisterForMouse([button1, ...])', 0) end
+  end
+  flags(self).mouseButtons = {unpack(arg, 1, arg.n)}
+end
+-- `SetMotionScriptsWhileDisabled([enabled])` (`frame/MotionScriptsWhileDisabled.cpp`): no
+-- argument clears it.
+-- Deviation: kept, not applied: a disabled button's motion scripts follow the engine's own rule
+-- (D7).
+button.SetMotionScriptsWhileDisabled = flagSetter("motionWhileDisabled", false)
+button.GetMotionScriptsWhileDisabled = boolGetter("motionWhileDisabled")
 button.SetNormalFontObject = button.SetTextFontObject
 button.GetNormalFontObject = button.GetTextFontObject
 
@@ -219,7 +656,7 @@ local function stateAtlas(methods, setName, getName, atlasName)
     local usage = "Usage: self:" .. atlasName .. "(atlas" .. (setName == "SetHighlightTexture"
       and " [, blendMode])" or ")")
     rawset(methods, atlasName, function(self, name, blendMode)
-      if type(name) ~= "string" and type(name) ~= "number" then error(usage, 2) end
+      if type(name) ~= "string" and type(name) ~= "number" then error(usage, 0) end
       local info = atlasNamed(tostring(name))
       if info then apply(self, info, blendMode) end
     end)
@@ -232,7 +669,9 @@ stateAtlas(tables.button, "SetHighlightTexture", "GetHighlightTexture", "SetHigh
 stateAtlas(tables.checkbutton, "SetCheckedTexture", "GetCheckedTexture")
 stateAtlas(tables.checkbutton, "SetDisabledCheckedTexture", "GetDisabledCheckedTexture")
 
--- Edit boxes and sliders: enabled is a flag; a disabled edit box drops its focus.
+-- Edit boxes and sliders (`editbox/Enable.cpp`, `slider/Enable.cpp`): enabled is a flag; a
+-- disable first drops an edit box's focus.
+-- Deviation: a disabled slider still drags and takes the press's value (D7).
 for _, methods in ipairs({editbox, slider}) do
   function methods:Enable() flags(self).disabled = false end
   function methods:Disable()
@@ -250,7 +689,7 @@ function editbox:HasText() return (self:GetText() or "") ~= "" end
 -- behaviour, so a slider set to false still steps.
 function slider:SetObeyStepOnDrag(obey)
   if obey == nil then
-    error("Usage: " .. (self:GetName() or self:GetObjectType()) .. ":SetObeyStepOnDrag(obeyStepOnDrag)", 2)
+    error("Usage: " .. (self:GetName() or self:GetObjectType()) .. ":SetObeyStepOnDrag(obeyStepOnDrag)", 0)
   end
   flags(self).obeyStepOnDrag = obey and true or false
 end
@@ -260,62 +699,135 @@ function slider:GetObeyStepOnDrag()
   return obey
 end
 
--- Font strings.
+-- Font strings (`fontstring/Metrics.cpp`).
+-- `GetUnboundedStringWidth()`: the unwrapped width, which `GetStringWidth` answers here.
 fontstring.GetUnboundedStringWidth = fontstring.GetStringWidth
-function fontstring:GetStringHeight() return self:GetHeight() end
+-- `GetStringHeight()`: the text's laid-out height, wrapped in its width and cut at its line cap.
+function fontstring:GetStringHeight() return textEngine.stringHeight(self) end
+-- `IsTruncated()`: whether the drawn text was cut short.
+-- Deviation: read from the measure, not from the drawn string: true when the laid-out text is
+-- taller than the string's height; a cut by the line cap alone reads false (D7).
 function fontstring:IsTruncated()
-  local width = self:GetWidth()
-  return width ~= nil and width > 0 and self:GetStringWidth() > width + 0.5
+  local height = self:GetHeight()
+  return height ~= nil and height > 0 and textEngine.stringHeight(self) > height + 0.5
 end
-fontstring.SetMaxLines = setter("maxLines")
-fontstring.GetMaxLines = getter("maxLines", 0)
-function fontstring:SetTextToFit(text)
-  self:SetText(text)
+-- `SetMaxLines(maxLines)`: the string's own line cap, which the XML `maxLines` sets and the
+-- ellipsis fit reads; a non-number or one not above 0 is none, any other truncated.
+function fontstring:SetMaxLines(n)
+  n = tonumber(n)
+  textEngine.setMaxLines(self, n and n > 0 and math.floor(n) or 0)
+end
+function fontstring:GetMaxLines() return textEngine.maxLines(self) end
+-- `SetTextToFit([text])`: SetText, then the width set to the unbounded width.
+function fontstring:SetTextToFit(...)
+  self:SetText(unpack(arg, 1, arg.n))
   self:SetWidth(self:GetStringWidth())
 end
 
--- Status bars.
-statusbar.SetReverseFill = setter("reverseFill")
-statusbar.GetReverseFill = getter("reverseFill", false)
-statusbar.SetFillStyle = setter("fillStyle")
-statusbar.GetFillStyle = getter("fillStyle", "STANDARD")
-statusbar.SetRotatesTexture = setter("rotatesTexture")
-statusbar.GetRotatesTexture = getter("rotatesTexture", false)
-function statusbar:SetColorFill(r, g, b, a) self:SetStatusBarColor(r, g, b, a) end
--- The bar's background: a texture under the fill, tinted, made at the first call.
-function statusbar:SetStatusBarBackgroundColor(r, g, b, a)
-  local own = flags(self)
-  if not own.background then
-    own.background = self:CreateTexture(nil, "BACKGROUND")
-    own.background:SetAllPoints(self)
+-- Status bars (`statusbar/Fill.cpp`, `statusbar/BarTexture.cpp`).
+-- `SetReverseFill([reverse])` / `SetRotatesTexture([rotates])`: flags read loosely, no argument
+-- clearing them.
+-- Deviation: kept, not applied: the bar fills from its start edge with the image unturned (D7).
+statusbar.SetReverseFill = flagSetter("reverseFill", false)
+statusbar.GetReverseFill = boolGetter("reverseFill")
+statusbar.SetRotatesTexture = flagSetter("rotatesTexture", false)
+statusbar.GetRotatesTexture = boolGetter("rotatesTexture")
+-- `SetFillStyle(fillStyle)`: an integer from 0 to 3 or one of retail's names in any case;
+-- `GetFillStyle()` answers the number, 0 (Standard) by default.
+-- Deviation: kept, not applied: every style fills as Standard (D7).
+local FILL_STYLES = {STANDARD = 0, STANDARD_NO_RANGE_FILL = 1, CENTER = 2, REVERSE = 3}
+function statusbar:SetFillStyle(style)
+  local value
+  if type(style) == 'number' then
+    if style >= 0 and style <= 3 and style == math.floor(style) then value = style end
+  elseif type(style) == 'string' then
+    value = FILL_STYLES[string.upper(style)]
   end
-  own.background:SetTexture(r or 0, g or 0, b or 0, a or 1)
+  if not value then error(string.format('Usage: %s:SetFillStyle(fillStyle)', displayName(self)), 0) end
+  flags(self).fillStyle = value
+end
+function statusbar:GetFillStyle() return flags(self).fillStyle or 0 end
+-- `SetColorFill(r, g, b [, a])`: the bar texture filled with a solid colour through the
+-- texture's own `SetTexture(r, g, b, a)`; a bar with none gets one in ARTWORK over the whole bar.
+function statusbar:SetColorFill(r, g, b, a)
+  if tonumber(r) == nil or tonumber(g) == nil or tonumber(b) == nil then
+    error(string.format('Usage: %s:SetColorFill(r, g, b [, a])', displayName(self)), 0)
+  end
+  local bar = self:GetStatusBarTexture()
+  if not bar then
+    bar = self:CreateTexture(nil, 'ARTWORK')
+    bar:SetAllPoints(self)
+    self:SetStatusBarTexture(bar)
+  end
+  bar:SetTexture(r, g, b, a)
+end
+-- The bar texture's desaturation; a bar with none answers 0 and false.
+function statusbar:SetStatusBarDesaturated(on)
+  local bar = self:GetStatusBarTexture()
+  if bar then desaturate(bar, on and 1 or 0) end
+end
+function statusbar:SetStatusBarDesaturation(amount)
+  if tonumber(amount) == nil then
+    error(string.format('Usage: %s:SetStatusBarDesaturation(desaturation)', displayName(self)), 0)
+  end
+  local bar = self:GetStatusBarTexture()
+  if bar then desaturate(bar, tonumber(amount)) end
+end
+function statusbar:GetStatusBarDesaturation()
+  local bar = self:GetStatusBarTexture()
+  return bar and bar:GetDesaturation() or 0
+end
+function statusbar:IsStatusBarDesaturated() return self:GetStatusBarDesaturation() > 0 end
+-- `PlayerModel:SetPortraitZoom(zoom)` (`model/Camera.cpp`): a number, 0 the full-body camera, 1
+-- the portrait camera.
+-- Deviation: kept, not applied: the pane keeps its full-body camera (D9).
+function model:SetPortraitZoom(zoom)
+  if tonumber(zoom) == nil then error('Usage: SetPortraitZoom(zoom)', 0) end
+  flags(self).portraitZoom = tonumber(zoom)
 end
 
--- Models: the portrait camera's zoom (0 the whole model, 1 the face), kept for its getter; this
--- engine's camera does not follow it.
-model.SetPortraitZoom = setter("portraitZoom")
-model.GetPortraitZoom = getter("portraitZoom", 0)
-
--- ClassicAPI's `GameTooltip:SetItemByID(itemID)` (item/Tooltip.cpp): the item's hyperlink tooltip;
--- an id of 0 or less shows nothing.
+-- `GameTooltip:SetItemByID(itemID)` (`item/Tooltip.cpp`): the item's hyperlink tooltip, the record
+-- asked for first when it is not cached (its landing signals GET_ITEM_INFO_RECEIVED); an ID that
+-- truncates to 0 or less shows nothing.
 local tooltip = adding(tables.tooltip)
 function tooltip:SetItemByID(itemID)
   if type(self) ~= "table" or tonumber(itemID) == nil then
-    error("Usage: GameTooltip:SetItemByID(itemID)", 2)
+    error("Usage: GameTooltip:SetItemByID(itemID)", 0)
   end
-  itemID = math.floor(tonumber(itemID))
+  itemID = tonumber(itemID)
+  itemID = itemID < 0 and math.ceil(itemID) or math.floor(itemID)
   if itemID <= 0 then return end
-  return self:SetHyperlink("item:" .. itemID .. ":0:0:0")
+  if C_Item and C_Item.GetItemInventoryTypeByID then C_Item.GetItemInventoryTypeByID(itemID) end
+  return self:SetHyperlink("item:" .. itemID .. ":0:0:0:0:0:0:0")
 end
 
--- Textures: desaturation as 1.12's flag, masks kept and not drawn.
+-- Textures.
+-- `SetDesaturation(amount)` (`texture/Desaturation.cpp`): a number (not a numeric string);
+-- `GetDesaturation()` answers the level in 255ths, 1 for the engine's own flag, 0 with none. The
+-- engine's `SetDesaturated` sets the flag alone, so it drops a kept level.
 function texture:SetDesaturation(amount)
-  self:SetDesaturated(amount ~= nil and amount > 0)
-  flags(self).desaturation = amount or 0
+  if type(amount) ~= 'number' then error('Usage: self:SetDesaturation(desaturation)', 0) end
+  desaturate(self, amount)
 end
-texture.GetDesaturation = getter("desaturation", 0)
-texture.SetMask = setter("mask")
+function texture:GetDesaturation()
+  if not self:IsDesaturated() then return 0 end
+  return (flags(self).desaturation or 255) / 255
+end
+do
+  local native = tables.texture.SetDesaturated
+  if native then
+    rawset(tables.texture, 'SetDesaturated', function(self, ...)
+      flags(self).desaturation = nil
+      return native(self, unpack(arg, 1, arg.n))
+    end)
+  end
+end
+-- `SetMask(file)` (`texture/Mask.cpp`): a string or number path.
+-- Deviation: kept, not drawn: the texture draws unmasked (D8).
+function texture:SetMask(file)
+  if type(file) ~= 'string' and type(file) ~= 'number' then error('Usage: self:SetMask(file)', 0) end
+  flags(self).mask = tostring(file)
+end
 -- Tiling repeats the image at its own size, one image pixel to one unit of the texture's size:
 -- its file loads repeating, and the per-frame pass below sets the tiled axis's coordinates to the
 -- repeat count as the size changes. Turning an axis off sets its coordinates back to 0 and 1.
@@ -335,10 +847,12 @@ local function setTile(self, axis, tiling)
     self:SetTexCoord(left, right, top, bottom)
   end
 end
-function texture:SetHorizTile(tiling) setTile(self, "horizTile", tiling) end
-texture.GetHorizTile = getter("horizTile", false)
-function texture:SetVertTile(tiling) setTile(self, "vertTile", tiling) end
-texture.GetVertTile = getter("vertTile", false)
+-- `SetHorizTile([tiling])` / `SetVertTile([tiling])` (`texture/Tile.cpp`): the flag read loosely,
+-- no argument clearing it.
+function texture:SetHorizTile(...) setTile(self, "horizTile", looseFlag(arg.n, arg[1], false)) end
+texture.GetHorizTile = boolGetter("horizTile")
+function texture:SetVertTile(...) setTile(self, "vertTile", looseFlag(arg.n, arg[1], false)) end
+texture.GetVertTile = boolGetter("vertTile")
 -- Retail's pixel-snapping switches (ClassicAPI `texture/Snapping.cpp`): 1.12 draws every texture
 -- where its rect falls, so what they turn off is already off. Accepted and ignored, no getter.
 function texture:SetSnapToPixelGrid() end
@@ -371,30 +885,85 @@ local function tilePass()
     end
   end
 end
+-- Mask textures (`texture/Mask.cpp`): `CreateMaskTexture([name, drawLayer, templateName,
+-- subLevel])` makes a texture that answers "MaskTexture" as its type and never draws; a texture
+-- takes at most three, each once, in order.
+-- Deviation: a mask is hidden so it never draws (ClassicAPI's stays shown), it keeps the four mask
+-- methods, and a masked texture draws unmasked (D8).
+local MAX_MASKS = 3
+local isMask = setmetatable({}, {__mode = "k"})
+local function maskArg(value)
+  return type(value) == "table" and isMask[value] and value or nil
+end
 function texture:AddMaskTexture(mask)
+  mask = maskArg(mask)
+  if not mask then error('Usage: self:AddMaskTexture(mask)', 0) end
   local own = flags(self)
   own.masks = own.masks or {}
+  if table.getn(own.masks) >= MAX_MASKS then
+    local name = self:GetName()
+    error((name and name .. ':' or '') .. 'AddMaskTexture(): Texture already has the maximum ' ..
+      'number of mask textures (3)\nNo Lua Taint', 0)
+  end
+  for _, held in ipairs(own.masks) do
+    if held == mask then return end
+  end
   tinsert(own.masks, mask)
 end
 function texture:RemoveMaskTexture(mask)
+  mask = maskArg(mask)
+  if not mask then error('Usage: self:RemoveMaskTexture(mask)', 0) end
   local list = flags(self).masks or {}
   for i = table.getn(list), 1, -1 do
     if list[i] == mask then table.remove(list, i) end
   end
 end
 function texture:GetNumMaskTextures() return table.getn(flags(self).masks or {}) end
-function texture:GetMaskTexture(index) return (flags(self).masks or {})[index] end
-function frame:CreateMaskTexture(name, layer)
-  local mask = self:CreateTexture(name, layer or "ARTWORK")
+-- `GetMaskTexture(index)`: an index from 0 to 2^32 - 1, lowered by one and truncated.
+local MASK_USAGE = 'Usage: local mask = self:GetMaskTexture(index)'
+function texture:GetMaskTexture(...)
+  required(MASK_USAGE, arg.n, arg[1])
+  local index = tonumber(arg[1]) or -1
+  if not (index >= 0 and index <= 4294967295) then
+    error('outside of expected range 0 to 4294967295 - ' .. MASK_USAGE, 0)
+  end
+  local i = index - 1
+  i = i < 0 and math.ceil(i) or math.floor(i)
+  if i < 0 then return nil end
+  return (flags(self).masks or {})[i + 1]
+end
+function frame:CreateMaskTexture(name, layer, template, subLevel)
+  if subLevel ~= nil then
+    local level = tonumber(subLevel) or 0
+    level = level < 0 and math.ceil(level) or math.floor(level)
+    if level < -8 or level > 7 then error('Sublevel must be between -8 and 7', 0) end
+  end
+  local mask = self:CreateTexture(name, layer, template)
+  isMask[mask] = true
   mask:Hide()
   return mask
+end
+do
+  local getType, isType = tables.texture.GetObjectType, tables.texture.IsObjectType
+  if getType and isType then
+    rawset(tables.texture, 'GetObjectType', function(self, ...)
+      if isMask[self] then return 'MaskTexture' end
+      return getType(self, unpack(arg, 1, arg.n))
+    end)
+    rawset(tables.texture, 'IsObjectType', function(self, kind, ...)
+      if isMask[self] and type(kind) == 'string' and string.lower(kind) == 'masktexture' then
+        return 1
+      end
+      return isType(self, kind, unpack(arg, 1, arg.n))
+    end)
+  end
 end
 
 -- `SetPoint("point")`: the parent's same point, no offset.
 for _, methods in ipairs({tables.frame, tables.texture, tables.fontstring}) do
   local setPoint = methods.SetPoint
   methods.SetPoint = function(self, ...)
-    if select("#", ...) == 1 then
+    if select("#", ...) == 1 and type((...)) == "string" then
       local point = ...
       return setPoint(self, point, self:GetParent(), point, 0, 0)
     end
@@ -402,8 +971,8 @@ for _, methods in ipairs({tables.frame, tables.texture, tables.fontstring}) do
   end
 end
 
--- OnEnable and OnDisable: script slots on a widget that can be enabled, run when Enable or
--- Disable changes its state.
+-- OnEnable and OnDisable (`frame/EnableScripts.cpp`): script slots on every frame. A button runs
+-- one when Enable or Disable changes its state; an edit box and a slider on every call.
 local stateScripts = setmetatable({}, {__mode = "k"})
 local stateSlots = {onenable = "OnEnable", ondisable = "OnDisable"}
 local function stateSlot(self, kind)
@@ -414,7 +983,9 @@ local function stateSlot(self, kind)
   -- ClassicAPI's EditBox script (editbox/ArrowPressed.cpp): the engine runs it through
   -- `arrowPressed` below (`pfui_host::editbox_arrows`).
   if kind == "onarrowpressed" then return self.SetAltArrowKeyMode ~= nil and "OnArrowPressed" end
-  return self.Enable ~= nil and stateSlots[kind]
+  -- ClassicAPI's Cooldown script (frame/Cooldown.cpp): run by cooldown.lua when a sweep ends.
+  if kind == "oncooldowndone" then return self.SetCooldownFromExpirationTime ~= nil and "OnCooldownDone" end
+  return self.IsObjectType ~= nil and self:IsObjectType("Frame") and stateSlots[kind]
 end
 local base = tables.frame
 local setScript, getScript, hasScript = base.SetScript, base.GetScript, base.HasScript
@@ -441,18 +1012,19 @@ local function fireState(self, slot)
   handler(self)
   this = before
 end
-for _, methods in ipairs({tables.button, tables.editbox, tables.slider}) do
+for key, methods in pairs({button = tables.button, editbox = tables.editbox, slider = tables.slider}) do
   local enable, disable, isEnabled = methods.Enable, methods.Disable, methods.IsEnabled
+  local always = key ~= "button"
   if enable and disable and isEnabled then
     methods.Enable = function(self)
       local was = isEnabled(self)
       enable(self)
-      if not was then fireState(self, "OnEnable") end
+      if always or not was then fireState(self, "OnEnable") end
     end
     methods.Disable = function(self)
       local was = isEnabled(self)
       disable(self)
-      if was then fireState(self, "OnDisable") end
+      if always or was then fireState(self, "OnDisable") end
     end
   end
 end
@@ -581,7 +1153,7 @@ landing:SetScript("OnEvent", function()
 end)
 function dressup:GetItemTransmogInfo(slot)
   slot = tonumber(slot)
-  if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 2) end
+  if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 0) end
   local id = slotsOf(self)[math.floor(slot)] or Constants.Transmog.NoTransmogID
   if ItemTransmogInfoMixin and CreateAndInitFromMixin then
     return CreateAndInitFromMixin(ItemTransmogInfoMixin, id)
@@ -589,33 +1161,43 @@ function dressup:GetItemTransmogInfo(slot)
   return { appearanceID = id, secondaryAppearanceID = 0, illusionID = 0 }
 end
 
--- A ScrollingMessageFrame's scroll offset: lines away from the newest message, at most one less
--- than the messages it holds. Scrolling stops once the oldest message shows, as ScrollUp does.
+-- A ScrollingMessageFrame's scroll offset (`scrollingmessageframe/Scroll.cpp`): lines away from
+-- the newest message, 0 to one less than the messages it holds. `GetScrollOffset` is the engine's
+-- GetCurrentScroll; `SetScrollOffset` moves there with the engine's own ScrollToOffset, which is
+-- 1.12's `SetScrollFromBottom` (`0x788700`); `ScrollByAmount` steps ScrollUp or ScrollDown, which
+-- stop once the oldest message shows, and an amount that takes no step re-arms the fade in place.
 local smf = tables.scrollingmessageframe
-local function scrollAmount(name, value)
-  if type(value) ~= "number" then error("Usage: " .. name .. "(number)", 3) end
-  return math.floor(value)
+local function scrollTarget(self, name, value)
+  if tonumber(value) == nil then
+    error(string.format('Usage: %s:%s', displayName(self), name), 0)
+  end
+  value = tonumber(value)
+  local max = self:GetMaxScrollRange()
+  if value >= 0 then
+    if value < max then return math.floor(value) end
+    return max
+  end
+  return 0
 end
 function smf:GetScrollOffset() return self:GetCurrentScroll() end
 function smf:GetMaxScrollRange() return math.max(0, self:GetNumMessages() - 1) end
 function smf:ScrollByAmount(amount)
-  amount = scrollAmount("ScrollByAmount", amount)
-  if amount > 0 then
-    for _ = 1, amount do
-      if self:AtTop() then break end
-      self:ScrollUp()
-    end
-  elseif amount < 0 then
-    for _ = 1, -amount do
-      if self:AtBottom() then break end
-      self:ScrollDown()
-    end
+  if tonumber(amount) == nil then scrollTarget(self, 'ScrollByAmount(amount)', amount) end
+  local offset = self:GetCurrentScroll()
+  local steps = scrollTarget(self, 'ScrollByAmount(amount)', offset + tonumber(amount)) - offset
+  if steps == 0 then self:SetScrollFromBottom(offset) end
+  while steps > 0 and not self:AtTop() do
+    self:ScrollUp()
+    steps = steps - 1
+  end
+  while steps < 0 and not self:AtBottom() do
+    self:ScrollDown()
+    steps = steps + 1
   end
 end
 function smf:SetScrollOffset(offset)
-  offset = math.max(0, math.min(scrollAmount("SetScrollOffset", offset), self:GetMaxScrollRange()))
-  self:ScrollToBottom()
-  self:ScrollByAmount(offset)
+  offset = scrollTarget(self, 'SetScrollOffset(offset)', offset)
+  if offset ~= self:GetCurrentScroll() then self:SetScrollFromBottom(offset) end
 end
 
 return tilePass, arrowPressed

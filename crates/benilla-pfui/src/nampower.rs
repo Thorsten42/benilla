@@ -31,6 +31,26 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     bridge.set("queueScript", actions.get::<mlua::Function>("queueScript")?)?;
     bridge.set("cancelQueue", actions.get::<mlua::Function>("cancelQueue")?)?;
     bridge.set(
+        "registerCVar",
+        lua.create_function(|lua, (name, default): (String, String)| {
+            benilla_ui::script::register_extension_cvar(lua, &name, &default)
+        })?,
+    )?;
+    // Whether the spell is in one of the player's first 32 aura slots, the ones
+    // `CancelPlayerAuraSpellId` searches.
+    bridge.set(
+        "playerAuraIn32",
+        lua.create_function(|lua, spell: u32| {
+            let me = player(lua);
+            Ok(lua.app_data_ref::<State>().is_some_and(|state| {
+                state
+                    .auras
+                    .get(&me)
+                    .is_some_and(|auras| auras.iter().any(|a| a.slot < 32 && a.spell == spell))
+            }))
+        })?,
+    )?;
+    bridge.set(
         "auraDuration",
         lua.create_function(|lua, slot: i64| {
             if !(0..48).contains(&slot) || player(lua) == 0 {
@@ -210,13 +230,20 @@ pub fn now(lua: &Lua) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// A Nampower setting as Nampower reads it: the CVar's integer value, `atoi` of its text (leading
+/// blanks, a sign, then digits; 0 when there are none).
 pub fn cvar(lua: &Lua, name: &str) -> f64 {
-    lua.globals()
-        .get::<mlua::Function>("GetCVar")
-        .and_then(|f| f.call::<String>(name))
-        .ok()
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0)
+    let text = benilla_ui::script::cvar_text(lua, name).unwrap_or_default();
+    let text = text.trim_start();
+    let (sign, digits) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    sign * digits[..end].parse::<f64>().unwrap_or(0.0)
 }
 
 pub fn fire(lua: &Lua, gate: Option<&str>, event: &str, args: Vec<ScriptValue>) {

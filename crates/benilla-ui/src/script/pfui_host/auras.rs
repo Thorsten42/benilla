@@ -867,25 +867,33 @@ fn forced(filter: Option<&str>, range: &str) -> String {
     kept.join("|")
 }
 
+/// ClassicAPI's `C_Spell.CancelSpellByID(spellID)` (`spell/Cancel.cpp`): a number, truncated;
+/// anything else does nothing.
 pub fn install_spell_cancel(lua: &Lua) -> mlua::Result<()> {
     let api: Table = lua.globals().get("C_Spell")?;
     api.set(
         "CancelSpellByID",
-        lua.create_function(|lua, spell: u32| cancel_player_spell(lua, spell))?,
+        lua.create_function(|lua, spell: Value| {
+            let id = match spell {
+                Value::Integer(_) | Value::Number(_) | Value::String(_) => {
+                    lua.coerce_number(spell)?
+                }
+                _ => None,
+            };
+            match id.map(f64::trunc) {
+                Some(id) if id >= 1.0 && id <= f64::from(u32::MAX) => {
+                    cancel_player_spell(lua, id as u32)
+                }
+                _ => Ok(()),
+            }
+        })?,
     )
 }
 
-/// Extension helpers use the same ownership and cancelability gate as the stock buff button, and
-/// its cancel ([`crate::script::aura::cancel_aura`]).
+/// ClassicAPI's `SendCancel` (`spell/Cancel.cpp`): `CMSG_CANCEL_AURA` straight away, without the
+/// stock buff button's cancelable gate; the server refuses what it will not cancel.
+/// Deviation: ClassicAPI sends only for a spell id with a `Spell.dbc` row; this sends for any
+/// positive id, which the server ignores.
 pub fn cancel_player_spell(lua: &Lua, spell: u32) -> mlua::Result<()> {
-    let authorized = lua
-        .app_data_ref::<Model>()
-        .expect("model")
-        .player_auras
-        .iter()
-        .any(|aura| aura.spell_id == spell && crate::script::aura::cancel_authorized(aura));
-    if authorized {
-        crate::script::aura::cancel_aura(lua, spell)?;
-    }
-    Ok(())
+    crate::script::aura::cancel_aura(lua, spell)
 }

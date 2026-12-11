@@ -1,4 +1,5 @@
 -- Independent icon picker implementation. Engine enumeration retains archive/loose sources.
+-- Follows ClassicAPI's addon `Util/IconDataProvider.lua` (no DLL file).
 IconDataProviderIconType = { Spell = 1, Item = 2 }
 IconDataProviderExtraType = { Spellbook = 1, Equipment = 2, None = 3 }
 function IconDataProvider_GetAllIconTypes() return { 1, 2 } end

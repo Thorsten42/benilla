@@ -1,6 +1,6 @@
 -- ClassicAPI's name completion (`C_AutoComplete`): the players this client knows, from the group,
 -- the guild roster, the friends list and this session's whispers, matched against an edit box's
--- text as ClassicAPI 1.20's API reference specifies. Nothing is drawn; an addon lists the names.
+-- text. Nothing is drawn; an addon lists the names. Follows ClassicAPI's `autocomplete/Names.cpp`.
 C_AutoComplete = C_AutoComplete or {}
 local Flag, Priority = Enum.AutoCompleteEntryFlag, Enum.AutoCompletePriority
 
@@ -36,6 +36,9 @@ whisperFrame:SetScript("OnEvent", function()
 end)
 
 -- Every known name once, with the bits of each list it is on; the player is never one.
+-- Deviation: the account's other characters (AccountCharacter, from the realm's character list)
+-- and the players in view of the player's faction group (InAOI) are not listed; the VM has neither
+-- list.
 local function known()
   local entries, order = {}, {}
   local me = UnitName("player")
@@ -81,6 +84,7 @@ local function known()
 end
 
 local function priority(flags)
+  if hasBit(flags, Flag.AccountCharacter) then return Priority.AccountCharacterSameRealm end
   if hasBit(flags, Flag.Friend) then return Priority.Friend end
   if hasBit(flags, Flag.InGuild) then return Priority.Guild end
   if hasBit(flags, Flag.InGroup) then return Priority.InGroup end
@@ -88,11 +92,16 @@ local function priority(flags)
   return Priority.Other
 end
 
-local function selected(entry, include, exclude)
-  if not setting("autoCompleteUseContext") then return true end
-  if include and include ~= 0 and not anyBit(entry.flags, include) then return false end
-  if exclude and exclude ~= 0 and anyBit(entry.flags, exclude) then return false end
-  return true
+-- A flag mask: bit.bor results above 0x7FFFFFFF arrive negative.
+local function mask(value)
+  local n = tonumber(value) or 0
+  n = n >= 0 and math.floor(n) or math.ceil(n)
+  if n < 0 then n = n + 4294967296 end
+  return n
+end
+-- At least one include bit and no exclude bit (`Merge`): an include mask of 0 keeps nothing.
+local function passes(entry, include, exclude)
+  return anyBit(entry.flags, include) and not anyBit(entry.flags, exclude)
 end
 
 -- The text's characters, so a cursor position counts UTF-8 characters, not bytes.
@@ -102,49 +111,77 @@ local function characters(text)
   return list
 end
 
+local function isNumber(v) return tonumber(v) ~= nil end
+
+-- Matching, order and cut as ClassicAPI's `autocomplete/Names.cpp` (3.80.2's): a cursorPosition
+-- below 0 or past the end is the end of the text, 0 the caret before the first character; with
+-- autoCompleteWhenEditingFromCenter the text before the cursor starts the name and the text after
+-- it follows somewhere later. Results go by recency (with autoCompleteResortNamesOnRecency), then
+-- priority, highest first, then name; a name equal to the text moves to the front; numResults 0
+-- gives none, a negative number every match.
 function C_AutoComplete.GetAutoCompleteResults(name, numResults, cursorPosition, allowFullMatch, includeFlags, excludeFlags)
-  if type(name) ~= "string" then error("Usage: C_AutoComplete.GetAutoCompleteResults(name, numResults, cursorPosition, allowFullMatch, includeFlags, excludeFlags)", 2) end
+  if type(name) ~= "string" and type(name) ~= "number" or not isNumber(numResults) or not isNumber(cursorPosition)
+    or not isNumber(includeFlags) or not isNumber(excludeFlags) then
+    error("Usage: C_AutoComplete.GetAutoCompleteResults(name, numResults, cursorPosition, allowFullMatch, includeFlags, excludeFlags)", 0)
+  end
+  name = tostring(name)
   local chars = characters(name)
-  local cursor = tonumber(cursorPosition) or 0
-  if cursor < 1 or cursor > table.getn(chars) then cursor = table.getn(chars) end
-  local before, after = table.concat(chars, "", 1, cursor), table.concat(chars, "", cursor + 1)
-  if not setting("autoCompleteWhenEditingFromCenter") then before, after = name, "" end
-  before, after = string.lower(before), string.lower(after)
+  local length = table.getn(chars)
+  local cursor = tonumber(cursorPosition)
+  if cursor >= 0 and cursor <= length then cursor = math.floor(cursor) else cursor = length end
   local whole = string.lower(name)
-  local entries, order = known()
+  local head, tail = {}, {}
+  for i, c in ipairs(chars) do table.insert(i <= cursor and head or tail, c) end
+  local before, after = string.lower(table.concat(head)), string.lower(table.concat(tail))
+  local center = setting("autoCompleteWhenEditingFromCenter") and cursor < length
+  local _, order = known()
   local matches = {}
+  local include, exclude, filter = mask(includeFlags), mask(excludeFlags), setting("autoCompleteUseContext")
   for _, entry in ipairs(order) do
     local lower = string.lower(entry.name)
-    local ok = string.sub(lower, 1, string.len(before)) == before
-    if ok and after ~= "" then ok = string.find(lower, after, string.len(before) + 1, true) ~= nil end
+    local ok
+    if not center then
+      ok = string.sub(lower, 1, string.len(whole)) == whole
+    else
+      ok = string.sub(lower, 1, string.len(before)) == before and table.getn(characters(entry.name)) >= length
+        and string.find(lower, after, string.len(before) + 1, true) ~= nil
+    end
     if ok and not allowFullMatch and lower == whole then ok = false end
-    if ok and selected(entry, includeFlags, excludeFlags) then table.insert(matches, entry) end
+    if ok and (not filter or passes(entry, include, exclude)) then table.insert(matches, entry) end
   end
   local rank = {}
   if setting("autoCompleteResortNamesOnRecency") then
-    for i, who in ipairs(whispered) do rank[string.lower(who)] = i end
+    local n = table.getn(whispered)
+    for i, who in ipairs(whispered) do rank[string.lower(who)] = n - i + 1 end
   end
   table.sort(matches, function(a, b)
-    local ra, rb = rank[string.lower(a.name)], rank[string.lower(b.name)]
-    if ra and rb then return ra < rb end
-    if ra or rb then return ra ~= nil end
+    local ra, rb = rank[string.lower(a.name)] or 0, rank[string.lower(b.name)] or 0
+    if ra ~= rb then return ra > rb end
+    local pa, pb = priority(a.flags), priority(b.flags)
+    if pa ~= pb then return pa > pb end
     return string.lower(a.name) < string.lower(b.name)
   end)
-  local limit = tonumber(numResults) or 0
+  local exact, rest = {}, {}
+  for _, entry in ipairs(matches) do
+    table.insert(string.lower(entry.name) == whole and exact or rest, entry)
+  end
+  for _, entry in ipairs(rest) do table.insert(exact, entry) end
+  local limit = tonumber(numResults)
+  limit = limit >= 0 and math.floor(limit) or nil
   local results = {}
-  for i, entry in ipairs(matches) do
-    if limit > 0 and i > limit then break end
+  for i, entry in ipairs(exact) do
+    if limit and i > limit then break end
     results[i] = { name = entry.name, priority = priority(entry.flags), bnetID = 0 }
   end
   return results
 end
 
+-- The masks apply whatever autoCompleteUseContext says (3.80.2's).
 function C_AutoComplete.IsRecognizedName(name, includeFlags, excludeFlags)
-  if type(name) ~= "string" then return false end
+  if type(name) ~= "string" and type(name) ~= "number" or not isNumber(includeFlags) or not isNumber(excludeFlags) then
+    error("Usage: C_AutoComplete.IsRecognizedName(name, includeFlags, excludeFlags)", 0)
+  end
   local entries = known()
-  local entry = entries[string.lower(name)]
-  return entry ~= nil and selected(entry, includeFlags, excludeFlags)
+  local entry = entries[string.lower(tostring(name))]
+  return entry ~= nil and passes(entry, mask(includeFlags), mask(excludeFlags))
 end
-
-function C_AutoComplete.GetAutoCompletePresenceID() return nil end
-function C_AutoComplete.GetAutoCompleteRealms() return {} end

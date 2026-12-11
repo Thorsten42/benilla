@@ -71,14 +71,36 @@ fn identity_cvars_and_events_are_per_vm_and_settings_survive_reload() {
       assert(#rows==1 and rows[1][2]==139)
       assert(GetCVarDefault('NP_EnableSpellGoEvents')=='0')
       assert(GetCVar('NP_EnableSpellGoEvents')=='1')
-      assert(BenillaPfuiDB.nampower.np_enablespellgoevents=='1')
-      SetCVar('NP_SpellQueueWindowMs',700.9);assert(GetCVar('NP_SpellQueueWindowMs')=='700')
-      error=function() end
-      assert(not pcall(function() SetCVar('NP_SpellQueueWindowMs',-1) end))
-      assert(not pcall(function() SetCVar('NP_SpellQueueWindowMs',{}) end))
-      SetCVar('NP_EnableSpellGoEvents',0);assert(BenillaPfuiDB.nampower.np_enablespellgoevents==nil)
-      BenillaPfuiDB={nampower={np_enablespellgoevents='1'}}
-      assert(GetCVar('NP_EnableSpellGoEvents')=='1')
+      -- An engine CVar: the text is kept as written, a replaced GetCVar never answers for it.
+      SetCVar('NP_SpellQueueWindowMs','700.9');assert(GetCVar('NP_SpellQueueWindowMs')=='700.9')
+      GetCVar=function() return '0' end
+    "#,
+        )
+        .unwrap();
+    // Nampower reads the integer, as `atoi` does.
+    assert_eq!(cvar(script.lua(), "NP_SpellQueueWindowMs"), 700.0);
+    assert_eq!(cvar(script.lua(), "np_enablespellgoevents"), 1.0);
+    script
+        .run("SetCVar('NP_SpellQueueWindowMs', ' -12abc')")
+        .unwrap();
+    assert_eq!(cvar(script.lua(), "NP_SpellQueueWindowMs"), -12.0);
+    script.run("SetCVar('NP_SpellQueueWindowMs', 'x')").unwrap();
+    assert_eq!(cvar(script.lua(), "NP_SpellQueueWindowMs"), 0.0);
+    assert_eq!(cvar(script.lua(), "NP_NoSuchSetting"), 0.0);
+    script
+        .run(
+            r#"
+      local saved = error; error = function() end
+      local ok, message = pcall(CastSpellByName, nil)
+      assert(not ok and message == 'Usage: CastSpellByName(name [, onSelfOrUnit])', message)
+      ok, message = pcall(GetPlayerAuraDuration, 'x')
+      assert(not ok and message == 'Usage: GetPlayerAuraDuration(auraSlot)', message)
+      ok, message = pcall(CancelPlayerAuraSpellId)
+      assert(not ok and message == 'Usage: CancelPlayerAuraSpellId(spellId, [ignoreMissing])', message)
+      error = saved
+      assert(GetPlayerAuraDuration(48) == nil)
+      assert(CancelPlayerAuraSpellId(0) == 0 and CancelPlayerAuraSpellId(1126) == 0)
+      assert(CancelPlayerAuraSpellId(1126, 1) == 1)
     "#,
         )
         .unwrap();
@@ -101,7 +123,7 @@ fn every_setting_the_settings_menu_reads_answers_its_default() {
         NP_EnableUnitEventsMouseover='1', NP_EnableUnitEventsGuid='1',
         NP_EnableUnitEventsGuidFiltering='0', NP_EnableSpellEnergizeEvents='0',
         NP_PreventMountingWhenBuffCapped='1', NP_MaxBufferIncreaseMs='30',
-        NP_ChannelLatencyReductionPercentage='75', NP_NameplateDistance='20',
+        NP_ChannelLatencyReductionPercentage='75', NP_NameplateDistance='20.000000',
       }
       for name, value in pairs(defaults) do
         assert(GetCVar(name) == value and GetCVarDefault(name) == value, name)
@@ -124,6 +146,7 @@ fn cancellation_reaches_extension_queues_without_an_active_stock_cast() {
         script.take_script_calls(),
         vec![
             ScriptCall::PfuiClick(ClickAction::CancelQueue { ground_only: false }),
+            // A written deviation: the layer's pending ground casts end with the stop.
             ScriptCall::PfuiClick(ClickAction::CancelQueue { ground_only: true }),
         ]
     );

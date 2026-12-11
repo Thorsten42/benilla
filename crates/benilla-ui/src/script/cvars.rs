@@ -681,6 +681,28 @@ pub fn register_extension_cvar(lua: &Lua, name: &str, default: &str) -> mlua::Re
     register(lua, name.to_string(), default.to_string(), false)
 }
 
+/// A CVar's current text from the registry, by any spelling of its name; `None` when no one
+/// registered it. Read directly, so a script's replaced `GetCVar` never answers for it.
+#[cfg(feature = "pfui")]
+pub fn cvar_text(lua: &Lua, name: &str) -> Option<String> {
+    lua.app_data_ref::<super::Model>()?
+        .cvars
+        .get(&name.to_ascii_lowercase())
+        .map(|slot| slot.value.clone())
+}
+
+/// Whether a CVar is read-only (the flag `0x63e0ba` tests before a write), by any spelling of its
+/// name; `None` when no one registered it.
+#[cfg(feature = "pfui")]
+pub fn cvar_read_only(lua: &Lua, name: &str) -> Option<bool> {
+    let model = lua.app_data_ref::<super::Model>()?;
+    let key = name.to_ascii_lowercase();
+    model
+        .cvars
+        .contains_key(&key)
+        .then(|| model.cvars_read_only.contains(&key))
+}
+
 /// `0x8422c0`, verbatim.
 const TOO_MANY_CVARS: &str = "Attempted to register too many CVars";
 

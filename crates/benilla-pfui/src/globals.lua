@@ -1,4 +1,6 @@
 -- ClassicAPI globals pfUI calls directly. Each reads the engine's own state or stock queries.
+-- Follows ClassicAPI's files named at each function (`api/Version.cpp`, `input/Modifier.cpp`,
+-- `item/scrape/*ID.cpp`, `spell/Tracking.cpp` and the rest).
 local bridge = ...
 
 -- pfUI's load gate requires ClassicAPI 1.15.10 (X*10000 + Y*100 + Z) and otherwise raises a
@@ -10,48 +12,105 @@ BenillaClassicAPICompatibility = {
   implementation = 'Benilla', apiVersion = '1.15.10', emulated = true, fullClassicAPI = false,
 }
 
+-- `IsModifierKeyDown()` (`input/Modifier.cpp`): 1 while any shift, control or alt key is down,
+-- else nil.
 function IsModifierKeyDown()
   if IsShiftKeyDown() or IsControlKeyDown() or IsAltKeyDown() then return 1 end
+  return nil
 end
 
--- `chars` is a literal character set, never a pattern.
-function strtrim(text, chars)
-  assert(type(text) == 'string' or type(text) == 'number', 'strtrim requires a string')
+-- `strtrim(str [, chars])` (`baselib/StringLib.cpp`): the characters of `chars`, a literal set
+-- that ends at its first NUL (whitespace when it is no string), cut from both ends. `strtrim`
+-- is `string.trim` itself, one function under two names.
+function string.trim(text, chars)
+  if type(text) ~= 'string' and type(text) ~= 'number' then
+    error('Usage: strtrim(str [, chars])', 0)
+  end
   text = tostring(text)
-  chars = chars or ' \t\n\v\f\r'
+  if type(chars) == 'string' or type(chars) == 'number' then
+    chars = tostring(chars)
+    local nul = chars:find('\0', 1, true)
+    if nul then chars = chars:sub(1, nul - 1) end
+  else
+    chars = ' \t\n\v\f\r'
+  end
+  local trim = {}
+  for i = 1, #chars do trim[chars:byte(i)] = true end
   local first, last = 1, #text
-  while first <= last and chars:find(text:sub(first, first), 1, true) do first = first + 1 end
-  while last >= first and chars:find(text:sub(last, last), 1, true) do last = last - 1 end
+  while first <= last and trim[text:byte(first)] do first = first + 1 end
+  while last >= first and trim[text:byte(last)] do last = last - 1 end
   return text:sub(first, last)
 end
+strtrim = string.trim
 
--- The ID companions return the item the stock link builder already names for the same slot.
+-- The ID companions (`item/scrape/*ID.cpp`) check their arguments as ClassicAPI does (`n` a
+-- number, `s` a string; a number truncated toward zero), then return the item the stock link
+-- getter names for the same row.
+-- Deviation: ClassicAPI reads the row's item ID itself; the stock link needs the item's
+-- template, so while that is in flight the ID reads nil too.
 local function linked(link)
   if type(link) ~= 'string' then return end
   local id = link:match('|Hitem:(%d+)')
   return id and tonumber(id)
 end
-for name, source in pairs({
-  GetLootRollItemID = 'GetLootRollItemLink',
-  GetLootSlotItemID = 'GetLootSlotLink',
-  GetMerchantItemID = 'GetMerchantItemLink',
-  GetQuestItemID = 'GetQuestItemLink',
-  GetQuestLogItemID = 'GetQuestLogItemLink',
-  GetTradeSkillItemID = 'GetTradeSkillItemLink',
-  GetTradeSkillReagentItemID = 'GetTradeSkillReagentItemLink',
-  GetCraftReagentItemID = 'GetCraftReagentItemLink',
-  GetAuctionItemID = 'GetAuctionItemLink',
-  GetTradePlayerItemID = 'GetTradePlayerItemLink',
-  GetTradeTargetItemID = 'GetTradeTargetItemLink',
-}) do
-  _G[name] = function(...) return linked(_G[source](...)) end
+local function truncate(n)
+  n = tonumber(n)
+  if n >= 0 then return math.floor(n) end
+  return -math.floor(-n)
 end
+local function companion(name, source, usage, shape, accept)
+  _G[name] = function(a, b)
+    local args = { a, b }
+    for i = 1, #shape do
+      local kind, value = shape:sub(i, i), args[i]
+      local ok = kind == 'n' and tonumber(value) ~= nil or
+        kind == 's' and (type(value) == 'string' or type(value) == 'number')
+      if not ok then error(usage, 0) end
+      if kind == 'n' then args[i] = truncate(value) else args[i] = tostring(value) end
+    end
+    if accept then
+      local ok, first = accept(args[1], args[2])
+      if not ok then return end
+      args[1] = first or args[1]
+    end
+    return linked(_G[source](args[1], args[2]))
+  end
+end
+-- The 1-based row the DLL indexes with; 0 and below name no row.
+local function row(index) return index >= 1 end
+companion('GetLootRollItemID', 'GetLootRollItemLink', 'Usage: GetLootRollItemID(rollID)', 'n')
+companion('GetLootSlotItemID', 'GetLootSlotLink', 'Usage: GetLootSlotItemID(slot)', 'n')
+companion('GetMerchantItemID', 'GetMerchantItemLink', 'Usage: GetMerchantItemID(index)', 'n', row)
+companion('GetQuestItemID', 'GetQuestItemLink', 'Usage: GetQuestItemID("reward"|"choice", index)',
+  'sn', function(kind, index) return kind ~= '' and index >= 1 end)
+companion('GetQuestLogItemID', 'GetQuestLogItemLink',
+  'Usage: GetQuestLogItemID("reward"|"choice", index)', 'sn', function(kind, index)
+    kind = string.lower(kind)
+    return (kind == 'reward' or kind == 'choice') and index >= 1
+  end)
+companion('GetTradeSkillItemID', 'GetTradeSkillItemLink', 'Usage: GetTradeSkillItemID(index)', 'n')
+companion('GetTradeSkillReagentItemID', 'GetTradeSkillReagentItemLink',
+  'Usage: GetTradeSkillReagentItemID(index, reagentIndex)', 'nn')
+companion('GetCraftReagentItemID', 'GetCraftReagentItemLink',
+  'Usage: GetCraftReagentItemID(craftIndex, reagentIndex)', 'nn')
+companion('GetAuctionItemID', 'GetAuctionItemLink',
+  'Usage: GetAuctionItemID("list"|"owner"|"bidder", index)', 'sn', function(list, index)
+    list = string.lower(list)
+    return (list == 'list' or list == 'owner' or list == 'bidder') and index >= 1, list
+  end)
+companion('GetTradePlayerItemID', 'GetTradePlayerItemLink', 'Usage: GetTradePlayerItemID(slot)', 'n', row)
+companion('GetTradeTargetItemID', 'GetTradeTargetItemLink', 'Usage: GetTradeTargetItemID(slot)', 'n', row)
 
--- The spell a macro shows: its #showtooltip/#show argument, else its first cast. Only a name
--- the player's books resolve is returned; conditionals and items resolve to nothing.
+-- `GetMacroSpell(macroSlot)` (`macro/Spell.cpp`): the spell the macro's cache names, as name,
+-- rank ("" for none) and ID; nothing for no cast or one that did not resolve. ClassicAPI's
+-- `macro/ShowTooltip.cpp` writes that cache for every macro: the `#show`/`#showtooltip`
+-- argument, else the first action line.
+-- Deviation: ShowTooltip's evaluation is D4; until it is built the first `#show` argument, else
+-- the first `/cast`, `/castsequence` step or `CastSpellByName` line, is resolved here through
+-- the books alone, and an item or a conditional resolves to nothing.
 local function shown(body)
   local first
-  for line in body:gmatch('[^\r\n]+') do
+  for line in string.gmatch(body, '[^\r\n]+') do
     line = strtrim(line)
     local directive, argument = line:match('^#(%a+)%s*(.*)$')
     if directive then
@@ -76,30 +135,30 @@ local function shown(body)
   return first
 end
 function GetMacroSpell(slot)
+  if tonumber(slot) == nil then error('Usage: GetMacroSpell(macroSlot)', 0) end
+  slot = truncate(slot)
+  if slot < 1 or slot > 36 then return end
   local _, _, body = GetMacroInfo(slot)
-  if type(body) ~= 'string' or not GetSpellInfo then return end
+  if type(body) ~= 'string' then return end
   local wanted = shown(body)
   if not wanted then return end
   local name, rank, _, _, _, _, _, _, _, id = GetSpellInfo(strtrim(wanted))
-  if name then return name, rank, id end
+  if name then return name, rank or '', id end
 end
 
--- Tracking spells are the player's book entries whose DBC effect applies a tracking aura:
--- SPELL_AURA_TRACK_CREATURES (44), TRACK_RESOURCES (45) or TRACK_STEALTHED (151).
+-- Tracking (`spell/Tracking.cpp`): the player's book entries, in slot order, any of whose three
+-- effects applies a tracking aura: SPELL_AURA_TRACK_CREATURES (44), TRACK_RESOURCES (45) or
+-- TRACK_STEALTHED (151).
 local TRACKING = { [44] = true, [45] = true, [151] = true }
 local function trackers()
   local result = {}
-  if not GetSpellInfo then return result end
   local slot = 1
   while GetSpellName(slot, 'spell') do
     local name, _, _, _, _, _, _, _, _, id = GetSpellInfo(slot, 'spell')
-    local effects = id and C_Spell.GetSpellEffectInfo(id)
-    if effects then
-      for _, effect in ipairs(effects) do
-        if effect.effect ~= 0 and TRACKING[effect.auraName] then
-          result[#result + 1] = { slot = slot, name = name, id = id }
-          break
-        end
+    for _, effect in ipairs(id and C_Spell.GetSpellEffectInfo(id) or {}) do
+      if TRACKING[effect.auraName] then
+        result[#result + 1] = { slot = slot, name = name, id = id }
+        break
       end
     end
     slot = slot + 1
@@ -107,14 +166,29 @@ local function trackers()
   return result
 end
 function GetNumTrackingTypes() return #trackers() end
+-- name, texture, active (1 or nil), "spell", spellID; the tracker in effect shows its
+-- `ActiveIconID` icon when it has one.
 function GetTrackingInfo(index)
+  if tonumber(index) == nil then error('Usage: GetTrackingInfo(index)', 0) end
+  index = truncate(index)
+  if index < 1 then return end
   local tracker = trackers()[index]
   if not tracker then return end
+  local inEffect, icon = bridge.tracking()
+  local active = inEffect == tracker.id
   local texture = GetSpellTexture(tracker.slot, 'spell')
-  -- One tracker is in effect at a time, and the stock query names it by its icon.
-  return tracker.name, texture, texture ~= nil and texture == GetTrackingTexture(), 'spell', tracker.id
+  if active and icon then texture = icon end
+  return tracker.name or '', texture, active and 1 or nil, 'spell', tracker.id
 end
+-- Casts the tracker at `index` as `CastSpell(slot, "spell")` does; with no number, cancels the
+-- tracking aura in effect (`CancelTrackingBuff`).
 function SetTracking(index)
+  if tonumber(index) == nil then
+    CancelTrackingBuff()
+    return
+  end
+  index = truncate(index)
+  if index < 1 then return end
   local tracker = trackers()[index]
   if tracker then CastSpell(tracker.slot, 'spell') end
 end
@@ -152,7 +226,7 @@ function GetCVar(name)
   if type(name) == 'string' and string.find(tostring(results[2]), "Couldn't find CVar named", 1, true) then
     return
   end
-  error(results[2], 2)
+  error(results[2], 0)
 end
 
 -- Addon memory: what the heap grew by while each addon loaded (gcinfo's kilobytes), an addon
@@ -169,10 +243,27 @@ function bridge.afterAddon(name)
     addonMemory[name] = (addonMemory[name] or 0) + math.max(0, gcinfo() - loadingAt)
   end
 end
+-- Deviation: ClassicAPI tags every object with the addon whose code made it
+-- (`addons/MemoryUsage.cpp`, `Gc::Tag`) and `UpdateAddOnMemoryUsage` recounts them; this VM has
+-- no allocation tags, so the count is the heap growth over each addon's load and never changes.
 function UpdateAddOnMemoryUsage() end
+-- `GetAddOnMemoryUsage(index or "name")`: an index outside the list raises, an unknown name
+-- reads 0.
 function GetAddOnMemoryUsage(addon)
-  if type(addon) == 'number' then addon = GetAddOnInfo(addon) end
-  return addonMemory[addon] or 0
+  if tonumber(addon) ~= nil then
+    local index = truncate(addon)
+    local count = GetNumAddOns()
+    if index < 1 or index > count then
+      error(string.format('AddOn index must be in the range of 1 to %d', count), 0)
+    end
+    addon = GetAddOnInfo(index)
+  elseif type(addon) ~= 'string' then
+    error('Usage: GetAddOnMemoryUsage(index or "name")', 0)
+  end
+  for name, kilobytes in pairs(addonMemory) do
+    if string.lower(name) == string.lower(addon) then return kilobytes end
+  end
+  return 0
 end
 
 -- Run before each addon loads: the stock colour tables exist by then, and FrameXML assigns them
@@ -195,23 +286,71 @@ function CreateSimpleTextureMarkup(file, width, height)
   return string.format('|T%s:%d:%d|t', file, height or width, width)
 end
 
--- A money amount with coin icons, cropped from the stock money sheet (64x16, three 16 px
--- coins). A locale may define the three formats first; `fontHeight` 0 sizes a coin to its font.
-local SHEET = 'Interface\\MoneyFrame\\UI-MoneyIcons'
-local function coin(left) return '%d|T' .. SHEET .. ':%d:%d:2:0:64:16:' .. left .. ':' .. (left + 16) .. ':0:16|t' end
-GOLD_AMOUNT_TEXTURE = GOLD_AMOUNT_TEXTURE or coin(0)
-SILVER_AMOUNT_TEXTURE = SILVER_AMOUNT_TEXTURE or coin(16)
-COPPER_AMOUNT_TEXTURE = COPPER_AMOUNT_TEXTURE or coin(32)
-function GetCoinTextureString(amount, fontHeight)
-  amount = math.max(0, math.floor((tonumber(amount) or 0) + 0.5))
-  local size = math.max(0, math.floor(tonumber(fontHeight) or 0))
-  local gold, silver, copper = math.floor(amount / 10000), math.floor(amount / 100) % 100, amount % 100
+-- Money strings (`currency/CoinText.cpp`). Each coin's format is the GlobalString of its name,
+-- which ClassicAPI's addon defines in its locale files, else the DLL's own copy of it. The
+-- texture formats crop one cell of the stock money sheet (four cells across).
+local MAX_COPPER = 4294967295
+local COIN_FORMATS = {
+  GOLD_AMOUNT = '%d Gold',
+  SILVER_AMOUNT = '%d Silver',
+  COPPER_AMOUNT = '%d Copper',
+  GOLD_AMOUNT_TEXTURE = '%d|TInterface\\MoneyFrame\\UI-MoneyIcons:%d:%d:2:0:4:1:0:1:0:1|t',
+  SILVER_AMOUNT_TEXTURE = '%d|TInterface\\MoneyFrame\\UI-MoneyIcons:%d:%d:2:0:4:1:1:2:0:1|t',
+  COPPER_AMOUNT_TEXTURE = '%d|TInterface\\MoneyFrame\\UI-MoneyIcons:%d:%d:2:0:4:1:2:3:0:1|t',
+}
+local function coinFormat(name)
+  local text = rawget(_G, name)
+  if type(text) == 'string' or type(text) == 'number' then return tostring(text) end
+  return COIN_FORMATS[name]
+end
+-- `GetCoinText(amount [, separator])`: the non-zero coins, gold first, joined by the separator
+-- (", "); "" for 0.
+function GetCoinText(amount, separator)
+  amount = tonumber(amount)
+  if amount == nil then error('Usage: GetCoinText(amount [,separator])', 0) end
+  if amount <= 0 then
+    amount = 0
+  elseif amount >= MAX_COPPER then
+    amount = MAX_COPPER
+  else
+    amount = math.floor(amount)
+  end
+  if type(separator) == 'number' then separator = tostring(separator) end
+  if type(separator) ~= 'string' then separator = ', ' end
   local parts = {}
-  if gold > 0 then parts[#parts + 1] = string.format(GOLD_AMOUNT_TEXTURE, gold, size, size) end
-  if silver > 0 then parts[#parts + 1] = string.format(SILVER_AMOUNT_TEXTURE, silver, size, size) end
-  if copper > 0 or #parts == 0 then parts[#parts + 1] = string.format(COPPER_AMOUNT_TEXTURE, copper, size, size) end
+  for _, coin in ipairs({
+    { 'GOLD_AMOUNT', math.floor(amount / 10000) },
+    { 'SILVER_AMOUNT', math.floor(math.mod(amount, 10000) / 100) },
+    { 'COPPER_AMOUNT', math.mod(amount, 100) },
+  }) do
+    if coin[2] ~= 0 then parts[#parts + 1] = string.format(coinFormat(coin[1]), coin[2]) end
+  end
+  return table.concat(parts, separator)
+end
+-- `GetCoinTextureString(amount [, fontHeight])`: the amount rounded, the non-zero coins with
+-- their icons, one space apart, "0" copper for 0; the icon height defaults to 14.
+function GetCoinTextureString(amount, fontHeight)
+  amount = tonumber(amount)
+  if amount == nil then error('Usage: GetCoinTextureString(amount [, fontHeight])', 0) end
+  amount = amount < 0 and 0 or math.min(math.floor(amount + 0.5), MAX_COPPER)
+  local height = 14
+  if tonumber(fontHeight) ~= nil then height = truncate(fontHeight) end
+  local function denomination(name, count)
+    return string.format(coinFormat(name), count, height, height)
+  end
+  if amount == 0 then return denomination('COPPER_AMOUNT_TEXTURE', 0) end
+  local parts = {}
+  local gold = math.floor(amount / 10000)
+  local silver = math.floor(math.mod(amount, 10000) / 100)
+  local copper = math.mod(amount, 100)
+  if gold > 0 then parts[#parts + 1] = denomination('GOLD_AMOUNT_TEXTURE', gold) end
+  if silver > 0 then parts[#parts + 1] = denomination('SILVER_AMOUNT_TEXTURE', silver) end
+  if copper > 0 then parts[#parts + 1] = denomination('COPPER_AMOUNT_TEXTURE', copper) end
   return table.concat(parts, ' ')
 end
+C_CurrencyInfo = C_CurrencyInfo or {}
+C_CurrencyInfo.GetCoinText = GetCoinText
+C_CurrencyInfo.GetCoinTextureString = GetCoinTextureString
 
 -- The client's game menu carries two rungs of its own that pfUI has never heard of. When pfUI's
 -- game-menu skin has run (it creates `GameMenuButtonPFUI`), they take the same skin, once.
@@ -252,6 +391,8 @@ end)
 -- shows, else 0; with `requireForm`, 0 while no shapeshift form is up (a stance that grants
 -- none).
 function GetShapeshiftForm(requireForm)
+  -- The engine's loose flag: nil, false and 0 are false.
+  requireForm = requireForm ~= nil and requireForm ~= false and requireForm ~= 0
   local form = GetShapeshiftFormID()
   if requireForm and form == 0 then return 0 end
   local count = GetNumShapeshiftForms()
@@ -279,7 +420,7 @@ local INVTYPES = {
 }
 function IsEquippedItemType(kind)
   if (type(kind) ~= "string" and type(kind) ~= "number") or kind == "" then
-    error('Usage: IsEquippedItemType("type")', 2)
+    error('Usage: IsEquippedItemType("type")', 0)
   end
   kind = string.lower(tostring(kind))
   local invtype = 0

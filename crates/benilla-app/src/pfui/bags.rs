@@ -13,8 +13,17 @@ pub(super) fn register(app: &mut App) {
 }
 
 fn failure(In(event): In<SessionEvent>, script: Option<NonSend<UiScript>>) {
-    if let (SessionEvent::InventoryFailure { item_guid, .. }, Some(script)) = (event, script) {
+    if let (
+        SessionEvent::InventoryFailure {
+            item_guid,
+            item2_guid,
+            ..
+        },
+        Some(script),
+    ) = (event, script)
+    {
         items::bag_failure(script.lua(), item_guid);
+        items::inventory_refused(script.lua(), [item_guid, item2_guid]);
     }
 }
 

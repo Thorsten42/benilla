@@ -170,8 +170,12 @@ fn location_table(lua: &Lua, place: Place) -> mlua::Result<Table> {
 }
 
 /// The item record's icon, asking for a record not cached (`PushIconForItemID`).
-fn icon(lua: &Lua, item_id: u32) -> mlua::Result<Value> {
-    let icon = super::cached(lua, Some(item_id), true).and_then(|item| item.icon);
+/// ClassicAPI's `PushIconForItemID` (`item/Info.cpp`): a cached item's icon path, nil for an
+/// uncached item (asked for) or one with no path.
+pub(super) fn icon(lua: &Lua, item_id: u32) -> mlua::Result<Value> {
+    let icon = super::cached(lua, Some(item_id), true)
+        .and_then(|item| item.icon)
+        .filter(|path| !path.is_empty());
     super::string(lua, icon.as_deref())
 }
 
@@ -298,19 +302,25 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `GetItemIcon(itemID)`, ClassicAPI's global: the icon path for a numeric id only.
+/// `GetItemIcon(itemID)`, ClassicAPI's global: the icon path for a number (or a numeric
+/// string, as `lua_isnumber` takes it), truncated; an id below 1 answers nil.
 pub(super) fn install_global(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetItemIcon",
         lua.create_function(|lua, value: Value| {
             let id = match value {
-                Value::Integer(_) | Value::Number(_) => lua.coerce_number(value)?,
+                Value::Integer(_) | Value::Number(_) | Value::String(_) => {
+                    lua.coerce_number(value)?
+                }
                 _ => None,
             };
-            let Some(id) = id.filter(|id| id.is_finite() && *id >= 1.0) else {
+            let Some(id) = id else {
                 return Err(mlua::Error::runtime("Usage: GetItemIcon(itemID)"));
             };
-            icon(lua, id as u32)
+            match u32::try_from(id.trunc() as i64) {
+                Ok(id) if id > 0 => icon(lua, id),
+                _ => Ok(Value::Nil),
+            }
         })?,
     )
 }

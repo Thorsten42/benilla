@@ -1,11 +1,25 @@
--- Extension data uses the host's saved-variable writer and follows VM reloads.
+-- C_FriendList's friend, note and /who calls, and the player name lookups.
+-- Follows ClassicAPI's `friendlist/{GetFriendInfo,SetNotes,Notes,Who,WhoInfo}.cpp` and
+-- `player/{Info,NameCache}.cpp`.
 local bridge = ...
-local error = error
+local error, type, tonumber, tostring = error, type, tonumber, tostring
 RegisterForSave('BenillaPfuiDB')
 local function database()
   BenillaPfuiDB = BenillaPfuiDB or {}
   return BenillaPfuiDB
 end
+-- lua_isnumber, then the C cast's truncation toward zero.
+local function int(value)
+  local n = tonumber(value)
+  if not n then return nil end
+  return n < 0 and -math.floor(-n) or math.floor(n)
+end
+local function isString(value) return type(value) == 'string' or type(value) == 'number' end
+
+-- Friend notes, kept per character and keyed by the friend's GUID.
+-- Deviation: the DLL writes them to `ClassicAPI_FriendNotes.txt` in the character's WTF folder;
+-- here they are kept in the saved variables, which the host writes.
+local MAX_NOTE_LEN = 128
 local function notes()
   local db = database()
   db.friendNotes = db.friendNotes or {}
@@ -15,6 +29,14 @@ local function notes()
   db.friendNotes[key] = db.friendNotes[key] or {}
   return db.friendNotes[key]
 end
+-- A note is one line: tabs and line ends become spaces, trailing spaces go, 128 bytes at most.
+local function sanitizedNote(text)
+  text = string.gsub(text, '[\r\n\t]', ' ')
+  text = string.gsub(text, ' +$', '')
+  if string.len(text) > MAX_NOTE_LEN then text = string.sub(text, 1, MAX_NOTE_LEN) end
+  return text
+end
+
 local function classToken(localized)
   for token, name in pairs(LOCALIZED_CLASS_NAMES_MALE or {}) do
     if name == localized then return token end
@@ -25,18 +47,24 @@ local function friend(index)
   if index < 1 or index > GetNumFriends() then return end
   local name, level, class, area, online, status = GetFriendInfo(index)
   if not name then return end
-  local saved = notes()
-  return { name = name, level = level, className = optional(class),
-    classFilename = classToken(class), area = optional(area), connected = online ~= nil and online ~= 0,
-    afk = status == (CHAT_FLAG_AFK or '<AFK>'), dnd = status == (CHAT_FLAG_DND or '<DND>'),
-    guid = bridge.guid(name), notes = saved and saved[name:lower()],
+  local connected = online ~= nil and online ~= 0
+  local guid = bridge.guid(name)
+  local saved = guid and notes()
+  return { name = name, level = level or 0, className = optional(class),
+    classFilename = classToken(class), area = optional(area), connected = connected,
+    afk = connected and status == (CHAT_FLAG_AFK or '<AFK>'),
+    dnd = connected and status == (CHAT_FLAG_DND or '<DND>'),
+    guid = guid, notes = saved and saved[guid] and saved[guid].note,
     mobile = false, referAFriend = false, rafLinkType = 0 }
 end
+-- The friend whose name matches without case, or nil for an empty or non-string name.
 local function friendIndex(name)
-  if type(name) ~= 'string' then return end
+  if not isString(name) then return end
+  name = string.lower(tostring(name))
+  if name == '' then return end
   for index = 1, GetNumFriends() do
     local found = GetFriendInfo(index)
-    if found and found:lower() == name:lower() then return index end
+    if found and string.lower(found) == name then return index end
   end
 end
 C_FriendList = {}
@@ -49,46 +77,85 @@ function C_FriendList.GetNumOnlineFriends()
   end
   return count
 end
-function C_FriendList.GetFriendInfoByIndex(index) return friend(index) end
+function C_FriendList.GetFriendInfoByIndex(index)
+  index = int(index)
+  if index then return friend(index) end
+end
 function C_FriendList.GetFriendInfo(name)
   local index = friendIndex(name)
   if index then return friend(index) end
 end
-function C_FriendList.SetFriendNotesByIndex(index, text)
+-- An empty, nil or non-string note clears it; FRIENDLIST_UPDATE fires only on a change.
+local function applyNote(index, text)
   local info, saved = friend(index), notes()
-  if not info or not saved then return end
-  if text ~= nil and type(text) ~= 'string' then error('notes must be a string or nil', 2) end
-  saved[info.name:lower()] = text ~= '' and text or nil
+  if not info or not info.guid or not saved then return end
+  text = isString(text) and sanitizedNote(tostring(text)) or ''
+  if text == '' then
+    if not saved[info.guid] then return end
+    saved[info.guid] = nil
+  else
+    saved[info.guid] = { name = info.name, note = text }
+  end
   bridge.updated()
+end
+function C_FriendList.SetFriendNotesByIndex(index, text)
+  index = int(index)
+  if index and index >= 1 and index <= GetNumFriends() then applyNote(index, text) end
 end
 function C_FriendList.SetFriendNotes(name, text)
   local index = friendIndex(name)
-  if index then C_FriendList.SetFriendNotesByIndex(index, text) end
+  if index then applyNote(index, text) end
 end
 function C_FriendList.GetNumWhoResults() return GetNumWhoResults() end
 function C_FriendList.GetWhoInfo(index)
+  index = int(index)
+  if not index or index < 1 or index > GetNumWhoResults() then return end
   local name, guild, level, race, class, area = GetWhoInfo(index)
   if not name then return end
-  return { fullName = name, fullGuildName = guild, level = level,
-    raceStr = optional(race), classStr = optional(class), filename = classToken(class), area = area }
+  return { fullName = name, fullGuildName = guild or '', level = level,
+    raceStr = optional(race), classStr = optional(class), filename = classToken(class),
+    area = optional(area) }
 end
-local sentAt
-function C_FriendList.IsWhoQueryPending()
-  return sentAt ~= nil and GetTime() - sentAt < 5
+
+-- One query per 5 s, as the server takes them. A query stays pending until its answer's
+-- WHO_LIST_UPDATE walk ran; one older than 10 s is given up at the next send. `SetWhoToUI` is
+-- set for the layer's queries and put back once every answer is in.
+-- Deviation: the answer is counted after the WHO_LIST_UPDATE walk, which a `SortWho` raises too;
+-- the DLL counts the server's SMSG_WHO.
+local lastSend, inFlight, savedFlag = nil, 0, nil
+local function restoreFlag()
+  if savedFlag ~= nil then SetWhoToUI(savedFlag and 1 or 0); savedFlag = nil end
 end
-function C_FriendList.SendWhoQueryByName(name)
-  if type(name) ~= 'string' or not UnitExists('player') or C_FriendList.IsWhoQueryPending() then
-    return false
+bridge.afterWhoList(function()
+  if inFlight > 0 then
+    inFlight = inFlight - 1
+    if inFlight == 0 then restoreFlag() end
   end
-  name = name:match('^([^:]+)')
-  if not name or #name > 12 or not name:match('^%a+$') then return false end
+end)
+function C_FriendList.IsWhoQueryPending() return inFlight > 0 end
+function C_FriendList.SendWhoQueryByName(name)
+  if not isString(name) then error('Usage: C_FriendList.SendWhoQueryByName(name)', 0) end
+  name = tostring(name)
+  if name == '' then return false end
+  if lastSend and GetTime() - lastSend < 5 then return false end
+  if inFlight > 0 and lastSend and GetTime() - lastSend >= 10 then
+    inFlight = 0
+    restoreFlag()
+  end
+  -- No world yet: nothing to send to.
+  if not UnitExists('player') then return false end
+  if savedFlag == nil then savedFlag = bridge.whoToUI() end
   SetWhoToUI(1)
-  SendWho('n-"' .. name .. '"')
-  sentAt = GetTime()
+  SendWho('n-' .. string.sub(name, 1, 61))
+  lastSend = GetTime()
+  inFlight = inFlight + 1
   return true
 end
 
--- Cache records are scoped to the realm. The default remains disabled, as documented.
+-- The persistent name cache, off until `C_PlayerCache.SetEnabled(true)`, kept per realm.
+-- Deviation: the DLL keeps the switch in the account's `ClassicAPI.txt` and the records in
+-- `WTF\ClassicAPI\NameCache-<realm>@<realmList>.txt`, shared by every account on the server;
+-- here both are in the account's saved variables.
 local function cache()
   local db = database()
   db.playerCache = db.playerCache or {}
@@ -99,122 +166,182 @@ local function cache()
 end
 C_PlayerCache = {}
 function C_PlayerCache.IsEnabled() return database().playerCacheEnabled == true end
+-- A number turns it on when it is not 0, anything else by its truth.
 function C_PlayerCache.SetEnabled(value)
-  database().playerCacheEnabled = value ~= nil and value ~= false and value ~= 0
+  local n = tonumber(value)
+  if n then database().playerCacheEnabled = n ~= 0
+  else database().playerCacheEnabled = value ~= nil and value ~= false end
 end
+-- A race by its token (`NightElf`, any case) or its name.
 local function raceInfo(token)
-  if not C_CreatureInfo then return end
+  if not C_CreatureInfo or type(token) ~= 'string' then return end
   for id = 1, 255 do
     local info = C_CreatureInfo.GetRaceInfo(id)
-    if info and (info.clientFileString:lower() == token:lower() or info.raceName == token) then
+    if info and (string.lower(info.clientFileString) == string.lower(token)
+        or info.raceName == token) then
       return info
     end
   end
 end
--- A stored name drops tabs and line ends and is cut at 47 bytes, never inside a UTF-8 character.
+-- A stored name or realm drops tabs and line ends and is cut below 48 bytes, never inside a
+-- UTF-8 character.
 local function sanitized(name)
-  name = name:gsub('[\t\r\n]', '')
-  if #name >= 48 then
+  name = string.gsub(name, '[\t\r\n]', '')
+  if string.len(name) >= 48 then
     local cut = 47
     while cut > 0 do
-      local byte = name:byte(cut + 1)
+      local byte = string.byte(name, cut + 1)
       if byte < 128 or byte >= 192 then break end
       cut = cut - 1
     end
-    name = name:sub(1, cut)
+    name = string.sub(name, 1, cut)
   end
   return name
 end
-local function remember(guid, name, class, race, sex, authoritative)
-  if not C_PlayerCache.IsEnabled() or type(guid) ~= 'string' or type(name) ~= 'string' then return false end
-  local digits = guid:match('^0[xX](%x+)$')
-  if not digits or (#digits ~= 8 and #digits ~= 16) or digits:match('^0+$') then return false end
-  guid = '0x' .. string.rep('0', 16 - #digits) .. digits:upper()
-  name = sanitized(name)
-  if name == '' then return false end
-  local saved = cache()
-  if not saved then return false end
-  local previous = saved.names[name]
-  if previous and previous ~= guid then saved.entries[previous] = nil end
-  local record = saved.entries[guid] or {}
-  if record.name and record.name ~= name then saved.names[record.name] = nil end
-  record.name = name
-  if type(class) == 'string' then
-    local token = class:upper()
-    if (LOCALIZED_CLASS_NAMES_MALE or {})[token] then record.class = token end
-  end
-  if type(race) == 'string' then
-    local info = raceInfo(race)
-    if info then record.race = info.clientFileString end
-  end
-  -- Explicit sightings preserve a previous sex on zero; a wire answer assigns male too.
-  if sex == 1 or (authoritative and sex == 0) then record.sex = sex end
-  saved.entries[guid], saved.names[name] = record, guid
-  return true
-end
-function C_PlayerCache.RememberPlayer(guid, name, class, race, sex)
-  return remember(guid, name, class, race, sex, false)
-end
--- Every name-query reply of this VM's session, independent of the opt-in saved cache.
-local seen = {}
+-- `0x` and 8 or 16 hex digits, written back as `UnitGUID` writes it; nil for anything else and
+-- for 0.
 local function canonical(guid)
   if type(guid) ~= 'string' then return end
-  local digits = guid:match('^0[xX](%x+)$')
-  if not digits or (#digits ~= 8 and #digits ~= 16) or digits:match('^0+$') then return end
-  return '0x' .. string.rep('0', 16 - #digits) .. digits:upper()
+  local _, _, digits = string.find(guid, '^0[xX](%x+)$')
+  if not digits or (string.len(digits) ~= 8 and string.len(digits) ~= 16)
+      or string.find(digits, '^0+$') then
+    return
+  end
+  return '0x' .. string.rep('0', 16 - string.len(digits)) .. string.upper(digits)
 end
+local function fullName(name, realm)
+  if realm and realm ~= '' then return name .. '-' .. realm end
+  return name
+end
+-- One record per full name: a new GUID under a known name drops the old one, a known GUID under
+-- a new name moves. Class, race and sex of 0 or nil keep what is stored.
+local function upsert(guid, name, realm, class, race, sex)
+  local saved = cache()
+  if not saved then return end
+  local full = fullName(name, realm)
+  local previous = saved.names[full]
+  if previous and previous ~= guid then saved.entries[previous] = nil end
+  local record = saved.entries[guid] or {}
+  if record.name and fullName(record.name, record.realm) ~= full then
+    saved.names[fullName(record.name, record.realm)] = nil
+  end
+  record.name, record.realm = name, realm ~= '' and realm or nil
+  if class then record.class = class end
+  if race then record.race = race end
+  if sex and sex ~= 0 then record.sex = sex end
+  saved.entries[guid], saved.names[full] = record, guid
+end
+-- ChrClasses.dbc's tokens; any other is no class.
+local CLASSES = { WARRIOR = true, PALADIN = true, HUNTER = true, ROGUE = true, PRIEST = true,
+  SHAMAN = true, MAGE = true, WARLOCK = true, DRUID = true }
+local function classOf(token)
+  if type(token) ~= 'string' then return end
+  token = string.upper(token)
+  if CLASSES[token] then return token end
+end
+-- `RememberPlayer(guid, name, classToken [, raceToken [, sex]])`: false when the cache is off or
+-- the GUID or name is not valid; `name` is "Name" or "Name-Realm".
+function C_PlayerCache.RememberPlayer(guid, name, class, race, sex)
+  if not C_PlayerCache.IsEnabled() then return false end
+  if not isString(guid) or not isString(name) or not isString(class) then
+    error('Usage: C_PlayerCache.RememberPlayer(guid, name, classToken [, raceToken [, sex]])', 0)
+  end
+  local key = canonical(tostring(guid))
+  if not key then return false end
+  name = tostring(name)
+  local _, _, bare, realm = string.find(name, '^([^-]*)%-?(.*)$')
+  if bare == '' then return false end
+  local info = isString(race) and raceInfo(tostring(race))
+  local n = tonumber(sex)
+  upsert(key, sanitized(bare), sanitized(realm), classOf(tostring(class)),
+    info and info.clientFileString, n and n >= 0 and n <= 1 and math.floor(n) or 0)
+  return true
+end
+-- Every name-query reply of this session: the engine's name cache. With the persistent cache on,
+-- each reply is kept there too.
+local seen = {}
 function bridge.nameReply(guid, name, class, raceID, sex)
   local race = C_CreatureInfo and C_CreatureInfo.GetRaceInfo(raceID)
   local key = canonical(guid)
-  if key and type(name) == 'string' and name ~= '' then
-    seen[key] = { name = name, class = type(class) == 'string' and class:upper() or nil,
-      race = race and race.clientFileString, sex = sex }
-  end
-  return remember(guid, name, class, race and race.clientFileString, sex, true)
+  if not key or type(name) ~= 'string' or name == '' then return false end
+  class = classOf(class)
+  local known = seen[key] or {}
+  known.name = name
+  if class then known.class = class end
+  if race then known.race = race.clientFileString end
+  if sex then known.sex = sex end
+  seen[key] = known
+  -- The engine's record holds what the server sent, a male's 0 too.
+  if not C_PlayerCache.IsEnabled() then return false end
+  upsert(key, sanitized(name), '', class, race and race.clientFileString, sex)
+  local saved = cache()
+  if saved and saved.entries[key] and sex == 0 then saved.entries[key].sex = 0 end
+  return true
 end
-local function record(guid)
-  local key = canonical(guid)
-  if not key then return end
+-- The engine's record first, then the persistent one.
+local function record(key)
   if seen[key] then return seen[key] end
   if C_PlayerCache.IsEnabled() then
     local saved = cache()
     return saved and saved.entries[key]
   end
 end
--- A visible unit answers first, then the friends list, then name-query replies.
+-- A visible unit answers first, then the friends list, then the name caches.
+-- Deviation: a player the client does not know is not asked for (the DLL sends a name query on a
+-- miss, so a later call finds it).
 function UnitNameFromGUID(guid)
-  local key = canonical(guid)
+  if not isString(guid) then error('Usage: UnitNameFromGUID("0x...")', 0) end
+  local key = canonical(tostring(guid))
   if not key then return end
   local name = UnitExists(key) and UnitName(key)
-  if name then return name, '' end
+  if name and name ~= UNKNOWNOBJECT and name ~= 'Unknown Being' then return name, '' end
   for index = 1, GetNumFriends() do
-    local info = friend(index)
-    if info and info.guid == key then return info.name, '' end
+    local friendName = GetFriendInfo(index)
+    if friendName and bridge.guid(friendName) == key then return friendName, '' end
   end
   local known = record(key)
-  if known then return known.name, '' end
+  if known then return known.name, known.realm or '' end
+end
+-- Class, race, sex (2 male, 3 female), name and realm from the name caches; a part no record
+-- holds is "".
+local function playerInfo(key)
+  local known = record(key)
+  if not known then
+    if UnitExists(key) and UnitIsPlayer(key) then
+      local class, token = UnitClass(key)
+      local race, raceToken = UnitRace(key)
+      return class or '', token or '', race or '', raceToken or '', UnitSex(key), UnitName(key), ''
+    end
+    return
+  end
+  local race = known.race and raceInfo(known.race)
+  return (LOCALIZED_CLASS_NAMES_MALE or {})[known.class or ''] or '', known.class or '',
+    race and race.raceName or '', known.race or '', (known.sex or 0) + 2, known.name,
+    known.realm or ''
 end
 function GetPlayerInfoByGUID(guid)
-  local key = canonical(guid)
-  if not key then return end
-  if UnitExists(key) and UnitIsPlayer(key) then
-    local class, classToken = UnitClass(key)
-    local race, raceToken = UnitRace(key)
-    return class, classToken, race, raceToken, UnitSex(key), UnitName(key), ''
-  end
-  local known = record(key)
-  if not known then return end
-  local race = known.race and raceInfo(known.race)
-  return (LOCALIZED_CLASS_NAMES_MALE or {})[known.class], known.class,
-    race and race.raceName, known.race, (known.sex or 0) + 2, known.name, ''
+  if not isString(guid) then error('Usage: GetPlayerInfoByGUID("0x...")', 0) end
+  local key = canonical(tostring(guid))
+  if key then return playerInfo(key) end
 end
+-- By name: the friends list, the session's names (without case), then the persistent cache (the
+-- name as stored); the GUID comes eighth.
 function C_PlayerCache.GetPlayerInfoByName(name)
-  if not C_PlayerCache.IsEnabled() then return end
-  local saved = cache()
-  local guid = saved and saved.names[name]
-  local record = guid and saved.entries[guid]
-  if not record then return end
-  local race = record.race and raceInfo(record.race)
-  return (LOCALIZED_CLASS_NAMES_MALE or {})[record.class], record.class,
-    race and race.raceName, record.race, (record.sex or 0) + 2, record.name, '', guid
+  if not isString(name) then return end
+  name = tostring(name)
+  if name == '' then return end
+  local lower, key = string.lower(name), nil
+  if not string.find(name, '-', 1, true) then key = bridge.guid(name) end
+  if not key then
+    for guid, known in pairs(seen) do
+      if string.lower(known.name) == lower then key = guid; break end
+    end
+  end
+  if not key and C_PlayerCache.IsEnabled() then
+    local saved = cache()
+    key = saved and saved.names[name]
+  end
+  if not key then return end
+  local a, b, c, d, e, f, g = playerInfo(key)
+  if a then return a, b, c, d, e, f, g, key end
 end

@@ -327,7 +327,11 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     let callbacks = super::pfui_host::event_callbacks::listened(lua, event);
     #[cfg(not(feature = "pfui"))]
     let callbacks = false;
-    if at.is_none() && guid_unit.is_none() && !callbacks {
+    #[cfg(feature = "pfui")]
+    let after = super::pfui_host::has_after_walk(lua, event);
+    #[cfg(not(feature = "pfui"))]
+    let after = false;
+    if at.is_none() && guid_unit.is_none() && !callbacks && !after {
         return;
     }
     if super::host::holding(lua) {
@@ -365,8 +369,13 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     if callbacks {
         super::pfui_host::event_callbacks::dispatch(lua, event, &args);
     }
+    // A ClassicAPI client's pass that follows this walk ([`super::pfui_host::set_after_walk`]).
+    #[cfg(feature = "pfui")]
+    if after {
+        super::pfui_host::after_walk(lua, event);
+    }
     #[cfg(not(feature = "pfui"))]
-    let _ = (guid_unit, callbacks);
+    let _ = (guid_unit, callbacks, after);
     if let Some(saved) = saved {
         let _ = globals.set("event", saved);
     }
@@ -436,6 +445,7 @@ impl super::UiScript {
     fn advance_clock_and_events(&mut self, elapsed: f32) {
         self.model_mut().nameplates.begin_update();
         self.model_mut().now += f64::from(elapsed);
+        self.model_mut().tick_elapsed = elapsed;
         let pending = std::mem::take(&mut self.model_mut().pending_events);
         for (event, args) in pending {
             self.fire_event(&event, args);

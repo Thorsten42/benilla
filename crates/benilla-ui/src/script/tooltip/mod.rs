@@ -358,6 +358,30 @@ pub(in crate::script) fn set_owner_core(
     }
 }
 
+/// ClassicAPI's `SetAnchorType` (`tooltip/Layout.cpp`): the second half of `SetOwner`. The
+/// offsets are stored always; the mode only while the tooltip has an owner, an unknown name being
+/// `ANCHOR_LEFT`; then the anchor apply with its clear, which returns at once without an owner.
+#[cfg(feature = "pfui")]
+pub(in crate::script) fn set_anchor_type(
+    lua: &Lua,
+    h: FrameHandle,
+    anchor: Option<TooltipAnchor>,
+    x: f32,
+    y: f32,
+) {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let Ok(t) = tip_mut(&mut model, h) else {
+        return;
+    };
+    t.owner_offset = (x, y);
+    let Some(owner) = t.owner else {
+        return;
+    };
+    t.anchor = anchor.unwrap_or(TooltipAnchor::Left);
+    let anchor = t.anchor;
+    apply_anchor(&mut model, h, owner, anchor, x, y, true);
+}
+
 /// The anchor apply (`0x52fe90`): `ANCHOR_PRESERVE` returns first (`0x52fead`); every other mode
 /// clears all points (`0x767ed0` at `0x52fec2`) but `ANCHOR_NONE` without `clear`: the sizer
 /// passes 0 (`0x530a45`), the SetOwner core 1 (`0x53002d`); modes 0..5 then set one point
@@ -592,6 +616,8 @@ pub(super) fn append_line(
 mod size;
 mod verbs;
 pub(in crate::script) use size::{size_owed, size_tooltip};
+#[cfg(feature = "pfui")]
+pub(in crate::script) use verbs::anchor_by_name;
 pub(super) use verbs::install;
 
 /// `ANCHOR_CURSOR` (mode 6), re-anchored every frame by the update override `0x530b20`: one

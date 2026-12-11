@@ -418,3 +418,99 @@ fn cancel_unit_buff_cancels_the_players_indexed_aura_through_the_dlls_gate() {
         .unwrap();
     assert_eq!(script.take_cancel_aura_requests(), vec![1126, 4]);
 }
+
+/// ClassicAPI's `C_LossOfControl` over the player's debuffs (`lossofcontrol/Info.cpp`): one entry
+/// per control-loss effect, its type by the effect's aura type and its text by the effect's
+/// mechanic, else the spell's; a full-screen effect goes before one that is not, and an aura that
+/// leaves takes its entry with it.
+#[test]
+fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
+    use std::collections::BTreeMap;
+    let mut script = fixture();
+    let control = |name: &str, aura: f64, effect_mechanic: f64, mechanic: u32| {
+        let mut effects = vec![BTreeMap::new(); 3];
+        effects[0].insert("effect", 6.0);
+        effects[0].insert("auraName", aura);
+        effects[0].insert("mechanic", effect_mechanic);
+        crate::spell::Spell {
+            name: name.into(),
+            rank: String::new(),
+            icon: Some(format!("Interface\\Icons\\{name}")),
+            dispel: 0,
+            attributes: 0,
+            reagents: Vec::new(),
+            effects,
+            cast_time: 0,
+            min_range: 0.0,
+            max_range: 0.0,
+            cost: 0,
+            power_type: 0,
+            funnel: false,
+            swing: None,
+            school: 0,
+            mechanic,
+            prevention_type: 0,
+        }
+    };
+    crate::spell::Catalog(BTreeMap::from([
+        (100, control("Hammer", 12.0, 12.0, 0)),
+        (101, control("Roots", 26.0, 0.0, 7)),
+        (102, control("Shout", 0.0, 0.0, 0)),
+    ]))
+    .install(script.lua())
+    .unwrap();
+    script
+        .run(
+            r#"
+        seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("LOSS_OF_CONTROL_ADDED")
+        f:RegisterEvent("LOSS_OF_CONTROL_UPDATE")
+        f:SetScript("OnEvent", function() table.insert(seen, event .. ":" .. tostring(arg2)) end)
+        "#,
+        )
+        .unwrap();
+    let mut stun = aura(17, 100, false, true);
+    stun.state.duration = 10.0;
+    stun.state.expiration_time = 1000.0;
+    feed_sourced(
+        script.lua(),
+        3,
+        vec![
+            aura(16, 101, false, false),
+            stun.clone(),
+            aura(18, 102, false, false),
+        ],
+    );
+    script.tick(0.1);
+    script
+        .run(
+            r#"
+        assert(C_LossOfControl.GetActiveLossOfControlDataCount() == 2)
+        local first, second = C_LossOfControl.GetActiveLossOfControlData(1),
+          C_LossOfControl.GetActiveLossOfControlData(2)
+        assert(first.locType == "STUN" and first.spellID == 100, first.locType)
+        assert(first.displayText == "LOSS_OF_CONTROL_DISPLAY_STUN" and first.priority == 5)
+        assert(first.displayType == 2 and first.iconTexture == "Interface\\Icons\\Hammer")
+        assert(first.duration == 10 and first.startTime == 990 and first.auraInstanceID)
+        assert(second.locType == "ROOT" and second.displayType == 0 and second.priority == 1)
+        assert(second.displayText == "LOSS_OF_CONTROL_DISPLAY_ROOT", second.displayText)
+        assert(second.startTime == nil and second.lockoutSchool == 0)
+        assert(table.concat(seen, ",") == "LOSS_OF_CONTROL_ADDED:1,LOSS_OF_CONTROL_ADDED:1,"
+          .. "LOSS_OF_CONTROL_UPDATE:nil", table.concat(seen, ","))
+        seen = {}
+        "#,
+        )
+        .unwrap();
+    feed_sourced(script.lua(), 3, vec![stun]);
+    script.tick(0.1);
+    script
+        .run(
+            r#"
+        assert(C_LossOfControl.GetActiveLossOfControlDataCount() == 1)
+        assert(C_LossOfControl.GetActiveLossOfControlData(1).locType == "STUN")
+        assert(table.concat(seen, ",") == "LOSS_OF_CONTROL_UPDATE:nil", table.concat(seen, ","))
+        "#,
+        )
+        .unwrap();
+}

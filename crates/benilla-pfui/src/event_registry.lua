@@ -1,4 +1,5 @@
 -- A VM-owned bridge from real frame events to the callback registry.
+-- Follows ClassicAPI's addon `Util/GlobalCallbackRegistry.lua` (no DLL file).
 EventRegistry = CreateFromMixins(CallbackRegistryMixin)
 EventRegistry:OnLoad()
 EventRegistry:SetUndefinedEventsAllowed(true)

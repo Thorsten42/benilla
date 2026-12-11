@@ -1,6 +1,7 @@
 //! A school lockout for `C_LossOfControl`: the server interrupts a cast by prohibiting its school
 //! (`Player::ProhibitSpellSchool`), which sends one `SMSG_SPELL_COOLDOWN` for the player listing
-//! every known spell of that school at one duration. A normal cooldown lists one spell.
+//! every known spell of that school at one duration. A normal cooldown lists one spell. Follows
+//! ClassicAPI's `lossofcontrol/Info.cpp`.
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -47,19 +48,18 @@ fn feed(
         let Some(&(_, ms)) = cooldowns.first() else {
             continue;
         };
-        let school = |id: u32| {
+        // ClassicAPI's `CooldownSub` (`lossofcontrol/Info.cpp`): two or more spells at one
+        // duration; the school is the first listed spell's that has a record.
+        let uniform = ms > 0 && cooldowns.iter().all(|&(_, d)| d == ms);
+        let school = cooldowns.iter().find_map(|&(id, _)| {
             spells
                 .as_ref()
                 .and_then(|s| s.catalog.get(id))
                 .map(|d| d.school)
-        };
-        let first = school(cooldowns[0].0);
-        let uniform = ms > 0
-            && cooldowns
-                .iter()
-                .all(|&(id, d)| d == ms && school(id) == first && first.is_some());
-        if let (true, Some(school)) = (uniform, first) {
-            benilla_pfui::school_lockout(script.lua(), 1 << school.min(6), f64::from(ms) / 1000.0);
+                .filter(|s| *s < 7)
+        });
+        if let (true, Some(school)) = (uniform, school) {
+            benilla_pfui::school_lockout(script.lua(), school, f64::from(ms) / 1000.0);
         }
     }
 }

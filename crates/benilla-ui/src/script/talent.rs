@@ -217,6 +217,7 @@ pub(crate) fn talent_at(lua: &Lua, model: &Model, tab: usize, index: usize) -> O
 }
 
 /// A 1-based tab's talents now, in order: the host's, else the VM's copy.
+#[cfg(feature = "pfui")]
 pub(crate) fn tab_talents(lua: &Lua, model: &Model, tab: usize) -> Vec<TalentView> {
     let count = tab.checked_sub(1).map_or(0, |t| {
         ask(lua, &TalentCount(t))
