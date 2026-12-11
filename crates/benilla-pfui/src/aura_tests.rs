@@ -92,10 +92,13 @@ fn crowd_control_filters_cover_indexed_and_buffered_queries_including_overflow_a
         assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HARMFUL|!PLAYER|CROWD_CONTROL').spellId==2)
         assert(C_UnitAuras.GetAuraDataByIndex('target',1,'helpful|!crowd_control').spellId==4)
         assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|CROWD_CONTROL')==nil)
+        -- GetAuraSlots takes the same one range; its token is the 1-based ordinal to resume at.
         local slots={}
-        local token,count=C_UnitAuras.GetAuraSlots('target','CROWD_CONTROL',1,nil,slots)
+        assert(select('#',C_UnitAuras.GetAuraSlots('target','CROWD_CONTROL'))==1)
+        local token,count=C_UnitAuras.GetAuraSlots('target','HARMFUL|CROWD_CONTROL',1,nil,slots)
+        assert(token==2)
         assert(token~=nil and count==1 and slots[1]==32)
-        token,count=C_UnitAuras.GetAuraSlots('target','CROWD_CONTROL',1,token,slots)
+        token,count=C_UnitAuras.GetAuraSlots('target','HARMFUL|CROWD_CONTROL',1,token,slots)
         assert(token==nil and count==1 and slots[1]==5)
         assert(C_UnitAuras.UnitAuraBySlot('target',slots[1])=='Aura2')
         assert(C_UnitAuras.GetAuraDataBySlot('target',slots[1]).isHarmful)
