@@ -377,7 +377,7 @@ fn on_swing_replacement_and_cancellation_do_not_replace_the_normal_lane() {
     app.insert_resource(crate::spell::PendingCast::default());
     run(&mut app, "");
     assert_eq!(cast_packets(&rx), vec![OTHER]);
-    app.world().non_send_resource::<UiScript>().run("assert(rows[1][1]==2 and rows[2][1]==0 and rows[3][1]==1 and rows[4][1]==0 and rows[6][1]==1)").unwrap();
+    app.world().non_send_resource::<UiScript>().run("assert(rows[1][1]==2 and rows[2][1]==0 and rows[3][1]==0 and rows[4][1]==3 and rows[5][1]==1)").unwrap();
     casting(&app, Some(300.0));
     run(&mut app, "QueueSpellByName('Heal2050')");
     casting(&app, None);
