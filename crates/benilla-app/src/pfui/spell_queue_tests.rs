@@ -214,6 +214,39 @@ fn queued_scripts_wait_for_the_real_gcd_without_a_cast_bar() {
         .unwrap();
 }
 
+/// Nampower's `InSpellQueueWindow` reads the cast left before the GCD: a cast 100 ms from its end
+/// under a GCD 1.5 s long is inside a 500 ms window, and a fractional priority is truncated.
+#[test]
+fn a_queued_script_reads_the_cast_left_before_the_gcd() {
+    let (mut app, _) = fixture();
+    let def = benilla_formats::SpellDisplay {
+        start_recovery_category: 133,
+        start_recovery_ms: 1500,
+        ..Default::default()
+    };
+    app.world_mut()
+        .resource_mut::<crate::spell::Cooldowns>()
+        .start_gcd(
+            HEAL,
+            &def,
+            Instant::now(),
+            &crate::spell::SpellModifiers::default(),
+        );
+    casting(&app, Some(100.0));
+    run(
+        &mut app,
+        "count=0;SetCVar('NP_SpellQueueWindowMs',500);QueueScript('count=1',2.7)",
+    );
+    run(&mut app, "assert(count==0)");
+    casting(&app, None);
+    app.insert_resource(crate::spell::Cooldowns::default());
+    run(&mut app, "");
+    app.world()
+        .non_send_resource::<UiScript>()
+        .run("assert(count==1)")
+        .unwrap();
+}
+
 #[test]
 fn non_gcd_queue_has_priority_and_spaces_sends_without_replacing_the_normal_queue() {
     let (mut app, rx) = fixture();

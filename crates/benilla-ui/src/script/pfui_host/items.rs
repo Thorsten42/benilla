@@ -105,6 +105,21 @@ pub struct Instance {
     pub bound: bool,
 }
 
+/// The item ID of a carried item named `name`, any case (Nampower's `FindPlayerItem(0, name)`):
+/// worn, in the bags, the bank or the keyring.
+pub fn carried_id_by_name(lua: &Lua, name: &str) -> Option<u32> {
+    let extras = lua.app_data_ref::<Extras>()?;
+    extras
+        .instances
+        .values()
+        .find(|item| {
+            item.name
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(name))
+        })
+        .map(|item| item.item_id)
+}
+
 /// Publish wire-only metadata before the stock template-arrival event.
 pub fn set_metadata(lua: &Lua, id: u32, level: u32, family: u32) {
     if let Some(mut extras) = lua.app_data_mut::<Extras>() {
