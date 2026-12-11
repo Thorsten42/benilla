@@ -3774,6 +3774,11 @@ fn string_icon_macros_use_the_stock_table_and_persistence_edges() {
         assert(icon=='Interface\\Icons\\INV_Sword_26' and body=='/bow')
         assert(C_Macro.EditMacro(99)==nil)
         assert(C_Macro.EditMacro('Missing')==nil)
+        assert(not pcall(C_Macro.EditMacro, {}) and not pcall(C_Macro.CreateMacro, nil))
+        -- An edit keeps the macro's local flag.
+        assert(CreateMacro('Local',1,'/sit',1)==2 and select(4, GetMacroInfo(2)))
+        assert(C_Macro.EditMacro(2, nil, nil, '/stand')==2 and select(4, GetMacroInfo(2)))
+        DeleteMacro(2)
         -- The numeric-index ABI remains separate, using only the actual chooser list.
         assert(CreateMacro('Stock',1,'/dance')==2)
         local _, stockIcon=GetMacroInfo(2)
@@ -3793,7 +3798,7 @@ fn string_icon_macros_use_the_stock_table_and_persistence_edges() {
         script.macros().saved(true)[0].texture.as_deref(),
         Some("Interface\\Icons\\INV_Potion_51")
     );
-    assert_eq!(script.macros_generation(), 21);
+    assert_eq!(script.macros_generation(), 24);
 }
 
 #[test]
