@@ -11,10 +11,9 @@ pub(crate) mod flag {
     pub(crate) const UNIT: u32 = 0x1;
     pub(crate) const PLAYER: u32 = 0x2;
     pub(crate) const GAME_OBJECT: u32 = 0x4;
-    // Deviation: party and raid membership are not classified yet; nothing sets these.
-    #[allow(dead_code)]
+    /// A living player in the party (set with [`RAID`]).
     pub(crate) const PARTY: u32 = 0x8;
-    #[allow(dead_code)]
+    /// A living player in the party or the raid.
     pub(crate) const RAID: u32 = 0x10;
     pub(crate) const DEAD: u32 = 0x20;
     pub(crate) const ENEMY: u32 = 0x40;
@@ -145,6 +144,8 @@ pub(crate) struct Candidate {
     /// `UNIT_FIELD_BOUNDINGRADIUS`, 0 for a game object.
     pub(crate) reach: f32,
     /// An enemy unit casting or channeling (the tab score's term).
+    // Deviation: the tab order is not built (Tab runs stock 1.12's cycling, phase E1), so nothing
+    // sets this and the tab score goes unread.
     pub(crate) casting: bool,
     /// An enemy whose target is the player, inside its own melee reach of the player.
     pub(crate) hits_me: bool,
