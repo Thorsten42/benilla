@@ -161,6 +161,91 @@ pub(super) fn resolve(lua: &Lua, token: &str) -> Option<Option<u64>> {
     Some(guid)
 }
 
+/// What the feed last saw of the focus unit (`unit/Focus.cpp`'s watch): `Unseen` right after a
+/// change (its state is accepted as is), `Gone` while a kept group member or pet is out of view
+/// (its return counts as a fresh arrival), `Seen` with the last dead and unselectable state.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Watch {
+    #[default]
+    Unseen,
+    Seen,
+    Gone,
+}
+
+#[derive(Default)]
+struct FocusWatch {
+    watch: Watch,
+    was_dead: bool,
+    was_unselectable: bool,
+}
+
+/// `UNIT_FLAG_NOT_SELECTABLE`.
+const NOT_SELECTABLE: u32 = 0x0200_0000;
+
+/// Whether `guid` is the player, the pet, a party or raid member or one of their pets: the engine's
+/// rule for keeping a unit that left the object table (`FUN_UNIT_IS_GROUP_MEMBER_OR_PET`).
+fn group_member_or_pet(model: &Model, guid: u64) -> bool {
+    let g = &model.unit_guids;
+    guid == g.player
+        || guid == g.pet
+        || g.party.contains(&guid)
+        || g.party_pets.contains(&guid)
+        || g.raid.contains(&guid)
+        || g.raid_pets.contains(&guid)
+}
+
+/// ClassicAPI's world-tick focus watch, 4.3.4's rules: the focus drops when its unit leaves the
+/// object table and is no group member or pet, when it dies while not friendly to the player, or
+/// when it turns unselectable; a unit already dead or unselectable when focused stays.
+fn watch_focus(lua: &Lua) {
+    let drop = {
+        let Some(metadata) = lua.app_data_ref::<Metadata>() else {
+            return;
+        };
+        let Some(guid) = metadata.focus else {
+            return;
+        };
+        // A focus kept over a reload waits for the first feed before it can be missed.
+        if metadata.restored_focus_pending && metadata.states.is_empty() {
+            return;
+        }
+        let Some(mut watch) = lua.app_data_mut::<FocusWatch>() else {
+            return;
+        };
+        match metadata.states.get(&guid).filter(|state| state.has_object) {
+            None => {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                if group_member_or_pet(&model, guid) {
+                    watch.watch = Watch::Gone;
+                    false
+                } else {
+                    true
+                }
+            }
+            Some(state) => {
+                let dead = state.dead;
+                let unselectable = state.flags & NOT_SELECTABLE != 0;
+                let arrived = watch.watch == Watch::Gone;
+                let was_dead = !arrived && watch.was_dead;
+                let was_unselectable = !arrived && watch.was_unselectable;
+                // `Script_UnitIsFriend`'s reaction above 3, stored here one higher.
+                let friendly = state.player_reaction >= 5;
+                let drop = watch.watch != Watch::Unseen
+                    && ((dead && !was_dead && !friendly) || (unselectable && !was_unselectable));
+                if !drop {
+                    watch.watch = Watch::Seen;
+                    watch.was_dead = dead;
+                    watch.was_unselectable = unselectable;
+                }
+                drop
+            }
+        }
+    };
+    if drop {
+        focus(lua, None);
+    }
+}
+
 pub(super) fn focus(lua: &Lua, guid: Option<u64>) {
     let changed = {
         let mut metadata = lua.app_data_mut::<Metadata>().expect("unit metadata");
@@ -169,6 +254,11 @@ pub(super) fn focus(lua: &Lua, guid: Option<u64>) {
         metadata.restored_focus_pending = false;
         changed
     };
+    if changed {
+        if let Some(mut watch) = lua.app_data_mut::<FocusWatch>() {
+            *watch = FocusWatch::default();
+        }
+    }
     if let Some(memory) = lua.app_data_ref::<FocusMemory>() {
         memory.set(guid);
     }
@@ -206,6 +296,7 @@ pub(super) fn feed_states(lua: &Lua, states: impl IntoIterator<Item = (u64, Unit
     }
     events::dispatch(lua, before, events::snapshot(lua));
     events::guid_dispatch(lua, guids_before, events::guid_snapshot(lua));
+    watch_focus(lua);
 }
 
 pub(super) fn announce_restore(lua: &Lua) {
@@ -368,6 +459,7 @@ pub(super) fn call(lua: &Lua, original: &Function, args: MultiValue) -> mlua::Re
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(FocusWatch::default());
     let globals = lua.globals();
     for name in [
         "UnitExists",
@@ -458,7 +550,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     }
     globals.set(
         "FocusUnit",
-        lua.create_function(|lua, token: Option<String>| {
+        lua.create_function(|lua, token: Value| {
+            // `lua_isstring` (a number too), else "target", as `/focus` does.
+            let token = match &token {
+                Value::String(s) => Some(s.to_string_lossy()),
+                Value::Integer(_) | Value::Number(_) => {
+                    lua.coerce_string(token)?.map(|s| s.to_string_lossy())
+                }
+                _ => None,
+            };
             let guid = super::super::auras::unit_guid(lua, token.as_deref().unwrap_or("target"))
                 .filter(|guid| state(lua, *guid).is_some_and(|state| state.exists));
             focus(lua, guid);
