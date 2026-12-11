@@ -124,6 +124,47 @@ pub struct AddOnInfo {
     /// The files live in the patch chain, not the AddOns folder: Blizzard's twelve LoadOnDemand
     /// addons, read at `Interface/AddOns/<Name>/<file>` and loaded as a player's addon is.
     pub chain: bool,
+    /// A ClassicAPI client's load gate (`addons/LoadGate.cpp`): the 3.80.2 reason its TOC's
+    /// `## AllowLoad:` / `## AllowLoadGameType:` lines refuse a real load with
+    /// ([`WRONG_ACTIVE_INTERFACE`], [`WRONG_GAME_TYPE`]); `None` for a stock client.
+    pub load_gate: Option<&'static str>,
+}
+
+/// [`AddOnInfo::load_gate`]'s reasons.
+pub const WRONG_ACTIVE_INTERFACE: &str = "WRONG_ACTIVE_INTERFACE";
+pub const WRONG_GAME_TYPE: &str = "WRONG_GAME_TYPE";
+
+/// ClassicAPI's gate on a real load (`CanLoadForLoad`, `CanLoadForDependency`): the row's own
+/// reason before the engine's checks, else the first required dependency's (deepest first,
+/// rendered `DEP_<reason>`) as the check's recursion meets it. Only the walk and `LoadAddOn`
+/// ask; the list and the info verbs read the engine's verdict alone.
+fn load_gate(model: &Model, i: usize, visiting: &mut Vec<usize>) -> Option<Verdict> {
+    let row = &model.addons[i];
+    if let Some(reason) = row.load_gate {
+        return Some(Verdict::Refused {
+            reason: Some(reason),
+            dep: None,
+        });
+    }
+    if visiting.contains(&i) {
+        return None;
+    }
+    visiting.push(i);
+    let found = row.dependencies.iter().find_map(|dep| {
+        let d = by_name(model, dep)?;
+        if model.addons[d].loaded {
+            return None;
+        }
+        match load_gate(model, d, visiting)? {
+            Verdict::Refused { reason, dep } => Some(Verdict::Refused {
+                reason: None,
+                dep: reason.or(dep),
+            }),
+            Verdict::Loadable => None,
+        }
+    });
+    visiting.pop();
+    found
 }
 
 /// Each verb's `Usage:` string as the reference's `.data` holds it; an error handler prints it.
@@ -189,8 +230,12 @@ fn rebuild_index(model: &mut Model) {
     apply_reply(&mut model.addons, &reply);
     model.addon_reply = Some(reply);
     let mut index: Vec<usize> = (0..model.addons.len())
-        // tortoise: a pinned row is never listed either.
-        .filter(|&i| !model.addons[i].hidden && !model.addons[i].pinned)
+        // tortoise: a pinned row is never listed either. A ClassicAPI client hides a row whose
+        // game types leave this client out, unless it claims `## Secure` (`ApplyListFilter`).
+        .filter(|&i| {
+            let a = &model.addons[i];
+            !a.hidden && !a.pinned && !(a.load_gate == Some(WRONG_GAME_TYPE) && !a.claims_secure)
+        })
         .collect();
     let title = |i: usize| {
         let a = &model.addons[i];
@@ -536,7 +581,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // leaves `UNKNOWN_ERROR` (`0x842ebc`), and an addon with no files to read is `MISSING`.
             let reason = {
                 let model = lua.app_data_ref::<Model>().expect("model");
-                match verdict(&model, i).token() {
+                let gate = load_gate(&model, i, &mut Vec::new());
+                match gate.unwrap_or_else(|| verdict(&model, i)).token() {
                     Some(reason) => reason,
                     None if !host.available(i) => "MISSING".to_owned(),
                     None => "UNKNOWN_ERROR".to_owned(),
@@ -600,7 +646,9 @@ pub(super) fn load_row(
         if a.loaded {
             return true;
         }
-        match can_load(&gate_rows(&model), i, demand, version_check) {
+        let verdict = load_gate(&model, i, &mut Vec::new())
+            .unwrap_or_else(|| can_load(&gate_rows(&model), i, demand, version_check));
+        match verdict {
             Verdict::Loadable => {}
             Verdict::Refused {
                 reason: Some(reason),
@@ -1043,6 +1091,19 @@ impl super::UiScript {
         version_check: bool,
     ) -> bool {
         load_row(self.lua(), host, i, demand, version_check)
+    }
+
+    /// Mark addon `name` LoadOnDemand: ClassicAPI's load pass does so for an addon one of whose
+    /// `## LoadManagers` loaded (`addons/LoadManagers.cpp`, `MarkLoadOnDemand`).
+    pub fn set_addon_load_on_demand(&self, name: &str) {
+        let mut model = self.lua().app_data_mut::<Model>().expect("model");
+        if let Some(a) = model
+            .addons
+            .iter_mut()
+            .find(|a| a.name.eq_ignore_ascii_case(name))
+        {
+            a.load_on_demand = true;
+        }
     }
 
     /// Run one addon's saved-variables files at the startup walk's position, as `LoadAddOn` does.

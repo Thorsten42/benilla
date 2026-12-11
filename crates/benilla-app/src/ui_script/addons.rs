@@ -471,8 +471,18 @@ fn discover_in(root: &Path) -> Vec<Addon> {
             // A folder with no `<Name>.toc` is not an addon; the reference skips it silently too.
             // A ClassicAPI client's flavor TOC wins, and makes the folder an addon on its own.
             #[cfg(feature = "pfui")]
-            let text =
-                crate::pfui::toc::manifest(&dir, &name).or_else(|| manifest_in(&dir, &name))?;
+            let text = {
+                let text =
+                    crate::pfui::toc::manifest(&dir, &name).or_else(|| manifest_in(&dir, &name))?;
+                // ClassicAPI's rewrite of every addon TOC it reads; an `## OnlyBetaAndPTR` addon's
+                // TOC does not exist on a live client, so the folder never registers.
+                let (text, info) = crate::pfui::toc::rebuild(&text, super::client_locale().name());
+                if info.only_beta_and_ptr {
+                    info!("ui_script: {name} is OnlyBetaAndPTR — not registered");
+                    return None;
+                }
+                text
+            };
             #[cfg(not(feature = "pfui"))]
             let text = manifest_in(&dir, &name)?;
             Some(Addon {
@@ -622,6 +632,10 @@ pub(crate) fn info_from_toc(name: &str, toc: &Toc, chain: bool) -> benilla_ui::s
         #[cfg(not(feature = "pfui"))]
         interface: toc.interface_version(),
         chain,
+        #[cfg(feature = "pfui")]
+        load_gate: crate::pfui::toc::load_gate(toc),
+        #[cfg(not(feature = "pfui"))]
+        load_gate: None,
     }
 }
 
@@ -876,6 +890,26 @@ pub(super) fn load_third_party(
         // Re-armed per addon, so one runaway cannot fail every addon after it; a dependency
         // chain loads under its dependent's arming, as in the harness's survey.
         script.set_instruction_budget(LOAD_INSTRUCTION_BUDGET);
+        // ClassicAPI's `## LoadManagers` (`addons/LoadManagers.cpp`, `LoadPassLoad`): the first
+        // manager that loads takes the addon over, which becomes LoadOnDemand and waits.
+        #[cfg(feature = "pfui")]
+        {
+            let managers = crate::pfui::toc::toc_info(&addon.toc).managers;
+            let managed = managers.iter().any(|manager| {
+                addons
+                    .iter()
+                    .position(|a| a.name.eq_ignore_ascii_case(manager))
+                    .is_some_and(|m| state.load(m))
+            });
+            if managed {
+                script.set_addon_load_on_demand(&addon.name);
+                info!(
+                    "ui_script: {} is managed by a loaded addon — LoadOnDemand",
+                    addon.name
+                );
+                continue;
+            }
+        }
         state.load(i);
         let spent = script.instructions_used();
         if spent > 1_000_000 {
