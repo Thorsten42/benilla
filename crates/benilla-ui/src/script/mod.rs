@@ -245,7 +245,10 @@ pub use action::{
     ActionCountNow, ActionSlot, ActionState, ActionStateNow, ActionTextureNow, ActionUsableNow,
     ActionUse, CastView, CastViewNow, OpenProfessions, Profession, WearsItem,
 };
-pub use addon::{addon_load_context, AddOnInfo, AddonLoad, AddonReply, AddonSecurity};
+pub use addon::{
+    addon_load_context, AddOnInfo, AddonLoad, AddonReply, AddonSecurity, WRONG_ACTIVE_INTERFACE,
+    WRONG_GAME_TYPE,
+};
 pub use addon_enable::{AddonStateFiles, EnableHash, EnableStore};
 pub use addon_message::{AddonDistribution, AddonSend};
 pub use auction::{
