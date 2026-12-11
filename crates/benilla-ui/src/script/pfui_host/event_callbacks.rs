@@ -2,6 +2,8 @@
 //! walk, the eight callback events go to the dispatch `benilla-pfui`'s `callbacks.lua` keeps under
 //! [`EVENT_CALLBACKS`], which runs the registered callbacks. The walk runs for these events even
 //! with no frame listening.
+//!
+//! Follows ClassicAPI's `event/Callback.cpp`, `event/MinimapPing.cpp`.
 
 use mlua::Lua;
 
