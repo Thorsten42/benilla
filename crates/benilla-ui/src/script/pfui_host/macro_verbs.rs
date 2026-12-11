@@ -17,7 +17,7 @@ pub fn set_cursor_point(lua: &Lua, point: Option<[f32; 3]>) {
     lua.set_app_data(CursorPoint(point));
 }
 
-fn cursor_point(lua: &Lua) -> Option<[f32; 3]> {
+pub(super) fn cursor_point(lua: &Lua) -> Option<[f32; 3]> {
     lua.app_data_ref::<CursorPoint>().and_then(|point| point.0)
 }
 
@@ -285,15 +285,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     let items: Table = globals.get("C_Item")?;
-    // `C_Item.UseAtUnit(item, unit [, placeGroundSpell])`: the item used at the unit. A
-    // ground-target item keeps its reticle here, whatever the third argument asks.
+    // `C_Item.UseAtUnit(item, unit [, placeGroundSpell])`: the item used at the unit, a
+    // ground-target item placed at its feet unless the third argument is an explicit false, which
+    // leaves its reticle up. False for a non-string unit, a unit naming nobody, or no item.
+    // Deviation: true once the use is handed to the host; the engine's verdict (a refused use, a
+    // unit out of view or one the item's spell will not take) comes after the call.
     items.set(
         "UseAtUnit",
-        lua.create_function(|lua, (item, unit, _place): (Value, Value, Option<Value>)| {
-            let Value::String(unit) = unit else {
+        lua.create_function(|lua, (item, unit, place): (Value, Value, Option<Value>)| {
+            let unit = match &unit {
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => lua
+                    .coerce_string(unit)?
+                    .map(|token| token.to_string_lossy().to_string()),
+                _ => None,
+            };
+            let Some(unit) = unit else {
                 return Ok(false);
             };
-            let Some(target) = unit_guid(lua, &unit.to_string_lossy())? else {
+            let Some(target) = unit_guid(lua, &unit)? else {
                 return Ok(false);
             };
             let Some(guid) = super::items::instance(lua, item)? else {
@@ -301,9 +310,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             submit(
                 lua,
-                ClickAction::Item {
+                ClickAction::ItemAtUnit {
                     guid,
-                    target: Some(target),
+                    unit: target,
+                    place_ground: places_ground(&place.unwrap_or(Value::Nil)),
                 },
             )?;
             Ok(true)
@@ -316,15 +326,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(guid) = super::items::instance(lua, item)? else {
                 return Ok(false);
             };
-            let point = cursor_point(lua);
-            submit(
-                lua,
-                match point {
-                    Some(point) => ClickAction::ItemAtPoint { guid, point },
-                    None => ClickAction::Item { guid, target: None },
-                },
-            )?;
-            Ok(point.is_some())
+            super::items::use_at_cursor(lua, guid, cursor_point(lua))
         })?,
     )?;
     Ok(())

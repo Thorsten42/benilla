@@ -320,3 +320,23 @@ fn an_implicit_target_is_also_retained_across_bind_confirmation() {
     confirm(&mut app);
     assert_eq!(uses(&rx), vec![(255, 23, 1, UseItemTarget::Unit(4))]);
 }
+
+/// A chain naming nobody is no target: the item is still used, and its friendly spell arms the
+/// target cursor as the stock bag click does with nothing selected.
+#[test]
+fn a_target_chain_naming_nobody_still_uses_the_item() {
+    let (mut app, rx) = fixture(false);
+    run(
+        &mut app,
+        "ClearTarget();C_Item.UseItemByName(12345,'target')",
+    );
+    assert!(uses(&rx).is_empty());
+    assert!(app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active());
+    assert_eq!(
+        app.world().resource::<crate::target::Selection>().guid,
+        None
+    );
+}

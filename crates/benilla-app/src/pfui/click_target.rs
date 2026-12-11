@@ -18,6 +18,22 @@ impl CastTargeting<'_, '_> {
         self.pfui_context(guid).map(|_| guid)
     }
 
+    /// The GUID a `target` chain of `hops` names now, held or not (`GuidForToken`); `None` when it
+    /// names nobody: no selection, or a link whose unit is not held or targets nothing.
+    pub(crate) fn pfui_chain_guid(&self, hops: usize) -> Option<u64> {
+        let mut guid = self.selection.guid.filter(|guid| *guid != 0)?;
+        for _ in 0..hops {
+            let entity = *self.index.as_ref()?.0.get(&guid)?;
+            let store = self
+                .stores
+                .get(entity)
+                .ok()
+                .filter(|store| store.is_unit())?;
+            guid = store.0.unit_target().filter(|guid| *guid != 0)?;
+        }
+        Some(guid)
+    }
+
     pub(crate) fn pfui_context(&self, guid: u64) -> Option<CastContext<'_>> {
         let entity = *self.index.as_ref()?.0.get(&guid)?;
         let store = self.stores.get(entity).ok()?;
