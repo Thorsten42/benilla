@@ -8,6 +8,7 @@ use bevy::prelude::*;
 
 pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::InventoryFailure, failure);
+    app.net_handler(SessionEventKind::ItemPushResult, item_push);
     // The moves the Lua asked for, drained with the UI's other asks.
     app.add_systems(Update, drain.in_set(crate::ui_script::UiDrain));
 }
@@ -24,6 +25,19 @@ fn failure(In(event): In<SessionEvent>, script: Option<NonSend<UiScript>>) {
     {
         items::bag_failure(script.lua(), item_guid);
         items::inventory_refused(script.lua(), [item_guid, item2_guid]);
+    }
+}
+
+/// ClassicAPI's `C_NewItems` feed: every `SMSG_ITEM_PUSH_RESULT`, its place and item.
+fn item_push(In(event): In<SessionEvent>, script: Option<NonSend<UiScript>>) {
+    if let (SessionEvent::ItemPushResult(p), Some(script)) = (event, script) {
+        items::new_items::push(
+            script.lua(),
+            p.player_guid,
+            p.bag_slot,
+            p.item_slot,
+            p.item_entry,
+        );
     }
 }
 
