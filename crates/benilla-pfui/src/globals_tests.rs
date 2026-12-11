@@ -1046,6 +1046,7 @@ fn swimming_and_sheath_read_the_player() {
         form: 0,
         mount_display: 0,
         sheath,
+        stealthed: false,
         auras: vec![],
         applications: vec![],
     };
@@ -1088,6 +1089,7 @@ fn shapeshift_form_and_equipped_item_type_follow_classicapi() {
         form,
         mount_display: 0,
         sheath: 0,
+        stealthed: false,
         auras: vec![],
         applications: vec![],
     };
