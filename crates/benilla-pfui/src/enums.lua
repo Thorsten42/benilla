@@ -1,4 +1,5 @@
 -- ClassicAPI's Enum tables are classicapi_enums.lua's.
+-- Follows ClassicAPI's addon `Util/Constants.lua` (no DLL file).
 
 -- Slot IDs match the host's 1.12 inventory snapshots (ammo is slot zero).
 local slots = { 'AMMO', 'HEAD', 'NECK', 'SHOULDER', 'BODY', 'CHEST', 'WAIST',
