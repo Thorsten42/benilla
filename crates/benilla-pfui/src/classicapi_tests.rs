@@ -2439,7 +2439,8 @@ fn c_loot_queues_walks_and_reads_the_hosts_results() {
 /// ClassicAPI's soft-target tokens and events (`target/SoftUnit.cpp`, `SoftInteract.cpp`): the
 /// host's picks behind `softenemy`, `softfriend`, `softinteract` and the `any…` forms, a `target`
 /// chain after them; each change fires its event, the interact one with the old and new GUID;
-/// with no feed an `any…` token is the target.
+/// with no feed an `any…` token is the target, and a target changed since the picks is read at
+/// the call.
 #[test]
 fn soft_target_tokens_and_events_follow_the_hosts_picks() {
     use benilla_ui::script::pfui_host::{soft_targets, units};
@@ -2475,6 +2476,7 @@ fn soft_target_tokens_and_events_follow_the_hosts_picks() {
             any_enemy: Some(7),
             any_friend: Some(7),
             any_interact: Some(11),
+            target: Some(7),
             ..Default::default()
         },
     );
@@ -2485,11 +2487,46 @@ fn soft_target_tokens_and_events_follow_the_hosts_picks() {
         assert(UnitGUID("anyenemy") == "0x0000000000000007" and UnitGUID("anyinteract") == "0x000000000000000B")
         assert(UnitExists("softenemy"))
         local got = table.concat(SEEN, " ")
-        assert(got == "PLAYER_SOFT_ENEMY_CHANGED(nil,nil) PLAYER_SOFT_INTERACT_CHANGED(,0x000000000000000B)", got)
+        assert(got == "PLAYER_SOFT_INTERACT_CHANGED(nil,0x000000000000000B) PLAYER_SOFT_ENEMY_CHANGED(nil,nil)", got)
         SEEN = {}"#,
         )
         .unwrap();
-    // Switched off: the picks go, each soft unit that was set fires, `any…` is the target again.
+    // The target changed since the picks: `anyenemy` is the soft enemy until the next frame
+    // judges the new target, `anyfriend` (no soft friend) the new target at once.
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 9,
+        held: std::collections::HashMap::from([(3, 0), (9, 0)]),
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"assert(UnitGUID("anyenemy") == "0x0000000000000009" and UnitGUID("anyfriend") == "0x0000000000000009")
+        assert(UnitGUID("anyinteract") == "0x000000000000000B")"#,
+        )
+        .unwrap();
+    // The interact object turning usable fires its event with the same GUID twice.
+    soft_targets::set(
+        script.lua(),
+        soft_targets::SoftPicks {
+            enemy: Some(9),
+            interact: Some(11),
+            interact_now: true,
+            any_enemy: Some(9),
+            any_friend: Some(9),
+            any_interact: Some(11),
+            target: Some(9),
+            ..Default::default()
+        },
+    );
+    script
+        .run(
+            r#"local got = table.concat(SEEN, " ")
+        assert(got == "PLAYER_SOFT_INTERACT_CHANGED(0x000000000000000B,0x000000000000000B)", got)
+        SEEN = {}"#,
+        )
+        .unwrap();
+    // Out of the world: the picks go, each soft unit that was set fires, `any…` is the target again.
     soft_targets::clear(script.lua());
     soft_targets::clear(script.lua());
     script
@@ -2497,7 +2534,7 @@ fn soft_target_tokens_and_events_follow_the_hosts_picks() {
             r#"assert(UnitGUID("softenemy") == nil and UnitGUID("softinteract") == nil)
         assert(UnitGUID("anyinteract") == UnitGUID("target") and UnitGUID("anyenemy") == UnitGUID("target"))
         local got = table.concat(SEEN, " ")
-        assert(got == "PLAYER_SOFT_ENEMY_CHANGED(nil,nil) PLAYER_SOFT_INTERACT_CHANGED(0x000000000000000B,)", got)"#,
+        assert(got == "PLAYER_SOFT_INTERACT_CHANGED(0x000000000000000B,nil) PLAYER_SOFT_ENEMY_CHANGED(nil,nil)", got)"#,
         )
         .unwrap();
 }
