@@ -331,6 +331,11 @@ pub(crate) fn cached_peek(lua: &Lua, value: Value) -> mlua::Result<Option<ItemTe
     Ok(cached(lua, id(lua, value)?, false))
 }
 
+/// The VM's copy of item `id`'s record, asking for a miss (`Item::Data::WarmCache`).
+pub(super) fn record_or_request(lua: &Lua, id: u32) -> Option<ItemTemplateView> {
+    cached(lua, Some(id), true)
+}
+
 /// The VM's copy of item `id`'s record; a miss with `request` asks for it inside the getter's call,
 /// and its landing signals `GET_ITEM_INFO_RECEIVED`.
 fn cached(lua: &Lua, id: Option<u32>, request: bool) -> Option<ItemTemplateView> {
