@@ -206,6 +206,9 @@ fn the_classicapi_table_keeps_the_engine_functions_an_addon_replaces() {
         .run(
             r#"
         assert(ClassicAPI.strsplit == strsplit and ClassicAPI.C_CVar.GetCVarBool == C_CVar.GetCVarBool)
+        -- Only what the DLL registers: no stock function, no whole library.
+        assert(ClassicAPI.GetTime == nil and ClassicAPI.string.match == string.match)
+        assert(ClassicAPI.string.sub == nil)
         local engine = IsModifiedClick
         IsModifiedClick = function() return "addon" end
         assert(ClassicAPI.IsModifiedClick == engine)
@@ -1102,9 +1105,17 @@ fn the_combat_log_raises_its_events_with_the_values_and_filters_the_second() {
         .unwrap();
 }
 
+/// ClassicAPI's `unit/IncomingResurrection.cpp`: each begin and end signals the unit, once per
+/// token naming it; the getter reads the current set and takes only a string.
 #[test]
-fn an_incoming_resurrection_raises_once_per_token_and_only_on_a_change() {
-    let script = extended();
+fn an_incoming_resurrection_signals_every_token_of_its_unit() {
+    let mut script = extended();
+    script.set_unit_guids(&benilla_ui::script::UnitGuids {
+        player: 3,
+        target: 7,
+        party: [7, 0, 0, 0],
+        ..Default::default()
+    });
     script
         .run(
             r#"
@@ -1113,16 +1124,32 @@ fn an_incoming_resurrection_raises_once_per_token_and_only_on_a_change() {
         f:RegisterEvent("INCOMING_RESURRECT_CHANGED")
         f:SetScript("OnEvent", function() table.insert(seen, arg1) end)
         assert(UnitHasIncomingResurrection("nosuchunit") == false)
+        local ok, err = pcall(UnitHasIncomingResurrection)
+        assert(not ok and err == 'Usage: UnitHasIncomingResurrection("unit")', err)
     "#,
         )
         .unwrap();
     let lua = script.lua();
-    super::resurrect::set(lua, 7, true, &["target", "party1"]);
-    super::resurrect::set(lua, 7, true, &["target", "party1"]);
-    super::resurrect::set(lua, 7, false, &["target"]);
+    super::resurrect::set(lua, [7]);
+    super::resurrect::changed(lua, 7);
     script
         .run(
-            r#"assert(table.concat(seen, ",") == "target,party1,target", table.concat(seen, ","))"#,
+            r#"
+        assert(UnitHasIncomingResurrection("target") == true)
+        assert(UnitHasIncomingResurrection("party1") == true)
+        assert(UnitHasIncomingResurrection("player") == false)
+        assert(table.concat(seen, ",") == "target,party1", table.concat(seen, ","))
+    "#,
+        )
+        .unwrap();
+    super::resurrect::set(lua, []);
+    super::resurrect::changed(lua, 7);
+    script
+        .run(
+            r#"
+        assert(UnitHasIncomingResurrection("target") == false)
+        assert(table.concat(seen, ",") == "target,party1,target,party1", table.concat(seen, ","))
+    "#,
         )
         .unwrap();
 }
@@ -1665,6 +1692,7 @@ fn polled_and_field_unit_events_follow_the_dll() {
         form: 0,
         mount_display: mount,
         sheath: 0,
+        stealthed: false,
         auras: Vec::new(),
         applications: Vec::new(),
     };
