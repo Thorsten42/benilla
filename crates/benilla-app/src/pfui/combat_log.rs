@@ -6,16 +6,11 @@
 //! Each end is named with the `COMBATLOG_OBJECT_*` flags a ClassicAPI client gives it.
 //!
 //! Follows ClassicAPI's `combatlog/Packets.cpp`, `Casts.cpp`, `Miss.cpp`, `Auras.cpp` and
-//! `Entry.cpp`, and for the auras' casters `aura/Source.cpp` ([`sources`]), `aura/Data.cpp`'s
-//! duration packet and `aura/AreaCaster.cpp`.
+//! `Entry.cpp`, and for the auras' casters and times `aura/Source.cpp` ([`sources`]),
+//! `aura/ComboDuration.cpp`, `aura/Data.cpp`'s duration packet and `ResolveTiming` ([`publish`]),
+//! `aura/AreaCaster.cpp` and `turtle/Carnage.cpp`. The aura getters read the instance table
+//! ([`benilla_ui::script::pfui_host::auras::set_sources`]).
 //!
-//! Deviation: Turtle's Carnage (`turtle/Carnage.cpp`) is not built in the layer, so a Rip or a
-//! Rake it sets back to its full time writes no `SPELL_AURA_REFRESH`.
-//!
-//! Deviation: an instance's time is its spell's duration with the caster's level and, for the
-//! player, their talents, but without the combo points a finisher spent
-//! (`aura/ComboDuration.cpp`). It decides only when the instance of a unit out of view is
-//! forgotten and whether a `reduce` rule ran its aura out.
 
 mod sources;
 
@@ -23,6 +18,7 @@ use crate::net::NetHandlerApp;
 use benilla_pfui::combat_log::{self as log, Event, Unit};
 use benilla_protocol::messages::{ExecuteLog, PeriodicTick};
 use benilla_protocol::{SessionEvent, SessionEventKind};
+use benilla_ui::script::pfui_host::{self, auras as aura_getters};
 use benilla_ui::script::{ScriptValue as V, UiScript};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -203,6 +199,10 @@ fn overhealing(
 struct Seen {
     alive: HashMap<u64, bool>,
     predicted: Predictions,
+    /// What [`publish`] last gave this interface's getters, by unit and slot.
+    published: HashMap<u64, HashMap<u8, Published>>,
+    /// The last of this interface's spell sends seen ([`pfui_host::casts::sends_after`]).
+    send: u64,
 }
 
 /// What the packets so far say about the auras, kept through a reload of the interface as the
@@ -219,6 +219,31 @@ struct Auras {
     /// `g_lastMapId`.
     map: Option<u32>,
     swept: Option<Instant>,
+    /// Turtle's Carnage, armed by a Ferocious Bite (`turtle/Carnage.cpp`).
+    carnage: Option<Carnage>,
+}
+
+/// `g_target`, `g_lastCp`, `g_untilMs`: the unit the Bite's points and damage over time belong
+/// to, the points last seen, and the window's end.
+#[derive(Clone, Copy)]
+struct Carnage {
+    target: u64,
+    points: u8,
+    until: Instant,
+}
+
+/// `kWindowMs`: long enough for latency, short enough that the Bite's global cooldown rules out
+/// an ability as the point's source.
+const CARNAGE_WINDOW: Duration = Duration::from_millis(500);
+
+/// One slot's published source, keyed by what it was made from, so a value is converted to
+/// `GetTime` once and stays the same number while the instance does.
+#[derive(Clone, Copy, PartialEq)]
+struct Published {
+    caster: u64,
+    expires: Option<Instant>,
+    ran_out: bool,
+    source: aura_getters::Source,
 }
 
 /// `kWindowMs` (`combatlog/RecentCasts.cpp`): a cast is of use for the tick that follows its go.
@@ -752,6 +777,37 @@ impl Describe<'_, '_> {
             *slot = id;
         }
         Some(ids)
+    }
+
+    /// `TryComboScaledMs` (`aura/ComboDuration.cpp`): the player's finisher lasts
+    /// `base + (max - base) * points / 5` for the combo points its send carried, from a
+    /// registered override, else its `SpellDuration.dbc` row, else (a row the client's data
+    /// lacks) Turtle's known values; the player's duration modifiers apply after. `None` keeps the
+    /// regular duration: no points, no combo range, or no row.
+    fn combo_duration(&self, lua: &benilla_pfui::Lua, spell: u32) -> Option<Duration> {
+        use benilla_pfui::duration_mods as mods;
+        let now = lua
+            .globals()
+            .get::<benilla_pfui::LuaFunction>("GetTime")
+            .and_then(|f| f.call::<f64>(()))
+            .unwrap_or(0.0);
+        let points = pfui_host::casts::take_combo_points(lua, spell, now);
+        let spells = self.spells.as_ref()?;
+        let def = spells.catalog.get(spell)?;
+        let (base, max) = match mods::combo_override(lua, spell) {
+            Some(span) => span,
+            None => match spells.durations.get(def.duration_index) {
+                Some(row) => (row.base_ms, row.max_ms),
+                None if def.duration_index != 0 => mods::turtle_dangling_combo(spell)?,
+                None => return None,
+            },
+        };
+        let ms = mods::combo_scaled_ms(base, max, points)?;
+        let ms = self.mods.as_deref().map_or(ms, |m| m.apply(def, 1, ms));
+        u64::try_from(ms)
+            .ok()
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis)
     }
 
     /// The rule Stinging Nettle gives a trigger of the player's (`turtle/StingingNettle.cpp`):
@@ -1785,9 +1841,169 @@ fn feed(
             e.push("SPELL_AURA_REFRESH", caster, unit, Some(spell), values);
         }
     }
+    carnage(lua, &d, auras, &mut seen.send, now);
+    publish(lua, &d, &auras.sources, &mut seen.published, now);
     let mut predicted = e.predicted.into_inner();
     predicted.retain(|_, p| now.duration_since(p.at) <= PREDICTED_STALE);
     seen.predicted = predicted;
+}
+
+/// Turtle's Carnage (`turtle/Carnage.cpp`): a Ferocious Bite may refresh the druid's Rip and Rake
+/// on the unit its points were on and give one point back; nothing says so but the point. A Bite
+/// send arms the watch with that unit and the points before the spend; the first change of the
+/// points inside the window that leaves some is the refund, and both auras go back to their own
+/// applied time. A change to none is the spend, and the watch stays for the refund. The layer runs
+/// on Turtle's data alone, which `Turtle::Detected()` gates in the DLL.
+fn carnage(lua: &benilla_pfui::Lua, d: &Describe, auras: &mut Auras, seen: &mut u64, now: Instant) {
+    const DRUID: u32 = 7;
+    const RIP: Selector = Selector {
+        family: DRUID,
+        mask: 0x80_0000,
+        icon: 108,
+    };
+    const RAKE: Selector = Selector {
+        family: DRUID,
+        mask: 0x1000,
+        icon: 494,
+    };
+    const SCHOOL_DAMAGE: u32 = 2;
+    let bite = |spell: u32| {
+        d.def(spell).is_some_and(|def| {
+            def.spell_family == DRUID
+                && def.spell_family_flags & RIP.mask != 0
+                && def.effects.contains(&SCHOOL_DAMAGE)
+        })
+    };
+    for send in pfui_host::casts::sends_after(lua, *seen) {
+        *seen = send.serial;
+        if bite(send.spell_id) {
+            auras.carnage = Some(Carnage {
+                target: send.combo_target,
+                points: send.combo_points,
+                until: now + CARNAGE_WINDOW,
+            });
+        }
+    }
+    let Some(armed) = auras.carnage.as_mut() else {
+        return;
+    };
+    if now >= armed.until {
+        auras.carnage = None;
+        return;
+    }
+    let Some(points) = d
+        .objects
+        .object(d.me())
+        .and_then(|o| o.player_combo_points())
+    else {
+        return;
+    };
+    if points == armed.points {
+        return;
+    }
+    armed.points = points;
+    if points > 0 {
+        let (unit, me) = (armed.target, d.me());
+        auras.sources.refresh_family(unit, RIP, me, now, d);
+        auras.sources.refresh_family(unit, RAKE, me, now, d);
+        auras.carnage = None;
+    }
+}
+
+/// `CastDurationMs` (`aura/Source.cpp`): the facts with the player's finisher timed by the combo
+/// points its send carried ([`Describe::combo_duration`]).
+struct CastFacts<'a, 'w, 's> {
+    d: &'a Describe<'w, 's>,
+    spell: u32,
+    combo: Option<Duration>,
+}
+
+impl sources::Facts for CastFacts<'_, '_, '_> {
+    fn applies_aura(&self, spell: u32) -> bool {
+        self.d.applies_aura(spell)
+    }
+
+    fn duration(&self, spell: u32, caster: u64) -> Option<Duration> {
+        match self.combo {
+            Some(span) if spell == self.spell && caster == self.d.me() => Some(span),
+            _ => self.d.duration(spell, caster),
+        }
+    }
+
+    fn judgement(&self, spell: u32) -> bool {
+        self.d.judgement(spell)
+    }
+
+    fn fits(&self, spell: u32, to: Selector) -> bool {
+        self.d.fits(spell, to)
+    }
+}
+
+/// `UnitAura`'s caster and timing (`aura/Data.cpp`'s `ResolveTiming` over `Aura::Source::Get`):
+/// each unit in view gets, slot by slot, the instance its slot holds, with the instance's time in
+/// `GetTime` seconds. An expiry that passed reads as no time, as `ExpirationElapsed` makes it.
+fn publish(
+    lua: &benilla_pfui::Lua,
+    d: &Describe,
+    sources: &Sources,
+    published: &mut HashMap<u64, HashMap<u8, Published>>,
+    now: Instant,
+) {
+    let vm_now = lua
+        .globals()
+        .get::<benilla_pfui::LuaFunction>("GetTime")
+        .and_then(|f| f.call::<f64>(()))
+        .unwrap_or(0.0);
+    let mut units = sources.units();
+    units.extend(published.keys().copied());
+    for unit in units {
+        let old = published.remove(&unit).unwrap_or_default();
+        let mut fresh = HashMap::new();
+        if let Some(ids) = d.aura_ids(unit) {
+            for (slot, &spell) in ids.iter().enumerate() {
+                let slot = slot as u8;
+                let Some((caster, duration, expires)) = sources.get(unit, spell, slot) else {
+                    continue;
+                };
+                let ran_out = expires.is_some_and(|end| now >= end);
+                let kept = old.get(&slot).filter(|p| {
+                    p.source.spell == spell
+                        && p.caster == caster
+                        && p.expires == expires
+                        && p.ran_out == ran_out
+                });
+                let published = kept.copied().unwrap_or_else(|| {
+                    let timed = duration.zip(expires).filter(|_| !ran_out);
+                    let (duration, expires_at) = timed.map_or((0.0, 0.0), |(span, end)| {
+                        let left = end.saturating_duration_since(now).as_secs_f64();
+                        (span.as_secs_f64(), vm_now + left)
+                    });
+                    Published {
+                        caster,
+                        expires,
+                        ran_out,
+                        source: aura_getters::Source {
+                            spell,
+                            caster,
+                            duration,
+                            expires: expires_at,
+                        },
+                    }
+                });
+                fresh.insert(slot, published);
+            }
+        }
+        if fresh != old {
+            aura_getters::set_sources(
+                lua,
+                unit,
+                fresh.iter().map(|(slot, p)| (*slot, p.source)).collect(),
+            );
+        }
+        if !fresh.is_empty() {
+            published.insert(unit, fresh);
+        }
+    }
 }
 
 /// A dispel entry's spell prefix: the cast that dispelled, when one was seen and is not hidden,
@@ -1974,11 +2190,13 @@ fn spell_go_auras(
     if !d.applies_aura(spell) {
         return;
     }
+    let combo = (from == me).then(|| d.combo_duration(lua, spell)).flatten();
+    let facts = CastFacts { d, spell, combo };
     if from == me {
         sources.player_cast(spell, now);
     }
     for &unit in landed {
-        sources.cast(unit, spell, from, now, d);
+        sources.cast(unit, spell, from, now, &facts);
     }
 }
 

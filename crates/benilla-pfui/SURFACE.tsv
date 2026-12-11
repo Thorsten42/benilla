@@ -15,7 +15,7 @@ global	CanCancelAuction	auctionhouse/Cancel.cpp	D3
 global	CanDualWield	spell/Info.cpp	D2
 global	CancelShapeshiftForm	unit/ShapeshiftForm.cpp	built
 global	CancelSpellByName	spell/Cancel.cpp	built
-global	CancelUnitBuff	aura/Api.cpp	B1
+global	CancelUnitBuff	aura/Api.cpp	built
 global	CastSpellByID	spell/CastByID.cpp	built
 global	CastSpellNoToggle	spell/CastNoToggle.cpp	built
 global	ClassicExpansionAtLeast	expansion/Level.cpp	D1
@@ -952,11 +952,11 @@ table	C_UnitAuras.GetUnitAuraInstanceIDs	aura/Api.cpp	built
 table	C_UnitAuras.GetUnitAuras	aura/Api.cpp	built
 table	C_UnitAuras.IsAuraFilteredOutByInstanceID	aura/Api.cpp	built
 table	C_UnitAuras.RegisterAuraDurationModifierByTrigger	aura/Source.cpp	built
-table	C_UnitAuras.RegisterComboDuration	aura/ComboDuration.cpp	B1
+table	C_UnitAuras.RegisterComboDuration	aura/ComboDuration.cpp	built
 table	C_UnitAuras.UnitAura	aura/Api.cpp	built
 table	C_UnitAuras.UnitAuraBySlot	aura/Api.cpp	built
-table	C_UnitAuras.UnitBuff	aura/Api.cpp	B1
-table	C_UnitAuras.UnitDebuff	aura/Api.cpp	B1
+table	C_UnitAuras.UnitBuff	aura/Api.cpp	built
+table	C_UnitAuras.UnitDebuff	aura/Api.cpp	built
 table	C_VoiceChat.GetRemoteTtsVoices	voicechat/Tts.cpp	built
 table	C_VoiceChat.GetTtsVoices	voicechat/Tts.cpp	built
 table	C_VoiceChat.SpeakText	voicechat/Tts.cpp	built

@@ -136,6 +136,51 @@ struct SentCasts {
     pending: Option<(u32, String)>,
     /// `(cast's own GUID, minted GUID)`, newest last; a few casts back is plenty.
     aliases: std::collections::VecDeque<(String, String)>,
+    /// The last sends, newest last.
+    sends: std::collections::VecDeque<Send>,
+}
+
+/// `kCaptureCount` (`aura/ComboDuration.cpp`): the sends kept for their combo points.
+const SENDS: usize = 8;
+
+/// One player spell send: its serial (rising), spell, the combo points and their unit as it
+/// left, and its `GetTime` second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Send {
+    pub serial: u64,
+    pub spell_id: u32,
+    pub combo_points: u8,
+    pub combo_target: u64,
+    pub at: f64,
+}
+
+/// The sends after `serial`, oldest first.
+pub fn sends_after(lua: &Lua, serial: u64) -> Vec<Send> {
+    lua.app_data_ref::<SentCasts>().map_or_else(Vec::new, |s| {
+        s.sends
+            .iter()
+            .filter(|x| x.serial > serial)
+            .copied()
+            .collect()
+    })
+}
+
+/// `ConsumeCapturedCP` (`aura/ComboDuration.cpp`): the combo points `spell_id`'s newest send
+/// carried, taken once (a re-cast replaces the capture); 0 for none, or for a send older than
+/// `kCaptureTtlMs` (2 s) at `now`.
+pub fn take_combo_points(lua: &Lua, spell_id: u32, now: f64) -> u8 {
+    let Some(mut sent) = lua.app_data_mut::<SentCasts>() else {
+        return 0;
+    };
+    let Some(send) = sent.sends.iter_mut().rev().find(|s| s.spell_id == spell_id) else {
+        return 0;
+    };
+    let points = std::mem::take(&mut send.combo_points);
+    if now - send.at >= 2.0 {
+        0
+    } else {
+        points
+    }
 }
 
 /// How many taken casts keep their minted GUID.
@@ -156,6 +201,16 @@ pub fn sent(
     let target = target
         .and_then(|guid| super::units::event_tokens(lua, guid).into_iter().next())
         .unwrap_or_default();
+    // `Spell::CastPacket`'s send, as `Aura::ComboDuration` and Turtle's Carnage see it: the
+    // combo points and their unit the instant the request leaves, before the server spends
+    // them.
+    let (combo_points, combo_target) =
+        crate::script::stat_read::read_self(lua, |own| (own.combo_points(), own.combo_target()));
+    let at = lua
+        .globals()
+        .get::<mlua::Function>("GetTime")
+        .and_then(|f| f.call::<f64>(()))
+        .unwrap_or(0.0);
     let player = super::auras::unit_guid(lua, "player").unwrap_or(0);
     let cast_guid = {
         if lua.app_data_ref::<SentCasts>().is_none() {
@@ -165,6 +220,17 @@ pub fn sent(
         sent.serial += 1;
         let cast_guid = format!("Cast-{player:016X}-S{}", sent.serial);
         sent.pending = Some((spell_id, cast_guid.clone()));
+        let serial = sent.serial;
+        sent.sends.push_back(Send {
+            serial,
+            spell_id,
+            combo_points,
+            combo_target,
+            at,
+        });
+        if sent.sends.len() > SENDS {
+            sent.sends.pop_front();
+        }
         cast_guid
     };
     vec![
