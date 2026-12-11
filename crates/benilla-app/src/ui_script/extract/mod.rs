@@ -611,8 +611,6 @@ pub(super) fn tick_script(
                 let rows: Vec<(u32, u32, u16, u64)> = requests
                     .iter()
                     .map(|r| {
-                        #[cfg(feature = "pfui")]
-                        crate::ui_text::inline_texture::set_scale(&mut atlas.lock(), s * r.scale);
                         let n = crate::ui_text::measure_wrapped_rows(
                             &mut atlas.lock(),
                             &r.text,
