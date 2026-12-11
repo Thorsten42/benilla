@@ -72,6 +72,12 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
         "ui_loot::LootLatch", "ui_pet::PetBar", "ui_tradeskill::TradeSkillOpens"],
         "Nampower's queue releases its casts at frame time, on the client's tick, not inside \
          a packet"),
+    #[cfg(feature = "pfui")]
+    ("::pfui::area_loot::feed", &["ui_loot::LootLatch"],
+        "ClassicAPI's loot requests and corpse walk (`loot/Request.cpp`, `Scan.cpp`) send and \
+         hold the loot target in its world tick, drained at the UI render root's tail \
+         (`tick/WorldTick.cpp`), in the frame pass after the packets (`0x420d6a` after \
+         `0x420d55`)"),
     ("::net::motion::facing::drive_display_facing", &["Commands net::motion::spline::Spline",
         "Transform"],
         "turns the units' models toward their facing; unit movement is \
