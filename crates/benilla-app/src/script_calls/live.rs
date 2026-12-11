@@ -171,6 +171,10 @@ live_reads! {
         /// the object index is a plain resource a UI-only harness lacks.
         #[cfg(feature = "pfui")]
         field_channel: Option<crate::pfui::casts::FieldChannelLive<'static, 'static>>,
+        /// ClassicAPI's `LootUnitItem` gate: the open window's row, else the loot sender's
+        /// verdict.
+        #[cfg(feature = "pfui")]
+        area_loot: crate::pfui::area_loot::AreaLootLive<'static, 'static>,
         /// `CastSpellNoToggle`'s self-aura toggle read.
         #[cfg(feature = "pfui")]
         spell_toggle: crate::pfui::clicks::SpellToggleLive<'static, 'static>,

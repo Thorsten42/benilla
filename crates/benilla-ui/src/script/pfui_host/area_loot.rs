@@ -1,16 +1,19 @@
 //! The VM half of ClassicAPI's `C_Loot` (`loot/Nearby.cpp`, `Scan.cpp`, `Request.cpp`, `Unit.cpp`,
 //! `UnitItem.cpp`): the corpse walk behind `LootAllCorpses` (the AoE Loot binding) and
-//! `ScanNearbyLoot`, and the single-corpse `LootUnit` / `LootUnitItem`. `LootUnit` is the
-//! right-click on the corpse ([`super::interact`]'s click), whose loot leg opens its window.
-// Deviation: that right-click also selects the corpse, where ClassicAPI's sender (`0x5df130`)
-// leaves the target alone.
+//! `ScanNearbyLoot`, and the single-corpse `LootUnit` / `LootUnitItem`, which send the loot
+//! request as a right-click on the corpse does (no walk up, no select) and open its ordinary
+//! window; `LootUnitItem` then takes the one item, at once when that corpse's window is open.
 //!
-//! The host owns the walk (`benilla-app`'s `pfui::area_loot`): it feeds the lootable corpses in
-//! interact range ([`set_nearby`]), whether a walk runs ([`set_in_progress`]) and the corpses the
-//! last walk read ([`set_results`]), takes the calls' requests ([`take_requests`]) and fires
-//! `LOOT_SCAN_COMPLETED` when a walk ends. A walk is silent: its windows never open the loot frame.
+//! The host owns the requests (`benilla-app`'s `pfui::area_loot`): it feeds the lootable corpses
+//! in interact range ([`set_nearby`]), whether a walk runs ([`set_in_progress`]) and the corpses
+//! the walk read so far ([`set_results`]), answers `LootUnitItem`'s gate at the call
+//! ([`UnitItemQuery`]), takes the calls' requests ([`take_requests`]) and fires
+//! `LOOT_SCAN_COMPLETED` when a walk ends. A walk is silent: its windows never open the loot
+//! frame.
 
 use mlua::{Lua, Table, Value};
+
+use crate::script::live::{ask, LiveQuery};
 
 /// What a call asks of the host's walk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,8 +22,36 @@ pub enum LootRequest {
     Scan,
     /// `LootAllCorpses([max])`: take the coin and every item of each corpse, at most `max` of them.
     LootAll { max: Option<u32> },
-    /// `LootUnitItem(guid, itemID)`: take one item from the corpse.
+    /// `LootUnit(guid)`: the loot request, whose answer opens the ordinary window.
+    Unit { guid: u64 },
+    /// `LootUnitItem(guid, itemID)` with the corpse's window closed: the loot request, then the
+    /// item from the window it opens.
     UnitItem { guid: u64, item_id: u32 },
+    /// `LootUnitItem` with that corpse's window open: the row's wire slot, taken now.
+    TakeRow { slot: u8 },
+}
+
+/// What `LootUnitItem(guid, itemID)` finds at the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitItemGate {
+    /// The corpse's window is open: the first row holding the item, if any.
+    Open(Option<u8>),
+    /// The request can go out (the engine's sender would send it).
+    Send,
+    /// Another `LootUnitItem` waits, the unit is not in view, or the sender refuses (mounted, a
+    /// loot target held, moving, out of reach).
+    Refused,
+}
+
+/// `LootUnitItem`'s gate for the corpse `guid` and the item `item_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitItemQuery {
+    pub guid: u64,
+    pub item_id: u32,
+}
+
+impl LiveQuery for UnitItemQuery {
+    type Answer = UnitItemGate;
 }
 
 /// One corpse a walk read: its coin in copper and its rows `(itemID, count, link)`.
@@ -35,6 +66,8 @@ pub struct ScannedCorpse {
 struct AreaLoot {
     nearby: Vec<u64>,
     in_progress: bool,
+    /// A `LootUnitItem` waits for its corpse's window.
+    unit_item_pending: bool,
     results: Vec<ScannedCorpse>,
     requests: Vec<LootRequest>,
 }
@@ -43,6 +76,14 @@ struct AreaLoot {
 pub fn set_nearby(lua: &Lua, guids: Vec<u64>) {
     if let Some(mut state) = lua.app_data_mut::<AreaLoot>() {
         state.nearby = guids;
+    }
+}
+
+/// Whether a `LootUnitItem` waits for its window: the host's state, which only its frame step
+/// changes.
+pub fn set_unit_item_pending(lua: &Lua, pending: bool) {
+    if let Some(mut state) = lua.app_data_mut::<AreaLoot>() {
+        state.unit_item_pending = pending;
     }
 }
 
@@ -146,9 +187,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(guid) = parse_guid(&guid) else {
                 return Err(mlua::Error::runtime("Usage: C_Loot.LootUnit(guid)"));
             };
-            // The right-click on the corpse, whose loot leg opens its ordinary window.
             if !mounted(lua) {
-                super::interact::click(lua, guid);
+                push(lua, LootRequest::Unit { guid });
             }
             Ok(())
         })?,
@@ -165,11 +205,34 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: C_Loot.LootUnitItem(guid, itemID)",
                 ));
             };
-            if mounted(lua) {
+            // One request at a time: one asked earlier this frame still waits for the host, or
+            // the host still waits for its window.
+            let queued = lua.app_data_ref::<AreaLoot>().is_some_and(|s| {
+                s.unit_item_pending
+                    || s.requests
+                        .iter()
+                        .any(|r| matches!(r, LootRequest::UnitItem { .. }))
+            });
+            if queued {
                 return Ok(false);
             }
-            push(lua, LootRequest::UnitItem { guid, item_id });
-            Ok(true)
+            // With no host to ask (a harness), the request goes to the host's queue as sent.
+            Ok(match ask(lua, &UnitItemQuery { guid, item_id }) {
+                Some(UnitItemGate::Open(row)) => {
+                    if let Some(slot) = row {
+                        push(lua, LootRequest::TakeRow { slot });
+                    }
+                    row.is_some()
+                }
+                Some(UnitItemGate::Refused) => false,
+                Some(UnitItemGate::Send) | None => {
+                    if mounted(lua) {
+                        return Ok(false);
+                    }
+                    push(lua, LootRequest::UnitItem { guid, item_id });
+                    true
+                }
+            })
         })?,
     )?;
     api.set(

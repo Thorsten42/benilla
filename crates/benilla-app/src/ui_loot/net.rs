@@ -274,9 +274,13 @@ fn on_release_response(
     walk: Option<ResMut<AreaLootWalk>>,
 ) {
     if let SessionEvent::LootReleaseResponse { guid, result } = ev {
-        // The release of a corpse a ClassicAPI client's walk read, which no window waits for.
+        // The release of a corpse a ClassicAPI client's walk read, which no window waits for; it
+        // still clears the held target (`0x5ec090`).
         #[cfg(feature = "pfui")]
         if walk.is_some_and(|mut walk| crate::pfui::area_loot::claim_release(&mut walk, guid)) {
+            if latch.0 == Some(guid) {
+                latch.0 = None;
+            }
             return;
         }
         #[cfg(not(feature = "pfui"))]

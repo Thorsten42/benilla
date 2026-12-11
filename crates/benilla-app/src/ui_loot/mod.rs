@@ -857,6 +857,17 @@ impl LootState {
         self.window.source
     }
 
+    /// The wire slot of the open window's first row holding `item_id` that nobody took, as
+    /// ClassicAPI's `LootUnitItem` finds it in the slot table.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn row_of(&self, item_id: u32) -> Option<u8> {
+        self.window
+            .items
+            .iter()
+            .find(|row| row.item_id == item_id && !self.window.taken.contains(&row.slot))
+            .map(|row| row.slot)
+    }
+
     /// `ClearLootRollState` (`0x5ebcf0`), from `SMSG_LOOT_ALL_PASSED` (`0x61b5dd`) and
     /// `SMSG_LOOT_ROLL_WON` (`0x61b97c`): the row at `slot` of the open source `guid` goes back to
     /// the type 0 its click re-reads (`0x4c28a9` → `0x5ebce0`), so the freed item loots.
