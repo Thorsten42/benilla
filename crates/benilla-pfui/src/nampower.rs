@@ -13,18 +13,9 @@ pub struct Aura {
     pub visible: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Application {
-    caster: u64,
-    duration: f64,
-    expires: f64,
-    observed: f64,
-}
-
 #[derive(Default)]
 struct State {
     auras: HashMap<u64, Vec<Aura>>,
-    applications: HashMap<(u64, u32), Application>,
     targets: HashMap<u64, u64>,
     gcd_end: f64,
     health: HashMap<u64, u32>,
@@ -240,76 +231,16 @@ pub fn target(lua: &Lua, caster: u64, target: u64) {
     }
 }
 
-/// A successful spell-go names its hit targets; missed targets never acquire ownership.
-pub fn application(lua: &Lua, caster: u64, target: u64, spell: u32, duration_ms: i32) {
-    let now = now(lua);
-    if let Some(mut state) = lua.app_data_mut::<State>() {
-        state.applications.insert(
-            (target, spell),
-            Application {
-                caster,
-                duration: f64::from(duration_ms.max(0)) / 1000.0,
-                expires: if duration_ms > 0 {
-                    now + f64::from(duration_ms) / 1000.0
-                } else {
-                    0.0
-                },
-                observed: now,
-            },
-        );
-    }
-}
-
-/// A duration rule's edit ([`crate::duration_mods`]) of `caster`'s observed applications on
-/// `target` whose spell `affected` names: the record the descriptor edges re-read is changed with
-/// the aura's shown timing, so the next aura update keeps it.
-pub fn modify(
-    lua: &Lua,
-    target: u64,
-    caster: u64,
-    affected: impl Fn(u32) -> bool,
-    op: crate::duration_mods::Op,
-) {
-    use crate::duration_mods::Op;
-    let now = now(lua);
-    let edits: Vec<(u32, Application)> = {
-        let Some(mut state) = lua.app_data_mut::<State>() else {
-            return;
-        };
-        state
-            .applications
-            .iter_mut()
-            .filter(|((t, spell), app)| *t == target && app.caster == caster && affected(*spell))
-            .filter_map(|(&(_, spell), app)| {
-                match op {
-                    Op::Refresh if app.duration > 0.0 => app.expires = now + app.duration,
-                    Op::Set(v) => {
-                        app.duration = v;
-                        app.expires = now + v;
-                    }
-                    // Shaved to or past the end, the server removes it, which the descriptor shows.
-                    Op::Reduce(v) if app.expires > 0.0 && app.expires - now > v => app.expires -= v,
-                    _ => return None,
-                }
-                Some((spell, *app))
-            })
-            .collect()
-    };
-    for (spell, app) in edits {
-        pfui_host::auras::annotate(lua, target, spell, app.caster, app.duration, app.expires);
-    }
-}
-
 /// Descriptor edges use raw slots; Lua indices skip hidden auras and holes in each half.
 pub fn auras(lua: &Lua, guid: u64, incoming: Vec<Aura>) {
-    auras_at(lua, guid, incoming, now(lua), player(lua));
+    auras_at(lua, guid, incoming, player(lua));
 }
 
-/// [`auras`] with [`now`] and [`player`] given: each is a call into the VM, which the host makes
-/// once for a frame's units.
-pub fn auras_at(lua: &Lua, guid: u64, mut incoming: Vec<Aura>, now: f64, me: u64) {
+/// [`auras`] with [`player`] given: a call into the VM, which the host makes once for a frame's
+/// units.
+pub fn auras_at(lua: &Lua, guid: u64, mut incoming: Vec<Aura>, me: u64) {
     incoming.sort_by_key(|a| a.slot);
-    let (previous, annotations) = {
+    let previous = {
         let Some(mut state) = lua.app_data_mut::<State>() else {
             return;
         };
@@ -332,35 +263,8 @@ pub fn auras_at(lua: &Lua, guid: u64, mut incoming: Vec<Aura>, now: f64, me: u64
                 }
             }
         }
-        let annotations: Vec<_> = incoming
-            .iter()
-            .filter_map(|a| {
-                let applied = *state.applications.get(&(guid, a.spell))?;
-                let existing = previous
-                    .iter()
-                    .any(|old| old.slot == a.slot && old.spell == a.spell);
-                // Do not assign an old cast to an unrelated application in a recycled slot.
-                (existing || now - applied.observed < 5.0).then_some((a.spell, applied))
-            })
-            .collect();
-        for old in &previous {
-            if !incoming.iter().any(|a| a.spell == old.spell) {
-                state.applications.remove(&(guid, old.spell));
-            }
-        }
-        (previous, annotations)
+        previous
     };
-    for old in &previous {
-        if !incoming
-            .iter()
-            .any(|aura| aura.slot == old.slot && aura.spell == old.spell)
-        {
-            pfui_host::auras::forget_annotation(lua, guid, old.slot, old.spell);
-        }
-    }
-    for (spell, app) in annotations {
-        pfui_host::auras::annotate(lua, guid, spell, app.caster, app.duration, app.expires);
-    }
     let index = |list: &[Aura], aura: &Aura| -> i64 {
         if !aura.visible {
             return 0;
@@ -427,9 +331,6 @@ pub fn auras_at(lua: &Lua, guid: u64, mut incoming: Vec<Aura>, now: f64, me: u64
 pub fn retain_units(lua: &Lua, present: &HashSet<u64>) {
     if let Some(mut state) = lua.app_data_mut::<State>() {
         state.auras.retain(|guid, _| present.contains(guid));
-        state
-            .applications
-            .retain(|(guid, _), _| present.contains(guid));
         state.targets.retain(|guid, _| present.contains(guid));
         state.health.retain(|guid, _| present.contains(guid));
     }
