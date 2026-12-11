@@ -343,6 +343,7 @@ fn parent_keys_mixins_and_key_values_reach_the_object_before_its_onload() {
     script
         .run(
             r#"
+        Nest = {Dirs = {Down = "down"}}
         TestMixin = {}
         function TestMixin:OnLoad()
           loaded = {self.Child ~= nil, self.Child.Art ~= nil, self.label, self.size, self.flag}
@@ -358,6 +359,13 @@ fn parent_keys_mixins_and_key_values_reach_the_object_before_its_onload() {
               <KeyValue key="label" value="text"/>
               <KeyValue key="size" value="12" type="number"/>
               <KeyValue key="flag" value="true" type="boolean"/>
+              <KeyValue key="3" value="12abc" keyType="number" type="number"/>
+              <KeyValue key="dir" value="Nest.Dirs.Down" type="global"/>
+              <KeyValue key="gone" value="Nest.Nope.Down" type="global"/>
+              <KeyValue key="odd" value="x" type="weird"/>
+              <KeyValue key="novalue"/>
+              <KeyValue key="cleared" type="nil"/>
+              <Other key="other" value="x"/>
             </KeyValues>
             <Frames>
               <Frame parentKey="Child">
@@ -374,6 +382,10 @@ fn parent_keys_mixins_and_key_values_reach_the_object_before_its_onload() {
             r#"
         assert(loaded[1] and loaded[2] and loaded[3] == "text" and loaded[4] == 12 and loaded[5] == true)
         assert(TestFrame.Child:GetParent() == TestFrame)
+        -- `xml/KeyValues.cpp`: a number key, SStrToFloat's leading number, a dotted global, and
+        -- the entries it skips.
+        assert(TestFrame[3] == 12 and TestFrame.dir == "down" and TestFrame.gone == nil)
+        assert(TestFrame.odd == nil and TestFrame.novalue == nil and TestFrame.other == nil)
     "#,
         )
         .unwrap();
@@ -3811,4 +3823,83 @@ fn clipboard_click_frame_and_cancel_by_name_follow_classicapi() {
         )
         .unwrap();
     assert_eq!(script.take_cancel_aura_requests(), vec![10, 20]);
+}
+
+/// `C_XMLUtil.GetTemplateInfo` (`xml/Templates.cpp`): the tag, the declared size with a first
+/// `AbsDimension`/`RelDimension` child overriding a non-empty attribute, `<KeyValue>` entries with
+/// a key, the `inherits` list, nil for an unknown name and the usage error for a non-string.
+#[test]
+fn template_info_reads_the_declared_template() {
+    let script = extended();
+    load(
+        &script,
+        r#"<Ui>
+          <Frame name="TemplateInfoProbe" virtual="true" inherits="A, B">
+            <Size x="7" y="9"><RelDimension x="12px" y=""/></Size>
+            <KeyValues>
+              <KeyValue key="one" value="1" type="number"/>
+              <KeyValue value="nokey"/>
+            </KeyValues>
+          </Frame>
+        </Ui>"#,
+    );
+    script
+        .run(
+            r#"
+        local info = C_XMLUtil.GetTemplateInfo("templateinfoprobe")
+        assert(info.type == "Frame" and info.width == 12 and info.height == 9, info.width .. "x" .. info.height)
+        assert(#info.keyValues == 1 and info.keyValues[1].key == "one" and info.keyValues[1].keyType == "string")
+        assert(info.inherits == "A, B")
+        assert(C_XMLUtil.GetTemplateInfo("NoSuchTemplate") == nil)
+        assert(not pcall(C_XMLUtil.GetTemplateInfo))
+    "#,
+        )
+        .unwrap();
+}
+
+/// `xml/ParentKey.cpp`'s `BindScriptFunctions`: `function=` before `method=`, each bound once at
+/// load; a name that is no function binds nothing over what the element's own body set, and a
+/// method added after the load is not picked up.
+#[test]
+fn script_attributes_bind_once_at_load() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        UIParent = CreateFrame('Frame', 'UIParent'); calls = {}
+        function BoundGlobal() table.insert(calls, 'global') end
+        BindMixin = {}
+        function BindMixin:Shown() table.insert(calls, 'method') end
+    "#,
+        )
+        .unwrap();
+    load(
+        &script,
+        r#"<Ui>
+          <Frame name="BindBase" virtual="true">
+            <Scripts><OnHide>table.insert(calls, 'template hide')</OnHide></Scripts>
+          </Frame>
+          <Frame name="BindProbe" inherits="BindBase" mixin="BindMixin" parent="UIParent">
+            <Scripts>
+              <OnShow function="BoundGlobal" method="Shown"/>
+              <OnHide method="Missing"/>
+              <OnEvent method="Later"/>
+            </Scripts>
+          </Frame>
+        </Ui>"#,
+    );
+    script
+        .run(
+            r#"
+        function BindProbe:Later() table.insert(calls, 'later') end
+        calls = {}
+        BindProbe:GetScript('OnShow')(BindProbe)
+        -- The engine's empty body clears the template's handler (`0x7025f8`); the missing
+        -- method binds nothing over it.
+        assert(BindProbe:GetScript('OnHide') == nil)
+        assert(BindProbe:GetScript('OnEvent') == nil, 'a method added after the load')
+        assert(table.concat(calls, ',') == 'global', table.concat(calls, ','))
+    "#,
+        )
+        .unwrap();
 }
