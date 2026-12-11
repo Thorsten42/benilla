@@ -5020,8 +5020,33 @@ fn modern_auras_keep_descriptor_slots_and_report_only_known_casters_and_timers()
       assert(select('#',C_UnitAuras.UnitAuraBySlot('target',33))==16)
       assert(select(16,C_UnitAuras.UnitAuraBySlot('target',33))==info.auraInstanceID)
       assert(C_UnitAuras.GetAuraDataBySpellName('target','Aura102').spellId==102)
-      local r,g,b,a=C_UnitAuras.GetAuraDispelTypeColor('Magic'):GetRGBA()
-      assert(r==0.2 and g==0.6 and b==1 and a==1)
+      -- With no `DEBUFF_TYPE_*_COLOR` global, a plain table off ColorData.h's row.
+      local c=C_UnitAuras.GetAuraDispelTypeColor('magic')
+      assert(c.r==0 and c.g==0x81/255 and c.b==1 and c.a==1 and c.GetRGBA==nil)
+      c=C_UnitAuras.GetAuraDispelTypeColor('Nothing')
+      assert(c.r==0xcc/255 and c.g==0 and c.b==0)
+      assert(C_UnitAuras.GetAuraDispelTypeColor().r==0xcc/255)
+      DEBUFF_TYPE_CURSE_COLOR={mine=true}
+      assert(C_UnitAuras.GetAuraDispelTypeColor('Curse')==DEBUFF_TYPE_CURSE_COLOR)
+      DEBUFF_TYPE_CURSE_COLOR=nil
+      -- Soft arguments: a bad unit or index is nil, never an error.
+      assert(C_UnitAuras.GetAuraDataByIndex(nil,1)==nil and C_UnitAuras.UnitAura({},1)==nil)
+      assert(C_UnitAuras.GetAuraDataByIndex('target','x')==nil)
+      assert(C_UnitAuras.GetAuraDataByIndex('target','1').spellId==100)
+      assert(C_UnitAuras.GetAuraDataBySpellName('target','')==nil)
+      -- A spell-name search with no range word looks at both, with one at that range only.
+      assert(C_UnitAuras.GetAuraDataBySpellName('target','Aura102','PLAYER').spellId==102)
+      assert(C_UnitAuras.GetAuraDataBySpellName('target','Aura102','HELPFUL')==nil)
+      -- CANCELABLE reads the slot's flag, RAID the knowledge verdict (none without a host).
+      assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|cancelable')==nil)
+      assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|NOT_CANCELABLE').spellId==100)
+      assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|!NOT_CANCELABLE')==nil)
+      assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|RAID')==nil)
+      assert(C_UnitAuras.GetAuraDataByIndex('target',1,'HELPFUL|RAID|!RAID').spellId==100)
+      -- The table carries BuildTable's fields, no charges.
+      info=C_UnitAuras.GetAuraDataByIndex('target',1)
+      assert(info.charges==nil and info.maxCharges==nil and info.shouldConsolidate==nil)
+      assert(info.canActivePlayerDispel==false and info.isRaid==false and info.canApplyAura==false)
     "#).unwrap();
     // Removing an earlier slot does not renumber a still-occupied slot.
     crate::aura_tests::feed_sourced(script.lua(), 5, vec![aura(31, 101, true, None)]);
