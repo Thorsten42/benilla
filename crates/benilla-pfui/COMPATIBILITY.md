@@ -5,7 +5,7 @@ the source and this list is generated from it (`benilla-pfui-plan/tools/deviatio
 `compatibility_notes_name_every_deviation` fails when a file with a deviation is missing here.
 Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 
-- **app / area_loot** (`crates/benilla-app/src/pfui/area_loot.rs`): ClassicAPI also forgets a skipped corpse when the quest log changes; here only leaving view does. A walk asked while a loot window is open ends at once with no corpse.
+- **app / area_loot** (`crates/benilla-app/src/pfui/area_loot.rs`): a loot walk takes only the rows the server marked ours (ALLOW_LOOT, OWNER), where ClassicAPI asks for every row and the server refuses a roll's, a master looter's and a locked one with an error each (`CLASSICAPI-FINDINGS.md`). The next corpse is opened on the frame after a response, where ClassicAPI sends from inside it.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL's `textureID` for a spell with the placeholder icon is the icon of the item cast from, else of the item it makes (`PushCastIcon`), as `GetSpellInfo`'s; this is the spell's own.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL stamps the player's cast as the client starts it, with the client's own cast time (`CastStartSet_h`), and snaps its end to this packet's; this stamps it from the packet, a round trip later.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): a remote unit's new cast replaces its old one with no event in the DLL (`AllocRemoteEvt`); this ends the old one with its STOP.
@@ -99,7 +99,6 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / utilities** (`crates/benilla-pfui/src/utilities.lua`): `TriggerEvent` and `ProxyUtil.CreateProxyMixin` are Lua here, not C functions: the same steps and results, but each call builds the `arg` table the DLL's C versions avoid.
 - **pfui / widgets** (`crates/benilla-pfui/src/widgets.lua`): there are no intrinsic script bindings, so a `bindingType` argument is not read and every hook goes on the script GetScript and SetScript use.
 - **pfui / widgets** (`crates/benilla-pfui/src/widgets.lua`): there is no taint, so the "cannot call from a tainted context" refusal never applies.
-- **ui / area_loot** (`crates/benilla-ui/src/script/pfui_host/area_loot.rs`): that right-click also selects the corpse, where ClassicAPI's sender (`0x5df130`) leaves the target alone.
 - **ui / nampower** (`crates/benilla-ui/src/script/pfui_host/attributes/nampower.rs`): an omitted priority is 1 and one outside 1..3 raises. Nampower keeps the last queued script's priority when none is given, and queues one outside 1..3 where no pass ever runs it (`RunQueuedScript` matches 1, 2 and 3 only).
 - **ui / auras** (`crates/benilla-ui/src/script/pfui_host/auras.rs`): ClassicAPI sends only for a spell id with a `Spell.dbc` row; this sends for any positive id, which the server ignores.
 - **ui / editbox_caret** (`crates/benilla-ui/src/script/pfui_host/editbox_caret.rs`): an offset inside a UTF-8 character lands on that character's start and a negative one on the start of the text, where the DLL hands the engine's setter the offset as given.
