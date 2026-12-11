@@ -258,7 +258,10 @@ fn non_gcd_queue_has_priority_and_spaces_sends_without_replacing_the_normal_queu
         script.lua().app_data_ref::<State>().unwrap().non_gcd.len(),
         2
     );
-    script.run("assert(#rows==5 and rows[1][1]==2 and rows[2][1]==4 and rows[4][1]==5 and rows[5][1]==4)").unwrap();
+    // The second Spell5001 only retargets its entry: no event.
+    script
+        .run("assert(#rows==3 and rows[1][1]==2 and rows[2][1]==4 and rows[3][1]==4)")
+        .unwrap();
     casting(&app, None);
     run(&mut app, "");
     assert_eq!(cast_packets(&rx), vec![5001]);
@@ -467,7 +470,10 @@ fn two_forced_calls_in_one_macro_send_one_and_queue_one() {
         .run("assert(#rows==1 and rows[1][1]==2)")
         .unwrap();
     run(&mut app, "QueueSpellByName('Heal2052')");
-    app.world().non_send_resource::<UiScript>().run("assert(#rows==3 and rows[2][1]==3 and rows[2][2]==2050 and rows[3][1]==2 and rows[3][2]==2052)").unwrap();
+    app.world()
+        .non_send_resource::<UiScript>()
+        .run("assert(#rows==2 and rows[2][1]==2 and rows[2][2]==2052)")
+        .unwrap();
 }
 
 #[test]
