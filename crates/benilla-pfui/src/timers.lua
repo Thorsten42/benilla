@@ -1,77 +1,117 @@
--- ClassicAPI's queue rides the world tick (`0x66fd50`), which the world frame's render calls in
--- the draw pass (`CGWorldFrame::OnRender` `0x482ea0`): the host runs the pass this chunk returns
--- there, after every OnUpdate of the frame's walk, and none under the loading screen. Deadlines
--- use the engine's monotonic GetTime clock; the callback snapshot defers newly scheduled timers
--- until the following frame.
-local reportError = ...
-local timers = {}
-local Handle = {}
-function Handle:Cancel() self.cancelled = true; self.callback = nil end
-function Handle:IsCancelled() return self.cancelled == true end
+-- ClassicAPI's `C_Timer` (`time/Timer.cpp`, the 3.80.2 client's queue). The queue rides the world
+-- tick (`0x66fd50`), which the world frame's render calls in the draw pass
+-- (`CGWorldFrame::OnRender` `0x482ea0`): the host runs the pass this chunk returns there, after
+-- every OnUpdate of the frame's walk, and none under the loading screen.
+--
+-- Deadlines are whole milliseconds on GetTime's clock: now + seconds * 1000, truncated. A 0 ms
+-- timer waits until the clock has moved past the moment it was made, then fires; a 0 ms ticker
+-- then fires every pass. Each pass fires the every-frame timers first, then the others by
+-- deadline; timers made while it fires wait for a later pass. The callback is a Lua function or a
+-- `C_FunctionContainers` container (a function gets a new one), and NewTimer / NewTicker return
+-- that container: the same object every fire passes, whose Cancel stops the timer. A ticker that
+-- used up its count is dropped without being cancelled. After's callback gets no arguments.
+-- A negative duration or one over 4294967.295 s makes no timer and raises.
+-- Follows ClassicAPI's `time/Timer.cpp`.
+local reportError, containers = ...
+local MAX_SECONDS = 4294967.295
 
--- Update passes run so far, and whether one is running: what "the next frame" is counted from.
+local timers, nextId = {}, 1
+-- Update passes run so far, and whether one is running: what RunNextFrame counts from.
 local passes, updating = 0, false
+
+local function clock() return math.floor(GetTime() * 1000 + 0.5) end
+
+local function firstDue(t)
+  if t.nextFrame then return 0 end
+  if t.zero then return t.armed and 0 or t.deadline + 1 end
+  return t.deadline
+end
+
 local function update()
   passes = passes + 1
   if table.getn(timers) == 0 then return end
-  updating = true
-  local due, pending = {}, {}
-  local now = GetTime()
-  for _, timer in ipairs(timers) do
-    if not timer.cancelled then
-      if now >= timer.deadline and passes >= (timer.pass or 0) then table.insert(due, timer)
-      else table.insert(pending, timer) end
-    end
+  local now = clock()
+  local due = {}
+  for _, t in ipairs(timers) do
+    if not t.done and now >= firstDue(t) and passes >= (t.pass or 0) then table.insert(due, t) end
   end
-  timers = pending
-  for _, timer in ipairs(due) do
-    if not timer.cancelled then
-      local callback = timer.callback
-      if timer.iterations then
-        timer.iterations = timer.iterations - 1
+  table.sort(due, function(a, b)
+    local az, bz = a.zero or a.nextFrame, b.zero or b.nextFrame
+    if az ~= bz then return az and true or false end
+    if not az and a.deadline ~= b.deadline then return a.deadline < b.deadline end
+    return a.id < b.id
+  end)
+  updating = true
+  for _, t in ipairs(due) do
+    if not t.done then
+      if t.zero then t.armed = true end
+      local func = containers.func(t.c)
+      if func then
+        local ok, message
+        if t.ticker then ok, message = pcall(func, t.c) else ok, message = pcall(func) end
+        if not ok then reportError(tostring(message)) end
       end
-      if timer.iterations == 0 then
-        timer:Cancel()
+      if not t.ticker or containers.cancelled(t.c) or (t.counted and t.remaining == 0) then
+        t.done = true
       else
-        timer.deadline = now + timer.period
-        table.insert(timers, timer)
+        if t.counted then t.remaining = t.remaining - 1 end
+        t.deadline = now + t.period
       end
-      local success, message = pcall(callback, timer)
-      if not success then reportError(tostring(message)) end
     end
   end
   updating = false
+  local keep = {}
+  for _, t in ipairs(timers) do
+    if not t.done and not containers.cancelled(t.c) then table.insert(keep, t) end
+  end
+  timers = keep
 end
 
-local function schedule(seconds, callback, iterations)
-  assert(type(seconds) == "number" and seconds == seconds and seconds < math.huge and seconds > -math.huge,
-    "timer duration must be finite")
-  assert(type(callback) == "function", "timer callback must be a function")
-  local period = math.max(seconds, 0.0001)
-  local timer = Mixin({period = period, deadline = GetTime() + math.max(seconds, 0),
-    callback = callback, iterations = iterations}, Handle)
-  table.insert(timers, timer)
-  return timer
+local function argError(slot, text) error("bad argument #" .. slot .. " to '?' (" .. text .. ")", 0) end
+
+local function schedule(kind, seconds, callback, iterations, usage, api)
+  local s = tonumber(seconds)
+  if not s or s ~= s or s == math.huge or s == -math.huge then argError(1, "must be a finite number - " .. usage) end
+  if not containers.isCallback(callback) then argError(2, usage) end
+  local counted, count = kind == "NewTimer", 1
+  if kind == "NewTicker" and iterations ~= nil then
+    local n = tonumber(iterations)
+    if not n or n < 0 or n > 4294967295 then argError(3, "outside of expected range 0 to 4294967295 - " .. usage) end
+    count, counted = math.floor(n), true
+  end
+  if s < 0 or s > MAX_SECONDS then
+    error(kind .. "(): " .. api .. (s < 0 and " requires a non-negative duration" or " duration is too large"), 0)
+  end
+  local c = containers.of(callback)
+  local ms = math.floor(s * 1000)
+  local now = clock()
+  -- The count after the first fire: 0 iterations wraps to practically forever, as 3.80.2's.
+  local remaining = count - 1
+  if remaining < 0 then remaining = 4294967295 end
+  local t = { id = nextId, c = c, deadline = now + ms, period = ms, zero = ms == 0,
+    ticker = kind ~= "After", counted = counted, remaining = remaining }
+  nextId = nextId + 1
+  table.insert(timers, t)
+  if kind ~= "After" then return c end
 end
+
 C_Timer = {}
 function C_Timer.After(seconds, callback)
-  schedule(seconds, function() callback() end, 1)
+  schedule("After", seconds, callback, nil, "Usage: C_Timer.After(seconds, callback)", "C_Timer.After")
 end
 function C_Timer.NewTimer(seconds, callback)
-  return schedule(seconds, callback, 1)
+  return schedule("NewTimer", seconds, callback, nil, "Usage: local cbObject = C_Timer.NewTimer(seconds, callback)",
+    "C_Timer.NewTicker")
 end
 function C_Timer.NewTicker(seconds, callback, iterations)
-  if type(iterations) ~= "number" then iterations = nil
-  else
-    assert(iterations >= 1 and iterations < math.huge, "ticker iterations must be positive")
-    iterations = math.floor(iterations)
-  end
-  return schedule(seconds, callback, iterations)
+  return schedule("NewTicker", seconds, callback, iterations,
+    "Usage: local cbObject = C_Timer.NewTicker(seconds, callback [, iterations])", "C_Timer.NewTicker")
 end
--- The frame after this one: an event handler or an OnUpdate runs before its own frame's pass, so
--- that pass is skipped; a callback already inside a pass waits for the next.
+-- Not ClassicAPI's: the frame after this one. An event handler or an OnUpdate runs before its own
+-- frame's pass, so that pass is skipped; a callback already inside a pass waits for the next.
 function RunNextFrame(callback)
-  local timer = schedule(0, function() callback() end, 1)
-  timer.pass = passes + (updating and 1 or 2)
+  table.insert(timers, { id = nextId, c = containers.of(callback), nextFrame = true, deadline = 0,
+    pass = passes + (updating and 1 or 2) })
+  nextId = nextId + 1
 end
 return update

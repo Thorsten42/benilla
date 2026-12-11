@@ -88,6 +88,14 @@ local byReg = {
   PLAYERMODEL = { mk("PlayerModel") }, REGION = { f:CreateTexture(), f:CreateFontString(), f },
   SCROLLINGMESSAGEFRAME = { mk("ScrollingMessageFrame") }, SIMPLEHTML = { mk("SimpleHTML") },
   SLIDER = { mk("Slider") }, STATUSBAR = { mk("StatusBar") }, TEXTURE = { f:CreateTexture() },
+  CURVE = { try(function() return C_CurveUtil.CreateCurve() end) },
+  COLORCURVE = { try(function() return C_CurveUtil.CreateColorCurve() end) },
+  DURATION = { try(function() return C_DurationUtil.CreateDuration() end) },
+  DURATIONTEXTBINDING = { try(function() return C_DurationUtil.CreateDurationTextBinding() end) },
+  ABBREVIATEDNUMBERFORMATTER = { try(function() return C_StringUtil.CreateAbbreviatedNumberFormatter() end) },
+  NUMERICRULEFORMATTER = { try(function() return C_StringUtil.CreateNumericRuleFormatter() end) },
+  SECONDSFORMATTER = { try(function() return C_StringUtil.CreateSecondsFormatter() end) },
+  FUNCTIONCONTAINER = { try(function() return C_FunctionContainers.CreateCallback(function() end) end) },
 }
 local other = {}
 local function add(o) if type(o) == "table" or type(o) == "userdata" then table.insert(other, o) end end
