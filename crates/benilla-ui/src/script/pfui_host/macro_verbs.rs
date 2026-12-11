@@ -88,6 +88,15 @@ fn places_ground(value: &Value) -> bool {
     !matches!(value, Value::Boolean(false))
 }
 
+/// Whether the player's own self-aura toggle of a spell is on (the engine's
+/// `IsToggleAuraActive`: the spell's cancelable aura or its form), asked at the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpellToggleQuery(pub u32);
+
+impl crate::script::live::LiveQuery for SpellToggleQuery {
+    type Answer = bool;
+}
+
 fn submit(lua: &Lua, action: ClickAction) -> mlua::Result<()> {
     crate::script::calls::submit(lua, ScriptCall::PfuiClick(action))
 }
@@ -98,21 +107,13 @@ fn unit_guid(lua: &Lua, unit: &str) -> mlua::Result<Option<u64>> {
     super::units::guid(lua, unit)
 }
 
-/// `C_Spell.CastAtUnit` and `CastSpellNoToggle`'s shared body: whether the cast went to the host.
+/// `C_Spell.CastAtUnit` and `CastSpellByID`'s shared body: whether the cast went to the host.
 fn cast_at(
     lua: &Lua,
     spell: Value,
     unit: Option<String>,
     place_ground: bool,
-    no_toggle: bool,
 ) -> mlua::Result<bool> {
-    // `/cast !Name` lands here with its prefix; the cast it asks for is the name behind it.
-    let spell = match &spell {
-        Value::String(text) if no_toggle && text.as_bytes().first() == Some(&b'!') => {
-            Value::String(lua.create_string(&text.as_bytes()[1..])?)
-        }
-        _ => spell,
-    };
     let Some(spell_id) = super::units::spell_identifier(lua, spell)? else {
         return Ok(false);
     };
@@ -129,10 +130,24 @@ fn cast_at(
             spell_id,
             target,
             place_ground,
-            no_toggle,
+            no_toggle: false,
         },
     )?;
     Ok(true)
+}
+
+/// `NameMatches`: `name` up to a `(` (spaces before it dropped), any case, against the
+/// auto-repeat spell's own name.
+fn spell_name_matches(lua: &Lua, name: &str, spell_id: u32) -> mlua::Result<bool> {
+    let info: Option<mlua::Function> = lua.globals().get("GetSpellInfo")?;
+    let Some(own) = (match info {
+        Some(info) => info.call::<Option<String>>(spell_id)?,
+        None => None,
+    }) else {
+        return Ok(false);
+    };
+    let wanted = name.split('(').next().unwrap_or("").trim_end_matches(' ');
+    Ok(wanted.eq_ignore_ascii_case(&own))
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -167,19 +182,87 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ))
         })?,
     )?;
+    // `CastSpellNoToggle(spell [, unit [, placeGroundSpell]])` (`spell/CastNoToggle.cpp`): no
+    // cast while an auto-repeat runs (true when it is this spell's, false for another's) or the
+    // spell's self-aura is on (true); else the cast, a number by its name (the highest rank),
+    // at the unit when one is named. It returns whether a toggle is on after the call.
+    // Deviation: the cast applies after the call returns, so an auto-repeat it starts reads off
+    // and the call returns false; the DLL dispatches inside the call and reads it on.
     globals.set(
         "CastSpellNoToggle",
-        lua.create_function(
-            |lua, (spell, unit, place): (Value, Option<String>, Option<Value>)| {
-                cast_at(
-                    lua,
-                    spell,
-                    unit,
-                    places_ground(&place.unwrap_or(Value::Nil)),
-                    true,
-                )
-            },
-        )?,
+        lua.create_function(|lua, (spell, unit, place): (Value, Value, Value)| {
+            let ground = places_ground(&place);
+            let (name, requested) = match spell {
+                Value::Integer(_) | Value::Number(_) => {
+                    let id = lua.coerce_number(spell)?.unwrap_or(0.0) as i64;
+                    if id <= 0 {
+                        return Ok(false);
+                    }
+                    let info: Option<mlua::Function> = lua.globals().get("GetSpellInfo")?;
+                    let name = match info {
+                        Some(info) => info.call::<Option<String>>(id)?,
+                        None => None,
+                    };
+                    match name.filter(|name| !name.is_empty()) {
+                        Some(name) => (name, Some(id as u32)),
+                        None => return Ok(false),
+                    }
+                }
+                Value::String(text) => {
+                    let text = text.to_string_lossy();
+                    if text.is_empty() {
+                        return Ok(false);
+                    }
+                    // The macro `!Name` prefix: the name behind it is the spell.
+                    let trimmed = text.trim_start_matches([' ', '\t']);
+                    let name = match trimmed.strip_prefix('!') {
+                        Some(rest) if !rest.trim_start_matches([' ', '\t']).is_empty() => {
+                            rest.trim_start_matches([' ', '\t']).to_owned()
+                        }
+                        _ => text,
+                    };
+                    (name, None)
+                }
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "Usage: CastSpellNoToggle(\"name\" | spellID [, \"unit\" [, placeGroundSpell]])",
+                    ))
+                }
+            };
+            let named = super::spell_named(lua, &name).filter(|spell| !spell.pet);
+            let auto_repeat = crate::script::action::cast_view(lua).auto_repeat;
+            if let Some(active) = auto_repeat {
+                return Ok(match requested {
+                    Some(id) => active == id,
+                    None => spell_name_matches(lua, &name, active)?,
+                });
+            }
+            let Some(spell_id) = named.map(|spell| spell.spell_id) else {
+                return Ok(false);
+            };
+            if crate::script::live::ask(lua, &SpellToggleQuery(spell_id)).unwrap_or(false) {
+                return Ok(true);
+            }
+            let target = match unit {
+                Value::String(unit) if !unit.as_bytes().is_empty() => {
+                    match unit_guid(lua, &unit.to_string_lossy())? {
+                        Some(guid) => Some(guid),
+                        None => return Ok(false),
+                    }
+                }
+                _ => None,
+            };
+            submit(
+                lua,
+                ClickAction::CastAt {
+                    spell_id,
+                    target,
+                    place_ground: ground,
+                    no_toggle: true,
+                },
+            )?;
+            Ok(false)
+        })?,
     )?;
     // `StartAttack([unit])`: a name or a token naming nobody falls back to the selection.
     globals.set(
@@ -297,7 +380,7 @@ pub fn install_spell_verbs(lua: &Lua) -> mlua::Result<()> {
             }
             let placed = target.is_some();
             Ok(
-                if cast_at(lua, Value::Integer(i64::from(id)), target, placed, false)? {
+                if cast_at(lua, Value::Integer(i64::from(id)), target, placed)? {
                     Value::Boolean(true)
                 } else {
                     Value::Nil
@@ -317,7 +400,6 @@ pub fn install_spell_verbs(lua: &Lua) -> mlua::Result<()> {
                 spell,
                 Some(unit.to_string_lossy().to_string()),
                 places_ground(&place.unwrap_or(Value::Nil)),
-                false,
             )
         })?,
     )?;

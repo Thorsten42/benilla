@@ -3,17 +3,27 @@
 //! unit's height. True when clear (and for the player itself), false when blocked or past
 //! 150 yards, nil when the token names no unit (or a GameObject).
 //!
-//! The VM cannot trace the world, so the host traces the units the VM asked about in the last
-//! [`WANTED_FOR`] seconds ([`wanted`]) and hands the verdicts over ([`set`]); nothing asked costs
-//! no trace.
-// Deviation: the verdict is at most 100 ms old (the host's pass), where ClassicAPI traces on the
-// call; a unit's first ask reads nil until its first trace lands.
+//! The VM cannot trace the world: the host traces at the call ([`LineOfSightQuery`]). With no
+//! host lent, the verdicts of the host's 100 ms pass over the units the VM asked about in the last
+//! [`WANTED_FOR`] seconds ([`wanted`], [`set`]) stand in; nothing asked costs no trace.
+// Deviation: with no host lent the verdict is at most 100 ms old (the host's pass), and a unit's
+// first such ask reads nil until its first trace lands.
 
 use std::collections::HashMap;
 
 use mlua::{Lua, Value};
 
+use crate::script::live::{ask, LiveQuery};
 use crate::script::Model;
+
+/// The player's line of sight to the unit `.0` now: `Some(clear)`, `None` when either end has no
+/// position (ClassicAPI's `InSight` -1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineOfSightQuery(pub u64);
+
+impl LiveQuery for LineOfSightQuery {
+    type Answer = Option<bool>;
+}
 
 /// How long an ask keeps its unit traced: past any addon's poll (pfUI's target indicator asks
 /// every 0.2 s).
@@ -63,6 +73,9 @@ fn in_sight(lua: &Lua, token: &str) -> Option<bool> {
     let me = lua.app_data_ref::<Model>().map(|m| m.unit_guids.player);
     if me == Some(guid) {
         return Some(true);
+    }
+    if let Some(answer) = ask(lua, &LineOfSightQuery(guid)) {
+        return answer;
     }
     let now = now(lua);
     let mut state = lua.app_data_mut::<LineOfSight>()?;

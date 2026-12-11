@@ -1,4 +1,5 @@
-//! The optional bar reads observed summons and carried tools, never a synthetic timer.
+//! The four-element totem bar: the player's totem summons the host saw cast, the creature each
+//! one found, and the totem tools carried.
 //!
 //! Follows ClassicAPI's `totem/Tracker.cpp`.
 
@@ -9,7 +10,8 @@ use mlua::{Lua, MultiValue, Value};
 pub struct Totem {
     pub spell_id: u32,
     pub guid: Option<u64>,
-    pub name: String,
+    /// The totem creature's name, `None` until the creature is seen and its record cached.
+    pub name: Option<String>,
     pub icon: Option<String>,
     pub start: f64,
     pub duration: f64,
@@ -58,61 +60,89 @@ pub(crate) fn guid(lua: &Lua, slot: usize) -> Option<u64> {
     state.active.get(slot.checked_sub(1)?)?.as_ref()?.guid
 }
 
+/// The 0-based slot of argument `slot` as the DLL's `CheckSlot` reads it: `usage` when it is no
+/// number, a range error outside 1 to 4.
+fn check_slot(lua: &Lua, slot: Value, usage: &str) -> mlua::Result<usize> {
+    let Some(slot) = lua.coerce_number(slot)? else {
+        return Err(mlua::Error::runtime(usage));
+    };
+    let index = slot as i64 - 1;
+    if !(0..4).contains(&index) {
+        return Err(mlua::Error::runtime(
+            "Totem slot must be in range of 1 to 4",
+        ));
+    }
+    Ok(index as usize)
+}
+
+/// The duration engine's `totem_span(slot)`: the active totem's start and duration in unrounded
+/// seconds, for `GetTotemDuration` (the DLL's `Script_GetTotemDuration` reads the slot's
+/// milliseconds, never `GetTotemInfo`'s whole seconds); nothing for an empty slot.
+pub(crate) fn span(lua: &Lua, slot: usize) -> Option<(f64, f64)> {
+    let state = lua.app_data_ref::<State>()?;
+    let totem = state.active.get(slot.checked_sub(1)?)?.as_ref()?;
+    Some((totem.start, totem.duration))
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(State::default());
-    // `GetTotemTimeLeft(slot)` (`totem/Tracker.cpp`): the active totem's whole seconds left, 0 for
-    // an empty slot, nothing for a slot outside 1 to 4.
+    // `GetTotemTimeLeft(slot)` (`Script_GetTotemTimeLeft`): the active totem's whole seconds left,
+    // 0 for an empty slot.
     lua.globals().set(
         "GetTotemTimeLeft",
         lua.create_function(|lua, slot: Value| {
-            let Some(slot) = lua.coerce_number(slot)? else {
-                return Err(mlua::Error::runtime("Usage: GetTotemTimeLeft(slot)"));
-            };
-            let index = slot.trunc() - 1.0;
-            if !(0.0..4.0).contains(&index) {
-                return Ok(MultiValue::new());
-            }
+            let slot = check_slot(lua, slot, "Usage: GetTotemTimeLeft(slot)")?;
             let now = crate::script::clock::now(lua);
             let state = lua.app_data_ref::<State>().expect("totem state");
-            let left = state.active[index as usize]
+            Ok(state.active[slot]
                 .as_ref()
-                .map_or(0.0, |t| (t.start + t.duration - now).max(0.0).floor());
-            Ok(MultiValue::from_vec(vec![Value::Number(left)]))
+                .map_or(0.0, |t| (t.start + t.duration - now).max(0.0).floor()))
         })?,
     )?;
+    // `GetTotemInfo(slot)` (`Script_GetTotemInfo`): with a totem down `true`, the creature's name
+    // (nil until seen), start and duration in whole seconds, the icon, 1 and the summon spell;
+    // with none whether the slot's totem tool is carried, then `"", 0, 0, "", 1, 0`.
     lua.globals().set(
         "GetTotemInfo",
-        lua.create_function(|lua, index: usize| {
-            let Some(slot) = index.checked_sub(1).filter(|slot| *slot < 4) else {
-                return Ok(MultiValue::new());
-            };
+        lua.create_function(|lua, slot: Value| {
+            let slot = check_slot(lua, slot, "Usage: GetTotemInfo(slot)")?;
             let state = lua.app_data_ref::<State>().expect("totem state");
-            let active = state.active[slot].as_ref();
-            Ok(MultiValue::from_vec(vec![
-                Value::Boolean(state.tools[slot]),
-                Value::String(lua.create_string(active.map_or("", |totem| totem.name.as_str()))?),
-                Value::Number(active.map_or(0., |totem| totem.start)),
-                Value::Number(active.map_or(0., |totem| totem.duration)),
-                active
-                    .and_then(|totem| totem.icon.as_deref())
-                    .map(|icon| lua.create_string(icon))
-                    .transpose()?
-                    .map_or(Value::Nil, Value::String),
-                Value::Integer(1),
-                Value::Integer(active.map_or(0, |totem| i64::from(totem.spell_id))),
-            ]))
+            let string = |text: Option<&str>| -> mlua::Result<Value> {
+                text.map_or(Ok(Value::Nil), |text| {
+                    lua.create_string(text).map(Value::String)
+                })
+            };
+            Ok(MultiValue::from_vec(match &state.active[slot] {
+                Some(totem) => vec![
+                    Value::Boolean(true),
+                    string(totem.name.as_deref())?,
+                    Value::Number(totem.start.floor()),
+                    Value::Number(totem.duration.floor()),
+                    string(totem.icon.as_deref())?,
+                    Value::Number(1.0),
+                    Value::Number(f64::from(totem.spell_id)),
+                ],
+                None => vec![
+                    Value::Boolean(state.tools[slot]),
+                    string(Some(""))?,
+                    Value::Number(0.0),
+                    Value::Number(0.0),
+                    string(Some(""))?,
+                    Value::Number(1.0),
+                    Value::Number(0.0),
+                ],
+            }))
         })?,
     )?;
+    // `TargetTotem(slot)` (`Script_TargetTotem`): targets the slot's creature; nothing until it is
+    // seen.
     lua.globals().set(
         "TargetTotem",
-        lua.create_function(|lua, index: usize| {
-            let guid = index.checked_sub(1).and_then(|slot| {
-                lua.app_data_ref::<State>()?
-                    .active
-                    .get(slot)?
-                    .as_ref()?
-                    .guid
-            });
+        lua.create_function(|lua, slot: Value| {
+            let slot = check_slot(lua, slot, "Usage: TargetTotem(slot)")?;
+            let guid = lua
+                .app_data_ref::<State>()
+                .and_then(|state| state.active[slot].as_ref()?.guid);
             if let Some(guid) = guid {
                 // The gate's tag 2, which the selection's bind asks while the cursor is up.
                 let may_cast =

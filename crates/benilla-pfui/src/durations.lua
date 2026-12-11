@@ -455,14 +455,14 @@ local function castDuration(info, unit)
 end
 function UnitCastingDuration(unit) return castDuration(C_Spell.UnitCastingInfo, unit) end
 function UnitChannelDuration(unit) return castDuration(C_Spell.UnitChannelInfo, unit) end
--- The slot's active totem from its spawn for its full duration; nothing for an empty slot or one
--- out of range.
+-- The slot's active totem from its spawn for its full duration, unrounded (the slot's own
+-- milliseconds, not GetTotemInfo's whole seconds); nothing for an empty slot or one out of range.
 function GetTotemDuration(slot)
   local n = tonumber(slot)
   if not n then error("Usage: local duration = GetTotemDuration(slot)", 0) end
   if not (n - 1 >= 0 and n - 1 < 4) then return end
-  local _, _, startTime, duration = GetTotemInfo(math.floor(n))
-  if not startTime or (startTime == 0 and duration == 0) then return end
+  local startTime, duration = engine.totem_span(trunc(n))
+  if not startTime then return end
   local s = newSpan()
   set(s, FROM_START, u32(trunc(startTime * 1000)), u32(trunc(duration * 1000)), 1)
   return wrap(s)

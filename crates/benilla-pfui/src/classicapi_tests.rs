@@ -2867,7 +2867,7 @@ fn unit_position_reads_the_hosts_position_in_stored_order() {
         }
         fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
             ask.answer(|q: &UnitPositionQuery| {
-                Some((q.0 == 3).then_some(([-4910.0, -973.0, 501.5], 0)))
+                Some((q.0 == 3).then_some(([-4910.0, -973.0, 501.5], Some(0))))
             }) || ask.answer(|q: &UnitCombatReachQuery| Some((q.0 == 3).then_some(1.5)))
                 || ask.answer(|_: &PlayerFacingQuery| Some(Some(-std::f32::consts::FRAC_PI_2)))
                 || ask.answer(|_: &PlayerIndoorsQuery| Some(Some(true)))
