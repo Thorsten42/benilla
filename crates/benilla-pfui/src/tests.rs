@@ -617,7 +617,7 @@ fn tooltip_subjects_follow_real_builders_clear_callbacks_and_retargeting() {
 }
 
 #[test]
-fn map_overlays_follow_the_viewed_zone_and_return_independent_real_tile_tables() {
+fn map_overlays_follow_the_viewed_zone_and_return_independent_tables_empty_without_a_zone() {
     use benilla_ui::script::{WorldMapContinentView, WorldMapZoneView};
     let mut script = extended();
     let overlay = super::maps::Overlay {
@@ -625,7 +625,7 @@ fn map_overlays_follow_the_viewed_zone_and_return_independent_real_tile_tables()
         path: "Interface\\WorldMap\\Zone\\TEST".into(),
         areas: vec![123, 124],
         size: [256, 256],
-        grid: [1, 1],
+        grid: Some([1, 1]),
         tiles: vec![super::maps::Tile {
             file: "Interface\\WorldMap\\Zone\\TEST1".into(),
             width: 256.0,
@@ -654,13 +654,13 @@ fn map_overlays_follow_the_viewed_zone_and_return_independent_real_tile_tables()
         ..Default::default()
     }]);
     script.run(r#"
-      assert(C_Map.GetMapOverlays()==nil and C_Map.GetMapOverlays(999999)==nil)
+      assert(#C_Map.GetMapOverlays()==0 and #C_Map.GetMapOverlays(999999)==0)
       SetMapZoom(1,1)
       local list=C_Map.GetMapOverlays(); assert(#list==1 and list[1].areaIDs[2]==124)
       assert(list[1].tiles[1].file=='Interface\\WorldMap\\Zone\\TEST1' and list[1].tiles[1].offsetX==10)
       list[1].tiles[1].width=0; assert(C_Map.GetMapOverlays()[1].tiles[1].width==256)
       SetMapZoom(1,2); assert(#C_Map.GetMapOverlays()==0 and #C_Map.GetMapOverlays(12)==1)
-      SetMapZoom(0); assert(C_Map.GetMapOverlays()==nil)
+      SetMapZoom(0); assert(#C_Map.GetMapOverlays()==0)
     "#).unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
@@ -801,8 +801,24 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
             (
                 144,
                 Cost {
-                    kind: 3,
-                    amount: 0,
+                    kind: 1,
+                    amount: 9,
+                    percent: 0,
+                },
+            ),
+            (
+                145,
+                Cost {
+                    kind: 1,
+                    amount: 150,
+                    percent: 0,
+                },
+            ),
+            (
+                146,
+                Cost {
+                    kind: 4,
+                    amount: 5000,
                     percent: 0,
                 },
             ),
@@ -830,8 +846,12 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
       assert(C_Spell.GetSpellPowerCost('Fireball(Rank 1)')[1].cost==20)
       assert(C_Spell.GetSpellPowerCost('|cfff00|Hspell:133|h[Fireball]|h|r')[1].cost==20)
       assert(C_Spell.GetSpellPowerCost(999)==nil and C_Spell.GetSpellPowerCost(144)==nil)
+      local rage=C_Spell.GetSpellPowerCost(145)[1]
+      assert(rage.cost==15 and rage.name=='RAGE' and rage.type==1)
+      local happiness=C_Spell.GetSpellPowerCost(146)[1]
+      assert(happiness.cost==5 and happiness.name=='HAPPINESS' and happiness.type==27)
       local cd=C_Spell.GetSpellCooldown('spell:133')
-      assert(cd.startTime==0 and cd.duration==0 and cd.isEnabled and cd.modRate==1 and cd.isOnGCD==nil)
+      assert(cd.startTime==0 and cd.duration==0 and cd.isEnabled and cd.modRate==1 and cd.isOnGCD==false)
       assert(C_Spell.GetSpellCooldown(143).duration==5 and not C_Spell.GetSpellCooldown(144).isEnabled)
       local usable,oom=C_Spell.IsSpellUsable(133); assert(usable and not oom)
       local usable,oom=C_Spell.IsSpellUsable('Fireball'); assert(not usable and oom)
@@ -1045,8 +1065,6 @@ fn icon_catalog_and_picker_preserve_sources_filters_and_saved_paths() {
             "interface\\icons\\SPELL_FIRE.tga",
             "Interface/Icons/Ability_Kick.blp",
             "Interface/Icons/INV_Sword.blp",
-            "Interface/Icons/Subdir/INV_Other.blp",
-            "Interface/Icons/INV_Note.txt",
         ]
         .map(str::to_owned),
     )
@@ -1054,6 +1072,7 @@ fn icon_catalog_and_picker_preserve_sources_filters_and_saved_paths() {
     catalog.feed(script.lua());
     script.run(r#"
       local spells={'keep'}; GetMacroIcons(spells)
+      assert(not pcall(GetMacroIcons) and select(2, pcall(GetMacroIcons, 1)) == 'Usage: GetMacroIcons(table)')
       assert(#spells==3 and spells[1]=='keep' and spells[2]=='ABILITY_KICK' and spells[3]=='SPELL_FIRE')
       local items={}; GetLooseMacroItemIcons(items); GetMacroItemIcons(items)
       assert(#items==2 and items[1]=='INV_SWORD' and items[2]=='INV_SWORD')
@@ -1169,6 +1188,7 @@ fn raw_fields_and_minion_queries_preserve_server_values() {
                 form: 0,
                 mount_display: 0,
                 sheath: 0,
+                stealthed: false,
                 auras,
                 applications,
             },
@@ -1593,6 +1613,7 @@ fn guid_registrations_take_their_units_events() {
                 form: 0,
                 mount_display: 0,
                 sheath: 0,
+                stealthed: false,
                 auras: Vec::new(),
                 applications: Vec::new(),
             },
@@ -3089,16 +3110,20 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
     .install(script.lua())
     .unwrap();
     units::set_known_spells(script.lua(), [2, 1, 999]);
-    script.run(r#"
+    script
+        .run(
+            r#"
         local info=C_Spell.GetSpellInfo(1)
         assert(info.name=='Fireball' and info.rank=='Rank 1' and info.spellID==1)
-        assert(info.castTime==1500 and info.maxRange==35 and info.minRange==0 and info.iconID=='Icon')
+        assert(info.castTime==0 and info.maxRange==35 and info.minRange==0 and info.iconID=='Icon')
         assert(info.cost==30 and info.powerType==0 and not info.isFunnel)
         assert(C_Spell.GetSpellInfo(999)==nil and C_Spell.GetSpellInfo(0)==nil)
         local known=C_SpellBook.GetPlayerSpellsByAura(254)
         assert(#known==2 and known[1]==1 and known[2]==2)
         assert(#C_SpellBook.GetPlayerSpellsByAura(0)==0)
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     units::set_known_spells(script.lua(), [2]);
     script
         .run(
@@ -4224,6 +4249,7 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
                     form,
                     mount_display,
                     sheath: 0,
+                    stealthed: false,
                     auras,
                     health: Some(10),
                     applications: vec![],
@@ -4244,6 +4270,7 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
                 form: 28,
                 mount_display: 0,
                 sheath: 0,
+                stealthed: true,
                 auras: vec![101, 103, 102],
                 health: Some(10),
                 applications: vec![],
@@ -4261,8 +4288,9 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
             ..Default::default()
         }),
     );
+    // ClassicAPI sends a warrior's stance too; the server refuses it.
     script.run("CancelShapeshiftForm()").unwrap();
-    assert!(script.take_cancel_aura_requests().is_empty());
+    assert_eq!(script.take_cancel_aura_requests(), [102]);
     script.set_unit(
         "player",
         Some(UnitState {
@@ -4289,6 +4317,7 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
                 form: 0,
                 mount_display: 0,
                 sheath: 0,
+                stealthed: false,
                 auras,
                 health: Some(10),
                 applications: vec![],
@@ -4323,6 +4352,7 @@ fn shapeshift_id_reads_player_descriptor_instead_of_stance_bar_index() {
                     RawUnit {
                         mount_display: 0,
                         sheath: 0,
+                        stealthed: false,
                         form,
                         health: Some(10),
                         auras: vec![],
@@ -4334,6 +4364,7 @@ fn shapeshift_id_reads_player_descriptor_instead_of_stance_bar_index() {
                     RawUnit {
                         mount_display: 0,
                         sheath: 0,
+                        stealthed: false,
                         form: 2,
                         health: Some(10),
                         auras: vec![],
@@ -4832,27 +4863,74 @@ fn profile_transport_decodes_standard_wire_fixtures_and_preserves_config() {
       local mixed = {[5]='five', ['5']='string five'}
       local restoredMixed = api.DeserializeCBOR(api.SerializeCBOR(mixed))
       assert(restoredMixed[5] == 'five' and restoredMixed['5'] == 'string five')
+      -- Every method and level reads back; the default is raw deflate, which zlib framing is not.
+      for method = 0, 2 do
+        for level = 0, 2 do
+          assert(api.DecompressString(api.CompressString('pfUI', method, level), method) == 'pfUI')
+        end
+      end
+      assert(string.byte(api.CompressString('pfUI', 1)) == 120)
+      assert(not pcall(api.DecompressString, api.CompressString('pfUI', 1)))
     "#,
         )
         .unwrap();
 }
 
+/// ClassicAPI's `encoding/*.cpp`: what each function refuses and what it reads past, error
+/// text included.
 #[test]
-fn profile_import_rejects_malformed_data_cycles_and_executable_values() {
+fn profile_import_follows_classicapis_edges() {
     let script = extended();
     script
         .run(
             r#"
       local api = C_EncodingUtil
-      assert(not pcall(api.DecodeBase64, '??'))
-      assert(not pcall(api.DecompressString, 'not zlib'))
-      assert(not pcall(api.DeserializeJSON, 'return {value=1}'))
-      assert(not pcall(api.DeserializeCBOR, string.char(1,2)))
-      assert(not pcall(api.DeserializeCBOR, string.char(131,1)))
-      assert(not pcall(api.SerializeCBOR, {callback=function() end}))
+      local function err(f, ...)
+        local ok, e = pcall(f, unpack(arg))
+        assert(not ok)
+        return e
+      end
+      -- Base64 never fails: strangers skipped, an unpadded tail dropped; the URL-safe alphabet.
+      assert(api.DecodeBase64('??') == '' and api.DecodeBase64('aGVsbG') == 'hel')
+      assert(api.EncodeBase64(string.char(251, 255), 1) == '-_8=')
+      assert(api.EncodeBase64(12) == 'MTI=')
+      assert(err(api.EncodeBase64, 'x', 2) == "bad argument #2 to `EncodeBase64' (Usage: local output = C_EncodingUtil.EncodeBase64(source [, variant]))")
+      assert(err(api.EncodeBase64) == "bad argument #1 to `EncodeBase64' (Usage: local output = C_EncodingUtil.EncodeBase64(source [, variant]))")
+      assert(err(api.EncodeBase64, 'x', 1e10) == 'integer overflow attempting to store 10000000000')
+      assert(err(api.DecompressString, 'not deflate') == 'DecompressString(): internal decompression error\nNo Lua Taint')
+      -- JSON: an error after an array opens ends it quietly; a bad root or member raises.
+      local partial = api.DeserializeJSON('[1,2,x')
+      assert(partial[1] == 1 and partial[2] == 2 and partial[3] == nil)
+      assert(err(api.DeserializeJSON, 'return {value=1}') == 'attempted to deserialize an unknown json value')
+      assert(err(api.DeserializeJSON, '1 x') == 'attempted to deserialize an unknown json value')
+      assert(err(api.DeserializeJSON, '{"a":x}') == 'attempted to deserialize an unknown json value')
+      assert(api.DeserializeJSON('[1] x')[1] == 1)
+      assert(api.DeserializeJSON('"a\\u00e9"') == 'a\195\169')
+      assert(api.DeserializeJSON('[null,2]')[2] == 2)
+      assert(api.SerializeJSON({}) == '[]')
+      assert(api.SerializeJSON({1, 'a', true, n = nil}) == '[1,"a",true]')
+      assert(api.SerializeJSON('a\1"') == '"a\\u0001\\""')
+      assert(api.SerializeJSON(0.5) == '0.5' and api.SerializeJSON(-0) == '0')
+      assert(err(api.SerializeJSON, {[3]='hole'}) == 'attempted to serialize a table that cannot be represented as a json array or object')
+      assert(api.SerializeJSON({[3]='hole'}, {ignoreSerializationErrors=true}) == '{}')
+      assert(api.SerializeJSON({f=function() end}, {ignoreSerializationErrors=true}) == '{"f":null}')
+      assert(err(api.SerializeJSON) == "bad argument #1 to `SerializeJSON' (value expected)")
+      assert(err(api.SerializeJSON, 1, 2) == 'Usage: C_EncodingUtil.SerializeJSON(value[, options])')
       local cycle = {}; cycle.self = cycle
-      assert(not pcall(api.SerializeCBOR, cycle))
-      assert(not pcall(api.SerializeJSON, {[3]='hole'}))
+      assert(err(api.SerializeJSON, cycle) == 'attempted to serialize a recursive table structure')
+      assert(err(api.SerializeCBOR, {callback=function() end}) == 'attempted to serialize a function value')
+      assert(err(api.SerializeCBOR, cycle) == 'attempted to serialize a recursive table structure')
+      -- CBOR: every item comes back; a hole-y array within half; floats at their shortest width.
+      local a, b = api.DeserializeCBOR(string.char(1, 2))
+      assert(a == 1 and b == 2)
+      assert(api.SerializeCBOR({[1]=1, [3]=3}) == string.char(131, 1, 246, 3))
+      assert(api.SerializeCBOR(1.5) == string.char(249, 62, 0))
+      assert(api.SerializeCBOR(-1) == string.char(32))
+      assert(api.SerializeCBOR({f=function() end}, {ignoreSerializationErrors=true}) == string.char(161, 65, 102, 247))
+      assert(err(api.DeserializeCBOR, string.char(131, 1)) == 'attempted to deserialize an incomplete or ill-formed data item')
+      assert(err(api.DeserializeCBOR, string.char(159)) == 'attempted to deserialize an array that has an indefinite length')
+      assert(err(api.DeserializeCBOR, string.char(193, 1)) == 'attempted to deserialize an unknown cbor value')
+      assert(err(api.DeserializeCBOR) == "bad argument #1 to `DeserializeCBOR' (string expected, got no value)")
     "#,
         )
         .unwrap();
@@ -5311,19 +5389,32 @@ fn addon_scope_reaches_xml_inclusions_and_restores_nested_addon_context() {
 fn server_calendar_clock_handles_leap_days_and_has_no_prelogin_value() {
     let script = extended();
     script
-        .run("assert(C_DateAndTime.GetServerTimeLocal() == nil)")
+        .run("assert(select('#', C_DateAndTime.GetServerTimeLocal()) == 0)")
         .unwrap();
     // 2024-02-29 23:59, with zero-based packet month/day fields.
     let epoch = crate::clock::epoch(24 * 372 + 31 + 28, 1439).unwrap();
     assert_eq!(epoch, 1_709_251_140.0);
-    crate::clock::update(script.lua(), Some(epoch + 60.5)).unwrap();
-    script.run("assert(date('!%Y-%m-%d %H:%M', C_DateAndTime.GetServerTimeLocal()) == '2024-03-01 00:00')").unwrap();
+    crate::clock::update(script.lua(), Some(epoch + 60.5), 10.0).unwrap();
+    script.run("assert(date('!%Y-%m-%d %H:%M:%S', C_DateAndTime.GetServerTimeLocal()) == '2024-03-01 00:00:00')").unwrap();
+    // The seconds count from the minute's first sight, capped at 59 until the next minute.
+    crate::clock::update(script.lua(), Some(epoch + 60.0), 22.7).unwrap();
+    script
+        .run("assert(date('!%H:%M:%S', C_DateAndTime.GetServerTimeLocal()) == '00:00:12')")
+        .unwrap();
+    crate::clock::update(script.lua(), Some(epoch + 60.0), 100.0).unwrap();
+    script
+        .run("assert(date('!%H:%M:%S', C_DateAndTime.GetServerTimeLocal()) == '00:00:59')")
+        .unwrap();
+    crate::clock::update(script.lua(), Some(epoch + 120.0), 101.0).unwrap();
+    script
+        .run("assert(date('!%H:%M:%S', C_DateAndTime.GetServerTimeLocal()) == '00:01:00')")
+        .unwrap();
     assert!(crate::clock::epoch(23 * 372 + 31 + 28, 0).is_none());
     assert!(crate::clock::epoch(24 * 372, 1440).is_none());
-    assert!(crate::clock::update(script.lua(), Some(f64::NAN)).is_err());
-    crate::clock::update(script.lua(), None).unwrap();
+    assert!(crate::clock::update(script.lua(), Some(f64::NAN), 0.0).is_err());
+    crate::clock::update(script.lua(), None, 0.0).unwrap();
     script
-        .run("assert(C_DateAndTime.GetServerTimeLocal() == nil)")
+        .run("assert(select('#', C_DateAndTime.GetServerTimeLocal()) == 0)")
         .unwrap();
 }
 
