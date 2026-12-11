@@ -7,28 +7,10 @@
 use crate::framexml::Element;
 use mlua::{Function, Lua, ObjectLike, Table, Value};
 
-/// The handlers' Lua side: a method or global looked up when the script runs, and two handlers
-/// run in order. ClassicAPI binds `method=` and `function=` once at load and skips a name that is
-/// no function (`xml/ParentKey.cpp`): such a script never runs and raises nothing, which a lookup
-/// that finds nothing reproduces here (ClassicAPI's own WowStyle2IconButtonTemplate binds an
-/// OnShow its mixin lacks). Looking up at the call also finds a method added after the load.
+/// The handlers' Lua side: two handlers run in order, for `inherit=` and the intrinsic scripts.
 const HELPERS: &str = r#"
-local getglobal, unpack, type = getglobal, unpack, type
+local unpack = unpack
 local helpers = {}
-function helpers.method(name)
-  return function(self, ...)
-    local method = self[name]
-    if type(method) ~= "function" then return end
-    return method(self, unpack(arg, 1, arg.n))
-  end
-end
-function helpers.global(name)
-  return function(...)
-    local func = getglobal(name)
-    if type(func) ~= "function" then return end
-    return func(unpack(arg, 1, arg.n))
-  end
-end
 function helpers.chain(first, second)
   return function(...)
     first(unpack(arg, 1, arg.n))
@@ -55,8 +37,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     util.set(
         "GetTemplateInfo",
         lua.create_function(|lua, name: Value| {
-            let Value::String(name) = name else {
-                return Ok(Value::Nil);
+            let name = match name {
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => {
+                    lua.coerce_string(name)?
+                }
+                _ => None,
+            };
+            let Some(name) = name else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_XMLUtil.GetTemplateInfo(\"name\")",
+                ));
             };
             template_info(lua, &name.to_string_lossy())
         })?,
@@ -81,17 +71,18 @@ fn template_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
         .children
         .iter()
         .find(|c| c.tag.eq_ignore_ascii_case("Size"));
+    // `ReadSize`: the first child, when it is an `AbsDimension` or `RelDimension`, overrides the
+    // `<Size>` attribute it gives a non-empty value; the raw number as `strtod` reads it.
     let axis = |key: &str| -> f64 {
-        size.and_then(|s| {
-            s.attr(key).or_else(|| {
-                s.children
-                    .iter()
-                    .find(|c| c.tag.eq_ignore_ascii_case("AbsDimension"))
-                    .and_then(|d| d.attr(key))
-            })
-        })
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0.0)
+        let Some(size) = size else { return 0.0 };
+        let dimension = size.children.first().filter(|d| {
+            d.tag.eq_ignore_ascii_case("AbsDimension") || d.tag.eq_ignore_ascii_case("RelDimension")
+        });
+        dimension
+            .and_then(|d| d.attr(key))
+            .filter(|v| !v.is_empty())
+            .or_else(|| size.attr(key).filter(|v| !v.is_empty()))
+            .map_or(0.0, strtod)
     };
     info.set("width", axis("x"))?;
     info.set("height", axis("y"))?;
@@ -101,7 +92,12 @@ fn template_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
         .iter()
         .filter(|c| c.tag.eq_ignore_ascii_case("KeyValues"))
     {
-        for entry in &list.children {
+        // `KeyValues::PushInfo`: `<KeyValue>` entries with a key, the rest skipped.
+        for entry in list
+            .children
+            .iter()
+            .filter(|e| e.tag.eq_ignore_ascii_case("KeyValue") && e.attr("key").is_some())
+        {
             let row = lua.create_table()?;
             row.set("key", entry.attr("key").unwrap_or(""))?;
             row.set("keyType", entry.attr("keyType").unwrap_or("string"))?;
@@ -115,6 +111,29 @@ fn template_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
         info.set("inherits", inherits)?;
     }
     Ok(Value::Table(info))
+}
+
+/// C's `strtod`: the longest leading decimal number, 0 for none.
+fn strtod(text: &str) -> f64 {
+    let text = text.trim_start();
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    let mut best = 0.0;
+    while end < bytes.len() {
+        end += 1;
+        if !text.is_char_boundary(end) {
+            break;
+        }
+        if let Ok(value) = text[..end].parse::<f64>() {
+            best = value;
+        } else if !matches!(
+            bytes[end - 1],
+            b'+' | b'-' | b'.' | b'e' | b'E' | b'0'..=b'9'
+        ) {
+            break;
+        }
+    }
+    best
 }
 
 pub(crate) fn active(lua: &Lua) -> bool {
@@ -149,8 +168,9 @@ pub(crate) fn all_templates_known(lua: &Lua, list: &str) -> bool {
     names(list).all(|name| templates.contains(name))
 }
 
-/// `mixin` and `secureMixin` of each level, the template's first: each named global table's
-/// fields copied onto the object, before anything of the load reads them.
+/// `mixin` of each level, the template's first (`xml/Mixin.cpp`): each named global table's
+/// fields copied onto the object, before anything of the load reads them; a name that is no
+/// global table is skipped with a load warning.
 pub(crate) fn apply_mixins<'a>(
     lua: &Lua,
     levels: impl IntoIterator<Item = &'a Element>,
@@ -159,55 +179,137 @@ pub(crate) fn apply_mixins<'a>(
     if !active(lua) {
         return Ok(());
     }
+    let owner = || {
+        object
+            .call_method::<Option<String>>("GetName", ())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "<unnamed>".into())
+    };
     for level in levels {
-        for attr in ["mixin", "secureMixin"] {
-            let Some(list) = level.attr(attr) else {
-                continue;
-            };
-            for name in names(list) {
-                match lua.globals().get::<Value>(name)? {
-                    Value::Table(mixin) => {
-                        for pair in mixin.pairs::<Value, Value>() {
-                            let (key, value) = pair?;
-                            object.set(key, value)?;
-                        }
+        let Some(list) = level.attr("mixin") else {
+            continue;
+        };
+        for name in names(list) {
+            match lua.globals().get::<Value>(name)? {
+                Value::Table(mixin) => {
+                    for pair in mixin.pairs::<Value, Value>() {
+                        let (key, value) = pair?;
+                        object.set(key, value)?;
                     }
-                    _ => warn(lua, format!("{attr}=\"{name}\": no such table")),
                 }
+                _ => warn(lua, format!("{}: Couldn't find mixin {name}", owner())),
             }
         }
     }
     Ok(())
 }
 
-/// One `<KeyValues>` element: each `<KeyValue key value type keyType>` as a field of the object,
-/// `type` one of `string` (the default), `number`, `boolean`, `global` or `nil`.
+/// A `<KeyValue>` type, the later clients' `KEYVALUETYPE`; a missing one is `string`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Nil,
+    Boolean,
+    Number,
+    String,
+    Global,
+}
+
+fn kind_of(name: Option<&str>) -> Option<Kind> {
+    let Some(name) = name else {
+        return Some(Kind::String);
+    };
+    [
+        ("string", Kind::String),
+        ("nil", Kind::Nil),
+        ("boolean", Kind::Boolean),
+        ("number", Kind::Number),
+        ("global", Kind::Global),
+    ]
+    .into_iter()
+    .find(|(n, _)| name.eq_ignore_ascii_case(n))
+    .map(|(_, kind)| kind)
+}
+
+/// A `<KeyValue>` text as its kind reads it: booleans through the client's string-to-bool
+/// (`0x6f1b30`), numbers through `SStrToFloat`, a global as `_G` walked a dotted field at a time
+/// (a step that is no table gives nil).
+fn key_value(lua: &Lua, kind: Kind, text: &str) -> mlua::Result<Value> {
+    Ok(match kind {
+        Kind::Nil => Value::Nil,
+        Kind::Boolean => Value::Boolean(crate::strings::string_to_bool(text)),
+        Kind::Number => Value::Number(crate::script::binding_abi::s_str_to_float(text)),
+        Kind::String => Value::String(lua.create_string(text)?),
+        Kind::Global => {
+            let mut at = Value::Table(lua.globals());
+            for part in text.split('.') {
+                let Value::Table(table) = at else {
+                    return Ok(Value::Nil);
+                };
+                at = table.get(part)?;
+            }
+            at
+        }
+    })
+}
+
+/// One `<KeyValues>` element (`xml/KeyValues.cpp`'s `ApplyBlock`): each `<KeyValue key value
+/// type keyType>` as `object[key] = value`. An entry with another tag, no key, an unknown type,
+/// no value (but for type `nil`) or a key that reads nil is skipped with a warning.
 pub(crate) fn apply_key_values(
     lua: &Lua,
     key_values: &Element,
     object: &Table,
 ) -> mlua::Result<()> {
+    let owner = || {
+        object
+            .call_method::<Option<String>>("GetName", ())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "<unnamed>".into())
+    };
     for entry in &key_values.children {
+        if !entry.tag.eq_ignore_ascii_case("KeyValue") {
+            warn(
+                lua,
+                format!("{}: Unknown KeyValues element {}", owner(), entry.tag),
+            );
+            continue;
+        }
         let Some(key) = entry.attr("key") else {
+            warn(lua, format!("{}: KeyValue element missing key", owner()));
             continue;
         };
-        let number = entry
-            .attr("keyType")
-            .filter(|t| t.eq_ignore_ascii_case("number"))
-            .and_then(|_| key.trim().parse::<f64>().ok());
-        let key = match number {
-            Some(n) => Value::Number(n),
-            None => Value::String(lua.create_string(key)?),
+        let key_type = entry.attr("keyType");
+        let value_type = entry.attr("type");
+        let (Some(key_kind), Some(kind)) = (kind_of(key_type), kind_of(value_type)) else {
+            let bad = if kind_of(key_type).is_none() {
+                key_type
+            } else {
+                value_type
+            };
+            warn(
+                lua,
+                format!(
+                    "{}: KeyValue {key} has unknown type {}",
+                    owner(),
+                    bad.unwrap_or("")
+                ),
+            );
+            continue;
         };
-        let raw = entry.attr("value").unwrap_or("");
-        let value = match entry.attr("type").map(str::to_ascii_lowercase).as_deref() {
-            Some("number") => raw.trim().parse::<f64>().map_or(Value::Nil, Value::Number),
-            Some("boolean") => Value::Boolean(raw.eq_ignore_ascii_case("true")),
-            Some("global") => lua.globals().get::<Value>(raw)?,
-            Some("nil") => Value::Nil,
-            _ => Value::String(lua.create_string(raw)?),
-        };
-        object.set(key, value)?;
+        let value = entry.attr("value");
+        if value.is_none() && kind != Kind::Nil {
+            warn(lua, format!("{}: KeyValue {key} missing value", owner()));
+            continue;
+        }
+        let key_value_read = key_value(lua, key_kind, key)?;
+        if key_value_read.is_nil() {
+            warn(lua, format!("{}: KeyValue {key} has a nil key", owner()));
+            continue;
+        }
+        let value = key_value(lua, kind, value.unwrap_or(""))?;
+        object.set(key_value_read, value)?;
     }
     Ok(())
 }
@@ -283,17 +385,24 @@ fn link_to_parent(
     Ok(())
 }
 
-/// A script element's handler from `method=` (the object's method) or `function=` (a global),
-/// looked up when it runs; `None` for a body handler.
-pub(crate) fn attr_handler(lua: &Lua, handler: &Element) -> Option<mlua::Result<Function>> {
+/// A script element's handler from `function=` (a global) or else `method=` (the object's
+/// field), bound once at load as `xml/ParentKey.cpp`'s `BindScriptFunctions` binds it: a name
+/// that is no function then binds nothing, and the element's body handler stays. `None` for no
+/// such attribute or no function.
+pub(crate) fn attr_handler(lua: &Lua, handler: &Element, object: &Table) -> Option<Function> {
     if !active(lua) {
         return None;
     }
-    if let Some(name) = handler.attr("method").filter(|n| !n.is_empty()) {
-        return Some(helper(lua, "method").and_then(|f| f.call(name)));
+    let found = if let Some(name) = handler.attr("function").filter(|n| !n.is_empty()) {
+        lua.globals().get::<Value>(name)
+    } else {
+        let name = handler.attr("method").filter(|n| !n.is_empty())?;
+        object.get::<Value>(name)
+    };
+    match found {
+        Ok(Value::Function(func)) => Some(func),
+        _ => None,
     }
-    let name = handler.attr("function").filter(|n| !n.is_empty())?;
-    Some(helper(lua, "global").and_then(|f| f.call(name)))
 }
 
 /// A level's handler as the extension's VM loads it: `method=` or `function=` over the body
@@ -304,10 +413,7 @@ pub(crate) fn handler(
     frame: &Table,
     func: Option<Function>,
 ) -> mlua::Result<Option<Function>> {
-    let func = match attr_handler(lua, handler) {
-        Some(made) => Some(made?),
-        None => func,
-    };
+    let func = attr_handler(lua, handler, frame).or(func);
     if !active(lua) || handler.attr("inherit").is_none() {
         return Ok(func);
     }
@@ -356,10 +462,7 @@ pub(crate) fn capture_intrinsic(
         }
     };
     for handler in &scripts.children {
-        let func = match attr_handler(lua, handler) {
-            Some(made) => Some(made?),
-            None => compile(handler, &handler.tag),
-        };
+        let func = attr_handler(lua, handler, frame).or_else(|| compile(handler, &handler.tag));
         let Some(func) = func else {
             continue;
         };
