@@ -5,6 +5,7 @@ use benilla_ui::script::{
     },
     AuraState, UiScript, UnitGuids, UnitState,
 };
+use std::collections::HashMap;
 
 fn fixture() -> UiScript {
     let mut script = UiScript::new().unwrap();
@@ -35,21 +36,43 @@ fn aura(slot: u8, spell: u32, helpful: bool, crowd_control: bool) -> Aura {
     }
 }
 
+/// Feeds `auras` as the host does, each one's caster and timing first published as its slot's
+/// source, as the combat log's publisher does in the client.
+pub(crate) fn feed_sourced(lua: &mlua::Lua, guid: u64, list: Vec<auras::Aura>) {
+    let sources = list
+        .iter()
+        .filter(|a| a.source_guid.is_some() || a.state.expiration_time > 0.0)
+        .map(|a| {
+            (
+                a.slot,
+                auras::Source {
+                    spell: a.state.spell_id,
+                    caster: a.source_guid.unwrap_or(0),
+                    duration: a.state.duration,
+                    expires: a.state.expiration_time,
+                },
+            )
+        })
+        .collect();
+    auras::set_sources(lua, guid, sources);
+    auras::set_auras(lua, guid, Some(list));
+}
+
 #[test]
 fn crowd_control_filters_cover_indexed_and_buffered_queries_including_overflow_and_negation() {
     let script = fixture();
     let mut stun = aura(32, 1, false, true);
     stun.source_guid = Some(4);
     stun.state.debuff_type = Some("Magic".into());
-    auras::set_auras(
+    feed_sourced(
         script.lua(),
         5,
-        Some(vec![
+        vec![
             stun,
             aura(5, 2, false, true),
             aura(33, 3, false, false),
             aura(0, 4, true, false),
-        ]),
+        ],
     );
     script.run(r#"
         -- A by-index getter has one range: HELPFUL unless the filter names HARMFUL alone.
@@ -81,7 +104,7 @@ fn crowd_control_filters_cover_indexed_and_buffered_queries_including_overflow_a
 }
 
 #[test]
-fn observed_ownership_refreshes_are_readable_during_events_and_survive_unchanged_snapshots() {
+fn a_published_source_is_readable_during_its_event_and_survives_unchanged_snapshots() {
     let script = fixture();
     let incoming = aura(32, 1, false, false);
     auras::set_auras(script.lua(), 5, Some(vec![incoming.clone()]));
@@ -98,18 +121,55 @@ fn observed_ownership_refreshes_are_readable_during_events_and_survive_unchanged
     "#,
         )
         .unwrap();
-    auras::annotate(script.lua(), 5, 1, 3, 10.0, 12.0);
+    auras::set_sources(
+        script.lua(),
+        5,
+        HashMap::from([(
+            32,
+            auras::Source {
+                spell: 1,
+                caster: 3,
+                duration: 10.0,
+                expires: 12.0,
+            },
+        )]),
+    );
     script
         .run("assert(updates==1 and current.sourceUnit=='player' and current.expirationTime==12)")
         .unwrap();
     auras::set_auras(script.lua(), 5, Some(vec![incoming.clone()]));
-    auras::annotate(script.lua(), 5, 1, 3, 10.0, 12.0);
+    auras::set_sources(
+        script.lua(),
+        5,
+        HashMap::from([(
+            32,
+            auras::Source {
+                spell: 1,
+                caster: 3,
+                duration: 10.0,
+                expires: 12.0,
+            },
+        )]),
+    );
     script.run("assert(updates==1 and C_UnitAuras.GetAuraDataBySlot('target',32).sourceUnit=='player')").unwrap();
-    auras::annotate(script.lua(), 5, 1, 3, 15.0, 20.0);
+    auras::set_sources(
+        script.lua(),
+        5,
+        HashMap::from([(
+            32,
+            auras::Source {
+                spell: 1,
+                caster: 3,
+                duration: 15.0,
+                expires: 20.0,
+            },
+        )]),
+    );
     script
         .run("assert(updates==2 and current.duration==15 and current.expirationTime==20)")
         .unwrap();
     auras::set_auras(script.lua(), 5, None);
+    auras::set_sources(script.lua(), 5, HashMap::new());
     auras::set_auras(script.lua(), 5, Some(vec![incoming]));
     script
         .run("assert(C_UnitAuras.GetAuraDataBySlot('target',32).sourceGUID==nil)")
@@ -132,7 +192,19 @@ fn player_duration_packets_remain_authoritative_and_sources_resolve_through_focu
     player.state.duration = 55.0;
     player.state.expiration_time = 60.0;
     auras::set_auras(script.lua(), 3, Some(vec![player.clone()]));
-    auras::annotate(script.lua(), 3, 1, 99, 10.0, 12.0);
+    auras::set_sources(
+        script.lua(),
+        3,
+        HashMap::from([(
+            0,
+            auras::Source {
+                spell: 1,
+                caster: 99,
+                duration: 10.0,
+                expires: 12.0,
+            },
+        )]),
+    );
     script
         .run(
             r#"
@@ -216,17 +288,10 @@ fn the_getters_list_own_auras_then_what_the_player_could_apply_then_the_rest() {
     pets.source_guid = Some(4);
     let mut unknown = aura(4, 6, true, false);
     unknown.applies_aura = true;
-    auras::set_auras(
+    feed_sourced(
         script.lua(),
         3,
-        Some(vec![
-            other,
-            known,
-            own,
-            pets,
-            unknown,
-            aura(32, 7, false, false),
-        ]),
+        vec![other, known, own, pets, unknown, aura(32, 7, false, false)],
     );
     script
         .run(
@@ -254,15 +319,15 @@ fn unit_aura_lists_filter_sort_reverse_and_cut() {
     };
     let mut mine = timed(2, 12, "Blessing", 20.0, true);
     mine.source_guid = Some(3);
-    auras::set_auras(
+    feed_sourced(
         script.lua(),
         5,
-        Some(vec![
+        vec![
             timed(0, 10, "Zeal", 50.0, true),
             timed(1, 11, "arcane", 0.0, true),
             mine,
             timed(16, 13, "Curse", 40.0, false),
-        ]),
+        ],
     );
     script
         .run(
@@ -292,4 +357,64 @@ fn unit_aura_lists_filter_sort_reverse_and_cut() {
         assert(table.getn(A.GetUnitAuras("nobody", "")) == 0)"#,
         )
         .unwrap();
+}
+
+/// `C_UnitAuras.UnitBuff` / `UnitDebuff` (`aura/Api.cpp`): `UnitAura`'s tuple with the range
+/// locked, whatever range the filter names, and its other words still selecting.
+#[test]
+fn unit_buff_and_unit_debuff_lock_the_range_and_keep_the_filters_other_words() {
+    let script = fixture();
+    let mut mine = aura(33, 102, false, false);
+    mine.source_guid = Some(3);
+    feed_sourced(
+        script.lua(),
+        5,
+        vec![aura(0, 100, true, false), aura(32, 101, false, false), mine],
+    );
+    script
+        .run(
+            r#"
+        assert(C_UnitAuras.UnitBuff('target', 1) == 'Aura100')
+        assert(C_UnitAuras.UnitBuff('target', 1, 'HARMFUL') == 'Aura100', 'the range is locked')
+        assert(C_UnitAuras.UnitBuff('target', 2) == nil)
+        -- The player's own debuff leads, as in every getter's list.
+        assert(C_UnitAuras.UnitDebuff('target', 1, 'HELPFUL') == 'Aura102')
+        assert(C_UnitAuras.UnitDebuff('target', 2) == 'Aura101')
+        assert(C_UnitAuras.UnitDebuff('target', 1, 'PLAYER') == 'Aura102')
+        assert(C_UnitAuras.UnitDebuff('target', 2, 'PLAYER') == nil, 'PLAYER still selects')
+        assert(select('#', C_UnitAuras.UnitDebuff('target', 2)) == 16)
+        assert(C_UnitAuras.UnitDebuff('target', 3) == nil)
+    "#,
+        )
+        .unwrap();
+}
+
+/// `CancelUnitBuff` (`aura/Api.cpp`): the player's aura at the index the getters give for the
+/// filter, cancelled when its slot is cancelable or its spell a channel's; another unit, a
+/// slot past the list, or an aura that may not be cancelled send nothing; a bad call raises.
+#[test]
+fn cancel_unit_buff_cancels_the_players_indexed_aura_through_the_dlls_gate() {
+    let mut script = fixture();
+    script.keep_calls();
+    let mut buff = aura(0, 1126, true, false);
+    buff.state.cancelable = true;
+    let fixed = aura(1, 2, true, false);
+    let mut channel = aura(32, 4, false, false);
+    channel.state.channeled = true;
+    auras::set_auras(script.lua(), 3, Some(vec![buff, fixed, channel]));
+    auras::set_auras(script.lua(), 5, Some(vec![aura(0, 9, true, false)]));
+    script
+        .run(
+            r#"
+        CancelUnitBuff('target', 1)
+        CancelUnitBuff('player', 2)
+        CancelUnitBuff('player', 3)
+        CancelUnitBuff('player', 1)
+        CancelUnitBuff('player', 1, 'HARMFUL')
+        assert(not pcall(CancelUnitBuff, 'player'))
+        assert(not pcall(CancelUnitBuff, nil, 1))
+    "#,
+        )
+        .unwrap();
+    assert_eq!(script.take_cancel_aura_requests(), vec![1126, 4]);
 }
