@@ -54,6 +54,20 @@ impl LiveQuery for PlayerIndoorsQuery {
     type Answer = Option<bool>;
 }
 
+/// The current map (`VAR_CURRENT_MAP_ID`) with its `Map.dbc` name and `InstanceType`, each `None`
+/// for a map with no row; `None` before the world is entered. ClassicAPI's `GetInstanceInfo`
+/// (`instance/Info.cpp`) reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentMapQuery;
+
+impl LiveQuery for CurrentMapQuery {
+    type Answer = Option<(u32, Option<String>, Option<u32>)>;
+}
+
+/// Registry key of `currentMap()`: the map id, its `Map.dbc` name and its instance type, nothing
+/// before the world is entered ([`CurrentMapQuery`]).
+pub const CURRENT_MAP: &str = "benilla.pfui.current_map";
+
 fn unit_position(lua: &Lua, unit: Value) -> mlua::Result<MultiValue> {
     let Value::String(token) = unit else {
         return Err(mlua::Error::runtime(r#"Usage: UnitPosition("unit")"#));
@@ -102,6 +116,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(ask(lua, &PlayerFacingQuery)
                 .flatten()
                 .map(|f| f64::from(f).rem_euclid(std::f64::consts::TAU)))
+        })?,
+    )?;
+    lua.set_named_registry_value(
+        CURRENT_MAP,
+        lua.create_function(|lua, ()| {
+            let Some((id, name, kind)) = ask(lua, &CurrentMapQuery).flatten() else {
+                return Ok(MultiValue::new());
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::Integer(i64::from(id)),
+                match name {
+                    Some(name) => Value::String(lua.create_string(name)?),
+                    None => Value::Nil,
+                },
+                kind.map_or(Value::Nil, |k| Value::Integer(i64::from(k))),
+            ]))
         })?,
     )?;
     for (name, indoors) in [("IsIndoors", true), ("IsOutdoors", false)] {
