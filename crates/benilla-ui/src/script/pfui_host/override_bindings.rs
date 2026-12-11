@@ -8,9 +8,10 @@
 //! binding table's generation; `GetBindingAction(key, true)` and `GetBindingByKey(key)` see them.
 //!
 //! The owner is a frame. pfUI's page master overrides modifier chords of the action keys.
-// Deviation: ClassicAPI's typed forms (SetOverrideBindingSpell/Item/Macro/Click) and the typed
-// commands they bind are not built; nor is 4.3.4's reduced-key walk in the dispatch, which keeps
-// 1.12's exact chord and one retry.
+//! ClassicAPI's typed forms (`SetOverrideBindingSpell` and kin) and the direct actions they bind
+//! are `FINAL.md` D4.
+// Deviation: the key dispatch keeps 1.12's exact chord and one retry; the DLL's co-hook walks
+// 4.3.4's reduced keys there too (`GetBindingByKey` walks them here).
 
 use mlua::{Lua, Value};
 
@@ -86,6 +87,45 @@ fn owner(lua: &Lua, value: &Value) -> Option<FrameHandle> {
     frame_handle_of(lua, table).ok()
 }
 
+/// A string argument as `lua_isstring` reads it: a number counts.
+fn string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(n) => Some(n.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// The keys a press of `key` tries, as 4.3.4's `GetReducedKeyBinding` lists them: up to three
+/// leading modifiers split off at `-`, then each subset of them in its fixed order
+/// (ALT-SHIFT-Q: ALT-SHIFT-Q, SHIFT-Q, ALT-Q, Q).
+fn reduced_keys(key: &str) -> Vec<String> {
+    let mut modifiers = Vec::new();
+    let mut rest = key;
+    while modifiers.len() < 3 {
+        match rest.find('-') {
+            Some(at) if at > 0 => {
+                modifiers.push(&rest[..=at]);
+                rest = &rest[at + 1..];
+            }
+            _ => break,
+        }
+    }
+    const COMBINATIONS: [&[u8]; 4] = [&[0], &[1, 0], &[3, 2, 1, 0], &[7, 6, 5, 3, 4, 2, 1, 0]];
+    COMBINATIONS[modifiers.len()]
+        .iter()
+        .map(|&bits| {
+            let mut reduced: String = (0..modifiers.len())
+                .filter(|j| bits & (1 << j) != 0)
+                .map(|j| modifiers[j])
+                .collect();
+            reduced.push_str(rest);
+            reduced
+        })
+        .collect()
+}
+
 fn flag(value: &Value) -> bool {
     match value {
         Value::Nil | Value::Boolean(false) => false,
@@ -101,16 +141,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetOverrideBinding",
         lua.create_function(
             |lua, (who, priority, key, command): (Value, Value, Value, Value)| {
-                let (Some(owner), Value::String(key)) = (owner(lua, &who), &key) else {
+                let (Some(owner), Some(key)) = (owner(lua, &who), string(&key)) else {
                     return Err(mlua::Error::runtime(
                         "Usage: SetOverrideBinding(owner, isPriority, \"KEY\"[, \"COMMAND\"])",
                     ));
                 };
-                let key = key_of(&key.to_string_lossy());
-                let command = match &command {
-                    Value::String(s) => s.to_string_lossy(),
-                    _ => String::new(),
-                };
+                let key = key_of(&key);
+                let command = string(&command).unwrap_or_default();
                 {
                     let mut overrides = lua.app_data_mut::<Overrides>().expect("installed");
                     let at = match overrides.0.iter().position(|k| k.key == key) {
@@ -162,6 +199,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // GetBindingAction(key[, checkOverride]) sees the winning override when asked.
     let saved: mlua::Function = lua.globals().get("GetBindingAction")?;
+    let saved_stock = saved.clone();
     lua.globals().set(
         "GetBindingAction",
         lua.create_function(move |lua, (key, check): (Value, Value)| {
@@ -175,16 +213,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             saved.call::<Value>(key)
         })?,
     )?;
-    // GetBindingByKey(key): what a press of the key runs, its override first.
-    let by_key: mlua::Function = lua.globals().get("GetBindingAction")?;
+    // GetBindingByKey(key): what a press of the key runs, 4.3.4's reduced keys in turn, each its
+    // override first, then its saved binding; a command the table does not know is passed over.
+    let stock: mlua::Function = saved_stock;
     lua.globals().set(
         "GetBindingByKey",
-        lua.create_function(move |_, key: Value| {
-            let action: Value = by_key.call((key, true))?;
-            Ok(match action {
-                Value::String(s) if s.as_bytes().is_empty() => Value::Nil,
-                other => other,
-            })
+        lua.create_function(move |lua, key: Value| {
+            let Some(key) = string(&key) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetBindingByKey(\"action\"[, mode])",
+                ));
+            };
+            for reduced in reduced_keys(&key) {
+                let command = match active(lua, &reduced) {
+                    Some(command) => command,
+                    None => match stock.call::<Value>(reduced.as_str())? {
+                        Value::String(s) => s.to_string_lossy(),
+                        _ => continue,
+                    },
+                };
+                let known = lua
+                    .app_data_ref::<Model>()
+                    .is_some_and(|m| m.keybinds.knows(&command));
+                if known {
+                    return Ok(mlua::MultiValue::from_vec(vec![Value::String(
+                        lua.create_string(command)?,
+                    )]));
+                }
+            }
+            Ok(mlua::MultiValue::new())
         })?,
     )?;
     Ok(())
