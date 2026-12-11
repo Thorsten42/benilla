@@ -51,6 +51,7 @@ fn fixture(data: &std::path::Path) -> (App, Entity) {
     script.set_unit("target", Some(unit.clone()));
     units::set_unit_states(script.lua(), [(REMOTE, unit, 0)]);
     script.set_screen_size(1024., 768.);
+    let ui_now = script.now();
     script
         .run("WorldFrame=CreateFrame('WorldFrame','WorldFrame'); WorldFrame:SetAllPoints()")
         .unwrap();
@@ -103,7 +104,7 @@ fn fixture(data: &std::path::Path) -> (App, Entity) {
                 assert(C_Spell.UnitChannelInfo(arg1))
             elseif arg1=='nameplate1' and event=='UNIT_SPELLCAST_CHANNEL_STOP' then
                 plateStops=plateStops+1
-                assert(not C_Spell.UnitChannelInfo(arg1))
+                assert(select(8, C_Spell.UnitChannelInfo(arg1)) ~= arg3)
             end
             if arg1=='target' or arg1=='focus' then
                 table.insert(channelEvents,{event,arg1,arg2,arg3,C_Spell.UnitChannelInfo(arg1)})
@@ -112,6 +113,10 @@ fn fixture(data: &std::path::Path) -> (App, Entity) {
     "#,
         )
         .unwrap();
+    app.insert_resource(crate::ui_script::UiClock {
+        anchor: bevy::platform::time::Instant::now(),
+        ui_now,
+    });
     (app, entity)
 }
 
@@ -129,6 +134,26 @@ fn run(app: &App, lua: &str) {
         .unwrap();
 }
 
+/// `lua` with the field-channel family lent, so `UnitChannelInfo`'s live read answers.
+fn hosted(app: &mut App, lua: &str) {
+    use bevy::ecs::system::SystemState;
+    struct Reader<'a, 'w, 's>(&'a mut super::FieldChannelLive<'w, 's>);
+    impl benilla_ui::script::LiveReader for Reader<'_, '_, '_> {
+        fn read_live(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+            use crate::script_calls::live::LiveFamily;
+            self.0.answer(ask)
+        }
+    }
+    let world = app.world_mut();
+    let mut state = SystemState::<super::FieldChannelLive>::new(world);
+    let mut script = world.remove_non_send_resource::<UiScript>().expect("a VM");
+    {
+        let mut family = state.get_mut(world);
+        script.reading(&mut Reader(&mut family), |script| script.run(lua).unwrap());
+    }
+    world.insert_non_send_resource(script);
+}
+
 fn feed(app: &mut App) {
     app.world_mut().run_system_once(super::feed).unwrap();
 }
@@ -138,21 +163,52 @@ fn packet(app: &mut App, event: SessionEvent) {
     feed(app);
 }
 
+/// `SMSG_SPELL_START` from the remote caster, with the engine's mid-cast mark a nonzero cast
+/// time sets (`Casting`, inserted by the spell's own handler in play).
 fn start(app: &mut App, spell: u32, cast_time_ms: u32) {
-    packet(
-        app,
-        SessionEvent::SpellStart {
+    crate::net::handlers::dispatch(
+        app.world_mut(),
+        vec![SessionEvent::SpellStart {
             caster: REMOTE,
             spell_id: spell,
             cast_time_ms,
             target: Some(3),
             cast_flags: 0,
             ammo_display_id: None,
-        },
+        }],
     );
+    if cast_time_ms > 0 {
+        if let Some(entity) = app
+            .world()
+            .resource::<crate::net::GuidIndex>()
+            .0
+            .get(&REMOTE)
+            .copied()
+        {
+            app.world_mut()
+                .entity_mut(entity)
+                .insert(crate::creature_anim::Casting {
+                    spell_id: spell,
+                    until: None,
+                });
+        }
+    }
+    feed(app);
 }
 
+/// `SMSG_SPELL_GO`, which also clears the caster's mid-cast mark.
 fn go(app: &mut App, spell: u32) {
+    if let Some(entity) = app
+        .world()
+        .resource::<crate::net::GuidIndex>()
+        .0
+        .get(&REMOTE)
+        .copied()
+    {
+        if let Ok(mut e) = app.world_mut().get_entity_mut(entity) {
+            e.remove::<crate::creature_anim::Casting>();
+        }
+    }
     packet(
         app,
         SessionEvent::SpellGo {
@@ -173,19 +229,33 @@ fn go(app: &mut App, spell: u32) {
     );
 }
 
+/// ClassicAPI's remote instant channel (`HandleSpellStart`, `PollRemoteChannels`): it starts at
+/// its `SMSG_SPELL_START`, stands while the caster's field has not shown it yet, and ends when the
+/// field, once it showed it, leaves it; every event carries one castGUID with the spell in field 6.
 #[test]
-fn remote_channel_waits_for_its_descriptor_and_fans_out_readable_start_and_stop_events() {
+fn remote_channel_starts_at_its_packet_and_ends_when_its_confirmed_field_leaves() {
     let data = benilla_formats::wow_data_or_skip!();
     let (mut app, entity) = fixture(&data);
     start(&mut app, CHANNEL, 0);
+    feed(&mut app);
     run(
         &app,
-        "assert(C_Spell.UnitChannelInfo('target')==nil and table.getn(channelEvents)==0)",
+        r#"
+        assert(table.getn(channelEvents)==2 and plateStarts==1)
+        assert(channelEvents[1][1]=='UNIT_SPELLCAST_CHANNEL_START')
+        assert(C_Spell.UnitChannelInfo('target')=='Channel740')
+        observedID=channelEvents[1][3]
+        assert(string.find(observedID, '^Cast%-3%-0%-0%-0%-740%-'), observedID)
+    "#,
     );
     go(&mut app, CHANNEL);
     run(
         &app,
-        "assert(table.getn(channelEvents)==2); observedID=channelEvents[1][3]",
+        r#"
+        assert(table.getn(channelEvents)==4)
+        assert(channelEvents[3][1]=='UNIT_SPELLCAST_SUCCEEDED' and channelEvents[3][3]==observedID)
+        assert(C_Spell.UnitChannelInfo('target')=='Channel740')
+    "#,
     );
     app.world_mut().entity_mut(entity).insert(store(CHANNEL));
     feed(&mut app);
@@ -198,18 +268,11 @@ fn remote_channel_waits_for_its_descriptor_and_fans_out_readable_start_and_stop_
         assert(C_Spell.UnitChannelInfo('nameplate1')=='Channel740' and plateStarts==1)
         assert(C_Spell.UnitChannelInfo('0x0000000000000063')=='Channel740')
         assert(table.getn(channelEvents)==4)
-        for i=3,4 do
-            assert(channelEvents[i][1]=='UNIT_SPELLCAST_CHANNEL_START')
-            assert(channelEvents[i][3]==observedID and channelEvents[i][4]==740)
-            assert(channelEvents[i][5]=='Channel740')
-        end
         startMS=select(4,C_Spell.UnitChannelInfo('target'))
         endMS=select(5,C_Spell.UnitChannelInfo('target'))
         assert(endMS>startMS)
     "#,
     );
-    feed(&mut app);
-    run(&app, "assert(table.getn(channelEvents)==4)");
     // An unrelated instant START carries no evidence that the running channel ended.
     start(&mut app, 999, 0);
     run(
@@ -227,6 +290,45 @@ fn remote_channel_waits_for_its_descriptor_and_fans_out_readable_start_and_stop_
             assert(channelEvents[i][1]=='UNIT_SPELLCAST_CHANNEL_STOP')
             assert(channelEvents[i][3]==observedID and channelEvents[i][5]==nil)
         end
+        for _,row in ipairs(channelEvents) do assert(row[1]~='UNIT_SPELLCAST_INTERRUPTED') end
+    "#,
+    );
+    let err = app
+        .world()
+        .non_send_resource::<UiScript>()
+        .run("C_Spell.UnitChannelInfo({})")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Usage: C_Spell.UnitChannelInfo(\"unit\")"),
+        "{err}"
+    );
+}
+
+/// A remote cast cleared before its end with no SPELL_GO was cut short (`ClearCastingSpell`):
+/// INTERRUPTED, then STOP.
+#[test]
+fn a_remote_cast_cleared_early_is_interrupted_then_stopped() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let (mut app, entity) = fixture(&data);
+    run(
+        &app,
+        "for _,e in ipairs({'UNIT_SPELLCAST_START','UNIT_SPELLCAST_INTERRUPTED','UNIT_SPELLCAST_STOP'}) do listener:RegisterEvent(e) end",
+    );
+    start(&mut app, REPLACEMENT, 3000);
+    app.world_mut()
+        .entity_mut(entity)
+        .remove::<crate::creature_anim::Casting>();
+    feed(&mut app);
+    run(
+        &app,
+        r#"
+        local got = {}
+        for _,row in ipairs(channelEvents) do
+            if row[2]=='target' then table.insert(got,row[1]) end
+        end
+        got = table.concat(got,' ')
+        assert(got=='UNIT_SPELLCAST_START UNIT_SPELLCAST_INTERRUPTED UNIT_SPELLCAST_STOP', got)
     "#,
     );
 }
@@ -242,7 +344,11 @@ fn cast_prelude_transitions_to_a_channel_and_late_failures_cannot_end_a_replacem
     );
     app.world_mut().entity_mut(entity).insert(store(CHANNEL));
     feed(&mut app);
-    run(&app, "assert(C_Spell.UnitChannelInfo('target')==nil)");
+    // `FindUnitChannel`: beside a regular cast, the field alone answers, with no times.
+    hosted(
+        &mut app,
+        "assert(C_Spell.UnitChannelInfo('target')=='Channel740' and select(4,C_Spell.UnitChannelInfo('target'))==nil)",
+    );
     go(&mut app, CHANNEL);
     run(
         &app,
@@ -266,7 +372,7 @@ fn cast_prelude_transitions_to_a_channel_and_late_failures_cannot_end_a_replacem
     );
     run(
         &app,
-        "assert(C_Spell.UnitChannelInfo('target')=='Channel741')",
+        "assert(C_Spell.UnitChannelInfo('target')=='Channel741', tostring(C_Spell.UnitChannelInfo('target')))",
     );
     app.world_mut().despawn(entity);
     feed(&mut app);
@@ -287,6 +393,15 @@ fn unseen_channels_have_no_invented_timing_and_pending_observations_end_with_the
     feed(&mut app);
     go(&mut app, CHANNEL);
     run(&app, "assert(C_Spell.UnitChannelInfo('target')==nil)");
+    // With the host lent, the field's channel shows, with nil times (`FindUnitChannel`).
+    hosted(
+        &mut app,
+        r#"
+        local name, _, _, startMS, endMS = C_Spell.UnitChannelInfo('target')
+        assert(name=='Channel740' and startMS==nil and endMS==nil, tostring(name)..tostring(startMS))
+        assert(UnitChannelDuration('target')==nil)
+    "#,
+    );
     app.world_mut().entity_mut(entity).insert(store(0));
     start(&mut app, CHANNEL, 0);
     packet(
@@ -321,4 +436,132 @@ fn unseen_channels_have_no_invented_timing_and_pending_observations_end_with_the
         run(&app, "assert(C_Spell.UnitChannelInfo('target')==nil)");
         assert!(app.world().resource::<State>().remote_channels.is_empty());
     }
+}
+
+/// The player's own cast (`SpellFailed_h`, `PollPlayer`, `OnPlayerSucceeded`): a failure of the
+/// cast in flight reports why (INTERRUPTED for 0x23, FAILED for another reason), then its STOP; a
+/// quiet failure takes a local castGUID and ends nothing; a channel's SUCCEEDED follows its
+/// CHANNEL_START on the same castGUID.
+#[test]
+fn the_players_failures_and_channel_success_follow_the_dlls_order() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let (mut app, _) = fixture(&data);
+    const ME: u64 = 3;
+    app.insert_resource(crate::net::SelfGuid(Some(ME)));
+    let me = app.world_mut().spawn((crate::net::Guid(ME), store(0))).id();
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(ME, me);
+    run(
+        &app,
+        r#"
+        mine={}
+        local f=CreateFrame('Frame')
+        for _,e in ipairs({'UNIT_SPELLCAST_START','UNIT_SPELLCAST_STOP','UNIT_SPELLCAST_SUCCEEDED',
+            'UNIT_SPELLCAST_INTERRUPTED','UNIT_SPELLCAST_FAILED','UNIT_SPELLCAST_FAILED_QUIET',
+            'UNIT_SPELLCAST_CHANNEL_START','UNIT_SPELLCAST_CHANNEL_STOP'}) do f:RegisterEvent(e) end
+        f:SetScript('OnEvent', function()
+            if arg1=='player' then table.insert(mine,{event,arg2}) end
+        end)
+        function seen()
+            local t={}
+            for _,row in ipairs(mine) do table.insert(t,row[1]) end
+            mine={}
+            return table.concat(t,' ')
+        end
+    "#,
+    );
+    let cast = |app: &mut App, reason: u8| {
+        crate::net::handlers::dispatch(
+            app.world_mut(),
+            vec![SessionEvent::SpellStart {
+                caster: ME,
+                spell_id: REPLACEMENT,
+                cast_time_ms: 2000,
+                target: None,
+                cast_flags: 0,
+                ammo_display_id: None,
+            }],
+        );
+        app.world_mut()
+            .entity_mut(me)
+            .insert(crate::creature_anim::Casting {
+                spell_id: REPLACEMENT,
+                until: None,
+            });
+        feed(app);
+        packet(
+            app,
+            SessionEvent::CastResult {
+                spell_id: REPLACEMENT,
+                success: false,
+                reason: Some(reason),
+                arg: None,
+            },
+        );
+        app.world_mut()
+            .entity_mut(me)
+            .remove::<crate::creature_anim::Casting>();
+        feed(app);
+    };
+    cast(&mut app, 0x23);
+    run(
+        &app,
+        "local s=seen(); assert(s=='UNIT_SPELLCAST_START UNIT_SPELLCAST_INTERRUPTED UNIT_SPELLCAST_STOP', s)",
+    );
+    cast(&mut app, 0x0c);
+    run(
+        &app,
+        "local s=seen(); assert(s=='UNIT_SPELLCAST_START UNIT_SPELLCAST_FAILED UNIT_SPELLCAST_STOP', s)",
+    );
+    packet(
+        &mut app,
+        SessionEvent::CastResult {
+            spell_id: REPLACEMENT,
+            success: false,
+            reason: Some(0x61),
+            arg: None,
+        },
+    );
+    run(
+        &app,
+        r#"local guid=mine[1] and mine[1][2]
+        local s=seen(); assert(s=='UNIT_SPELLCAST_FAILED_QUIET', s)
+        assert(string.find(guid,'^Cast%-2%-0%-0%-0%-741%-'), guid)"#,
+    );
+    packet(
+        &mut app,
+        SessionEvent::SpellGo {
+            caster: ME,
+            spell_id: CHANNEL,
+            cast_flags: 0,
+            hits: vec![],
+            misses: vec![],
+            target: None,
+            go_target: None,
+            target_mask: 0,
+            source: None,
+            dest: None,
+            ammo_display_id: None,
+            item_caster: None,
+            unit_caster: ME,
+        },
+    );
+    run(&app, "local s=seen(); assert(s=='', s)");
+    app.world_mut()
+        .resource_mut::<crate::spell::ActiveChannel>()
+        .start(CHANNEL, 5000, Instant::now());
+    packet(
+        &mut app,
+        SessionEvent::ChannelStart {
+            spell_id: CHANNEL,
+            duration_ms: 5000,
+        },
+    );
+    run(
+        &app,
+        r#"assert(mine[1][2]==mine[2][2])
+        local s=seen(); assert(s=='UNIT_SPELLCAST_CHANNEL_START UNIT_SPELLCAST_SUCCEEDED', s)"#,
+    );
 }

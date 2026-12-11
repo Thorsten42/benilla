@@ -6,6 +6,12 @@ the source and this list is generated from it (`benilla-pfui-plan/tools/deviatio
 Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 
 - **app / area_loot** (`crates/benilla-app/src/pfui/area_loot.rs`): ClassicAPI also forgets a skipped corpse when the quest log changes; here only leaving view does. A walk asked while a loot window is open ends at once with no corpse.
+- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL's `textureID` for a spell with the placeholder icon is the icon of the item cast from, else of the item it makes (`PushCastIcon`), as `GetSpellInfo`'s; this is the spell's own.
+- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL stamps the player's cast as the client starts it, with the client's own cast time (`CastStartSet_h`), and snaps its end to this packet's; this stamps it from the packet, a round trip later.
+- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): a remote unit's new cast replaces its old one with no event in the DLL (`AllocRemoteEvt`); this ends the old one with its STOP.
+- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL shows another unit's cast-then-channel spell's channel only through its `UNIT_CHANNEL_SPELL`, with no times and no CHANNEL_START; this times it from the cast's end, confirmed by that field.
+- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL times it by the spell's duration at the player's own level (`GetSpellDuration` with the player as caster); this takes the caster's.
+- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL leaves that cast's end unexplained and so reports it INTERRUPTED (`PollPlayer`); this ends it with its STOP.
 - **app / sources** (`crates/benilla-app/src/pfui/combat_log/sources.rs`): `EvictAbsent` runs here for every unit in view, where the DLL runs it for a unit whose auras a script asks for, because the combat log names casters on units no script asks about.
 - **app / disenchant** (`crates/benilla-app/src/pfui/disenchant.rs`): a step ends when its item leaves the bag (a stuck one stops the run after [`STEP_TIMEOUT`] with "Disenchant interrupted or failed."); Nampower tries again 5 s after each cast and stops silently at any Disenchant failure. A cast the player started is waited for.
 - **app / disenchant** (`crates/benilla-app/src/pfui/disenchant.rs`): only the bags are searched. Nampower's `FindPlayerItem` looks at the worn slots first (an ID or name run would cast at worn gear), then the bags, the open bank and the keyring.

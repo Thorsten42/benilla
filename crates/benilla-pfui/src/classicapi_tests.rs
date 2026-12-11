@@ -2207,6 +2207,8 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
     };
     assert!(matches!(&args[0], ScriptValue::Str(u) if u == "player"));
     assert!(matches!(&args[1], ScriptValue::Str(t) if t == "target"));
+    // `BuildCastGuid`: `Cast-3-0-0-0-<spellID>-<castUID>`.
+    assert!(minted.starts_with("Cast-3-0-0-0-133-"), "{minted}");
     assert!(matches!(args[3], ScriptValue::Int(133)));
     script
         .run(
@@ -2266,17 +2268,16 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
 #[test]
 fn a_local_refusal_is_failed_or_quiet_by_its_reason() {
     use benilla_ui::script::pfui_host::casts;
-    let script = extended();
     for reason in [0x14, 0x17, 0x61] {
         assert!(casts::quiet_failure(reason));
     }
     assert!(!casts::quiet_failure(0x0c));
-    let (quiet, args) = casts::refused(script.lua(), 133, 0x61, "Fireball".into(), "Rank 1".into());
+    let (quiet, args) = casts::refused(133, 0x61, "Fireball".into(), "Rank 1".into());
     assert_eq!(quiet, "UNIT_SPELLCAST_FAILED_QUIET");
     assert!(matches!(&args[0], ScriptValue::Str(u) if u == "player"));
-    assert!(matches!(&args[1], ScriptValue::Str(g) if g.starts_with("Cast-")));
+    assert!(matches!(&args[1], ScriptValue::Str(g) if g.starts_with("Cast-2-0-0-0-133-")));
     assert!(matches!(args[2], ScriptValue::Int(133)));
-    let (failed, again) = casts::refused(script.lua(), 133, 0x0c, String::new(), String::new());
+    let (failed, again) = casts::refused(133, 0x0c, String::new(), String::new());
     assert_eq!(failed, "UNIT_SPELLCAST_FAILED");
     assert_ne!(format!("{:?}", args[1]), format!("{:?}", again[1]));
 }

@@ -25,6 +25,51 @@ pub struct Cast {
 #[derive(Default)]
 struct Extras(HashMap<u64, Cast>);
 
+/// The channel a unit's `UNIT_CHANNEL_SPELL` shows when no channel of its was seen to begin
+/// (`FindUnitChannel`'s field-only answer, `spell/Cast.cpp`): the spell, reported with no times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldChannelQuery(pub u64);
+
+impl crate::script::live::LiveQuery for FieldChannelQuery {
+    type Answer = Cast;
+}
+
+/// `MakeCastUID` (`spell/CastEvents.cpp`): a real cast's UID, the UNIX second modulo 2^23 in the
+/// low bits and a counter of the casts in that second above them.
+fn cast_uid() -> u32 {
+    static LAST: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as u32);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.0 == now {
+        last.1 = last.1.wrapping_add(1);
+    } else {
+        *last = (now, 0);
+    }
+    (last.1 << 23) | (now & 0x7F_FFFF)
+}
+
+/// `BuildCastGuid` (`spell/CastEvents.cpp`): `Cast-<type>-0-0-0-<spellID>-<castUID>`, the spell
+/// in field 6, which addons split out.
+fn build_cast_guid(kind: u8, spell_id: u32, uid: u32) -> String {
+    format!("Cast-{kind}-0-0-0-{spell_id}-{uid:010X}")
+}
+
+/// A real (type 3) cast's castGUID, with a fresh time-based UID.
+pub fn new_cast_guid(spell_id: u32) -> String {
+    build_cast_guid(3, spell_id, cast_uid())
+}
+
+/// A local-only failure's (type 2) castGUID: `++g_guidCounter`.
+pub fn new_local_cast_guid(spell_id: u32) -> String {
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    build_cast_guid(2, spell_id, n)
+}
+
 /// Each caster's current cast's unit target, as its `SMSG_SPELL_START` named it.
 #[derive(Default)]
 struct Targets(HashMap<u64, u64>);
@@ -55,16 +100,50 @@ pub fn set_casts(lua: &Lua, casts: impl IntoIterator<Item = (u64, Cast)>) {
     }
 }
 
+/// The unit token of a `(unit)` getter's argument 1 (`UnitArg`): a string or a number, else
+/// `usage` is raised.
+fn unit_arg(value: &Value, usage: &str) -> mlua::Result<String> {
+    match value {
+        Value::String(s) => Ok(s.to_string_lossy()),
+        Value::Integer(n) => Ok(n.to_string()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => Err(mlua::Error::runtime(usage)),
+    }
+}
+
+fn get_time_ms(lua: &Lua) -> f64 {
+    lua.globals()
+        .get::<mlua::Function>("GetTime")
+        .and_then(|f| f.call::<f64>(()))
+        .unwrap_or(0.0)
+        * 1000.0
+}
+
 fn info(lua: &Lua, token: &str, channel: bool) -> mlua::Result<MultiValue> {
-    let guid = super::auras::unit_guid(lua, token);
-    let Some(extras) = lua.app_data_ref::<Extras>() else {
+    let Some(guid) = super::auras::unit_guid(lua, token) else {
         return Ok(MultiValue::new());
     };
-    let Some((guid, cast)) = guid
-        .and_then(|guid| extras.0.get(&guid).map(|cast| (guid, cast)))
-        .filter(|(_, cast)| cast.channel == channel)
-    else {
-        return Ok(MultiValue::new());
+    // `ShownCastRecord` / `ShownChannelRecord`: a cast past its end reports nothing, even before
+    // its clear lands.
+    let now_ms = get_time_ms(lua);
+    let tracked = lua.app_data_ref::<Extras>().and_then(|extras| {
+        extras
+            .0
+            .get(&guid)
+            .filter(|cast| cast.channel == channel && cast.end_ms > now_ms)
+            .cloned()
+    });
+    let player = super::auras::unit_guid(lua, "player") == Some(guid);
+    let (cast, timed) = match tracked {
+        Some(cast) => (cast, true),
+        // Another unit's channel seen only through its field: the spell, with nil times.
+        None if channel && !player => {
+            match crate::script::live::ask(lua, &FieldChannelQuery(guid)) {
+                Some(cast) => (cast, false),
+                None => return Ok(MultiValue::new()),
+            }
+        }
+        None => return Ok(MultiValue::new()),
     };
     let mut values = vec![
         Value::String(lua.create_string(&cast.name)?),
@@ -74,15 +153,18 @@ fn info(lua: &Lua, token: &str, channel: bool) -> mlua::Result<MultiValue> {
             .map(|icon| lua.create_string(icon))
             .transpose()?
             .map_or(Value::Nil, Value::String),
-        Value::Number(cast.start_ms),
-        Value::Number(cast.end_ms),
-        Value::Boolean(cast.tradeskill),
     ];
+    if timed {
+        values.extend([Value::Number(cast.start_ms), Value::Number(cast.end_ms)]);
+    } else {
+        values.extend([Value::Nil, Value::Nil]);
+    }
+    values.push(Value::Boolean(cast.tradeskill));
     if !channel {
         values.push(Value::String(lua.create_string(&cast.cast_guid)?));
     }
     values.push(Value::Boolean(super::interrupts::not_interruptible(
-        lua, guid, cast,
+        lua, guid, &cast,
     )));
     values.push(Value::Integer(i64::from(cast.spell_id)));
     if !channel {
@@ -115,11 +197,23 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     let api: Table = lua.globals().get("C_Spell")?;
     api.set(
         "UnitCastingInfo",
-        lua.create_function(|lua, unit: String| info(lua, &unit, false))?,
+        lua.create_function(|lua, unit: Value| {
+            info(
+                lua,
+                &unit_arg(&unit, "Usage: C_Spell.UnitCastingInfo(\"unit\")")?,
+                false,
+            )
+        })?,
     )?;
     api.set(
         "UnitChannelInfo",
-        lua.create_function(|lua, unit: String| info(lua, &unit, true))?,
+        lua.create_function(|lua, unit: Value| {
+            info(
+                lua,
+                &unit_arg(&unit, "Usage: C_Spell.UnitChannelInfo(\"unit\")")?,
+                true,
+            )
+        })?,
     )?;
     api.set(
         "ChannelInfo",
@@ -211,14 +305,13 @@ pub fn sent(
         .get::<mlua::Function>("GetTime")
         .and_then(|f| f.call::<f64>(()))
         .unwrap_or(0.0);
-    let player = super::auras::unit_guid(lua, "player").unwrap_or(0);
     let cast_guid = {
         if lua.app_data_ref::<SentCasts>().is_none() {
             lua.set_app_data(SentCasts::default());
         }
         let mut sent = lua.app_data_mut::<SentCasts>().expect("set above");
         sent.serial += 1;
-        let cast_guid = format!("Cast-{player:016X}-S{}", sent.serial);
+        let cast_guid = new_cast_guid(spell_id);
         sent.pending = Some((spell_id, cast_guid.clone()));
         let serial = sent.serial;
         sent.sends.push_back(Send {
@@ -256,21 +349,12 @@ pub fn quiet_failure(reason: u8) -> bool {
 /// `_QUIET` for a quiet reason, with `unit, castGUID, spellID, spellName, rank` and a castGUID of
 /// its own, since no send minted one.
 pub fn refused(
-    lua: &Lua,
     spell_id: u32,
     reason: u8,
     name: String,
     rank: String,
 ) -> (&'static str, Vec<ScriptValue>) {
-    let player = super::auras::unit_guid(lua, "player").unwrap_or(0);
-    let cast_guid = {
-        if lua.app_data_ref::<SentCasts>().is_none() {
-            lua.set_app_data(SentCasts::default());
-        }
-        let mut sent = lua.app_data_mut::<SentCasts>().expect("set above");
-        sent.serial += 1;
-        format!("Cast-{player:016X}-L{}", sent.serial)
-    };
+    let cast_guid = new_local_cast_guid(spell_id);
     let event = if quiet_failure(reason) {
         "UNIT_SPELLCAST_FAILED_QUIET"
     } else {
@@ -319,13 +403,14 @@ fn shown_guid(lua: &Lua, caster: u64, cast: &Cast, claim: bool) -> String {
 
 /// Fire once for each current stock token naming the caster, preserving legacy argN values.
 pub fn event(lua: &Lua, caster: u64, kind: &str, cast: &Cast) {
+    // `NextCastGuid`'s callers: a quiet failure takes a local GUID of its own instead.
     let claim = matches!(
         kind,
         "UNIT_SPELLCAST_START"
             | "UNIT_SPELLCAST_CHANNEL_START"
             | "UNIT_SPELLCAST_SUCCEEDED"
             | "UNIT_SPELLCAST_FAILED"
-            | "UNIT_SPELLCAST_FAILED_QUIET"
+            | "UNIT_SPELLCAST_INTERRUPTED"
     );
     let cast_guid = shown_guid(lua, caster, cast, claim);
     for token in super::units::event_tokens(lua, caster) {
