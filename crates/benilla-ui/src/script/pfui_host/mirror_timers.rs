@@ -134,7 +134,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
-    // The name matches case-insensitively; one that names no timer answers nil.
+    // The name matches case-insensitively; one that names no timer answers nothing.
     g.set(
         "GetMirrorTimerProgress",
         lua.create_function(|lua, timer: Value| {
@@ -148,13 +148,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
             };
             let Some(kind) = NAMES.iter().position(|n| n.eq_ignore_ascii_case(&name)) else {
-                return Ok(Value::Nil);
+                return Ok(MultiValue::new());
             };
             let now = crate::script::clock::now(lua);
             let state = lua
                 .app_data_ref::<State>()
                 .expect("mirror timers installed");
-            Ok(Value::Number(progress(&state.0[kind], now)))
+            Ok(MultiValue::from_vec(vec![Value::Number(progress(
+                &state.0[kind],
+                now,
+            ))]))
         })?,
     )?;
     Ok(())
