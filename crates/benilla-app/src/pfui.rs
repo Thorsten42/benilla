@@ -107,10 +107,17 @@ struct SessionFocus(benilla_ui::script::pfui_host::units::FocusMemory);
 #[derive(Resource, Default)]
 struct SessionNewItems(benilla_ui::script::pfui_host::items::new_items::NewItemsMemory);
 
+/// The layer's other process-lifetime state (the loot history, the bag search, the last form).
+#[derive(Resource, Default)]
+struct SessionState(benilla_ui::script::pfui_host::session::SessionStore);
+
 pub(crate) fn enable_vm(world: &World, script: &UiScript) {
     if world.contains_resource::<Enabled>() {
         if let Some(focus) = world.get_resource::<SessionFocus>() {
             benilla_ui::script::pfui_host::units::retain_focus(script.lua(), focus.0.clone());
+        }
+        if let Some(state) = world.get_resource::<SessionState>() {
+            benilla_ui::script::pfui_host::session::retain(script.lua(), state.0.clone());
         }
         if let Some(new_items) = world.get_resource::<SessionNewItems>() {
             benilla_ui::script::pfui_host::items::new_items::retain(
@@ -178,6 +185,7 @@ impl Plugin for PfuiPlugin {
         app.add_systems(Startup, catalogs::warm);
         app.init_resource::<SessionFocus>();
         app.init_resource::<SessionNewItems>();
+        app.init_resource::<SessionState>();
         app.init_resource::<crate::ui_items::pfui::DeferredItemUse>();
         app.configure_sets(
             Update,
