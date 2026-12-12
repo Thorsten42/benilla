@@ -829,8 +829,13 @@ fn signal_unit(script: &mut UiScript, guid: u64, id: u16) {
     let Some(event) = unit_event(id) else {
         return;
     };
-    for token in script.unit_tokens_of(guid) {
-        script.fire_event(event, vec![ScriptValue::Str(token)]);
+    // A ClassicAPI client's GUID listeners take it with the first token's walk alone.
+    for (i, token) in script.unit_tokens_of(guid).into_iter().enumerate() {
+        if i == 0 {
+            script.fire_event(event, vec![ScriptValue::Str(token)]);
+        } else {
+            script.fire_event_again_for_unit(event, vec![ScriptValue::Str(token)]);
+        }
     }
 }
 
