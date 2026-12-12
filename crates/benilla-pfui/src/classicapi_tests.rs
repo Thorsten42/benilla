@@ -2036,7 +2036,8 @@ fn sort_bags_combines_stacks_orders_items_and_leaves_locked_ones() {
         }
         rounds += 1;
         assert!(rounds < 20, "the sort settles");
-        for mv in moves {
+        for (mv, sorting) in moves {
+            assert!(sorting, "a sort move");
             assert_eq!((mv.src_bag, mv.dst_bag, mv.count), (0, 0, None));
             let src = bag.slots.remove(&mv.src_slot).expect("a source");
             match bag.slots.remove(&mv.dst_slot) {
@@ -3408,6 +3409,63 @@ fn the_utilities_follow_classicapis_rules() {
 }
 
 #[test]
+fn clamp_insets_move_the_clamp_and_dont_save_keeps_a_frame_out_of_the_layout_cache() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        local f = CreateFrame('Frame', 'InsetFrame', UIParent)
+        f:SetWidth(100); f:SetHeight(100)
+        f:SetPoint('BOTTOMLEFT', UIParent, 'BOTTOMLEFT', 10, 10)
+        f:SetClampedToScreen(true)
+        assert(math.abs(f:GetLeft() - 10) < 0.01, f:GetLeft())
+        -- A negative left inset grows the kept rect past the screen's left: the frame slides in.
+        f:SetClampRectInsets(-50, 0, 0, 0)
+        assert(math.abs(f:GetLeft() - 50) < 0.01, f:GetLeft())
+        assert(math.abs(f:GetBottom() - 10) < 0.01, f:GetBottom())
+        -- A positive one lets that much of the frame go off screen.
+        f:ClearAllPoints()
+        f:SetPoint('BOTTOMLEFT', UIParent, 'BOTTOMLEFT', -30, -20)
+        f:SetClampRectInsets(40, 0, 0, 25)
+        assert(math.abs(f:GetLeft() + 30) < 0.01 and math.abs(f:GetBottom() + 20) < 0.01, f:GetLeft() .. ' ' .. f:GetBottom())
+        -- All zero is the engine's own clamp again.
+        f:SetClampRectInsets(0, 0, 0, 0)
+        assert(math.abs(f:GetLeft()) < 0.01 and math.abs(f:GetBottom()) < 0.01, f:GetLeft())
+        -- Unclamped, the insets do nothing.
+        f:SetClampRectInsets(-50, 0, 0, 0)
+        f:SetClampedToScreen(false)
+        assert(math.abs(f:GetLeft() + 30) < 0.01, f:GetLeft())
+        for _, name in ipairs({'SavedFrame', 'UnsavedFrame'}) do
+          local m = CreateFrame('Frame', name, UIParent)
+          m:SetWidth(20); m:SetHeight(20)
+          m:SetPoint('CENTER', UIParent, 'CENTER', 0, 0)
+          m:SetMovable(true); m:SetUserPlaced(true)
+        end
+        UnsavedFrame:SetDontSavePosition()
+    "#,
+        )
+        .unwrap();
+    let names: Vec<String> = script
+        .user_placed_layouts()
+        .into_iter()
+        .map(|l| l.name)
+        .collect();
+    assert!(names.contains(&"SavedFrame".to_string()), "{names:?}");
+    assert!(!names.contains(&"UnsavedFrame".to_string()), "{names:?}");
+    script
+        .run("UnsavedFrame:SetDontSavePosition(false)")
+        .unwrap();
+    let names: Vec<String> = script
+        .user_placed_layouts()
+        .into_iter()
+        .map(|l| l.name)
+        .collect();
+    assert!(names.contains(&"UnsavedFrame".to_string()), "{names:?}");
+    script.tick(0.0);
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+#[test]
 fn the_modern_widgets_follow_classicapis_rules() {
     let script = extended();
     script
@@ -3839,7 +3897,10 @@ fn clipboard_click_frame_and_cancel_by_name_follow_classicapi() {
         Some("red [Link] a|b")
     );
     script.run("C_Spell = {}").unwrap();
-    benilla_ui::script::pfui_host::auras::install_spell_cancel(script.lua()).unwrap();
+    benilla_ui::script::pfui_host::auras::install_spell_cancel(script.lua(), |id| {
+        id != 0 && id < 100
+    })
+    .unwrap();
     script
         .run(
             r#"

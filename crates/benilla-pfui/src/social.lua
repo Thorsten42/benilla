@@ -117,16 +117,15 @@ function C_FriendList.GetWhoInfo(index)
     area = optional(area) }
 end
 
--- One query per 5 s, as the server takes them. A query stays pending until its answer's
--- WHO_LIST_UPDATE walk ran; one older than 10 s is given up at the next send. `SetWhoToUI` is
--- set for the layer's queries and put back once every answer is in.
--- Deviation: the answer is counted after the WHO_LIST_UPDATE walk, which a `SortWho` raises too;
--- the DLL counts the server's SMSG_WHO.
+-- One query per 5 s, as the server takes them. A query stays pending until the server's
+-- SMSG_WHO answer was handled (its WHO_LIST_UPDATE walk or its chat lines); one older than 10 s
+-- is given up at the next send. `SetWhoToUI` is set for the layer's queries and put back once
+-- every answer is in.
 local lastSend, inFlight, savedFlag = nil, 0, nil
 local function restoreFlag()
   if savedFlag ~= nil then SetWhoToUI(savedFlag and 1 or 0); savedFlag = nil end
 end
-bridge.afterWhoList(function()
+bridge.afterWhoAnswer(function()
   if inFlight > 0 then
     inFlight = inFlight - 1
     if inFlight == 0 then restoreFlag() end

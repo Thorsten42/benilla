@@ -218,6 +218,82 @@ fn item_id_companions_read_the_slot_the_stock_link_names() {
 }
 
 #[test]
+fn item_id_companions_answer_while_the_template_is_in_flight() {
+    use benilla_ui::script::{
+        LootRollEntry, LootRollsState, LootRow, LootState, MerchantItem, MerchantState,
+        QuestItemView, QuestState, TradeSlotItem, TradeState,
+    };
+    let mut script = extended();
+    // Every row below carries its item ID and no link: the template has not landed.
+    script.set_merchant(Some(MerchantState {
+        items: vec![MerchantItem {
+            item_id: 4540,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    script.set_loot(Some(LootState {
+        rows: vec![
+            Some(LootRow {
+                is_coin: true,
+                money: 120,
+                ..Default::default()
+            }),
+            Some(LootRow {
+                item_id: 2589,
+                quantity: 2,
+                ..Default::default()
+            }),
+            None,
+        ],
+        has_money: true,
+        ..Default::default()
+    }));
+    script.set_loot_rolls(LootRollsState {
+        rolls: vec![LootRollEntry {
+            roll_id: 7,
+            item_id: 6948,
+            ..Default::default()
+        }],
+    });
+    script.set_quest(Some(QuestState {
+        rewards: vec![QuestItemView {
+            item_id: 2024,
+            count: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut trade = TradeState::default();
+    trade.player.slots[0] = Some(TradeSlotItem {
+        item_id: 159,
+        count: 5,
+        ..Default::default()
+    });
+    trade.target.slots[6] = Some(TradeSlotItem {
+        item_id: 2901,
+        count: 1,
+        ..Default::default()
+    });
+    script.set_trade(Some(trade));
+    script
+        .run(
+            r#"
+        assert(GetMerchantItemLink(1) == nil and GetMerchantItemID(1) == 4540)
+        assert(select('#', GetMerchantItemID(2)) == 0)
+        assert(GetLootSlotLink(2) == nil and GetLootSlotItemID(2) == 2589)
+        assert(GetLootSlotItemID(1) == nil and GetLootSlotItemID(3) == nil, "coin, taken")
+        assert(GetLootRollItemID(7) == 6948 and GetLootRollItemID(8) == nil)
+        assert(GetQuestItemID("reward", 1) == 2024 and GetQuestItemID("REWARD", 1) == 2024)
+        assert(GetQuestItemID("choice", 1) == nil and GetQuestItemID("reward", 2) == nil)
+        assert(GetTradePlayerItemID(1) == 159 and GetTradePlayerItemID(2) == nil)
+        assert(GetTradeTargetItemID(7) == 2901 and GetTradeTargetItemID(8) == nil)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
 fn spellbook_slot_lookup_prefers_the_player_book_and_rejects_unknown_ids() {
     let mut script = extended();
     book(&mut script);

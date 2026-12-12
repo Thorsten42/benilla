@@ -7,6 +7,15 @@ use mlua::{Lua, Table};
 
 const FRIEND_GUIDS: &str = "benilla.pfui.friend_guids";
 
+/// The pass `C_FriendList`'s pending count runs once an `SMSG_WHO` answer was handled.
+const WHO_ANSWER: &str = "SMSG_WHO";
+
+/// ClassicAPI's hook on the `SMSG_WHO` handler (`0x5adf60`), past the handler's own work (its
+/// `WHO_LIST_UPDATE` or its chat lines): one answer counted.
+pub fn who_answered(lua: &Lua) {
+    super::after_walk(lua, WHO_ANSWER);
+}
+
 pub fn set_friend_guids<'a>(
     lua: &Lua,
     rows: impl IntoIterator<Item = (&'a str, u64)>,
@@ -48,9 +57,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     bridge.set(
-        "afterWhoList",
+        "afterWhoAnswer",
         lua.create_function(|lua, pass: mlua::Function| {
-            super::set_after_walk(lua, "WHO_LIST_UPDATE", pass)
+            super::set_after_walk(lua, WHO_ANSWER, pass)
         })?,
     )?;
     lua.set_named_registry_value("benilla.pfui.social_bridge", bridge)

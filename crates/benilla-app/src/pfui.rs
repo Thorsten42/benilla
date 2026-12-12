@@ -5,6 +5,7 @@ use bevy::prelude::*;
 
 pub(crate) mod area_loot;
 mod attention;
+pub(crate) mod autocomplete;
 mod bags;
 pub(crate) mod casts;
 mod catalogs;
@@ -221,6 +222,7 @@ impl Plugin for PfuiPlugin {
         session_events::register(app);
         crate::ui_text::inline_texture::register(app);
         social::register(app);
+        autocomplete::register(app);
         spells::register(app);
         swing::register(app);
         units::register(app);
