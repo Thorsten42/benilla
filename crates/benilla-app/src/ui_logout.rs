@@ -219,6 +219,8 @@ impl SessionSteps<'_> {
             // Applied with the script at hand ([`Self::save_addons`]).
             #[cfg(feature = "pfui")]
             SessionRequest::SaveAddOns => {}
+            #[cfg(feature = "pfui")]
+            SessionRequest::QueryQuestsCompleted => crate::pfui::quests::request(&self.commands),
             // Cargo may unify the UI extension into a client that did not enable its plugin.
             #[cfg(not(feature = "pfui"))]
             #[allow(unreachable_patterns)]

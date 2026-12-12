@@ -4448,6 +4448,363 @@ fn quest_details_read_cached_templates_independently_of_log_selection() {
         .unwrap();
 }
 
+/// Records under two headers, `Alpha` (quest 10) and `Beta` (quests 20 and 30), seated as the app
+/// seats them; quest 20's record carries every leaderboard line.
+fn seat_two_headers(script: &mut UiScript) {
+    use benilla_ui::script::{QuestObjectiveView, QuestRecordView, QuestSlotView, QUEST_LOG_SLOTS};
+    let record = |title: &str, zone: i32, header: &str| QuestRecordView {
+        title: title.into(),
+        level: 5,
+        zone_or_sort: zone,
+        header: header.into(),
+        ..Default::default()
+    };
+    script.seed_quest_record(10, record("Ten", 1, "Alpha"));
+    let mut twenty = record("Twenty", 2, "Beta");
+    twenty.end_text = "Speak to him".into();
+    twenty.objectives_text = "Kill and gather.".into();
+    twenty.src_item_id = 900;
+    twenty.rep_min = (72, 3000);
+    twenty.objectives = [
+        QuestObjectiveView {
+            creature_or_go: 100,
+            required_count: 2,
+            item_id: 500,
+            item_count: 3,
+            text: String::new(),
+        },
+        QuestObjectiveView {
+            // A GameObject: entry 100 with the wire's top bit.
+            creature_or_go: 0x8000_0064,
+            required_count: 1,
+            ..Default::default()
+        },
+        QuestObjectiveView {
+            // The quest's own item, which no line shows.
+            item_id: 900,
+            item_count: 1,
+            ..Default::default()
+        },
+        QuestObjectiveView::default(),
+    ];
+    script.seed_quest_record(20, twenty);
+    script.seed_quest_record(30, record("Thirty", 2, "Beta"));
+    let mut slots = [QuestSlotView::default(); QUEST_LOG_SLOTS];
+    for (slot, id) in [10, 20, 30].into_iter().enumerate() {
+        slots[slot] = QuestSlotView {
+            quest_id: id,
+            ..Default::default()
+        };
+    }
+    script.set_quest_log_player(true);
+    script.set_quest_slots(slots);
+    script.quest_log_changed();
+}
+
+/// `quest/Log.cpp`, `quest/Info.cpp`, `quest/Title.cpp`, `quest/Data.cpp`, `quest/Details.cpp`,
+/// `quest/CompletionText.cpp` and `quest/LeaderBoard.cpp` over the whole log, folded quests
+/// included, and the quest cache peeked without a query.
+#[test]
+fn quest_log_reads_by_quest_id_follow_the_engine_rows() {
+    let mut script = extended();
+    seat_two_headers(&mut script);
+    script.run(r#"
+        assert(GetNumQuestLogEntries() == 5)
+        assert(C_QuestLog.GetLogIndexForQuestID(10) == 2 and C_QuestLog.GetHeaderIndexForQuest(10) == 1)
+        local i20 = C_QuestLog.GetLogIndexForQuestID(20)
+        assert(C_QuestLog.GetQuestIDForLogIndex(i20) == 20 and C_QuestLog.GetHeaderIndexForQuest(20) == 3)
+        assert(C_QuestLog.GetLogIndexForQuestID('30') == 9 - i20)
+        assert(select('#', C_QuestLog.GetLogIndexForQuestID(99)) == 0)
+        assert(select('#', C_QuestLog.GetHeaderIndexForQuest(0)) == 0)
+        assert(not pcall(C_QuestLog.GetLogIndexForQuestID) and not pcall(C_QuestLog.GetHeaderIndexForQuest, 'x'))
+        assert(C_QuestLog.IsOnQuest(30) == true and C_QuestLog.IsOnQuest(99) == false)
+        assert(C_QuestLog.IsOnQuest('x') == false and C_QuestLog.IsOnQuest() == false)
+
+        -- The stock row, repackaged: a header, then a quest.
+        local h = C_QuestLog.GetInfo(1)
+        assert(h.title == 'Alpha' and h.isHeader and not h.isCollapsed and h.questID == 0 and h.level == 0)
+        local q = C_QuestLog.GetInfo(i20)
+        assert(q.title == 'Twenty' and not q.isHeader and q.questID == 20 and q.level == 5 and q.difficultyLevel == 5)
+        assert(q.questLogIndex == i20 and q.frequency == 0 and q.questClassification == 7 and q.readyForTranslation)
+        assert(q.suggestedGroup == 0 and q.isTask == false and q.isHidden == false)
+        assert(select('#', C_QuestLog.GetInfo(0)) == 0 and select('#', C_QuestLog.GetInfo(6)) == 0)
+        assert(select('#', C_QuestLog.GetInfo('x')) == 0)
+        local t = {C_QuestLog.GetQuestLogTitle(i20)}
+        local s = {GetQuestLogTitle(i20)}
+        assert(select('#', C_QuestLog.GetQuestLogTitle(i20)) == 17)
+        assert(t[1] == 'Twenty' and t[2] == 5 and t[3] == 0 and t[4] == false and t[5] == false)
+        assert(t[6] == s[6] and t[7] == 0 and t[8] == 20 and t[17] == false)
+        local ht = {C_QuestLog.GetQuestLogTitle(3)}
+        assert(ht[1] == 'Beta' and ht[4] == true and ht[8] == 0)
+        assert(select('#', C_QuestLog.GetQuestLogTitle(6)) == 0)
+
+        -- The cache, peeked: the leaderboard's lines, the title, the objectives text.
+        assert(C_QuestLog.GetNumQuestObjectives(20) == 5 and C_QuestLog.GetNumQuestObjectives(10) == 0)
+        assert(select('#', C_QuestLog.GetNumQuestObjectives(77)) == 0)
+        assert(not pcall(C_QuestLog.GetNumQuestObjectives))
+        assert(C_QuestLog.GetTitleForQuestID(30) == 'Thirty')
+        assert(select('#', C_QuestLog.GetTitleForQuestID(77)) == 0 and select('#', C_QuestLog.GetTitleForQuestID(-1)) == 0)
+        assert(not pcall(C_QuestLog.GetTitleForQuestID, {}))
+        assert(C_QuestLog.IsQuestDataCachedByID(10) == true and C_QuestLog.IsQuestDataCachedByID(77) == false)
+        assert(C_QuestLog.IsQuestDataCachedByID('x') == false and C_QuestLog.IsQuestDataCachedByID(0) == false)
+        assert(GetQuestLogCompletionText(i20) == 'Kill and gather.')
+        assert(select('#', GetQuestLogCompletionText(1)) == 0 and select('#', GetQuestLogCompletionText()) == 0)
+        SelectQuestLogEntry(i20)
+        assert(GetQuestLogCompletionText() == 'Kill and gather.')
+
+        -- The objective IDs at the leaderboard's own indices: the event line first, the creature
+        -- and object slots, the items past the quest's own, the reputation line last.
+        assert(select('#', GetQuestLogLeaderBoardID(1, i20)) == 0)
+        local id, kind = GetQuestLogLeaderBoardID(2, i20)
+        assert(id == 100 and kind == 'monster')
+        id, kind = GetQuestLogLeaderBoardID(3)
+        assert(id == 100 and kind == 'object', tostring(id))
+        id, kind = GetQuestLogLeaderBoardID(4, i20)
+        assert(id == 500 and kind == 'item')
+        assert(select('#', GetQuestLogLeaderBoardID(5, i20)) == 0 and select('#', GetQuestLogLeaderBoardID(6)) == 0)
+        assert(select('#', GetQuestLogLeaderBoardID(0, i20)) == 0 and select('#', GetQuestLogLeaderBoardID(2, 1)) == 0)
+        local ok, err = pcall(GetQuestLogLeaderBoardID)
+        assert(not ok and string.find(err, 'Usage: GetQuestLogLeaderBoardID(objectiveIndex [, questIndex])', 1, true))
+
+        -- Folded: the collapsed header stays a row, its quest moves to the list's tail.
+        CollapseQuestHeader(1)
+        assert(GetNumQuestLogEntries() == 4)
+        assert(C_QuestLog.GetLogIndexForQuestID(10) == 5 and C_QuestLog.GetHeaderIndexForQuest(10) == 2)
+        assert(C_QuestLog.GetInfo(1).isCollapsed and C_QuestLog.GetInfo(5).questID == 10)
+        assert(C_QuestLog.IsOnQuest(10))
+    "#).unwrap();
+}
+
+/// `C_QuestLog.IsUnitOnQuest` scans a held player's quest slots, with no group test.
+#[test]
+fn is_unit_on_quest_scans_a_held_players_slots() {
+    use benilla_ui::script::{UnitGuids, UnitState};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 9,
+        ..Default::default()
+    });
+    let mut log = [[0u32; 3]; 20];
+    log[4][0] = 783;
+    script.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 9,
+            exists: true,
+            has_object: true,
+            is_player: true,
+            quest_log: log,
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+        assert(C_QuestLog.IsUnitOnQuest('target', 783) == true)
+        assert(C_QuestLog.IsUnitOnQuest('target', '783') == true)
+        assert(C_QuestLog.IsUnitOnQuest('target', 784) == false)
+        assert(C_QuestLog.IsUnitOnQuest('target', 0) == false)
+        assert(C_QuestLog.IsUnitOnQuest('focus', 783) == false)
+        assert(C_QuestLog.IsUnitOnQuest('nonsense', 783) == false)
+        assert(C_QuestLog.IsUnitOnQuest({}, 783) == false and C_QuestLog.IsUnitOnQuest('target') == false)
+    "#,
+        )
+        .unwrap();
+}
+
+/// `C_QuestLog.GetQuestDialogInfo` reads the open panel through the host: each panel's own
+/// fields, nil with no source (`quest/Dialog.cpp`).
+#[test]
+fn quest_dialog_info_reads_the_open_panel() {
+    use benilla_ui::script::live::LiveAsk;
+    use benilla_ui::script::pfui_host::quests::{QuestDialog, QuestDialogQuery};
+    use benilla_ui::script::{CallHost, CallTail, QuestPanel, QuestState, ScriptCall};
+    struct Giver(Option<QuestDialog>);
+    impl CallHost for Giver {
+        fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+            None
+        }
+        fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+            let dialog = self.0.clone();
+            ask.answer(|_: &QuestDialogQuery| Some(dialog))
+        }
+    }
+    let dialog = |panel: QuestPanel, giver: u64, quest_id: u32| QuestDialog {
+        giver,
+        quest_id,
+        state: QuestState {
+            panel,
+            greeting: "Hail".into(),
+            title: "Bring it".into(),
+            quest_text: "Go now".into(),
+            progress_text: "Got it?".into(),
+            reward_text: "Thanks".into(),
+            objectives: "Bring 3".into(),
+            reward_money: 50,
+            required_money: 10,
+            completable: true,
+            ..Default::default()
+        },
+        reward_spell: 133,
+        rewards: vec![(7, 2), (0, 0)],
+        choices: vec![(0, 0), (8, 1)],
+        required: vec![(9, 3)],
+    };
+    let mut script = extended();
+    let read = |script: &mut UiScript, d: Option<QuestDialog>, lua: &str| {
+        let mut host = Giver(d);
+        script.hosted(&mut host, |s| s.run(lua).unwrap());
+    };
+    read(
+        &mut script,
+        None,
+        "assert(select('#', C_QuestLog.GetQuestDialogInfo()) == 0)",
+    );
+    read(
+        &mut script,
+        Some(dialog(QuestPanel::Detail, 0, 5)),
+        "assert(C_QuestLog.GetQuestDialogInfo() == nil)",
+    );
+    read(
+        &mut script,
+        Some(dialog(QuestPanel::Detail, 0xF130_0000_0000_0042, 0)),
+        "assert(C_QuestLog.GetQuestDialogInfo() == nil)",
+    );
+    read(
+        &mut script,
+        Some(dialog(QuestPanel::Greeting, 0xF130_0000_0000_0042, 0)),
+        r#"
+        local d = C_QuestLog.GetQuestDialogInfo()
+        assert(d.panelType == 0 and d.text == 'Hail' and d.questGiverGUID == '0xF130000000000042')
+        assert(d.questID == nil and d.title == nil and d.requiredMoney == nil and d.rewardItems == nil)
+    "#,
+    );
+    read(
+        &mut script,
+        Some(dialog(QuestPanel::Detail, 0xF130_0000_0000_0042, 5)),
+        r#"
+        local d = C_QuestLog.GetQuestDialogInfo()
+        assert(d.panelType == 1 and d.questID == 5 and d.title == 'Bring it' and d.text == 'Go now')
+        assert(d.objectives == 'Bring 3' and d.rewardMoney == 50 and d.requiredMoney == 10 and d.rewardSpellID == 133)
+        assert(table.getn(d.rewardItems) == 1 and d.rewardItems[1].id == 7 and d.rewardItems[1].count == 2)
+        assert(table.getn(d.choiceItems) == 1 and d.choiceItems[1].id == 8)
+        assert(d.requiredItems == nil and d.isCompletable == nil)
+    "#,
+    );
+    read(
+        &mut script,
+        Some(dialog(QuestPanel::Progress, 0xF130_0000_0000_0042, 5)),
+        r#"
+        local d = C_QuestLog.GetQuestDialogInfo()
+        assert(d.panelType == 2 and d.text == 'Got it?' and d.objectives == nil and d.rewardMoney == nil)
+        assert(table.getn(d.requiredItems) == 1 and d.requiredItems[1].id == 9 and d.requiredItems[1].count == 3)
+        assert(d.isCompletable == true and d.rewardItems == nil and d.rewardSpellID == nil)
+    "#,
+    );
+    read(
+        &mut script,
+        Some(dialog(QuestPanel::Reward, 0xF130_0000_0000_0042, 5)),
+        r#"
+        local d = C_QuestLog.GetQuestDialogInfo()
+        assert(d.panelType == 3 and d.text == 'Thanks' and d.rewardMoney == 50 and d.objectives == nil)
+        assert(d.requiredItems == nil and d.isCompletable == nil and table.getn(d.rewardItems) == 1)
+    "#,
+    );
+}
+
+/// Turtle's completed quests (`quest/Completed.cpp`): the answer's messages, split where the
+/// server splits them, replace the list at the last one; a turn-in joins at once; a login empties
+/// it; the four functions read the process's store.
+#[test]
+fn completed_quests_take_whole_answers_and_turn_ins() {
+    use benilla_ui::script::pfui_host::quests::{self, CompletedQuests};
+    use benilla_ui::script::pfui_host::session::{self, SessionStore};
+    use benilla_ui::script::SessionRequest;
+    let mut script = extended();
+    script
+        .run("assert(QueryQuestsCompleted == nil and GetQuestsCompleted == nil)")
+        .unwrap();
+    quests::install_completed(script.lua()).unwrap();
+    let store = SessionStore::default();
+    session::retain(script.lua(), store.clone());
+    script
+        .run(
+            r#"
+        assert(next(GetQuestsCompleted()) == nil and table.getn(C_QuestLog.GetAllCompletedQuestIDs()) == 0)
+        assert(ClassicAPI.QueryQuestsCompleted == QueryQuestsCompleted)
+        assert(ClassicAPI.C_QuestLog.IsQuestFlaggedCompleted == C_QuestLog.IsQuestFlaggedCompleted)
+        heard = 0
+        local f = CreateFrame('Frame')
+        f:RegisterEvent('QUEST_QUERY_COMPLETE')
+        f:SetScript('OnEvent', function() heard = heard + 1; assert(event == 'QUEST_QUERY_COMPLETE' and arg1 == nil) end)
+        QueryQuestsCompleted()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        script.take_session_requests(),
+        vec![SessionRequest::QueryQuestsCompleted]
+    );
+    // The first message reaches the split, so the list waits for the rest.
+    let mut first = String::new();
+    let mut id = 1000;
+    while first.len() < 2000 {
+        first.push_str(&format!("{id} "));
+        id += 1;
+    }
+    let first_count = id - 1000;
+    store.with(|c: &mut CompletedQuests| {
+        assert!(!c.message(&first));
+        assert!(c.ids().is_empty());
+        assert!(c.message("7 5 7 0 x12"));
+        assert_eq!(c.answers(), 1);
+    });
+    quests::query_complete(script.lua());
+    script
+        .run(&format!(
+            r#"
+        assert(heard == 1)
+        local all = C_QuestLog.GetAllCompletedQuestIDs()
+        assert(table.getn(all) == {n} and all[1] == 5 and all[2] == 7 and all[3] == 12 and all[4] == 1000)
+        assert(C_QuestLog.IsQuestFlaggedCompleted(7) and C_QuestLog.IsQuestFlaggedCompleted('12'))
+        assert(C_QuestLog.IsQuestFlaggedCompleted(7.9) and not C_QuestLog.IsQuestFlaggedCompleted(6))
+        assert(not C_QuestLog.IsQuestFlaggedCompleted(0) and not C_QuestLog.IsQuestFlaggedCompleted(-7))
+        assert(not C_QuestLog.IsQuestFlaggedCompleted(4294967303))
+        local ok, err = pcall(C_QuestLog.IsQuestFlaggedCompleted)
+        assert(not ok and string.find(err, 'Usage: C_QuestLog.IsQuestFlaggedCompleted(questID)', 1, true))
+        local t = GetQuestsCompleted()
+        assert(t[5] == true and t[1000] == true and t[6] == nil)
+        -- Into the caller's table, through its metamethods.
+        local seen = {{}}
+        local mine = setmetatable({{}}, {{ __newindex = function(t, k, v) seen[k] = v end }})
+        assert(GetQuestsCompleted(mine) == mine and seen[12] == true and rawget(mine, 12) == nil)
+    "#,
+            n = first_count + 3
+        ))
+        .unwrap();
+    // A turn-in joins at once; the next answer, which leaves a repeatable quest out, replaces all.
+    store.with(|c: &mut CompletedQuests| c.turned_in(9));
+    script
+        .run("assert(C_QuestLog.IsQuestFlaggedCompleted(9) and C_QuestLog.GetAllCompletedQuestIDs()[3] == 9)")
+        .unwrap();
+    store.with(|c: &mut CompletedQuests| {
+        assert!(c.message(""));
+        assert_eq!(c.answers(), 2);
+    });
+    script
+        .run("assert(next(GetQuestsCompleted()) == nil)")
+        .unwrap();
+    // A login empties the list and drops an answer under way.
+    store.with(|c: &mut CompletedQuests| {
+        c.turned_in(3);
+        assert!(!c.message(&first));
+        c.login();
+        assert!(c.message("4"));
+        assert_eq!(c.ids(), &[4]);
+    });
+}
+
 #[test]
 fn opt_in_is_per_vm_and_does_not_advertise_classicapi_parity() {
     let script = extended();

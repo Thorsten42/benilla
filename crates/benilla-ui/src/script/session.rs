@@ -38,6 +38,11 @@ pub enum SessionRequest {
     /// now, as the session end writes it.
     #[cfg(feature = "pfui")]
     SaveAddOns,
+    /// ClassicAPI's `QueryQuestsCompleted` on a Turtle client (`quest/Completed.cpp`): the
+    /// server's `.queststatuses` command, sent as `SendChatMessage(".queststatuses", "GUILD")`
+    /// sends it, in language 0 and without that verb's AFK clear.
+    #[cfg(feature = "pfui")]
+    QueryQuestsCompleted,
 }
 
 impl super::UiScript {
