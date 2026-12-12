@@ -122,6 +122,7 @@ impl Plugin for CombatLogPlugin {
             .net_handler(K::SpellEnergizeLog, on_spell_energize_log)
             .net_handler(K::DamageShield, on_damage_shield)
             .net_handler(K::SpellLogMiss, on_spell_log_miss)
+            .net_handler(K::SpellStart, on_spell_start)
             .net_handler(K::SpellGo, on_spell_go)
             .net_handler(K::PartyKillLog, on_party_kill_log)
             .net_handler(K::SpellInstaKillLog, on_spell_insta_kill_log)
@@ -257,6 +258,34 @@ fn on_spell_log_miss(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
             &mut l.text,
         );
     }
+}
+
+/// `SMSG_SPELL_START`: another unit's cast start line ([`chat::spell_cast_start`]), for a start
+/// without cast flag 0x1, the gate `0x6e7908` puts ahead of `0x6ec220`.
+fn on_spell_start(In(ev): In<SessionEvent>, c: Ctx, l: Sinks) {
+    let SessionEvent::SpellStart {
+        caster,
+        spell_id,
+        cast_flags,
+        cast_time_ms,
+        ..
+    } = ev
+    else {
+        return;
+    };
+    if cast_flags & 0x1 != 0 {
+        return;
+    }
+    let ctx = c.ctx();
+    chat::spell_cast_start(
+        &l.log,
+        &ctx,
+        &l.stores,
+        &l.poses,
+        spell_id,
+        caster,
+        cast_time_ms,
+    );
 }
 
 /// `SMSG_SPELL_GO`'s miss list, for a spell with a record (`0x6e7cf7`) whose Speed is 0
