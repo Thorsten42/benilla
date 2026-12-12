@@ -262,15 +262,55 @@ pub fn fire_guid_event(lua: &Lua, event: &str, guid: u64, rest: Vec<super::Scrip
     guid_events::signal(lua, event, guid, &rest);
 }
 
-/// `Unit::Signal::Fire`: `event` once for every token naming `guid` (4.3.4's
-/// `Script_SendUnitSignal`), and to the frames that registered the GUID.
+/// `Unit::Signal::Fire`: `event` to the frames that registered `guid`, then once for every
+/// token naming it (4.3.4's `Script_SendUnitSignal`): the first token's walk hands the unit to the
+/// GUID listeners, a unit no token names is signalled to them alone.
 pub fn fire_unit_event(lua: &Lua, event: &str, guid: u64, rest: Vec<super::ScriptValue>) {
-    for token in units::event_tokens(lua, guid) {
+    let tokens = units::event_tokens(lua, guid);
+    if tokens.is_empty() {
+        guid_events::signal(lua, event, guid, &rest);
+    }
+    fire_token_walks(lua, event, tokens, &rest);
+}
+
+/// The walks of the tokens the engine's own fan-out leaves out (`custom`, the layer's tokens),
+/// for an event whose stock tokens the engine raised itself: the GUID listeners took it with the
+/// engine's first token when one names the unit, else they take it here, once.
+pub(crate) fn fire_custom_token_walks(
+    lua: &Lua,
+    event: &str,
+    guid: u64,
+    custom: Vec<String>,
+    rest: &[super::ScriptValue],
+) {
+    let stock_named = units::event_tokens(lua, guid).len() > custom.len();
+    if stock_named {
+        for token in custom {
+            let mut args = vec![super::ScriptValue::Str(token)];
+            args.extend(rest.iter().cloned());
+            fire_pfui_walk(lua, event, args, false);
+        }
+    } else if custom.is_empty() {
+        guid_events::signal(lua, event, guid, rest);
+    } else {
+        fire_token_walks(lua, event, custom, rest);
+    }
+}
+
+/// One unit event's walks, one per token in order, `rest` after the token: the first hands its
+/// unit to the GUID listeners, the others do not, as ClassicAPI's `Unit::Signal` signals the GUID
+/// once ahead of its tokens.
+pub(crate) fn fire_token_walks(
+    lua: &Lua,
+    event: &str,
+    tokens: impl IntoIterator<Item = String>,
+    rest: &[super::ScriptValue],
+) {
+    for (i, token) in tokens.into_iter().enumerate() {
         let mut args = vec![super::ScriptValue::Str(token)];
         args.extend(rest.iter().cloned());
-        fire_pfui_event(lua, event, args);
+        fire_pfui_walk(lua, event, args, i == 0);
     }
-    guid_events::signal(lua, event, guid, &rest);
 }
 
 /// Whether any frame is registered for `event` (`Event::Custom::HasListeners`).
@@ -288,14 +328,21 @@ pub fn has_listeners(lua: &Lua, event: &str) -> bool {
 /// ([`hold_unhosted_raises`]): its handlers read the world through the host, as every stock
 /// handler's do, where the VM's own copies of the player's state are not kept current.
 pub fn fire_pfui_event(lua: &Lua, event: &str, args: Vec<super::ScriptValue>) {
+    fire_pfui_walk(lua, event, args, true);
+}
+
+/// [`fire_pfui_event`], with `guid_handover` false for a token after the first of a unit event's
+/// fan-out ([`fire_token_walks`]).
+fn fire_pfui_walk(lua: &Lua, event: &str, args: Vec<super::ScriptValue>, guid_handover: bool) {
     if held_for_the_host(lua) {
         if let Some(mut held) = lua.app_data_mut::<HeldRaises>() {
-            held.raises.push(Held::Event(event.to_string(), args));
+            held.raises
+                .push(Held::Event(event.to_string(), args, guid_handover));
             return;
         }
     }
     super::origin::within(super::origin::Origin::Tick, || {
-        super::tick::fire_event_into(lua, event, args);
+        super::tick::fire_event_walk(lua, event, args, guid_handover);
     });
 }
 
@@ -390,9 +437,9 @@ pub fn raise_held(lua: &Lua) {
         .unwrap_or_default();
     for raise in raises {
         match raise {
-            Held::Event(event, args) => {
+            Held::Event(event, args, guid_handover) => {
                 super::origin::within(super::origin::Origin::Tick, || {
-                    super::tick::fire_event_into(lua, &event, args);
+                    super::tick::fire_event_walk(lua, &event, args, guid_handover);
                 });
             }
             Held::Dispatch(dispatch) => dispatch(lua),
