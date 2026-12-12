@@ -1,6 +1,8 @@
 -- ClassicAPI's name completion (`C_AutoComplete`): the players this client knows, from the group,
--- the guild roster, the friends list and this session's whispers, matched against an edit box's
--- text. Nothing is drawn; an addon lists the names. Follows ClassicAPI's `autocomplete/Names.cpp`.
+-- the guild roster, the friends list, the account's characters, the players in view of the
+-- player's faction group and this session's whispers, matched against an edit box's text. Nothing
+-- is drawn; an addon lists the names. Follows ClassicAPI's `autocomplete/Names.cpp`.
+local hostLists = ...
 C_AutoComplete = C_AutoComplete or {}
 local Flag, Priority = Enum.AutoCompleteEntryFlag, Enum.AutoCompletePriority
 
@@ -35,10 +37,8 @@ whisperFrame:SetScript("OnEvent", function()
   table.insert(whispered, 1, who)
 end)
 
--- Every known name once, with the bits of each list it is on; the player is never one.
--- Deviation: the account's other characters (AccountCharacter, from the realm's character list)
--- and the players in view of the player's faction group (InAOI) are not listed; the VM has neither
--- list.
+-- Every known name once, with the bits of each list it is on; the player is never one. The
+-- account's other characters are never Online (the account plays this one); a player in view is.
 local function known()
   local entries, order = {}, {}
   local me = UnitName("player")
@@ -76,6 +76,9 @@ local function known()
     local name, _, _, _, connected = GetFriendInfo(i)
     add(name, Flag.Friend, connected)
   end
+  local account, inView = hostLists()
+  for _, name in ipairs(account) do add(name, Flag.AccountCharacter, false) end
+  for _, name in ipairs(inView) do add(name, Flag.InAOI, true) end
   for _, name in ipairs(whispered) do
     local entry = entries[string.lower(name)]
     add(name, Flag.InteractedWith, not entry)

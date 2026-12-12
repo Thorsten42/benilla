@@ -44,15 +44,9 @@ end
 strtrim = string.trim
 
 -- The ID companions (`item/scrape/*ID.cpp`) check their arguments as ClassicAPI does (`n` a
--- number, `s` a string; a number truncated toward zero), then return the item the stock link
--- getter names for the same row.
--- Deviation: ClassicAPI reads the row's item ID itself; the stock link needs the item's
--- template, so while that is in flight the ID reads nil too.
-local function linked(link)
-  if type(link) ~= 'string' then return end
-  local id = link:match('|Hitem:(%d+)')
-  return id and tonumber(id)
-end
+-- number, `s` a string; a number truncated toward zero), then return the item ID of the row the
+-- stock link getter reads, read off the row itself, so it answers while the item's template is in
+-- flight; no values for a row with no item.
 local function truncate(n)
   n = tonumber(n)
   if n >= 0 then return math.floor(n) end
@@ -73,7 +67,8 @@ local function companion(name, source, usage, shape, accept)
       if not ok then return end
       args[1] = first or args[1]
     end
-    return linked(_G[source](args[1], args[2]))
+    local id = bridge.row_item_id(source, args[1], args[2])
+    if id then return id end
   end
 end
 -- The 1-based row the DLL indexes with; 0 and below name no row.

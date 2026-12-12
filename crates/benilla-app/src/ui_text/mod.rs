@@ -210,6 +210,7 @@ mod ellipsis_memo_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         }
     }
 
@@ -405,6 +406,7 @@ mod ellipsis_gate_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines,
+            layout_scale: 1.0,
         }
     }
 

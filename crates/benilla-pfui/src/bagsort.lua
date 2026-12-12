@@ -6,9 +6,10 @@
 -- more charges, item id. A specialty bag takes the items it accepts first, never junk. An item
 -- still loading or locked stays put. Follows ClassicAPI's `container/SortBags.cpp`.
 --
--- The host sends each queued move once the server confirmed the one before, and a queued move
--- needs its source filled now, so the sort works in rounds: it plans from the bags as they are,
--- queues the moves that touch distinct slots, and plans again once the host is idle.
+-- The sort works in rounds: it plans from the bags as they are, sends the moves that touch
+-- distinct slots in one frame, each relocated item locked (a split's or partial merge's stacks
+-- waited on by their counts), and plans again once every answer is in or the server went quiet
+-- for 3 s, when the stragglers' locks are released.
 local engine = ...
 
 local HEARTHSTONE = 6948
@@ -250,9 +251,11 @@ driver:SetScript("OnUpdate", function()
   local moves = plan(job.bags, flag("sortBagsRightToLeft"))
   if table.getn(moves) == 0 then return finish() end
   job.rounds = job.rounds + 1
-  for _, m in ipairs(moves) do
-    C_Container.SwapItems(m.from.bag, m.from.slot, m.to.bag, m.to.slot)
-  end
+  engine.sort_round(function()
+    for _, m in ipairs(moves) do
+      C_Container.SwapItems(m.from.bag, m.from.slot, m.to.bag, m.to.slot)
+    end
+  end)
 end)
 
 local function start(bags, bank)
