@@ -679,6 +679,8 @@ pub(crate) fn fire(
             ],
         ),
         FieldNotice::LevelUp(info) => level_up(script, &info),
+        #[cfg(feature = "pfui")]
+        FieldNotice::AreaChanged { guid } => crate::pfui::member_events::fire(script.lua(), guid),
         FieldNotice::PlayerControl { in_control } => {
             script.set_player_control(in_control);
             if in_control {

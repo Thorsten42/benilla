@@ -1156,12 +1156,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(book_slot(lua, spell).is_some_and(|(_, in_pet)| in_pet == pet))
         })?,
     )?;
+    // `group/Info.cpp`: the party slots and the raid count as they stand at the call; the group
+    // type argument is ignored.
     for (name, raid_only) in [("IsInGroup", false), ("IsInRaid", true)] {
         lua.globals().set(
             name,
             lua.create_function(move |lua, _: mlua::MultiValue| {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                Ok(!model.party.raid.is_empty() || (!raid_only && !model.party.members.is_empty()))
+                let (grouped, raid) = super::group_events::membership(lua);
+                Ok(if raid_only { raid } else { grouped })
             })?,
         )?;
     }

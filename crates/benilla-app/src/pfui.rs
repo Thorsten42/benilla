@@ -16,11 +16,13 @@ mod data_loads;
 mod disenchant;
 mod icons;
 pub(crate) mod input;
+pub(crate) mod input_events;
 pub(crate) mod interrupts;
 mod item_sets;
 pub(crate) mod line_of_sight;
 mod lockout;
 mod loot;
+pub(crate) mod member_events;
 pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
