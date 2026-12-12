@@ -74,14 +74,13 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: the engine runs a button's mouse scripts for every button (D7).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: a disabled button's motion scripts follow the engine's own rule (D7).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): a disabled slider still drags and takes the press's value (D7).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: this engine's drag always rounds to the value step, the `true` behaviour, so a slider set to false still steps.
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): read from the measure, not from the drawn string: true when the laid-out text is taller than the string's height; a cut by the line cap alone reads false (D7).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: the bar fills from its start edge with the image unturned (D7).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: every style fills as Standard (D7).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: the pane keeps its full-body camera (D9).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not drawn: the texture draws unmasked (D8).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): a mask is hidden so it never draws (ClassicAPI's stays shown), it keeps the four mask methods, and a masked texture draws unmasked (D8).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): the slots are kept here from the verbs, not read from the room: a one-hand weapon is always worn in the main hand (the engine's lane choice is not followed), and OnDressModel runs once per verb, not once per slot step.
+- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): OnDressModel runs once per verb, not once per slot step (D11, with the pane's sheathing and auto-dress steps).
 - **pfui / nampower** (`crates/benilla-pfui/src/nampower.lua`): SpellStopTargeting also drops the layer's pending ground casts, then runs the engine's. Nampower retries a failed terrain cast inside the same call (`spellcast.cpp`), so nothing of it is left when the player presses Escape; the layer waits for the server's verdict across frames, and without this a retry would still land after the stop.
 - **pfui / nampower** (`crates/benilla-pfui/src/nampower.rs`): returns 1 once a run starts; the first step runs at the host's next frame, where Nampower returns whether its first cast went out.
 - **pfui / social** (`crates/benilla-pfui/src/social.lua`): the DLL writes them to `ClassicAPI_FriendNotes.txt` in the character's WTF folder; here they are kept in the saved variables, which the host writes.
