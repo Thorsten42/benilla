@@ -77,6 +77,9 @@ pub(crate) struct FontSpec<'a> {
     /// `maxLines` (`+0x128`): the ellipsis fits the text into this many lines, with or without a
     /// height (`0x771f0f`, `0x771f48`-`0x771f61`); 0 for none.
     pub max_lines: u32,
+    /// The string's effective scale (`[fs+0x7c]`), which ClassicAPI's inline textures multiply by
+    /// once more (`text/InlineTexture.cpp`, 3.3.5's `m_layoutScale`); 1 where no string owns it.
+    pub layout_scale: f32,
 }
 
 /// The step law's bias over the whole-pixel advance ([`TextEngine::step`]): `+1` (glyph rasterizer
@@ -240,7 +243,7 @@ fn layout_text_quads_inner(
     let block_h = block_h
         + render_lines
             .iter()
-            .map(|(line, _)| e.inline.extra_height(line, r.ppem, dpi))
+            .map(|(line, _)| e.inline.extra_height(line, r.ppem, r.layout_scale, dpi))
             .sum::<f32>();
     let v_offset = if rect.height() > f32::EPSILON {
         match justify.v {
@@ -287,7 +290,7 @@ fn layout_text_quads_inner(
     for (line, next) in &render_lines {
         #[cfg(feature = "pfui")]
         let (grown_above, grown_below) = super::inline_texture::split_growth(
-            e.inline.extra_height(line, r.ppem, dpi),
+            e.inline.extra_height(line, r.ppem, r.layout_scale, dpi),
             justify.v,
         );
         #[cfg(feature = "pfui")]
@@ -324,6 +327,7 @@ fn layout_text_quads_inner(
                 if let Some(step) = inline.place(
                     e,
                     r.ppem,
+                    r.layout_scale,
                     r.bake.radius,
                     ch,
                     pen_dev,
@@ -549,6 +553,7 @@ mod measure_fits_render {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         }
     }
 
@@ -1094,6 +1099,7 @@ mod ellipsis_cost {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         let r = measure::resolve(&mut e, &s);
         let fits = overflow::lines_fitting(BOX_H, r.size, r.gap);

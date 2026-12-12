@@ -441,6 +441,10 @@ pub(super) const WRITES_NO_VIEW: &[(&str, &str)] = &[
     #[cfg(feature = "nampower")]
     ("::pfui::disenchant::drive_disenchant", "Nampower's `DisenchantAll` run: it takes the VM's \
         asks and sends its casts through the ladder as the bag click does, and pushes no view"),
+    #[cfg(feature = "pfui")]
+    ("::pfui::bags::drain", "the layer's bag moves: it sends them and locks or unlocks their \
+        items through the engine's lock verbs, as ClassicAPI's sort does in its world tick, and \
+        pushes no view"),
     ("::bindings::begin_dispatch", "the input pass's head: the binding calls Lua made, then the \
         frame's key records"),
     ("::bindings::end_dispatch", "the input pass's tail: the stuck keys' release"),
@@ -780,6 +784,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The frame gate's spatial verdicts, which the gate a packet runs reads through the host
     // (`0x60706a` → `0x60f600`); only the frame's gate writes them, in the world's render.
     "::vplates::PlateSpots",
+    // The roster's character names ClassicAPI's autocomplete lists, copied when the roster
+    // changes; read through the host's live reads.
+    #[cfg(feature = "pfui")]
+    "::pfui::autocomplete::AccountNames",
     // The cast the in-flight push holds, which the layer's cast feed stamps from (`0x6e4ad0`);
     // only the cast ladder writes it, inside its own verbs.
     #[cfg(feature = "pfui")]
