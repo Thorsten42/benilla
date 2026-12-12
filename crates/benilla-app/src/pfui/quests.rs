@@ -1,9 +1,19 @@
 //! Keep independently observed quest-template packets across UI reloads, never across realms.
+//!
+//! Turtle's completed quests (ClassicAPI's `quest/Completed.cpp`), on the Turtle client alone: the
+//! list lives in the process's store ([`super::SessionState`]), so it lasts through a `/reload`.
+//! `SMSG_LOGIN_VERIFY_WORLD` empties it and asks the server (`.queststatuses`), the earliest
+//! request the server answers; each `TWQUEST` addon message from the player adds its IDs, and the
+//! last one of an answer replaces the list and raises `QUEST_QUERY_COMPLETE`; a confirmed turn-in
+//! adds its quest and asks again. The messages stay addon traffic: the chat frame never prints
+//! them and `CHAT_MSG_ADDON` still carries them, as the DLL only reads the packet.
+//!
+//! Follows ClassicAPI's `quest/Completed.cpp`, `quest/Details.cpp`.
 
-use crate::net::NetHandlerApp;
+use crate::net::{ChatKind, ClientCommand, NetCommands, NetHandlerApp};
 use benilla_protocol::{messages::QuestTemplate, SessionEvent, SessionEventKind};
 use benilla_ui::script::{
-    pfui_host::quests::{self, Detail, Requirement},
+    pfui_host::quests::{self, CompletedQuests, Detail, Requirement, TWQUEST},
     UiScript,
 };
 use bevy::prelude::*;
@@ -30,6 +40,92 @@ pub(super) fn register(app: &mut App) {
             .in_set(crate::ui_script::UiFeed)
             .run_if(crate::ui_script::ingame_ui_up),
     );
+    // `Turtle::Detected()`: elsewhere the request would reach guild chat.
+    if cfg!(feature = "pfui-turtle") {
+        app.net_handler(SessionEventKind::Worldport, completed_login);
+        app.net_handler(SessionEventKind::Chat, completed_answer);
+        app.net_handler(SessionEventKind::QuestComplete, completed_turn_in);
+    }
+}
+
+/// `SendChatMessage(".queststatuses", "GUILD")`'s packet, without that verb's AFK clear and in
+/// language 0, as `CGPlayer_C::SetAFK` sends its own: at `SMSG_LOGIN_VERIFY_WORLD` there is no
+/// player object to read the race's language from. The server parses a command before it looks up
+/// the guild, so it answers a player in none.
+pub(crate) fn request(net: &NetCommands) {
+    let _ = net.0.send(ClientCommand::Chat {
+        kind: ChatKind::Guild,
+        target: None,
+        text: ".queststatuses".into(),
+        language: Some(0),
+    });
+}
+
+/// `SMSG_LOGIN_VERIFY_WORLD` (a worldport the client does not ack): the list empties and the
+/// server is asked. It reads chat only once the player is in the world, which this packet's call
+/// does, so this is the earliest request it answers.
+fn completed_login(
+    In(event): In<SessionEvent>,
+    store: Res<super::SessionState>,
+    net: Res<NetCommands>,
+) {
+    if let SessionEvent::Worldport {
+        needs_ack: false, ..
+    } = event
+    {
+        store.0.with(CompletedQuests::login);
+        request(&net);
+    }
+}
+
+/// A `TWQUEST` addon message in guild chat from the player (anyone in the guild can send one; the
+/// server's answer comes from the player). The last one of an answer raises
+/// `QUEST_QUERY_COMPLETE` inside its packet, ahead of the `CHAT_MSG_ADDON` the lanes fire for it,
+/// as the DLL's chat hook does.
+fn completed_answer(
+    In(event): In<SessionEvent>,
+    store: Res<super::SessionState>,
+    me: Res<crate::net::SelfGuid>,
+    script: Option<NonSend<UiScript>>,
+) {
+    let SessionEvent::Chat(message) = event else {
+        return;
+    };
+    if message.chat_type != benilla_protocol::messages::CHAT_MSG_GUILD
+        || message.language != benilla_protocol::messages::LANGUAGE_ADDON
+        || message.sender_guid == 0
+        || Some(message.sender_guid) != me.0
+    {
+        return;
+    }
+    let Some(ids) = message.text.strip_prefix(TWQUEST) else {
+        return;
+    };
+    let answered = store
+        .0
+        .with(|completed: &mut CompletedQuests| completed.message(ids));
+    if let (true, Some(script)) = (answered, script) {
+        quests::query_complete(script.lua());
+    }
+}
+
+/// A turn-in the server confirmed (`SMSG_QUESTGIVER_QUEST_COMPLETE`): its quest joins the list at
+/// once, then the server is asked, whose answer drops a repeatable one again.
+fn completed_turn_in(
+    In(event): In<SessionEvent>,
+    store: Res<super::SessionState>,
+    net: Res<NetCommands>,
+) {
+    let SessionEvent::QuestComplete(complete) = event else {
+        return;
+    };
+    if complete.quest_id == 0 {
+        return;
+    }
+    store
+        .0
+        .with(|completed: &mut CompletedQuests| completed.turned_in(complete.quest_id));
+    request(&net);
 }
 
 fn receive(In(event): In<SessionEvent>, mut state: ResMut<State>) {
@@ -81,11 +177,15 @@ fn project(template: &QuestTemplate, tag: Option<&str>) -> Detail {
     for objective in &template.objectives {
         let raw = objective.creature_or_go;
         if raw != 0 {
-            let game_object = raw & 0x8000_0000 != 0;
+            let game_object = raw & quests::GO_OBJECTIVE_BIT != 0;
             requirements.push(Requirement {
                 kind: if game_object { "object" } else { "monster" }.into(),
+                // A GameObject's entry with the wire's top bit, which the engine masks off
+                // (`0x4e0390`).
+                // Deviation: the DLL negates the signed field (`-npcOrGo`), answering
+                // `0x80000000 - entry`; the layer answers the entry (CLASSICAPI-FINDINGS 19).
                 id: if game_object {
-                    (raw as i32).unsigned_abs() & 0x7fff_ffff
+                    raw & !quests::GO_OBJECTIVE_BIT
                 } else {
                     raw
                 },
