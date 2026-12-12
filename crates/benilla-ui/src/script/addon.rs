@@ -128,6 +128,10 @@ pub struct AddOnInfo {
     /// `## AllowLoad:` / `## AllowLoadGameType:` lines refuse a real load with
     /// ([`WRONG_ACTIVE_INTERFACE`], [`WRONG_GAME_TYPE`]); `None` for a stock client.
     pub load_gate: Option<&'static str>,
+    /// A ClassicAPI client's `## AllowAddOnTableAccess:` (`addons/LocalTable.cpp`): any true line
+    /// lets `C_AddOns.GetAddOnLocalTable` hand the addon's private table to others. False for a
+    /// stock client.
+    pub table_access: bool,
 }
 
 /// [`AddOnInfo::load_gate`]'s reasons.
@@ -642,16 +646,10 @@ pub(super) fn load_row(
 ) -> bool {
     // ClassicAPI's `AddOns::LoadState`: the row is mid-load for the whole call.
     #[cfg(feature = "pfui")]
-    lua.app_data_mut::<Model>()
-        .expect("model")
-        .addons_loading
-        .push(i);
+    super::pfui_host::addon_load::enter(&mut lua.app_data_mut::<Model>().expect("model"), i);
     let loaded = load_row_inner(lua, host, i, demand, version_check);
     #[cfg(feature = "pfui")]
-    lua.app_data_mut::<Model>()
-        .expect("model")
-        .addons_loading
-        .pop();
+    super::pfui_host::addon_load::leave(&mut lua.app_data_mut::<Model>().expect("model"));
     loaded
 }
 
