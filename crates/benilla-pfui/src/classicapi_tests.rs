@@ -3274,6 +3274,19 @@ fn talent_previews_plan_by_the_talent_rules_and_learn_in_tier_order() {
             .unwrap(),
         0
     );
+    // The points watcher drops the plan ahead of CHARACTER_POINTS_CHANGED's walk, with no read in
+    // between: the drop holds though the points come back before the next read.
+    script.set_talents(preview_talents(4));
+    script.run("AddPreviewTalentPoints(1, 1, 1)").unwrap();
+    script.set_talents(preview_talents(2));
+    script.fire_event("CHARACTER_POINTS_CHANGED", Vec::new());
+    script.set_talents(preview_talents(4));
+    assert_eq!(
+        script
+            .eval::<i64>("return GetGroupPreviewTalentPointsSpent()")
+            .unwrap(),
+        0
+    );
     // A plan belongs to its character.
     script
         .run("AddPreviewTalentPoints(1, 3, 1) ResetGroupPreviewTalentPoints(nil, 1) AddPreviewTalentPoints(1, 3, 1)")

@@ -167,6 +167,48 @@ pub(crate) fn after_walk(lua: &Lua, event: &str) {
     }
 }
 
+pub const BEFORE_WALKS: &str = "benilla.pfui.before_walks";
+
+/// Set the pass that runs before `event`'s walk: the DLL's work inside the engine's raise, ahead
+/// of the handlers (the talent plan dropped in the points watcher before
+/// `CHARACTER_POINTS_CHANGED`).
+pub fn set_before_walk(lua: &Lua, event: &str, pass: Function) -> mlua::Result<()> {
+    let passes = match lua.named_registry_value::<Option<Table>>(BEFORE_WALKS)? {
+        Some(passes) => passes,
+        None => {
+            let passes = lua.create_table()?;
+            lua.set_named_registry_value(BEFORE_WALKS, passes.clone())?;
+            passes
+        }
+    };
+    passes.raw_set(event, pass)
+}
+
+fn before_pass(lua: &Lua, event: &str) -> Option<Function> {
+    lua.named_registry_value::<Option<Table>>(BEFORE_WALKS)
+        .ok()
+        .flatten()?
+        .raw_get::<Option<Function>>(event)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn has_before_walk(lua: &Lua, event: &str) -> bool {
+    before_pass(lua, event).is_some()
+}
+
+/// Run `event`'s before-walk pass, its error recorded.
+pub(crate) fn before_walk(lua: &Lua, event: &str) {
+    let Some(pass) = before_pass(lua, event) else {
+        return;
+    };
+    if let Err(e) = pass.call::<()>(()) {
+        lua.app_data_mut::<super::Model>()
+            .expect("model")
+            .record_lua_error(&e);
+    }
+}
+
 /// ClassicAPI's `UI::Scale` (`ui/Scale.cpp`): every apply of the interface scale to `UIParent`
 /// (the sink `SetUiParentScale`) is followed by `DISPLAY_SIZE_CHANGED` and then
 /// `UI_SCALE_CHANGED`, whether or not the scale changed; `false` on a VM without the layer.
