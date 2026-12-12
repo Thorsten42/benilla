@@ -656,7 +656,13 @@ fn map_overlays_follow_the_viewed_zone_and_return_independent_tables_empty_witho
         ..Default::default()
     };
     let mut catalog = super::maps::Catalog::default();
-    catalog.zones = std::collections::BTreeMap::from([(12, vec![overlay]), (85, vec![])]);
+    let zone = |area, overlays| super::maps::MapArea {
+        area,
+        overlays,
+        ..Default::default()
+    };
+    catalog.rows =
+        std::collections::BTreeMap::from([(1, zone(12, vec![overlay])), (2, zone(85, vec![]))]);
     catalog.install(script.lua()).unwrap();
     script.set_world_map_catalog(vec![WorldMapContinentView {
         zones: vec![

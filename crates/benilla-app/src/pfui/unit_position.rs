@@ -4,11 +4,15 @@
 //! transport), and the current map, else a group member's party-stats record (ClassicAPI's
 //! `Group::MemberStats::Position`: x and y in whole yards, z 0, `AreaTable.dbc`'s map of its
 //! area); and `UnitCombatReach`'s reach, from the unit's own fields;
-//! and `GetInstanceInfo`'s map, its `Map.dbc` name and type.
+//! and `GetInstanceInfo`'s map, its `Map.dbc` name and type;
+//! and the map readers' halves (`benilla_ui::script::pfui_host::maps`): `C_Map.GetBestMapForUnit`'s
+//! zone, the player's the last commit stored (`0xb4e314`) and a member's off its party-stats record,
+//! and `C_Map.GetPlayerMapPosition`'s position of a unit in view with its map.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use benilla_ui::script::pfui_host::maps::{UnitMapPositionQuery, UnitZoneQuery};
 use benilla_ui::script::pfui_host::unit_position::{
     ActiveMoverQuery, CurrentMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery,
     UnitPositionQuery,
@@ -34,6 +38,8 @@ pub(crate) struct UnitPositionLive<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// `AreaTable.dbc`, for a member record's map.
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
+    /// The zone the last commit stored (`0xb4e314`), the player's for `GetBestMapForUnit`.
+    zone: Option<Res<'w, crate::area::CommittedZone>>,
 }
 
 impl UnitPositionLive<'_, '_> {
@@ -98,6 +104,19 @@ impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
                         maps.and_then(|m| m.0.instance_type(map.0)),
                     )
                 }))
+            })
+            || ask.answer(|q: &UnitZoneQuery| {
+                Some(match q.0 {
+                    None => Some(self.zone.as_deref().and_then(|z| z.0).unwrap_or(0)),
+                    Some(guid) => self
+                        .group
+                        .as_deref()
+                        .and_then(|g| g.as_of_now().member_record(guid))
+                        .map(|record| record.zone.map_or(0, u32::from)),
+                })
+            })
+            || ask.answer(|q: &UnitMapPositionQuery| {
+                Some(self.in_view(q.0).and_then(|(at, map)| Some((at, map?))))
             })
             || ask.answer(|_: &PlayerIndoorsQuery| {
                 Some(

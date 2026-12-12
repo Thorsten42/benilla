@@ -19,6 +19,7 @@ mod encoding;
 pub mod icons;
 pub mod loot;
 mod lua51;
+mod map_info;
 pub mod maps;
 #[cfg(feature = "nampower")]
 pub mod nampower;
@@ -838,7 +839,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .call::<()>(engine.get::<mlua::Function>("define_atlas")?)?;
     icons::install(lua)?;
     loot::install(lua)?;
-    maps::Catalog::default().install(lua)?;
+    maps::install(lua)?;
     lua.load(include_str!("merchant.lua"))
         .set_name("@benilla-pfui/merchant.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.merchant_bridge")?)?;
