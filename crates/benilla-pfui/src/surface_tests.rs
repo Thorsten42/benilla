@@ -154,13 +154,7 @@ fn vm() -> UiScript {
     crate::install(&script).unwrap();
     let lua = script.lua();
     let spells = crate::spell::Catalog(Default::default());
-    crate::creature::Catalog {
-        classes: Default::default(),
-        class_order: Vec::new(),
-        races: Default::default(),
-    }
-    .install(lua)
-    .unwrap();
+    crate::creature::Catalog::default().install(lua).unwrap();
     spells.install(lua).unwrap();
     crate::trade_link::Catalog::default()
         .install(lua, &spells)

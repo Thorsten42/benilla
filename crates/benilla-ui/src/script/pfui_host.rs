@@ -29,7 +29,7 @@ pub mod casts;
 pub mod chat_event;
 pub mod chat_name_colors;
 mod cursor;
-pub(crate) mod data_loads;
+pub mod data_loads;
 mod descriptors;
 pub mod dressup_slots;
 pub mod durations;
@@ -59,6 +59,7 @@ pub mod monitors;
 pub(crate) mod mouse_button;
 pub mod mouse_pass;
 pub(crate) mod override_bindings;
+pub mod player_info;
 pub mod player_stats;
 pub mod professions;
 pub mod quests;
@@ -70,6 +71,7 @@ pub mod spell_description;
 pub mod spell_effective;
 pub mod spell_icons;
 mod talent_preview;
+pub mod target_item;
 pub mod text_metrics;
 pub mod tiling;
 pub(crate) mod tooltip_subjects;
@@ -790,7 +792,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     super::macros::pfui::install(lua)?;
     super::reputation::pfui::install(lua)?;
     macro_verbs::install(lua)?;
-    // After every namespace it adds to (C_Item, C_QuestLog) is built.
+    player_info::install(lua)?;
+    // After every namespace it adds to (C_Item, C_QuestLog, C_PlayerInfo) is built.
     data_loads::install(lua)?;
     Ok(())
 }

@@ -350,6 +350,23 @@ impl RecordAsks<'_, '_> {
                 debug!("record ask: item text creator {guid:#x} has no reader here");
             }
             RecordAsk::Mail { mail_id, lookup } => self.mail.look_up(&self.net, mail_id, lookup),
+            // ClassicAPI's explicit loads: each cache asks a miss and a refused key again; its
+            // answer reaches the VM through the layer's net handlers ([`crate::pfui`]).
+            RecordAsk::ExtensionCreature(entry) => {
+                if let Some(names) = self.names.as_deref() {
+                    let _ = names.resolve_creature(entry, 0, Ask::Event(&self.net));
+                }
+            }
+            RecordAsk::ExtensionObject(entry) => {
+                if let Some(go) = self.go_templates.as_deref() {
+                    let _ = go.resolve_name(entry, Ask::Event(&self.net));
+                }
+            }
+            RecordAsk::ExtensionPlayer(guid) => {
+                if let Some(names) = self.names.as_deref() {
+                    let _ = names.resolve_player(guid, Ask::Event(&self.net));
+                }
+            }
         }
     }
 }
