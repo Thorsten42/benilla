@@ -67,6 +67,11 @@ fn feed(
                     units::Traits {
                         creature_type: held.types.of(&store),
                         created_by_spell: store.0.unit_created_by_spell().unwrap_or(0),
+                        minion_owner: store
+                            .0
+                            .unit_charmed_by()
+                            .or_else(|| store.0.unit_created_by())
+                            .unwrap_or(0),
                     },
                 )
             }),
