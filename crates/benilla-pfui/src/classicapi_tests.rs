@@ -128,6 +128,60 @@ fn strsplit_splits_on_any_separator_character_and_caps_the_pieces() {
 }
 
 #[test]
+fn the_string_globals_follow_the_dlls_string_library() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        -- One function under each pair of names.
+        assert(strjoin == string.join and strconcat == string.concat and strmatch == string.match)
+        assert(gmatch == string.gmatch and strrev == string.reverse)
+        assert(strmatch("key=value", "(%w+)=(%w+)") == "key" and strrev("abc") == "cba")
+        local seen = {}
+        for word in gmatch("a b c", "%a") do table.insert(seen, word) end
+        assert(table.concat(seen) == "abc")
+        -- strjoin: a piece that is no string or number is empty; NULs are kept.
+        assert(strjoin(", ", "a", 1, "c") == "a, 1, c" and strjoin(",") == "")
+        assert(strjoin("-", "a", nil, {}, "b") == "a---b" and strjoin(2, "x", "y") == "x2y")
+        assert(strjoin("\0", "a", "b") == "a\0b" and ("x"):join("y", "z") == "yxz")
+        local ok, message = pcall(strjoin, nil, "a")
+        assert(not ok and message == "Usage: strjoin(delimiter, ...)", message)
+        -- strconcat: `..` over every argument; none is "", one is handed back as it is.
+        assert(strconcat("a", 1, "b") == "a1b" and strconcat() == "" and strconcat(nil) == nil)
+        local t = {}
+        assert(strconcat(t) == t)
+        ok, message = pcall(strconcat, "a", {}, "b")
+        assert(not ok and message == "attempt to concatenate a table value", message)
+        ok, message = pcall(strconcat, "a", nil)
+        assert(not ok and message == "attempt to concatenate a nil value", message)
+        local meta = { __concat = function(a, b) return "<meta>" end }
+        assert(strconcat("x", setmetatable({}, meta), "y") == "x<meta>")
+        -- strreplace: plain text, left to right, never overlapping; the count.
+        local s, n = strreplace("a.b.c", ".", "%")
+        assert(s == "a%b%c" and n == 2)
+        s, n = strreplace("aaa", "aa", "b")
+        assert(s == "ba" and n == 1)
+        s, n = strreplace("abc", "", "x")
+        assert(s == "abc" and n == 0)
+        s, n = strreplace(1212, 1, 3)
+        assert(s == "3232" and n == 2)
+        ok, message = pcall(strreplace, "a", "b")
+        assert(not ok and message == "Usage: strreplace(str, find, replace)", message)
+        -- strlenutf8 and strcmputf8i read C strings, by code point.
+        assert(strlenutf8("abc") == 3 and strlenutf8("äöü") == 3 and strlenutf8("ab\0cd") == 2)
+        assert(strlenutf8(123) == 3)
+        ok, message = pcall(strlenutf8, nil)
+        assert(not ok and message == "Usage: strlenutf8(string)", message)
+        assert(strcmputf8i("Äpfel", "äPFEL") == 0 and strcmputf8i("a", "b") < 0)
+        assert(strcmputf8i("b", "A") > 0 and strcmputf8i("ab\0x", "AB\0y") == 0)
+        ok, message = pcall(strcmputf8i, "a")
+        assert(not ok and message == "Usage: strcmputf8i(string1, string2)", message)
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
 fn securecall_reports_an_error_to_the_handler_and_goes_on() {
     let script = extended();
     script
