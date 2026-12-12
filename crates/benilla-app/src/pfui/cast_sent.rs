@@ -41,6 +41,7 @@ pub(super) fn refused(
     #[cfg(feature = "nampower")]
     if benilla_pfui::nampower::installed(script.lua()) {
         if let Some(args) = crate::pfui::nampower::failed_self(spell_id, reason, false) {
+            benilla_pfui::nampower::spell_failed(script.lua(), spell_id);
             out.push(super::Ready::Event("SPELL_FAILED_SELF", args));
         }
     }
