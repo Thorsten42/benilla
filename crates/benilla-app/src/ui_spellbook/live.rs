@@ -142,6 +142,25 @@ impl crate::script_calls::live::LiveFamily for BookLive<'_, '_> {
         }) {
             return true;
         }
+        // ClassicAPI's `DisplayIconPath` weapon leg (`0x4e6870`, `0x4e6990`).
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |q: &benilla_ui::script::pfui_host::spell_icons::WeaponIconQuery| {
+                let spells = self.spells.as_deref()?;
+                let d = spells.catalog.get(q.0)?;
+                let items = self.items.as_deref()?;
+                Some(crate::ui_action::auto_attack_icon(
+                    d,
+                    self.player(),
+                    &spells.forms,
+                    &self.objects,
+                    items,
+                    self.icons.as_deref(),
+                ))
+            },
+        ) {
+            return true;
+        }
         ask.answer(|_: &BookNow| {
             let order = self.order()?.clone();
             Some(SpellBookState {
