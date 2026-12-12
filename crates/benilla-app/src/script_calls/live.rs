@@ -181,6 +181,9 @@ live_reads! {
         /// ClassicAPI's unit world positions.
         #[cfg(feature = "pfui")]
         unit_position: crate::pfui::unit_position::UnitPositionLive<'static, 'static>,
+        /// ClassicAPI's monitor list.
+        #[cfg(feature = "pfui")]
+        monitors: crate::pfui::monitors::MonitorsLive<'static, 'static>,
         /// The taxi map's slots and fares.
         taxi: crate::ui_taxi::TaxiLive<'static, 'static>,
         /// The dialogs' latches, clocks, meeting stone, summon and instance terms.
