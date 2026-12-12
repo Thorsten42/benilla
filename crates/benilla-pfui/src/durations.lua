@@ -478,9 +478,8 @@ end
 -- while disabled), and enabled at each frame or once `interval` seconds of frame time added up.
 -- The binding keeps the duration object, not a copy. Enabling takes no reference: a binding Lua
 -- no longer holds stops when it is collected.
--- Deviation: the bindings write after the frame's OnUpdate walk, beside C_Timer's pass; the DLL
--- writes them at the head of the frame, before OnUpdate. A text set from OnUpdate shows a frame
--- later, nothing else differs.
+-- The enabled bindings write at the head of each UI frame, before its OnUpdate walk, with that
+-- frame's elapsed time (`Tick::FrameTick`'s before list, the host's frame-head pass).
 local bindingOf = setmetatable({}, { __mode = "k" })
 local enabledBindings = setmetatable({}, { __mode = "k" })
 local Binding = {}
@@ -706,13 +705,11 @@ function C_DurationUtil.CreateDurationTextBinding() return newBinding() end
 -- duration object, its value and range read 0 and SetValue changes nothing; SetMinMaxValues ends
 -- the timer. An ease steps the fill fraction by shown = target - exp(-18 * elapsed) * gap and lands
 -- on a frame whose gap before the step is under 0.001. A hidden bar neither moves nor eases.
--- Deviation: ending a timer leaves the bar's value at its minimum through the bar's own SetValue,
--- which runs OnValueChanged when the value held before the timer differed; the DLL writes it raw.
 local native = {
   SetValue = statusbar.SetValue, GetValue = statusbar.GetValue,
   SetMinMaxValues = statusbar.SetMinMaxValues, GetMinMaxValues = statusbar.GetMinMaxValues,
 }
-local barState = {}  -- bar -> { timer = span, direction, easing, shown, valueSet }
+local barState = {}  -- bar -> { timer = span, direction, easing, shown }
 local Interpolation, Direction = Enum.StatusBarInterpolation, Enum.StatusBarTimerDirection
 
 local function valueFraction(bar)
@@ -813,24 +810,18 @@ function statusbar:SetValue(value, interpolation)
     if tonumber(value) == nil then native.SetValue(self, value) end
     return
   end
-  if state then state.valueSet = true end
   local from = drawn(self)
   native.SetValue(self, value)
   setEase(self, interpolationArg(interpolation), from)
 end
 -- The interpolation applies only when the range changed and the bar keeps a value. A timer ends
--- here and leaves no value, unless OnMinMaxChanged set one.
+-- here with no value and no OnValueChanged (`frame/MinMaxChanged.cpp`); the DLL's
+-- OnMinMaxChanged script, which may set one there, is phase D7's.
 function statusbar:SetMinMaxValues(min, max, interpolation)
   local state = barState[self]
   if state and state.timer then
-    state.timer, state.valueSet = nil, false
-    native.SetMinMaxValues(self, min, max)
-    if not state.valueSet then
-      local low = native.GetMinMaxValues(self)
-      if native.GetValue(self) ~= low then native.SetValue(self, low) end
-    end
-    state.valueSet = nil
-    state.easing = false
+    engine.end_timer(self, min, max)
+    state.timer, state.easing = nil, false
     eraseIfIdle(self)
     if barState[self] then engine.set_display(self, target(self, state)) end
     return
@@ -883,10 +874,7 @@ local function moveBars(now)
   end
 end
 
-local lastFrame
-local function writeBindings(now)
-  local elapsed = lastFrame and now - lastFrame or 0
-  lastFrame = now
+local function writeBindings(elapsed)
   local active = {}
   for _, b in pairs(enabledBindings) do table.insert(active, b) end
   for _, b in ipairs(active) do
@@ -902,8 +890,4 @@ local function writeBindings(now)
   end
 end
 
-return function()
-  local now = GetTime()
-  moveBars(now)
-  writeBindings(now)
-end
+return function() moveBars(GetTime()) end, writeBindings
