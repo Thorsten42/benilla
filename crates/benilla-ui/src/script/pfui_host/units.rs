@@ -163,13 +163,12 @@ pub fn set_raw_units(lua: &Lua, units: impl IntoIterator<Item = (u64, RawUnit)>)
         changed
     };
     for (guid, visible) in changed {
-        let rest = [crate::script::ScriptValue::Bool(visible)];
-        for token in event_tokens(lua, guid) {
-            let mut args = vec![crate::script::ScriptValue::Str(token)];
-            args.extend(rest.iter().cloned());
-            crate::script::pfui_host::fire_pfui_event(lua, "UNIT_VISIBILITY_CHANGED", args);
-        }
-        crate::script::pfui_host::guid_events::signal(lua, "UNIT_VISIBILITY_CHANGED", guid, &rest);
+        crate::script::pfui_host::fire_unit_event(
+            lua,
+            "UNIT_VISIBILITY_CHANGED",
+            guid,
+            vec![crate::script::ScriptValue::Bool(visible)],
+        );
     }
     // ClassicAPI's `player/MountDisplay.cpp`: the player's UNIT_FIELD_MOUNTDISPLAYID changed
     // (mounted, dismounted or another mount), after the engine's own handling.
@@ -534,18 +533,12 @@ pub fn set_powers(lua: &Lua, powers: impl IntoIterator<Item = (u64, Power)>) {
             .collect();
         // The stock engine raises its own power events for the stock tokens; ClassicAPI's generic
         // ones (UNIT_POWER_UPDATE, UNIT_MAXPOWER) exist only here, so every token takes those.
-        let tokens = if matches!(event, "UNIT_POWER_UPDATE" | "UNIT_MAXPOWER") {
-            event_tokens(lua, guid)
+        if matches!(event, "UNIT_POWER_UPDATE" | "UNIT_MAXPOWER") {
+            crate::script::pfui_host::fire_unit_event(lua, event, guid, rest);
         } else {
-            custom_tokens(lua, guid)
-        };
-        for token in tokens {
-            let mut args = vec![crate::script::ScriptValue::Str(token)];
-            args.extend(rest.iter().cloned());
-            crate::script::pfui_host::fire_pfui_event(lua, event, args);
+            let custom = custom_tokens(lua, guid);
+            crate::script::pfui_host::fire_custom_token_walks(lua, event, guid, custom, &rest);
         }
-        // A unit no token names still reaches the frames that registered its GUID.
-        crate::script::pfui_host::guid_events::signal(lua, event, guid, &rest);
     }
 }
 
