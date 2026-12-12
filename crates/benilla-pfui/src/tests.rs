@@ -1012,6 +1012,59 @@ fn loot_history_keeps_the_dlls_store() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// The loot history, the bag search text and the last form live as long as the process
+/// (ClassicAPI's statics): a `/reload` seated with the same session store reads them back; the
+/// world's teardown empties the history and the search.
+#[test]
+fn the_session_state_outlives_a_reload() {
+    use super::loot::{self, Key};
+    use benilla_ui::script::pfui_host::session::{retain, SessionStore};
+    let store = SessionStore::default();
+    let first = extended();
+    retain(first.lua(), store.clone());
+    loot::started(
+        first.lua(),
+        Key { target: 9, slot: 1 },
+        11,
+        123,
+        0,
+        0,
+        &[3],
+        Some(&LootRecord(false)),
+    );
+    first
+        .run("C_Container.SetItemSearch('Linen'); assert(C_LootHistory.GetNumItems()==1)")
+        .unwrap();
+    drop(first);
+    let second = extended();
+    retain(second.lua(), store.clone());
+    second
+        .run(
+            r#"
+      assert(C_LootHistory.GetNumItems()==1 and C_LootHistory.GetItem(1)==11)
+      searches=0
+      local f=CreateFrame('Frame')
+      f:RegisterEvent('INVENTORY_SEARCH_UPDATE')
+      f:SetScript('OnEvent',function() searches=searches+1 end)
+      C_Container.SetItemSearch('Linen')
+      assert(searches==0, 'the same search text is kept: no update')
+    "#,
+        )
+        .unwrap();
+    loot::clear(second.lua());
+    benilla_ui::script::pfui_host::item_search::clear(second.lua());
+    second
+        .run(
+            r#"
+      assert(C_LootHistory.GetNumItems()==0)
+      C_Container.SetItemSearch('Linen')
+      assert(searches==1, 'the teardown emptied the search text')
+    "#,
+        )
+        .unwrap();
+    assert!(second.errors().is_empty(), "{:?}", second.errors());
+}
+
 /// The trim runs on an add and on `SetExpiration`: past `numItemsToSave`, only items at least
 /// `secondsToSave` old go. The defaults are 10 and 600.
 #[test]
