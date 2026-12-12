@@ -298,6 +298,16 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .exec()?;
     let globals = lua.create_table()?;
     display::install(lua, &globals)?;
+    // `sub_class_names(id)`: a cached item's subclass display and long names, nothing uncached.
+    globals.set(
+        "sub_class_names",
+        lua.create_function(|lua, id: u32| {
+            Ok(
+                benilla_ui::script::pfui_host::items::sub_class_names(lua, id)
+                    .unwrap_or((None, None)),
+            )
+        })?,
+    )?;
     // `tracking()`: the tracking spell in effect and its shown icon, nothing without one.
     globals.set(
         "tracking",

@@ -124,11 +124,12 @@ fn totem_time_left_tokens_and_cast_by_id() {
 }
 
 /// ClassicAPI's `IsDressableItem` (`item/Dressable.cpp`): an item with an inventory type, or a recipe
-/// whose spell teaches one that creates such an item; an uncached item or product is not, and
+/// with any of its five spells teaching one that creates such an item; an uncached item or
+/// product is not, and
 /// GetSpellEffectInfo keeps the columns it reads to itself.
 #[test]
 fn dressable_items_are_equippable_or_recipes_for_equippable_items() {
-    use benilla_ui::script::{pfui_host::items, ItemTemplateView};
+    use benilla_ui::script::ItemTemplateView;
     let mut script = extended();
     let item = |inventory_type| ItemTemplateView {
         name: "Probe".into(),
@@ -137,8 +138,14 @@ fn dressable_items_are_equippable_or_recipes_for_equippable_items() {
     };
     script.set_item_template(25, item(13));
     script.set_item_template(2589, item(0));
-    script.set_item_template(2555, item(0));
-    items::set_use_spell(script.lua(), 2555, 7001);
+    // The plans' first slot holds another spell; the learn spell sits in the second.
+    script.set_item_template(
+        2555,
+        ItemTemplateView {
+            spell_ids: vec![483, 7001],
+            ..item(0)
+        },
+    );
     let mut learn = spell("Plans: Worn Shortsword", "", 0.0);
     learn.effects[0].insert("effect", 36.0);
     learn.effects[0].insert("triggerSpell", 7002.0);
@@ -153,7 +160,7 @@ fn dressable_items_are_equippable_or_recipes_for_equippable_items() {
             r#"
         assert(IsDressableItem(25) == 1 and IsDressableItem("item:25:0:0:0") == 1)
         assert(IsDressableItem(2589) == nil, "cloth goes in no slot")
-        assert(IsDressableItem(2555) == 1, "the plans make a sword")
+        assert(IsDressableItem(2555) == 1, "the plans make a sword, through their second spell")
         assert(IsDressableItem(9999) == nil, "not cached")
         local fx = C_Spell.GetSpellEffectInfo(7002)[1]
         assert(fx.effect == 24 and fx.itemType == nil and fx.triggerSpell == nil)
@@ -1095,7 +1102,8 @@ fn swimming_and_sheath_read_the_player() {
 
 /// ClassicAPI's `GetShapeshiftForm` (`unit/ShapeshiftForm.cpp`) over the stance bar and the form
 /// byte, and `IsEquippedItemType` (`item/Equipment.cpp`) over the worn items: a key or a location
-/// name compares inventory types, else the class or subclass name; a broken item does not count.
+/// name compares inventory types, else the class name or either subclass name; a broken item
+/// does not count.
 #[test]
 fn shapeshift_form_and_equipped_item_type_follow_classicapi() {
     use benilla_ui::script::{
@@ -1144,6 +1152,7 @@ fn shapeshift_form_and_equipped_item_type_follow_classicapi() {
             inventory_type: 14,
             item_type: Some("Armor".into()),
             item_sub_type: Some("Shields".into()),
+            sub_class_display: Some("Shield".into()),
             ..Default::default()
         },
     );
@@ -1162,6 +1171,7 @@ fn shapeshift_form_and_equipped_item_type_follow_classicapi() {
             r#"INVTYPE_SHIELD = "Off Hand"
         assert(IsEquippedItemType("INVTYPE_SHIELD") == 1 and IsEquippedItemType("off hand") == 1)
         assert(IsEquippedItemType("Shields") == 1 and IsEquippedItemType("armor") == 1)
+        assert(IsEquippedItemType("shield") == 1, "the short display name counts too")
         assert(IsEquippedItemType("INVTYPE_HEAD") == nil and IsEquippedItemType("Plate") == nil)
         assert(not pcall(IsEquippedItemType, "") and not pcall(IsEquippedItemType))"#,
         )

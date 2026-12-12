@@ -407,9 +407,8 @@ end
 -- ClassicAPI's `IsEquippedItemType(type)` (item/Equipment.cpp): 1 when an unbroken equipped item
 -- (slots 1-19) matches, else nil. The type is matched without regard to case against an equip
 -- location key ("INVTYPE_SHIELD") or its name ("Off Hand"), which compares inventory types, else
--- against the item's class or subclass name.
--- Deviation: ClassicAPI also takes ItemSubClass.dbc's short name ("Sword" for "One-Handed
--- Swords"); the item info here carries only the long one.
+-- against the item's class name or either of its subclass names in ItemSubClass.dbc, the short
+-- display name ("Sword") or the long one ("One-Handed Swords").
 local INVTYPES = {
   "INVTYPE_HEAD", "INVTYPE_NECK", "INVTYPE_SHOULDER", "INVTYPE_BODY", "INVTYPE_CHEST",
   "INVTYPE_WAIST", "INVTYPE_LEGS", "INVTYPE_FEET", "INVTYPE_WRIST", "INVTYPE_HAND",
@@ -439,8 +438,10 @@ function IsEquippedItemType(kind)
       if invtype > 0 then
         if C_Item.GetItemInventoryTypeByID(id) == invtype then return 1 end
       else
-        local _, _, _, _, _, class, subclass = C_Item.GetItemInfo(id)
-        if (class and string.lower(class) == kind) or (subclass and string.lower(subclass) == kind) then
+        local _, _, _, _, _, class = C_Item.GetItemInfo(id)
+        local short, long = bridge.sub_class_names(id)
+        if (class and string.lower(class) == kind) or (short and string.lower(short) == kind)
+          or (long and string.lower(long) == kind) then
           return 1
         end
       end
