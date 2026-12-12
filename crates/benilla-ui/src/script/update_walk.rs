@@ -50,7 +50,16 @@ impl UiScript {
             // Only frames with an `OnUpdate` or a kind's own update do anything when walked.
             let mut seen = HashSet::new();
             // The plates' own update (`0x7cb950`) runs whether or not an addon set an `OnUpdate`.
-            let plates: Vec<FrameHandle> = model.nameplates.frames().collect();
+            #[allow(unused_mut)]
+            let mut plates: Vec<FrameHandle> = model.nameplates.frames().collect();
+            // The frames whose turn steps animation groups.
+            #[cfg(feature = "pfui")]
+            {
+                let model = &mut *model;
+                let (arena, anim) = (&model.arena, &mut model.anim_frames);
+                anim.retain(|&h| arena.frame(h).is_some());
+                plates.extend(anim.iter().copied());
+            }
             for &h in model
                 .on_update_frames
                 .iter()
@@ -70,7 +79,7 @@ impl UiScript {
         let mut relinked: HashMap<FrameHandle, u64> = HashMap::new();
         let mut links = 0u64;
         while let Some((place, h)) = ahead.pop_first() {
-            let (on_update, kind_update) = {
+            let (on_update, kind_update, anim) = {
                 let mut model = self.model_mut();
                 let Some(f) = model.arena.frame(h) else {
                     continue;
@@ -93,7 +102,11 @@ impl UiScript {
                 if here {
                     super::nameplate::update(&mut model, h, elapsed);
                 }
-                (on_update.then(|| model.frame_id(h)), kind_update)
+                #[cfg(feature = "pfui")]
+                let anim = (here && model.anim_frames.contains(&h)).then(|| model.frame_id(h));
+                #[cfg(not(feature = "pfui"))]
+                let anim: Option<u32> = None;
+                (on_update.then(|| model.frame_id(h)), kind_update, anim)
             };
             if let Some(id) = on_update {
                 if let Err(e) = event::fire_update_handler(&self.lua, id, elapsed) {
@@ -103,6 +116,15 @@ impl UiScript {
             if let Some(k) = kind_update {
                 self.kind_update(k, h, elapsed);
             }
+            // The frame's animation groups, right after its update (ClassicAPI's region tick).
+            #[cfg(feature = "pfui")]
+            if let Some(id) = anim {
+                if let Err(e) = super::pfui_host::anim_steps::step(&self.lua, id, elapsed) {
+                    self.push_error(e);
+                }
+            }
+            #[cfg(not(feature = "pfui"))]
+            let _ = anim;
             let mut model = self.model_mut();
             for linked in model.arena.take_linked() {
                 links += 1;

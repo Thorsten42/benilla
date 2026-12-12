@@ -102,6 +102,10 @@ impl InputFingerprint {
         self.feed(u64::from(i.clamp));
         self.f32(i.extent_x);
         self.f32(i.extent_y);
+        #[cfg(feature = "pfui")]
+        for inset in i.clamp_insets {
+            self.feed(inset.bits());
+        }
     }
 
     /// The per-node `u64`; never [`NO_NODE`], or a present node would read as absent.
