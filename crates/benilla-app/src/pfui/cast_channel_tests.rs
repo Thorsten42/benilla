@@ -350,13 +350,24 @@ fn cast_prelude_transitions_to_a_channel_and_late_failures_cannot_end_a_replacem
         "assert(C_Spell.UnitChannelInfo('target')=='Channel740' and select(4,C_Spell.UnitChannelInfo('target'))==nil)",
     );
     go(&mut app, CHANNEL);
+    // The cast phase ends with SUCCEEDED and STOP; the channel shows only through the field, with
+    // no times and no CHANNEL_START (`HandleSpellStart`, `FindUnitChannel`).
     run(
         &app,
         r#"
-        assert(C_Spell.UnitCastingInfo('target')==nil and C_Spell.UnitChannelInfo('target')=='Channel740')
-        assert(table.getn(channelEvents)==8)
-        for i=1,8 do assert(channelEvents[i][3]==observedID) end
+        assert(C_Spell.UnitCastingInfo('target')==nil and C_Spell.UnitChannelInfo('target')==nil)
+        local got = {}
+        for i, row in ipairs(channelEvents) do
+            assert(row[3]==observedID)
+            if row[2]=='target' then table.insert(got, row[1]) end
+        end
+        got = table.concat(got, ' ')
+        assert(got=='UNIT_SPELLCAST_START UNIT_SPELLCAST_SUCCEEDED UNIT_SPELLCAST_STOP', got)
     "#,
+    );
+    hosted(
+        &mut app,
+        "assert(C_Spell.UnitChannelInfo('target')=='Channel740' and select(4,C_Spell.UnitChannelInfo('target'))==nil)",
     );
     start(&mut app, REPLACEMENT, 0);
     app.world_mut()
@@ -434,7 +445,7 @@ fn unseen_channels_have_no_invented_timing_and_pending_observations_end_with_the
             .insert(REMOTE, replacement);
         feed(&mut app);
         run(&app, "assert(C_Spell.UnitChannelInfo('target')==nil)");
-        assert!(app.world().resource::<State>().remote_channels.is_empty());
+        assert!(app.world().resource::<State>().active.is_empty());
     }
 }
 
