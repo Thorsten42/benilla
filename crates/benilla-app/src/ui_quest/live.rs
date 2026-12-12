@@ -98,8 +98,35 @@ pub(super) fn state(
     }
 }
 
+impl QuestGiverLive<'_, '_> {
+    /// ClassicAPI's `C_QuestLog.GetQuestDialogInfo` (`quest/Dialog.cpp`): the cells with the
+    /// source (`[0xbe0810]`), the last panel's quest (`[0xbe081c]`), the reward spell's id and the
+    /// rows' item ids and counts as the packet wrote them; `None` with no source.
+    #[cfg(feature = "pfui")]
+    fn dialog(&self) -> Option<benilla_ui::script::pfui_host::quests::QuestDialog> {
+        let giver = self.giver.as_deref()?;
+        let npc = giver.npc?;
+        let rows = |list: &[QuestRewardItem]| list.iter().map(|r| (r.item_id, r.count)).collect();
+        Some(benilla_ui::script::pfui_host::quests::QuestDialog {
+            giver: npc,
+            quest_id: giver.cells.quest,
+            state: self.state()?,
+            reward_spell: giver.cells.reward_spell,
+            rewards: rows(&giver.cells.rewards),
+            choices: rows(&giver.cells.choices),
+            required: rows(&giver.cells.required),
+        })
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for QuestGiverLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::quests::QuestDialogQuery| Some(self.dialog()),
+        ) {
+            return true;
+        }
         ask.answer(|_: &QuestGiverQuery| self.state())
     }
 }
