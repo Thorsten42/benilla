@@ -35,6 +35,14 @@ impl UiScript {
     pub fn fire_event(&mut self, event: &str, args: Vec<ScriptValue>) {
         fire_event_into(&self.lua, event, args);
     }
+
+    /// [`Self::fire_event`] for a token after the first of one unit event's fan-out: a ClassicAPI
+    /// client's GUID listeners took the event with the first token's walk
+    /// ([`super::pfui_host::guid_events`]), so this walk hands nothing to them.
+    #[track_caller]
+    pub fn fire_event_again_for_unit(&mut self, event: &str, args: Vec<ScriptValue>) {
+        fire_event_walk(&self.lua, event, args, false);
+    }
 }
 
 impl Model {
@@ -306,6 +314,13 @@ pub(crate) fn show_chat_line_into(lua: &Lua, key: &'static str, text: String) {
 /// ([`super::origin`]).
 #[track_caller]
 pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
+    fire_event_walk(lua, event, args, true);
+}
+
+/// [`fire_event_into`], with `guid_handover` false for a token after the first of one unit
+/// event's fan-out, whose GUID listeners already took it.
+#[track_caller]
+pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, guid_handover: bool) {
     super::origin::check(event, Some(lua));
     // ClassicAPI's arg12 on a chat line, named where it is raised.
     #[cfg(feature = "pfui")]
@@ -322,12 +337,17 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
             .get(event)
             .and_then(|l| l.first().copied())
     };
-    // The unit's GUID listeners take the event after the walk's own ([`guid_events`]); a walk
-    // with only those still runs.
+    // The unit's GUID listeners take the event ahead of the walk's own, once per fan-out
+    // ([`guid_events`]); a walk with only those still runs.
     #[cfg(feature = "pfui")]
-    let guid_unit = super::pfui_host::guid_events::unit_of(lua, event, args.first());
+    let guid_unit = guid_handover
+        .then(|| super::pfui_host::guid_events::unit_of(lua, event, args.first()))
+        .flatten();
     #[cfg(not(feature = "pfui"))]
-    let guid_unit: Option<u64> = None;
+    let guid_unit: Option<u64> = {
+        let _ = guid_handover;
+        None
+    };
     // ClassicAPI's callback events run their callbacks after the walk ([`event_callbacks`]); a
     // walk with only those still runs.
     #[cfg(feature = "pfui")]
@@ -349,7 +369,10 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
         return;
     }
     if super::host::holding(lua) {
-        super::calls::hold(lua, super::calls::Held::Event(event.to_string(), args));
+        super::calls::hold(
+            lua,
+            super::calls::Held::Event(event.to_string(), args, guid_handover),
+        );
         return;
     }
     // ClassicAPI's arg11 on a chat line, numbered as it fires.
@@ -369,6 +392,10 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     }
     #[cfg(not(feature = "pfui"))]
     let _ = before;
+    #[cfg(feature = "pfui")]
+    if let Some(guid) = guid_unit {
+        super::pfui_host::guid_events::signal(lua, event, guid, args.get(1..).unwrap_or(&[]));
+    }
     let globals = lua.globals();
     let saved = globals.get::<mlua::Value>("event").ok();
     if let Ok(name) = lua.create_string(event) {
@@ -388,10 +415,6 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
             model_mut().record_lua_error(&e);
         }
         at = next;
-    }
-    #[cfg(feature = "pfui")]
-    if let Some(guid) = guid_unit {
-        super::pfui_host::guid_events::signal(lua, event, guid, args.get(1..).unwrap_or(&[]));
     }
     #[cfg(feature = "pfui")]
     if callbacks {

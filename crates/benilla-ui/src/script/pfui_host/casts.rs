@@ -413,17 +413,15 @@ pub fn event(lua: &Lua, caster: u64, kind: &str, cast: &Cast) {
             | "UNIT_SPELLCAST_INTERRUPTED"
     );
     let cast_guid = shown_guid(lua, caster, cast, claim);
-    for token in super::units::event_tokens(lua, caster) {
-        crate::script::pfui_host::fire_pfui_event(
-            lua,
-            kind,
-            vec![
-                ScriptValue::Str(token),
-                ScriptValue::Str(cast_guid.clone()),
-                ScriptValue::Int(i64::from(cast.spell_id)),
-                ScriptValue::Str(cast.name.clone()),
-                ScriptValue::Str(cast.rank.clone()),
-            ],
-        );
-    }
+    crate::script::pfui_host::fire_unit_event(
+        lua,
+        kind,
+        caster,
+        vec![
+            ScriptValue::Str(cast_guid),
+            ScriptValue::Int(i64::from(cast.spell_id)),
+            ScriptValue::Str(cast.name.clone()),
+            ScriptValue::Str(cast.rank.clone()),
+        ],
+    );
 }

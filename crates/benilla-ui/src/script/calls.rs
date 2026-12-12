@@ -580,8 +580,9 @@ pub(crate) enum Waiting {
 /// A fire held for the host ([`super::host::holding`]): run as it would have run then.
 #[derive(Clone, Debug)]
 pub(crate) enum Held {
-    /// An event's fan-out to its listeners (`SignalEvent`, `0x703e50`).
-    Event(String, Vec<ScriptValue>),
+    /// An event's fan-out to its listeners (`SignalEvent`, `0x703e50`), and whether it hands its
+    /// unit to the GUID listeners ([`super::tick::fire_event_walk`]).
+    Event(String, Vec<ScriptValue>, bool),
     /// A verb segment's fan-out ([`super::tick::verb`]): its events, the cursor views around
     /// them, its lock writes and its cursor writes, in order, so each handler reads the locks as
     /// its event left them, and each cursor write acts on the cursor as it then is.
@@ -695,7 +696,9 @@ fn replay(lua: &Lua, script: &mut UiScript, held: Held, input: super::InputEvent
 /// Run `held` now, as it would have run when it was fired.
 fn run_held(lua: &Lua, held: Held) {
     match held {
-        Held::Event(event, args) => super::tick::fire_event_into(lua, &event, args),
+        Held::Event(event, args, guid_handover) => {
+            super::tick::fire_event_walk(lua, &event, args, guid_handover)
+        }
         Held::Segment(raised) => super::tick::fan_out(lua, raised, super::tick::Fan::Again),
         Held::Handler { id, script, extra } => {
             if let Err(e) = super::event::fire_widget_handler(lua, id, &script, extra) {
