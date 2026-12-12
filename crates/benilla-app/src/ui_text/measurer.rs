@@ -57,6 +57,7 @@ fn request_spec(r: &MeasureRequest, rs: f32) -> super::FontSpec<'_> {
         alpha_gradient: None, // alpha never changes metrics
         non_space_wrap: r.non_space_wrap,
         max_lines: r.max_lines,
+        layout_scale: r.scale,
     }
 }
 
@@ -110,6 +111,7 @@ pub(crate) fn editbox_advances(
         // A multi-line box's text is nonspacewrap (`0x77a58f`); a single line never wraps.
         non_space_wrap: true,
         max_lines: 0,
+        layout_scale: 1.0,
     };
     let cum = super::line_advances(e, &req.text, spec)
         .iter()
