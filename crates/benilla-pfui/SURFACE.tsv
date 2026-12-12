@@ -1981,7 +1981,7 @@ cvar	TargetPriorityAutoTargetIgnoreWindow	target/Tab.cpp	E2:stored
 cvar	TargetPriorityCombatLock	target/Priority.cpp	built
 cvar	TargetPriorityCombatLockContextualRelaxation	target/Priority.cpp	built
 cvar	TargetPriorityContinueFromManualTarget	target/Tab.cpp	E2:stored
-cvar	TargetPriorityPvp	target/Priority.cpp	E2:stored
+cvar	TargetPriorityPvp	target/Priority.cpp	built
 cvar	TargetPriorityPvpLock	target/Tab.cpp	E2:stored
 cvar	addonPerformanceMsgWarning	profile/AddOnProfilerApi.cpp	built
 cvar	advancedCombatLogging	combatlog/File.cpp	E5:stored
