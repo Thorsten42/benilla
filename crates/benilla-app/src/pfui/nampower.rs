@@ -291,6 +291,7 @@ fn feed(
                         });
                     super::spell_queue::reject(&script, spell_id, reason.unwrap_or(0), cooldown);
                     if let Some(args) = failed_self(spell_id, reason.unwrap_or(0), true) {
+                        benilla_pfui::nampower::spell_failed(lua, spell_id);
                         api::fire(lua, None, "SPELL_FAILED_SELF", args);
                     }
                 }
