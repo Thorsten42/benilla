@@ -3747,6 +3747,7 @@ fn legacy_spell_metadata_preserves_tuple_positions_and_resolves_both_books() {
                     school: 0,
                     mechanic: 0,
                     prevention_type: 0,
+                    enchant_target: None,
                 },
             )
         })
@@ -3865,6 +3866,7 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
         school: 0,
         mechanic: 0,
         prevention_type: 0,
+        enchant_target: None,
     };
     Catalog(std::collections::BTreeMap::from([
         (1, spell.clone()),
@@ -5237,6 +5239,7 @@ fn real_name_answers_populate_opt_in_cache_and_correct_wire_gender() {
             },
         )]
         .into(),
+        ..Default::default()
     }
     .install(script.lua())
     .unwrap();
@@ -5318,6 +5321,7 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
         school: 0,
         mechanic: 0,
         prevention_type: 0,
+        enchant_target: None,
     };
     Catalog(BTreeMap::from([
         (100, spell(78.0, 0.0)),

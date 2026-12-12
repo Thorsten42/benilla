@@ -454,6 +454,7 @@ fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
             school: 0,
             mechanic,
             prevention_type: 0,
+            enchant_target: None,
         }
     };
     crate::spell::Catalog(BTreeMap::from([
