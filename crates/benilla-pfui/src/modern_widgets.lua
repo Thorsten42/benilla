@@ -387,8 +387,8 @@ local function wrapNative(name, make)
 end
 
 -- `SetClampRectInsets(left, right, top, bottom)` (`frame/ClampRectInsets.cpp`): four numbers, all
--- zero clears them; `GetClampRectInsets()` answers them, zeros when unset.
--- Deviation: kept, not applied: the engine's screen clamp keeps the frame's own rect on screen.
+-- zero clears them; `GetClampRectInsets()` answers them, zeros when unset. A clamped frame's
+-- screen clamp keeps its rect grown by them on screen (the host's layout).
 function frame:SetClampRectInsets(left, right, top, bottom)
   left, right, top, bottom = tonumber(left), tonumber(right), tonumber(top), tonumber(bottom)
   if not (left and right and top and bottom) then
@@ -399,6 +399,7 @@ function frame:SetClampRectInsets(left, right, top, bottom)
   else
     flags(self).clampInsets = {left, right, top, bottom}
   end
+  host.clamp_insets(self, left, right, top, bottom)
 end
 function frame:GetClampRectInsets()
   local insets = flags(self).clampInsets or {0, 0, 0, 0}
@@ -590,9 +591,12 @@ frame.CanPropagateMouseClicks = boolGetter("propagateClicks")
 frame.SetPropagateKeyboardInput = flagSetter("propagateKeys", false)
 frame.GetPropagateKeyboardInput = boolGetter("propagateKeys")
 -- `SetDontSavePosition([dontSave])` (`frame/DontSavePosition.cpp`): no argument sets it; the
--- getter answers 1 or nil.
--- Deviation: kept, not applied: the layout cache still saves a user-placed frame's position.
-frame.SetDontSavePosition = flagSetter("dontSave", true)
+-- getter answers 1 or nil. The layout-cache writer skips a frame that has it (the host's).
+function frame:SetDontSavePosition(...)
+  local on = looseFlag(arg.n, arg[1], true)
+  flags(self).dontSave = on
+  host.dont_save_position(self, on and true or false)
+end
 function frame:GetDontSavePosition() if flags(self).dontSave then return 1 end end
 
 -- Buttons.
