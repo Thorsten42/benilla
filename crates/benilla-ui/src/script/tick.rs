@@ -454,6 +454,9 @@ impl super::UiScript {
     fn tick_within(&mut self, elapsed: f32) {
         self.advance_clock_and_events(elapsed);
         self.resolve();
+        // The render callback's head: a ClassicAPI client's frame-head pass.
+        #[cfg(feature = "pfui")]
+        super::pfui_host::run_frame_head(&self.lua, elapsed);
         self.update_walk(elapsed);
         self.resolve();
         // A frame hid or showed under a still cursor: re-run the hover walk at the saved position,
