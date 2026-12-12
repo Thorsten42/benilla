@@ -1070,9 +1070,19 @@ fn forced(filter: Option<&str>, range: &str) -> String {
     kept.join("|")
 }
 
+/// Registry key of the spell catalog's row check, `fn(id) -> bool`, which the cancel reads.
+const SPELL_ROW: &str = "benilla.pfui.spell_row";
+
 /// ClassicAPI's `C_Spell.CancelSpellByID(spellID)` (`spell/Cancel.cpp`): a number, truncated;
-/// anything else does nothing.
-pub fn install_spell_cancel(lua: &Lua) -> mlua::Result<()> {
+/// anything else does nothing. `has_row` answers whether `Spell.dbc` holds an id.
+pub fn install_spell_cancel(
+    lua: &Lua,
+    has_row: impl Fn(u32) -> bool + 'static,
+) -> mlua::Result<()> {
+    lua.set_named_registry_value(
+        SPELL_ROW,
+        lua.create_function(move |_, id: u32| Ok(has_row(id)))?,
+    )?;
     let api: Table = lua.globals().get("C_Spell")?;
     api.set(
         "CancelSpellByID",
@@ -1093,10 +1103,15 @@ pub fn install_spell_cancel(lua: &Lua) -> mlua::Result<()> {
     )
 }
 
-/// ClassicAPI's `SendCancel` (`spell/Cancel.cpp`): `CMSG_CANCEL_AURA` straight away, without the
-/// stock buff button's cancelable gate; the server refuses what it will not cancel.
-/// Deviation: ClassicAPI sends only for a spell id with a `Spell.dbc` row; this sends for any
-/// positive id, which the server ignores.
+/// ClassicAPI's `SendCancel` (`spell/Cancel.cpp`): `CMSG_CANCEL_AURA` straight away for a spell
+/// id with a `Spell.dbc` row, without the stock buff button's cancelable gate; the server
+/// refuses what it will not cancel.
 pub fn cancel_player_spell(lua: &Lua, spell: u32) -> mlua::Result<()> {
+    let has_row = lua
+        .named_registry_value::<Option<mlua::Function>>(SPELL_ROW)?
+        .map_or(Ok(false), |f| f.call::<bool>(spell))?;
+    if !has_row {
+        return Ok(());
+    }
     crate::script::aura::cancel_aura(lua, spell)
 }
