@@ -2,7 +2,7 @@
 -- this engine does not draw (clipping, alpha gradients, masks) is kept, so its getter answers.
 -- Follows ClassicAPI's files named at each method (`frame/Modern.cpp` and the rest of `frame/`,
 -- `texture/`, `fontstring/Metrics.cpp`, `statusbar/`, `slider/`, `model/Camera.cpp`).
-local tables, tileEngine, textEngine, mouseHalves = ...
+local tables, tileEngine, textEngine, mouseHalves, host = ...
 -- Each table takes a method only where it has none: a native one stays.
 local function adding(target)
   return setmetatable({}, {
@@ -684,14 +684,13 @@ end
 -- ClassicAPI's `editBox:HasText()`: whether the box holds any text.
 function editbox:HasText() return (self:GetText() or "") ~= "" end
 -- ClassicAPI's `slider:SetObeyStepOnDrag(obey)` / `GetObeyStepOnDrag()` (slider/Value.cpp): true
--- from creation; a nil or missing value is a usage error.
--- Deviation: kept, not applied: this engine's drag always rounds to the value step, the `true`
--- behaviour, so a slider set to false still steps.
+-- from creation; a nil or missing value is a usage error. False lets a drag land between steps.
 function slider:SetObeyStepOnDrag(obey)
   if obey == nil then
     error("Usage: " .. (self:GetName() or self:GetObjectType()) .. ":SetObeyStepOnDrag(obeyStepOnDrag)", 0)
   end
   flags(self).obeyStepOnDrag = obey and true or false
+  host.slider_obey_step(self, obey and true or false)
 end
 function slider:GetObeyStepOnDrag()
   local obey = flags(self).obeyStepOnDrag
@@ -1046,9 +1045,10 @@ end
 -- and UndressSlot take them off.
 -- An item tried on before its record is cached takes its slot when the record lands
 -- (GET_ITEM_INFO_RECEIVED), with its own OnDressModel, as the engine's try-on callback does.
--- Deviation: the slots are kept here from the verbs, not read from the room: a one-hand weapon is
--- always worn in the main hand (the engine's lane choice is not followed), and OnDressModel runs
--- once per verb, not once per slot step.
+-- GetItemTransmogInfo reads what the shown pane wears from the dressing room, the engine's lane
+-- choice included; the slots kept here from the verbs stand in with no room to ask.
+-- Deviation: OnDressModel runs once per verb, not once per slot step (D11, with the pane's
+-- sheathing and auto-dress steps).
 local dressup = adding(tables.dressupmodel)
 local worn = setmetatable({}, {__mode = "k"})
 local paneUnit = setmetatable({}, {__mode = "k"})
@@ -1154,7 +1154,15 @@ end)
 function dressup:GetItemTransmogInfo(slot)
   slot = tonumber(slot)
   if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 0) end
-  local id = slotsOf(self)[math.floor(slot)] or Constants.Transmog.NoTransmogID
+  local room = host.dressup_worn()
+  local id
+  if room then
+    id = room[math.floor(slot)]
+    if id == 0 then id = nil end
+  else
+    id = slotsOf(self)[math.floor(slot)]
+  end
+  id = id or Constants.Transmog.NoTransmogID
   if ItemTransmogInfoMixin and CreateAndInitFromMixin then
     return CreateAndInitFromMixin(ItemTransmogInfoMixin, id)
   end

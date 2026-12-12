@@ -1527,6 +1527,9 @@ pub struct SliderState {
     pub vertical: bool,
     /// The thumb texture (`<ThumbTexture>`), placed at [`Self::fraction`] along the track.
     pub thumb: Option<RegionHandle>,
+    /// Whether a drag rounds onto the step, as 1.12 rounds every drag; only a ClassicAPI client's
+    /// `SetObeyStepOnDrag(false)` clears it (`slider/Value.cpp`).
+    pub obey_step_on_drag: bool,
 }
 
 impl Default for SliderState {
@@ -1540,6 +1543,7 @@ impl Default for SliderState {
             step: 0.0,
             vertical: true,
             thumb: None,
+            obey_step_on_drag: true,
         }
     }
 }
@@ -1638,10 +1642,25 @@ impl SliderState {
     /// never without a range, always the first time, else only on a change, which is what ends the
     /// scrollbar's `SetVerticalScroll` loop. The span is derived as `0x7898f0` computes it.
     pub fn store_value(&mut self, v: f32) -> Option<f32> {
+        self.store_with_step(v, self.step)
+    }
+
+    /// A drag's [`Self::store_value`]: onto the step unless [`Self::obey_step_on_drag`] is off,
+    /// then clamped alone, as ClassicAPI's user input rounds only with the flag.
+    pub fn store_dragged(&mut self, v: f32) -> Option<f32> {
+        let step = if self.obey_step_on_drag {
+            self.step
+        } else {
+            0.0
+        };
+        self.store_with_step(v, step)
+    }
+
+    fn store_with_step(&mut self, v: f32, step: f32) -> Option<f32> {
         if !self.range_valid {
             return None;
         }
-        let settled = slider_set_value(v, self.min, self.span(), self.step);
+        let settled = slider_set_value(v, self.min, self.span(), step);
         let first = !self.has_value;
         self.has_value = true;
         (first || settled != self.value).then(|| {

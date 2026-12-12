@@ -663,6 +663,22 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::mouse_pass::MOUSE_HALVES,
             )?,
+            {
+                let host = lua.create_table()?;
+                host.set(
+                    "slider_obey_step",
+                    lua.create_function(|lua, (slider, obey): (mlua::Table, bool)| {
+                        benilla_ui::script::pfui_host::set_obey_step_on_drag(lua, &slider, obey)
+                    })?,
+                )?;
+                host.set(
+                    "dressup_worn",
+                    lua.create_function(|lua, ()| {
+                        benilla_ui::script::pfui_host::dressup_slots::worn(lua)
+                    })?,
+                )?;
+                host
+            },
         ))?;
     tables.set("containers", containers)?;
     let callbacks: mlua::Function = lua
