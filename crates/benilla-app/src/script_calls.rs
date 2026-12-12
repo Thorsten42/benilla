@@ -1424,6 +1424,10 @@ impl CallHost for ScriptCallHost<'_, '_> {
             ScriptCall::Pet(call) => appliers.pet().apply(script, call),
             ScriptCall::Stable(StableCall::Close) => self.close_stable(script, &mut at),
             ScriptCall::Stable(call) => appliers.stable().apply(call),
+            #[cfg(feature = "pfui")]
+            ScriptCall::Session(benilla_ui::script::SessionRequest::SaveAddOns) => {
+                appliers.session().save_addons(script);
+            }
             ScriptCall::Session(request) => appliers.session().apply(request),
             ScriptCall::Tutorial(call) => appliers.tutorial().apply(script, call),
             ScriptCall::Bank(BankCall::Close) => self.close_bank(script, &mut at),

@@ -575,6 +575,15 @@ pub(crate) fn list(lua: &Lua, token: &str, filter: Option<&str>) -> Vec<Aura> {
     result
 }
 
+/// The player's harmful auras' descriptor slots, in `UnitDebuff`'s order: the key of ClassicAPI's
+/// loss-of-control entries (`lossofcontrol/Info.cpp`).
+pub fn player_harmful_slots(lua: &Lua) -> Vec<u8> {
+    list(lua, "player", Some("HARMFUL"))
+        .iter()
+        .map(|aura| aura.slot)
+        .collect()
+}
+
 fn slot(lua: &Lua, token: &str, slot: i64) -> Option<Aura> {
     let guid = unit_guid(lua, token)?;
     let aura = lua

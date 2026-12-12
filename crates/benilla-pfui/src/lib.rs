@@ -526,6 +526,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         })?,
     )?;
     engine.set(
+        "player_harmful_slots",
+        lua.create_function(|lua, ()| {
+            lua.create_sequence_from(benilla_ui::script::pfui_host::auras::player_harmful_slots(
+                lua,
+            ))
+        })?,
+    )?;
+    engine.set(
         "school_lockout",
         lua.create_function(|lua, ()| {
             lua.named_registry_value::<Option<mlua::Table>>(SCHOOL_LOCKOUT)
@@ -594,6 +602,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         lua.named_registry_value::<mlua::Function>(
             benilla_ui::script::pfui_host::addons::ADDON_RECORD,
         )?,
+    )?;
+    engine.set(
+        "save_addons",
+        lua.create_function(|lua, ()| benilla_ui::script::pfui_host::addons::save(lua))?,
     )?;
     engine.set(
         "equipment",
@@ -760,6 +772,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::register_extension_cvar(lua, &name, &default)
             })?,
         )?;
+    // `voicechat/Tts.cpp`'s change callbacks; with no voices installed the voice clamps to 0.
+    for (name, lo, hi) in [
+        ("ttsSpeed", -10, 10),
+        ("ttsVolume", 0, 100),
+        ("ttsVoice", 0, 0),
+    ] {
+        benilla_ui::script::clamp_extension_cvar(lua, name, lo, hi);
+    }
     lua.load(include_str!("model_scene.lua"))
         .set_name("@benilla-pfui/model_scene.lua")
         .exec()?;
