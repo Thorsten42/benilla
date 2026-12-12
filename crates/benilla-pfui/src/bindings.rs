@@ -20,18 +20,11 @@ const COMMANDS: &str = r#"<Bindings>
 const SECTION: &str = "TARGETING";
 
 /// `core` with the commands at the tail of its TARGETING section: before the next section's
-/// first binding, or at the end when TARGETING is the last; a file with no TARGETING section, or
-/// one that has a command already, is left as it is.
+/// first binding, or at the end when TARGETING is the last; a file with no TARGETING section is
+/// left as it is. A file that names a command already gets it a second time, as the DLL splices
+/// it; the loader keeps the first definition of a name (`0x4b70f1`).
 pub fn splice(mut core: Vec<Binding>) -> Vec<Binding> {
     let commands = parse(COMMANDS).expect("the layer's own commands parse");
-    // Deviation: the DLL splices whatever the file holds; a file that already names one of the
-    // commands keeps its own and gets no second copy.
-    if commands
-        .iter()
-        .any(|c| core.iter().any(|b| b.name.eq_ignore_ascii_case(&c.name)))
-    {
-        return core;
-    }
     let Some(start) = core
         .iter()
         .position(|b| b.header.as_deref() == Some(SECTION))
@@ -93,9 +86,16 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(
-            splice(spliced.clone()),
-            spliced,
-            "a second splice adds nothing"
+            splice(spliced.clone()).len(),
+            spliced.len() + 5,
+            "a file that names the commands gets them again"
         );
+        // The loader keeps each name's first definition, so the window lists the commands once.
+        let rows = |bindings: &[Binding]| {
+            let script = benilla_ui::script::UiScript::new().unwrap();
+            script.register_bindings(bindings);
+            script.eval::<i64>("return GetNumBindings()").unwrap()
+        };
+        assert_eq!(rows(&splice(spliced.clone())), rows(&spliced));
     }
 }
