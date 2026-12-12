@@ -47,6 +47,10 @@ pub struct Spell {
     pub mechanic: u32,
     /// `PreventionType` (column 165): 1 silence, 2 pacify.
     pub prevention_type: u32,
+    /// For a spell with an `ENCHANT_ITEM` (53) or `ENCHANT_ITEM_TEMPORARY` (54) effect, the item
+    /// its target must be: `EquippedItemClass` (column 58), `EquippedItemSubClassMask` (59) and
+    /// `EquippedItemInventoryTypeMask` (60).
+    pub enchant_target: Option<benilla_ui::script::pfui_host::target_item::EnchantTarget>,
 }
 
 /// The icon spell `id` shows (`DisplayIconPath`): the weapon's for Attack and an auto-repeat shot,
@@ -183,6 +187,18 @@ impl Catalog {
                 }
                 effects.push(effect);
             }
+            // `ValidateSpellItemTarget`'s enchant leg runs for either enchant effect in any slot.
+            let mut enchant_target = None;
+            for i in 0..3 {
+                if matches!(number(row, 61 + i)?, 53 | 54) {
+                    enchant_target =
+                        Some(benilla_ui::script::pfui_host::target_item::EnchantTarget {
+                            class: number(row, 58)? as i32,
+                            subclass_mask: number(row, 59)?,
+                            inventory_type_mask: number(row, 60)?,
+                        });
+                }
+            }
             result.insert(
                 number(row, 0)?,
                 Spell {
@@ -215,6 +231,7 @@ impl Catalog {
                     school: number(row, 1)?,
                     mechanic: number(row, 5)?,
                     prevention_type: number(row, 165)?,
+                    enchant_target,
                 },
             );
         }
@@ -562,6 +579,13 @@ impl Catalog {
         })?;
         benilla_ui::script::pfui_host::macro_verbs::install_spell_verbs(lua)?;
         benilla_ui::script::pfui_host::casts::install(lua)?;
+        benilla_ui::script::pfui_host::target_item::install(
+            lua,
+            self.0
+                .iter()
+                .filter_map(|(id, spell)| Some((*id, spell.enchant_target?)))
+                .collect(),
+        )?;
         lua.load(SPELL_ENGINE)
             .set_name("@benilla-pfui/spell_engine.lua")
             .exec()?;
