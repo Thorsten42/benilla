@@ -1291,6 +1291,7 @@ fn numeric_unit_traits_resolve_focus_markers_and_raw_guids() {
             Traits {
                 creature_type: 11,
                 created_by_spell: 3599,
+                ..Default::default()
             },
         )],
     );
@@ -1324,6 +1325,7 @@ fn numeric_unit_traits_resolve_focus_markers_and_raw_guids() {
             Traits {
                 creature_type: 0,
                 created_by_spell: 0,
+                ..Default::default()
             },
         )],
     );
@@ -1357,6 +1359,19 @@ fn raw_fields_and_minion_queries_preserve_server_values() {
                 ..Default::default()
             },
             0,
+        )],
+    );
+    // A player summoned it without creating or charming it: the stock owner names the player,
+    // `OwnerGuid` does not.
+    script.run("assert(not UnitIsMinion('target'))").unwrap();
+    units::set_traits(
+        script.lua(),
+        [(
+            5,
+            units::Traits {
+                minion_owner: 3,
+                ..Default::default()
+            },
         )],
     );
     let mut auras = vec![0; 48];
@@ -1598,13 +1613,17 @@ fn a_model_scene_loads_and_mounts_are_their_spells() {
 
 /// ClassicAPI's `UnitDistanceSquared` and `UnitInRange` (`unit/Range.cpp`): the squared distance
 /// over the ground, rounded, and whether it was checked (the player and a group unit always); the
-/// range test only for a group unit, 40 yards plus both combat reaches in 3D.
+/// range test only for a group unit, 40 yards plus both combat reaches in 3D; both from the active
+/// mover, else the player. The distance check's answer: a member record on another map is out.
 #[test]
 fn unit_distance_and_range_read_the_positions() {
     use benilla_ui::script::live::LiveAsk;
-    use benilla_ui::script::pfui_host::unit_position::{UnitCombatReachQuery, UnitPositionQuery};
+    use benilla_ui::script::pfui_host::unit_position::{
+        ActiveMoverQuery, UnitCombatReachQuery, UnitPositionQuery,
+    };
+    use benilla_ui::script::pfui_host::units::in_distance;
     use benilla_ui::script::{CallHost, CallTail, ScriptCall, UnitGuids};
-    struct World;
+    struct World(Option<u64>);
     impl CallHost for World {
         fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
             None
@@ -1620,6 +1639,7 @@ fn unit_distance_and_range_read_the_positions() {
                 })
             }) || ask
                 .answer(|q: &UnitCombatReachQuery| Some(matches!(q.0, 3 | 5 | 6).then_some(1.5)))
+                || ask.answer(|_: &ActiveMoverQuery| Some(self.0))
         }
     }
     let mut script = extended();
@@ -1639,7 +1659,9 @@ fn unit_distance_and_range_read_the_positions() {
             .into(),
         ..Default::default()
     });
-    script.hosted(&mut World, |s| {
+    script.hosted(&mut World(Some(3)), |s| {
+        assert!(in_distance(s.lua(), 6) && in_distance(s.lua(), 5));
+        assert!(!in_distance(s.lua(), 7), "a member record on another map");
         s.run(
             r#"
         local d, ok = UnitDistanceSquared('target'); assert(d == 912 and ok == true, d)
@@ -1652,6 +1674,16 @@ fn unit_distance_and_range_read_the_positions() {
         inRange, checked = UnitInRange('party2'); assert(not inRange and checked, 'out of view')
         inRange, checked = UnitInRange('target'); assert(not inRange and not checked, 'no member')
         assert(not pcall(UnitInRange, nil))
+        "#,
+        )
+        .unwrap()
+    });
+    // Mind-controlling party1's unit: measured from it.
+    script.hosted(&mut World(Some(6)), |s| {
+        s.run(
+            r#"
+        local d, ok = UnitDistanceSquared('target'); assert(d == 117 and ok == true, d)
+        d = UnitDistanceSquared('player'); assert(d == 1681, d)
         "#,
         )
         .unwrap()
