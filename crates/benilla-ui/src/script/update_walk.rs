@@ -104,6 +104,14 @@ impl UiScript {
                 // Only frames with an `OnUpdate` or a kind's own update do anything when walked.
                 // The plates' own update (`0x7cb950`) runs whether or not an addon set an `OnUpdate`.
                 sc.plates.extend(model.nameplates.frames());
+                // The frames whose turn steps animation groups.
+                #[cfg(feature = "pfui")]
+                {
+                    let model = &mut *model;
+                    let (arena, anim) = (&model.arena, &mut model.anim_frames);
+                    anim.retain(|&h| arena.frame(h).is_some());
+                    sc.plates.extend(anim.iter().copied());
+                }
                 for &h in model
                     .on_update_frames
                     .iter()
@@ -141,7 +149,7 @@ impl UiScript {
                 (None, Some(_)) => sc.dynamic.pop().map(|HeapEntry(p, h)| (p, h)),
                 (None, None) => None,
             } {
-                let (on_update, kind_update, fire_scroll_only) = {
+                let (on_update, kind_update, fire_scroll_only, anim) = {
                     let mut model = self.model_mut();
                     let Some(f) = model.arena.frame(h) else {
                         continue;
@@ -163,7 +171,13 @@ impl UiScript {
                     // With no `OnUpdate`, a kind whose update has nothing to do is passed here,
                     // under this borrow; the status bar's fill runs here in full.
                     let mut fire_scroll_only = false;
-                    if !on_update {
+                    // A frame with animation groups takes its kind's update in full, then its
+                    // groups' step.
+                    #[cfg(feature = "pfui")]
+                    let anim = (here && model.anim_frames.contains(&h)).then(|| model.frame_id(h));
+                    #[cfg(not(feature = "pfui"))]
+                    let anim: Option<u32> = None;
+                    if !on_update && anim.is_none() {
                         let idle = match kind_update {
                             Some(KindUpdate::StatusBar) => {
                                 statusbar::update(&mut model, h);
@@ -188,9 +202,14 @@ impl UiScript {
                         on_update.then(|| model.frame_id(h)),
                         (!fire_scroll_only).then_some(kind_update).flatten(),
                         fire_scroll_only,
+                        anim,
                     )
                 };
-                if on_update.is_none() && kind_update.is_none() && !fire_scroll_only {
+                if on_update.is_none()
+                    && kind_update.is_none()
+                    && !fire_scroll_only
+                    && anim.is_none()
+                {
                     continue;
                 }
                 if let Some(id) = on_update {
@@ -203,6 +222,15 @@ impl UiScript {
                 } else if let Some(k) = kind_update {
                     self.kind_update(k, h, elapsed);
                 }
+                // The frame's animation groups, right after its update (ClassicAPI's region tick).
+                #[cfg(feature = "pfui")]
+                if let Some(id) = anim {
+                    if let Err(e) = super::pfui_host::anim_steps::step(&self.lua, id, elapsed) {
+                        self.push_error(e);
+                    }
+                }
+                #[cfg(not(feature = "pfui"))]
+                let _ = anim;
                 let mut model = self.model_mut();
                 for linked in model.arena.take_linked() {
                     links += 1;

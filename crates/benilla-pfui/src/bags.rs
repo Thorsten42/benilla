@@ -1,9 +1,15 @@
-//! Paced atomic bag operations. Whole-stack consolidation uses a swap packet because the
-//! 1.12 server's SplitItem rejects count == source count (Tortoise Player.cpp:13044).
+//! The layer's bag moves as ClassicAPI sends them: `C_Container.SwapItems` and `MoveItem` go out
+//! as they are made (`container/SwapItems.cpp`, `MoveItem.cpp`, fire and forget), and a sort's
+//! round goes out in one frame, each item it relocates locked and waited on as the DLL's sort
+//! waits (`container/SortBags.cpp`). A move of a whole stack goes as a swap, because the 1.12
+//! server's SplitItem rejects a count equal to the source's (Tortoise Player.cpp:13044).
+//!
+//! Follows ClassicAPI's `container/SortBags.cpp`, `container/SwapItems.cpp`,
+//! `container/MoveItem.cpp`.
 
 use benilla_ui::script::ContainerMove;
-use std::collections::VecDeque;
 
+/// One bag slot as the host reads it at the send.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slot {
     pub guid: u64,
@@ -13,185 +19,176 @@ pub struct Slot {
     pub locked: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Expected {
-    guid: Option<u64>,
-    id: u32,
-    count: u32,
+/// How long a sort's round may wait with no new answer before its stragglers are released
+/// (`kSettleMs`); each answer restarts it.
+const SETTLE: f64 = 3.0;
+
+/// One answer a sort's round waits for (`Wait`): the item's lock to clear (a relocation or a
+/// whole-stack merge), or its stack count to reach `count` (a split or a partial merge, which
+/// change no slot's item, so nothing clears a lock on them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wait {
+    guid: u64,
+    count: Option<u32>,
 }
 
-impl Expected {
-    fn exact(slot: Slot) -> Self {
-        Self {
-            guid: Some(slot.guid),
-            id: slot.id,
-            count: slot.count,
-        }
-    }
-
-    fn stack(slot: Slot, id: u32, count: u32) -> Self {
-        if count == 0 {
-            Self::exact(Slot::default())
-        } else {
-            Self {
-                guid: (slot.guid != 0).then_some(slot.guid),
-                id,
-                count,
-            }
-        }
-    }
-
-    fn matches(self, slot: Slot) -> bool {
-        self.guid.is_none_or(|guid| guid == slot.guid)
-            && self.id == slot.id
-            && self.count == slot.count
-    }
-}
-
-struct Waiting {
-    original: ContainerMove,
-    expected: [Expected; 2],
-    guids: [u64; 2],
-    deadline: f64,
+/// One move to send, and the items the host locks once it is out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Send {
+    pub movement: ContainerMove,
+    pub lock: Vec<u64>,
 }
 
 #[derive(Default)]
 pub struct Executor {
-    queue: VecDeque<ContainerMove>,
-    waiting: Option<Waiting>,
-    blocked_since: Option<f64>,
+    queue: Vec<(ContainerMove, bool)>,
+    waiting: Vec<Wait>,
+    pending: usize,
+    deadline: f64,
 }
 
 impl Executor {
-    pub fn enqueue(
-        &mut self,
-        moves: impl IntoIterator<Item = ContainerMove>,
-    ) -> Result<(), String> {
-        for movement in moves {
-            if self.queue.len() >= 512 {
-                self.clear();
-                return Err("pfUI bag operation queue exceeded 512 operations".into());
-            }
-            self.queue.push_back(movement);
-        }
-        Ok(())
+    pub fn enqueue(&mut self, moves: impl IntoIterator<Item = (ContainerMove, bool)>) {
+        self.queue.extend(moves);
     }
 
+    /// A move not yet sent, or a sort's round still waiting for its answers.
     pub fn busy(&self) -> bool {
-        self.waiting.is_some() || !self.queue.is_empty()
-    }
-
-    pub fn pending_guids(&self) -> Option<[u64; 2]> {
-        self.waiting.as_ref().map(|waiting| waiting.guids)
+        !self.queue.is_empty() || !self.waiting.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.queue.clear();
-        self.waiting = None;
-        self.blocked_since = None;
+        self.waiting.clear();
+        self.pending = 0;
     }
 
-    /// Ignore failures naming another outstanding stock operation.
-    pub fn failed(&mut self, guid: u64) -> bool {
-        if self
-            .waiting
-            .as_ref()
-            .is_some_and(|w| guid == 0 || w.guids.contains(&guid))
-        {
-            self.clear();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// At most one send; a following operation sees both confirmed endpoints, never a virtual
-    /// or partially received stack. A cold slot/lock gets the same ten-second bound as an ACK.
+    /// The round's wait (`OnTick`), then every queued move. `item` reads a live item by guid: its
+    /// stack count and whether it is locked, `None` once it is gone (a merge destroyed it).
+    /// Returns the moves to send and the locks the deadline releases.
     pub fn next(
         &mut self,
         now: f64,
         read: impl Fn(i64, u32) -> Option<Slot>,
-    ) -> Result<Option<ContainerMove>, String> {
-        let result = self.advance(now, read);
-        if result.is_err() {
-            self.clear();
+        item: impl Fn(u64) -> Option<(u32, bool)>,
+    ) -> (Vec<Send>, Vec<u64>) {
+        let release = self.settle(now, &item);
+        let before = self.waiting.len();
+        let mut sends = Vec::new();
+        for (movement, sort) in std::mem::take(&mut self.queue) {
+            if let Some(send) = self.send(movement, sort, &read) {
+                sends.push(send);
+            }
         }
-        result
+        // A round's start (`BeginWait`).
+        if self.waiting.len() != before {
+            self.pending = self.waiting.len();
+            self.deadline = now + SETTLE;
+        }
+        (sends, release)
     }
 
-    fn advance(
+    /// The running round's answers: over once none is pending; a change in the count of pending
+    /// ones restarts the deadline; past it, the stragglers' locks are released.
+    fn settle(&mut self, now: f64, item: &impl Fn(u64) -> Option<(u32, bool)>) -> Vec<u64> {
+        if self.waiting.is_empty() {
+            return Vec::new();
+        }
+        let waiting = |w: &Wait| match (item(w.guid), w.count) {
+            (None, _) => false,
+            (Some((_, locked)), None) => locked,
+            (Some((count, _)), Some(want)) => count != want,
+        };
+        let pending = self.waiting.iter().filter(|w| waiting(w)).count();
+        if pending != 0 {
+            if pending != self.pending {
+                self.pending = pending;
+                self.deadline = now + SETTLE;
+                return Vec::new();
+            }
+            if now < self.deadline {
+                return Vec::new();
+            }
+        }
+        let release = self
+            .waiting
+            .iter()
+            .filter(|w| w.count.is_none() && waiting(w))
+            .map(|w| w.guid)
+            .collect();
+        self.waiting.clear();
+        self.pending = 0;
+        release
+    }
+
+    /// One move at its send. An addon's goes out as made, a whole-stack count as a swap; the
+    /// server refuses what it will not do. A sort's move skips a slot that is gone, empty or
+    /// locked (the DLL never plans one) and records what its round waits for.
+    fn send(
         &mut self,
-        now: f64,
-        read: impl Fn(i64, u32) -> Option<Slot>,
-    ) -> Result<Option<ContainerMove>, String> {
-        if let Some(waiting) = &self.waiting {
-            let mv = &waiting.original;
-            let confirmed = read(mv.src_bag, mv.src_slot)
-                .zip(read(mv.dst_bag, mv.dst_slot))
-                .is_some_and(|(src, dst)| {
-                    waiting.expected[0].matches(src) && waiting.expected[1].matches(dst)
-                });
-            if !confirmed {
-                if now >= waiting.deadline {
-                    return Err("pfUI bag operation timed out waiting for the server".into());
-                }
-                return Ok(None);
-            }
-            self.waiting = None;
-        }
-        let Some(mv) = self.queue.front().cloned() else {
-            return Ok(None);
-        };
-        let pair = read(mv.src_bag, mv.src_slot).zip(read(mv.dst_bag, mv.dst_slot));
-        let Some((src, dst)) = pair.filter(|(src, dst)| !src.locked && !dst.locked) else {
-            let since = *self.blocked_since.get_or_insert(now);
-            if now - since >= 10. {
-                return Err(
-                    "pfUI bag operation timed out waiting for inventory data or locks".into(),
-                );
-            }
-            return Ok(None);
-        };
-        self.blocked_since = None;
-        if src.guid == 0 || src.count == 0 {
-            return Err("pfUI bag operation source changed or disappeared".into());
-        }
-        let mut wire = mv.clone();
-        let expected = if let Some(count) = mv.count {
-            if count == 0 || count > 255 || count > src.count {
-                return Err("pfUI bag move count exceeds the current stack".into());
-            }
-            if dst.guid != 0
-                && (src.id != dst.id || count > src.max_stack.saturating_sub(dst.count))
-            {
-                return Err(
-                    "pfUI bag move destination cannot hold the whole requested count".into(),
-                );
-            }
+        movement: ContainerMove,
+        sort: bool,
+        read: &impl Fn(i64, u32) -> Option<Slot>,
+    ) -> Option<Send> {
+        let src = read(movement.src_bag, movement.src_slot);
+        let dst = read(movement.dst_bag, movement.dst_slot);
+        let mut wire = movement;
+        if let (Some(count), Some(src)) = (wire.count, src) {
             if count == src.count {
                 wire.count = None;
             }
-            [
-                Expected::stack(src, src.id, src.count - count),
-                Expected::stack(dst, src.id, dst.count + count),
-            ]
-        } else if dst.guid != 0 && src.id == dst.id && dst.count < src.max_stack {
-            let merged = (src.max_stack - dst.count).min(src.count);
-            [
-                Expected::stack(src, src.id, src.count - merged),
-                Expected::stack(dst, src.id, dst.count + merged),
-            ]
-        } else {
-            [Expected::exact(dst), Expected::exact(src)]
-        };
-        self.queue.pop_front();
-        self.waiting = Some(Waiting {
-            original: mv,
-            expected,
-            guids: [src.guid, dst.guid],
-            deadline: now + 10.,
+        }
+        if !sort {
+            return Some(Send {
+                movement: wire,
+                lock: Vec::new(),
+            });
+        }
+        let (src, dst) = src.zip(dst)?;
+        if src.guid == 0 || src.count == 0 || src.locked || dst.locked {
+            return None;
+        }
+        let mut lock = Vec::new();
+        let same = dst.guid != 0 && dst.id == src.id;
+        match wire.count {
+            // A split: only the counts move.
+            Some(count) => {
+                self.expect(src.guid, src.count.saturating_sub(count));
+                if same {
+                    self.expect(dst.guid, dst.count + count);
+                }
+            }
+            // A merge into a stack with room: a whole one destroys its source.
+            None if same && dst.count < src.max_stack => {
+                let merged = (src.max_stack - dst.count).min(src.count);
+                if merged == src.count {
+                    lock.push(src.guid);
+                } else {
+                    self.expect(src.guid, src.count - merged);
+                }
+                self.expect(dst.guid, dst.count + merged);
+            }
+            // A relocation or a swap: each item that moves.
+            None => {
+                lock.push(src.guid);
+                if dst.guid != 0 {
+                    lock.push(dst.guid);
+                }
+            }
+        }
+        self.waiting
+            .extend(lock.iter().map(|&guid| Wait { guid, count: None }));
+        Some(Send {
+            movement: wire,
+            lock,
+        })
+    }
+
+    fn expect(&mut self, guid: u64, count: u32) {
+        self.waiting.push(Wait {
+            guid,
+            count: Some(count),
         });
-        Ok(Some(wire))
     }
 }
 
@@ -199,6 +196,7 @@ impl Executor {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::HashMap;
 
     fn movement(src: u32, dst: u32, count: Option<u32>) -> ContainerMove {
         ContainerMove {
@@ -219,92 +217,95 @@ mod tests {
         }
     }
 
+    /// An addon's moves all go out in the frame they were made, a whole-stack count as a swap,
+    /// and nothing waits for them.
     #[test]
-    fn consolidation_rechecks_counts_and_waits_for_both_descriptor_updates() {
-        let slots = RefCell::new([Slot::default(), stack(1, 18), stack(2, 5), stack(3, 1)]);
-        let read = |_, slot| slots.borrow().get(slot as usize).copied();
+    fn an_addons_moves_go_out_at_once() {
+        let slots = [Slot::default(), stack(1, 18), stack(2, 5), stack(3, 1)];
+        let read = |_, slot: u32| slots.get(slot as usize).copied();
         let mut worker = Executor::default();
-        worker
-            .enqueue([movement(2, 1, Some(2)), movement(2, 3, Some(3))])
-            .unwrap();
+        worker.enqueue([
+            (movement(2, 1, Some(2)), false),
+            (movement(2, 3, Some(5)), false),
+        ]);
+        let (sends, release) = worker.next(0., read, |_| None);
         assert_eq!(
-            worker.next(0., read).unwrap(),
-            Some(movement(2, 1, Some(2)))
+            sends.iter().map(|s| s.movement.clone()).collect::<Vec<_>>(),
+            [movement(2, 1, Some(2)), movement(2, 3, None)]
         );
-        assert!(worker.next(0.1, read).unwrap().is_none());
-        slots.borrow_mut()[1].count = 20;
-        assert!(
-            worker.next(0.2, read).unwrap().is_none(),
-            "one endpoint is not an ACK"
-        );
-        slots.borrow_mut()[2].count = 3;
-        assert_eq!(
-            worker.next(0.3, read).unwrap(),
-            Some(movement(2, 3, None)),
-            "the remaining full stack must merge, not split"
-        );
-        slots.borrow_mut()[2] = Slot::default();
-        slots.borrow_mut()[3].count = 4;
-        assert!(worker.next(0.4, read).unwrap().is_none());
+        assert!(sends.iter().all(|s| s.lock.is_empty()) && release.is_empty());
         assert!(!worker.busy());
     }
 
+    /// A sort's round goes out in one frame: a relocated or swapped item is locked and waited on
+    /// until its lock clears, a whole-stack merge's source too (gone counts as settled), a
+    /// partial merge's stacks by their counts.
     #[test]
-    fn placement_uses_confirmed_slots_and_preserves_each_instance() {
-        let slots = RefCell::new([
-            stack(10, 1),
+    fn a_sort_round_locks_what_it_relocates_and_waits_for_every_answer() {
+        let slots = [
+            stack(1, 18),
             Slot {
-                guid: 20,
+                guid: 2,
                 id: 6948,
                 count: 1,
                 max_stack: 1,
                 locked: false,
             },
             Slot::default(),
-        ]);
-        let read = |_, slot| slots.borrow().get(slot as usize).copied();
+            stack(4, 5),
+            stack(5, 15),
+        ];
+        let read = |_, slot: u32| slots.get(slot as usize).copied();
+        let items = RefCell::new(HashMap::from([
+            (1, (18, false)),
+            (2, (1, false)),
+            (4, (5, false)),
+            (5, (15, false)),
+        ]));
+        let item = |guid| items.borrow().get(&guid).copied();
         let mut worker = Executor::default();
-        worker
-            .enqueue([movement(0, 1, None), movement(0, 2, None)])
-            .unwrap();
-        assert_eq!(worker.next(0., read).unwrap(), Some(movement(0, 1, None)));
-        slots.borrow_mut().swap(0, 1);
-        assert_eq!(worker.next(0.1, read).unwrap(), Some(movement(0, 2, None)));
-        slots.borrow_mut().swap(0, 2);
-        worker.next(0.2, read).unwrap();
-        assert!(!worker.busy());
-        assert_eq!(slots.borrow()[2].id, 6948);
+        worker.enqueue([(movement(0, 1, None), true), (movement(3, 4, None), true)]);
+        let (sends, _) = worker.next(0., read, item);
+        assert_eq!(sends[0].lock, [1, 2], "a swap locks both items");
+        assert_eq!(sends[1].lock, [4], "a whole-stack merge locks its source");
+        for guid in [1, 2, 4] {
+            items.borrow_mut().get_mut(&guid).unwrap().1 = true;
+        }
+        assert!(worker.busy());
+        // The swap answered: both unlocked; the merge's source is gone, its target not counted.
+        items.borrow_mut().get_mut(&1).unwrap().1 = false;
+        items.borrow_mut().get_mut(&2).unwrap().1 = false;
+        items.borrow_mut().remove(&4);
+        let _ = worker.next(0.5, read, item);
+        assert!(worker.busy(), "the merge's target still reads 15");
+        items.borrow_mut().get_mut(&5).unwrap().0 = 20;
+        let (_, release) = worker.next(0.6, read, item);
+        assert!(release.is_empty() && !worker.busy());
     }
 
+    /// A round whose server went quiet is given up 3 s after its last answer; the stragglers'
+    /// locks are released. A locked slot is never moved.
     #[test]
-    fn rejected_overflow_timeout_and_failure_stop_the_remaining_batch() {
+    fn a_quiet_round_releases_its_stragglers_and_a_locked_slot_stays() {
+        let slots = [stack(1, 3), Slot::default(), stack(3, 2)];
+        let read = |_, slot: u32| slots.get(slot as usize).copied();
+        let items = RefCell::new(HashMap::from([(1, (3, true)), (3, (2, false))]));
+        let item = |guid| items.borrow().get(&guid).copied();
         let mut worker = Executor::default();
-        worker.enqueue([movement(1, 2, Some(5))]).unwrap();
-        assert!(worker
-            .next(0., |_, slot| Some(if slot == 1 {
-                stack(1, 5)
-            } else {
-                stack(2, 19)
-            }))
-            .is_err());
+        worker.enqueue([(movement(0, 1, None), true)]);
+        assert_eq!(worker.next(0., read, item).0[0].lock, [1]);
+        assert!(worker.next(2.9, read, item).1.is_empty());
+        let (_, release) = worker.next(3.1, read, item);
+        assert_eq!(release, [1]);
         assert!(!worker.busy());
-        worker
-            .enqueue([movement(1, 2, Some(1)), movement(2, 3, None)])
-            .unwrap();
-        let read = |_, slot| {
-            Some(if slot == 1 {
-                stack(1, 5)
-            } else {
-                Slot::default()
+        let locked = |_, slot: u32| {
+            slots.get(slot as usize).copied().map(|mut s| {
+                s.locked = s.guid == 3;
+                s
             })
         };
-        assert!(worker.next(1., read).unwrap().is_some());
-        assert!(!worker.failed(999));
-        assert!(worker.next(11., read).is_err());
-        assert!(!worker.busy());
-        worker.enqueue([movement(1, 2, Some(1))]).unwrap();
-        worker.next(12., read).unwrap();
-        assert!(worker.failed(1));
+        worker.enqueue([(movement(2, 1, None), true)]);
+        assert!(worker.next(4., locked, item).0.is_empty());
         assert!(!worker.busy());
     }
 }
