@@ -16,14 +16,28 @@
 //!   record of an item not cached at the start lands (with a `FULL_UPDATE` for its link).
 //! - Names and classes are looked up at `GetPlayerInfo`, not stored with the rows.
 //!
-//! Deviation: the store lives in the VM, so a `ReloadUI` empties it; ClassicAPI's survives a
-//! reload (it empties only at the world's teardown).
+//! The store lives in the layer's session store, so a `ReloadUI` keeps it; it empties at the
+//! world's teardown ([`clear`]), as ClassicAPI's.
 //!
 //! Follows ClassicAPI's `loot/History.cpp`.
 
 use benilla_ui::script::{pfui_host, ScriptValue};
 use mlua::{Function, Lua, MultiValue, Value};
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// The layer is installed in this VM: the history is read and kept.
+struct Installed;
+
+/// The session's history, when the layer is installed.
+fn store(lua: &Lua) -> Option<Arc<Mutex<History>>> {
+    lua.app_data_ref::<Installed>()?;
+    Some(pfui_host::session::handle::<History>(lua))
+}
+
+fn lock(store: &Mutex<History>) -> MutexGuard<'_, History> {
+    store.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// A roll's loot object and slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -151,9 +165,10 @@ pub fn started(
     }
     let now = now(lua);
     {
-        let Some(mut history) = lua.app_data_mut::<History>() else {
+        let Some(store) = store(lua) else {
             return;
         };
+        let mut history = lock(&store);
         if let Some(old) = index_of(&history, key) {
             history.items.remove(old);
         }
@@ -173,9 +188,7 @@ pub fn started(
         });
     }
     fire(lua, "LOOT_HISTORY_FULL_UPDATE", vec![]);
-    let trimmed = lua
-        .app_data_mut::<History>()
-        .is_some_and(|mut history| trim(&mut history, now));
+    let trimmed = store(lua).is_some_and(|store| trim(&mut lock(&store), now));
     if trimmed {
         fire(lua, "LOOT_HISTORY_FULL_UPDATE", vec![]);
     }
@@ -198,9 +211,10 @@ fn auto_show(lua: &Lua, roll_id: u32) {
 /// need vote; anything else is a dice result, greed for type 2 else need.
 pub fn rolled(lua: &Lua, key: Key, roller: u64, roll_byte: u8, roll_type: u8) {
     let changed = {
-        let Some(mut history) = lua.app_data_mut::<History>() else {
+        let Some(store) = store(lua) else {
             return;
         };
+        let mut history = lock(&store);
         let Some(index) = index_of(&history, key) else {
             return;
         };
@@ -254,9 +268,10 @@ fn rank(roll_type: u8) -> u8 {
 /// A result (`0x141A915E0`): `winner`, 0 when every player passed.
 pub fn decided(lua: &Lua, key: Key, winner: u64) {
     let index = {
-        let Some(mut history) = lua.app_data_mut::<History>() else {
+        let Some(store) = store(lua) else {
             return;
         };
+        let mut history = lock(&store);
         let Some(index) = index_of(&history, key) else {
             return;
         };
@@ -289,9 +304,10 @@ pub fn decided(lua: &Lua, key: Key, winner: u64) {
 /// `FULL_UPDATE` and the auto-shows the start could not decide.
 pub fn item_loaded(lua: &Lua, item_id: u32, record: &dyn Record) {
     let rolls: Vec<u32> = {
-        let Some(mut history) = lua.app_data_mut::<History>() else {
+        let Some(store) = store(lua) else {
             return;
         };
+        let mut history = lock(&store);
         history
             .items
             .iter_mut()
@@ -316,9 +332,9 @@ pub fn item_loaded(lua: &Lua, item_id: u32, record: &dyn Record) {
 
 /// The items whose roll starts still wait on their records.
 pub fn awaiting(lua: &Lua) -> Vec<u32> {
-    lua.app_data_ref::<History>()
-        .map(|history| {
-            history
+    store(lua)
+        .map(|store| {
+            lock(&store)
                 .items
                 .iter()
                 .filter(|item| item.awaiting)
@@ -330,8 +346,8 @@ pub fn awaiting(lua: &Lua) -> Vec<u32> {
 
 /// The world's teardown: the store empties with no event.
 pub fn clear(lua: &Lua) {
-    if let Some(mut history) = lua.app_data_mut::<History>() {
-        history.items.clear();
+    if let Some(store) = store(lua) {
+        lock(&store).items.clear();
     }
 }
 
@@ -367,17 +383,11 @@ fn identity(lua: &Lua, guid: u64) -> mlua::Result<(Value, Value)> {
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.set_app_data(History::default());
+    lua.set_app_data(Installed);
     let api = lua.create_table()?;
     api.set(
         "GetNumItems",
-        lua.create_function(|lua, ()| {
-            Ok(lua
-                .app_data_ref::<History>()
-                .expect("loot history")
-                .items
-                .len())
-        })?,
+        lua.create_function(|lua, ()| Ok(lock(&store(lua).expect("loot history")).items.len()))?,
     )?;
     // rollID, itemLink, numPlayers, isDone, winnerIdx, isMasterLoot, isCurrency (`0x141A916D0`);
     // nothing for an index out of range.
@@ -387,7 +397,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(index) = number(lua, index)? else {
                 return Err(mlua::Error::runtime("Usage: GetItem(itemIdx)"));
             };
-            let history = lua.app_data_ref::<History>().expect("loot history");
+            let store = store(lua).expect("loot history");
+            let history = lock(&store);
             let Some(item) = slot(index, history.items.len()).map(|i| &history.items[i]) else {
                 return Ok(MultiValue::new());
             };
@@ -421,7 +432,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             let (row, done, won) = {
-                let history = lua.app_data_ref::<History>().expect("loot history");
+                let store = store(lua).expect("loot history");
+                let history = lock(&store);
                 let Some(item) = slot(item, history.items.len()).map(|i| &history.items[i]) else {
                     return Ok(MultiValue::new());
                 };
@@ -467,7 +479,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let now = now(lua);
             let trimmed = {
-                let mut history = lua.app_data_mut::<History>().expect("loot history");
+                let store = store(lua).expect("loot history");
+                let mut history = lock(&store);
                 history.keep = count as i32 as i64;
                 history.keep_ms = (seconds * 1000.0) as i32 as i64;
                 trim(&mut history, now)
@@ -481,7 +494,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "GetExpiration",
         lua.create_function(|lua, ()| {
-            let history = lua.app_data_ref::<History>().expect("loot history");
+            let store = store(lua).expect("loot history");
+            let history = lock(&store);
             Ok((history.keep, history.keep_ms as f64 / 1000.0))
         })?,
     )?;
@@ -489,10 +503,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "Clear",
         lua.create_function(|lua, ()| {
-            lua.app_data_mut::<History>()
-                .expect("loot history")
-                .items
-                .clear();
+            lock(&store(lua).expect("loot history")).items.clear();
             fire(lua, "LOOT_HISTORY_FULL_UPDATE", vec![]);
             Ok(())
         })?,
