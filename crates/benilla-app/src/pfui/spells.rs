@@ -301,18 +301,12 @@ impl SpellRangeLive<'_, '_> {
         ctx.rel.self_store?;
         ctx.rel.target_store?;
         // `EngineHasRange`: the bounds with no target, which fold the caster's own target.
-        // Deviation: a pet caster's bounds fold no attack target of the pet's.
         let attack_target = if pet_caster {
-            None
+            self.range_units.attack_target_of(pet?)
         } else {
             self.range_units.caster_attack_target()
         };
-        let targets = RangeTargets {
-            target: None,
-            attack_target,
-        };
-        let (min, max) = mods.min_max_range(def, row, ctx.range.caster, targets)?;
-        if min.abs() < RANGE_EPSILON && max.abs() < RANGE_EPSILON {
+        if !has_range(mods, def, row, ctx.range.caster, attack_target) {
             return None;
         }
         // `AdmittedTarget`: a spell aimed at the pet with no unit word measures to the pet.
@@ -348,6 +342,45 @@ impl SpellRangeLive<'_, '_> {
         ctx.range.target_pos?;
         Some(ctx.range.refusal(def, row, mods).is_none())
     }
+}
+
+impl SpellRangeLive<'_, '_> {
+    /// ClassicAPI's `Spell::Range::PlayerVsUnit` (`spell/Range.cpp`): the player's `GetMinMaxRange`
+    /// for `EngineHasRange`, then the compare `0x6e47b0` against the unit `guid`, with no
+    /// admission. `None` where the DLL answers -1.
+    pub(crate) fn player_vs_unit(&self, spell: u32, guid: u64) -> Option<bool> {
+        let spells = self.spells.as_deref()?;
+        let mods = self.mods.as_deref()?;
+        let def = spells.catalog.get(spell)?;
+        let row = spells.ranges.get(def.range_index);
+        let ctx = self.targeting.context_at_guid(guid);
+        ctx.rel.self_store?;
+        ctx.rel.target_store?;
+        let attack_target = self.range_units.caster_attack_target();
+        if !has_range(mods, def, row, ctx.range.caster, attack_target) {
+            return None;
+        }
+        ctx.range.self_pos?;
+        ctx.range.target_pos?;
+        Some(ctx.range.refusal(def, row, mods).is_none())
+    }
+}
+
+/// `EngineHasRange`: the bounds with no target (folding the caster's attack target) are not 0 to
+/// 0 within 2^-22.
+fn has_range(
+    mods: &crate::spell::SpellModifiers,
+    def: &SpellDisplay,
+    row: Option<&SpellRange>,
+    caster: benilla_formats::RangeUnit,
+    attack_target: Option<benilla_formats::RangeUnit>,
+) -> bool {
+    let targets = RangeTargets {
+        target: None,
+        attack_target,
+    };
+    mods.min_max_range(def, row, caster, targets)
+        .is_some_and(|(min, max)| min.abs() >= RANGE_EPSILON || max.abs() >= RANGE_EPSILON)
 }
 
 impl crate::script_calls::live::LiveFamily for SpellRangeLive<'_, '_> {
