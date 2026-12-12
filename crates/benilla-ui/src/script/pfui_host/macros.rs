@@ -47,10 +47,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             }
             let per_character = a.pop().unwrap_or(Value::Nil);
-            // Deviation: a create with no icon string stores no icon in the DLL; the stock verb
-            // needs one, so the layer gives the question mark.
+            // No icon string stores no icon: the stock verb's index 0 names no chooser row.
             a[1] = match icon(lua, std::mem::replace(&mut a[1], Value::Nil))? {
-                Value::Nil => Value::String(lua.create_string("INV_Misc_QuestionMark")?),
+                Value::Nil => Value::Integer(0),
                 given => given,
             };
             a.push(Value::Nil);
