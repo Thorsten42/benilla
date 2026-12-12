@@ -126,7 +126,33 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
+    // `text()` / `set_text(folded)`: the search's folded text, kept in the engine until logout
+    // as ClassicAPI keeps it, so a `/reload` finds it.
+    engine.set(
+        "text",
+        lua.create_function(|lua, ()| {
+            Ok(super::session::with(lua, |text: &mut SearchText| {
+                text.0.clone()
+            }))
+        })?,
+    )?;
+    engine.set(
+        "set_text",
+        lua.create_function(|lua, folded: String| {
+            super::session::with(lua, |text: &mut SearchText| text.0 = folded);
+            Ok(())
+        })?,
+    )?;
     lua.set_named_registry_value(ITEM_SEARCH, engine)
+}
+
+/// The bag search's folded text; empty when no search is set.
+#[derive(Default)]
+struct SearchText(String);
+
+/// Logout: the search ends with no event.
+pub fn clear(lua: &Lua) {
+    super::session::with(lua, |text: &mut SearchText| text.0.clear());
 }
 
 #[cfg(test)]
