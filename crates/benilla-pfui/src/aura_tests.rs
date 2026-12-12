@@ -506,7 +506,7 @@ fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
         "#,
         )
         .unwrap();
-    feed_sourced(script.lua(), 3, vec![stun]);
+    feed_sourced(script.lua(), 3, vec![stun.clone()]);
     script.tick(0.1);
     script
         .run(
@@ -514,6 +514,20 @@ fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
         assert(C_LossOfControl.GetActiveLossOfControlDataCount() == 1)
         assert(C_LossOfControl.GetActiveLossOfControlData(1).locType == "STUN")
         assert(table.concat(seen, ",") == "LOSS_OF_CONTROL_UPDATE:nil", table.concat(seen, ","))
+        seen = {}
+        "#,
+        )
+        .unwrap();
+    // An entry is keyed by its aura slot: the same stun in another slot is a new entry.
+    stun.slot = 20;
+    feed_sourced(script.lua(), 3, vec![stun]);
+    script.tick(0.1);
+    script
+        .run(
+            r#"
+        assert(C_LossOfControl.GetActiveLossOfControlDataCount() == 1)
+        assert(table.concat(seen, ",") == "LOSS_OF_CONTROL_ADDED:1,LOSS_OF_CONTROL_UPDATE:nil",
+          table.concat(seen, ","))
         "#,
         )
         .unwrap();
