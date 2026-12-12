@@ -1443,6 +1443,12 @@ fn tts_settings_and_macro_icon_follow_classicapi() {
         C_TTSSettings.SetDefaultSettings()
         assert(C_TTSSettings.GetSpeechRate() == 0 and C_TTSSettings.GetSpeechVolume() == 100)
         assert(C_TTSSettings.GetSpeechVoiceID() == 0)
+        -- The change callbacks clamp a plain SetCVar too, by atoi: text past the range becomes
+        -- the bound, text inside it (non-numeric text reads 0) is stored as it is.
+        SetCVar("ttsSpeed", "25") assert(GetCVar("ttsSpeed") == "10")
+        SetCVar("ttsVolume", " -7abc") assert(GetCVar("ttsVolume") == "0")
+        SetCVar("ttsSpeed", "4.9") assert(GetCVar("ttsSpeed") == "4.9")
+        SetCVar("ttsVoice", "3") assert(GetCVar("ttsVoice") == "0")
         assert(C_Macro.GetMacroIcon(1) == nil and C_Macro.GetMacroIcon(37) == nil)
         assert(not pcall(C_Macro.GetMacroIcon, "x"))
         "#,
