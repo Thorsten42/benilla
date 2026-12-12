@@ -4010,3 +4010,47 @@ fn a_message_keeps_its_extra_arguments_and_a_back_fill_goes_in_as_the_oldest() {
         .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
+
+/// `SetObeyStepOnDrag(false)` lets a drag land between steps; by default a drag rounds onto the
+/// step, as 1.12's does (ClassicAPI's `slider/Value.cpp`).
+#[test]
+fn a_slider_set_not_to_obey_its_step_drags_between_steps() {
+    let mut script = extended();
+    script.set_screen_size(1024.0, 768.0);
+    script
+        .run(
+            r#"
+        bar = CreateFrame("Slider", "ObeyDrag")
+        bar:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        bar:SetWidth(16); bar:SetHeight(100)
+        bar:SetThumbTexture("Interface\\Buttons\\UI-ScrollBar-Knob")
+        local thumb = bar:GetThumbTexture(); thumb:SetWidth(16); thumb:SetHeight(16)
+        bar:SetMinMaxValues(0, 100)
+        bar:SetValueStep(30)
+        bar:SetValue(0)
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    // The thumb's centre is (108, 192); halfway down the track is value 50.
+    script.mouse_button(108.0, 192.0, "LeftButton", true);
+    script.mouse_move(108.0, 150.0);
+    assert_eq!(
+        script.eval::<f32>("return ObeyDrag:GetValue()").unwrap(),
+        60.0
+    );
+    script.mouse_button(108.0, 150.0, "LeftButton", false);
+    script
+        .run("ObeyDrag:SetObeyStepOnDrag(false) ObeyDrag:SetValue(0)")
+        .unwrap();
+    assert!(!script
+        .eval::<bool>("return ObeyDrag:GetObeyStepOnDrag()")
+        .unwrap());
+    script.resolve();
+    script.mouse_button(108.0, 192.0, "LeftButton", true);
+    script.mouse_move(108.0, 150.0);
+    let value = script.eval::<f32>("return ObeyDrag:GetValue()").unwrap();
+    assert!((value - 50.0).abs() < 0.01, "{value}");
+    script.mouse_button(108.0, 150.0, "LeftButton", false);
+    assert!(script.take_errors().is_empty());
+}
