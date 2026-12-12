@@ -1070,7 +1070,6 @@ takesBuf("C_SpellBook", "GetSpellBookItemLossOfControlCooldownInfo", 3, fillReco
 takesBuf("C_ActionBar", "GetActionLossOfControlCooldownInfo", 2, fillRecord)
 takesBuf("C_Container", "GetContainerItemInfo", 3, fillRecord,
   { "iconFileID", "quality", "hyperlink", "itemName" })
-takesBuf("C_Map", "GetPlayerMapPosition", 3, fillRecord)
 takesBuf("C_NamePlate", "GetNamePlates", 2, fillList)
 takesBuf("C_NamePlate", "GetNamePlateGUIDs", 1, fillList)
 

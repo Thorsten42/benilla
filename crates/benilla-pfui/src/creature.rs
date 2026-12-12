@@ -32,12 +32,7 @@ impl Catalog {
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
         locale: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let slot = [
-            "enUS", "koKR", "frFR", "deDE", "zhCN", "zhTW", "esES", "esMX",
-        ]
-        .iter()
-        .position(|candidate| *candidate == locale)
-        .unwrap_or(0);
+        let slot = locale_slot(locale);
         let classes = rows(read, "ChrClasses", 17)?;
         let races = rows(read, "ChrRaces", 29)?;
         let factions = rows(read, "FactionTemplate", 14)?;
@@ -142,6 +137,16 @@ impl Catalog {
             .set("CLASS_SORT_ORDER", self.class_order.clone())?;
         lua.globals().set("C_CreatureInfo", api)
     }
+}
+
+/// The DBCs' localized string slot for `locale`, in the 1.12 order; enUS for an unknown one.
+pub(crate) fn locale_slot(locale: &str) -> usize {
+    [
+        "enUS", "koKR", "frFR", "deDE", "zhCN", "zhTW", "esES", "esMX",
+    ]
+    .iter()
+    .position(|candidate| *candidate == locale)
+    .unwrap_or(0)
 }
 
 /// A number argument (a numeric string too) truncated to an int, as `(int)lua_tonumber`; none for
