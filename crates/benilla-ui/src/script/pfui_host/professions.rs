@@ -16,6 +16,26 @@ impl LiveQuery for TradeSkillOpenerQuery {
     type Answer = u32;
 }
 
+/// The race and class ids the player-name cache's record holds for the linker `.0`, read only,
+/// as ClassicAPI's link reader takes them (`Cache::Record::GetPlayer`): `None` for a miss.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TradeLinkerQuery(pub u64);
+
+impl LiveQuery for TradeLinkerQuery {
+    type Answer = Option<(u32, u32)>;
+}
+
+/// The linker's race and class from the host's name cache, `Some(None)` for a miss; `None` with
+/// no host to ask.
+pub fn linker(lua: &Lua, guid: u64) -> Option<Option<(u32, u32)>> {
+    ask(lua, &TradeLinkerQuery(guid))
+}
+
+/// Ask the name cache for a linker it misses ([`crate::script::RecordAsk::TradeLinker`]).
+pub fn ask_linker(lua: &Lua, guid: u64) -> mlua::Result<()> {
+    crate::script::calls::ask(lua, crate::script::RecordAsk::TradeLinker(guid))
+}
+
 /// The Craft window's [`TradeSkillOpenerQuery`].
 #[derive(Clone, Copy, Debug)]
 pub struct CraftOpenerQuery;

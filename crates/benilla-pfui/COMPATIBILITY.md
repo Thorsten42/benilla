@@ -86,7 +86,6 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / social** (`crates/benilla-pfui/src/social.lua`): a player the client does not know is not asked for (the DLL sends a name query on a miss, so a later call finds it).
 - **pfui / spell** (`crates/benilla-pfui/src/spell.rs`): the DLL's `iconID` is the display icon (Attack's and an auto-repeat spell's weapon, a placeholder recipe's product); this is the spell's own.
 - **pfui / legacy** (`crates/benilla-pfui/src/spell/legacy.rs`): the DLL returns the display icon (Attack's and an auto-repeat spell's weapon, a placeholder recipe's product); this is the spell's own.
-- **pfui / trade_link** (`crates/benilla-pfui/src/trade_link.rs`): the DLL maps the opener to its line through the row for the linker's race and class from the name cache; this takes the opener's first row (profession rows carry no masks).
 - **pfui / utilities** (`crates/benilla-pfui/src/utilities.lua`): `TriggerEvent` and `ProxyUtil.CreateProxyMixin` are Lua here, not C functions: the same steps and results, but each call builds the `arg` table the DLL's C versions avoid.
 - **pfui / widgets** (`crates/benilla-pfui/src/widgets.lua`): there are no intrinsic script bindings, so a `bindingType` argument is not read and every hook goes on the script GetScript and SetScript use.
 - **pfui / widgets** (`crates/benilla-pfui/src/widgets.lua`): there is no taint, so the "cannot call from a tainted context" refusal never applies.
