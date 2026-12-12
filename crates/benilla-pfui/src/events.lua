@@ -269,24 +269,10 @@ local function poller(name, check)
   end
 end
 onFrame(poller("UNIT_IN_RANGE_UPDATE", function(guid) return (UnitInRange(guid)) end))
--- Within 250 yards, measured for the player and group units (members and their pets) only;
--- every other unit is in distance, as is a unit with no position.
--- Deviation: a group member on another map reads no position here, so it counts as in distance
--- where the DLL's other-map record answers false.
-local function groupUnit(guid)
-  for i = 1, GetNumRaidMembers() do
-    if UnitGUID("raid" .. i) == guid or UnitGUID("raidpet" .. i) == guid then return true end
-  end
-  for i = 1, GetNumPartyMembers() do
-    if UnitGUID("party" .. i) == guid or UnitGUID("partypet" .. i) == guid then return true end
-  end
-  return false
-end
-onFrame(poller("UNIT_DISTANCE_CHECK_UPDATE", function(guid)
-  if guid ~= UnitGUID("player") and not groupUnit(guid) then return true end
-  local squared = UnitDistanceSquared(guid)
-  return squared < 62500
-end))
+-- Within 250 yards, measured for the player and group units (members and their pets) only; a
+-- member record on another map is out of it; every other unit is in distance, as is a unit with
+-- no position.
+onFrame(poller("UNIT_DISTANCE_CHECK_UPDATE", bridge.in_distance))
 
 ---------------------------------------------------------------------------------------------------
 -- UNIT_SPELLCAST_INTERRUPTIBLE / UNIT_SPELLCAST_NOT_INTERRUPTIBLE: the target's and the focus's
