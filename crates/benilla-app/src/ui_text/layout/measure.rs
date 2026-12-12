@@ -33,6 +33,9 @@ pub(super) struct Resolved {
     /// x offset ([`FontSpec::shadow_x`], [`shadow_px`]), as the line builder is handed both
     /// (`0x5cddb1`, `0x5c7470` @`0x5c749d`–`0x5c74f2`).
     pub(super) seed: f32,
+    /// [`FontSpec::layout_scale`], the inline textures' extra factor.
+    #[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+    pub(super) layout_scale: f32,
 }
 
 /// `n` lines' height, `n·S + (n−1)·gap` (`0x5c2070`); 0 for none.
@@ -57,6 +60,7 @@ pub(super) fn resolve(e: &mut TextEngine, font: &FontSpec) -> Resolved {
         gap: super::line_gap(font.spacing, e.dpi()),
         lead,
         seed: lead + shadow_px(font.shadow_x, e.dpi()),
+        layout_scale: font.layout_scale,
     }
 }
 
@@ -164,10 +168,13 @@ impl RowPricer for EnginePricer<'_> {
         let r = self.r;
         #[cfg(feature = "pfui")]
         {
-            let step =
-                self.e
-                    .inline
-                    .advance_char(c, r.ppem, r.bake.radius, self.inline_after_glyph);
+            let step = self.e.inline.advance_char(
+                c,
+                r.ppem,
+                r.layout_scale,
+                r.bake.radius,
+                self.inline_after_glyph,
+            );
             if step > 0.0 {
                 self.inline_w += step;
                 self.inline_after_glyph = false;
@@ -348,7 +355,7 @@ pub(crate) fn measure_text(
     let height = height
         + lines
             .iter()
-            .map(|line| e.inline.extra_height(line, r.ppem, e.dpi()))
+            .map(|line| e.inline.extra_height(line, r.ppem, r.layout_scale, e.dpi()))
             .sum::<f32>();
     (w, height)
 }
@@ -390,6 +397,7 @@ pub(crate) fn measure_wrapped_rows(
             .into_iter()
             .map(|(row, _)| row),
             r.ppem,
+            r.layout_scale,
         );
     rows.clamp(1, usize::from(u16::MAX)) as u16
 }
