@@ -142,6 +142,31 @@ pub fn set_use_spell(lua: &Lua, id: u32, spell_id: u32) {
     }
 }
 
+/// The two names `ItemSubClass.dbc` gives a cached item's subclass, as ClassicAPI's
+/// `SubClassNamed` compares them (`item/TypeInfo.cpp`): the display name ("Sword") and the long
+/// one ("One-Handed Swords", the display name where the row has none); `None` for an uncached
+/// item.
+pub fn sub_class_names(lua: &Lua, item_id: u32) -> Option<(Option<String>, Option<String>)> {
+    let model = lua.app_data_ref::<Model>()?;
+    let template = model.item_templates.get(&item_id)?;
+    Some((
+        template.sub_class_display.clone(),
+        template.item_sub_type.clone(),
+    ))
+}
+
+/// A cached item's spell slots' nonzero ids in slot order; empty for an uncached item.
+pub fn spell_ids(lua: &Lua, item_id: u32) -> Vec<u32> {
+    lua.app_data_ref::<Model>()
+        .and_then(|model| {
+            model
+                .item_templates
+                .get(&item_id)
+                .map(|t| t.spell_ids.clone())
+        })
+        .unwrap_or_default()
+}
+
 /// ClassicAPI's `GetItemSpell` lookup (`item/Spell.cpp`): the on-use (trigger 0) spell of the
 /// item an id, an `item:` string or a link names; nothing for an item without one. An uncached
 /// item answers nothing and is asked for.

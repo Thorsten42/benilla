@@ -477,11 +477,8 @@ impl Catalog {
         )?;
         // ClassicAPI's `IsDressableItem(item)` (`item/Dressable.cpp`, 4.3.4's): 1 for an item with
         // an inventory type, or a recipe whose spell (effect 0 LEARN_SPELL) teaches one whose
-        // effect 0 creates such an item; else nil. Read from the cache, so an uncached item or
-        // product is not dressable.
-        //
-        // Deviation: the recipe is tested through its first use spell, where ClassicAPI walks all
-        // five of the item's spells.
+        // effect 0 creates such an item, each of the item's five spells tested in turn; else nil.
+        // Read from the cache, so an uncached item or product is not dressable.
         let r = records.clone();
         lua.globals().set(
             "IsDressableItem",
@@ -503,21 +500,23 @@ impl Catalog {
                 if inventory_type(id)? {
                     return Ok(Some(1));
                 }
-                let (_, spell): (Value, Option<u32>) =
-                    c_item.get::<mlua::Function>("GetItemSpell")?.call(id)?;
                 let effect0 = |spell: u32| r.get(&spell).and_then(|s| s.effects.first().cloned());
-                let created = spell
-                    .and_then(effect0)
-                    .filter(|e| e.get("effect") == Some(&EFFECT_LEARN_SPELL))
-                    .and_then(|e| e.get("triggerSpell").map(|t| *t as u32))
-                    .and_then(effect0)
-                    .filter(|e| e.get("effect") == Some(&EFFECT_CREATE_ITEM))
-                    .and_then(|e| e.get("itemType").map(|t| *t as i64))
-                    .filter(|id| *id > 0);
-                Ok(match created {
-                    Some(made) if inventory_type(made)? => Some(1),
-                    _ => None,
-                })
+                let item_id = u32::try_from(id).unwrap_or(0);
+                for spell in benilla_ui::script::pfui_host::items::spell_ids(lua, item_id) {
+                    let created = effect0(spell)
+                        .filter(|e| e.get("effect") == Some(&EFFECT_LEARN_SPELL))
+                        .and_then(|e| e.get("triggerSpell").map(|t| *t as u32))
+                        .and_then(effect0)
+                        .filter(|e| e.get("effect") == Some(&EFFECT_CREATE_ITEM))
+                        .and_then(|e| e.get("itemType").map(|t| *t as i64))
+                        .filter(|id| *id > 0);
+                    if let Some(made) = created {
+                        if inventory_type(made)? {
+                            return Ok(Some(1));
+                        }
+                    }
+                }
+                Ok(None)
             })?,
         )?;
         lua.globals().set("C_Spell", api)?;
