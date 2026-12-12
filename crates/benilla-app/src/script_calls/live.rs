@@ -163,6 +163,10 @@ live_reads! {
         /// resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]
         spell_range: Option<crate::pfui::spells::SpellRangeLive<'static, 'static>>,
+        /// ClassicAPI's `C_SwingTimer.IsTargetWithinSwingRange`, evaluated at the call;
+        /// `Option`: the relations' inputs are plain resources a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        swing_range: Option<crate::target::pfui::SwingRangeLive<'static, 'static>>,
         /// ClassicAPI's `UnitInLineOfSight`, traced at the call; `Option`: the world's collision
         /// holds plain resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]
