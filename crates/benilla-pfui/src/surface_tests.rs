@@ -169,8 +169,8 @@ fn vm() -> UiScript {
     script
 }
 
-/// Names the app installs from its own modules, which this crate cannot load: each is defined
-/// in that file.
+/// Names the app installs from its own modules, which this crate cannot load, or installs only in
+/// its Turtle build (the DLL's `Turtle::Detected()` registrations): each is defined in that file.
 const APP_INSTALLED: &[(&str, &str)] = &[
     ("C_Item.GetItemSetID", "benilla-app/src/pfui/item_sets.rs"),
     (
@@ -178,6 +178,22 @@ const APP_INSTALLED: &[(&str, &str)] = &[
         "benilla-app/src/pfui/item_sets.rs",
     ),
     ("C_Item.GetItemSetInfo", "benilla-app/src/pfui/item_sets.rs"),
+    (
+        "QueryQuestsCompleted",
+        "benilla-ui/src/script/pfui_host/quests.rs",
+    ),
+    (
+        "GetQuestsCompleted",
+        "benilla-ui/src/script/pfui_host/quests.rs",
+    ),
+    (
+        "C_QuestLog.IsQuestFlaggedCompleted",
+        "benilla-ui/src/script/pfui_host/quests.rs",
+    ),
+    (
+        "C_QuestLog.GetAllCompletedQuestIDs",
+        "benilla-ui/src/script/pfui_host/quests.rs",
+    ),
 ];
 
 /// What `script` answers of `rows`, as `kind\tname`.
