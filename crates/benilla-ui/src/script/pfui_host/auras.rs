@@ -176,6 +176,13 @@ fn fire_delta(lua: &Lua, guid: u64, delta: &Delta) -> mlua::Result<()> {
             info.set(key, lua.create_sequence_from(ids.iter().copied())?)?;
         }
     }
+    // ClassicAPI's `Unit::Signal::FireValues`: the GUID listeners first, then each token.
+    super::guid_events::signal_values(
+        lua,
+        "UNIT_AURA_DELTA",
+        guid,
+        vec![Value::Table(info.clone())],
+    );
     for token in super::units::event_tokens(lua, guid) {
         let unit = Value::String(lua.create_string(token)?);
         super::fire_pfui_values(
@@ -184,7 +191,6 @@ fn fire_delta(lua: &Lua, guid: u64, delta: &Delta) -> mlua::Result<()> {
             vec![unit, Value::Table(info.clone())],
         );
     }
-    super::guid_events::signal_values(lua, "UNIT_AURA_DELTA", guid, vec![Value::Table(info)]);
     Ok(())
 }
 
@@ -306,14 +312,7 @@ pub fn set_sources(lua: &Lua, guid: u64, sources: HashMap<u8, Source>) {
         }
     }
     if changed {
-        for token in super::units::event_tokens(lua, guid) {
-            crate::script::pfui_host::fire_pfui_event(
-                lua,
-                "UNIT_AURA",
-                vec![crate::script::ScriptValue::Str(token)],
-            );
-        }
-        crate::script::pfui_host::guid_events::signal(lua, "UNIT_AURA", guid, &[]);
+        crate::script::pfui_host::fire_unit_event(lua, "UNIT_AURA", guid, Vec::new());
     }
 }
 
@@ -382,20 +381,12 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
     };
     if changed {
         // Stock PLAYER_AURAS_CHANGED deliberately ignores countdown-only refreshes.
-        let tokens = if timing_changed {
-            super::units::event_tokens(lua, guid)
+        if timing_changed {
+            crate::script::pfui_host::fire_unit_event(lua, "UNIT_AURA", guid, Vec::new());
         } else {
-            super::units::custom_tokens(lua, guid)
-        };
-        for token in tokens {
-            crate::script::pfui_host::fire_pfui_event(
-                lua,
-                "UNIT_AURA",
-                vec![crate::script::ScriptValue::Str(token)],
-            );
+            let custom = super::units::custom_tokens(lua, guid);
+            crate::script::pfui_host::fire_custom_token_walks(lua, "UNIT_AURA", guid, custom, &[]);
         }
-        // A unit no token names still reaches the frames that registered its GUID.
-        crate::script::pfui_host::guid_events::signal(lua, "UNIT_AURA", guid, &[]);
     }
     let _ = fire_delta(lua, guid, &delta);
 }

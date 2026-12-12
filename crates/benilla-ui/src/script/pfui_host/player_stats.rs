@@ -43,14 +43,7 @@ pub fn set_cast_speeds(lua: &Lua, speeds: impl IntoIterator<Item = (u64, f32)>) 
         changed
     };
     for guid in changed {
-        for token in super::units::event_tokens(lua, guid) {
-            super::fire_pfui_event(
-                lua,
-                "UNIT_SPELL_HASTE",
-                vec![crate::script::ScriptValue::Str(token)],
-            );
-        }
-        super::guid_events::signal(lua, "UNIT_SPELL_HASTE", guid, &[]);
+        super::fire_unit_event(lua, "UNIT_SPELL_HASTE", guid, Vec::new());
     }
 }
 
