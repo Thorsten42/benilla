@@ -371,7 +371,7 @@ pub(super) fn drag_move(model: &mut Model, x: f32, y: f32) -> Option<(u32, f32)>
     let fraction = slider_fraction(cursor, grab_offset, track_extent, thumb_len)?;
     let value = min + fraction * (max - min);
     let changed = match model.arena.frame_mut(slider).map(|f| &mut f.kind_state) {
-        Some(KindState::Slider(s)) => s.store_value(value),
+        Some(KindState::Slider(s)) => s.store_dragged(value),
         _ => None,
     };
     changed.map(|v| (model.frame_id(slider), v))
