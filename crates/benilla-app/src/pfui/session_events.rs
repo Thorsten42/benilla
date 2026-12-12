@@ -1,6 +1,6 @@
 //! Events for things the session reports that the stock client keeps silent: a confirmed
-//! hearthstone bind. (The raw mouse buttons are the input dispatch's,
-//! [`crate::pfui::input::global_mouse`].)
+//! hearthstone bind; and the group membership a logout forgets. (The raw mouse buttons are the
+//! input dispatch's, [`crate::pfui::input::global_mouse`].)
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -17,6 +17,10 @@ pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::PlayerBound, bound);
     app.net_handler(SessionEventKind::Disconnected, bound);
     app.net_handler(SessionEventKind::LoggedOut, bound);
+    // ClassicAPI's glue pass: a logout forgets the group membership with no event, so the first
+    // roster signal after the next login joins again (`group/Membership.cpp`).
+    app.net_handler(SessionEventKind::Disconnected, forget_group);
+    app.net_handler(SessionEventKind::LoggedOut, forget_group);
     app.add_systems(
         Update,
         feed.in_set(crate::ui_script::UiFeed)
@@ -30,6 +34,18 @@ fn bound(In(event): In<SessionEvent>, mut pending: ResMut<Bound>) {
         SessionEvent::PlayerBound { .. } => pending.0 = true,
         SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut => pending.0 = false,
         _ => (),
+    }
+}
+
+fn forget_group(In(event): In<SessionEvent>, state: Option<Res<super::SessionState>>) {
+    if !matches!(
+        event,
+        SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut
+    ) {
+        return;
+    }
+    if let Some(state) = state {
+        pfui_host::group_events::logout(&state.0);
     }
 }
 
