@@ -1098,22 +1098,8 @@ end
 C_Minimap = C_Minimap or {}
 function C_Minimap.GetViewRadius() return bridge.minimap_radius() end
 
--- ClassicAPI's monitor queries (screen/Monitor.cpp): index 1 is the primary monitor, and each
--- monitor has an index from 2 on.
--- Deviation: this client knows one monitor, with no name, and its aspect is the window's.
-function GetMonitorCount() return 2 end
--- An index is a number, truncated; nothing for GetMonitorName without one, the primary for the
--- aspect. Outside the list: no name and not primary, aspect 1.
-function GetMonitorName(index)
-  index = tonumber(index)
-  if not index then return end
-  index = trunc(index)
-  return nil, index == 1 or index == 2
-end
-function GetMonitorAspectRatio(index)
-  index = tonumber(index) and trunc(tonumber(index)) or 1
-  if index ~= 1 and index ~= 2 then return 1 end
-  local w, h = GetScreenWidth(), GetScreenHeight()
-  if not w or not h or h == 0 then return 1 end
-  return w / h
-end
+-- ClassicAPI's monitor queries (screen/Monitor.cpp), built from the host's monitors at each
+-- call: index 1 is the primary monitor's copy, each monitor has an index from 2 on.
+function GetMonitorCount() return bridge.monitor_count() end
+function GetMonitorName(index) return bridge.monitor_name(index) end
+function GetMonitorAspectRatio(index) return bridge.monitor_aspect_ratio(index) end
