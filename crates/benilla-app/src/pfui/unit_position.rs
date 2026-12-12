@@ -10,7 +10,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_ui::script::pfui_host::unit_position::{
-    CurrentMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitPositionQuery,
+    ActiveMoverQuery, CurrentMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery,
+    UnitPositionQuery,
 };
 
 #[derive(SystemParam)]
@@ -18,6 +19,8 @@ pub(crate) struct UnitPositionLive<'w, 's> {
     index: Option<Res<'w, crate::net::GuidIndex>>,
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     me: Query<'w, 's, Entity, With<crate::net::SelfPlayer>>,
+    /// The active mover (`0xc4da98`), none while control is lost.
+    movers: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
     player: Option<Res<'w, crate::player::Player>>,
     transforms: bevy::transform::helper::TransformHelper<'w, 's>,
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
@@ -81,6 +84,7 @@ impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &UnitPositionQuery| Some(self.position(q.0)))
             || ask.answer(|q: &UnitCombatReachQuery| Some(self.combat_reach(q.0)))
+            || ask.answer(|_: &ActiveMoverQuery| Some(self.movers.iter().next().map(|g| g.0)))
             || ask.answer(|_: &PlayerFacingQuery| {
                 // The facing is the wire orientation itself (`net::motion::wire_yaw`).
                 Some(self.player.as_deref().map(|p| p.facing()))
