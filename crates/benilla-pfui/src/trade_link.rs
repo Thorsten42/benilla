@@ -438,6 +438,7 @@ mod tests {
             name: name.into(),
             rank: String::new(),
             icon: None,
+            created_item: 0,
             dispel: 0,
             attributes: 0,
             reagents: Vec::new(),
