@@ -293,17 +293,31 @@ pub(crate) fn combat_text_args(
 /// row, `"npc"`, `"mouseover"`, so stock `PetFrame.lua:50-53` hears its pet's hits. The chat drain
 /// calls it at the event's place in its queue.
 pub(crate) fn fire_unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) {
-    for token in script.unit_tokens_of(ev.guid) {
-        script.fire_event(
-            "UNIT_COMBAT",
-            vec![
-                ScriptValue::Str(token),
-                ScriptValue::Str(ev.action.to_string()),
-                ScriptValue::Str(ev.flags.to_string()),
-                ScriptValue::Int(i64::from(ev.amount)),
-                ScriptValue::Int(i64::from(ev.school)),
-            ],
-        );
+    // A ClassicAPI client's GUID listeners take it with the first token's walk alone.
+    for (i, token) in script.unit_tokens_of(ev.guid).into_iter().enumerate() {
+        if i == 0 {
+            script.fire_event(
+                "UNIT_COMBAT",
+                vec![
+                    ScriptValue::Str(token),
+                    ScriptValue::Str(ev.action.to_string()),
+                    ScriptValue::Str(ev.flags.to_string()),
+                    ScriptValue::Int(i64::from(ev.amount)),
+                    ScriptValue::Int(i64::from(ev.school)),
+                ],
+            );
+        } else {
+            script.fire_event_again_for_unit(
+                "UNIT_COMBAT",
+                vec![
+                    ScriptValue::Str(token),
+                    ScriptValue::Str(ev.action.to_string()),
+                    ScriptValue::Str(ev.flags.to_string()),
+                    ScriptValue::Int(i64::from(ev.amount)),
+                    ScriptValue::Int(i64::from(ev.school)),
+                ],
+            );
+        }
     }
 }
 
