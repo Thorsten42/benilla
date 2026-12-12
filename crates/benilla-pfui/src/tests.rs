@@ -2241,7 +2241,8 @@ fn gossip_info_lists_the_window_and_selects_by_id() {
 }
 
 /// pfUI's mirror bars read the value at the call (`mirrortimers.lua:11`): a draining breath bar
-/// counts down from its start by its scale, a paused one holds, a stop empties the slot.
+/// counts down from its start by its scale on the clock read at the call, a paused one holds, a
+/// stop empties the slot, and leaving the world empties every slot before its handlers run.
 #[test]
 fn mirror_timer_progress_runs_from_the_start_by_its_scale() {
     use benilla_ui::script::pfui_host::mirror_timers::{self, MirrorTimerStart};
@@ -2256,7 +2257,6 @@ fn mirror_timer_progress_runs_from_the_start_by_its_scale() {
             assert(not pcall(GetMirrorTimerProgress))
         "#)
         .unwrap();
-    script.set_now(10.0);
     let breath = MirrorTimerStart {
         kind: 1,
         value: 60_000,
@@ -2267,10 +2267,11 @@ fn mirror_timer_progress_runs_from_the_start_by_its_scale() {
         label: "Breath",
     };
     mirror_timers::start(script.lua(), breath);
-    script.set_now(12.5);
+    std::thread::sleep(std::time::Duration::from_millis(20));
     script
         .run(r#"
-            assert(GetMirrorTimerProgress('breath')==57500)
+            local p = GetMirrorTimerProgress('breath')
+            assert(p <= 59980 and p > 50000, p)
             local name,value,max,scale,paused,label=GetMirrorTimerInfo('2')
             assert(name=='BREATH' and value==60000 and max==60000 and scale==-1 and paused==0 and label=='Breath')
         "#)
@@ -2287,7 +2288,7 @@ fn mirror_timer_progress_runs_from_the_start_by_its_scale() {
             label: "Breath",
         },
     );
-    script.set_now(20.0);
+    std::thread::sleep(std::time::Duration::from_millis(20));
     script
         .run("assert(GetMirrorTimerProgress('BREATH')==30000)")
         .unwrap();
@@ -2296,6 +2297,18 @@ fn mirror_timer_progress_runs_from_the_start_by_its_scale() {
     script
         .run("assert(GetMirrorTimerProgress('BREATH')==0 and GetMirrorTimerInfo(2)=='UNKNOWN')")
         .unwrap();
+    mirror_timers::start(script.lua(), breath);
+    script
+        .run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('PLAYER_LEAVING_WORLD')
+             f:SetScript('OnEvent', function() SEEN_BREATH = GetMirrorTimerInfo(2) end)",
+        )
+        .unwrap();
+    script.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
+    script
+        .run("assert(SEEN_BREATH=='UNKNOWN' and GetMirrorTimerProgress('BREATH')==0)")
+        .unwrap();
+    assert!(script.take_errors().is_empty());
 }
 
 #[test]
