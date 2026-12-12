@@ -5,18 +5,13 @@
 //! A GUID registration is kept apart from the frame's event registrations: `RegisterEvent`,
 //! `RegisterUnitEvent`, `UnregisterEvent` and `IsEventRegistered` never see it, and the event walk
 //! does not reach it. Each unit event for a unit goes to the frames that registered its GUID once,
-//! with `arg1` the GUID ([`signal`]): the walk hands its token's unit over after its own listeners
-//! ([`crate::script::tick::fire_event_into`]), and the layer's feeds signal the units no token
-//! names (auras, powers, visibility). A unit with two tokens fires its event once per token, so a
-//! GUID's listeners take one delivery of an event with one payload per frame: two events of a
-//! name that differ in their arguments (two `UNIT_COMBAT` hits) both arrive.
+//! with `arg1` the GUID ([`signal`]), once per fan-out and ahead of the tokens, as ClassicAPI's
+//! `Unit::Signal` fires: the walk of a fan-out's first token hands its unit over before its own
+//! listeners ([`crate::script::tick::fire_event_walk`]), its later tokens' walks hand nothing,
+//! and a unit no token names is signalled alone (the layer's feeds: auras, powers, visibility).
 //! `UnregisterAllEvents` drops the frame's GUID registrations too.
-//!
-//! Deviation: the DLL's `Unit::Signal` fires a unit's event to the GUID listeners once and then
-//! to each token, where the walk here hands the unit over once per token and the copies are
-//! dropped by their payload, so two events of one frame alike in every argument arrive once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 
@@ -31,32 +26,6 @@ struct GuidEvents {
     /// The fire-time index, `g_byGuid`: each GUID's listeners (frame and event) in the order
     /// they started listening; a changed registration keeps the GUIDs it still names in place.
     listeners: Vec<(u64, FrameHandle, String)>,
-    /// The `GetTime()` frame [`Self::delivered`] belongs to.
-    delivered_at: f64,
-    /// The events that went out this frame: the name, the GUID and the payload's key.
-    delivered: HashSet<(String, u64, String)>,
-}
-
-/// A payload's key for the frame's delivered set: a scalar by its value, anything else by its
-/// identity.
-fn payload_key(rest: &[Value]) -> String {
-    let mut key = String::new();
-    for value in rest {
-        match value {
-            Value::Nil => key.push('n'),
-            Value::Boolean(b) => key.push(if *b { 't' } else { 'f' }),
-            Value::Integer(i) => key.push_str(&format!("#{}", *i as f64)),
-            Value::Number(n) => key.push_str(&format!("#{n}")),
-            Value::String(s) => {
-                let bytes = s.as_bytes();
-                key.push_str(&format!("s{}:", bytes.len()));
-                key.push_str(&String::from_utf8_lossy(&bytes));
-            }
-            other => key.push_str(&format!("p{:p}", other.to_pointer())),
-        }
-        key.push('\u{1f}');
-    }
-    key
 }
 
 /// ClassicAPI's unit-event list (`frame/UnitEvent.cpp`'s `kUnitEvents`): 3.80.2's set, the 1.12
@@ -307,8 +276,8 @@ pub(crate) fn watched(lua: &Lua) -> Vec<u64> {
     guids
 }
 
-/// The unit event `event` for `guid`, to the frames that registered the GUID: once per frame of
-/// the clock, `arg1` the GUID and `rest` after it. `event` is set around the calls as a walk sets
+/// The unit event `event` for `guid`, to the frames that registered the GUID: `arg1` the GUID and
+/// `rest` after it. `event` is set around the calls as a walk sets
 /// it.
 pub(crate) fn signal(lua: &Lua, event: &str, guid: u64, rest: &[ScriptValue]) {
     let rest: Vec<Value> = rest
@@ -320,9 +289,8 @@ pub(crate) fn signal(lua: &Lua, event: &str, guid: u64, rest: &[ScriptValue]) {
 
 /// [`signal`] with a payload a [`ScriptValue`] cannot carry (a table).
 pub(crate) fn signal_values(lua: &Lua, event: &str, guid: u64, rest: Vec<Value>) {
-    let now = crate::script::clock::now(lua);
     let frames: Vec<FrameHandle> = {
-        let Some(mut state) = lua.app_data_mut::<GuidEvents>() else {
+        let Some(state) = lua.app_data_ref::<GuidEvents>() else {
             return;
         };
         let frames: Vec<FrameHandle> = state
@@ -332,16 +300,6 @@ pub(crate) fn signal_values(lua: &Lua, event: &str, guid: u64, rest: Vec<Value>)
             .map(|(_, frame, _)| *frame)
             .collect();
         if frames.is_empty() {
-            return;
-        }
-        if state.delivered_at != now {
-            state.delivered_at = now;
-            state.delivered.clear();
-        }
-        if !state
-            .delivered
-            .insert((event.to_string(), guid, payload_key(&rest)))
-        {
             return;
         }
         frames
