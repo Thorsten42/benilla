@@ -721,6 +721,16 @@ function fontstring:SetMaxLines(n)
   textEngine.setMaxLines(self, n and n > 0 and math.floor(n) or 0)
 end
 function fontstring:GetMaxLines() return textEngine.maxLines(self) end
+-- `SetWordWrap([wrap])` / `CanWordWrap()` (`fontstring/WordWrap.cpp`): nil or none is on; the
+-- getter answers 1 or nil.
+-- Deviation: kept, not applied: the text still wraps in its width (D7).
+function fontstring:SetWordWrap(wrap)
+  flags(self).noWordWrap = (wrap == false) or nil
+end
+function fontstring:CanWordWrap()
+  if flags(self).noWordWrap then return nil end
+  return 1
+end
 -- `SetTextToFit([text])`: SetText, then the width set to the unbounded width.
 function fontstring:SetTextToFit(...)
   self:SetText(unpack(arg, 1, arg.n))

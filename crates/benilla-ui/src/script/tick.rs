@@ -331,11 +331,18 @@ pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, gu
     };
     let model_mut = || lua.app_data_mut::<Model>().expect("model app_data set");
     let mut at = {
-        let model = model_mut();
-        model
+        #[cfg_attr(not(feature = "pfui"), allow(unused_mut))]
+        let mut model = model_mut();
+        let at = model
             .event_to_frames
             .get(event)
-            .and_then(|l| l.first().copied())
+            .and_then(|l| l.first().copied());
+        // ClassicAPI's `GetEventCPUUsage` counts each signal that reaches a frame.
+        #[cfg(feature = "pfui")]
+        if at.is_some() {
+            super::pfui_host::profile::count_signal(&mut model);
+        }
+        at
     };
     // The unit's GUID listeners take the event ahead of the walk's own, once per fan-out
     // ([`guid_events`]); a walk with only those still runs.

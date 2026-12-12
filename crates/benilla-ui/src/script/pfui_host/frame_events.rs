@@ -19,10 +19,17 @@ pub(crate) fn fire(lua: &Lua, event: &str, frame: Table) {
 fn walk(lua: &Lua, event: &str, frame: Table) {
     crate::script::origin::check(event, Some(lua));
     let model_mut = || lua.app_data_mut::<Model>().expect("model");
-    let mut at = model_mut()
-        .event_to_frames
-        .get(event)
-        .and_then(|l| l.first().copied());
+    let mut at = {
+        let mut model = model_mut();
+        let at = model
+            .event_to_frames
+            .get(event)
+            .and_then(|l| l.first().copied());
+        if at.is_some() {
+            crate::script::pfui_host::profile::count_signal(&mut model);
+        }
+        at
+    };
     if at.is_none() {
         return;
     }
