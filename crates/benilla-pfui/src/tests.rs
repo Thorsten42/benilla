@@ -290,17 +290,17 @@ fn inventory_events_coalesce_bags_and_compare_equipment_guids_after_bulk_sync() 
     items::observe_equipment_guids(script.lua(), worn(0));
     items::dispatch_inventory_events(script.lua());
     script.run("assert(#equipmentEvents==2 and equipmentEvents[2][1]==16 and equipmentEvents[2][2]==false)").unwrap();
-    // A paced multi-merge must not start pfUI's placement phase on its first partial ACK.
+    // A running sort does not hold the bag event: each answered move closes its own frame's
+    // batch, as the DLL's `BAG_UPDATE_DELAYED` follows every container change.
     items::set_bag_busy(script.lua(), true);
     script.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]);
     items::dispatch_inventory_events(script.lua());
     script.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]);
     items::dispatch_inventory_events(script.lua());
-    script.run("assert(bagEvents==1)").unwrap();
+    script.run("assert(bagEvents==3)").unwrap();
     items::set_bag_busy(script.lua(), false);
     items::dispatch_inventory_events(script.lua());
-    items::dispatch_inventory_events(script.lua());
-    script.run("assert(bagEvents==2)").unwrap();
+    script.run("assert(bagEvents==3)").unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
@@ -4296,6 +4296,8 @@ fn string_icon_macros_use_the_stock_table_and_persistence_edges() {
         assert(stockIcon=='Interface\\Icons\\Spell_Nature_Heal')
         -- The table is kept sorted by name, as 1.12.1's is, so each answer is its sorted place.
         for i=3,18 do assert(type(C_Macro.CreateMacro('Full'..i, nil, nil))=='number') end
+        -- A create with no icon string stores no icon.
+        assert(select(2, GetMacroInfo(GetMacroIndexByName('Full3')))==nil)
         assert(C_Macro.CreateMacro('Overflow', nil, nil)==nil)
     "#,
         )
@@ -4618,12 +4620,17 @@ fn social_records_notes_and_silent_who_queries_use_real_state() {
         script.take_script_calls(),
         vec![ScriptCall::Social(SocialCall::Who(b"n-Alice".to_vec()))]
     );
-    // Pending until the answer's walk ran, then the routing flag is put back.
+    // Pending until the server's answer was handled, then the routing flag is put back; a
+    // `SortWho`'s walk is no answer.
     script.set_now(5.0);
     script
         .run("assert(C_FriendList.IsWhoQueryPending())")
         .unwrap();
     script.fire_event("WHO_LIST_UPDATE", vec![]);
+    script
+        .run("assert(C_FriendList.IsWhoQueryPending())")
+        .unwrap();
+    benilla_ui::script::pfui_host::social::who_answered(script.lua());
     assert!(!script.who_to_ui());
     script.run("assert(not C_FriendList.IsWhoQueryPending() and C_FriendList.SendWhoQueryByName('Bob'))").unwrap();
     let saved = script.saved_variables_bytes();
@@ -5335,7 +5342,7 @@ fn modern_aura_cancel_sends_without_the_cancelable_gate() {
     use benilla_ui::script::{pfui_host::auras, AuraState};
     let mut script = extended();
     script.run("C_Spell={}").unwrap();
-    auras::install_spell_cancel(script.lua()).unwrap();
+    auras::install_spell_cancel(script.lua(), |id| id != 0 && id < 6).unwrap();
     script.set_player_auras(vec![
         AuraState {
             spell_id: 1,
@@ -5365,8 +5372,9 @@ fn modern_aura_cancel_sends_without_the_cancelable_gate() {
     script
         .run("for id=1,5 do C_Spell.CancelSpellByID(id) end C_Spell.CancelSpellByID('6.7') C_Spell.CancelSpellByID('x') C_Spell.CancelSpellByID(0)")
         .unwrap();
-    // spell/Cancel.cpp: CMSG_CANCEL_AURA for any id, the server refuses what it will not cancel.
-    assert_eq!(script.take_cancel_aura_requests(), vec![1, 2, 3, 4, 5, 6]);
+    // spell/Cancel.cpp: CMSG_CANCEL_AURA for any id with a Spell.dbc row (here 1-5), the server
+    // refuses what it will not cancel; 6 has none.
+    assert_eq!(script.take_cancel_aura_requests(), vec![1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -6330,13 +6338,16 @@ fn bag_operations_use_the_paced_queue_and_openables_follow_instance_locks() {
         .unwrap();
     assert_eq!(
         benilla_ui::script::pfui_host::items::take_bag_moves(script.lua()),
-        [ContainerMove {
-            src_bag: 0,
-            src_slot: 1,
-            dst_bag: 0,
-            dst_slot: 2,
-            count: Some(2)
-        }]
+        [(
+            ContainerMove {
+                src_bag: 0,
+                src_slot: 1,
+                dst_bag: 0,
+                dst_slot: 2,
+                count: Some(2)
+            },
+            false
+        )]
     );
     bag.slots.get_mut(&1).unwrap().flags = 4;
     let locked = bag.slots.get(&1).unwrap().guid;

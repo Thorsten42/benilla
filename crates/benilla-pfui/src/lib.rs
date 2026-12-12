@@ -316,6 +316,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 .map_or((None, None), |(id, icon)| (Some(id), icon)))
         })?,
     )?;
+    // `row_item_id(getter, a, b)`: the item ID of the row the stock link getter `getter` reads,
+    // nil for a row with no item.
+    globals.set(
+        "row_item_id",
+        lua.create_function(|lua, (getter, a, b): (String, Value, Value)| {
+            benilla_ui::script::pfui_host::item_ids::row_item_id(lua, &getter, a, b)
+        })?,
+    )?;
     lua.load(include_str!("globals.lua"))
         .set_name("@benilla-pfui/globals.lua")
         .call::<()>(globals.clone())?;
@@ -692,6 +700,24 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     })?,
                 )?;
                 host.set(
+                    "clamp_insets",
+                    lua.create_function(
+                        |lua, (frame, l, r, t, b): (mlua::Table, f32, f32, f32, f32)| {
+                            benilla_ui::script::pfui_host::set_clamp_insets(
+                                lua,
+                                &frame,
+                                [l, r, t, b],
+                            )
+                        },
+                    )?,
+                )?;
+                host.set(
+                    "dont_save_position",
+                    lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
+                        benilla_ui::script::pfui_host::set_dont_save_position(lua, &frame, on)
+                    })?,
+                )?;
+                host.set(
                     "dressup_worn",
                     lua.create_function(|lua, ()| {
                         benilla_ui::script::pfui_host::dressup_slots::worn(lua)
@@ -712,6 +738,18 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::editbox_arrows::ARROW_PRESSED,
         arrow_pressed,
+    )?;
+    tables.set(
+        "anim_watch",
+        lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
+            benilla_ui::script::pfui_host::anim_steps::watch(lua, &frame, on)
+        })?,
+    )?;
+    tables.set(
+        "anim_step",
+        lua.create_function(|lua, step: mlua::Function| {
+            benilla_ui::script::pfui_host::anim_steps::set_step(lua, step)
+        })?,
     )?;
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
@@ -809,7 +847,9 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.social_bridge")?)?;
     lua.load(include_str!("autocomplete.lua"))
         .set_name("@benilla-pfui/autocomplete.lua")
-        .exec()?;
+        .call::<()>(lua.create_function(|lua, ()| {
+            benilla_ui::script::pfui_host::autocomplete::lists(lua)
+        })?)?;
     lua.load(include_str!("bagsort.lua"))
         .set_name("@benilla-pfui/bagsort.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>(

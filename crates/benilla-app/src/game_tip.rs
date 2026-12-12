@@ -211,6 +211,7 @@ pub(crate) fn tip_glyphs(
         alpha_gradient: None,
         non_space_wrap: false,
         max_lines: 0,
+        layout_scale: 1.0,
     };
     let justify = Justify {
         h: JustifyH::Left,

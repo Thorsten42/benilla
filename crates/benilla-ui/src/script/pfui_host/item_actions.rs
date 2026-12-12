@@ -157,9 +157,10 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
                         unit,
                         place_ground: true,
                     },
-                    // Deviation: no target uses the item with the stock bag click's cast context
-                    // (the selection); the DLL hands `0x5d8d00` a zero GUID, and the host's use
-                    // path has no context for that.
+                    // No target: `0x5d8d00` with a zero GUID, as the DLL calls it. The host's use
+                    // keeps the selection as the arm's candidate, never passed as the guid (the
+                    // stock bag click passes it, `0x4fa163`), so the arm reads the selection where
+                    // it reaches it (`0x6e539f`), as it does for a zero guid.
                     (None, None) => ClickAction::Item { guid, target: None },
                 }),
             )?;

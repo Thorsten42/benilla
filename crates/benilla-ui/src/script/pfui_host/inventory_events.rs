@@ -74,11 +74,7 @@ pub(super) fn dispatch(lua: &Lua) {
             }
         }
         state.owner = owner;
-        // Deviation: a pending BAG_UPDATE_DELAYED is held while the layer's bag worker still
-        // paces queued moves (`C_Container` sorts and moves run one server round trip at a time
-        // here, where the DLL's engine calls finish inside the call), so pfUI's placement phase
-        // does not start on the first partial acknowledgement.
-        let bags = !state.bag_busy && std::mem::take(&mut state.bags);
+        let bags = std::mem::take(&mut state.bags);
         (bags, changed)
     };
     // `hasCurrent` is a real bool (`FireIdSuccess`).
