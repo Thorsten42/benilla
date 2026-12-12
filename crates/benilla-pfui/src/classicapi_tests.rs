@@ -4234,6 +4234,7 @@ fn shown_icons_follow_the_placeholder_and_the_weapon() {
         school: 0,
         mechanic: 0,
         prevention_type: 0,
+        enchant_target: None,
     };
     records.insert(6603, spell("Interface\\Icons\\Attack", 0));
     records.insert(2337, spell(temp, 201));
