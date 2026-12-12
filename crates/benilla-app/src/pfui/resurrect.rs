@@ -1,11 +1,12 @@
 //! Feed `UnitHasIncomingResurrection` ([`benilla_pfui::resurrect`]) from the casts the session
 //! shows, as ClassicAPI's `unit/IncomingResurrection.cpp` keeps them: a spell with a resurrection
 //! effect cast at a unit or a released player's corpse begins at its start and ends at its go or
-//! its failure (the same spell), one cast per caster; each begin and end signals the unit (the
-//! corpse's owner), and a cast whose caster left view ends.
-//! Deviation: a cast also ends half a second past its cast time. ClassicAPI ends an interrupted
-//! one at the caster's `ClearCastingSpell` (Turtle sends observers no failure packet), which this
-//! client does not see.
+//! its failure (the same spell), or when the caster's precast that held it ends (`0x60d040`,
+//! ClassicAPI's `ClearCastingSpell`: Turtle sends observers no failure packet on an interrupt),
+//! one cast per caster; each begin and end signals the unit (the corpse's owner), and a cast
+//! whose caster left view ends.
+//! Deviation: a cast whose caster's precast never held its spell also ends half a second past
+//! its cast time, where ClassicAPI's lasts until its go or failure.
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -26,6 +27,8 @@ struct Cast {
     unit: u64,
     spell: u32,
     lapses: f64,
+    /// The caster's precast was seen holding the spell, so its end ends the cast.
+    held: bool,
 }
 
 #[derive(Resource, Default)]
@@ -63,6 +66,8 @@ fn feed(
     time: Res<Time>,
     objects: crate::net::Objects,
     spells: Option<Res<crate::ui_action::Spells>>,
+    index: Option<Res<crate::net::GuidIndex>>,
+    precasts: Query<&crate::creature_anim::Precast>,
     mut casts: Local<crate::ui_script::VmMemo<Vec<Cast>>>,
 ) {
     let Some(script) = script else {
@@ -120,6 +125,7 @@ fn feed(
                     unit,
                     spell: spell_id,
                     lapses,
+                    held: false,
                 });
                 signals.push(unit);
             }
@@ -138,9 +144,17 @@ fn feed(
             _ => {}
         }
     }
-    // The world tick's sweep: a caster no longer in view, or (the deviation) a lapsed cast.
-    casts.retain(|c| {
-        let keep = c.lapses > now && objects.object(c.caster).is_some();
+    // The precast end, then the world tick's sweep: a caster no longer in view, or (the
+    // deviation) a lapsed cast.
+    let precast = |guid: u64| {
+        let entity = *index.as_deref()?.0.get(&guid)?;
+        precasts.get(entity).ok().map(|p| p.spell_id)
+    };
+    casts.retain_mut(|c| {
+        let holds = precast(c.caster) == Some(c.spell);
+        let cleared = c.held && !holds;
+        c.held |= holds;
+        let keep = !cleared && (c.held || c.lapses > now) && objects.object(c.caster).is_some();
         if !keep {
             signals.push(c.unit);
         }
@@ -149,5 +163,93 @@ fn feed(
     benilla_pfui::resurrect::set(lua, casts.iter().map(|c| c.unit));
     for unit in signals {
         benilla_pfui::resurrect::changed(lua, unit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::creature_anim::Precast;
+
+    const CASTER: u64 = 0x50;
+    const DEAD: u64 = 0x60;
+    const RESURRECTION: u32 = 2006;
+
+    /// A resurrection ends when its caster's precast that held it ends (`0x60d040`), with no go
+    /// or failure packet, as an interrupt on Turtle; until then it stays past its cast time.
+    #[test]
+    fn a_resurrection_ends_at_its_casters_precast_end() {
+        let (mut app, _commands) = crate::pfui::test_support::fixture();
+        app.init_resource::<Events>();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                RESURRECTION,
+                benilla_formats::SpellDisplay {
+                    effects: [113, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        app.insert_resource(spells);
+        let world = app.world_mut();
+        for guid in [CASTER, DEAD] {
+            let entity = world
+                .spawn((
+                    crate::net::Guid(guid),
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                        2, 0x9,
+                    )])),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(guid, entity);
+        }
+        world
+            .non_send_resource_mut::<UiScript>()
+            .set_unit_guids(&benilla_ui::script::UnitGuids {
+                player: crate::pfui::test_support::ME,
+                target: DEAD,
+                ..Default::default()
+            });
+        let feed = world.register_system(feed);
+        let incoming = |app: &mut App| {
+            app.world_mut().run_system(feed).unwrap();
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<bool>("return UnitHasIncomingResurrection('target')")
+                .unwrap()
+        };
+        app.world_mut()
+            .resource_mut::<Events>()
+            .0
+            .push(SessionEvent::SpellStart {
+                caster: CASTER,
+                spell_id: RESURRECTION,
+                cast_flags: 0,
+                cast_time_ms: 0,
+                target: Some(DEAD),
+                ammo_display_id: None,
+            });
+        let caster = app.world().resource::<crate::net::GuidIndex>().0[&CASTER];
+        app.world_mut().entity_mut(caster).insert(Precast {
+            spell_id: RESURRECTION,
+            busy: true,
+        });
+        assert!(incoming(&mut app));
+        // Past its cast time (0 ms plus the grace), held by the precast.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(1));
+        assert!(
+            incoming(&mut app),
+            "the precast holds it past its cast time"
+        );
+        app.world_mut().entity_mut(caster).remove::<Precast>();
+        assert!(!incoming(&mut app), "the precast's end ends it");
     }
 }
