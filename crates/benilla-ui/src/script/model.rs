@@ -109,6 +109,13 @@ pub(crate) struct Model {
     pub(crate) addons: Vec<super::addon::AddOnInfo>,
     /// The Lua index space into `addons`, a title-sorted, hidden-filtered list (`0x51da70`).
     pub(crate) addon_index: Vec<usize>,
+    /// The rows inside their own load call, innermost last (ClassicAPI's `AddOns::LoadState`).
+    #[cfg(feature = "pfui")]
+    pub(crate) addons_loading: Vec<usize>,
+    /// The extension CVars whose change callback clamps an integer, by lower-cased name: the
+    /// inclusive range ([`super::cvars::clamp_extension_cvar`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_clamps: HashMap<String, (i64, i64)>,
     /// The `SMSG_ADDON_INFO` records, `None` until the reply arrives, and until then
     /// `GetNumAddOns()` is 0, as in the reference (`[0xbe1b90]`, reset at `0x51fad1`). Kept so a
     /// registry seated after it (world entry's) takes the same state.
@@ -1350,6 +1357,10 @@ impl Model {
             vm: super::glue::VmKind::InGame,
             session: 0,
             addons: Vec::new(),
+            #[cfg(feature = "pfui")]
+            addons_loading: Vec::new(),
+            #[cfg(feature = "pfui")]
+            cvar_clamps: HashMap::new(),
             addon_index: Vec::new(),
             addon_reply: None,
             addon_enable: Default::default(),
