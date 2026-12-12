@@ -20,11 +20,8 @@ pub(super) fn install(lua: &Lua, records: Rc<BTreeMap<u32, Spell>>) -> mlua::Res
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&spell.name)?),
                 Value::String(lua.create_string(&spell.rank)?),
-                // Deviation: the DLL returns the display icon (Attack's and an auto-repeat spell's
-                // weapon, a placeholder recipe's product); this is the spell's own.
-                spell
-                    .icon
-                    .as_ref()
+                // The display icon (`DisplayIconPath`).
+                super::display_icon(lua, id, spell)
                     .map(|icon| lua.create_string(icon))
                     .transpose()?
                     .map_or(Value::Nil, Value::String),
