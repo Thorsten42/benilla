@@ -23,7 +23,7 @@ mod loot;
 pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
-mod quests;
+pub(crate) mod quests;
 mod resurrect;
 mod session_events;
 mod social;
@@ -90,6 +90,10 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
     map_names.install(lua).map_err(|e| e.to_string())?;
     icons::prepare(script)?;
     item_sets::install(lua).map_err(|e| e.to_string())?;
+    // ClassicAPI registers the completed-quest functions on a Turtle client alone.
+    if cfg!(feature = "pfui-turtle") {
+        benilla_ui::script::pfui_host::quests::install_completed(lua).map_err(|e| e.to_string())?;
+    }
     benilla_pfui::install_class_names(
         script,
         creatures
