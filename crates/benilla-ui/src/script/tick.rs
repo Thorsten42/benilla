@@ -338,7 +338,11 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     let after = super::pfui_host::has_after_walk(lua, event);
     #[cfg(not(feature = "pfui"))]
     let after = false;
-    if at.is_none() && guid_unit.is_none() && !callbacks && !after {
+    #[cfg(feature = "pfui")]
+    let before = super::pfui_host::has_before_walk(lua, event);
+    #[cfg(not(feature = "pfui"))]
+    let before = false;
+    if at.is_none() && guid_unit.is_none() && !callbacks && !after && !before {
         // A chat line nobody hears still takes its line id.
         #[cfg(feature = "pfui")]
         super::pfui_host::chat_event::next_line(lua, event, &args);
@@ -358,6 +362,13 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     // A ClassicAPI client's `GetCurrentChatEvent` answers this event while its handlers run.
     #[cfg(feature = "pfui")]
     let _chat = super::pfui_host::chat_event::enter(lua, event, &args);
+    // A ClassicAPI client's pass ahead of this walk ([`super::pfui_host::set_before_walk`]).
+    #[cfg(feature = "pfui")]
+    if before {
+        super::pfui_host::before_walk(lua, event);
+    }
+    #[cfg(not(feature = "pfui"))]
+    let _ = before;
     let globals = lua.globals();
     let saved = globals.get::<mlua::Value>("event").ok();
     if let Ok(name) = lua.create_string(event) {
