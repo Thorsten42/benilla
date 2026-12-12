@@ -7,6 +7,7 @@
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
 pub mod addons;
+pub mod anim_steps;
 pub mod area_loot;
 pub mod attention;
 pub mod attributes;
@@ -20,6 +21,7 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
     format!("bad argument #{slot} to `{function}' ({message})")
 }
 pub mod auras;
+pub mod autocomplete;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 mod bubbles;
 pub mod casts;
@@ -40,6 +42,7 @@ pub(crate) mod guid_events;
 pub mod inline_texture;
 pub(crate) mod interact;
 pub mod interrupts;
+pub mod item_ids;
 pub mod item_search;
 pub mod items;
 pub mod line_of_sight;
@@ -569,6 +572,35 @@ pub fn minimap_radius(lua: &Lua) -> f32 {
 /// rounds onto its step.
 pub fn set_obey_step_on_drag(lua: &Lua, slider: &Table, obey: bool) -> mlua::Result<()> {
     super::slider::with_slider(lua, slider, |s| s.obey_step_on_drag = obey)
+}
+
+/// ClassicAPI's `frame:SetClampRectInsets(left, right, top, bottom)` (`frame/ClampRectInsets.cpp`):
+/// the insets the screen clamp grows the frame's rect by, in the frame's units; all zero clears
+/// them. The frame's layout is invalidated, as a clamp change does (`0x768cc0`).
+pub fn set_clamp_insets(
+    lua: &Lua,
+    frame: &Table,
+    [left, right, top, bottom]: [f32; 4],
+) -> mlua::Result<()> {
+    let h = super::object::frame_handle_of(lua, frame)?;
+    let mut model = lua.app_data_mut::<super::Model>().expect("model");
+    let insets = [bottom, left, top, right].map(crate::screencoord::Len::Script);
+    model.layout_inputs.entry(h).or_default().clamp_insets = insets;
+    model.invalidate_frame(h, true);
+    Ok(())
+}
+
+/// ClassicAPI's `frame:SetDontSavePosition([dontSave])` (`frame/DontSavePosition.cpp`): the
+/// layout-cache writer skips a frame that has it; the reader still applies a row already saved.
+pub fn set_dont_save_position(lua: &Lua, frame: &Table, on: bool) -> mlua::Result<()> {
+    let h = super::object::frame_handle_of(lua, frame)?;
+    let mut model = lua.app_data_mut::<super::Model>().expect("model");
+    if on {
+        model.dont_save_position.insert(h);
+    } else {
+        model.dont_save_position.remove(&h);
+    }
+    Ok(())
 }
 
 pub(crate) fn installed(lua: &Lua) -> mlua::Result<bool> {
