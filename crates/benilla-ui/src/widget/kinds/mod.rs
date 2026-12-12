@@ -1434,6 +1434,16 @@ impl StatusBarState {
         self.set_value(self.value)
     }
 
+    /// ClassicAPI's timer end (`frame/MinMaxChanged.cpp`): the range stored as
+    /// [`Self::set_min_max`] stores it but with no value held, so nothing re-applies one and no
+    /// `OnValueChanged` runs; `GetValue` then reads the minimum.
+    #[cfg(feature = "pfui")]
+    pub fn end_timer(&mut self, min: f32, max: f32) {
+        self.has_value = false;
+        let _ = self.set_min_max(min, max);
+        self.value = self.min;
+    }
+
     /// `CSimpleStatusBar::SetValue` (`0x7832d0`), op for op: nothing without a range
     /// (`0x7832dc`); the value raised to `min` (`0x7832e8`), then lowered to `max` when `max` is
     /// below that (`0x783303`); with a value held, an equal one returns (`0x783342`; NaN is never
