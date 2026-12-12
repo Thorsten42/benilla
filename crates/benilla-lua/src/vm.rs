@@ -239,6 +239,8 @@ pub struct Vm {
     abort: Option<Rc<[u8]>>,
     /// Time charged to each chunk while profiling (`set_profiling`).
     pub profile: Option<Box<Profile>>,
+    /// The per-function profile ([`Vm::set_function_profile`]).
+    fprof: Option<Box<crate::fprof::FuncProfile>>,
     /// The embedding host's handle to its own state, which a host closure reads at each call
     /// instead of capturing it, so a cloned VM's closures reach the clone's host. Weak, so the
     /// host owning this VM makes no cycle.
@@ -494,6 +496,7 @@ impl Vm {
             in_hook: false,
             abort: None,
             profile: None,
+            fprof: None,
             host: None,
             reentry: None,
             rand: crate::lib_math::CrtRand::from_clock(),
@@ -1551,15 +1554,19 @@ impl Vm {
         self.clear_below = 0;
         if self.abort.take().is_some() {
             // One a panic carried past the host's last call.
-            self.hooked = self.hook.is_some() || self.profile.is_some();
+            self.hooked = self.wants_slow();
         }
         let mut r = self.unwind_guard(|vm| vm.call_at_inner(func_idx, nargs, nres));
         if let Some(p) = self.profile.as_mut() {
             p.close();
         }
+        // Back at the host: frames an error unwound leave the function profile.
+        if let Some(p) = self.fprof.as_mut() {
+            p.unwind(self.frames.len());
+        }
         // An abort ends here, at the host, even where a native caught it.
         if let Some(msg) = self.abort.take() {
-            self.hooked = self.hook.is_some() || self.profile.is_some();
+            self.hooked = self.wants_slow();
             let v = self.str(&msg);
             r = Err(LuaError { value: v });
         }
@@ -1653,6 +1660,9 @@ impl Vm {
         let r = match self.precall(func_idx, nargs, nres) {
             Ok(Called::Lua) => {
                 self.frames.last_mut().unwrap().boundary = true;
+                if self.hooked {
+                    self.fprof_enter(false);
+                }
                 self.execute()
             }
             Ok(Called::Done) => Ok(()),
@@ -1796,7 +1806,11 @@ impl Vm {
                 Ok(Called::Lua)
             }
             FuncObj::Native { .. } => {
-                self.call_native(fref, func_idx, nargs, nres)?;
+                if self.hooked && self.fprof.is_some() {
+                    self.call_native_profiled(fref, func_idx, nargs, nres)?;
+                } else {
+                    self.call_native(fref, func_idx, nargs, nres)?;
+                }
                 Ok(Called::Done)
             }
         }
@@ -1860,6 +1874,46 @@ impl Vm {
             self.poscall(func_idx, first, n, nres);
         }
         Ok(())
+    }
+
+    /// [`Vm::call_native`] with the function profile told of the call and its return. An error
+    /// leaves no return: the profile drops the frame at its next event.
+    #[cold]
+    #[inline(never)]
+    fn call_native_profiled(
+        &mut self,
+        fref: FuncRef,
+        func_idx: usize,
+        nargs: usize,
+        nres: i32,
+    ) -> Result<(), LuaError> {
+        let level = self.frames.len();
+        if let Some(p) = self.fprof.as_mut() {
+            p.call(fref, true, level, false);
+        }
+        self.call_native(fref, func_idx, nargs, nres)?;
+        self.fprof_leave(level);
+        Ok(())
+    }
+
+    /// The function profile is told the top frame was entered, by a call or (`tail`) a tail call.
+    #[cold]
+    #[inline(never)]
+    fn fprof_enter(&mut self, tail: bool) {
+        let level = self.frames.len() - 1;
+        let f = self.frames[level].func;
+        if let Some(p) = self.fprof.as_mut() {
+            p.call(f, false, level, tail);
+        }
+    }
+
+    /// The function profile is told the frame at `level` returned.
+    #[cold]
+    #[inline(never)]
+    fn fprof_leave(&mut self, level: usize) {
+        if let Some(p) = self.fprof.as_mut() {
+            p.ret(level);
+        }
     }
 
     /// 5.1's `tryfuncTM`: the value at `func_idx` is not a function, so its `__call` goes below
@@ -2079,7 +2133,12 @@ impl Vm {
 
     pub fn remove_hook(&mut self) {
         self.hook = None;
-        self.hooked = self.profile.is_some() || self.abort.is_some();
+        self.hooked = self.wants_slow() || self.abort.is_some();
+    }
+
+    /// A hook or a profile wants the slow dispatch loop.
+    fn wants_slow(&self) -> bool {
+        self.hook.is_some() || self.profile.is_some() || self.fprof.is_some()
     }
 
     /// Raise `msg` past every protected call, to the host's call into the VM: no error handler
@@ -2108,7 +2167,25 @@ impl Vm {
         } else {
             self.profile = None;
         }
-        self.hooked = self.hook.is_some() || self.profile.is_some() || self.abort.is_some();
+        self.hooked = self.wants_slow() || self.abort.is_some();
+    }
+
+    /// Start or stop the per-function profile ([`crate::fprof`]): starting begins an empty one,
+    /// stopping drops it. On, every call runs through the slow dispatch loop, which tells it of
+    /// each call and return.
+    pub fn set_function_profile(&mut self, on: bool) {
+        self.fprof = on.then(Default::default);
+        self.hooked = self.wants_slow() || self.abort.is_some();
+    }
+
+    /// The per-function profile, while one is on.
+    pub fn function_profile(&self) -> Option<&crate::fprof::FuncProfile> {
+        self.fprof.as_deref()
+    }
+
+    /// The per-function profile, while one is on, to reset.
+    pub fn function_profile_mut(&mut self) -> Option<&mut crate::fprof::FuncProfile> {
+        self.fprof.as_deref_mut()
     }
 
     /// The running chunk changed: close the segment and open one for it.
@@ -2474,6 +2551,10 @@ impl Vm {
             .collect(&roots, &open, &self.retired, self.names.mode, &fixed);
         self.heap.charge(self.state_bytes());
         self.heap.pace();
+        if let Some(p) = self.fprof.as_mut() {
+            let heap = &self.heap;
+            p.collected(self.frames.len(), |i| heap.func_live(FuncRef(i)));
+        }
         // The host closures it freed drop last, with no arena borrowed, as host code: their
         // captures' destructors may use the state.
         if !self.heap.freed_hosts.is_empty() {
@@ -2809,6 +2890,9 @@ impl Vm {
                     };
                     let func_idx = base - 1;
                     self.frames.truncate(fi);
+                    if SLOW && self.hooked {
+                        self.fprof_leave(fi);
+                    }
                     if nresults == 1 && n >= 1 {
                         // One result, the common call in an expression, into the callee's slot
                         // just below this frame's registers.
@@ -3269,6 +3353,7 @@ impl Vm {
                                             seg = ip;
                                             seg_code = frame.proto;
                                             self.prof_switch();
+                                            self.fprof_enter(false);
                                         } else {
                                             seg = std::ptr::null();
                                         }
@@ -3278,7 +3363,11 @@ impl Vm {
                                 }
                             } else if self.frames.len() < self.ci_limit {
                                 // A native: `precall`'s native half, without its dispatch.
-                                self.call_native(f, func_idx, nargs, c as i32 - 1)?;
+                                if SLOW && self.fprof.is_some() {
+                                    self.call_native_profiled(f, func_idx, nargs, c as i32 - 1)?;
+                                } else {
+                                    self.call_native(f, func_idx, nargs, c as i32 - 1)?;
+                                }
                                 refresh!();
                                 if c != 0 {
                                     self.top = base!() + maxstack!();
@@ -3290,7 +3379,12 @@ impl Vm {
                         match self.precall(func_idx, nargs, c as i32 - 1)? {
                             // A function that needs its frames cleared runs in the slow loop.
                             Called::Lua if !SLOW && self.clear_below != 0 => return Ok(false),
-                            Called::Lua => continue 'frame,
+                            Called::Lua => {
+                                if SLOW && self.hooked {
+                                    self.fprof_enter(false);
+                                }
+                                continue 'frame;
+                            }
                             Called::Done => {
                                 refresh!();
                                 if c != 0 {
@@ -3370,6 +3464,9 @@ impl Vm {
                             new.tailcalls = me.tailcalls.saturating_add(1);
                             new.boundary = me.boundary;
                             self.frames.push(new);
+                            if self.hooked {
+                                self.fprof_enter(true);
+                            }
                             continue 'frame;
                         }
                         // The client's `OP_TAILCALL` makes the call where the function sits
@@ -3394,6 +3491,9 @@ impl Vm {
                                 // tail calls cannot overflow, a count no traceback reaches.
                                 f.tailcalls = me.tailcalls.saturating_add(1);
                                 f.boundary = me.boundary;
+                                if SLOW && self.hooked {
+                                    self.fprof_enter(true);
+                                }
                                 if !SLOW && self.clear_below != 0 {
                                     return Ok(false);
                                 }
