@@ -267,6 +267,12 @@ pub(crate) fn location_item_or_usage(lua: &Lua, value: &Value, usage: &str) -> m
     locations::item_or_usage(lua, value, usage)
 }
 
+/// The item id at an item location (`Item::Location::Resolve`): `call`'s usage error for no
+/// location, `None` for a place that holds no item.
+pub(crate) fn located_item(lua: &Lua, call: &str, value: &Value) -> mlua::Result<Option<u32>> {
+    locations::located_item(lua, call, value)
+}
+
 /// The random suffix `Item::Arg::Resolve` reads: in a string holding `item:`, the number after the
 /// second colon past the id (`id:enchant:suffix`), the walk stopping at a link's `|`; 0 otherwise.
 fn arg_suffix(value: &Value) -> i32 {
