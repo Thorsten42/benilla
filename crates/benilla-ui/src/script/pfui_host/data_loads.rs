@@ -13,13 +13,29 @@
 //! `lua_isnumber` refuses raises the usage error. `C_QuestLog.IsQuestDataCachedByID(questID)`:
 //! whether the record is cached, false for anything not a number above 0, never an error.
 //!
-//! Follows ClassicAPI's `item/Data.cpp`, `quest/Data.cpp`.
+//! The creature, game object and player caches (`creature/Info.cpp`, `gameobject/Info.cpp`,
+//! `player/Info.cpp`, through the DLL's `Cache::QueryLoad`): `GetCreatureInfoByID` and
+//! `GetGameObjectInfoByID` peek the host's cache at the call and never ask; the `RequestLoad*`
+//! calls answer `false` for an ID below 1 (a GUID that is not a player's), fire their result at
+//! once inside the call for a cached record, and otherwise ask the cache and wait. An answer for a
+//! waited ID is queued as it lands and reported at the end of the frame (the world tick): a
+//! creature or a game object once however many calls waited, a player once per call.
+//! `CREATURE_DATA_LOAD_RESULT(creatureID, success)`, `GAMEOBJECT_DATA_LOAD_RESULT(gameObjectID,
+//! success)`, `PLAYER_DATA_LOAD_RESULT(guid, success)`; a refusal is `false`.
+//!
+//! Follows ClassicAPI's `item/Data.cpp`, `quest/Data.cpp`, `creature/Info.cpp`,
+//! `gameobject/Info.cpp`, `player/Info.cpp`.
+// Deviation: the DLL's queue holds a query back until the world has settled after a loading
+// screen, sends it again after a few silent seconds and fails the ID after a few silent sends;
+// here the cache asks at once, never again while the query is in flight, and an ID the server
+// never answers waits for the session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
-use crate::script::{Model, RecordAsk, ScriptValue};
+use crate::script::live::{ask, LiveQuery};
+use crate::script::{Model, PlayerNameQuery, RecordAsk, ScriptValue};
 
 #[derive(Default)]
 struct Pending {
@@ -27,6 +43,73 @@ struct Pending {
     items: HashMap<u32, u32>,
     /// Calls waiting on each quest's record.
     quests: HashMap<u32, u32>,
+    /// Creature entries asked for and not answered yet.
+    creatures: HashSet<u32>,
+    /// Game object entries asked for and not answered yet.
+    objects: HashSet<u32>,
+    /// Calls waiting on each player's name record, by guid.
+    players: HashMap<u64, u32>,
+    /// The waited answers that landed this frame, in the order they landed.
+    answered: Vec<Answered>,
+}
+
+/// One waited answer, reported at the frame's end.
+enum Answered {
+    Creature(u32, bool),
+    Object(u32, bool),
+    /// The guid, the result and the calls that waited.
+    Player(u64, bool, u32),
+}
+
+/// A creature template as the creature cache holds it (`OFF_CREATURE_*`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CreatureRecord {
+    pub name: String,
+    /// The title under the name; empty for none.
+    pub sub_name: String,
+    pub creature_type: u32,
+    pub family: u32,
+    /// The template's rank as stored: 0 normal, 1 elite, 2 rare elite, 3 world boss, 4 rare.
+    pub rank: u32,
+    pub display_id: u32,
+}
+
+/// The creature cache's record for an entry at the call, read only: `None` while it is not cached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreatureRecordQuery(pub u32);
+
+impl LiveQuery for CreatureRecordQuery {
+    type Answer = Option<CreatureRecord>;
+}
+
+/// A game object template as the object cache holds it (`OFF_GAMEOBJECT_*`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameObjectRecord {
+    pub name: String,
+    pub type_id: u32,
+    pub display_id: u32,
+}
+
+/// The object cache's record for an entry at the call, read only: `None` while it is not cached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameObjectRecordQuery(pub u32);
+
+impl LiveQuery for GameObjectRecordQuery {
+    type Answer = Option<GameObjectRecord>;
+}
+
+/// The creature cache's record for `entry` now; `None` uncached or with no host to read.
+pub fn creature_record(lua: &Lua, entry: u32) -> Option<CreatureRecord> {
+    ask(lua, &CreatureRecordQuery(entry)).flatten()
+}
+
+fn object_record(lua: &Lua, entry: u32) -> Option<GameObjectRecord> {
+    ask(lua, &GameObjectRecordQuery(entry)).flatten()
+}
+
+/// Whether the player-name cache holds `guid`'s record now (`Cache::QueryLoad::IsCached`).
+fn player_cached(lua: &Lua, guid: u64) -> bool {
+    ask(lua, &PlayerNameQuery(guid)).flatten().is_some()
 }
 
 fn fire(lua: &Lua, event: &str, id: i64, success: Option<bool>) {
@@ -99,6 +182,164 @@ pub fn quests_landed(lua: &Lua, ids: &[u32]) {
             fire(lua, "QUEST_DATA_LOAD_RESULT", i64::from(id), Some(true));
         }
     }
+}
+
+/// The creature cache answered `entry` (a refusal is not `success`): queued for the frame's report
+/// when a call waits on it.
+pub fn creature_answered(lua: &Lua, entry: u32, success: bool) {
+    if let Some(mut pending) = lua.app_data_mut::<Pending>() {
+        if pending.creatures.remove(&entry) {
+            pending.answered.push(Answered::Creature(entry, success));
+        }
+    }
+}
+
+/// The object cache answered `entry`, as [`creature_answered`].
+pub fn object_answered(lua: &Lua, entry: u32, success: bool) {
+    if let Some(mut pending) = lua.app_data_mut::<Pending>() {
+        if pending.objects.remove(&entry) {
+            pending.answered.push(Answered::Object(entry, success));
+        }
+    }
+}
+
+/// The player-name cache answered `guid` (an empty name is a refusal), as [`creature_answered`].
+pub fn player_answered(lua: &Lua, guid: u64, success: bool) {
+    if let Some(mut pending) = lua.app_data_mut::<Pending>() {
+        if let Some(calls) = pending.players.remove(&guid) {
+            pending
+                .answered
+                .push(Answered::Player(guid, success, calls));
+        }
+    }
+}
+
+/// The frame's end (the DLL's world tick): each answer that landed since, in landing order.
+pub fn frame(lua: &Lua) {
+    let answered = lua
+        .app_data_mut::<Pending>()
+        .map(|mut pending| std::mem::take(&mut pending.answered))
+        .unwrap_or_default();
+    for answer in answered {
+        match answer {
+            Answered::Creature(id, success) => fire(
+                lua,
+                "CREATURE_DATA_LOAD_RESULT",
+                i64::from(id),
+                Some(success),
+            ),
+            Answered::Object(id, success) => fire(
+                lua,
+                "GAMEOBJECT_DATA_LOAD_RESULT",
+                i64::from(id),
+                Some(success),
+            ),
+            Answered::Player(guid, success, calls) => {
+                for _ in 0..calls {
+                    fire_player(lua, guid, success);
+                }
+            }
+        }
+    }
+}
+
+fn fire_player(lua: &Lua, guid: u64, success: bool) {
+    super::fire_pfui_event(
+        lua,
+        "PLAYER_DATA_LOAD_RESULT",
+        vec![
+            ScriptValue::Str(super::guid_events::guid_string(guid)),
+            ScriptValue::Bool(success),
+        ],
+    );
+}
+
+/// An ID argument as `IsNumber` and `(int)ToNumber` read it: `None` for a non-number, else the
+/// truncated value.
+fn id_arg(lua: &Lua, value: Value) -> Option<i32> {
+    crate::script::binding_abi::is_number(lua, value).map(crate::script::binding_abi::ftol)
+}
+
+/// `Cache::QueryLoad::Track(kind, id, true)` for a creature or a game object: its result at once
+/// for a cached record, else the cache asked and the entry waited on.
+fn request_entry(lua: &Lua, entry: u32, creature: bool) -> mlua::Result<()> {
+    let (cached, event) = if creature {
+        (
+            creature_record(lua, entry).is_some(),
+            "CREATURE_DATA_LOAD_RESULT",
+        )
+    } else {
+        (
+            object_record(lua, entry).is_some(),
+            "GAMEOBJECT_DATA_LOAD_RESULT",
+        )
+    };
+    if cached {
+        fire(lua, event, i64::from(entry), Some(true));
+        return Ok(());
+    }
+    {
+        let mut pending = lua.app_data_mut::<Pending>().expect("installed");
+        if creature {
+            pending.creatures.insert(entry);
+        } else {
+            pending.objects.insert(entry);
+        }
+    }
+    crate::script::calls::ask(
+        lua,
+        if creature {
+            RecordAsk::ExtensionCreature(entry)
+        } else {
+            RecordAsk::ExtensionObject(entry)
+        },
+    )
+}
+
+/// `C_CreatureInfo`'s cache calls, into the table the creature catalog builds.
+pub fn install_creatures(lua: &Lua, api: &Table) -> mlua::Result<()> {
+    if lua.app_data_ref::<Pending>().is_none() {
+        lua.set_app_data(Pending::default());
+    }
+    api.set(
+        "GetCreatureInfoByID",
+        lua.create_function(|lua, id: Value| {
+            let Some(id) = id_arg(lua, id).filter(|id| *id > 0) else {
+                return Ok(MultiValue::new());
+            };
+            let Some(record) = creature_record(lua, id as u32) else {
+                return Ok(MultiValue::new());
+            };
+            let info = lua.create_table()?;
+            info.set("creatureID", id)?;
+            info.set("name", record.name)?;
+            info.set("subName", record.sub_name)?;
+            info.set("type", record.creature_type)?;
+            info.set("family", record.family)?;
+            info.set("rank", record.rank)?;
+            info.set("displayID", record.display_id)?;
+            Ok(MultiValue::from_vec(vec![Value::Table(info)]))
+        })?,
+    )?;
+    api.set(
+        "RequestLoadCreatureByID",
+        lua.create_function(|lua, id: Value| {
+            let Some(id) = id_arg(lua, id).filter(|id| *id > 0) else {
+                return Ok(false);
+            };
+            request_entry(lua, id as u32, true)?;
+            Ok(true)
+        })?,
+    )
+}
+
+/// The player GUID argument as its load ID (`LoadIdArg`): a GUID string naming a player, whose
+/// high dword is 0; `None` for anything else.
+fn player_arg(value: &Value) -> Option<u64> {
+    let Value::String(text) = value else {
+        return None;
+    };
+    super::guid_events::parse_guid(&text.to_string_lossy()).filter(|guid| guid >> 32 == 0)
 }
 
 fn namespace(lua: &Lua, name: &str) -> mlua::Result<Table> {
@@ -194,6 +435,60 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .ok()
                 .filter(|id| *id > 0)
                 .is_some_and(|id| model.quest_store.records.contains_key(&id)))
+        })?,
+    )?;
+    let objects = namespace(lua, "C_GameObjectInfo")?;
+    objects.set(
+        "GetGameObjectInfoByID",
+        lua.create_function(|lua, id: Value| {
+            let Some(id) = id_arg(lua, id).filter(|id| *id > 0) else {
+                return Ok(MultiValue::new());
+            };
+            let Some(record) = object_record(lua, id as u32) else {
+                return Ok(MultiValue::new());
+            };
+            let info = lua.create_table()?;
+            info.set("gameObjectID", id)?;
+            info.set("name", record.name)?;
+            info.set("type", record.type_id)?;
+            info.set("displayID", record.display_id)?;
+            Ok(MultiValue::from_vec(vec![Value::Table(info)]))
+        })?,
+    )?;
+    objects.set(
+        "RequestLoadGameObjectByID",
+        lua.create_function(|lua, id: Value| {
+            let Some(id) = id_arg(lua, id).filter(|id| *id > 0) else {
+                return Ok(false);
+            };
+            request_entry(lua, id as u32, false)?;
+            Ok(true)
+        })?,
+    )?;
+    let player = namespace(lua, "C_PlayerInfo")?;
+    player.set(
+        "RequestLoadPlayerDataByGUID",
+        lua.create_function(|lua, guid: Value| {
+            let Some(guid) = player_arg(&guid) else {
+                return Ok(false);
+            };
+            if player_cached(lua, guid) {
+                fire_player(lua, guid, true);
+                return Ok(true);
+            }
+            *lua.app_data_mut::<Pending>()
+                .expect("installed")
+                .players
+                .entry(guid)
+                .or_default() += 1;
+            crate::script::calls::ask(lua, RecordAsk::ExtensionPlayer(guid))?;
+            Ok(true)
+        })?,
+    )?;
+    player.set(
+        "IsPlayerDataCachedByGUID",
+        lua.create_function(|lua, guid: Value| {
+            Ok(player_arg(&guid).is_some_and(|guid| player_cached(lua, guid)))
         })?,
     )?;
     Ok(())
