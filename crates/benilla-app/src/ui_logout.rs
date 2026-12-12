@@ -86,6 +86,11 @@ impl LogoutState {
         self.pending
     }
 
+    /// The quit byte: the logout under way ends the process when it completes.
+    pub(crate) fn quitting(&self) -> bool {
+        self.quitting
+    }
+
     /// `SMSG_LOGOUT_RESPONSE` (`0x5aaef0`), the module doc's table: what it signals, nothing for
     /// an instant logout.
     fn apply_response(&mut self, reason: u32, instant: bool) -> Option<LogoutSignal> {
