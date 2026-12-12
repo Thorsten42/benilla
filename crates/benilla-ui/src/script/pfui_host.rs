@@ -28,7 +28,7 @@ pub mod chat_name_colors;
 mod cursor;
 pub(crate) mod data_loads;
 mod descriptors;
-mod dressup_slots;
+pub mod dressup_slots;
 pub mod durations;
 pub mod editbox_arrows;
 mod editbox_caret;
@@ -410,7 +410,8 @@ fn held_for_the_host(lua: &Lua) -> bool {
 
 /// One held raise: an event, or a dispatch that raises its own ([`run_hosted`]).
 enum Held {
-    Event(String, Vec<super::ScriptValue>),
+    /// A walk, and whether it hands its unit to the GUID listeners.
+    Event(String, Vec<super::ScriptValue>, bool),
     Dispatch(Box<dyn FnOnce(&Lua) + Send>),
 }
 
@@ -546,6 +547,12 @@ pub fn object_own_name(lua: &Lua, this: &mlua::Table) -> Option<Option<String>> 
 pub fn minimap_radius(lua: &Lua) -> f32 {
     lua.app_data_ref::<super::Model>()
         .map_or(0.0, |model| model.minimap.radius_yd())
+}
+
+/// ClassicAPI's `slider:SetObeyStepOnDrag(obey)` (`slider/Value.cpp`): whether the slider's drag
+/// rounds onto its step.
+pub fn set_obey_step_on_drag(lua: &Lua, slider: &Table, obey: bool) -> mlua::Result<()> {
+    super::slider::with_slider(lua, slider, |s| s.obey_step_on_drag = obey)
 }
 
 pub(crate) fn installed(lua: &Lua) -> mlua::Result<bool> {
