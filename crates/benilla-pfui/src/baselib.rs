@@ -10,18 +10,50 @@ use mlua::Lua;
 /// The tag of a `newproxy` userdata, which no host object carries.
 const PROXY_TAG: u64 = 0x7072_6f78_7900_0001;
 
-/// `newproxy([proxy])`: a new empty userdata, with no metatable (`false` or none), a new empty
-/// one (`true`), or the one of a userdata `newproxy(true)` made; anything else is an error.
+/// The registry key of the weak set of metatables `newproxy(true)` made (`kValidKey`).
+const VALID_KEY: &[u8] = b"benilla.pfui.newproxy_metatables";
+
+/// The weak set of valid metatables, made on first use: a table weak in keys and values that is
+/// its own metatable (`PushValidSet`).
+fn valid_set(vm: &mut Vm) -> mlua::benilla_lua::value::TableRef {
+    let key = vm.str(VALID_KEY);
+    if let Some(set) = vm.heap.table(vm.registry).get(key).as_table() {
+        return set;
+    }
+    let set = vm.heap.new_table(0, 1);
+    let mode = vm.str(b"__mode");
+    let kv = vm.str(b"kv");
+    let _ = vm.heap.table_mut(set).set(mode, kv);
+    vm.heap.table_mut(set).meta = Some(set);
+    let registry = vm.registry;
+    let _ = vm.heap.table_mut(registry).set(key, Value::Table(set));
+    set
+}
+
+/// `newproxy([proxy])`: a new empty userdata, with no metatable (`false` or none), a new one
+/// marked valid (`true`), or the metatable of any value whose metatable is marked valid, a table
+/// given one included; anything else is an error.
 fn newproxy(vm: &mut Vm, nargs: usize) -> Result<usize, LuaError> {
-    let meta = match vm.arg(nargs, 0).unpack() {
+    let arg = vm.arg(nargs, 0);
+    let meta = match arg.unpack() {
         V::Nil | V::Bool(false) => None,
-        V::Bool(true) => Some(vm.heap.new_table(0, 0)),
-        // Deviation: the DLL takes any value whose metatable `newproxy(true)` made (a weak set of
-        // them in the registry), a table given such a metatable too; this takes a proxy alone.
-        V::User(u) if vm.heap.user_tag(u) == Some(PROXY_TAG) && vm.heap.user(u).meta.is_some() => {
-            vm.heap.user(u).meta
+        V::Bool(true) => {
+            let meta = vm.heap.new_table(0, 0);
+            let set = valid_set(vm);
+            let _ = vm
+                .heap
+                .table_mut(set)
+                .set(Value::Table(meta), Value::Bool(true));
+            Some(meta)
         }
-        _ => return Err(vm.arg_error(1, "boolean or proxy expected")),
+        _ => {
+            let meta = vm.heap.metatable(arg);
+            let set = valid_set(vm);
+            match meta {
+                Some(meta) if vm.heap.table(set).get(Value::Table(meta)).truthy() => Some(meta),
+                _ => return Err(vm.arg_error(1, "boolean or proxy expected")),
+            }
+        }
     };
     let proxy = vm.new_user(PROXY_TAG, meta);
     vm.push(proxy);

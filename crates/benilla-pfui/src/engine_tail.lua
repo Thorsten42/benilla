@@ -63,14 +63,13 @@ function C_AddOns.DoesAddOnExist(addon)
   local _, r = record(addon, 'DoesAddOnExist', 'Usage: local exists = C_AddOns.DoesAddOnExist(name)')
   return r ~= nil
 end
--- `loadedOrLoading, loaded`.
--- Deviation: both read the loaded flag; inside the addon's own load ClassicAPI's `loaded` is still
--- false (`AddOns::LoadState`).
+-- `loadedOrLoading, loaded`: the loaded flag, set as a load starts; `loaded` false while the addon
+-- is inside its own load call (`AddOns::LoadState`).
 function C_AddOns.IsAddOnLoaded(addon)
   local _, r = record(addon, 'IsAddOnLoaded',
     'Usage: local loadedOrLoading, loaded = C_AddOns.IsAddOnLoaded(name)')
-  local loaded = r ~= nil and r.loaded
-  return loaded, loaded
+  local started = r ~= nil and r.loaded
+  return started, started and not r.loading
 end
 -- 1.12's LoadAddOn, its 1 or nil as true or false; an unknown name false, "MISSING".
 function C_AddOns.LoadAddOn(addon)
@@ -171,12 +170,11 @@ function C_AddOns.GetAddOnEnableState(addon, character)
   characterArg(character, 2, 'GetAddOnEnableState', usage)
   return r and r.enabled and 2 or 0
 end
--- Deviation: an unknown name writes no row (ClassicAPI keeps one for it); this list has no row
--- without an addon.
+-- An unknown name keeps a row of its own in the list, as 1.12's setter stores one.
 function C_AddOns.EnableAddOn(addon, character)
-  local _, r = record(addon, 'EnableAddOn', enableUsage('EnableAddOn'))
+  local name, r = record(addon, 'EnableAddOn', enableUsage('EnableAddOn'))
   characterArg(character, 2, 'EnableAddOn', enableUsage('EnableAddOn'))
-  if r then EnableAddOn(r.name) end
+  if r then EnableAddOn(r.name) elseif name then EnableAddOn(name) end
 end
 -- A secure addon cannot be disabled.
 function C_AddOns.DisableAddOn(addon, character)
@@ -193,9 +191,8 @@ function C_AddOns.DisableAllAddOns(character)
   characterArg(character, 1, 'DisableAllAddOns', 'Usage: C_AddOns.DisableAllAddOns([character])')
   DisableAllAddOns()
 end
--- Deviation: the list is written at logout, after the saved variables, as 1.12 does; ClassicAPI's
--- SaveAddOns writes it at once.
-function C_AddOns.SaveAddOns() end
+-- The list written now, when a verb changed it.
+C_AddOns.SaveAddOns = bridge.save_addons
 -- The changes not saved dropped.
 C_AddOns.ResetAddOns = ResetDisabledAddOns
 C_AddOns.ResetDisabledAddOns = ResetDisabledAddOns
@@ -361,9 +358,8 @@ end
 -- (an interrupt's uniform SMSG_SPELL_COOLDOWN batch, per school), then one entry per control-loss
 -- effect of the player's debuffs, in UnitDebuff's order. The list keeps 3.80.2's insert order
 -- and fires LOSS_OF_CONTROL_ADDED("player", index) at each insert and one
--- LOSS_OF_CONTROL_UPDATE("player") in a frame that changed it.
--- Deviation: an aura entry is keyed by its aura instance, where the DLL keys it by its aura slot;
--- both change when another aura takes the slot.
+-- LOSS_OF_CONTROL_UPDATE("player") in a frame that changed it. An aura entry is keyed by the
+-- debuff's aura slot, a school lockout by -1.
 local LOC_TYPES = {
   [0] = { "NONE", 0, 0 }, { "POSSESS", 5, 2 }, { "CONFUSE", 5, 2 }, { "CHARM", 5, 2 },
   { "FEAR", 5, 2 }, { "STUN", 5, 2 }, { "PACIFY", 3, 1 }, { "ROOT", 1, 0 }, { "SILENCE", 3, 1 },
@@ -405,7 +401,8 @@ local function collect(now)
         duration = lock.ends - lock.starts })
     end
   end
-  for i = 1, 16 do
+  local slots = bridge.player_harmful_slots()
+  for i = 1, table.getn(slots) do
     local aura = C_UnitAuras.GetAuraDataByIndex("player", i, "HARMFUL")
     if not aura then break end
     local spellID = aura.spellId or 0
@@ -418,7 +415,7 @@ local function collect(now)
         if locType then
           local mechanic = effect.mechanic ~= 0 and effect.mechanic or record.mechanic
           tinsert(out, { type = locType, spellID = spellID,
-            key = aura.auraInstanceID or i, effect = fx - 1, mechanic = mechanic,
+            key = slots[i], effect = fx - 1, mechanic = mechanic,
             lockoutSchool = 0, ends = timed and aura.expirationTime or 0,
             duration = timed and aura.duration or 0, auraInstanceID = aura.auraInstanceID or 0 })
         end
@@ -825,9 +822,8 @@ end
 -- ClassicAPI's `C_TTSSettings` (voicechat/Tts.cpp) over the ttsVoice/ttsSpeed/ttsVolume CVars,
 -- read as integers. This client has no speech engine and so no voices: the saved voice has no
 -- name, a voice chosen by name never matches, a refresh finds nothing new, and the voice clamps
--- to 0. A setter takes a number, truncated, and clamps it (rate -10 to 10, volume 0 to 100).
--- Deviation: ClassicAPI clamps in the CVars' change callbacks, so a plain SetCVar is clamped too;
--- here only the setters clamp.
+-- to 0. A setter takes a number, truncated; the CVars' change callbacks clamp every write (rate
+-- -10 to 10, volume 0 to 100), a plain SetCVar's too.
 C_TTSSettings = C_TTSSettings or {}
 local function cvar_int(name, default)
   local ok, value = pcall(GetCVar, name)
