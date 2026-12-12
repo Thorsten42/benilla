@@ -1973,10 +1973,11 @@ fn guid_listeners_go_in_their_order_and_a_dropped_one_is_skipped() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
-/// A unit under two tokens hands its event over once per token: the GUID's listeners take one of
-/// the copies, and two events of the frame that differ in an argument both arrive.
+/// A unit under two tokens takes its event once per token, and its GUID's listeners once per
+/// fan-out, ahead of the tokens' walks, as ClassicAPI's `Unit::Signal` fires: two hits alike in
+/// every argument both arrive, a raise of a token alone hands its unit over too.
 #[test]
-fn a_guid_listener_takes_each_payload_of_a_frame_once() {
+fn a_guid_listener_takes_each_fan_out_once_ahead_of_its_tokens() {
     use benilla_ui::script::{ScriptValue, UnitGuids};
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
@@ -1990,6 +1991,9 @@ fn a_guid_listener_takes_each_payload_of_a_frame_once() {
         local f = CreateFrame('Frame')
         f:RegisterGUIDEvent('UNIT_COMBAT', '0x0000000000000003')
         f:SetScript('OnEvent', function() table.insert(seen, arg1 .. ' ' .. arg2 .. ' ' .. arg4) end)
+        local t = CreateFrame('Frame')
+        t:RegisterEvent('UNIT_COMBAT')
+        t:SetScript('OnEvent', function() table.insert(seen, arg1 .. ' ' .. arg4) end)
         "#)
         .unwrap();
     let hit = |token: &str, amount: f64| {
@@ -2001,16 +2005,17 @@ fn a_guid_listener_takes_each_payload_of_a_frame_once() {
             ScriptValue::Number(0.0),
         ]
     };
-    script.fire_event("UNIT_COMBAT", hit("player", 12.0));
-    script.fire_event("UNIT_COMBAT", hit("target", 12.0));
-    script.fire_event("UNIT_COMBAT", hit("player", 30.0));
+    for _ in 0..2 {
+        script.fire_event("UNIT_COMBAT", hit("player", 12.0));
+        script.fire_event_again_for_unit("UNIT_COMBAT", hit("target", 12.0));
+    }
     script.fire_event("UNIT_COMBAT", hit("target", 30.0));
-    script.set_now(1.0);
-    script.fire_event("UNIT_COMBAT", hit("player", 12.0));
     let seen: String = script.eval("return table.concat(seen, ';')").unwrap();
     assert_eq!(
         seen,
-        "0x0000000000000003 WOUND 12;0x0000000000000003 WOUND 30;0x0000000000000003 WOUND 12"
+        "0x0000000000000003 WOUND 12;player 12;target 12;\
+         0x0000000000000003 WOUND 12;player 12;target 12;\
+         0x0000000000000003 WOUND 30;target 30"
     );
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
@@ -2711,20 +2716,21 @@ fn unit_aura_delta_reports_instance_changes() {
     let log: String = script.eval("return table.concat(log, ';')").unwrap();
     let ids: Vec<&str> = log.split(';').collect();
     assert_eq!(ids.len(), 6, "{log}");
+    // The GUID's listeners take each delta ahead of the token's (ClassicAPI's `FireValues`).
+    assert!(ids[0].starts_with("0x0000000000000005 true +"), "{log}");
     assert!(
-        ids[0].starts_with("target true +") && ids[0].ends_with(" ~- --"),
+        ids[1].starts_with("target true +") && ids[1].ends_with(" ~- --"),
         "{log}"
     );
-    assert!(ids[1].starts_with("0x0000000000000005 true +"), "{log}");
-    let first = ids[0]
+    let first = ids[1]
         .trim_start_matches("target true +")
         .split(' ')
         .next()
         .unwrap()
         .to_string();
-    assert_eq!(ids[2], format!("target false +- ~{first} --"));
+    assert_eq!(ids[3], format!("target false +- ~{first} --"));
     assert!(
-        ids[4].starts_with("target false +") && ids[4].ends_with(&format!(" ~- -{first}")),
+        ids[5].starts_with("target false +") && ids[5].ends_with(&format!(" ~- -{first}")),
         "{log}"
     );
     assert!(script.errors().is_empty(), "{:?}", script.errors());
