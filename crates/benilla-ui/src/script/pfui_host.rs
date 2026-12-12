@@ -51,6 +51,7 @@ pub mod mirror_timers;
 mod model_display;
 mod model_keep;
 pub mod modifier_keys;
+pub mod monitors;
 pub(crate) mod mouse_button;
 pub mod mouse_pass;
 pub(crate) mod override_bindings;

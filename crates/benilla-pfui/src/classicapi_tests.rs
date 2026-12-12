@@ -3106,10 +3106,10 @@ fn mapvalues_and_the_monitor_queries_answer_as_classicapis() {
       assert(select('#', mapvalues(function(v) return v * 2, 0 end, 1, 2)) == 2)
       assert(select('#', mapvalues(tostring)) == 0)
       assert(not pcall(mapvalues, 1, 2))
-      assert(GetMonitorCount() == 2)
+      assert(GetMonitorCount() == 1)
       local name, primary = GetMonitorName(1)
-      assert(name == nil and primary == true and select('#', GetMonitorName()) == 0)
-      assert(GetMonitorAspectRatio(9) == 1)
+      assert(name == nil and primary == false and select('#', GetMonitorName()) == 0)
+      assert(GetMonitorAspectRatio(9) == 1 and GetMonitorAspectRatio() == 1)
       assert(Constants.Transmog.NoTransmogID == 0 and Enum.AddOnProfilerMetric.PeakTime == 4)
       assert(C_AddOnProfiler.IsEnabled() == false and C_AddOnProfiler.GetAddOnMetric("pfUI", 1) == 0)
     "#,
