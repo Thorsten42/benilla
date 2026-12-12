@@ -69,6 +69,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value(REG_FN_CONTEXT, tags)
 }
 
+/// How many stamps [`tag`] has made, in every VM: a reader that keeps the tags a while reads them
+/// again once this moves.
+static STAMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`STAMPS`] now.
+#[cfg(feature = "pfui")]
+pub(crate) fn stamps() -> u64 {
+    STAMPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Stamp `f` with the context it was made under. [`Context::Client`] is the default and stamps
 /// nothing.
 pub(crate) fn tag(lua: &Lua, f: &Function, context: &Context) {
@@ -82,6 +92,7 @@ pub(crate) fn tag(lua: &Lua, f: &Function, context: &Context) {
     };
     if let Ok(tags) = lua.named_registry_value::<Table>(REG_FN_CONTEXT) {
         let _ = tags.raw_set(f.clone(), value);
+        STAMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -102,7 +113,7 @@ pub(crate) fn tag_for_load(lua: &Lua, f: &Function) {
 /// secure one runs under context 0 (`0x51f37e`-`0x51f387`). The registry row's own spelling of the
 /// name is the context word. No code runs from a folder the registry lacks, so one is not an
 /// addon's, and benilla's own layer, which names its chunks that way, stays the client's.
-fn addon_of_chunk(model: &Model, source: &str) -> Option<String> {
+pub(crate) fn addon_of_chunk(model: &Model, source: &str) -> Option<String> {
     let path = source.strip_prefix('@').unwrap_or(source);
     let rest = path.strip_prefix("Interface\\AddOns\\")?;
     let folder = rest.split_once('\\')?.0;
@@ -139,4 +150,25 @@ pub(crate) fn current(lua: &Lua) -> Context {
             Some(None) => level += 1,
         }
     }
+}
+
+/// Every tagged function and the context it carries ([`tag`]): the functions a load or a
+/// `RunScript` compiled under a context, which the stack scan reads and ClassicAPI's object tags
+/// (`gc/Tag.cpp`) are made of.
+#[cfg(feature = "pfui")]
+pub(crate) fn tagged(lua: &Lua) -> Vec<(Function, Context)> {
+    let Ok(tags) = lua.named_registry_value::<Table>(REG_FN_CONTEXT) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (f, tag) in tags.pairs::<Value, Value>().flatten() {
+        let Value::Function(f) = f else { continue };
+        let context = match tag {
+            Value::Integer(_) => Context::Macro,
+            Value::String(name) => Context::Addon(name.to_string_lossy()),
+            _ => continue,
+        };
+        out.push((f, context));
+    }
+    out
 }

@@ -175,9 +175,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let name = optional_string(lua, &name);
                 let layer = optional_string(lua, &layer);
                 let wrapper = create_region(lua, &this, RegionKind::Texture, name, layer)?;
-                if let Some(from) = strict_string_arg(&inherits).filter(|s| !s.is_empty()) {
-                    apply_region_inherits(lua, &this, &wrapper, &from, "CreateTexture")?;
+                let template = strict_string_arg(&inherits).filter(|s| !s.is_empty());
+                if let Some(from) = &template {
+                    apply_region_inherits(lua, &this, &wrapper, from, "CreateTexture")?;
                 }
+                #[cfg(feature = "pfui")]
+                crate::script::pfui_host::source_location::script_region(
+                    lua,
+                    &wrapper,
+                    template.as_deref(),
+                );
                 Ok(wrapper)
             },
         )?,
@@ -250,9 +257,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let name = optional_string(lua, &name);
                 let layer = optional_string(lua, &layer);
                 let wrapper = create_region(lua, &this, RegionKind::FontString, name, layer)?;
-                if let Some(from) = strict_string_arg(&inherits).filter(|s| !s.is_empty()) {
-                    apply_region_inherits(lua, &this, &wrapper, &from, "CreateFontString")?;
+                let template = strict_string_arg(&inherits).filter(|s| !s.is_empty());
+                if let Some(from) = &template {
+                    apply_region_inherits(lua, &this, &wrapper, from, "CreateFontString")?;
                 }
+                #[cfg(feature = "pfui")]
+                crate::script::pfui_host::source_location::script_region(
+                    lua,
+                    &wrapper,
+                    template.as_deref(),
+                );
                 Ok(wrapper)
             },
         )?,

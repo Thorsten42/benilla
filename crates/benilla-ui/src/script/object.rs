@@ -1024,6 +1024,11 @@ pub(super) fn create_frame(
     // The wrapper exists, published under its name, before the template's `OnLoad` runs inside
     // this call, so the handler can reach the frame by name.
     let wrapper = frame_wrapper(lua, id)?;
+    // ClassicAPI's source location: the call is open while its template builds.
+    #[cfg(feature = "pfui")]
+    let _source = crate::script::pfui_host::source_location::create_frame_scope(lua);
+    #[cfg(feature = "pfui")]
+    crate::script::pfui_host::source_location::frame_node(lua, &wrapper, None, "");
     if let Some(template) = template {
         let report = crate::loader::apply_template(lua, &wrapper, &kind, &template);
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");

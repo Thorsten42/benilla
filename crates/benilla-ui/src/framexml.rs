@@ -16,7 +16,67 @@ pub struct Element {
     /// The node's own direct text (the reference node's body text at `+0xc`): a handler or
     /// `<Script>` body.
     pub body: String,
+    /// Where the element opens, for ClassicAPI's `GetSourceLocation`.
+    #[cfg(feature = "pfui")]
+    pub source: Source,
 }
+
+/// An element's opening-tag line and, once a load knows it, its document's install path. Two
+/// elements compare equal whatever their sources.
+#[cfg(feature = "pfui")]
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    pub file: Option<std::sync::Arc<str>>,
+    pub line: u32,
+}
+
+#[cfg(feature = "pfui")]
+impl PartialEq for Source {
+    fn eq(&self, _: &Source) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl Eq for Source {}
+
+#[cfg(feature = "pfui")]
+impl Element {
+    /// Name this element's and its descendants' document, where none is named yet.
+    pub fn stamp_file(&mut self, file: &std::sync::Arc<str>) {
+        if self.source.file.is_none() {
+            self.source.file = Some(file.clone());
+        }
+        for child in &mut self.children {
+            child.stamp_file(file);
+        }
+    }
+
+    /// `"file:line"`, the file `fallback` when the element names none.
+    pub fn location(&self, fallback: &str) -> Option<String> {
+        if self.source.line == 0 {
+            return None;
+        }
+        let file = self.source.file.as_deref().unwrap_or(fallback);
+        (!file.is_empty()).then(|| format!("{file}:{}", self.source.line))
+    }
+}
+
+/// The byte offsets at which the parsed text's lines start, for the elements' lines.
+#[cfg(feature = "pfui")]
+type Lines = Vec<usize>;
+#[cfg(not(feature = "pfui"))]
+type Lines = ();
+
+#[cfg(feature = "pfui")]
+fn line_starts(text: &str) -> Lines {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
+}
+
+#[cfg(not(feature = "pfui"))]
+fn line_starts(_: &str) -> Lines {}
 
 impl Element {
     /// Case-insensitive attribute lookup.
@@ -331,11 +391,14 @@ pub fn parse(text: &str) -> Result<ParsedDocument, Error> {
     // `roxmltree` rejects the whole document. Bind the prefix the error names and re-read; the
     // bytes are otherwise untouched, and `element_from_node` drops prefixed attributes.
     let repaired;
-    let doc = match roxmltree::Document::parse(text) {
-        Ok(doc) => doc,
+    let (doc, lines) = match roxmltree::Document::parse(text) {
+        Ok(doc) => (doc, line_starts(text)),
         Err(roxmltree::Error::UnknownNamespace(..)) => {
             repaired = bind_undeclared_prefixes(text);
-            roxmltree::Document::parse(&repaired).map_err(Error::Xml)?
+            (
+                roxmltree::Document::parse(&repaired).map_err(Error::Xml)?,
+                line_starts(&repaired),
+            )
         }
         Err(e) => return Err(Error::Xml(e)),
     };
@@ -375,9 +438,9 @@ pub fn parse(text: &str) -> Result<ParsedDocument, Error> {
             }
         } else if tag.eq_ignore_ascii_case("Font") {
             // An unnamed one is kept: the loader reports it where the reference does.
-            items.push(TopLevel::Font(element_from_node(child)));
+            items.push(TopLevel::Font(element_from_node(child, &lines)));
         } else {
-            let el = element_from_node(child);
+            let el = element_from_node(child, &lines);
             // A ClassicAPI intrinsic (`<Frame name="EventFrame" intrinsic="true">`) is a template
             // too, under a name that is also a frame type.
             #[cfg(feature = "pfui")]
@@ -491,7 +554,15 @@ fn direct_text(node: roxmltree::Node) -> String {
         .collect()
 }
 
-fn element_from_node(node: roxmltree::Node) -> Element {
+#[cfg_attr(
+    not(feature = "pfui"),
+    allow(
+        clippy::let_unit_value,
+        unused_variables,
+        clippy::only_used_in_recursion
+    )
+)]
+fn element_from_node(node: roxmltree::Node, lines: &Lines) -> Element {
     Element {
         tag: node.tag_name().name().to_string(),
         attrs: node
@@ -505,9 +576,14 @@ fn element_from_node(node: roxmltree::Node) -> Element {
         children: node
             .children()
             .filter(|n| n.is_element())
-            .map(element_from_node)
+            .map(|n| element_from_node(n, lines))
             .collect(),
         body: direct_text(node),
+        #[cfg(feature = "pfui")]
+        source: Source {
+            file: None,
+            line: u32::try_from(lines.partition_point(|&at| at <= node.range().start)).unwrap_or(0),
+        },
     }
 }
 
@@ -520,6 +596,8 @@ pub fn inherits_node(tag: &str, inherits: &str) -> Element {
         attrs: vec![("inherits".to_string(), inherits.to_string())],
         children: Vec::new(),
         body: String::new(),
+        #[cfg(feature = "pfui")]
+        source: Source::default(),
     }
 }
 

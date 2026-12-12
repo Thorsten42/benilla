@@ -112,6 +112,17 @@ pub(crate) struct Model {
     /// The rows inside their own load call, innermost last (ClassicAPI's `AddOns::LoadState`).
     #[cfg(feature = "pfui")]
     pub(crate) addons_loading: Vec<usize>,
+    /// The addons with a load error, by registered name, in the order marked, and the script
+    /// errors counted when the loading stack last changed ([`super::pfui_host::addon_load`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) addon_load_errors: Vec<String>,
+    #[cfg(feature = "pfui")]
+    pub(crate) addon_load_raised: u64,
+    /// The event signals that reached a frame, profiling or not, as ClassicAPI's `g_signals`
+    /// counts them for `GetEventCPUUsage` ([`super::pfui_host::profile`]). Kept here so the
+    /// dispatch bumps it inside the borrow it already holds.
+    #[cfg(feature = "pfui")]
+    pub(crate) event_signals: u32,
     /// The extension CVars whose change callback clamps an integer, by lower-cased name: the
     /// inclusive range ([`super::cvars::clamp_extension_cvar`]).
     #[cfg(feature = "pfui")]
@@ -1367,6 +1378,12 @@ impl Model {
             addons: Vec::new(),
             #[cfg(feature = "pfui")]
             addons_loading: Vec::new(),
+            #[cfg(feature = "pfui")]
+            addon_load_errors: Vec::new(),
+            #[cfg(feature = "pfui")]
+            addon_load_raised: 0,
+            #[cfg(feature = "pfui")]
+            event_signals: 0,
             #[cfg(feature = "pfui")]
             cvar_clamps: HashMap::new(),
             #[cfg(feature = "pfui")]

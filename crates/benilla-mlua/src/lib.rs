@@ -1056,6 +1056,49 @@ impl Lua {
         self.vm().heap.set_pfui_lua51(on);
     }
 
+    /// pfUI carry: start or stop the VM's per-function profile
+    /// ([`benilla_lua::Vm::set_function_profile`]), ClassicAPI's `scriptProfile`.
+    pub fn set_function_profile(&self, on: bool) {
+        self.vm().set_function_profile(on);
+    }
+
+    /// pfUI carry: whether the VM keeps a per-function profile.
+    pub fn function_profile_on(&self) -> bool {
+        self.vm().function_profile().is_some()
+    }
+
+    /// pfUI carry: every profile count and time back to zero (`luaC_timereset`).
+    pub fn reset_function_profile(&self) {
+        if let Some(p) = self.vm().function_profile_mut() {
+            p.reset();
+        }
+    }
+
+    /// pfUI carry: each function the profile has a record for, as `(id, chunk, record)`: its
+    /// [`Function::profile_id`], the source id of a Lua function's chunk (`None` for a native),
+    /// and the record. Empty while no profile is on.
+    pub fn function_profile_rows(&self) -> Vec<(u32, Option<u32>, benilla_lua::fprof::FnRecord)> {
+        let vm = self.vm();
+        let Some(p) = vm.function_profile() else {
+            return Vec::new();
+        };
+        p.records()
+            .filter(|(f, _)| vm.heap.func_live(*f))
+            .map(|(f, r)| {
+                let chunk = match vm.heap.func(f) {
+                    benilla_lua::heap::FuncObj::Lua(l) => Some(l.proto().source_id),
+                    benilla_lua::heap::FuncObj::Native { .. } => None,
+                };
+                (f.0, chunk, *r)
+            })
+            .collect()
+    }
+
+    /// pfUI carry: the chunk name of source id `chunk` (`Heap::sources`), while a chunk holds it.
+    pub fn chunk_name(&self, chunk: u32) -> Option<Vec<u8>> {
+        self.vm().heap.source_name(chunk).map(|b| b.to_vec())
+    }
+
     /// pfUI carry: every string's metatable on this state (`Heap::set_pfui_string_meta`),
     /// which the caller keeps reachable. Only the pfUI extension sets one.
     pub fn set_pfui_string_metatable(&self, meta: Option<&Table>) {
@@ -1383,6 +1426,14 @@ fn pointer_of(r: &RefH) -> *const c_void {
 // ── tables ───────────────────────────────────────────────────────────────────────────────────
 
 impl Table {
+    /// pfUI carry: the source id of the chunk that was running when the table was made, which
+    /// the heap's census charges it to.
+    pub fn owner_chunk(&self) -> Option<u32> {
+        let lua = &self.0.lua();
+        let t = self.0.get().as_table()?;
+        Some(lua.vm().heap.table(t).owner)
+    }
+
     fn lua(&self) -> Lua {
         self.0.lua()
     }
@@ -1745,6 +1796,35 @@ impl ObjectLike for Table {
 // ── functions ────────────────────────────────────────────────────────────────────────────────
 
 impl Function {
+    /// pfUI carry: the function's slot in the VM, which [`Lua::function_profile_rows`] names it
+    /// by.
+    pub fn profile_id(&self) -> Option<u32> {
+        self.0.get().as_func().map(|f| f.0)
+    }
+
+    /// pfUI carry: the function's per-function profile record; zero while no profile is on or
+    /// the function never ran under one.
+    pub fn profile(&self) -> benilla_lua::fprof::FnRecord {
+        let lua = &self.0.lua();
+        let Some(f) = self.0.get().as_func() else {
+            return Default::default();
+        };
+        lua.vm()
+            .function_profile()
+            .map(|p| p.record(f))
+            .unwrap_or_default()
+    }
+
+    /// pfUI carry: the source id of a Lua function's chunk; `None` for a native.
+    pub fn chunk(&self) -> Option<u32> {
+        let lua = &self.0.lua();
+        let f = self.0.get().as_func()?;
+        match lua.vm().heap.func(f) {
+            benilla_lua::heap::FuncObj::Lua(l) => Some(l.proto().source_id),
+            benilla_lua::heap::FuncObj::Native { .. } => None,
+        }
+    }
+
     pub fn call<R: FromLuaMulti>(&self, args: impl IntoLuaMulti) -> Result<R> {
         let lua = &self.0.lua();
         let a = args.into_lua_multi(lua)?;

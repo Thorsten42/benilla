@@ -938,6 +938,11 @@ impl Heap {
         FuncRef(self.funcs.alloc(f))
     }
 
+    /// Whether handle `f` names a live function.
+    pub fn func_live(&self, f: FuncRef) -> bool {
+        self.funcs.is_live(f.0)
+    }
+
     #[inline]
     pub fn func(&self, f: FuncRef) -> &FuncObj {
         self.funcs.get(f.0)

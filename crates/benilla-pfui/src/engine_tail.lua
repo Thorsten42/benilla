@@ -118,6 +118,21 @@ function C_AddOns.IsAddOnDefaultEnabled(addon)
     'Usage: local defaultEnabled = C_AddOns.IsAddOnDefaultEnabled(name)')
   return r ~= nil and r.defaultState
 end
+-- `addons/LoadError.cpp`: whether a script error or a failed file marked the addon while it
+-- loaded; the name compared case and all; an unknown name false.
+function C_AddOns.DoesAddOnHaveLoadError(addon)
+  local name = record(addon, 'DoesAddOnHaveLoadError',
+    'Usage: local hadError = C_AddOns.DoesAddOnHaveLoadError(name)')
+  return bridge.load_error(name)
+end
+-- `addons/LocalTable.cpp`: a loaded addon's private table, when its TOC allows access; no value
+-- otherwise.
+function C_AddOns.GetAddOnLocalTable(addon)
+  local _, r = record(addon, 'GetAddOnLocalTable',
+    'Usage: local table = C_AddOns.GetAddOnLocalTable(name)')
+  if not r then return end
+  return bridge.local_table(r.name)
+end
 C_AddOns.GetNumAddOns = GetNumAddOns
 -- `C_AddOns.GetAddOnMetadata(addon, key)`: the TOC's value (the parser also keeps ClassicAPI's
 -- generic keys, `toc.rs`); an addon with no `## Group:` belongs to the nearest earlier addon of the

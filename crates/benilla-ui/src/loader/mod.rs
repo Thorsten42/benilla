@@ -113,6 +113,25 @@ pub fn load_into_under(
     loader.report
 }
 
+/// ClassicAPI's XML file stack, for `GetSourceLocation`: one document's load, nested.
+#[cfg(feature = "pfui")]
+struct XmlDocument<'a>(&'a mlua::Lua);
+
+#[cfg(feature = "pfui")]
+impl<'a> XmlDocument<'a> {
+    fn enter(lua: &'a mlua::Lua) -> Self {
+        crate::script::pfui_host::source_location::xml_document(lua, true);
+        XmlDocument(lua)
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl Drop for XmlDocument<'_> {
+    fn drop(&mut self) {
+        crate::script::pfui_host::source_location::xml_document(self.0, false);
+    }
+}
+
 /// Apply a template to an existing frame, `CreateFrame`'s fourth argument. Returns the report:
 /// its errors are script errors for the error handler, as the reference's `CreateFrame` builds the
 /// template through the XML instantiator `0x6ee280`, whose OnLoad runs under the error function
@@ -418,6 +437,8 @@ impl Loader<'_> {
 
     /// Walk one document's top-level items in order (`0x6ede10`).
     pub(super) fn load_doc(&mut self, doc: &ParsedDocument) {
+        #[cfg(feature = "pfui")]
+        let _document = XmlDocument::enter(self.lua);
         for item in &doc.items {
             match item {
                 TopLevel::Include(path) => self.do_include(path),
@@ -478,6 +499,16 @@ impl Loader<'_> {
             self.report.status.report(status::WARNING, line);
             self.report.warnings.push(line.to_string());
             return;
+        };
+        // The template keeps its document's path for `GetSourceLocation`.
+        #[cfg(feature = "pfui")]
+        let el = &{
+            let mut el = el.clone();
+            let file = self.status_path(&self.path);
+            if !self.path.is_empty() {
+                el.stamp_file(&std::sync::Arc::from(file));
+            }
+            el
         };
         let model = self.model();
         let context = model.exec_context.borrow().clone();
@@ -894,6 +925,13 @@ impl Loader<'_> {
             }
         };
         self.report.frames += 1;
+        #[cfg(feature = "pfui")]
+        crate::script::pfui_host::source_location::frame_node(
+            self.lua(),
+            &wrapper,
+            Some(raw),
+            &self.status_path(&self.path),
+        );
 
         let dbg_name = resolved_name
             .clone()

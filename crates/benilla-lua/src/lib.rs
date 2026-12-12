@@ -5,6 +5,7 @@
 pub mod api;
 mod cfmt;
 mod compile;
+pub mod fprof;
 pub mod heap;
 mod ld12;
 mod lex;
