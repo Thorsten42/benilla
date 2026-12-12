@@ -1774,6 +1774,14 @@ fn compare_party_record(
     );
     let notices = crate::ui_party::record_notices(guid, &old, &live);
     sc.field_notices.write_batch(notices);
+    #[cfg(feature = "pfui")]
+    sc.field_notices
+        .write_batch(crate::pfui::member_events::area_changed(
+            sc.group.as_of_now(),
+            guid,
+            &old,
+            &live,
+        ));
 }
 
 /// `UpdateUnitTokenFlags` (`0x60c520`) on `guid` at the notice's place.
