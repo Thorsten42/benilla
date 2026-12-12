@@ -145,6 +145,8 @@ fn error_handler(lua: &Lua) -> Option<Value> {
 /// 225 (`0x6f65cf`), `error in error handling`. The host's log reads the message from
 /// [`with_capture`], since the call may answer anything.
 fn error_function_native(vm: &mut Vm, nargs: usize) -> Result<usize, LuaError> {
+    #[cfg(feature = "pfui")]
+    super::pfui_host::addon_load::raised();
     let msg = vm.arg(nargs, 0);
     let key = vm.str(super::REG_ERRORHANDLER.as_bytes());
     let held = vm.heap.table(vm.registry).get(key);
