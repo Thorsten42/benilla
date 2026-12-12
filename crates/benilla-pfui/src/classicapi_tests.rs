@@ -975,6 +975,8 @@ fn scale_and_path_animations_move_their_target_and_give_it_back() {
         .unwrap();
 }
 
+/// The getter asks the host at the call (nil with none); the watch raises for the enabled types
+/// only, against the state seeded when the type was enabled.
 #[test]
 fn swing_ranges_answer_and_raise_for_the_enabled_types() {
     let script = extended();
@@ -987,22 +989,26 @@ fn swing_ranges_answer_and_raise_for_the_enabled_types() {
         f:SetScript("OnEvent", function() table.insert(changes, arg1 .. ":" .. tostring(arg2) .. ":" .. tostring(arg3)) end)
         C_SwingTimer.EnableRangeCheck(Enum.PlayerSwingType.MainHand, true)
         assert(C_SwingTimer.IsTargetWithinSwingRange(0) == nil)
+        assert(C_SwingTimer.IsTargetWithinSwingRange(5) == nil)
+        assert(not pcall(C_SwingTimer.IsTargetWithinSwingRange, "x"))
     "#,
         )
         .unwrap();
-    super::swing_range::set(script.lua(), [Some(false), None, Some(true)]);
-    super::swing_range::set(script.lua(), [Some(true), None, Some(false)]);
+    let answers = |a: [Option<bool>; 3]| move |i: usize| a[i];
+    super::swing_range::watch(script.lua(), answers([Some(false), None, Some(true)]));
+    super::swing_range::watch(script.lua(), answers([Some(false), None, Some(false)]));
+    super::swing_range::watch(script.lua(), answers([Some(true), None, Some(false)]));
     script
         .run(
             r#"
-        assert(C_SwingTimer.IsTargetWithinSwingRange(0) == true)
-        assert(C_SwingTimer.IsTargetWithinSwingRange(1) == nil)
-        assert(C_SwingTimer.IsTargetWithinSwingRange(2) == false)
         -- Only the enabled main hand raises: unknown to out of range, then in range.
         assert(table.concat(changes, ",") == "0:nil:1,0:1:1", table.concat(changes, ","))
+        C_SwingTimer.EnableRangeCheck(0, false)
     "#,
         )
         .unwrap();
+    super::swing_range::watch(script.lua(), answers([None, None, None]));
+    script.run(r#"assert(table.getn(changes) == 2)"#).unwrap();
 }
 
 #[test]
