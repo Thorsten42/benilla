@@ -39,8 +39,11 @@ mod engine;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
 pub mod gossip_info;
+pub mod group_events;
+mod group_verbs;
 pub(crate) mod guid_events;
 pub mod inline_texture;
+pub mod input_events;
 pub(crate) mod interact;
 pub mod interrupts;
 pub mod item_ids;
@@ -793,6 +796,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     super::reputation::pfui::install(lua)?;
     macro_verbs::install(lua)?;
     player_info::install(lua)?;
+    group_events::install(lua)?;
+    group_verbs::install(lua)?;
     // After every namespace it adds to (C_Item, C_QuestLog, C_PlayerInfo) is built.
     data_loads::install(lua)?;
     Ok(())

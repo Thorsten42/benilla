@@ -185,6 +185,9 @@ live_reads! {
         /// ClassicAPI's unit world positions.
         #[cfg(feature = "pfui")]
         unit_position: crate::pfui::unit_position::UnitPositionLive<'static, 'static>,
+        /// ClassicAPI's player input events: the input word, the facing and the camera's yaw.
+        #[cfg(feature = "pfui")]
+        input_events: crate::pfui::input_events::InputEventsLive<'static, 'static>,
         /// ClassicAPI's name autocomplete lists: the account's characters and the players in
         /// view.
         #[cfg(feature = "pfui")]
