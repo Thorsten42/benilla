@@ -116,6 +116,14 @@ pub(crate) struct Model {
     /// inclusive range ([`super::cvars::clamp_extension_cvar`]).
     #[cfg(feature = "pfui")]
     pub(crate) cvar_clamps: HashMap<String, (i64, i64)>,
+    /// The frames whose turn in the update walk steps animation groups
+    /// ([`super::pfui_host::anim_steps`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) anim_frames: HashSet<crate::widget::FrameHandle>,
+    /// The frames ClassicAPI's `SetDontSavePosition` keeps out of the layout cache
+    /// ([`super::pfui_host::set_dont_save_position`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) dont_save_position: HashSet<crate::widget::FrameHandle>,
     /// The `SMSG_ADDON_INFO` records, `None` until the reply arrives, and until then
     /// `GetNumAddOns()` is 0, as in the reference (`[0xbe1b90]`, reset at `0x51fad1`). Kept so a
     /// registry seated after it (world entry's) takes the same state.
@@ -1361,6 +1369,10 @@ impl Model {
             addons_loading: Vec::new(),
             #[cfg(feature = "pfui")]
             cvar_clamps: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            anim_frames: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            dont_save_position: HashSet::new(),
             addon_index: Vec::new(),
             addon_reply: None,
             addon_enable: Default::default(),
