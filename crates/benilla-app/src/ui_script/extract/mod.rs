@@ -627,6 +627,7 @@ pub(super) fn tick_script(
                                 alpha_gradient: None,
                                 non_space_wrap: false,
                                 max_lines: 0,
+                                layout_scale: r.scale,
                             },
                         );
                         (r.frame, r.index, n, r.key)

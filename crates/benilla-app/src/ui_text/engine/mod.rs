@@ -980,6 +980,7 @@ mod line_law_tests {
                     alpha_gradient: None,
                     non_space_wrap: false,
                     max_lines: 0,
+                    layout_scale: 1.0,
                 };
                 let got = string_width(&mut e, text, spec, shadow / dpi);
                 assert_eq!(
@@ -1031,6 +1032,7 @@ mod line_law_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         assert_eq!(string_width(&mut e, "1Ж2", spec(FRIZ), 0.0), 16.0);
         assert_eq!(string_width(&mut e, "Ж", spec(FRIZ), 0.0), 0.0);
@@ -1067,6 +1069,7 @@ mod line_law_tests {
                 alpha_gradient: None,
                 non_space_wrap: false,
                 max_lines: 0,
+                layout_scale: 1.0,
             };
             assert_eq!(
                 string_width(&mut e, text, spec, 0.0),
@@ -1741,6 +1744,7 @@ mod ppem_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         let quads = crate::ui_text::layout_text_quads(
             &mut e,

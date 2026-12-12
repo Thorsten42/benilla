@@ -358,6 +358,10 @@ pub struct LayoutInput {
     pub extent_x: f32,
     /// The clamp's Y extent; the client's default is `0.6` (`0x41ae70`).
     pub extent_y: f32,
+    /// ClassicAPI's clamp insets (`frame/ClampRectInsets.cpp`), `[bottom, left, top, right]` in
+    /// the frame's own units: the clamp keeps the rect with each edge moved by its inset on screen.
+    #[cfg(feature = "pfui")]
+    pub clamp_insets: [Len; 4],
 }
 
 impl Default for LayoutInput {
@@ -370,6 +374,8 @@ impl Default for LayoutInput {
             clamp: false,
             extent_x: 0.8,
             extent_y: 0.6,
+            #[cfg(feature = "pfui")]
+            clamp_insets: [Len::Script(0.0); 4],
         }
     }
 }
@@ -389,6 +395,15 @@ impl LayoutInput {
             clamp: self.clamp,
             extent_x,
             extent_y,
+            // `FromLocalUnits`: the length times the effective scale, then into layout units.
+            #[cfg(feature = "pfui")]
+            clamp_insets: self.clamp_insets.map(|l| match l {
+                Len::Script(v) => {
+                    let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+                    Len::Layout(units.store(v * scale))
+                }
+                layout => layout,
+            }),
         }
     }
 
@@ -556,6 +571,38 @@ pub fn assemble_rect(edges: [f32; 4], clamp: bool, extent_x: f32, extent_y: f32)
     }
 }
 
+/// ClassicAPI's clamp of a frame with insets (`frame/ClampRectInsets.cpp`): the resolved rect,
+/// grown by `insets` (`[bottom, left, top, right]`, layout units, added to each edge), slides onto
+/// the screen with the engine's steps and order ([`assemble_rect`]), and the frame's own rect moves
+/// by the same amount. Single precision, as the hook's floats.
+#[cfg(feature = "pfui")]
+pub fn clamp_with_insets(
+    edges: [f32; 4],
+    insets: [f32; 4],
+    extent_x: f32,
+    extent_y: f32,
+) -> [f32; 4] {
+    let [bottom, left, top, right] = std::array::from_fn::<f32, 4, _>(|i| edges[i] + insets[i]);
+    let (mut dx, mut dy) = (0.0f32, 0.0f32);
+    let mut right = right;
+    let mut top = top;
+    if left < 0.0 {
+        dx -= left;
+        right -= left;
+    }
+    if bottom < 0.0 {
+        dy -= bottom;
+        top -= bottom;
+    }
+    if right > extent_x {
+        dx -= right - extent_x;
+    }
+    if top > extent_y {
+        dy -= top - extent_y;
+    }
+    [edges[0] + dy, edges[1] + dx, edges[2] + dy, edges[3] + dx]
+}
+
 /// `ApplyRect`'s `OnSizeChanged` test (`0x76b580`): width or height moved by at least `eps`,
 /// [`SIZE_EPS`] in the units the rects are in, the deltas taken in `f64` from the `f32` edges. A
 /// NaN delta is a change: the unordered compare takes the fire (`jp` at `0x76b5f6`, `jnp` at
@@ -601,6 +648,9 @@ struct EdgeInput {
     clamp: bool,
     extent_x: f32,
     extent_y: f32,
+    /// The clamp insets in layout units, `[bottom, left, top, right]`.
+    #[cfg(feature = "pfui")]
+    insets: [f32; 4],
     /// The point ids whose anchor a scan read, a bit each: the anchors whose `ResolveX` or
     /// `ResolveY` ran, each of which resolves a deferred target first (`0x7a2fb8`, `0x7a3098`).
     reads: std::cell::Cell<u16>,
@@ -799,6 +849,11 @@ fn resolve_edges(f: &EdgeInput) -> ResolveOutcome {
         return ResolveOutcome::Unresolvable;
     }
     let edges = [bottom as f32, left as f32, top as f32, right as f32];
+    #[cfg(feature = "pfui")]
+    if f.clamp && f.insets != [0.0; 4] {
+        let rect = clamp_with_insets(edges, f.insets, f.extent_x, f.extent_y);
+        return ResolveOutcome::Resolved(Rect::from_array(rect));
+    }
     let a = assemble_rect(edges, f.clamp, f.extent_x, f.extent_y);
     ResolveOutcome::Resolved(Rect::from_array(a.rect))
 }
@@ -853,6 +908,8 @@ fn build_edge_input(
         clamp: frame.clamp,
         extent_x: frame.extent_x,
         extent_y: frame.extent_y,
+        #[cfg(feature = "pfui")]
+        insets: frame.clamp_insets.map(Len::raw),
         reads: std::cell::Cell::new(0),
     }
 }
@@ -1153,6 +1210,10 @@ impl LayoutSolver {
         dst.clamp = src.clamp;
         dst.extent_x = src.extent_x;
         dst.extent_y = src.extent_y;
+        #[cfg(feature = "pfui")]
+        {
+            dst.clamp_insets = src.clamp_insets;
+        }
     }
 
     /// Resolve every registered frame, anchor targets first; cycle members then resolve

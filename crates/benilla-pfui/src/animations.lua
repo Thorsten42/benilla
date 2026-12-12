@@ -471,6 +471,33 @@ end
 local Group, Anim
 local hasAlphaAnim, hasPositionAnim, hasTexCoordAnim
 
+-- The frame a region's groups step after (`animation/Region.cpp`): a frame's own, a texture's or
+-- font string's parent. The engine's update walk steps it right after that frame's OnUpdate, and
+-- only while the frame is visible.
+local stepFrames, stepById, stepOf = {}, {}, {}
+local function watchStep(region)
+  local frame = isFrame(region) and region or region:GetParent()
+  if not frame then return end
+  stepOf[region] = frame
+  local entry = stepFrames[frame]
+  if not entry then
+    entry = { id = tables.anim_watch(frame, true), n = 0 }
+    stepFrames[frame], stepById[entry.id] = entry, frame
+  end
+  entry.n = entry.n + 1
+end
+local function unwatchStep(region)
+  local frame = stepOf[region]
+  stepOf[region] = nil
+  local entry = frame and stepFrames[frame]
+  if not entry then return end
+  entry.n = entry.n - 1
+  if entry.n <= 0 then
+    tables.anim_watch(frame, false)
+    stepFrames[frame], stepById[entry.id] = nil, nil
+  end
+end
+
 local function notifyBegin(region, group)
   local state = regionStates[region]
   if not state then state = { groups = {}, playing = {} }; regionStates[region] = state end
@@ -479,7 +506,10 @@ local function notifyBegin(region, group)
   local position = not (data and data.hasPosition) and hasPositionAnim(group)
   local texCoords = not (data and data.hasTexCoords) and hasTexCoordAnim(group)
   animActivated(region, alpha, position, texCoords)
-  if getn(state.playing) == 0 then tinsert(playingObjects, region) end
+  if getn(state.playing) == 0 then
+    tinsert(playingObjects, region)
+    watchStep(region)
+  end
   tinsert(state.playing, group)
 end
 
@@ -492,7 +522,10 @@ local function notifyEnd(region, group)
   if not state then return end
   local wasPlaying = getn(state.playing) > 0
   removeValue(state.playing, group)
-  if wasPlaying and getn(state.playing) == 0 then removeValue(playingObjects, region) end
+  if wasPlaying and getn(state.playing) == 0 then
+    removeValue(playingObjects, region)
+    unwatchStep(region)
+  end
   local data = animData[region]
   local alpha = data and data.hasAlpha and not hasActiveAnim(region, hasAlphaAnim)
   local position = data and data.hasPosition and not hasActiveAnim(region, hasPositionAnim)
@@ -1941,18 +1974,14 @@ finish(PointClass)
 
 -- The regions' side ------------------------------------------------------------------------------
 
--- Deviation: every playing group steps from one frame's OnUpdate, in that frame's place in the
--- update walk, not after its own frame's OnUpdate; a group still waits while its frame (a
--- texture's or font string's parent) is not visible.
-local driver = CreateFrame('Frame')
-driver:SetScript('OnUpdate', function()
-  local elapsed = arg1
-  if getn(playingObjects) == 0 then return end
+-- A watched frame's turn in the update walk, right after its OnUpdate: the groups of every
+-- playing region that steps after it.
+tables.anim_step(function(id, elapsed)
+  local frame = stepById[id]
+  if not frame then return end
   for _, region in ipairs(copy(playingObjects)) do
-    local frame = region
-    if not isFrame(region) then frame = region:GetParent() end
     local state = regionStates[region]
-    if state and frame and frame:IsVisible() then
+    if state and stepOf[region] == frame then
       for _, group in ipairs(copy(state.groups)) do groupOnUpdate(group, elapsed) end
     end
   end
