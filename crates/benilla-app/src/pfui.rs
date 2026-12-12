@@ -19,6 +19,7 @@ mod item_sets;
 pub(crate) mod line_of_sight;
 mod lockout;
 mod loot;
+pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
 mod quests;
