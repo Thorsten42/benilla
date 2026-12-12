@@ -391,6 +391,10 @@ pub enum RecordAsk {
     /// asked with the tooltip as the answer's cookie (`0x52e530`) at every build, which the VM keeps
     /// ([`super::tooltip_item`]'s waits).
     ItemBuildName(u64),
+    /// ClassicAPI's profession link reader on a linker the name cache misses (`tradeskill/Link.cpp`,
+    /// `Cache::Record::GetPlayer`), by guid: the player-name cache asks, and the reader keeps the
+    /// link until the answer.
+    TradeLinker(u64),
     /// A set block's member the item-name cache misses (`0x52df4b`), by entry, asked with the
     /// tooltip as the answer's cookie at every build.
     ItemName(u32),
