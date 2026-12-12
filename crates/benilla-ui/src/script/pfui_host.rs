@@ -6,6 +6,7 @@
 
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
+pub mod addon_load;
 pub mod addons;
 pub mod anim_steps;
 pub mod area_loot;
@@ -38,6 +39,7 @@ mod editbox_caret;
 mod engine;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
+pub mod frame_stack;
 pub mod gossip_info;
 pub mod group_events;
 mod group_verbs;
@@ -65,11 +67,14 @@ pub(crate) mod override_bindings;
 pub mod player_info;
 pub mod player_stats;
 pub mod professions;
+pub mod profile;
 pub mod quests;
+pub mod registered;
 pub mod session;
 mod sizes;
 pub mod social;
 pub mod soft_targets;
+pub mod source_location;
 pub mod spell_description;
 pub mod spell_effective;
 pub mod spell_icons;
@@ -662,6 +667,8 @@ pub(crate) fn invoke_handler(
         g.set(name.as_str(), v)?;
     }
     let error_function = super::stdlib::error_function(lua);
+    // `GetScriptCPUUsage` and `GetEventCPUUsage` time the run while `scriptProfile` is on.
+    let run = profile::Run::begin(lua, is_event);
     let outcome = super::origin::within(super::origin::Origin::Script, || {
         super::stdlib::with_capture(|| {
             let args = MultiValue::from_vec(args);
@@ -671,6 +678,7 @@ pub(crate) fn invoke_handler(
             }
         })
     });
+    drop(run);
     for (name, v) in names.iter().zip(saved) {
         g.set(name.as_str(), v)?;
     }

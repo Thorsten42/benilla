@@ -623,6 +623,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::addons::ADDON_RECORD,
         )?,
     )?;
+    benilla_ui::script::pfui_host::addon_load::install(lua, &engine)?;
     engine.set(
         "save_addons",
         lua.create_function(|lua, ()| benilla_ui::script::pfui_host::addons::save(lua))?,
@@ -836,6 +837,15 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     ] {
         benilla_ui::script::clamp_extension_cvar(lua, name, lo, hi);
     }
+    // `scriptProfile` is read here, once per VM, as the DLL reads it when the state starts.
+    {
+        let bridge = lua.create_table()?;
+        benilla_ui::script::pfui_host::profile::install(lua, &bridge)?;
+        lua.load(include_str!("profile.lua"))
+            .set_name("@benilla-pfui/profile.lua")
+            .call::<()>(bridge)?;
+    }
+    benilla_ui::script::pfui_host::registered::install(lua)?;
     lua.load(include_str!("model_scene.lua"))
         .set_name("@benilla-pfui/model_scene.lua")
         .exec()?;
@@ -850,6 +860,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("engine.lua"))
         .set_name("@benilla-pfui/engine.lua")
         .call::<()>(engine.clone())?;
+    benilla_ui::script::pfui_host::source_location::install(
+        lua,
+        engine.get::<mlua::Table>("source_excludes")?,
+    )?;
     cvar_bits::install(lua)?;
     lua.load(include_str!("atlases.lua"))
         .set_name("@benilla-pfui/atlases.lua")
@@ -903,12 +917,31 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("equipment_actions.lua"))
         .set_name("@benilla-pfui/equipment_actions.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?)?;
+    lua.load(include_str!("frame_stack.lua"))
+        .set_name("@benilla-pfui/frame_stack.lua")
+        .call::<()>((
+            lua.named_registry_value::<mlua::Table>("__benilla_tooltip_methods")?,
+            benilla_ui::script::pfui_host::frame_stack::fire_function(lua)?,
+        ))?;
     lua.load(include_str!("engine_tail.lua"))
         .set_name("@benilla-pfui/engine_tail.lua")
         .call::<()>(engine.clone())?;
     lua.load(include_str!("events.lua"))
         .set_name("@benilla-pfui/events.lua")
         .call::<()>(engine)?;
+    // `C_APIDocumentation` over the names this layer answers: the state table's built rows.
+    let documented = lua.create_table()?;
+    for row in include_str!("../SURFACE.tsv").lines() {
+        let fields: Vec<&str> = row.split('\t').collect();
+        if let [kind @ ("global" | "table" | "method" | "event" | "enum"), name, file, "built"] =
+            fields[..]
+        {
+            documented.raw_push(lua.create_sequence_from([kind, name, file])?)?;
+        }
+    }
+    lua.load(include_str!("api_documentation.lua"))
+        .set_name("@benilla-pfui/api_documentation.lua")
+        .call::<()>(documented)?;
     // The names ClassicAPI's modules forbid hooksecurefunc, now that the layer holds them.
     lua.named_registry_value::<mlua::Table>("benilla.pfui.widgets")?
         .get::<mlua::Function>("forbidLayer")?
@@ -1111,6 +1144,9 @@ mod item_use_tests;
 
 #[cfg(test)]
 mod macro_verb_tests;
+
+#[cfg(test)]
+mod profile_tests;
 
 #[cfg(test)]
 mod records_tests;

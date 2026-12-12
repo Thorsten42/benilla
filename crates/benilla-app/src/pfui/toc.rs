@@ -63,10 +63,21 @@ pub(crate) fn interface(toc: &Toc) -> u32 {
 /// Whether the addon's saved variables load before its files: any true
 /// `## LoadSavedVariablesFirst:` line (`Toc::AnyTrue`).
 pub(crate) fn saved_variables_first(toc: &Toc) -> bool {
+    any_true(toc, "LoadSavedVariablesFirst")
+}
+
+/// Whether other addons may read this one's private table: any true
+/// `## AllowAddOnTableAccess:` line (`addons/LocalTable.cpp`, `Toc::AnyTrue`).
+pub(crate) fn table_access(toc: &Toc) -> bool {
+    any_true(toc, "AllowAddOnTableAccess")
+}
+
+/// `Toc::AnyTrue`: any `## <key>:` line whose value is true.
+fn any_true(toc: &Toc, key: &str) -> bool {
     toc.directives.iter().any(|d| {
-        d.raw().split_once(':').is_some_and(|(key, value)| {
-            key.trim().eq_ignore_ascii_case("LoadSavedVariablesFirst") && truthy(value.trim())
-        })
+        d.raw()
+            .split_once(':')
+            .is_some_and(|(k, value)| k.trim().eq_ignore_ascii_case(key) && truthy(value.trim()))
     })
 }
 

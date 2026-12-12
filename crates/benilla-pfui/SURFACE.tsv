@@ -58,7 +58,7 @@ global	GetAccountExpansionLevel	expansion/Level.cpp	D1
 global	GetActionCooldown	action/ItemState.cpp	built
 global	GetActionCount	action/ItemState.cpp	built
 global	GetActionInfo	action/Info.cpp	built
-global	GetAddOnCPUUsage	profile/Cpu.cpp	C3
+global	GetAddOnCPUUsage	profile/Cpu.cpp	built
 global	GetAddOnMemoryUsage	addons/MemoryUsage.cpp	built
 global	GetAuctionItemID	item/scrape/AuctionID.cpp	built
 global	GetAuctionSellItemID	item/scrape/AuctionSellID.cpp	built
@@ -83,16 +83,16 @@ global	GetCurrentKeyBoardFocus	editbox/Focus.cpp	built
 global	GetCursorDelta	input/CursorDelta.cpp	built
 global	GetCursorInfo	cursor/Info.cpp	built
 global	GetErrorCallstackHeight	baselib/ErrorCallstack.cpp	built
-global	GetEventCPUUsage	profile/ScriptTime.cpp	C3
+global	GetEventCPUUsage	profile/ScriptTime.cpp	built
 global	GetExpansionLevel	expansion/Level.cpp	D1
 global	GetFactionIDByIndex	faction/Info.cpp	D5
 global	GetFactionInfoByID	faction/Info.cpp	built
 global	GetFactionParentID	faction/Info.cpp	D5
 global	GetFontInfo	font/Info.cpp	D7
 global	GetFonts	font/Info.cpp	D7
-global	GetFrameCPUUsage	profile/FrameTime.cpp	C3
-global	GetFramesRegisteredForEvent	event/Registered.cpp	C3
-global	GetFunctionCPUUsage	profile/Cpu.cpp	C3
+global	GetFrameCPUUsage	profile/FrameTime.cpp	built
+global	GetFramesRegisteredForEvent	event/Registered.cpp	built
+global	GetFunctionCPUUsage	profile/Cpu.cpp	built
 global	GetGroupPreviewTalentPointsSpent	talent/Preview.cpp	built
 global	GetInboxItemID	item/scrape/InboxID.cpp	built
 global	GetInboxItemLink	mail/InboxItemLink.cpp	built
@@ -147,7 +147,7 @@ global	GetQuestsCompleted	quest/Completed.cpp	built
 global	GetRangedCritChance	player/CritChance.cpp	D5
 global	GetRunningMacro	macro/RunBody.cpp	D4
 global	GetRunningMacroButton	macro/RunBody.cpp	built
-global	GetScriptCPUUsage	profile/ScriptTime.cpp	C3
+global	GetScriptCPUUsage	profile/ScriptTime.cpp	built
 global	GetSendMailItemLink	mail/SendMailItemLink.cpp	built
 global	GetServerTime	time/Server.cpp	D1
 global	GetShapeshiftForm	unit/ShapeshiftForm.cpp	built
@@ -287,7 +287,7 @@ global	PromoteToLeader	group/Invite.cpp	built
 global	QueryQuestsCompleted	quest/Completed.cpp	built
 global	RegisterEventCallback	event/Callback.cpp	built
 global	RegisterUnitEventCallback	event/Callback.cpp	built
-global	ResetCPUUsage	profile/Cpu.cpp	C3
+global	ResetCPUUsage	profile/Cpu.cpp	built
 global	ResetGroupPreviewTalentPoints	talent/Preview.cpp	built
 global	ResetPreviewTalentPoints	talent/Preview.cpp	built
 global	RunMacroText	macro/Execute.cpp	D4
@@ -381,7 +381,7 @@ global	UnitTokenFromName	unit/Identity.cpp	built
 global	UnmuteSoundFile	sound/Mute.cpp	D6
 global	UnregisterEventCallback	event/Callback.cpp	built
 global	UnregisterUnitEventCallback	event/Callback.cpp	built
-global	UpdateAddOnCPUUsage	profile/Cpu.cpp	C3
+global	UpdateAddOnCPUUsage	profile/Cpu.cpp	built
 global	UpdateAddOnMemoryUsage	addons/MemoryUsage.cpp	built
 global	__len	luasyntax/Transpile.cpp	D1
 global	__mod	luasyntax/Transpile.cpp	D1
@@ -397,7 +397,7 @@ global	_classicapi_DumpAllEvents	event/Custom.cpp	out:debug
 global	_classicapi_DumpAtlasMisses	texture/Atlas.cpp	out:debug
 global	_classicapi_DumpSlot	event/Custom.cpp	out:debug
 global	_classicapi_ForceEventGrow	event/Custom.cpp	out:debug
-global	_classicapi_GcTagOf	addons/MemoryUsage.cpp	out:debug
+global	_classicapi_GcTagOf	addons/MemoryUsage.cpp	built
 global	_classicapi_GetTranspileOption	luasyntax/Transpile.cpp	out:debug
 global	_classicapi_HexDump	debug/Log.cpp	out:debug
 global	_classicapi_InlineTexEnable	text/InlineTexture.cpp	out:debug
@@ -491,8 +491,8 @@ glue	select	baselib/Select.cpp	D1
 glue	setsecurehookforbidden	HookSecureFunc.cpp	D1
 glue	unpack	baselib/Unpack.cpp	built
 glue	xpcall	baselib/XPCall.cpp	built
-table	C_APIDocumentation.GetSystem	api/Documentation.cpp	C3
-table	C_APIDocumentation.GetSystems	api/Documentation.cpp	C3
+table	C_APIDocumentation.GetSystem	api/Documentation.cpp	built
+table	C_APIDocumentation.GetSystems	api/Documentation.cpp	built
 table	C_ActionBar.EnableActionRangeCheck	action/RangeCheck.cpp	built
 table	C_ActionBar.FindSpellActionButtons	action/Find.cpp	D4
 table	C_ActionBar.GetActionLossOfControlCooldownDuration	lossofcontrol/SpellCooldown.cpp	D2
@@ -512,14 +512,14 @@ table	C_AddOnProfiler.IsEnabled	profile/AddOnProfilerApi.cpp	built
 table	C_AddOns.DisableAddOn	addons/EnableState.cpp	built
 table	C_AddOns.DisableAllAddOns	addons/EnableState.cpp	built
 table	C_AddOns.DoesAddOnExist	addons/Info.cpp	built
-table	C_AddOns.DoesAddOnHaveLoadError	addons/LoadError.cpp	C3
+table	C_AddOns.DoesAddOnHaveLoadError	addons/LoadError.cpp	built
 table	C_AddOns.EnableAddOn	addons/EnableState.cpp	built
 table	C_AddOns.EnableAllAddOns	addons/EnableState.cpp	built
 table	C_AddOns.GetAddOnDependencies	addons/Info.cpp	built
 table	C_AddOns.GetAddOnEnableState	addons/EnableState.cpp	built
 table	C_AddOns.GetAddOnInfo	addons/Info.cpp	built
 table	C_AddOns.GetAddOnInterfaceVersion	addons/Info.cpp	built
-table	C_AddOns.GetAddOnLocalTable	addons/LocalTable.cpp	C3
+table	C_AddOns.GetAddOnLocalTable	addons/LocalTable.cpp	built
 table	C_AddOns.GetAddOnMetadata	addons/Metadata.cpp	built
 table	C_AddOns.GetAddOnName	addons/Info.cpp	built
 table	C_AddOns.GetAddOnNotes	addons/Info.cpp	built
@@ -1690,7 +1690,7 @@ method	FONTSTRING/TEXTURE:SetPropagateMouseMotion	frame/RegionInput.cpp	D7
 method	FONTSTRING/TEXTURE:SetRotation	texture/Transform.cpp	D8
 method	FONTSTRING/TEXTURE:SetScript	frame/RegionScripts.cpp	D7
 method	FONTSTRING/TEXTURE:SetVertexOffset	texture/Transform.cpp	D8
-method	FONTSTRING:CanWordWrap	fontstring/WordWrap.cpp	D7
+method	FONTSTRING:CanWordWrap	fontstring/WordWrap.cpp	D7:stored
 method	FONTSTRING:ClearAlphaGradient	fontstring/AlphaGradient.cpp	D7
 method	FONTSTRING:GetAlphaGradient	fontstring/AlphaGradient.cpp	D7
 method	FONTSTRING:GetFieldSize	fontstring/Metrics.cpp	D7
@@ -1704,7 +1704,7 @@ method	FONTSTRING:IsTruncated	fontstring/Metrics.cpp	built
 method	FONTSTRING:SetAlphaGradient	fontstring/AlphaGradient.cpp	built
 method	FONTSTRING:SetMaxLines	fontstring/Metrics.cpp	built
 method	FONTSTRING:SetTextToFit	fontstring/Metrics.cpp	built
-method	FONTSTRING:SetWordWrap	fontstring/WordWrap.cpp	D7
+method	FONTSTRING:SetWordWrap	fontstring/WordWrap.cpp	D7:stored
 method	FRAME/REGION:AllowAttributeChanges	frame/Protection.cpp	D7
 method	FRAME/REGION:CanChangeAttribute	frame/Protection.cpp	D7
 method	FRAME/REGION:CanChangeProtectedState	frame/Protection.cpp	D7
@@ -1788,7 +1788,7 @@ method	GAMETOOLTIP:IsUnit	unit/Tooltip.cpp	D5
 method	GAMETOOLTIP:SetAction	tooltip/SetAction.cpp	built
 method	GAMETOOLTIP:SetAnchorType	tooltip/Layout.cpp	built
 method	GAMETOOLTIP:SetEquipmentSet	equipmentset/Tooltip.cpp	built
-method	GAMETOOLTIP:SetFrameStack	tooltip/FrameStack.cpp	C3
+method	GAMETOOLTIP:SetFrameStack	tooltip/FrameStack.cpp	built
 method	GAMETOOLTIP:SetHyperlinkCompareItem	tooltip/CompareItem.cpp	built
 method	GAMETOOLTIP:SetInventoryItemByID	item/Tooltip.cpp	D3
 method	GAMETOOLTIP:SetItemByGUID	item/Tooltip.cpp	D3
@@ -1837,7 +1837,7 @@ method	REGION:GetDebugName	frame/DebugName.cpp	built
 method	REGION:GetParentKey	frame/ParentKey.cpp	built
 method	REGION:GetPoint	frame/GetPointGuard.cpp	built
 method	REGION:GetPointByName	frame/Points.cpp	built
-method	REGION:GetSourceLocation	frame/SourceLocation.cpp	C3
+method	REGION:GetSourceLocation	frame/SourceLocation.cpp	built
 method	REGION:IsRectValid	frame/Points.cpp	built
 method	REGION:SetParentKey	frame/ParentKey.cpp	built
 method	REGION:SetToDefaults	frame/Defaults.cpp	built
@@ -1983,7 +1983,7 @@ cvar	TargetPriorityCombatLockContextualRelaxation	target/Priority.cpp	built
 cvar	TargetPriorityContinueFromManualTarget	target/Tab.cpp	E2:stored
 cvar	TargetPriorityPvp	target/Priority.cpp	E2:stored
 cvar	TargetPriorityPvpLock	target/Tab.cpp	E2:stored
-cvar	addonPerformanceMsgWarning	profile/AddOnProfilerApi.cpp	C3:stored
+cvar	addonPerformanceMsgWarning	profile/AddOnProfilerApi.cpp	built
 cvar	advancedCombatLogging	combatlog/File.cpp	E5:stored
 cvar	advancedCombatLoggingMovement	combatlog/Movement.cpp	E5:stored
 cvar	autoCompleteResortNamesOnRecency	autocomplete/Names.cpp	built
@@ -2023,7 +2023,7 @@ cvar	nameplateShowFriendlyPlayerPets	nameplate/Filter.cpp	E2:stored
 cvar	nameplateShowFriendlyPlayerTotems	nameplate/Filter.cpp	E2:stored
 cvar	nameplateShowFriendlyPlayers	nameplate/Filter.cpp	E2:stored
 cvar	nameplateUseClassColorForFriendlyPlayerUnitNames	nameplate/NameColor.cpp	E2:stored
-cvar	scriptProfile	profile/Cpu.cpp	C3:stored
+cvar	scriptProfile	profile/Cpu.cpp	built
 cvar	sortBagsRightToLeft	container/SortBags.cpp	built
 cvar	spellClampingEnable	spell/Placement.cpp	E3:stored
 cvar	spellClampingMinRange	spell/Placement.cpp	E3:stored
@@ -2054,7 +2054,7 @@ cvar	useMaxFPS	gx/MaxFps.cpp	E3:stored
 cvar	useMaxFPSBk	gx/MaxFps.cpp	E3:stored
 event	ACTION_RANGE_CHECK_UPDATE	action/RangeCheck.cpp	built
 event	ACTION_USABLE_CHANGED	action/UsableChanged.cpp	built
-event	ADDONS_UNLOADING	addons/Unloading.cpp	C3
+event	ADDONS_UNLOADING	addons/Unloading.cpp	built
 event	AUCTION_MULTISELL_FAILURE	auctionhouse/PostItem.cpp	E8
 event	AUCTION_MULTISELL_START	auctionhouse/PostItem.cpp	E8
 event	AUCTION_MULTISELL_UPDATE	auctionhouse/PostItem.cpp	E8
