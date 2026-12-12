@@ -50,7 +50,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         };
         let model = lua.app_data_ref::<Model>().expect("model");
         let count = model.addon_index.len();
-        let (name, slot) = match asked {
+        // A row of the registry: an index reads the Lua index array, a name every record, as
+        // 1.12's own name lookup does (before the server's reply, and for a hidden record too).
+        let (name, row) = match asked {
             Asked::Index(i) => {
                 let Some(slot) = usize::try_from(i)
                     .ok()
@@ -69,28 +71,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         ),
                     );
                 };
-                (
-                    model.addons[model.addon_index[slot]].name.clone(),
-                    Some(slot),
-                )
+                let row = model.addon_index[slot];
+                (model.addons[row].name.clone(), Some(row))
             }
             Asked::Name(name) => {
-                let slot = model
-                    .addon_index
+                let row = model
+                    .addons
                     .iter()
-                    .position(|&row| model.addons[row].name.eq_ignore_ascii_case(&name));
-                (name, slot)
+                    .position(|addon| addon.name.eq_ignore_ascii_case(&name));
+                (name, row)
             }
         };
-        let Some(slot) = slot else {
+        let Some(row) = row else {
             return Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&name)?),
                 Value::Nil,
             ]));
         };
-        let addon = &model.addons[model.addon_index[slot]];
+        let addon = &model.addons[row];
         let t = lua.create_table()?;
-        t.set("index", slot + 1)?;
         t.set("name", addon.name.as_str())?;
         t.set("title", addon.title.as_deref())?;
         t.set("notes", addon.notes.as_deref())?;
@@ -107,6 +106,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         t.set("defaultState", addon.default_state)?;
         t.set("interface", addon.interface)?;
         t.set("loaded", addon.loaded)?;
+        t.set("loading", model.addons_loading.contains(&row))?;
         t.set("enabled", addon.enabled)?;
         t.set(
             "dependencies",
@@ -122,4 +122,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ]))
     })?;
     lua.set_named_registry_value(ADDON_RECORD, record)
+}
+
+/// `C_AddOns.SaveAddOns`: the enable list written inside the call
+/// ([`crate::script::SessionRequest::SaveAddOns`]).
+pub fn save(lua: &Lua) -> mlua::Result<()> {
+    crate::script::calls::submit(
+        lua,
+        crate::script::ScriptCall::Session(crate::script::SessionRequest::SaveAddOns),
+    )
 }

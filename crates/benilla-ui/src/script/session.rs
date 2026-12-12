@@ -34,6 +34,10 @@ pub enum SessionRequest {
     /// binding, so ESC reaches it only through `CinematicFrame`'s `OnKeyDown`; playback therefore
     /// waits for the in-game UI.
     StopCinematic,
+    /// ClassicAPI's `C_AddOns.SaveAddOns` (`addons/EnableState.cpp`): the enable list written
+    /// now, as the session end writes it.
+    #[cfg(feature = "pfui")]
+    SaveAddOns,
 }
 
 impl super::UiScript {
