@@ -780,6 +780,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The frame gate's spatial verdicts, which the gate a packet runs reads through the host
     // (`0x60706a` → `0x60f600`); only the frame's gate writes them, in the world's render.
     "::vplates::PlateSpots",
+    // The cast the in-flight push holds, which the layer's cast feed stamps from (`0x6e4ad0`);
+    // only the cast ladder writes it, inside its own verbs.
+    #[cfg(feature = "pfui")]
+    "::spell::inflight::PendingCast",
 ];
 
 /// Every lane's queue, by type: what a handler fills there fires in the packets' order.

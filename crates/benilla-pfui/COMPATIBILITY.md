@@ -6,10 +6,6 @@ the source and this list is generated from it (`benilla-pfui-plan/tools/deviatio
 Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 
 - **app / area_loot** (`crates/benilla-app/src/pfui/area_loot.rs`): a loot walk takes only the rows the server marked ours (ALLOW_LOOT, OWNER), where ClassicAPI asks for every row and the server refuses a roll's, a master looter's and a locked one with an error each (`CLASSICAPI-FINDINGS.md`). The next corpse is opened on the frame after a response, where ClassicAPI sends from inside it.
-- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL's `textureID` for a spell with the placeholder icon is the icon of the item cast from, else of the item it makes (`PushCastIcon`), as `GetSpellInfo`'s; this is the spell's own.
-- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL stamps the player's cast as the client starts it, with the client's own cast time (`CastStartSet_h`), and snaps its end to this packet's; this stamps it from the packet, a round trip later.
-- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): a remote unit's new cast replaces its old one with no event in the DLL (`AllocRemoteEvt`); this ends the old one with its STOP.
-- **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL shows another unit's cast-then-channel spell's channel only through its `UNIT_CHANNEL_SPELL`, with no times and no CHANNEL_START; this times it from the cast's end, confirmed by that field.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL times it by the spell's duration at the player's own level (`GetSpellDuration` with the player as caster); this takes the caster's.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL leaves that cast's end unexplained and so reports it INTERRUPTED (`PollPlayer`); this ends it with its STOP.
 - **app / sources** (`crates/benilla-app/src/pfui/combat_log/sources.rs`): `EvictAbsent` runs here for every unit in view, where the DLL runs it for a unit whose auras a script asks for, because the combat log names casters on units no script asks about.
@@ -79,8 +75,6 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / social** (`crates/benilla-pfui/src/social.lua`): the answer is counted after the WHO_LIST_UPDATE walk, which a `SortWho` raises too; the DLL counts the server's SMSG_WHO.
 - **pfui / social** (`crates/benilla-pfui/src/social.lua`): the DLL keeps the switch in the account's `ClassicAPI.txt` and the records in `WTF\ClassicAPI\NameCache-<realm>@<realmList>.txt`, shared by every account on the server; here both are in the account's saved variables.
 - **pfui / social** (`crates/benilla-pfui/src/social.lua`): a player the client does not know is not asked for (the DLL sends a name query on a miss, so a later call finds it).
-- **pfui / spell** (`crates/benilla-pfui/src/spell.rs`): the DLL's `iconID` is the display icon (Attack's and an auto-repeat spell's weapon, a placeholder recipe's product); this is the spell's own.
-- **pfui / legacy** (`crates/benilla-pfui/src/spell/legacy.rs`): the DLL returns the display icon (Attack's and an auto-repeat spell's weapon, a placeholder recipe's product); this is the spell's own.
 - **pfui / utilities** (`crates/benilla-pfui/src/utilities.lua`): `TriggerEvent` and `ProxyUtil.CreateProxyMixin` are Lua here, not C functions: the same steps and results, but each call builds the `arg` table the DLL's C versions avoid.
 - **pfui / widgets** (`crates/benilla-pfui/src/widgets.lua`): there are no intrinsic script bindings, so a `bindingType` argument is not read and every hook goes on the script GetScript and SetScript use.
 - **pfui / widgets** (`crates/benilla-pfui/src/widgets.lua`): there is no taint, so the "cannot call from a tainted context" refusal never applies.
