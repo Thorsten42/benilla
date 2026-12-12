@@ -35,8 +35,9 @@ pub fn observe_equipment_guids(lua: &Lua, guids: [u64; 19]) {
     events::observe_equipment(lua, guids);
 }
 
-/// Modern atomic bag operations are paced independently of the stock cursor queue.
-pub fn take_bag_moves(lua: &Lua) -> Vec<ContainerMove> {
+/// The bag moves the calls made since the last take, each with whether the layer's sort made it
+/// (a sort's move locks what it relocates and is waited on; any other goes out as it is).
+pub fn take_bag_moves(lua: &Lua) -> Vec<(ContainerMove, bool)> {
     lua.app_data_mut::<Extras>()
         .map(|mut extras| std::mem::take(&mut extras.moves))
         .unwrap_or_default()
@@ -51,12 +52,6 @@ pub fn set_bag_busy(lua: &Lua, busy: bool) {
 pub fn bag_position_available(lua: &Lua, bag: i64, slot: u32) -> bool {
     let model = lua.app_data_ref::<Model>().expect("model");
     slot > 0 && !((bag == -1 || (5..=10).contains(&bag)) && model.bank.is_none())
-}
-
-pub fn bag_failure(lua: &Lua, guid: u64) {
-    if let Some(mut extras) = lua.app_data_mut::<Extras>() {
-        extras.failures.push(guid);
-    }
 }
 
 /// One `SMSG_INVENTORY_CHANGE_FAILURE`'s two item guids, for the equipment-set swap's watch
@@ -76,20 +71,15 @@ pub(super) fn take_refusals(lua: &Lua) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-pub fn take_bag_failures(lua: &Lua) -> Vec<u64> {
-    lua.app_data_mut::<Extras>()
-        .map(|mut extras| std::mem::take(&mut extras.failures))
-        .unwrap_or_default()
-}
-
 #[derive(Default)]
 pub(super) struct Extras {
     metadata: HashMap<u32, (u32, u32)>,
     /// Each template's first on-use spell (`GetItemSpell`).
     use_spells: HashMap<u32, u32>,
     pub(super) instances: HashMap<(i64, u32), Instance>,
-    moves: Vec<ContainerMove>,
-    failures: Vec<u64>,
+    moves: Vec<(ContainerMove, bool)>,
+    /// The layer's sort is queuing its round's moves.
+    sorting: bool,
     refusals: Vec<u64>,
 }
 
@@ -320,8 +310,8 @@ pub(super) fn name_for_id(lua: &Lua, id: u32, suffix: i32) -> mlua::Result<Multi
 /// field is empty the family its subclass names (stock: soul, herb, enchanting and engineering
 /// bags, quiver and ammo pouch; `turtle/BagFamily.cpp`: Turtle's mining, leatherworking, meat and
 /// fish bags), as the modern bitmask `1 << (id - 1)`.
-/// Deviation: Turtle's four container subclasses (6-9) are mapped without `Turtle::Detected()`;
-/// stock 1.12 has no container subclass past 4, so no stock item reads them.
+/// Turtle's four (6-9) exist in Turtle's data alone, stock 1.12 having no container subclass past
+/// 4, so the data gates them as `Turtle::Detected()` does in the DLL.
 fn family_bitmask(raw: u32, class: u32, subclass: u32) -> u32 {
     let raw = match (raw, class, subclass) {
         (0, 1, 1) => 3,
@@ -918,16 +908,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     // here and re-read counts/locks when each operation actually sends.
                     drop(model);
                     let mut extras = lua.app_data_mut::<Extras>().expect("item extras");
-                    if extras.moves.len() >= 512 {
-                        return Err(mlua::Error::runtime("pfUI bag operation queue is full"));
-                    }
-                    extras.moves.push(ContainerMove {
-                        src_bag,
-                        src_slot,
-                        dst_bag,
-                        dst_slot,
-                        count: if name == "MoveItem" { count } else { None },
-                    });
+                    let sort = extras.sorting;
+                    extras.moves.push((
+                        ContainerMove {
+                            src_bag,
+                            src_slot,
+                            dst_bag,
+                            dst_slot,
+                            count: if name == "MoveItem" { count } else { None },
+                        },
+                        sort,
+                    ));
                     drop(extras);
                     events::set_bag_busy(lua, true);
                     Ok(true)
@@ -944,6 +935,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 || lua
                     .app_data_ref::<Extras>()
                     .is_some_and(|extras| !extras.moves.is_empty()))
+        })?,
+    )?;
+    // The sort's round: the swaps `queue` makes are the sort's own.
+    engine.set(
+        "sort_round",
+        lua.create_function(|lua, queue: mlua::Function| {
+            if let Some(mut extras) = lua.app_data_mut::<Extras>() {
+                extras.sorting = true;
+            }
+            let result = queue.call::<()>(());
+            if let Some(mut extras) = lua.app_data_mut::<Extras>() {
+                extras.sorting = false;
+            }
+            result
         })?,
     )?;
     engine.set(

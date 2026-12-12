@@ -134,11 +134,13 @@ fn fire(script: &mut UiScript, sink: &mut MessageSink, heard: Heard) {
 fn who(script: &mut UiScript, sink: &mut MessageSink, raw: u32, wire: &[WhoInfo]) {
     if feed::answer_goes_to_the_frame(script.who_to_ui(), raw) {
         script.fire_event("WHO_LIST_UPDATE", Vec::new());
-        return;
+    } else {
+        let printed = {
+            let get = |key: &str| script.lua().globals().get::<String>(key).ok();
+            feed::who_lines(wire, raw, &get)
+        };
+        crate::ui_action::show_messages(script, sink, "ui_social", printed);
     }
-    let printed = {
-        let get = |key: &str| script.lua().globals().get::<String>(key).ok();
-        feed::who_lines(wire, raw, &get)
-    };
-    crate::ui_action::show_messages(script, sink, "ui_social", printed);
+    #[cfg(feature = "pfui")]
+    benilla_ui::script::pfui_host::social::who_answered(script.lua());
 }
