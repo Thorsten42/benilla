@@ -33,6 +33,7 @@ fn spell(name: &str, rank: &str, aura: f64) -> crate::spell::Spell {
         school: 0,
         mechanic: 0,
         prevention_type: 0,
+        enchant_target: None,
     }
 }
 
