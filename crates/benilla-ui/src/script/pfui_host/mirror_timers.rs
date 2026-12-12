@@ -6,15 +6,16 @@
 //! records each edge before it raises it, as ClassicAPI's packet subscriber runs before the
 //! engine's handler, so a `MIRROR_TIMER_*` handler already reads the new state.
 //!
-//! ClassicAPI also empties every slot on `PLAYER_LEAVING_WORLD`, after `StopMirrorTimers`
-//! (`0x5e9b90`) signalled a stop for each type without a packet; here that release's stops come
-//! through [`stop`], which empties the slots the same way.
-//!
-//! Deviation: the time is `GetTime()`'s session clock, one value per frame, where ClassicAPI
-//! reads the tick count at the call; and the slots live with the VM, so a reload while a bar
-//! runs reads them empty until the next start.
+//! ClassicAPI also empties every slot on `PLAYER_LEAVING_WORLD`, in an observer that runs before
+//! the event's walk (after a release, `StopMirrorTimers` `0x5e9b90` has signalled a stop for each
+//! type without a packet, which comes through [`stop`]); here that is the event's before-walk
+//! pass, so a worldport and a `/reload` empty them as well. The time is a monotonic clock read at
+//! the start and at each progress call, as ClassicAPI reads the tick count, not `GetTime()`'s
+//! per-frame clock.
 //!
 //! Follows ClassicAPI's `unit/MirrorTimer.cpp`.
+
+use std::time::Instant;
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -34,14 +35,15 @@ struct Timer {
     paused: bool,
     label: String,
     spell_id: u32,
-    /// `GetTime()` at the start, in seconds.
-    start: f64,
+    /// The clock at the start; `None` in an empty slot.
+    start: Option<Instant>,
 }
 
 #[derive(Default)]
 struct State([Timer; 3]);
 
 /// One start as the packet carries it, with the bar's caption the app resolved for its event.
+#[derive(Clone, Copy)]
 pub struct MirrorTimerStart<'a> {
     pub kind: u32,
     pub value: i32,
@@ -54,7 +56,7 @@ pub struct MirrorTimerStart<'a> {
 
 /// Record a start in its type's slot; a type past the three is dropped, as ClassicAPI drops it.
 pub fn start(lua: &Lua, start: MirrorTimerStart) {
-    let now = crate::script::clock::now(lua);
+    let now = Instant::now();
     let Some(mut state) = lua.app_data_mut::<State>() else {
         return;
     };
@@ -69,7 +71,7 @@ pub fn start(lua: &Lua, start: MirrorTimerStart) {
         paused: start.paused,
         label: start.label.to_string(),
         spell_id: start.spell_id,
-        start: now,
+        start: Some(now),
     };
 }
 
@@ -82,14 +84,22 @@ pub fn stop(lua: &Lua, kind: u32) {
     }
 }
 
-/// 3.3.5's `value + scale * (now - start)`, except that a paused timer holds its value, which
-/// 3.3.5 keeps extrapolating; an empty slot reads 0. Whole milliseconds, as ClassicAPI's ints.
-fn progress(timer: &Timer, now: f64) -> f64 {
-    if timer.paused {
-        return f64::from(timer.value);
+/// Empty every slot: ClassicAPI's `PLAYER_LEAVING_WORLD` observer.
+fn clear(lua: &Lua) {
+    if let Some(mut state) = lua.app_data_mut::<State>() {
+        *state = State::default();
     }
-    let elapsed = ((now - timer.start) * 1000.0).round().max(0.0);
-    f64::from(timer.value) + f64::from(timer.scale) * elapsed
+}
+
+/// 3.3.5's `value + scale * (now - start)`, except that a paused timer holds its value, which
+/// 3.3.5 keeps extrapolating; an empty slot reads 0. Whole milliseconds in 32 bits, as
+/// ClassicAPI's ints and its tick count wrap.
+fn progress(timer: &Timer, now: Instant) -> f64 {
+    let Some(start) = timer.start.filter(|_| !timer.paused) else {
+        return f64::from(timer.value);
+    };
+    let elapsed = now.saturating_duration_since(start).as_millis() as u32 as i32;
+    f64::from(timer.value.wrapping_add(timer.scale.wrapping_mul(elapsed)))
 }
 
 /// A Lua number or a string that reads as one, as `lua_isnumber` takes it.
@@ -104,6 +114,14 @@ fn number(value: &Value) -> Option<f64> {
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(State::default());
+    super::set_before_walk(
+        lua,
+        "PLAYER_LEAVING_WORLD",
+        lua.create_function(|lua, ()| {
+            clear(lua);
+            Ok(())
+        })?,
+    )?;
     let g = lua.globals();
     // Six values as 3.3.5 returns them plus retail's spell id; an empty slot answers "UNKNOWN" and
     // zeros, an index outside 1 to 3 answers nothing.
@@ -152,7 +170,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(kind) = NAMES.iter().position(|n| n.eq_ignore_ascii_case(&name)) else {
                 return Ok(MultiValue::new());
             };
-            let now = crate::script::clock::now(lua);
+            let now = Instant::now();
             let state = lua
                 .app_data_ref::<State>()
                 .expect("mirror timers installed");
@@ -163,4 +181,30 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{progress, Timer};
+
+    #[test]
+    fn progress_runs_by_the_scale_from_the_start_and_a_paused_timer_holds() {
+        let start = Instant::now();
+        let mut timer = Timer {
+            active: true,
+            value: 60_000,
+            max: 60_000,
+            scale: -1,
+            start: Some(start),
+            ..Default::default()
+        };
+        let later = start + Duration::from_millis(2_500);
+        assert_eq!(progress(&timer, later), 57_500.0);
+        assert_eq!(progress(&timer, start), 60_000.0);
+        timer.paused = true;
+        assert_eq!(progress(&timer, later), 60_000.0);
+        assert_eq!(progress(&Timer::default(), later), 0.0);
+    }
 }
