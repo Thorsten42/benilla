@@ -170,6 +170,9 @@ impl UiScript {
             // ground-targeted spell is armed a plate refuses the hit before its rect is tested,
             // so the reticle is placed through it.
             let hit = indexed && !model.nameplates.vetoes(fh) && frame_contains(&model, fh, x, y);
+            // ClassicAPI's hit-test insets narrow a plate's probe past the base test.
+            #[cfg(feature = "pfui")]
+            let hit = hit && super::nameplate::pfui::takes_hit(&self.lua, &model, fh, x, y);
             if blip_held && indexed && !hit && is_minimap_handle(&model, fh) {
                 minimap_missed.set(true);
             }
@@ -561,6 +564,7 @@ impl UiScript {
                             model.arena.is_mouse_enabled(fh)
                                 && !model.nameplates.vetoes(fh)
                                 && frame_contains(&model, fh, x, y)
+                                && super::nameplate::pfui::takes_hit(&self.lua, &model, fh, x, y)
                                 && !super::pfui_host::mouse_pass::passes(&self.lua, fh, button)
                         })
                     }

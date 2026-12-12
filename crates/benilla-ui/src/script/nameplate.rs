@@ -473,6 +473,8 @@ impl UiScript {
     pub fn sync_nameplates(&mut self, geometry: PlateGeometry, states: &[PlateState]) {
         let lua = self.lua();
         #[cfg(feature = "pfui")]
+        let geometry = pfui::sized(lua, geometry);
+        #[cfg(feature = "pfui")]
         pfui::before_sync(lua, states);
         // The constructor's two lookups (`0x7cb3f9`, `0x7cb49b`), for each plate about to be built
         // and none for a built one. Done before the Model is borrowed: a lookup honours an `_G`
@@ -499,6 +501,14 @@ impl UiScript {
         effects.apply(lua);
         #[cfg(feature = "pfui")]
         pfui::after_sync(lua);
+    }
+
+    /// The plate size the seat reads (`0x509ec0`, through the layout's slots 7 and 8 at
+    /// `0x509ed0`, `0x509eda`), in window px: the plates' own `width` and `height`, unless
+    /// ClassicAPI's `C_NamePlate.SetNamePlateSize` set one, in UI units of `seam` px each.
+    #[cfg(feature = "pfui")]
+    pub fn nameplate_seat_size(&mut self, width: f32, height: f32, seam: f32) -> (f32, f32) {
+        pfui::seat_size(self.lua(), width, height, seam)
     }
 
     /// Set the level latch (bit `0x4` of `[0xc4da34]`, `0x605550`): the active player's level

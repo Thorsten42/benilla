@@ -1971,6 +1971,25 @@ impl Vm {
         &self.stack[b..b + nargs]
     }
 
+    /// 5.0's `lua_concat` from a native: the top `n` values joined as `..` joins them
+    /// (`luaV_concat`, its metamethods and its unnamed type error included) and replaced by the
+    /// result; none pushes `""`, and one is left as it is.
+    pub fn concat_top(&mut self, n: usize) -> Result<(), LuaError> {
+        match n {
+            0 => {
+                let empty = self.str(b"");
+                self.push(empty);
+            }
+            1 => {}
+            _ => {
+                let first = self.top - n;
+                self.concat(first, self.top - 1)?;
+                self.top = first + 1;
+            }
+        }
+        Ok(())
+    }
+
     /// The running function's environment table (`getfenv(0)`'s answer for a native).
     pub fn current_env(&self) -> TableRef {
         let f = self.frames.last().unwrap().func;

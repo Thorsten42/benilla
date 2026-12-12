@@ -22,6 +22,7 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
 }
 pub mod auras;
 pub mod autocomplete;
+pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 mod bubbles;
 pub mod casts;

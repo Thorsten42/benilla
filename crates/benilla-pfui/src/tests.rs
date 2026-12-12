@@ -3367,6 +3367,144 @@ fn nameplate_lifecycle_keeps_gaps_and_readable_removal_tokens() {
 }
 
 #[test]
+fn nameplates_enumerate_resize_and_narrow_their_hit_rect() {
+    use benilla_ui::script::{PlateGeometry, PlateState};
+    let mut script = extended();
+    script.set_screen_size(1024., 768.);
+    script
+        .run(
+            r#"
+        WorldFrame=CreateFrame('WorldFrame','WorldFrame'); WorldFrame:SetAllPoints()
+        plates={}
+        local f=CreateFrame('Frame')
+        f:RegisterEvent('NAME_PLATE_UNIT_ADDED')
+        local ids = { '0x0000000000000005', '0x0000000000000006' }
+        f:SetScript('OnEvent',function()
+            plates[ids[table.getn(plates.added or {}) + 1]] = C_NamePlate.GetNamePlateForUnit(arg1)
+            plates.added = plates.added or {}; table.insert(plates.added, arg1)
+        end)
+        local w, h = C_NamePlate.GetNamePlateSize()
+        assert(w == 0 and h == 0, 'no size before the screen is known')
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    // The frame gate's own size: 128 by 32 UI units at one px each.
+    assert_eq!(script.nameplate_seat_size(128., 32., 1.), (128., 32.));
+    let geometry = PlateGeometry {
+        width: 128.,
+        height: 32.,
+        bar_off_x: 4.,
+        bar_off_y: 4.,
+        bar_width: 103.,
+        bar_height: 9.,
+        level_off_x: 12.,
+        level_off_y: 9.,
+        skull_size: 13.,
+        raid_size: 26.,
+        name_height: 13.,
+        level_height: 11.,
+        shadow_offset: 1.,
+    };
+    let plate = |key, x| PlateState {
+        key,
+        top_centre: (x, 400.),
+        health: 40.,
+        max_health: 50.,
+        bar_colour: [1., 0., 0.],
+        name: format!("Mob{key}"),
+        level: Some(8),
+        skull: false,
+        level_colour: [1., 1., 0.],
+        raid_icon: None,
+        alpha: 255,
+        lit: false,
+        hovered: false,
+    };
+    // The gate hands the nearest first; the engine's list runs farthest first.
+    script.sync_nameplates(geometry, &[plate(5, 300.), plate(6, 700.)]);
+    script.resolve();
+    script
+        .run(
+            r#"
+        local five, six = plates['0x0000000000000005'], plates['0x0000000000000006']
+        assert(five and six)
+        local list = C_NamePlate.GetNamePlates()
+        assert(table.getn(list) == 2 and list[1] == six and list[2] == five)
+        local guids = C_NamePlate.GetNamePlateGUIDs()
+        assert(guids[1] == '0x0000000000000006' and guids[2] == '0x0000000000000005')
+        local buf = { 'stale', 'stale', 'stale' }
+        assert(C_NamePlate.GetNamePlates(false, buf) == buf and buf[1] == six and buf[3] == nil)
+        assert(C_NamePlate.GetNamePlateForGUID('0x0000000000000005') == five)
+        assert(C_NamePlate.GetNamePlateForGUID('0x00000006') == six)
+        assert(C_NamePlate.GetNamePlateForGUID('0x00000006\0') == six)
+        assert(C_NamePlate.GetNamePlateForGUID('0x7') == nil and C_NamePlate.GetNamePlateForGUID(6) == nil)
+        assert(C_NamePlate.GetNamePlateForGUID(nil) == nil)
+        assert(C_NamePlate.GetNamePlateForGUID('0x0000000000000009') == nil)
+        local w, h = C_NamePlate.GetNamePlateSize()
+        assert(w == 128 and h == 32 and math.abs(five:GetWidth() - 128) < 0.01)
+        assert(not pcall(C_NamePlate.SetNamePlateSize, 200))
+        C_NamePlate.SetNamePlateSize('200', 50)
+        w, h = C_NamePlate.GetNamePlateSize()
+        assert(w == 200 and h == 50)
+    "#,
+        )
+        .unwrap();
+    // The live plates take the size at once: the plate, and the bar placed from it.
+    script.resolve();
+    script
+        .run(
+            r#"
+        local five = plates['0x0000000000000005']
+        assert(math.abs(five:GetWidth() - 200) < 0.01 and math.abs(five:GetHeight() - 50) < 0.01)
+        local bar = five:GetChildren()
+        assert(math.abs(bar:GetWidth() - 160.8) < 0.01 and math.abs(bar:GetHeight() - 14.05) < 0.01)
+        assert(math.abs(bar:GetLeft() - five:GetLeft() - 6.2) < 0.01, bar:GetLeft() - five:GetLeft())
+    "#,
+        )
+        .unwrap();
+    // The seat reads the script's size, and the next gate keeps it.
+    assert_eq!(script.nameplate_seat_size(256., 64., 2.), (400., 100.));
+    script.sync_nameplates(geometry, &[plate(5, 300.), plate(6, 700.)]);
+    script.resolve();
+    script
+        .run("assert(math.abs(plates['0x0000000000000005']:GetWidth() - 200) < 0.01)")
+        .unwrap();
+    // Hit-test insets: by type, 1 enemy and any other friendly; with no host every plate is an
+    // enemy's. The plate at x 300 spans 200..400 by 350..400.
+    script
+        .run(
+            r#"
+        assert(not pcall(C_NamePlateManager.GetNamePlateHitTestInsets))
+        assert(not pcall(C_NamePlateManager.SetNamePlateHitTestInsets, 1, 10, 0, 0))
+        C_NamePlateManager.SetNamePlateHitTestInsets(1, 10, 0, 0, 0)
+        C_NamePlateManager.SetNamePlateHitTestInsets(0, 0, 0, 0, 40)
+        local l, r, t, b = C_NamePlateManager.GetNamePlateHitTestInsets(1.9)
+        assert(l == 10 and r == 0 and t == 0 and b == 0)
+        l, r, t, b = C_NamePlateManager.GetNamePlateHitTestInsets(7)
+        assert(l == 0 and b == 40)
+    "#,
+        )
+        .unwrap();
+    script.mouse_move(205., 375.);
+    script
+        .run("assert(GetMouseFocus() ~= plates['0x0000000000000005'])")
+        .unwrap();
+    script.mouse_move(215., 355.);
+    script
+        .run("assert(GetMouseFocus() == plates['0x0000000000000005'])")
+        .unwrap();
+    script
+        .run("C_NamePlateManager.SetNamePlateHitTestInsets(1, 0, 0, 0, 0)")
+        .unwrap();
+    script.mouse_move(205., 375.);
+    script
+        .run("assert(GetMouseFocus() == plates['0x0000000000000005'])")
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+#[test]
 fn group_queries_use_party_and_raid_rosters() {
     use benilla_ui::script::{PartyMemberInfo, PartyState, RaidMemberInfo};
     let mut script = extended();
