@@ -58,6 +58,7 @@ pub(crate) mod override_bindings;
 pub mod player_stats;
 pub mod professions;
 pub mod quests;
+pub mod session;
 mod sizes;
 pub mod social;
 pub mod soft_targets;
