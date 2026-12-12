@@ -588,7 +588,7 @@ fn set_collapsed(model: &mut Model, index: u32, collapse: bool) {
 
 impl Model {
     /// The display row at the 1-based `index`, visible or folded.
-    fn quest_row(&self, index: usize) -> Option<&QuestLogRow> {
+    pub(super) fn quest_row(&self, index: usize) -> Option<&QuestLogRow> {
         index
             .checked_sub(1)
             .and_then(|n| self.quest_log.entries.get(n))
@@ -610,7 +610,7 @@ impl Model {
     }
 
     /// The selected quest's id (`0xbb7480`): the row the selection names.
-    fn selected_quest_id(&self) -> Option<u32> {
+    pub(super) fn selected_quest_id(&self) -> Option<u32> {
         self.quest_row(self.quest_log_selection as usize)
             .filter(|r| !r.is_header)
             .map(|r| r.quest_id)
@@ -715,14 +715,14 @@ fn ask_lookups(lua: &Lua) -> mlua::Result<()> {
 /// giving two lines; then the reputation line for a non-zero `+0x14` (`0x4e0510`).
 /// `GetNumQuestLeaderBoards` counts the same lines (`0x4e009a`-`0x4e00e7`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Line {
+pub(super) enum Line {
     Event,
     Creature(usize),
     Item(usize),
     Reputation,
 }
 
-fn lines(record: &QuestRecordView) -> impl Iterator<Item = Line> + '_ {
+pub(super) fn lines(record: &QuestRecordView) -> impl Iterator<Item = Line> + '_ {
     let event = (!record.end_text.is_empty()).then_some(Line::Event);
     let creatures = record
         .objectives
