@@ -592,6 +592,26 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?,
     )?;
     engine.set(
+        "monitor_count",
+        lua.create_function(|lua, ()| {
+            Ok(benilla_ui::script::pfui_host::monitors::count(lua) as f64)
+        })?,
+    )?;
+    engine.set(
+        "monitor_name",
+        lua.create_function(|lua, index: Value| {
+            benilla_ui::script::pfui_host::monitors::name(lua, index)
+        })?,
+    )?;
+    engine.set(
+        "monitor_aspect_ratio",
+        lua.create_function(|lua, index: Value| {
+            Ok(benilla_ui::script::pfui_host::monitors::aspect_ratio(
+                lua, index,
+            ))
+        })?,
+    )?;
+    engine.set(
         "minimap_radius",
         lua.create_function(|lua, ()| Ok(benilla_ui::script::pfui_host::minimap_radius(lua)))?,
     )?;
