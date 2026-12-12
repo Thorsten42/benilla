@@ -26,6 +26,7 @@ pub mod nampower;
 pub mod player_cache;
 pub mod resurrect;
 pub mod spell;
+mod strlib;
 pub mod swing;
 pub mod swing_range;
 pub mod trade_link;
@@ -108,6 +109,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "IsInRaid",
         "UnitSubName",
         "C_NamePlate",
+        "C_NamePlateManager",
         "C_NewItems",
         "C_MerchantFrame",
         "IsSpellKnown",
@@ -224,6 +226,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "IsPublicBuild",
         "strsplit",
         "strsplittable",
+        "strjoin",
+        "strconcat",
+        "strreplace",
+        "strlenutf8",
+        "strcmputf8i",
+        "strmatch",
+        "strrev",
+        "gmatch",
         "GetTickTime",
         "GetMouseFoci",
         "FillLocalizedClassList",
@@ -287,6 +297,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         }
     }
     lua51::install(lua)?;
+    strlib::install(lua)?;
     encoding::install(lua)?;
     lua.load(include_str!("classicapi_enums.lua"))
         .set_name("@benilla-pfui/classicapi_enums.lua")
