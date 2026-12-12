@@ -12,10 +12,12 @@
 //!   `GetContainerItemLink` ("Disenchanting <link> move during cast to cancel.") and cast at as a
 //!   player does it: Disenchant through the ladder, which arms the targeting cursor, then the bag
 //!   click's own bind (`pick_item`), with every check that click makes.
-//! - **Its end:** no item left stops the run with "No more items to disenchant.".
-// Deviation: a step ends when its item leaves the bag (a stuck one stops the run after
-// [`STEP_TIMEOUT`] with "Disenchant interrupted or failed."); Nampower tries again 5 s after each
-// cast and stops silently at any Disenchant failure. A cast the player started is waited for.
+//! - **Its pace:** each frame no channel runs (`processQueues` at the scene's end), a step once
+//!   [`STEP_EVERY`] has passed since the last; a cast the client refuses stops the run with
+//!   "Disenchant interrupted or failed." (a cast in flight refuses it, so a run does not wait for
+//!   the player's).
+//! - **Its end:** no item left stops the run with "No more items to disenchant."; any Disenchant
+//!   failure, the client's or the server's, stops it silently (`Spell_C_SpellFailedHook`).
 // Deviation: only the bags are searched. Nampower's `FindPlayerItem` looks at the worn slots
 // first (an ID or name run would cast at worn gear), then the bags, the open bank and the keyring.
 // Deviation: a backpack item's line names its link. Nampower passes the inventory slot (24-39)
@@ -32,9 +34,8 @@ const ITEM_CLASS_WEAPON: u32 = 2;
 const ITEM_CLASS_ARMOR: u32 = 4;
 const ITEM_CLASS_QUEST: u32 = 12;
 
-/// How long a step waits for its item to leave the bag: the 3 s cast, the server's round trip and
-/// slack. Too short stops a run on a laggy step.
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The next step's delay from a step's cast (`gNextDisenchantTimeMs = now + 5000`).
+const STEP_EVERY: Duration = Duration::from_secs(5);
 
 /// What a run takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,8 +90,8 @@ impl Filter {
 pub(crate) struct DisenchantRun {
     filter: Option<Filter>,
     include_soulbound: bool,
-    /// The item the current step cast at, and when it stops waiting for it to leave.
-    step: Option<(u64, Instant)>,
+    /// When the next step may cast.
+    next_at: Option<Instant>,
 }
 
 /// What the driver does this frame.
@@ -116,7 +117,7 @@ impl DisenchantRun {
     pub(crate) fn start(&mut self, filter: Filter, include_soulbound: bool) {
         self.filter = Some(filter);
         self.include_soulbound = include_soulbound;
-        self.step = None;
+        self.next_at = None;
     }
 
     pub(crate) fn running(&self) -> bool {
@@ -125,43 +126,29 @@ impl DisenchantRun {
 
     pub(crate) fn stop(&mut self) {
         self.filter = None;
-        self.step = None;
+        self.next_at = None;
     }
 
-    /// The step sent at `guid` now.
-    pub(crate) fn armed(&mut self, guid: u64, now: Instant) {
-        self.step = Some((guid, now + STEP_TIMEOUT));
-    }
-
-    /// This frame's step. `still_there` answers whether an item is still in the bags; `next`
-    /// finds the next matching item.
+    /// This frame's step (`TryDisenchant` once its time has come): none while a channel runs or
+    /// before the time; else the next matching item `next` finds, the next step timed from now,
+    /// or the run's end.
     pub(crate) fn advance(
         &mut self,
         now: Instant,
-        in_flight: bool,
-        still_there: impl Fn(u64) -> bool,
+        channeling: bool,
         next: impl Fn(&Filter, bool) -> Option<(u64, i64, u32)>,
     ) -> Step {
         let Some(filter) = self.filter.clone() else {
             return Step::Idle;
         };
-        if let Some((guid, deadline)) = self.step {
-            if in_flight {
-                return Step::Waiting;
-            }
-            if still_there(guid) {
-                if now < deadline {
-                    return Step::Waiting;
-                }
-                self.stop();
-                return Step::Stop(CHAT_FAILED);
-            }
-            self.step = None;
-        } else if in_flight {
+        if channeling || self.next_at.is_some_and(|at| now < at) {
             return Step::Waiting;
         }
         match next(&filter, self.include_soulbound) {
-            Some((guid, bag, slot)) => Step::Cast { guid, bag, slot },
+            Some((guid, bag, slot)) => {
+                self.next_at = Some(now + STEP_EVERY);
+                Step::Cast { guid, bag, slot }
+            }
             None => {
                 self.stop();
                 Step::Stop(CHAT_NO_MORE)
@@ -178,6 +165,7 @@ pub(crate) struct DisenchantDrive<'w, 's> {
     ladder: crate::spell::CastLadder<'w, 's>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
     parked: ResMut<'w, crate::spell::targeting::EnchantConfirmItem>,
+    channel: Option<Res<'w, crate::spell::ActiveChannel>>,
 }
 
 /// The chat line a frame's step leaves, which the DLL prints through `DEFAULT_CHAT_FRAME`.
@@ -201,8 +189,12 @@ impl Line {
 }
 
 impl DisenchantDrive<'_, '_> {
-    /// Take the runs the VM asked for, then one step, and the chat line it leaves.
-    fn drive(&mut self, asks: Vec<(String, bool)>) -> Option<Line> {
+    /// A Disenchant failure since the last frame stops the run silently; then the runs the VM
+    /// asked for, then one step, and the chat line it leaves.
+    fn drive(&mut self, failed: bool, asks: Vec<(String, bool)>) -> Option<Line> {
+        if failed {
+            self.run.stop();
+        }
         for (filter, include_soulbound) in asks {
             match Filter::parse(&filter) {
                 Some(filter) => self.run.start(filter, include_soulbound),
@@ -218,9 +210,6 @@ impl DisenchantDrive<'_, '_> {
             return None;
         };
         let objects = &self.ladder.objects;
-        let in_bags = |slot_guid: &dyn Fn(i64, u8) -> Option<u64>, guid: u64| {
-            (0i64..=4).any(|bag| (0u8..36).any(|slot| slot_guid(bag, slot) == Some(guid)))
-        };
         let slot_guid = |bag: i64, slot: u8| crate::ui_items::slot_guid(store, bag, slot, objects);
         let enchants = self.enchants.as_deref();
         let items = &self.ladder.items;
@@ -240,10 +229,11 @@ impl DisenchantDrive<'_, '_> {
                 })
             })
         };
-        let in_flight = self.ladder.pending.current().is_some();
-        let step = self
-            .run
-            .advance(now, in_flight, |g| in_bags(&slot_guid, g), next);
+        let channeling = self
+            .channel
+            .as_deref()
+            .is_some_and(|c| c.current(now).is_some());
+        let step = self.run.advance(now, channeling, next);
         let mut announce = None;
         match step {
             Step::Idle | Step::Waiting => {}
@@ -268,7 +258,11 @@ impl DisenchantDrive<'_, '_> {
                         may_cast: true,
                     },
                 );
-                self.run.armed(guid, now);
+                // `Spell_C_CastSpell` answered false: the cast is not the one in flight.
+                if self.ladder.pending.current() != Some(DISENCHANT) {
+                    self.run.stop();
+                    announce = Some(Line::Stop(CHAT_FAILED));
+                }
             }
         }
         announce
@@ -292,17 +286,23 @@ pub(crate) fn drive_disenchant(
 ) {
     // Idle (no run, nothing asked): no engine turn and no host lent, every frame.
     let asked = vm.peek(|script| {
-        script.is_some_and(|s| benilla_pfui::nampower::has_disenchant_asks(s.lua()))
+        script.is_some_and(|s| {
+            benilla_pfui::nampower::has_disenchant_asks(s.lua())
+                || benilla_pfui::nampower::disenchant_failed(s.lua())
+        })
     });
     if !asked && !vm.own().run.running() {
         return;
     }
     vm.turn(|script, mut drive| {
+        let failed = script
+            .as_deref()
+            .is_some_and(|s| benilla_pfui::nampower::take_disenchant_failed(s.lua()));
         let asks = script
             .as_deref()
             .map(|s| benilla_pfui::nampower::take_disenchant_asks(s.lua()))
             .unwrap_or_default();
-        if let (Some(line), Some(script)) = (drive.drive(asks), script) {
+        if let (Some(line), Some(script)) = (drive.drive(failed, asks), script) {
             if let Err(error) = script.lua().load(line.chunk()).exec() {
                 debug!("disenchant: the chat line failed: {error}");
             }
@@ -348,71 +348,45 @@ mod tests {
         assert!(!Filter::ItemId(7).takes(8, 2, 4, 0, false));
     }
 
+    /// A step casts at once, then every 5 s from its cast whatever became of its item, never
+    /// while a channel runs; no item left ends the run with its line.
     #[test]
-    fn a_step_ends_when_its_item_leaves_and_a_stuck_one_stops_the_run() {
+    fn a_run_steps_every_five_seconds_from_each_cast() {
         let t0 = Instant::now();
         let mut run = DisenchantRun::default();
-        assert_eq!(run.advance(t0, false, |_| true, |_, _| None), Step::Idle);
+        assert_eq!(run.advance(t0, false, |_, _| None), Step::Idle);
         let items = std::cell::RefCell::new(vec![(0xa1u64, 0i64, 1u32), (0xa2, 0, 2)]);
         let next = |_: &Filter, _: bool| items.borrow().first().copied();
         run.start(Filter::Qualities(vec![2]), false);
         assert_eq!(
-            run.advance(t0, false, |_| true, next),
+            run.advance(t0, true, next),
+            Step::Waiting,
+            "no step while a channel runs"
+        );
+        assert_eq!(
+            run.advance(t0, false, next),
             Step::Cast {
                 guid: 0xa1,
                 bag: 0,
                 slot: 1
             }
         );
-        run.armed(0xa1, t0);
+        let early = t0 + STEP_EVERY - Duration::from_millis(1);
+        assert_eq!(run.advance(early, false, next), Step::Waiting);
+        // The item is still there: the next step casts at it again.
         assert_eq!(
-            run.advance(t0, true, |_| true, next),
-            Step::Waiting,
-            "mid-cast"
-        );
-        assert_eq!(
-            run.advance(t0, false, |_| true, next),
-            Step::Waiting,
-            "removal in flight"
-        );
-        items.borrow_mut().remove(0);
-        assert_eq!(
-            run.advance(t0, false, |g| g != 0xa1, next),
+            run.advance(t0 + STEP_EVERY, false, next),
             Step::Cast {
-                guid: 0xa2,
+                guid: 0xa1,
                 bag: 0,
-                slot: 2
+                slot: 1
             }
         );
-        run.armed(0xa2, t0);
-        items.borrow_mut().remove(0);
+        items.borrow_mut().clear();
         assert_eq!(
-            run.advance(t0, false, |_| false, next),
+            run.advance(t0 + STEP_EVERY * 2, false, next),
             Step::Stop(CHAT_NO_MORE)
         );
         assert!(!run.running());
-
-        run.start(Filter::ItemId(7), false);
-        let one = |_: &Filter, _: bool| Some((0xb1u64, 0i64, 3u32));
-        assert!(matches!(
-            run.advance(t0, false, |_| true, one),
-            Step::Cast { .. }
-        ));
-        run.armed(0xb1, t0);
-        assert_eq!(
-            run.advance(t0 + STEP_TIMEOUT, false, |_| true, one),
-            Step::Stop(CHAT_FAILED)
-        );
-        assert!(!run.running());
-    }
-
-    #[test]
-    fn a_run_waits_for_a_cast_it_did_not_start() {
-        let mut run = DisenchantRun::default();
-        run.start(Filter::ItemId(7), false);
-        assert_eq!(
-            run.advance(Instant::now(), true, |_| false, |_, _| Some((0xc1, 0, 1))),
-            Step::Waiting
-        );
     }
 }
