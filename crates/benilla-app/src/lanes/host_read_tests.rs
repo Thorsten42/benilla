@@ -82,7 +82,7 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
     ("::ui_quest_log::drop_quest_events", &["ui_quest_log::QuestLog"],
         "drops the quest log's events, run only while no in-game interface is up, so no \
          listener exists; the records the gossip getter reads stay"),
-    ("::net::motion::facing::drive_display_facing", &["Commands net::motion::spline::Spline",
+    ("::net::motion::facing::drive_display_facing", &[#[cfg(feature = "pfui")] "Commands net::ActiveMover", "Commands net::motion::spline::Spline",
         "Transform"],
         "turns the units' models toward their facing; unit movement is \
          frame time, which the reference runs after the packets (`0x420d63` after `0x420d55`)"),
@@ -91,7 +91,7 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
         "settles the creatures on the ground, and a re-grounded mover's state with them; unit \
          movement is frame time, which the reference runs after the packets (`0x420d63` after \
          `0x420d55`)"),
-    ("::net::motion::remote::extrapolate_remote_units", &[#[cfg(feature = "pfui")] "Commands Sensor",
+    ("::net::motion::remote::extrapolate_remote_units", &[#[cfg(feature = "pfui")] "Commands Sensor", #[cfg(feature = "pfui")] "Commands net::ActiveMover",
         "Commands net::motion::spline::Spline", "Transform",
         "net::motion::remote::RemoteMotion"],
         "dead-reckons the remote players between their packets in the movement tick (event 5's \
@@ -106,7 +106,7 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
          (`0x5f1f10` → `0x7c4930`); a packet seats its rider in the handler (`0x618b30` → \
          `0x7c6900`, at `0x618e07`); the deck's carrier push (`0x6343b0`) takes a blocked \
          remote rider off in the same tick"),
-    ("::net::motion::remote::drain_pending_moves", &["Commands net::motion::spline::Spline",
+    ("::net::motion::remote::drain_pending_moves", &[#[cfg(feature = "pfui")] "Commands net::ActiveMover", "Commands net::motion::spline::Spline",
         "net::motion::remote::MoveTick", "net::motion::remote::RemoteMotion"],
         "fires the relayed moves queued past their arrival in the movement tick (event 5's \
          `0x616800` → `0x615b10` → `0x616620` → `0x615c30`), then stamps the clock the next \
