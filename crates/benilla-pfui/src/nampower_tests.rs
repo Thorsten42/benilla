@@ -643,3 +643,16 @@ fn disenchant_all_queues_a_run_for_the_host_with_the_dlls_errors() {
     );
     assert!(take_disenchant_asks(script.lua()).is_empty(), "taken once");
 }
+
+/// Only Disenchant's failures reach the sequencer, once each (`Spell_C_SpellFailedHook` resets
+/// the run).
+#[test]
+fn a_disenchant_failure_waits_once_for_the_sequencer() {
+    let script = fixture();
+    spell_failed(script.lua(), 133);
+    assert!(!disenchant_failed(script.lua()));
+    spell_failed(script.lua(), 13_262);
+    assert!(disenchant_failed(script.lua()));
+    assert!(take_disenchant_failed(script.lua()));
+    assert!(!take_disenchant_failed(script.lua()));
+}
