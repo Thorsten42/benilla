@@ -1,4 +1,4 @@
-//! The layer's data catalogs (creatures, spells, profession links, world-map overlays, icons),
+//! The layer's data catalogs (creatures, spells, profession links, the world map, icons),
 //! read from the install off the main thread as the client starts, so the world entry's UI load
 //! does not wait on them: read there, they held its frame for about seven seconds, long enough
 //! for the desktop to ask whether the client still responds.
@@ -12,6 +12,7 @@ pub(super) struct Catalogs {
     pub(super) creatures: Result<benilla_pfui::creature::Catalog, String>,
     pub(super) spells: Result<benilla_pfui::spell::Catalog, String>,
     pub(super) trade_links: Result<benilla_pfui::trade_link::Catalog, String>,
+    pub(super) map_names: Result<benilla_pfui::maps::Names, String>,
 }
 
 /// The read started by [`warm`]: still running, or its catalogs, kept for every later VM.
@@ -35,6 +36,8 @@ fn read(locale: &str) -> Catalogs {
         spells: benilla_pfui::spell::Catalog::read(&reader, locale)
             .map_err(|e| format!("pfUI spell metadata: {e}")),
         trade_links: benilla_pfui::trade_link::Catalog::read(&reader).map_err(|e| e.to_string()),
+        map_names: benilla_pfui::maps::Names::read(&reader, locale)
+            .map_err(|e| format!("pfUI map names: {e}")),
     };
     let _ = maps();
     let _ = super::icons::catalog();
@@ -87,10 +90,15 @@ fn warmed(warm: &mut Option<(String, Warm)>, locale: &str) -> Option<Catalogs> {
     copy
 }
 
-/// The world-map overlay catalog, read once per process.
+/// The world-map catalog, read once per process; it reads the art its readers ask for at the
+/// call.
 pub(super) fn maps() -> &'static Result<benilla_pfui::maps::Catalog, String> {
     static MAPS: OnceLock<Result<benilla_pfui::maps::Catalog, String>> = OnceLock::new();
-    MAPS.get_or_init(|| benilla_pfui::maps::Catalog::read(&reader).map_err(|e| e.to_string()))
+    MAPS.get_or_init(|| {
+        benilla_pfui::maps::Catalog::read(&reader)
+            .map(|catalog| catalog.with_files(benilla_pfui::maps::Files::new(reader)))
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]
@@ -102,6 +110,7 @@ mod tests {
             creatures: Err(text.into()),
             spells: Err(text.into()),
             trade_links: Err(text.into()),
+            map_names: Err(text.into()),
         }
     }
 

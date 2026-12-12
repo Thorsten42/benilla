@@ -68,6 +68,11 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
         warn!("pfUI profession links: {e}");
         benilla_pfui::trade_link::Catalog::default()
     });
+    // Without them the map readers answer no names; the rest of the data still installs.
+    let map_names = catalogs.map_names.unwrap_or_else(|e| {
+        warn!("{e}");
+        benilla_pfui::maps::Names::default()
+    });
     benilla_pfui::install(script).map_err(|e| e.to_string())?;
     // The feeds below hold the VM alone; what they raise runs with the host lent
     // ([`raise_held_events`]).
@@ -82,6 +87,7 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
         .map_err(Clone::clone)?
         .install(lua)
         .map_err(|e| e.to_string())?;
+    map_names.install(lua).map_err(|e| e.to_string())?;
     icons::prepare(script)?;
     item_sets::install(lua).map_err(|e| e.to_string())?;
     benilla_pfui::install_class_names(
