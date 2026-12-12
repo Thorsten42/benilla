@@ -999,13 +999,19 @@ fn cancel_move_action(world: &mut World) {
 /// [`crate::ui_layout`] is ours).
 ///
 /// `layout_held`: the layout section is pending, its reader held, so its write is skipped
-/// (`0x5afed0` returns at `0x5afee0`).
+/// (`0x5afed0` returns at `0x5afee0`). `closing`: the client quits, which a ClassicAPI client
+/// passes to `ADDONS_UNLOADING(closing)`, signalled right after `PLAYER_LOGOUT`, before any write.
 pub(crate) fn shutdown_ui_state(
     script: &mut UiScript,
     identity: Option<&(String, String)>,
     layout_held: bool,
+    closing: bool,
 ) {
     script.fire_event("PLAYER_LOGOUT", vec![]);
+    #[cfg(feature = "pfui")]
+    benilla_ui::script::pfui_host::addon_load::fire_unloading(script, closing);
+    #[cfg(not(feature = "pfui"))]
+    let _ = closing;
     if !layout_held {
         crate::ui_layout::save_now(script, identity);
     }
@@ -1094,12 +1100,17 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     let layout_held = world
         .get_resource::<crate::account_data::AccountData>()
         .is_some_and(|data| data.pending(crate::account_data::LAYOUT));
+    // A logout that is a quit's first half closes the client (the session's quit byte).
+    let closing = root == ShutdownRoot::WorldTeardown
+        && world
+            .get_resource::<crate::ui_logout::LogoutState>()
+            .is_some_and(crate::ui_logout::LogoutState::quitting);
     if !ui_never_loaded {
         crate::script_calls::with_hosted_vm(world, |script| {
             if let Some(script) = script {
                 within(
                     Origin::Allowed("ui_script::lifecycle::close_ui_session"),
-                    || shutdown_ui_state(script, identity.as_ref(), layout_held),
+                    || shutdown_ui_state(script, identity.as_ref(), layout_held, closing),
                 );
             }
         });
@@ -1248,7 +1259,7 @@ pub(crate) fn shutdown_on_exit(
         .is_some_and(|data| data.pending(crate::account_data::LAYOUT));
     crate::script_calls::with_hosted_vm(world, |script| {
         if let Some(script) = script {
-            shutdown_ui_state(script, identity.as_ref(), layout_held);
+            shutdown_ui_state(script, identity.as_ref(), layout_held, true);
         }
     });
     if silenced {
