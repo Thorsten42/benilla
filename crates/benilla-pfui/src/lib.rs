@@ -704,16 +704,18 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
         .call::<()>(tables.clone())?;
-    // Duration objects, text bindings and timer bars; their per-frame pass runs after C_Timer's.
-    let duration_pass = lua
+    // Duration objects, text bindings and timer bars: the bars' pass runs after C_Timer's, the
+    // bindings' at the frame's head.
+    let (duration_pass, binding_pass) = lua
         .load(include_str!("durations.lua"))
         .set_name("@benilla-pfui/durations.lua")
-        .call::<mlua::Function>((
+        .call::<(mlua::Function, mlua::Function)>((
             tables,
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::durations::DURATION_ENGINE,
             )?,
         ))?;
+    lua.set_named_registry_value(benilla_ui::script::pfui_host::FRAME_HEAD_PASS, binding_pass)?;
     let timer_pass: mlua::Function =
         lua.named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS)?;
     let cursor_pass: mlua::Function = lua
