@@ -94,6 +94,8 @@ pub(crate) use camera::apply_self_model_fade;
 pub(crate) use camera_saved::{camera_at_interface_load, rebuild_camera};
 use controller::control;
 pub(crate) use controller::LookSample;
+#[cfg(feature = "pfui")]
+pub(crate) use input::input_control_word;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
 pub(crate) use camera::{

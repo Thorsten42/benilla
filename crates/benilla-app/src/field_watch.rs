@@ -253,6 +253,11 @@ pub(crate) enum FieldNotice {
     /// (`0x5ee4a2`) or a controlled unit's mover switch (`0x5ee477` → `0x600742`); else the end
     /// (`0x5de15d` → `0x5ee590`). Both run ahead of the change's signal.
     FarSight { object: u64 },
+    /// ClassicAPI's `UNIT_AREA_CHANGED` for a group member whose party record's zone changed
+    /// (the record diff's bit `0x80`), after the record's own signals
+    /// ([`crate::ui_party::record_notices`]).
+    #[cfg(feature = "pfui")]
+    AreaChanged { guid: u64 },
 }
 
 /// The notice lane: each notice stamped as a handler writes it ([`crate::lanes::stamp`]), fired

@@ -1291,6 +1291,23 @@ pub(crate) struct FlyCam {
 }
 
 impl FlyCam {
+    /// The view's yaw relative to the body facing `facing`, radians in `[-π, π)`: the reference's
+    /// camera-relative yaw (`[cam+0xf0]`), which a left drag moves and a right drag holds.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn yaw_from(&self, facing: f32) -> f32 {
+        super::follow::wrap_pi(self.yaw - facing)
+    }
+
+    /// A rig looking along the world yaw `yaw`, for a test outside the camera.
+    #[cfg(all(test, feature = "pfui"))]
+    pub(crate) fn at_yaw_for_test(yaw: f32) -> Self {
+        Self {
+            yaw,
+            pitch: 0.0,
+            speed: 0.0,
+        }
+    }
+
     /// Point the rig at an absolute world yaw and pitch, for `capture::probe_cam`.
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;

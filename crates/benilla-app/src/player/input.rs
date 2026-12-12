@@ -68,6 +68,22 @@ pub(super) fn word_held(follow_command: u32, player: &Player) -> bool {
         || player.move_flags & latched != 0
 }
 
+/// `[InputControl+4]` as ClassicAPI's input events read it (`player/InputEvents.cpp`): the held
+/// command bits, autorun and the auto-move's forward, as [`look_input`] builds the camera's word,
+/// without the track and external-control bits it carries beside them.
+#[cfg(feature = "pfui")]
+pub(crate) fn input_control_word(binds: &crate::bindings::BindingsState, player: &Player) -> u32 {
+    use camera::follow_cmd as bit;
+    let mut w = command_word(binds);
+    if player.auto_forward {
+        w |= bit::FORWARD;
+    }
+    if player.autorun {
+        w |= bit::AUTORUN;
+    }
+    w
+}
+
 /// The held command bits of `[InputControl+4]` the bindings' Starts and Stops and the world's
 /// mouse set (`0x514840`, `0x514b70`), in the camera's word ([`camera::follow_cmd`]): the mouse
 /// channels, the four directions, the turns and the pitches. Autorun's bit and follow's forward
