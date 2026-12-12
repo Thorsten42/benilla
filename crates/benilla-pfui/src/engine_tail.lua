@@ -228,11 +228,8 @@ function C_AddOnProfiler.GetTopKAddOnsForMetric() return {} end
 -- matches when the folded text is part of, in order: the name of an equipment set that saved this
 -- very item; its full name, random suffix included; its subclass's short name (not for cloaks nor
 -- the subclasses flagged 0x1, the melee weapons); its equip slot's name. An item whose record is
--- not cached matches.
--- Deviation: the search lives in the Lua state, so a /reload clears it (ClassicAPI keeps it in the
--- engine until logout).
+-- not cached matches. The folded text is kept by the engine until logout, so a /reload keeps it.
 local itemSearch, equipment = bridge.item_search, bridge.equipment
-local search = ""
 local INVTYPE_CLOAK, NO_SEARCH_NAME = 16, 1
 local INVTYPE_KEYS = {
   "INVTYPE_HEAD", "INVTYPE_NECK", "INVTYPE_SHOULDER", "INVTYPE_BODY", "INVTYPE_CHEST",
@@ -246,11 +243,11 @@ local function trunc(n) if n < 0 then return math.ceil(n) end return math.floor(
 local function fold(text) return itemSearch.fold(text, GetLocale and GetLocale() or "") end
 local function contains(text)
   if type(text) ~= "string" or text == "" then return false end
-  return strfind(fold(text), search, 1, true) ~= nil
+  return strfind(fold(text), itemSearch.text(), 1, true) ~= nil
 end
 -- `IsItemFiltered`, the item in `bag`/`slot` with its id and display name.
 local function filtered(bag, slot, itemID, name)
-  if search == "" then return false end
+  if itemSearch.text() == "" then return false end
   for _, set in ipairs(equipment.setsHolding(bag, slot)) do
     if contains(set) then return false end
   end
@@ -270,8 +267,8 @@ function C_Container.SetItemSearch(text)
     error("Usage: C_Container.SetItemSearch(searchString)", 0)
   end
   local folded = fold(tostring(text))
-  if folded == search then return end
-  search = folded
+  if folded == itemSearch.text() then return end
+  itemSearch.set_text(folded)
   bridge.fire("INVENTORY_SEARCH_UPDATE")
 end
 local function numberArgs(a, b) return tonumber(a) ~= nil and tonumber(b) ~= nil end
