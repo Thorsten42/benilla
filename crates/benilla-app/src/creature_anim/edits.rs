@@ -200,6 +200,8 @@ pub(crate) struct UnitEdits {
     precasts: Mutex<EntityHashMap<Precast>>,
     /// Every unit's [`Engaged`] target as applied, kept by the component's hooks.
     attacks: Mutex<EntityHashMap<u64>>,
+    /// Every unit's [`Casting`] spell as applied, kept by the component's hooks.
+    castings: Mutex<EntityHashMap<u32>>,
     /// What a call runs against the world, after the unit edits, in the order queued.
     world_runs: Mutex<Vec<WorldRun>>,
 }
@@ -269,6 +271,39 @@ impl UnitEdits {
             }
         }
         held
+    }
+
+    /// Every unit mid-cast once the queue applies, with its [`Casting`] spell: the applied ones
+    /// with the queued reaps replayed (a reap removes the cast of its own spell alone). A link of
+    /// the VM pass reads a unit's cast here, never off the component.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn castings(&self) -> Vec<(Entity, u32)> {
+        let mut held: EntityHashMap<u32> = self
+            .castings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for (edit, _) in self.queue().iter() {
+            if let UnitEdit::ReapCasting { entity, spell_id }
+            | UnitEdit::AbortCasting { entity, spell_id }
+            | UnitEdit::StopSpellKits { entity, spell_id }
+            | UnitEdit::ClearAutoRepeat { entity, spell_id } = *edit
+            {
+                if held.get(&entity) == Some(&spell_id) {
+                    held.remove(&entity);
+                }
+            }
+        }
+        held.into_iter().collect()
+    }
+
+    /// [`Casting`]'s hooks: `entity` now casts `spell`.
+    pub(crate) fn mirror_casting(&self, entity: Entity, spell: Option<u32>) {
+        let mut castings = self.castings.lock().unwrap_or_else(PoisonError::into_inner);
+        match spell {
+            Some(s) => castings.insert(entity, s),
+            None => castings.remove(&entity),
+        };
     }
 
     /// Whether `entity` is attacking once the queue applies ([`Self::attack_target`]).

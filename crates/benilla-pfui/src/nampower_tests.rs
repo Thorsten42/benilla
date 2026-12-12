@@ -382,6 +382,8 @@ fn cast_query_shares_gettime_epoch_and_does_not_confuse_long_cooldowns_with_gcd(
                 name: "Lesser Heal".into(),
                 rank: "Rank 1".into(),
                 icon: None,
+                cast_item: 0,
+                created_item: 0,
                 start_ms: 9000.0,
                 end_ms: 11500.0,
                 tradeskill: false,

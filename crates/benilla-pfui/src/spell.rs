@@ -3,7 +3,7 @@
 //! Follows ClassicAPI's `spell/Info.cpp`, `spell/Lookup.cpp`.
 
 use crate::creature::{localized, number, rows, string};
-use mlua::{Lua, Table, Value};
+use mlua::{IntoLua, Lua, MultiValue, Table, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
 mod legacy;
@@ -26,6 +26,8 @@ pub struct Spell {
     pub name: String,
     pub rank: String,
     pub icon: Option<String>,
+    /// The item a placeholder icon stands for (`CreatedItemID`), else 0.
+    pub created_item: u32,
     pub dispel: u32,
     pub attributes: u32,
     pub reagents: Vec<(u32, u32)>,
@@ -45,6 +47,17 @@ pub struct Spell {
     pub mechanic: u32,
     /// `PreventionType` (column 165): 1 silence, 2 pacify.
     pub prevention_type: u32,
+}
+
+/// The icon spell `id` shows (`DisplayIconPath`): the weapon's for Attack and an auto-repeat shot,
+/// a placeholder's item's, else its own.
+pub(crate) fn display_icon(lua: &Lua, id: u32, spell: &Spell) -> Option<String> {
+    benilla_ui::script::pfui_host::spell_icons::display(
+        lua,
+        id,
+        spell.icon.as_deref(),
+        spell.created_item,
+    )
 }
 
 /// `ReadSpellInfo`'s cost, funnel, cast time and range for spell `id`.
@@ -179,6 +192,11 @@ impl Catalog {
                         .get(&number(row, 117)?)
                         .filter(|s| !s.is_empty())
                         .cloned(),
+                    created_item: benilla_ui::script::pfui_host::spell_icons::created_item(
+                        number(row, 117)?,
+                        number(row, 61)?,
+                        number(row, 103)?,
+                    ),
                     dispel: number(row, 4)?,
                     attributes: number(row, 6)?,
                     reagents,
@@ -229,9 +247,8 @@ impl Catalog {
                 data.set("name", spell.name.as_str())?;
                 data.set("rank", spell.rank.as_str())?;
                 data.set("spellID", id)?;
-                // Deviation: the DLL's `iconID` is the display icon (Attack's and an auto-repeat
-                // spell's weapon, a placeholder recipe's product); this is the spell's own.
-                data.set("iconID", spell.icon.as_deref())?;
+                // The display icon (`DisplayIconPath`); `originalIconID` the spell's own.
+                data.set("iconID", display_icon(lua, id, spell))?;
                 data.set("originalIconID", spell.icon.as_deref())?;
                 let info = info_values(lua, id, spell);
                 data.set("castTime", info.cast_ms)?;
@@ -296,7 +313,27 @@ impl Catalog {
             })?,
         )?;
         lua.globals().set("C_SpellBook", book)?;
-        for name in ["GetSpellName", "GetSpellSubtext", "GetSpellTexture"] {
+        // `C_Spell.GetSpellTexture`: the shown icon, then the spell's own, nothing with neither.
+        let r = records.clone();
+        api.set(
+            "GetSpellTexture",
+            lua.create_function(move |lua, id: Value| {
+                let Some((id, spell)) =
+                    resolved(lua, &id)?.and_then(|id| r.get(&id).map(|spell| (id, spell)))
+                else {
+                    return Ok(MultiValue::new());
+                };
+                let shown = display_icon(lua, id, spell);
+                if shown.is_none() && spell.icon.is_none() {
+                    return Ok(MultiValue::new());
+                }
+                Ok(MultiValue::from_vec(vec![
+                    shown.into_lua(lua)?,
+                    spell.icon.clone().into_lua(lua)?,
+                ]))
+            })?,
+        )?;
+        for name in ["GetSpellName", "GetSpellSubtext"] {
             let records = records.clone();
             api.set(
                 name,
@@ -305,8 +342,7 @@ impl Catalog {
                     Ok(spell
                         .and_then(|s| match name {
                             "GetSpellName" => Some(s.name.as_str()).filter(|s| !s.is_empty()),
-                            "GetSpellSubtext" => Some(s.rank.as_str()),
-                            _ => s.icon.as_deref(),
+                            _ => Some(s.rank.as_str()),
                         })
                         .map(str::to_owned))
                 })?,
