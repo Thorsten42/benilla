@@ -313,6 +313,13 @@ fn on_member_stats(
         }
         if let Some(new) = group.stats.get(&guid) {
             notices.write_batch(super::records::record_notices(guid, &old, new));
+            #[cfg(feature = "pfui")]
+            notices.write_batch(crate::pfui::member_events::area_changed(
+                group.as_of_now(),
+                guid,
+                &old,
+                new,
+            ));
         }
     }
 }

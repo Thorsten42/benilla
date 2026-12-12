@@ -797,6 +797,9 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             // The data loads answered since the last frame, and the spell's item-target poll.
             benilla_ui::script::pfui_host::data_loads::frame(lua);
             benilla_ui::script::pfui_host::target_item::frame(lua);
+            // The roster's armed `GROUP_ROSTER_UPDATE`, and the player's input edges.
+            benilla_ui::script::pfui_host::group_events::frame(lua);
+            benilla_ui::script::pfui_host::input_events::frame(lua);
             cursor.and(tiles).and(durations).and(timers)
         })?,
     )?;
@@ -1096,6 +1099,9 @@ mod globals_tests;
 
 #[cfg(test)]
 mod state_events_tests;
+
+#[cfg(test)]
+mod group_input_tests;
 
 #[cfg(test)]
 mod focus_retention_tests;
