@@ -294,6 +294,7 @@ pub(crate) fn float_combat_text(
                 alpha_gradient: None,
                 non_space_wrap: false,
                 max_lines: 0,
+                layout_scale: 1.0,
             },
             // A world overlay with its own seat; the UI grid does not apply.
             crate::ui_text::TextSeat::Exact,
