@@ -63,9 +63,32 @@ impl NameLive<'_, '_> {
     }
 }
 
+impl NameLive<'_, '_> {
+    /// ClassicAPI's profession link reader: the linker's race and class from the name cache's
+    /// record, read only. Declined in a harness without the cache.
+    #[cfg(feature = "pfui")]
+    fn answer_pfui(&self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::professions::TradeLinkerQuery;
+        ask.answer(|q: &TradeLinkerQuery| {
+            let names = self.names.as_deref()?;
+            Some(
+                names
+                    .player_traits(q.0)
+                    .map(|(race, class, _)| (u32::from(race), u32::from(class))),
+            )
+        })
+    }
+
+    #[cfg(not(feature = "pfui"))]
+    fn answer_pfui(&self, _: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        false
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for NameLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &PlayerNameQuery| self.player(q.0))
             || ask.answer(|q: &UnitRecordQuery| self.record(q.0))
+            || self.answer_pfui(ask)
     }
 }
