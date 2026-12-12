@@ -8,18 +8,18 @@
 use crate::script::ScriptValue;
 use mlua::Lua;
 
-/// The form the last bonus-bar update read (`s_lastForm`); `None` before the first.
+/// The layer is installed in this VM.
+struct State;
+
+/// The form the last bonus-bar update read (`s_lastForm`); `None` before the first. A static in
+/// the DLL, so it lives in the session store, past reloads and characters.
 #[derive(Default)]
-struct State {
-    form: Option<u8>,
-}
+struct LastForm(Option<u8>);
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.set_app_data(State::default());
+    lua.set_app_data(State);
     // `BonusActionBarUpdate_h`: after the engine's `0x4e4fc0`, whose event is
     // `UPDATE_BONUS_ACTIONBAR` (the form watch and the world entry), the form byte read again.
-    // Deviation: the last form lives in the interface, so a new one (a reload, the next character)
-    // announces its first form once; the DLL's static outlives both.
     super::super::set_after_walk(
         lua,
         "UPDATE_BONUS_ACTIONBAR",
@@ -49,9 +49,9 @@ fn form_changed(lua: &Lua) {
     let Some(form) = super::super::units::player_form(lua) else {
         return;
     };
-    let moved = lua
-        .app_data_mut::<State>()
-        .is_some_and(|mut state| state.form.replace(form) != Some(form));
+    let moved = super::super::session::with(lua, |last: &mut LastForm| {
+        last.0.replace(form) != Some(form)
+    });
     if moved {
         crate::script::tick::fire_event_into(lua, "UPDATE_SHAPESHIFT_FORM", Vec::new());
     }
