@@ -51,18 +51,23 @@ struct Spec {
 }
 
 impl Spec {
-    /// `ResolveIconSize` in device px against the font's pixel height `ppem`: a written size
-    /// scales by `ppem / 14`; no height is the font's; an absent width is the height; a width
-    /// with the font's height is a ratio of it; a zero width is the font's height. Whole px, the
-    /// pen's grid (the DLL's next glyph starts at `floor(right + 0.5)`).
-    /// Deviation: the DLL multiplies by the string's layout scale once more (3.3.5's
-    /// `m_layoutScale`); this keeps 4.3.4's law, the scale counted once, in the font's height.
-    fn size_dev(&self, ppem: u16) -> (f32, f32) {
+    /// `ResolveIconSize` in device px against the font's pixel height `ppem` and the string's
+    /// layout scale `l`, which 3.3.5 multiplies in once more on top of a font height that already
+    /// holds it: a written size scales by `l · ppem / 14`; no height is `l` font heights; an absent
+    /// width is the height; a width `· l` with the font's height is a ratio of it, else it scales
+    /// as a written size; a zero width is `l` font heights. Whole px, the pen's grid (the DLL's
+    /// next glyph starts at `floor(right + 0.5)`).
+    fn size_dev(&self, ppem: u16, l: f32) -> (f32, f32) {
         let font = f32::from(ppem);
+        let l = if l > 0.0 { l } else { 1.0 };
         let scale = font / REFERENCE_FONT;
         let from_font = self.height <= 0.0;
-        let h = if from_font { font } else { self.height * scale };
-        let w = match self.width {
+        let h = if from_font {
+            l * font
+        } else {
+            self.height * l * scale
+        };
+        let w = match self.width.map(|w| w * l) {
             None => h,
             Some(w) if w > 0.0 => {
                 if from_font {
@@ -71,7 +76,7 @@ impl Spec {
                     w * scale
                 }
             }
-            Some(_) => font,
+            Some(_) => l * font,
         };
         (w.round().max(1.0), h.round().max(1.0))
     }
@@ -192,25 +197,33 @@ impl Registry {
 
     /// One character's step in device px: a placeholder's texture width, with the outline's
     /// gap before it when a glyph precedes it (`SumIconAdvances`, `OutlinePadPen`), else nothing.
-    pub(super) fn advance_char(&self, ch: char, ppem: u16, radius: u8, after_glyph: bool) -> f32 {
+    pub(super) fn advance_char(
+        &self,
+        ch: char,
+        ppem: u16,
+        layout_scale: f32,
+        radius: u8,
+        after_glyph: bool,
+    ) -> f32 {
         if self.specs.is_empty() {
             return 0.0;
         }
         self.spec(ch).map_or(0.0, |s| {
-            s.size_dev(ppem).0 + if after_glyph { f32::from(radius) } else { 0.0 }
+            s.size_dev(ppem, layout_scale).0 + if after_glyph { f32::from(radius) } else { 0.0 }
         })
     }
 
     #[cfg(test)]
     /// The device-px width the placeholders in `text` add to a line, each after a glyph or not.
     pub(super) fn advance(&self, text: &str, ppem: u16, radius: u8) -> f32 {
+        let layout_scale = 1.0;
         if self.specs.is_empty() {
             return 0.0;
         }
         let mut after_glyph = false;
         let mut sum = 0.0;
         for c in text.chars() {
-            let step = self.advance_char(c, ppem, radius, after_glyph);
+            let step = self.advance_char(c, ppem, layout_scale, radius, after_glyph);
             if step > 0.0 {
                 sum += step;
                 after_glyph = false;
@@ -227,17 +240,26 @@ impl Registry {
         &self,
         lines: impl Iterator<Item = Vec<ColorRun>>,
         ppem: u16,
+        layout_scale: f32,
     ) -> usize {
         if self.specs.is_empty() {
             return 0;
         }
-        let extra: f32 = lines.map(|line| self.extra_height(&line, ppem, 1.0)).sum();
+        let extra: f32 = lines
+            .map(|line| self.extra_height(&line, ppem, layout_scale, 1.0))
+            .sum();
         (extra / f32::from(ppem)).ceil() as usize
     }
 
     /// How far the tallest texture of `line` stands past the font height, in logical px: the line
     /// grows by it, half above its glyphs and half below, as the later clients grow a line.
-    pub(super) fn extra_height(&self, line: &[ColorRun], ppem: u16, dpi: f32) -> f32 {
+    pub(super) fn extra_height(
+        &self,
+        line: &[ColorRun],
+        ppem: u16,
+        layout_scale: f32,
+        dpi: f32,
+    ) -> f32 {
         if self.specs.is_empty() {
             return 0.0;
         }
@@ -245,7 +267,7 @@ impl Registry {
             .iter()
             .flat_map(|run| run.text.chars())
             .filter_map(|c| self.spec(c))
-            .map(|s| s.size_dev(ppem).1)
+            .map(|s| s.size_dev(ppem, layout_scale).1)
             .fold(0.0, f32::max);
         // Whole device px on each side, so the glyph rows stay on the pixel grid.
         ((tallest - f32::from(ppem)).max(0.0) * 0.5).ceil() * 2.0 / dpi
@@ -293,6 +315,7 @@ impl Line {
         &mut self,
         e: &TextEngine,
         ppem: u16,
+        layout_scale: f32,
         radius: u8,
         ch: char,
         pen_dev: f32,
@@ -300,7 +323,7 @@ impl Line {
         alpha: f32,
     ) -> Option<f32> {
         let spec = e.inline.spec(ch)?;
-        let (w_dev, h_dev) = spec.size_dev(ppem);
+        let (w_dev, h_dev) = spec.size_dev(ppem, layout_scale);
         let gap = if after_glyph { f32::from(radius) } else { 0.0 };
         self.pending.push(Placed {
             x_dev: pen_dev + gap,
@@ -502,7 +525,7 @@ mod tests {
     #[test]
     fn the_size_law_is_relative_to_a_14_unit_font() {
         // `ResolveIconSize` at a 28 px font: a written size counts twice.
-        let size = |body: &str| parse(body).expect("a spec").size_dev(28);
+        let size = |body: &str| parse(body).expect("a spec").size_dev(28, 1.0);
         assert!(parse("foo").is_none(), "a path with no height is text");
         assert!(parse("foo:").is_none(), "an empty height field is none");
         assert_eq!(size("foo:0"), (28.0, 28.0));
@@ -515,6 +538,13 @@ mod tests {
         // `atof`: a number prefix counts, blanks lead, junk is 0.
         assert_eq!(size("foo: 14px"), (28.0, 28.0));
         assert_eq!(size("foo:x"), (28.0, 28.0));
+        // A string at layout scale 0.5 (the font already 28 px at it): 3.3.5's extra factor.
+        let half = |body: &str| parse(body).expect("a spec").size_dev(28, 0.5);
+        assert_eq!(half("foo:0"), (14.0, 14.0));
+        assert_eq!(half("foo:24"), (24.0, 24.0));
+        assert_eq!(half("foo:24:12"), (12.0, 24.0));
+        assert_eq!(half("foo:0:2"), (14.0, 14.0));
+        assert_eq!(half("foo:24:0"), (14.0, 24.0));
         let tint = parse("foo:0:0:0:0:0:0:0:0:0:0:300:-4:127.6")
             .expect("a spec")
             .tint;
@@ -548,6 +578,7 @@ mod tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         e.inline.enabled = true;
         let plain = string_width(&mut e, "ab", spec, 0.0);
@@ -581,6 +612,7 @@ mod tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         // A written 28 on a 12 px font is 24 px (`ResolveIconSize`, relative to 14).
         let literal = measure_text(&mut e, "a|Tfoo:28|tb", None, spec).0;
@@ -678,8 +710,8 @@ mod tests {
         let tall = line(&mut registry, "a|Tfoo:24|t");
         let small = line(&mut registry, "a|Tfoo:0|t");
         // 24 device px on a 14 px font: 10 px over, one more row.
-        assert_eq!(registry.extra_rows([tall].into_iter(), 14), 1);
-        assert_eq!(registry.extra_rows([small].into_iter(), 14), 0);
+        assert_eq!(registry.extra_rows([tall].into_iter(), 14, 1.0), 1);
+        assert_eq!(registry.extra_rows([small].into_iter(), 14, 1.0), 0);
     }
 
     #[test]
