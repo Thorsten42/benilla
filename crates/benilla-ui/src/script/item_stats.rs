@@ -41,6 +41,9 @@ pub struct ItemTemplateView {
     /// `(spell name, charges)` for each of the five spell slots whose id names a `Spell.dbc` row,
     /// in slot order (`+0x11c`, `+0x144`): `GetTradeSkillItemStats`' `ITEM_SPELL_EFFECT` lines.
     pub spell_slots: Vec<(String, i32)>,
+    /// The five spell slots' nonzero ids in slot order, whether or not a row names them
+    /// (ClassicAPI's `IsDressableItem` walks them, `item/Dressable.cpp`).
+    pub spell_ids: Vec<u32>,
     /// `ItemSubClass.dbc` displayFlags bit 0: the type cell never prints (rings, trinkets, …).
     pub hide_subclass: bool,
     /// `ItemSubClass.dbc`'s `Flags` (row `+0x10`); bit `0x1` keeps the subclass name out of the
