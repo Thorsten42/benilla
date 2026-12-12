@@ -240,6 +240,12 @@ fn open_view(
             .iter()
             .filter_map(|s| spell_name(s.spell_id).map(|n| (n, s.charges)))
             .collect(),
+        spell_ids: t
+            .spells
+            .iter()
+            .map(|s| s.spell_id)
+            .filter(|id| *id != 0)
+            .collect(),
         hide_subclass: sub_classes.is_some_and(|c| c.hides_name(t.class, t.subclass)),
         sub_class_flags: sub_classes.map_or(0, |c| c.flags(t.class, t.subclass)),
         use_spell: t.use_spell.map(|u| u.spell_id),
