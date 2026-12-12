@@ -185,8 +185,10 @@ fn timer_bars_fill_from_their_duration_and_report_no_value() {
       assert(bar:GetTimerDuration())
       bar:SetValue(50)
       assert(bar:GetTimerDuration() and bar:GetValue() == 0, "SetValue changes nothing on a timer bar")
+      bar:SetMinMaxValues(5, 100)
+      assert(bar:GetTimerDuration() == nil and bar:GetValue() == 5, "the timer ends at the new minimum")
+      assert(changed == 0, "the end writes the value raw, with no OnValueChanged")
       bar:SetMinMaxValues(0, 100)
-      assert(bar:GetTimerDuration() == nil and bar:GetValue() == 0, "the timer ends with no value")
       bar:SetValue(50)
     "#,
         )
@@ -254,7 +256,8 @@ fn eased_values_report_the_target_and_land_on_it() {
 }
 
 /// The castbar's binding (pfUI `castbar.lua`): "{} / {}" of the elapsed and total seconds,
-/// written on enable and on each frame while the text changes; zero and expired texts.
+/// written on enable and at the head of each frame while the text changes, so the frame's
+/// OnUpdate reads this frame's text; zero and expired texts.
 #[test]
 fn text_bindings_write_their_duration_text_each_frame() {
     let mut script = extended();
@@ -263,6 +266,7 @@ fn text_bindings_write_their_duration_text_each_frame() {
         .run(
             r#"
       local holder = CreateFrame("Frame")
+      holder:SetScript("OnUpdate", function() seen = text:GetText() end)
       text = holder:CreateFontString(nil, "OVERLAY")
       text:SetFont("Fonts\\FRIZQT__.TTF", 12)
       local f = C_StringUtil.CreateNumericRuleFormatter()
@@ -288,6 +292,7 @@ fn text_bindings_write_their_duration_text_each_frame() {
         .run(
             r#"
       assert(text:GetText() == "1.0 / 2.5", text:GetText())
+      assert(seen == "1.0 / 2.5", "written before the OnUpdate walk: " .. tostring(seen))
       local b = C_DurationUtil.CreateDurationTextBinding()
       local f = C_StringUtil.CreateNumericRuleFormatter()
       f:AddBreakpoint({ threshold = 0, format = "%d" })
