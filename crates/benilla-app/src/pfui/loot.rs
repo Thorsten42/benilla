@@ -131,7 +131,10 @@ fn receive(
             },
             0,
         ),
-        SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut => loot::clear(lua),
+        SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut => {
+            loot::clear(lua);
+            benilla_ui::script::pfui_host::item_search::clear(lua);
+        }
         _ => {}
     }
 }
