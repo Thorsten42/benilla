@@ -93,13 +93,14 @@ const TOOLTIP: [&str; 3] = [
 /// pfUI's build: the GameTooltip's with ClassicAPI's tooltip scripts, which its VM fires
 /// ([`crate::script::pfui_host::tooltip_subjects`]).
 #[cfg(feature = "pfui")]
-const TOOLTIP_PFUI: [&str; 6] = [
+const TOOLTIP_PFUI: [&str; 7] = [
     "OnTooltipSetDefaultAnchor",
     "OnTooltipCleared",
     "OnTooltipAddMoney",
     "OnTooltipSetItem",
     "OnTooltipSetUnit",
     "OnTooltipSetEquipmentSet",
+    "OnTooltipSetFrameStack",
 ];
 
 /// The names `kind` adds to the frame's.
