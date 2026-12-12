@@ -787,3 +787,74 @@ fn a_charm_cast_again_links_the_pets_watchers_behind_its_plate() {
         ["UNIT_HEALTH:pet:25"]
     );
 }
+
+/// [`framed_client`] with the pfUI layer in its VM and the frame's gate run once more under it.
+#[cfg(feature = "pfui")]
+fn layered_client() -> App {
+    let mut app = framed_client("return ''");
+    benilla_pfui::install(app.world().non_send_resource::<UiScript>()).unwrap();
+    crate::vplates::drive_vplates_once(app.world_mut());
+    app
+}
+
+/// Whether the plate takes the mouse at its centre.
+#[cfg(feature = "pfui")]
+fn plate_takes_the_mouse(app: &mut App) -> bool {
+    let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+    script.resolve();
+    let (x, y): (f32, f32) = script.eval("return Plate():GetCenter()").unwrap();
+    script.mouse_move(x, y);
+    script.eval("return GetMouseFocus() == Plate()").unwrap()
+}
+
+/// ClassicAPI's hit-test insets narrow a plate by its type, the gate's own side test on its unit
+/// (`NamePlate::Side`, `0x60f6b7`-`0x60f6f1`) as the frame's plate pass asks it: the boar, which we
+/// cannot attack, takes the friendly entry, and once we may attack it the enemy one.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_plates_hit_test_insets_follow_its_units_side() {
+    let mut app = layered_client();
+    assert!(plate_takes_the_mouse(&mut app));
+    crate::script_calls::eval_in_vm::<()>(
+        app.world(),
+        "C_NamePlateManager.SetNamePlateHitTestInsets(0, 1000, 0, 0, 0)",
+    );
+    crate::vplates::drive_vplates_once(app.world_mut());
+    assert!(!plate_takes_the_mouse(&mut app), "a friendly plate's inset");
+    let _ = frame(
+        &mut app,
+        vec![values(ME, &[(FIELD_UNIT_FLAGS, PLAYER_CONTROLLED)])],
+    );
+    crate::vplates::drive_vplates_once(app.world_mut());
+    assert!(plate_takes_the_mouse(&mut app), "an enemy plate has none");
+    crate::script_calls::eval_in_vm::<()>(
+        app.world(),
+        "C_NamePlateManager.SetNamePlateHitTestInsets(1, 0, 0, 0, 1000)",
+    );
+    assert!(!plate_takes_the_mouse(&mut app), "an enemy plate's inset");
+}
+
+/// ClassicAPI's plate size: the plates' own until a script sets one, which the live plate takes at
+/// once and the frame's gate, its seat included, keeps.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_scripts_plate_size_holds_through_the_frames_gate() {
+    let mut app = layered_client();
+    let width = |app: &mut App| -> f32 {
+        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        script.resolve();
+        script.eval("return Plate():GetWidth()").unwrap()
+    };
+    let own: (f32, f32) =
+        crate::script_calls::eval_in_vm(app.world(), "return C_NamePlate.GetNamePlateSize()");
+    assert!(
+        own.0 > 0.0 && (own.0 - width(&mut app)).abs() < 0.01,
+        "{own:?}"
+    );
+    assert!((own.0 / own.1 - 4.0).abs() < 0.01, "{own:?}");
+    crate::script_calls::eval_in_vm::<()>(app.world(), "C_NamePlate.SetNamePlateSize(64, 16)");
+    assert!((width(&mut app) - 64.0).abs() < 0.01);
+    crate::vplates::drive_vplates_once(app.world_mut());
+    assert!((width(&mut app) - 64.0).abs() < 0.01);
+    assert!(plate_takes_the_mouse(&mut app));
+}

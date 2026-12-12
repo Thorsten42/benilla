@@ -488,6 +488,12 @@ fn drive_vplates(
         let scale = window.map_or(1.0, |w| w.scale_factor());
         // Everything below is in window px, divided by this once for the widget layer's root units.
         let seam = window.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
+        // The size the seat reads, the plate frame's own (`0x509ed0`, `0x509eda`), which
+        // ClassicAPI's `SetNamePlateSize` sets.
+        #[cfg(feature = "pfui")]
+        let (seat_w, seat_h) = script.nameplate_seat_size(pw, ph, seam);
+        #[cfg(not(feature = "pfui"))]
+        let (seat_w, seat_h) = (pw, ph);
         let mut states: Vec<PlateState> = Vec::new();
 
         // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
@@ -567,17 +573,17 @@ fn drive_vplates(
             // The seat (`0x509ec0`): the plate hangs from its top centre on the projected point, is
             // solved off the plates already claimed, then clamped half a plate inside the screen.
             let desired = Rect::new(
-                screen.x - pw * 0.5,
+                screen.x - seat_w * 0.5,
                 screen.y,
-                screen.x + pw * 0.5,
-                screen.y + ph,
+                screen.x + seat_w * 0.5,
+                screen.y + seat_h,
             );
             let solved = bucket.resolve(desired, viewport);
             // Snap the left edge, not the centre, which an odd width would put between texels; the
             // claim takes the snapped rect, so later plates dodge what is drawn.
             let top = device_snap(solved.min.y, scale);
             let left = device_snap(solved.min.x, scale);
-            let plate = Rect::new(left, top, left + pw, top + ph);
+            let plate = Rect::new(left, top, left + seat_w, top + seat_h);
             // Trace tag `vpl`, one line per plate per frame: anchor, camera, projected point, solve
             // and snapped rect, so plate jitter can be attributed to one of them.
             if benilla_assets::trace::enabled_for("vpl") {
