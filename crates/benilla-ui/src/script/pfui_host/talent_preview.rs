@@ -15,9 +15,9 @@
 //! planned ranks; `GameTooltip:SetTalent(tab, index, isInspect, isPet, groupIndex, isPreview)`
 //! builds the tooltip of the planned rank, with `TALENT_TOOLTIP_ADDPREVIEWPOINT` in place of the
 //! learn line. Follows ClassicAPI's `talent/Preview.cpp`, `talent/PreviewTooltip.cpp`.
-// Deviation: the plan is dropped at the first read after the free talent points change, not in
-// the points watcher `0x4c7000` before `CHARACTER_POINTS_CHANGED`; a handler of the event reads
-// the dropped plan all the same.
+// The plan is dropped where the free talent points change: in the points watcher `0x4c7000`,
+// ahead of `CHARACTER_POINTS_CHANGED`'s walk (the event's before-walk pass), so a handler of the
+// event reads the dropped plan. A read checks the same again, and drops another character's plan.
 
 use std::collections::HashMap;
 
@@ -565,6 +565,14 @@ fn namespace(lua: &Lua, name: &str) -> mlua::Result<Table> {
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Plan::default());
+    super::set_before_walk(
+        lua,
+        "CHARACTER_POINTS_CHANGED",
+        lua.create_function(|lua, ()| {
+            refresh(lua);
+            Ok(())
+        })?,
+    )?;
     let g = lua.globals();
     g.set("AddPreviewTalentPoints", lua.create_function(add_points)?)?;
     g.set("ResetPreviewTalentPoints", lua.create_function(reset_tab)?)?;
