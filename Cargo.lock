@@ -648,6 +648,7 @@ dependencies = [
 name = "benilla-pfui"
 version = "0.3.1"
 dependencies = [
+ "benilla-blp",
  "benilla-dbc",
  "benilla-formats",
  "benilla-mlua",
