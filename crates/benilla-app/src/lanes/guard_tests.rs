@@ -784,6 +784,9 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // only the cast ladder writes it, inside its own verbs.
     #[cfg(feature = "pfui")]
     "::spell::inflight::PendingCast",
+    // The add-on identity `C_AddOns.SaveAddOns` writes the enable state under.
+    #[cfg(feature = "pfui")]
+    "::ui_script::lifecycle::AddOnIdentity",
 ];
 
 /// Every lane's queue, by type: what a handler fills there fires in the packets' order.

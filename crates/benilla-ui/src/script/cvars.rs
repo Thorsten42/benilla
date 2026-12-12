@@ -454,6 +454,8 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
 /// text as its reset text if it has none (`0x63e13f`-`0x63e158`), moved or not. A latched row
 /// returns at its stage first (`0x63dfc1`).
 fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> Option<String> {
+    #[cfg(feature = "pfui")]
+    let value = clamped(model, key, value);
     let verdict = {
         let cvars = &model.cvars;
         let slot = cvars.get(key)?;
@@ -701,6 +703,53 @@ pub fn cvar_read_only(lua: &Lua, name: &str) -> Option<bool> {
         .cvars
         .contains_key(&key)
         .then(|| model.cvars_read_only.contains(&key))
+}
+
+/// Give the extension CVar `name` ClassicAPI's integer clamp callback (`voicechat/Tts.cpp`'s
+/// `ClampRange`): a write whose `atoi` value lies outside `lo..=hi` stores the clamped number
+/// instead, and any other text is stored as it is.
+#[cfg(feature = "pfui")]
+pub fn clamp_extension_cvar(lua: &Lua, name: &str, lo: i64, hi: i64) {
+    if let Some(mut model) = lua.app_data_mut::<Model>() {
+        model
+            .cvar_clamps
+            .insert(name.to_ascii_lowercase(), (lo, hi));
+    }
+}
+
+/// `value` through the row's clamp callback, when it has one: the callback rewrites an
+/// out-of-range number with `SetString` and refuses the original, so the clamped text is what
+/// lands.
+#[cfg(feature = "pfui")]
+fn clamped(model: &Model, key: &str, value: String) -> String {
+    let Some(&(lo, hi)) = model.cvar_clamps.get(key) else {
+        return value;
+    };
+    let v = atoi(&value);
+    let c = v.clamp(lo, hi);
+    if c == v {
+        value
+    } else {
+        c.to_string()
+    }
+}
+
+/// C's `atoi`: leading whitespace, a sign, then the digits up to the first other byte; 0 for
+/// none. A value past `i32` saturates, where C leaves it undefined.
+#[cfg(feature = "pfui")]
+fn atoi(text: &str) -> i64 {
+    let s = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (negative, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let mut n: i64 = 0;
+    for b in digits.bytes().take_while(u8::is_ascii_digit) {
+        n = (n * 10 + i64::from(b - b'0')).min(i64::from(i32::MAX) + 1);
+    }
+    let n = if negative { -n } else { n };
+    n.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
 }
 
 /// `0x8422c0`, verbatim.

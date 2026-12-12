@@ -164,6 +164,9 @@ pub(crate) struct SessionSteps<'w> {
     posts: Option<Res<'w, SessionPosts>>,
     /// The account-data timers a logout request runs first; absent in a harness without them.
     account_data: Option<Res<'w, crate::account_data::AccountData>>,
+    /// The character whose enable list `C_AddOns.SaveAddOns` writes.
+    #[cfg(feature = "pfui")]
+    identity: Option<Res<'w, crate::ui_script::AddOnIdentity>>,
 }
 
 impl SessionSteps<'_> {
@@ -213,7 +216,22 @@ impl SessionSteps<'_> {
                     posts.stop_cinematic.store(true, Ordering::Relaxed);
                 }
             }
+            // Applied with the script at hand ([`Self::save_addons`]).
+            #[cfg(feature = "pfui")]
+            SessionRequest::SaveAddOns => {}
+            // Cargo may unify the UI extension into a client that did not enable its plugin.
+            #[cfg(not(feature = "pfui"))]
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
+    }
+
+    /// ClassicAPI's `C_AddOns.SaveAddOns`: the enable list written inside the call, when a verb
+    /// changed it, as the session end writes it.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn save_addons(&self, script: &benilla_ui::script::UiScript) {
+        let identity = self.identity.as_deref().and_then(|id| id.0.as_ref());
+        crate::ui_script::addons::save_enable_state(script, identity);
     }
 
     /// The world handle (`0x5ab020`), with a world session to send on.

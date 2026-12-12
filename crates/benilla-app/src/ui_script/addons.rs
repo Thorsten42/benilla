@@ -749,7 +749,7 @@ pub(crate) fn write_enable_state(identity: Option<&(String, String)>, rows: &[(S
 
 /// Write the current character's enable hash at shutdown, the reference's last step (`0x490c88`,
 /// after the saved-variables files), only when a verb changed it this session.
-pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
+pub(crate) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
     if let Some(rows) = script.take_addon_enable_rows() {
         write_enable_state(identity, &rows);
     }
@@ -3453,6 +3453,45 @@ mod tests {
                 .ok(),
             Some((1, 1)),
             "an addon is flagged loaded from its own files, and from its dependencies' files"
+        );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// ClassicAPI's `C_AddOns.IsAddOnLoaded` (`addons/Info.cpp`): from an addon's own files it is
+    /// loaded or loading, not yet loaded; once its load returned it is both.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn c_addons_is_addon_loaded_reads_loading_inside_the_addons_own_load() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("c-addons-loading");
+        write_addon(
+            &home,
+            "Inner",
+            "## Interface: 11200\nmain.lua\n",
+            &[(
+                "main.lua",
+                "InnerStarted, InnerDone = C_AddOns.IsAddOnLoaded('Inner')",
+            )],
+        );
+        let mut script = UiScript::new().unwrap();
+        benilla_pfui::install(&script).unwrap();
+        let failures = load_third_party(&mut script, None, &[], true);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            script
+                .eval::<(bool, bool)>("return InnerStarted, InnerDone")
+                .ok(),
+            Some((true, false)),
+            "inside its own files the addon is loading"
+        );
+        assert_eq!(
+            script
+                .eval::<(bool, bool)>("return C_AddOns.IsAddOnLoaded('Inner')")
+                .ok(),
+            Some((true, true))
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
