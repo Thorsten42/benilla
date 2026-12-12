@@ -513,6 +513,10 @@ pub(super) const FILLED_THROUGH_A_READ: &[(&str, Fill)] = &[
     // through `&self`.
     #[cfg(feature = "nampower")]
     ("::pfui::SessionFocus", Fill::State),
+    // The layer's process-lifetime store, whose completed-quest list Turtle's login, chat and
+    // turn-in handlers fill through `&self` (`quest/Completed.cpp`).
+    #[cfg(feature = "pfui")]
+    ("::pfui::SessionState", Fill::State),
     // The account-data sections, which the download's handler stores through `&self`.
     ("::account_data::AccountData", Fill::State),
     // The far-sight machine the update handler starts and ends (`0x5de0d0`, `0x5fbb1a`,
