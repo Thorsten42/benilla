@@ -91,6 +91,8 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("ExitCondition", Plumbing),
     ("Monitor", Plumbing),
     ("MonitorSelection", Plumbing),
+    // The layer's monitor list (`GetMonitorCount`) marks the primary one; a query, not input.
+    ("PrimaryMonitor", Plumbing),
     ("PresentMode", Plumbing),
     ("PrimaryWindow", Plumbing),
     ("RawHandleWrapper", Plumbing),
