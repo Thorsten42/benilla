@@ -21,11 +21,11 @@ struct Observed {
     /// A remote channel its caster's `UNIT_CHANNEL_SPELL` has shown (`RemoteCast::confirmed`):
     /// from then on the field leaving it ends the channel.
     confirmed: bool,
-}
-
-struct RemoteChannel {
-    cast: Observed,
-    awaiting_go: bool,
+    /// The player's cast stamped at the in-flight push (`CastStartSet_h`), not from a packet:
+    /// it runs while the slot holds a spell.
+    client: bool,
+    /// The engine's cast state has shown this cast; its leaving then ends it.
+    seen_live: bool,
 }
 
 /// A cast that ended, when, and whether its end was reported as interrupted (`g_ended*`).
@@ -40,17 +40,21 @@ struct State {
     active: HashMap<u64, Observed>,
     /// Each caster's cast's unit target, as its start named it (`UnitSpellTargetName`).
     targets: HashMap<u64, u64>,
-    remote_channels: HashMap<u64, RemoteChannel>,
     recent: HashMap<(u64, u32), Ended>,
     /// The player's channel's SUCCEEDED, held for its CHANNEL_START (`g_pendingChanSuccSpell`).
     deferred_success: Option<(u32, Instant)>,
     edges: Vec<(u64, &'static str, Observed)>,
+    /// The in-flight pushes stamped so far ([`crate::spell::PendingCast::pushes`]).
+    pushes_seen: u32,
 }
 
 /// `kEndWindowMs`: a server INTERRUPTED within this of an interrupt already reported is that one.
 const END_WINDOW: Duration = Duration::from_secs(1);
 /// `kChanSuccDeferMs`: a held channel SUCCEEDED no CHANNEL_START claims fires alone after this.
 const CHANNEL_SUCCESS_DEFER: Duration = Duration::from_millis(500);
+/// `kCastStartDedupMs`: an `SMSG_SPELL_START` within this of the push's stamp of the same spell
+/// confirms that cast (its end snapped to the packet) instead of starting another.
+const CAST_START_DEDUP: Duration = Duration::from_millis(500);
 /// How long an ended cast lends its record to a late `SMSG_SPELL_GO`.
 const RECENT: Duration = Duration::from_secs(2);
 
@@ -68,10 +72,15 @@ fn cast_info(spell: u32, display: Option<&benilla_formats::SpellDisplay>, channe
         spell_id: spell,
         name: display.map(|s| s.name.clone()).unwrap_or_default(),
         rank: display.and_then(|s| s.rank.clone()).unwrap_or_default(),
-        // Deviation: the DLL's `textureID` for a spell with the placeholder icon is the
-        // icon of the item cast from, else of the item it makes (`PushCastIcon`), as
-        // `GetSpellInfo`'s; this is the spell's own.
         icon: display.and_then(|s| s.icon.clone()),
+        cast_item: 0,
+        created_item: display.map_or(0, |s| {
+            benilla_ui::script::pfui_host::spell_icons::created_item(
+                s.icon_id,
+                s.effects[0],
+                s.effect_item_type[0],
+            )
+        }),
         start_ms: 0.0,
         end_ms: 0.0,
         tradeskill: display
@@ -98,6 +107,8 @@ impl State {
             end: now + Duration::from_millis(u64::from(duration)),
             info: cast_info(spell, display, channel),
             confirmed: false,
+            client: false,
+            seen_live: false,
         }
     }
 
@@ -147,6 +158,18 @@ impl State {
     }
 }
 
+/// The item a cast came from as `PushCastIcon` reads it: only for a spell with the placeholder
+/// icon, else 0.
+fn placeholder_item(def: Option<&benilla_formats::SpellDisplay>, item: u32) -> u32 {
+    if def
+        .is_some_and(|d| d.icon_id == benilla_ui::script::pfui_host::spell_icons::PLACEHOLDER_ICON)
+    {
+        item
+    } else {
+        0
+    }
+}
+
 pub(super) fn register(app: &mut App) {
     app.init_resource::<State>();
     app.net_handler(SessionEventKind::SpellStart, receive);
@@ -172,6 +195,7 @@ fn receive(
     me: Res<crate::net::SelfGuid>,
     spells: Option<Res<crate::ui_action::Spells>>,
     objects: crate::net::Objects,
+    pending: Res<crate::spell::PendingCast>,
 ) {
     let now = Instant::now();
     let def_of = |spell: u32| {
@@ -187,45 +211,66 @@ fn receive(
             target,
             ..
         } if caster != 0 => {
-            state.remote_channels.remove(&caster);
-            match target.filter(|target| *target != 0) {
+            let target = target.filter(|target| *target != 0);
+            let aim = |state: &mut State| match target {
                 Some(target) => state.targets.insert(caster, target),
                 None => state.targets.remove(&caster),
             };
             let mine = me.0 == Some(caster);
             let def = def_of(spell_id);
             let channeled = def.is_some_and(|d| d.tooltip_channeled());
-            if cast_time_ms > 0 {
-                // Deviation: the DLL stamps the player's cast as the client starts it, with the
-                // client's own cast time (`CastStartSet_h`), and snaps its end to this packet's;
-                // this stamps it from the packet, a round trip later.
-                // Deviation: a remote unit's new cast replaces its old one with no event in the
-                // DLL (`AllocRemoteEvt`); this ends the old one with its STOP.
-                state.supersede(caster, false, now);
-                state.recent.remove(&(caster, spell_id));
-                let regular = state.record(spell_id, cast_time_ms, false, now, spells.as_deref());
-                if !mine && channeled {
-                    // Deviation: the DLL shows another unit's cast-then-channel spell's channel
-                    // only through its `UNIT_CHANNEL_SPELL`, with no times and no CHANNEL_START;
-                    // this times it from the cast's end, confirmed by that field.
-                    let duration = spells.as_deref().zip(def).map_or(0, |(spells, def)| {
-                        duration(spells, def, objects.object(caster), None)
-                    });
-                    if duration > 0 {
-                        let mut cast =
-                            state.record(spell_id, duration as u32, true, now, spells.as_deref());
-                        cast.info.cast_guid.clone_from(&regular.info.cast_guid);
-                        cast.start += Duration::from_millis(u64::from(cast_time_ms));
-                        cast.end += Duration::from_millis(u64::from(cast_time_ms));
-                        state.remote_channels.insert(
-                            caster,
-                            RemoteChannel {
-                                cast,
-                                awaiting_go: true,
-                            },
+            if mine && cast_time_ms > 0 {
+                // `HandleSpellStart`'s confirming packet: the push's stamp of this spell, made
+                // under 500 ms ago, keeps its start and takes the packet's time; `PollPlayer`
+                // reports a moved end as DELAYED.
+                if let Some(record) = state.active.get_mut(&caster).filter(|record| {
+                    record.client
+                        && !record.info.channel
+                        && record.info.spell_id == spell_id
+                        && now < record.end
+                        && now.duration_since(record.start) < CAST_START_DEDUP
+                }) {
+                    let end = record.start
+                        + Duration::from_millis(
+                            u64::from(cast_time_ms) + u64::from(record.info.delay_ms),
                         );
+                    let moved = end != record.end;
+                    record.end = end;
+                    let record = record.clone();
+                    if moved {
+                        state.edges.push((caster, "UNIT_SPELLCAST_DELAYED", record));
                     }
+                    aim(&mut state);
+                    return;
                 }
+            }
+            aim(&mut state);
+            if cast_time_ms > 0 {
+                if mine {
+                    // A cast the push did not stamp (a chained same-spell recast): the packet
+                    // starts it, ending the one before (`PollPlayer`).
+                    state.supersede(caster, false, now);
+                } else {
+                    // `AllocRemoteEvt`: another unit's new cast replaces its old one, with no
+                    // event for the old.
+                    state.active.remove(&caster);
+                }
+                state.recent.remove(&(caster, spell_id));
+                let item = if mine && pending.current() == Some(spell_id) {
+                    pending
+                        .item()
+                        .and_then(|guid| objects.object(guid))
+                        .and_then(|store| store.object_entry())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                // Another unit's cast-then-channel spell is stored as this cast; its channel shows
+                // only through its `UNIT_CHANNEL_SPELL` (`FindUnitChannel`), with no times and no
+                // CHANNEL_START.
+                let mut regular =
+                    state.record(spell_id, cast_time_ms, false, now, spells.as_deref());
+                regular.info.cast_item = placeholder_item(def, item);
                 state.active.insert(caster, regular.clone());
                 state.edges.push((caster, "UNIT_SPELLCAST_START", regular));
             } else if channeled && !mine {
@@ -241,7 +286,8 @@ fn receive(
                     duration(spells, def, objects.object(caster), None)
                 });
                 if duration > 0 {
-                    state.supersede(caster, false, now);
+                    // `StoreRemoteCast` and `AllocRemoteEvt` replace the caster's old cast.
+                    state.active.remove(&caster);
                     state.recent.remove(&(caster, spell_id));
                     let cast =
                         state.record(spell_id, duration as u32, true, now, spells.as_deref());
@@ -285,32 +331,14 @@ fn receive(
                     .push((caster, "UNIT_SPELLCAST_SUCCEEDED", cast.clone()));
                 return;
             }
-            if let Some(pending) = state
-                .remote_channels
-                .get_mut(&caster)
-                .filter(|pending| pending.cast.info.spell_id == spell_id)
-            {
-                if pending.awaiting_go {
-                    let span = pending.cast.end.duration_since(pending.cast.start);
-                    pending.cast.start = now;
-                    pending.cast.end = now + span;
-                    pending.awaiting_go = false;
-                }
-            }
             let recent = state
                 .recent
                 .remove(&(caster, spell_id))
                 .filter(|ended| !ended.interrupted && now.duration_since(ended.at) < RECENT)
                 .map(|ended| ended.cast);
-            let pending = state
-                .remote_channels
-                .get(&caster)
-                .filter(|pending| pending.cast.info.spell_id == spell_id)
-                .map(|pending| pending.cast.clone());
             let was_regular = current.is_some();
             let record = current
                 .or(recent)
-                .or(pending)
                 .unwrap_or_else(|| state.record(spell_id, 0, false, now, spells.as_deref()));
             if was_regular {
                 state.active.remove(&caster);
@@ -324,13 +352,6 @@ fn receive(
         }
         SessionEvent::SpellFailedOther { caster, spell_id } => {
             // `HandleCastAborted`: the cast is cut short.
-            if state
-                .remote_channels
-                .get(&caster)
-                .is_some_and(|pending| pending.cast.info.spell_id == spell_id)
-            {
-                state.remote_channels.remove(&caster);
-            }
             state.stop(caster, spell_id, true, now);
         }
         SessionEvent::CastResult {
@@ -440,7 +461,6 @@ fn receive(
         }
         SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut => {
             state.active.clear();
-            state.remote_channels.clear();
             state.edges.clear();
             state.recent.clear();
             state.deferred_success = None;
@@ -466,6 +486,65 @@ fn project(record: &Observed, clock: &crate::ui_script::UiClock) -> Cast {
     }
 }
 
+/// What the push's stamp of the player's cast reads (`CastStartSet_h`, `OnWorldTick`).
+#[derive(bevy::ecs::system::SystemParam)]
+struct PlayerStamp<'w, 's> {
+    pending: Res<'w, crate::spell::PendingCast>,
+    targeting: Res<'w, crate::spell::SpellTargeting>,
+    info: super::spell_text::PlayerCastTime<'w, 's>,
+}
+
+impl PlayerStamp<'_, '_> {
+    /// The reticle is up for `spell` (`VAR_SPELL_TARGETING_FLAGS` set and `VAR_PENDING_CAST_SPELL`
+    /// the spell): its push came before the click, so the cast has not begun.
+    fn targeting(&self, spell: u32) -> bool {
+        self.targeting
+            .pending()
+            .is_some_and(|(pending, _, word)| word != 0 && pending == spell)
+    }
+}
+
+/// `CastStartSet_h`: a push of a timed spell into the in-flight slot stamps the player's cast at
+/// once, with the client's own cast time, superseding any cast or channel and its target. A
+/// spell whose reticle is up is dropped before its START (`OnWorldTick`): the packet stamps it.
+fn stamp_push(
+    state: &mut State,
+    stamp: &PlayerStamp,
+    me: Option<u64>,
+    spells: Option<&crate::ui_action::Spells>,
+    objects: &crate::net::Objects,
+    now: Instant,
+) {
+    let pushes = stamp.pending.pushes();
+    if pushes == state.pushes_seen {
+        return;
+    }
+    state.pushes_seen = pushes;
+    let (Some(guid), Some(spell)) = (me, stamp.pending.current()) else {
+        return;
+    };
+    let duration = stamp.info.player_cast_ms(spell);
+    if duration == 0 || stamp.targeting(spell) {
+        return;
+    }
+    state.supersede(guid, false, now);
+    state.targets.remove(&guid);
+    state.recent.remove(&(guid, spell));
+    let def = spells.and_then(|spells| spells.catalog.get(spell));
+    let item = stamp
+        .pending
+        .item()
+        .and_then(|item| objects.object(item))
+        .and_then(|store| store.object_entry())
+        .unwrap_or(0);
+    let mut record = state.record(spell, duration, false, now, spells);
+    record.info.cast_item = placeholder_item(def, item);
+    record.client = true;
+    state.active.insert(guid, record.clone());
+    state.edges.push((guid, "UNIT_SPELLCAST_START", record));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn feed(
     script: Option<NonSend<UiScript>>,
     mut state: ResMut<State>,
@@ -473,14 +552,17 @@ fn feed(
     me: Res<crate::net::SelfGuid>,
     channel: Res<crate::spell::ActiveChannel>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    casting: Query<(&crate::net::Guid, &crate::creature_anim::Casting)>,
+    edits: Option<Res<crate::creature_anim::UnitEdits>>,
+    guids: Query<&crate::net::Guid>,
     objects: crate::net::Objects,
+    stamp: PlayerStamp,
 ) {
     let Some(script) = script else {
         state.edges.clear();
         return;
     };
     let now = Instant::now();
+    stamp_push(&mut state, &stamp, me.0, spells.as_deref(), &objects, now);
     state
         .recent
         .retain(|_, ended| now.duration_since(ended.at) < RECENT);
@@ -494,9 +576,13 @@ fn feed(
             }
         }
     }
-    let live: HashMap<_, _> = casting
-        .iter()
-        .map(|(guid, cast)| (guid.0, cast.spell_id))
+    // Through the unit-edit queue: a cast a call reaped earlier in the pass reads as reaped.
+    let live: HashMap<_, _> = edits
+        .as_deref()
+        .map(crate::creature_anim::UnitEdits::castings)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(entity, spell)| Some((guids.get(entity).ok()?.0, spell)))
         .collect();
     let remote_spell = |guid| objects.object(guid).map(|store| store.unit_channel_spell());
     let mut stopped = Vec::new();
@@ -507,6 +593,13 @@ fn feed(
             // getters hide it past its end.
             if record.info.channel {
                 channel.current(now) == Some(record.info.spell_id)
+            } else if record.client {
+                // Stamped at the push: it runs while the slot holds a spell (`OnWorldTick`'s
+                // `VAR_CURRENT_CAST_SPELL == 0` clear), until the engine's cast state, once it
+                // has shown it, drops it (`HandleCastAborted`).
+                let shown = live.get(guid) == Some(&record.info.spell_id);
+                record.seen_live |= shown;
+                stamp.pending.current().is_some() && (shown || !record.seen_live)
             } else {
                 live.get(guid) == Some(&record.info.spell_id)
             }
@@ -532,25 +625,6 @@ fn feed(
     });
     for (guid, record, interrupted) in stopped {
         state.push_end(guid, record, interrupted, now);
-    }
-    let mut started = Vec::new();
-    state.remote_channels.retain(|guid, pending| {
-        if now >= pending.cast.end {
-            return false;
-        }
-        if !pending.awaiting_go && remote_spell(*guid) == Some(pending.cast.info.spell_id) {
-            started.push((*guid, pending.cast.clone()));
-            return false;
-        }
-        true
-    });
-    for (guid, mut record) in started {
-        state.supersede(guid, false, now);
-        record.confirmed = true;
-        state.active.insert(guid, record.clone());
-        state
-            .edges
-            .push((guid, "UNIT_SPELLCAST_CHANNEL_START", record));
     }
     casts::set_casts(
         script.lua(),
@@ -654,5 +728,153 @@ mod tests {
         assert!(shown.end_ms > next_clock.ui_now * 1000.0);
         state.stop(3, 11, false, anchor);
         assert!(state.active.is_empty() && state.edges.len() == 1);
+    }
+
+    /// ClassicAPI's player and remote casts (`CastStartSet_h`, `HandleSpellStart`, `PollPlayer`,
+    /// `AllocRemoteEvt`): a push stamps the player's cast at once with the client's time; the
+    /// confirming packet keeps its start and snaps its end (DELAYED, no second START); the slot
+    /// emptied with no SPELL_GO ends it INTERRUPTED then STOP. A remote unit's new cast replaces
+    /// its old one with no STOP.
+    #[test]
+    fn the_players_cast_is_stamped_at_its_push_and_a_remote_one_replaced_silently() {
+        use crate::pfui::test_support::{fixture, HEAL, ME};
+        use bevy::ecs::system::RunSystemOnce;
+        const REMOTE: u64 = 99;
+        let (mut app, _rx) = fixture();
+        let world = app.world_mut();
+        {
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                5,
+                benilla_formats::SpellCastTime {
+                    base_ms: 3000,
+                    per_level_ms: 0,
+                    minimum_ms: 0,
+                },
+            )]);
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    HEAL,
+                    benilla_formats::SpellDisplay {
+                        name: "Heal".into(),
+                        casting_time_index: 5,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+        }
+        if !world.contains_resource::<crate::spell::SpellModifiers>() {
+            world.init_resource::<crate::spell::SpellModifiers>();
+        }
+        let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+        world
+            .get_mut::<crate::net::ObjectStore>(me)
+            .unwrap()
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(&[(
+                145,
+                1.0f32.to_bits(),
+            )]));
+        {
+            let mut script = world.non_send_resource_mut::<UiScript>();
+            script.set_unit_guids(&benilla_ui::script::UnitGuids {
+                player: ME,
+                target: REMOTE,
+                ..Default::default()
+            });
+            let unit = benilla_ui::script::UnitState {
+                guid: REMOTE,
+                exists: true,
+                has_object: true,
+                ..Default::default()
+            };
+            benilla_ui::script::pfui_host::units::set_unit_states(
+                script.lua(),
+                [(REMOTE, unit, 0)],
+            );
+            script
+                .run(
+                    r#"
+                ev={}; f=CreateFrame('Frame')
+                for _,e in ipairs({'UNIT_SPELLCAST_START','UNIT_SPELLCAST_DELAYED',
+                    'UNIT_SPELLCAST_INTERRUPTED','UNIT_SPELLCAST_STOP'}) do f:RegisterEvent(e) end
+                f:SetScript('OnEvent', function() table.insert(ev, event..' '..arg1) end)
+                -- The span in ms, read within rounding: the times are the clock's, whose base grows.
+                function span(unit)
+                    local _,_,_,s,e = C_Spell.UnitCastingInfo(unit)
+                    return s and e - s
+                end
+            "#,
+                )
+                .unwrap();
+        }
+        let feed = |app: &mut App| app.world_mut().run_system_once(super::feed).unwrap();
+        let run = |app: &App, lua: &str| {
+            app.world()
+                .non_send_resource::<UiScript>()
+                .run(lua)
+                .unwrap()
+        };
+        let start = |app: &mut App, caster, spell_id, cast_time_ms| {
+            crate::net::handlers::dispatch(
+                app.world_mut(),
+                vec![SessionEvent::SpellStart {
+                    caster,
+                    spell_id,
+                    cast_flags: 0,
+                    cast_time_ms,
+                    target: None,
+                    ammo_display_id: None,
+                }],
+            );
+        };
+        app.world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .push_cast(HEAL, None, None);
+        feed(&mut app);
+        run(
+            &app,
+            "assert(table.concat(ev,',')=='UNIT_SPELLCAST_START player', table.concat(ev,',')) assert(math.abs(span('player')-3000)<0.01, span('player'))",
+        );
+        start(&mut app, ME, HEAL, 2500);
+        feed(&mut app);
+        run(
+            &app,
+            "assert(table.concat(ev,',')=='UNIT_SPELLCAST_START player,UNIT_SPELLCAST_DELAYED player', table.concat(ev,',')) assert(math.abs(span('player')-2500)<0.01, span('player'))",
+        );
+        // The engine's cast state shows it; the slot emptied with no SPELL_GO ends it.
+        feed(&mut app);
+        app.world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .clear_slot();
+        feed(&mut app);
+        run(
+            &app,
+            "assert(table.concat(ev,',')=='UNIT_SPELLCAST_START player,UNIT_SPELLCAST_DELAYED player,UNIT_SPELLCAST_INTERRUPTED player,UNIT_SPELLCAST_STOP player', table.concat(ev,',')) ev={}",
+        );
+        // The engine's mid-cast mark, which the spell's own handler sets in play.
+        let remote = app
+            .world_mut()
+            .spawn((crate::net::Guid(REMOTE), crate::net::ObjectStore::default()))
+            .id();
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(REMOTE, remote);
+        for (spell, time) in [(2054, 3000), (2055, 2000)] {
+            start(&mut app, REMOTE, spell, time);
+            app.world_mut()
+                .entity_mut(remote)
+                .insert(crate::creature_anim::Casting {
+                    spell_id: spell,
+                    until: None,
+                });
+            feed(&mut app);
+        }
+        run(
+            &app,
+            "assert(table.concat(ev,',')=='UNIT_SPELLCAST_START target,UNIT_SPELLCAST_START target', table.concat(ev,','))",
+        );
     }
 }
