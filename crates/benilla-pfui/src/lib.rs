@@ -417,6 +417,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             ))
         })?,
     )?;
+    // `UNIT_DISTANCE_CHECK_UPDATE`'s answer for a GUID string.
+    engine.set(
+        "in_distance",
+        lua.create_function(|lua, guid: String| {
+            Ok(guid_arg(&guid)
+                .is_none_or(|guid| benilla_ui::script::pfui_host::units::in_distance(lua, guid)))
+        })?,
+    )?;
     engine.set(
         "guid_listeners",
         lua.create_function(|lua, event: String| {
