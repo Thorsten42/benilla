@@ -17,6 +17,7 @@ pub fn observe_name(
     if guid == 0 || guid >> 48 != 0 || name.is_empty() {
         return Ok(false);
     }
+    crate::trade_link::linker_arrived(lua, guid, race, class)?;
     let bridge: Option<Table> = lua.named_registry_value("benilla.pfui.social_bridge")?;
     let Some(writer) = bridge
         .map(|bridge| bridge.get::<Option<Function>>("nameReply"))

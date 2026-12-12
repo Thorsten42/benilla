@@ -154,7 +154,7 @@ impl RecordAsks<'_, '_> {
                     }
                 }
             }
-            RecordAsk::ItemBuildName(guid) => {
+            RecordAsk::ItemBuildName(guid) | RecordAsk::TradeLinker(guid) => {
                 if let Some(names) = self.names.as_deref() {
                     let _ = names.resolve_player(guid, Ask::Event(&self.net));
                 }

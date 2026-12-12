@@ -11,12 +11,15 @@
 //! player (3.3.5's encoder ignores the rows' exclusion flags).
 //!
 //! A link clicked in chat (`SetHyperlink("trade:…")`) is read back the same way and opens the
-//! opener's window on the linker's recipes and rank ([`Catalog::read_link`]); `IsTradeSkillLinked`
-//! and `IsCraftLinked` then answer true and the linker's name.
+//! opener's window on the linker's recipes and rank ([`Catalog::read_link`]), the opener's line
+//! taken through its row for the linker's race and class from the name cache; a linker the cache
+//! misses is asked for and the link opens on the answer ([`linker_arrived`]).
+//! `IsTradeSkillLinked` and `IsCraftLinked` then answer true and the linker's name.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
+use benilla_ui::script::pfui_host;
 use mlua::Lua;
 
 use crate::creature::{number, rows, string};
@@ -146,22 +149,11 @@ impl Catalog {
             "GetCraftListLink",
             lua.create_function(move |lua, ()| Ok(links.link(lua, true)))?,
         )?;
+        lua.set_app_data(LinkReader(catalog.clone()));
         let reader = catalog;
         benilla_ui::script::pfui_host::professions::set_link_reader(
             lua,
-            lua.create_function(move |lua, link: String| {
-                let Some(read) = reader.read_link(&link) else {
-                    return Ok(());
-                };
-                benilla_ui::script::pfui_host::professions::request_link(
-                    lua,
-                    read.opener,
-                    read.guid,
-                    read.spells,
-                    read.rank,
-                    read.max_rank,
-                )
-            })?,
+            lua.create_function(move |lua, link: String| reader.open(lua, link))?,
         )?;
         // 3.3.5's `isLinked, linkedName`: another player's book, and the name the name cache holds.
         for (name, craft) in [("IsTradeSkillLinked", false), ("IsCraftLinked", true)] {
@@ -191,31 +183,75 @@ impl Catalog {
         Ok(())
     }
 
-    /// A clicked link's opener, ranks, linker and the spells its set bits name, as 3.3.5's
-    /// reader takes it (`%d:%d:%I64X:`, a field after a malformed one 0); `None` for no linker,
-    /// an opener without rows, or bits whose length does not match the line's rows.
-    fn read_link(&self, link: &str) -> Option<Read> {
-        let mut fields = link.strip_prefix("trade:")?.split(':');
-        let opener = fields.next()?.parse::<u32>().ok().filter(|id| *id != 0)?;
-        let rank = fields.next().and_then(|f| f.parse::<u32>().ok());
-        let max_rank = rank.and(fields.next()).and_then(|f| f.parse::<u32>().ok());
-        let guid = max_rank
-            .and(fields.next())
-            // `strtoull(…, 16)` takes an optional `0x`.
-            .and_then(|f| {
-                let f = f
-                    .strip_prefix("0x")
-                    .or_else(|| f.strip_prefix("0X"))
-                    .unwrap_or(f);
-                u64::from_str_radix(f, 16).ok()
-            })
-            .filter(|guid| *guid != 0)?;
-        let bits = link.rsplit(':').next()?.as_bytes();
-        // Deviation: the DLL maps the opener to its line through the row for the linker's race
-        // and class from the name cache; this takes the opener's first row (profession rows
-        // carry no masks).
-        let (line, _) = self.by_spell.get(&opener)?.first()?;
+    /// A clicked link: opened on the linker's race and class from the name cache (ClassicAPI's
+    /// `Link::Open` then `Window::ShowLinked`), or kept until the cache's answer when it misses.
+    fn open(&self, lua: &Lua, link: String) -> mlua::Result<()> {
+        let Some(parsed) = parse(&link) else {
+            return Ok(());
+        };
+        match self.linker(lua, parsed.guid) {
+            Some((race, class)) => self.show(lua, &parsed, race, class),
+            None => {
+                let guid = parsed.guid;
+                pfui_host::session::with(lua, |pending: &mut PendingLinks| {
+                    pending.0.entry(guid).or_default().push(link)
+                });
+                pfui_host::professions::ask_linker(lua, guid)
+            }
+        }
+    }
+
+    /// The linker's race and class ids: the host's name cache at the call; with no host, the
+    /// tokens `GetPlayerInfoByGUID` reads.
+    fn linker(&self, lua: &Lua, guid: u64) -> Option<(u32, u32)> {
+        if let Some(answer) = pfui_host::professions::linker(lua, guid) {
+            return answer;
+        }
+        let values: mlua::MultiValue = lua
+            .globals()
+            .get::<mlua::Function>("GetPlayerInfoByGUID")
+            .and_then(|info| info.call(format!("0x{guid:016X}")))
+            .ok()?;
+        let token = |at: usize| match values.get(at) {
+            Some(mlua::Value::String(token)) => Some(token.to_string_lossy().to_lowercase()),
+            _ => None,
+        };
+        Some((*self.races.get(&token(3)?)?, *self.classes.get(&token(1)?)?))
+    }
+
+    /// `ShowLinked`'s request: the window opens on what the bits name.
+    fn show(&self, lua: &Lua, parsed: &Parsed, race: u32, class: u32) -> mlua::Result<()> {
+        let Some(read) = self.decode(parsed, race, class) else {
+            return Ok(());
+        };
+        pfui_host::professions::request_link(
+            lua,
+            read.opener,
+            read.guid,
+            read.spells,
+            read.rank,
+            read.max_rank,
+        )
+    }
+
+    /// A clicked link's opener, ranks, linker and the spells its set bits name, for a linker of
+    /// `race` and `class`; `None` for no linker, an opener with no row for them, or bits whose
+    /// length does not match the line's rows.
+    #[cfg(test)]
+    fn read_link(&self, link: &str, race: u32, class: u32) -> Option<Read> {
+        self.decode(&parse(link)?, race, class)
+    }
+
+    /// The opener's line through its row for the linker's race and class (the engine's ability
+    /// lookup), then the line's rows the bits set.
+    fn decode(&self, parsed: &Parsed, race: u32, class: u32) -> Option<Read> {
+        let (line, _) = self
+            .by_spell
+            .get(&parsed.opener)?
+            .iter()
+            .find(|(_, row)| row.admits(race, class))?;
         let rows = self.lines.get(line)?;
+        let bits = parsed.bits.as_bytes();
         if bits.len() != rows.len().div_ceil(6) {
             return None;
         }
@@ -230,11 +266,11 @@ impl Catalog {
             }
         }
         Some(Read {
-            opener,
-            guid,
+            opener: parsed.opener,
+            guid: parsed.guid,
             spells,
-            rank: rank.unwrap_or(0),
-            max_rank: max_rank.unwrap_or(0),
+            rank: parsed.rank.unwrap_or(0),
+            max_rank: parsed.max_rank.unwrap_or(0),
         })
     }
 
@@ -282,6 +318,69 @@ impl Catalog {
             opener.name
         ))
     }
+}
+
+/// A clicked link's fields, as 3.3.5's reader takes them (`%d:%d:%I64X:`, a field after a
+/// malformed one 0); `None` for no opener or no linker.
+struct Parsed {
+    opener: u32,
+    rank: Option<u32>,
+    max_rank: Option<u32>,
+    guid: u64,
+    bits: String,
+}
+
+fn parse(link: &str) -> Option<Parsed> {
+    let mut fields = link.strip_prefix("trade:")?.split(':');
+    let opener = fields.next()?.parse::<u32>().ok().filter(|id| *id != 0)?;
+    let rank = fields.next().and_then(|f| f.parse::<u32>().ok());
+    let max_rank = rank.and(fields.next()).and_then(|f| f.parse::<u32>().ok());
+    let guid = max_rank
+        .and(fields.next())
+        // `strtoull(…, 16)` takes an optional `0x`.
+        .and_then(|f| {
+            let f = f
+                .strip_prefix("0x")
+                .or_else(|| f.strip_prefix("0X"))
+                .unwrap_or(f);
+            u64::from_str_radix(f, 16).ok()
+        })
+        .filter(|guid| *guid != 0)?;
+    Some(Parsed {
+        opener,
+        rank,
+        max_rank,
+        guid,
+        bits: link.rsplit(':').next()?.to_string(),
+    })
+}
+
+/// The links waiting on their linker's name record, by linker; they live as long as the process,
+/// as the DLL's copies held with the query.
+#[derive(Default)]
+struct PendingLinks(HashMap<u64, Vec<String>>);
+
+/// The catalog the name cache's answers open the pending links through.
+struct LinkReader(Rc<Catalog>);
+
+/// A name-query answer for `guid` (race id and class token): the links kept for that linker open.
+pub fn linker_arrived(lua: &Lua, guid: u64, race: u32, class: Option<&str>) -> mlua::Result<()> {
+    let links = pfui_host::session::with(lua, |pending: &mut PendingLinks| pending.0.remove(&guid));
+    let Some(links) = links else {
+        return Ok(());
+    };
+    let Some(catalog) = lua.app_data_ref::<LinkReader>().map(|r| r.0.clone()) else {
+        return Ok(());
+    };
+    let Some(class) = class.and_then(|c| catalog.classes.get(&c.to_lowercase()).copied()) else {
+        return Ok(());
+    };
+    for link in links {
+        if let Some(parsed) = parse(&link) {
+            catalog.show(lua, &parsed, race, class)?;
+        }
+    }
+    Ok(())
 }
 
 /// What a clicked link opens.
@@ -451,6 +550,27 @@ mod tests {
             .unwrap();
     }
 
+    /// The opener's line is its row for the linker's race and class (the engine's ability
+    /// lookup, as ClassicAPI's `ShowLinked` takes it), not its first row.
+    #[test]
+    fn a_link_reads_the_line_of_the_linkers_race_and_class() {
+        let human = vec![row(100, 1, 0), row(101, 0, 0)];
+        let orc = vec![row(100, 2, 0), row(201, 0, 0), row(202, 0, 0)];
+        let catalog = Catalog {
+            lines: BTreeMap::from([(1, human), (2, orc)]),
+            by_spell: HashMap::from([(100, vec![(1, row(100, 1, 0)), (2, row(100, 2, 0))])]),
+            ..Default::default()
+        };
+        let spells = |race| {
+            catalog
+                .read_link("trade:100:1:1:C0FFEE:D", race, 8)
+                .map(|read| read.spells)
+        };
+        assert_eq!(spells(1), Some(vec![100, 101]));
+        assert_eq!(spells(2), Some(vec![100, 201]));
+        assert_eq!(spells(8), None, "no row for the linker's race");
+    }
+
     #[test]
     fn a_clicked_link_opens_the_linkers_book_and_names_the_linker() {
         use benilla_ui::script::{
@@ -472,6 +592,7 @@ mod tests {
                 .iter()
                 .map(|row| (row.spell, vec![(197, *row)]))
                 .collect(),
+            classes: HashMap::from([("mage".into(), 8)]),
             ..Default::default()
         };
         catalog.install(script.lua(), &spells).unwrap();
@@ -480,7 +601,9 @@ mod tests {
             ..Default::default()
         });
         // Rows 1, 2 and 7 known: 0b000011 'D', then 0b1 'B'.
-        let read = catalog.read_link("trade:3908:120:150:C0FFEE:DB").unwrap();
+        let read = catalog
+            .read_link("trade:3908:120:150:C0FFEE:DB", 1, 8)
+            .unwrap();
         assert_eq!(
             read,
             Read {
@@ -492,18 +615,18 @@ mod tests {
             }
         );
         assert_eq!(
-            catalog.read_link("trade:3908:120:150:C0FFEE:D"),
+            catalog.read_link("trade:3908:120:150:C0FFEE:D", 1, 8),
             None,
             "short bits"
         );
         assert_eq!(
-            catalog.read_link("trade:3908:120:150:0:DB"),
+            catalog.read_link("trade:3908:120:150:0:DB", 1, 8),
             None,
             "no linker"
         );
         assert_eq!(
             catalog
-                .read_link("trade:3908:120:150:0xC0FFEE:DB")
+                .read_link("trade:3908:120:150:0xC0FFEE:DB", 1, 8)
                 .map(|read| read.guid),
             Some(0xC0FFEE),
             "strtoull's 0x"
@@ -518,6 +641,15 @@ mod tests {
             assert(IsTradeSkillLinked() == false)
         "#,
             )
+            .unwrap();
+        // The name cache misses the linker: it is asked for, and the link waits on the answer.
+        assert_eq!(
+            script.take_script_calls(),
+            vec![ScriptCall::RecordAsk(
+                benilla_ui::script::RecordAsk::TradeLinker(0xC0FFEE)
+            )]
+        );
+        crate::player_cache::observe_name(script.lua(), 0xC0FFEE, "Bob", Some("MAGE"), 1, 0)
             .unwrap();
         assert_eq!(
             script.take_script_calls(),
