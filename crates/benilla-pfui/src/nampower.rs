@@ -134,6 +134,30 @@ pub fn take_disenchant_asks(lua: &Lua) -> Vec<(String, bool)> {
         .unwrap_or_default()
 }
 
+/// A Disenchant failure the host has not taken yet (`Spell_C_SpellFailedHook` resets the run).
+#[derive(Default)]
+struct DisenchantFailed(bool);
+
+/// A failure of spell `spell_id` that Nampower's failure hook passes on: Disenchant's stops a run
+/// at the host's next step.
+pub fn spell_failed(lua: &Lua, spell_id: u32) {
+    const DISENCHANT: u32 = 13_262;
+    if spell_id == DISENCHANT {
+        lua.set_app_data(DisenchantFailed(true));
+    }
+}
+
+/// Whether a Disenchant failure waits for the host.
+pub fn disenchant_failed(lua: &Lua) -> bool {
+    lua.app_data_ref::<DisenchantFailed>().is_some_and(|f| f.0)
+}
+
+/// Take the Disenchant failure for the host's sequencer.
+pub fn take_disenchant_failed(lua: &Lua) -> bool {
+    lua.remove_app_data::<DisenchantFailed>()
+        .is_some_and(|f| f.0)
+}
+
 /// The names `DisenchantAll` resolved, lowercased, and their item IDs: Nampower's
 /// `itemNameToIdCache`, which answers a name before the bags are searched.
 #[derive(Default)]
