@@ -123,6 +123,20 @@ pub(super) fn run_timers(lua: &Lua) {
     }
 }
 
+/// The registry key of the pass at the head of each UI frame, before its pump's `OnUpdate` walk,
+/// with the frame's elapsed seconds: ClassicAPI's `Tick::FrameTick::AutoSubscribeBefore`, at the
+/// head of the render callback `0x764330` (duration text bindings).
+pub const FRAME_HEAD_PASS: &str = "benilla.pfui.frame_head_pass";
+
+pub(super) fn run_frame_head(lua: &Lua, elapsed: f32) {
+    let Ok(Some(pass)) = lua.named_registry_value::<Option<Function>>(FRAME_HEAD_PASS) else {
+        return;
+    };
+    if let Err(e) = pass.call::<()>(f64::from(elapsed)) {
+        report_error(lua, e.to_string());
+    }
+}
+
 /// Registry key of the layer's passes that follow an event's walk, by event name: ClassicAPI
 /// raises `ACTION_USABLE_CHANGED` right after the engine's bulk refresh signals
 /// (`action/UsableChanged.cpp`'s `FireUsable_h`), and counts a /who answer once the engine's
