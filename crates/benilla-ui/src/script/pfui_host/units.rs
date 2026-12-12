@@ -53,10 +53,14 @@ pub fn announce_restored_focus(lua: &Lua) {
     focus::announce_restore(lua);
 }
 
-/// Values from the engine's creature-type resolver and UNIT_CREATED_BY_SPELL descriptor.
+/// Values from the engine's creature-type resolver and UNIT_CREATED_BY_SPELL descriptor, and
+/// ClassicAPI's `OwnerGuid` (`unit/Pet.cpp`): `UNIT_FIELD_CHARMEDBY`, else `UNIT_FIELD_CREATEDBY`,
+/// else 0.
+#[derive(Default)]
 pub struct Traits {
     pub creature_type: u32,
     pub created_by_spell: u32,
+    pub minion_owner: u64,
 }
 
 pub fn set_traits(lua: &Lua, units: impl IntoIterator<Item = (u64, Traits)>) {
@@ -741,6 +745,76 @@ fn book_slot(lua: &Lua, spell: i32) -> Option<(usize, bool)> {
     found
 }
 
+/// ClassicAPI's `Unit::Range::FromUnit`: the active mover, else the player.
+fn from_unit(lua: &Lua, player: u64) -> u64 {
+    ask(lua, &super::unit_position::ActiveMoverQuery)
+        .flatten()
+        .filter(|&mover| mover != 0)
+        .unwrap_or(player)
+}
+
+/// ClassicAPI's `Unit::Range::DistanceSquared`'s answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Distance {
+    /// No mover, or no position for it.
+    NoFromUnit,
+    /// The unit is not in view and has no member record.
+    NoPosition,
+    /// The unit's member record names another map than the mover's.
+    OtherMap,
+    /// The squared x and y distance, rounded half away from zero.
+    Measured(f64),
+}
+
+/// The squared ground distance from the active mover, else the player, to the unit `guid`: at
+/// its position in view, else at its member record's (`Unit::Range::DistanceSquared`).
+pub fn distance_squared(lua: &Lua, guid: u64) -> Distance {
+    let player = lua
+        .app_data_ref::<Model>()
+        .expect("model")
+        .unit_guids
+        .player;
+    let from = from_unit(lua, player);
+    let Some((from, here)) = (from != 0)
+        .then(|| ask(lua, &UnitPositionQuery(from)).flatten())
+        .flatten()
+    else {
+        return Distance::NoFromUnit;
+    };
+    let Some((at, map)) = (guid != 0)
+        .then(|| ask(lua, &UnitPositionQuery(guid)).flatten())
+        .flatten()
+    else {
+        return Distance::NoPosition;
+    };
+    // A record's map is compared; a unit in view is where it is.
+    let in_view = ask(lua, &UnitCombatReachQuery(guid)).flatten().is_some();
+    if !in_view && map.zip(here).is_some_and(|(map, here)| map != here) {
+        return Distance::OtherMap;
+    }
+    Distance::Measured(f64::from(
+        ((at[0] - from[0]).powi(2) + (at[1] - from[1]).powi(2)).round(),
+    ))
+}
+
+/// ClassicAPI's `UNIT_DISTANCE_CHECK_UPDATE` answer (`unit/DistanceCheck.cpp`): within 250 yards
+/// for the player and group units, a member record on another map out of it; every other unit,
+/// and one with no position, in it.
+pub fn in_distance(lua: &Lua, guid: u64) -> bool {
+    let (player, group) = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        (model.unit_guids.player, group_unit(&model, guid))
+    };
+    if guid != player && !group {
+        return true;
+    }
+    match distance_squared(lua, guid) {
+        Distance::OtherMap => false,
+        Distance::Measured(squared) => squared < 62_500.0,
+        Distance::NoFromUnit | Distance::NoPosition => true,
+    }
+}
+
 /// `Group::Roster::IsGroupUnit`: in a party or raid, the player, a member or one of their pets.
 fn group_unit(model: &Model, guid: u64) -> bool {
     guid != 0
@@ -750,10 +824,9 @@ fn group_unit(model: &Model, guid: u64) -> bool {
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // ClassicAPI's `UnitInRange(unit)` (`unit/Range.cpp`): for a group member or pet only (else
-    // false, false), within 40 yards plus both units' combat reach of the player, measured in 3D;
-    // a member out of view is checked and out of range (false, true).
-    // Deviation: measured from the player, where the DLL measures from the active mover (a
-    // mind-controlled unit while one is held); the layer has no active-mover feed.
+    // false, false), within 40 yards plus both units' combat reach of the active mover, else the
+    // player ([`from_unit`]), measured in 3D; a member out of view is checked and out of range
+    // (false, true).
     lua.globals().set(
         "UnitInRange",
         lua.create_function(|lua, unit: Value| {
@@ -781,7 +854,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let (position, _) = ask(lua, &UnitPositionQuery(guid)).flatten()?;
                 Some((position, reach))
             };
-            let (Some((at, reach)), Some((from, own))) = (held(guid), held(player)) else {
+            let (Some((at, reach)), Some((from, own))) = (held(guid), held(from_unit(lua, player)))
+            else {
                 return Ok((false, true));
             };
             let range = 40.0 + own + reach;
@@ -855,11 +929,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     lua.globals().set("C_InstanceEncounter", encounter)?;
-    // ClassicAPI's `UnitDistanceSquared(unit)` (`unit/Range.cpp`): the squared distance from the
-    // player over the ground (x and y alone), rounded to a whole number, and whether it was
-    // checked. A group member out of view reads its party-stats position, unless that names
-    // another map; the player and a group unit are checked even when nothing was measured.
-    // Deviation: measured from the player, not the active mover (see `UnitInRange`).
+    // ClassicAPI's `UnitDistanceSquared(unit)` (`unit/Range.cpp`): the squared ground distance
+    // ([`distance_squared`]) and whether it was checked: measured, or the player or a group unit
+    // with the mover's position known.
     lua.globals().set(
         "UnitDistanceSquared",
         lua.create_function(|lua, unit: Value| {
@@ -872,24 +944,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = lua.app_data_ref::<Model>().expect("model");
                 (model.unit_guids.player, group_unit(&model, guid))
             };
-            let Some((from, here)) = (player != 0)
-                .then(|| ask(lua, &UnitPositionQuery(player)).flatten())
-                .flatten()
-            else {
-                return Ok((0.0, false));
-            };
-            let measured = (guid != 0)
-                .then(|| ask(lua, &UnitPositionQuery(guid)).flatten())
-                .flatten()
-                .filter(|(_, map)| {
-                    // A record's map is compared; a unit in view is where it is.
-                    ask(lua, &UnitCombatReachQuery(guid)).flatten().is_some()
-                        || map.zip(here).is_none_or(|(map, here)| map == here)
-                })
-                .map(|(at, _)| ((at[0] - from[0]).powi(2) + (at[1] - from[1]).powi(2)).round());
-            Ok(match measured {
-                Some(squared) => (f64::from(squared), true),
-                None => (0.0, guid != 0 && (guid == player || group)),
+            Ok(match distance_squared(lua, guid) {
+                Distance::Measured(squared) => (squared, true),
+                Distance::NoFromUnit => (0.0, false),
+                Distance::NoPosition | Distance::OtherMap => {
+                    (0.0, guid != 0 && (guid == player || group))
+                }
             })
         })?,
     )?;
@@ -1026,23 +1086,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(state.is_some_and(|state| state.dynamic_flags & 0x20 != 0))
         })?,
     )?;
-    // ClassicAPI's `unit/Pet.cpp` `UnitIsMinion`: the owner is a player, or the unit is
-    // player-controlled and no player itself; false for anything but a string.
-    // Deviation: the owner is the feed's one owner field (the summoner, else the charmer, else the
-    // creator, as the stock `UnitPlayerOrPetInParty` reads it); the DLL's `OwnerGuid` reads the
-    // charmer, else the creator, so a unit a player summoned without creating it counts here only.
+    // ClassicAPI's `unit/Pet.cpp` `UnitIsMinion`: the owner (`OwnerGuid`: the charmer, else the
+    // creator; [`Traits::minion_owner`]) is a player, or the unit is player-controlled and no
+    // player itself; false for anything but a string.
     lua.globals().set(
         "UnitIsMinion",
         lua.create_function(|lua, token: Value| {
             let Value::String(token) = token else {
                 return Ok(false);
             };
-            let state = super::auras::unit_guid(lua, &token.to_string_lossy())
-                .and_then(|guid| focus::state(lua, guid));
-            Ok(state.is_some_and(|state| {
-                let player_guid = |guid: u64| guid != 0 && guid >> 48 == 0;
-                player_guid(state.owner) || (state.player_controlled && !state.is_player)
-            }))
+            let Some(guid) = super::auras::unit_guid(lua, &token.to_string_lossy()) else {
+                return Ok(false);
+            };
+            let Some(state) = focus::state(lua, guid) else {
+                return Ok(false);
+            };
+            let owner = lua
+                .app_data_ref::<Metadata>()
+                .and_then(|metadata| metadata.traits.get(&guid).map(|t| t.minion_owner))
+                .unwrap_or(0);
+            let player_guid = |guid: u64| guid != 0 && guid >> 48 == 0;
+            Ok(player_guid(owner) || (state.player_controlled && !state.is_player))
         })?,
     )?;
     // ClassicAPI's addon (`Util/PlayerUtil.lua`): `UnitGUID("player")`.
