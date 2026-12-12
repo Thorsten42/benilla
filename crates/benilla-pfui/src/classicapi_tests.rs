@@ -1543,6 +1543,12 @@ fn baselib_additions_follow_the_reference() {
       assert(getmetatable(twin) == getmetatable(proxy) and twin.x == "x!")
       assert(getmetatable(newproxy()) == nil and getmetatable(newproxy(false)) == nil)
       assert(not pcall(newproxy, {}) and not pcall(newproxy, newproxy()))
+      -- Any value whose metatable newproxy(true) made, a table given it too (the DLL's weak set).
+      local carrier = setmetatable({}, getmetatable(proxy))
+      assert(getmetatable(newproxy(carrier)) == getmetatable(proxy))
+      assert(not pcall(newproxy, setmetatable({}, {})))
+      local ok, err = pcall(newproxy, 5)
+      assert(not ok and string.find(err, "boolean or proxy expected", 1, true), err)
       SetErrorCallstackHeight(4); assert(GetErrorCallstackHeight() == 4); SetErrorCallstackHeight(nil)
       local a, b, c, d, e = scrub(1, "a", true, {}, print)
       assert(a == 1 and b == "a" and c == true and d == nil and e == nil)
@@ -3608,6 +3614,7 @@ fn region_points_keys_and_defaults_follow_classicapi() {
 fn c_addons_resolve_their_argument_as_classicapi() {
     use benilla_ui::script::{AddOnInfo, AddonSecurity};
     let mut script = extended();
+    script.keep_calls();
     script.register_addons(
         vec![
             AddOnInfo {
@@ -3696,9 +3703,20 @@ fn c_addons_resolve_their_argument_as_classicapi() {
         assert(not C_AddOns.IsAddonVersionCheckEnabled())
         C_AddOns.SetAddonVersionCheck(0)
         assert(C_AddOns.IsAddonVersionCheckEnabled())
+        -- An unknown name keeps a row of its own; the save writes the list inside the call.
+        C_AddOns.EnableAddOn('Elsewhere')
+        C_AddOns.SaveAddOns()
     "#,
         )
         .unwrap();
+    let rows = script.take_addon_enable_rows().unwrap_or_default();
+    assert!(
+        rows.iter().any(|(name, on)| name == "Elsewhere" && *on),
+        "{rows:?}"
+    );
+    assert!(script
+        .take_session_requests()
+        .contains(&benilla_ui::script::SessionRequest::SaveAddOns));
 }
 
 /// ClassicAPI's bag search and `C_Container.GetContainerItemInfo` (`container/Search.cpp`,

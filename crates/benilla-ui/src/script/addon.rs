@@ -640,6 +640,28 @@ pub(super) fn load_row(
     demand: bool,
     version_check: bool,
 ) -> bool {
+    // ClassicAPI's `AddOns::LoadState`: the row is mid-load for the whole call.
+    #[cfg(feature = "pfui")]
+    lua.app_data_mut::<Model>()
+        .expect("model")
+        .addons_loading
+        .push(i);
+    let loaded = load_row_inner(lua, host, i, demand, version_check);
+    #[cfg(feature = "pfui")]
+    lua.app_data_mut::<Model>()
+        .expect("model")
+        .addons_loading
+        .pop();
+    loaded
+}
+
+fn load_row_inner(
+    lua: &Lua,
+    host: &mut dyn AddonLoad,
+    i: usize,
+    demand: bool,
+    version_check: bool,
+) -> bool {
     let (name, optional, required, dependents) = {
         let model = lua.app_data_ref::<Model>().expect("model");
         let a = &model.addons[i];
