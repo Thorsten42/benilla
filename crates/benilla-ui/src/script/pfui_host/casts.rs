@@ -12,6 +12,11 @@ pub struct Cast {
     pub name: String,
     pub rank: String,
     pub icon: Option<String>,
+    /// For a spell with the placeholder icon, the item it was cast from (0 for none), whose icon
+    /// the getters show ([`super::spell_icons::cast`]).
+    pub cast_item: u32,
+    /// For a spell with the placeholder icon, the item it makes (`CreatedItemID`), else 0.
+    pub created_item: u32,
     pub start_ms: f64,
     pub end_ms: f64,
     pub tradeskill: bool,
@@ -148,8 +153,7 @@ fn info(lua: &Lua, token: &str, channel: bool) -> mlua::Result<MultiValue> {
     let mut values = vec![
         Value::String(lua.create_string(&cast.name)?),
         Value::String(lua.create_string(&cast.name)?),
-        cast.icon
-            .as_ref()
+        super::spell_icons::cast(lua, cast.icon.as_deref(), cast.cast_item, cast.created_item)
             .map(|icon| lua.create_string(icon))
             .transpose()?
             .map_or(Value::Nil, Value::String),

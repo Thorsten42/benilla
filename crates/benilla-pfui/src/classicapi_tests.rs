@@ -1403,6 +1403,8 @@ fn a_casts_unit_target_is_named_while_the_cast_runs() {
         name: "Heal".into(),
         rank: String::new(),
         icon: None,
+        cast_item: 0,
+        created_item: 0,
         start_ms: 0.0,
         end_ms: 3000.0,
         tradeskill: false,
@@ -1794,6 +1796,8 @@ fn not_interruptible_follows_known_interrupts_and_the_casters_immunities() {
         name: "Heal".into(),
         rank: String::new(),
         icon: None,
+        cast_item: 0,
+        created_item: 0,
         start_ms: 0.0,
         end_ms: 3000.0,
         tradeskill: false,
@@ -2207,6 +2211,8 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
         name: "Fireball".into(),
         rank: "Rank 1".into(),
         icon: None,
+        cast_item: 0,
+        created_item: 0,
         start_ms: 0.0,
         end_ms: 3000.0,
         tradeskill: false,
@@ -4059,4 +4065,125 @@ fn a_slider_set_not_to_obey_its_step_drags_between_steps() {
     assert!((value - 50.0).abs() < 0.01, "{value}");
     script.mouse_button(108.0, 150.0, "LeftButton", false);
     assert!(script.take_errors().is_empty());
+}
+
+/// ClassicAPI's shown icons (`spell/Lookup.cpp` `DisplayIconPath`, `spell/Cast.cpp`
+/// `PushCastIcon`): a placeholder spell's cast shows the item it was cast from, else the item it
+/// makes, else its own icon; an uncached item is asked for and skipped. `GetSpellInfo`'s `iconID`
+/// and `C_Spell.GetSpellTexture` show the weapon the host names for Attack, else the placeholder's
+/// item, beside the spell's own.
+#[test]
+fn shown_icons_follow_the_placeholder_and_the_weapon() {
+    use benilla_ui::script::live::LiveAsk;
+    use benilla_ui::script::pfui_host::{casts, spell_icons::WeaponIconQuery, units};
+    use benilla_ui::script::{
+        CallHost, CallTail, ItemTemplateView, ScriptCall, UnitGuids, UnitState,
+    };
+    let mut script = extended();
+    let temp = "Interface\\Icons\\Temp";
+    let mut records = std::collections::BTreeMap::new();
+    let spell = |icon: &str, created_item| crate::spell::Spell {
+        name: "Spell".into(),
+        rank: String::new(),
+        icon: Some(icon.into()),
+        created_item,
+        dispel: 0,
+        attributes: 0,
+        reagents: Vec::new(),
+        effects: Vec::new(),
+        cast_time: 0,
+        min_range: 0.0,
+        max_range: 0.0,
+        cost: 0,
+        power_type: 0,
+        funnel: false,
+        swing: None,
+        school: 0,
+        mechanic: 0,
+        prevention_type: 0,
+    };
+    records.insert(6603, spell("Interface\\Icons\\Attack", 0));
+    records.insert(2337, spell(temp, 201));
+    records.insert(9999, spell(temp, 0));
+    crate::spell::Catalog(records)
+        .install(script.lua())
+        .unwrap();
+    for (id, name) in [(200, "Kit"), (201, "Potion")] {
+        script.set_item_template(
+            id,
+            ItemTemplateView {
+                name: name.into(),
+                icon: Some(format!("Interface\\Icons\\{name}")),
+                ..Default::default()
+            },
+        );
+    }
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 7,
+        ..Default::default()
+    });
+    let caster = UnitState {
+        guid: 7,
+        exists: true,
+        has_object: true,
+        ..Default::default()
+    };
+    units::set_unit_states(script.lua(), [(7, caster, 0)]);
+    let shown = |script: &mut UiScript, cast_item, created_item| {
+        let cast = casts::Cast {
+            spell_id: 2337,
+            name: "Spell".into(),
+            rank: String::new(),
+            icon: Some(temp.into()),
+            cast_item,
+            created_item,
+            start_ms: 0.0,
+            end_ms: 3000.0,
+            tradeskill: false,
+            cast_guid: "Cast-7-1".into(),
+            delay_ms: 0,
+            channel: false,
+            silenceable: false,
+        };
+        casts::set_casts(script.lua(), [(7, cast)]);
+        script
+            .eval::<String>(r#"return (select(3, C_Spell.UnitCastingInfo("target")))"#)
+            .unwrap()
+    };
+    assert_eq!(shown(&mut script, 200, 201), "Interface\\Icons\\Kit");
+    assert_eq!(shown(&mut script, 0, 201), "Interface\\Icons\\Potion");
+    assert_eq!(
+        shown(&mut script, 300, 201),
+        "Interface\\Icons\\Potion",
+        "uncached: skipped"
+    );
+    assert_eq!(shown(&mut script, 0, 0), temp);
+    struct Armed;
+    impl CallHost for Armed {
+        fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+            None
+        }
+        fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+            ask.answer(|q: &WeaponIconQuery| {
+                Some((q.0 == 6603).then(|| "Interface\\Icons\\INV_Sword_04".to_string()))
+            })
+        }
+    }
+    script.hosted(&mut Armed, |s| {
+        s.run(
+            r#"
+            local info = C_Spell.GetSpellInfo(6603)
+            assert(info.iconID == "Interface\\Icons\\INV_Sword_04" and info.originalIconID == "Interface\\Icons\\Attack")
+            assert(select(3, GetSpellInfo(6603)) == "Interface\\Icons\\INV_Sword_04")
+            local shown, own = C_Spell.GetSpellTexture(2337)
+            assert(shown == "Interface\\Icons\\Potion" and own == "Interface\\Icons\\Temp", tostring(shown))
+            assert(C_Spell.GetSpellInfo(9999).iconID == "Interface\\Icons\\Temp")
+        "#,
+        )
+        .unwrap();
+    });
+    script
+        .run(r#"assert(C_Spell.GetSpellInfo(6603).iconID == "Interface\\Icons\\Attack", "no host: its own")"#)
+        .unwrap();
 }

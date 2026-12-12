@@ -50,6 +50,8 @@ pub(crate) struct PendingCast {
     record_send: Option<super::cast_send::CastSend>,
     /// How many fills the record has had ([`Self::fills`]).
     fills: u32,
+    /// How many pushes have put a spell into the slot ([`Self::pushes`]).
+    pushes: u32,
 }
 
 struct PendingCastState {
@@ -80,7 +82,18 @@ impl PendingCast {
         if item_flags.is_some_and(|flags| flags & ITEM_FLAG_PLAYERCAST == 0) {
             return;
         }
+        if self.current() != Some(spell_id) {
+            self.pushes = self.pushes.wrapping_add(1);
+        }
         self.slot = Some(PendingCastState { spell_id, item });
+    }
+
+    /// How many pushes have put a new spell into the slot: ClassicAPI stamps the player's cast at
+    /// each (`CastStartSet_h` on `0x6e4ad0`), and a push of the spell already there changes
+    /// nothing.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn pushes(&self) -> u32 {
+        self.pushes
     }
 
     /// [`Self::push_cast`] with no item object. `_sent` is the press time its callers stamp,

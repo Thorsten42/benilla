@@ -18,6 +18,7 @@ fn spell(name: &str, rank: &str, aura: f64) -> crate::spell::Spell {
         name: name.into(),
         rank: rank.into(),
         icon: Some(format!("Interface\\Icons\\{name}")),
+        created_item: 0,
         dispel: 0,
         attributes: 0,
         reagents: Vec::new(),

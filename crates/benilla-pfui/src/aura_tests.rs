@@ -439,6 +439,7 @@ fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
             name: name.into(),
             rank: String::new(),
             icon: Some(format!("Interface\\Icons\\{name}")),
+            created_item: 0,
             dispel: 0,
             attributes: 0,
             reagents: Vec::new(),
