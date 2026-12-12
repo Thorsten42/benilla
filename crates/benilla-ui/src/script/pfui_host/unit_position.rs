@@ -37,6 +37,15 @@ impl LiveQuery for UnitCombatReachQuery {
     type Answer = Option<f32>;
 }
 
+/// The active mover's guid (`CGUnit_C::s_activeMover`): the unit the client moves, the player or
+/// the unit it controls (Mind Control, Eyes of the Beast); `None` while control is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveMoverQuery;
+
+impl LiveQuery for ActiveMoverQuery {
+    type Answer = Option<u64>;
+}
+
 /// The player's facing as the wire orientation carries it, `None` with no player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerFacingQuery;
