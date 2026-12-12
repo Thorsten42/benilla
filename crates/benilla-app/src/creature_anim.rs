@@ -691,11 +691,35 @@ impl AttackSeam<'_, '_> {
 
 /// Mid-cast (`SMSG_SPELL_START` to GO or failure), inserted only for a nonzero cast time and
 /// removed by the same spell id (the reference's reap `0x614150(spellId, 0)` is keyed).
+/// Its hooks mirror it into the unit-edit queue, which answers it for the VM pass
+/// ([`UnitEdits::castings`]).
 #[derive(Component, Clone, Copy)]
+#[component(on_insert = casting_inserted, on_replace = casting_replaced)]
 pub(crate) struct Casting {
     pub(crate) spell_id: u32,
     #[allow(dead_code)]
     pub(crate) until: Option<Instant>,
+}
+
+fn casting_inserted(
+    world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if let (Some(cast), Some(edits)) = (
+        world.get::<Casting>(ctx.entity),
+        world.get_resource::<UnitEdits>(),
+    ) {
+        edits.mirror_casting(ctx.entity, Some(cast.spell_id));
+    }
+}
+
+fn casting_replaced(
+    world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if let Some(edits) = world.get_resource::<UnitEdits>() {
+        edits.mirror_casting(ctx.entity, None);
+    }
 }
 
 /// The reference's PlayAnimation order: handlers run in packet order and the later play wins

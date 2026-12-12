@@ -132,6 +132,8 @@ pub(crate) fn casting(app: &App, end_ms: Option<f64>) {
                     name: "Heal2052".into(),
                     rank: String::new(),
                     icon: None,
+                    cast_item: 0,
+                    created_item: 0,
                     tradeskill: false,
                     cast_guid: "Cast-3-1".into(),
                     delay_ms: 0,
