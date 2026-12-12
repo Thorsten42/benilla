@@ -10,7 +10,8 @@
 //!
 //! `C_QuestLog.RequestLoadQuestByID(questID)` (`quest/Data.cpp`): `QUEST_DATA_LOAD_RESULT(questID,
 //! true)` at once for a cached record, else when it lands, whatever the cache said; anything
-//! `lua_isnumber` refuses raises the usage error.
+//! `lua_isnumber` refuses raises the usage error. `C_QuestLog.IsQuestDataCachedByID(questID)`:
+//! whether the record is cached, false for anything not a number above 0, never an error.
 //!
 //! Follows ClassicAPI's `item/Data.cpp`, `quest/Data.cpp`.
 
@@ -181,6 +182,18 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .or_default() += 1;
             let _ = crate::script::calls::ask(lua, RecordAsk::QuestRecord(id));
             Ok(())
+        })?,
+    )?;
+    quest.set(
+        "IsQuestDataCachedByID",
+        lua.create_function(|lua, id: Value| {
+            let id = crate::script::binding_abi::is_number(lua, id)
+                .map_or(0, crate::script::binding_abi::ftol);
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(u32::try_from(id)
+                .ok()
+                .filter(|id| *id > 0)
+                .is_some_and(|id| model.quest_store.records.contains_key(&id)))
         })?,
     )?;
     Ok(())
