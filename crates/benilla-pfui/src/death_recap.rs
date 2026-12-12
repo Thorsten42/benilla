@@ -11,8 +11,9 @@
 //! recap by ID, the latest with none given. Logging out empties the slots and restarts the IDs.
 //!
 //! Follows ClassicAPI's `combatlog/DeathRecap.cpp`.
-// Deviation: a drain's amount is read as ClassicAPI reads it (its power type), and its overkill is
-// 0, as this log carries no alternate power type.
+// A drain is weighed as ClassicAPI weighs it: its amount slot holds the power type, and its
+// overkill slot the alternate power type, which 1.12 never sets; read as 0 here, below 1 like the
+// DLL's, so the net amount is the same.
 
 use benilla_ui::script::ScriptValue;
 use mlua::{Lua, Table, Value};
