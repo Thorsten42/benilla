@@ -20,6 +20,26 @@ pub fn retain(lua: &Lua, store: SessionStore) {
     lua.set_app_data(store);
 }
 
+impl SessionStore {
+    /// The value of type `T`, made with its default on first use; lock it for the access.
+    fn value<T: Default + Send + 'static>(&self) -> Arc<Mutex<T>> {
+        let mut values = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let value = values
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(Mutex::new(T::default())) as Arc<dyn Any + Send + Sync>)
+            .clone();
+        drop(values);
+        value.downcast::<Mutex<T>>().expect("one type per key")
+    }
+
+    /// Run `f` on the store's `T`, as the app's packet handlers write it with no VM at hand.
+    pub fn with<T: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let value = self.value::<T>();
+        let mut guard = value.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut guard)
+    }
+}
+
 /// The store's value of type `T`, made with its default on first use; lock it for the access.
 /// Never hold the lock across a Lua call.
 pub fn handle<T: Default + Send + 'static>(lua: &Lua) -> Arc<Mutex<T>> {
@@ -31,13 +51,7 @@ pub fn handle<T: Default + Send + 'static>(lua: &Lua) -> Arc<Mutex<T>> {
             store
         }
     };
-    let mut values = store.0.lock().unwrap_or_else(|p| p.into_inner());
-    let value = values
-        .entry(TypeId::of::<T>())
-        .or_insert_with(|| Arc::new(Mutex::new(T::default())) as Arc<dyn Any + Send + Sync>)
-        .clone();
-    drop(values);
-    value.downcast::<Mutex<T>>().expect("one type per key")
+    store.value::<T>()
 }
 
 /// Run `f` on the store's `T`.
