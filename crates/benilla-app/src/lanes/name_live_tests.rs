@@ -195,6 +195,28 @@ fn a_player_name_reads_the_cache_as_it_runs() {
     assert_eq!(unlent, None, "no host lent, no live read");
 }
 
+/// ClassicAPI's profession link reader takes the linker's race and class from the name cache's
+/// record at the call: a record without them (no name query answered) is a miss.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_trade_linker_reads_the_name_caches_race_and_class() {
+    use benilla_ui::script::pfui_host::professions::TradeLinkerQuery;
+    let mut app = named_client();
+    app.world_mut()
+        .resource_mut::<NameCache>()
+        .insert_player(BOB, "Bob".into(), Some((2, 3, 0)));
+    app.world_mut()
+        .resource_mut::<NameCache>()
+        .insert_player(STRANGER, "Stranger".into(), None);
+    let read = |app: &mut App, guid: u64| {
+        crate::script_calls::with_hosted_vm(app.world_mut(), |s| {
+            ask(s.expect("a VM").lua(), &TradeLinkerQuery(guid))
+        })
+    };
+    assert_eq!(read(&mut app, BOB), Some(Some((2, 3))));
+    assert_eq!(read(&mut app, STRANGER), Some(None), "no race and class");
+}
+
 /// A creature's answer raises `UNIT_NAME_UPDATE` then `UNIT_CLASSIFICATION_CHANGED` for each held
 /// unit of the entry (`0x6046d1`, `0x6046dd`) at the answer packet's place, between the packets
 /// ahead of it and behind it, and their listeners read the record the handler filed.
