@@ -794,6 +794,9 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             let cursor = cursor_pass.call::<()>(());
             // ClassicAPI's encounter checks for a kill or a wipe once a frame.
             benilla_ui::script::pfui_host::units::encounter::frame(lua);
+            // The data loads answered since the last frame, and the spell's item-target poll.
+            benilla_ui::script::pfui_host::data_loads::frame(lua);
+            benilla_ui::script::pfui_host::target_item::frame(lua);
             cursor.and(tiles).and(durations).and(timers)
         })?,
     )?;
@@ -1102,6 +1105,9 @@ mod item_use_tests;
 
 #[cfg(test)]
 mod macro_verb_tests;
+
+#[cfg(test)]
+mod records_tests;
 
 #[cfg(test)]
 mod surface_tests;

@@ -146,12 +146,13 @@ impl SavedCache for GameObjectTemplates {
         if let SessionEvent::GameObjectInfo {
             entry,
             type_id,
+            display_id,
             name,
             data,
             ..
         } = answer
         {
-            self.insert(entry, type_id, name, &data);
+            self.insert_shown(entry, type_id, display_id, name, &data);
         }
     }
 }

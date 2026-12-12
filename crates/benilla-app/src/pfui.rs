@@ -11,6 +11,7 @@ pub(crate) mod casts;
 mod catalogs;
 pub(crate) mod clicks;
 mod combat_log;
+mod data_loads;
 #[cfg(feature = "nampower")]
 mod disenchant;
 mod icons;
@@ -232,6 +233,7 @@ impl Plugin for PfuiPlugin {
         session_events::register(app);
         crate::ui_text::inline_texture::register(app);
         social::register(app);
+        data_loads::register(app);
         autocomplete::register(app);
         spells::register(app);
         swing::register(app);

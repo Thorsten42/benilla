@@ -62,15 +62,28 @@ function C_MountJournal.GetMountFromItem(itemID)
   local _, spellID = C_Item.GetItemSpell(id)
   return spellID and mountSpell(spellID) or nil
 end
--- Deviation: the display comes from the mount creature's cache record, which this client's UI
--- cannot read yet, so it is always nil: the dressing room's mount mode waits for a
--- CREATURE_DATA_LOAD_RESULT that does not come. The other seven values are the DLL's.
+-- `MountDisplayID`: the display of the creature the mount aura names, from the creature cache; an
+-- uncached creature starts its load (CREATURE_DATA_LOAD_RESULT) and reads nil, as does display 0.
+local function mountDisplay(id)
+  local creature
+  for _, effect in ipairs(C_Spell.GetSpellEffectInfo(id) or {}) do
+    if effect.auraName == SPELL_AURA_MOUNTED then creature = effect.miscValue break end
+  end
+  if not creature or creature <= 0 or not C_CreatureInfo then return nil end
+  local info = C_CreatureInfo.GetCreatureInfoByID(creature)
+  if not info then
+    C_CreatureInfo.RequestLoadCreatureByID(creature)
+    return nil
+  end
+  if info.displayID == 0 then return nil end
+  return info.displayID
+end
 function C_MountJournal.GetMountInfoExtraByID(mountID)
   local id = int32(mountID, "Usage: local creatureDisplayInfoID, description, source, isSelfMount, "
     .. "mountTypeID, uiModelSceneID, animID, spellVisualKitID, disablePlayerMountPreview = "
     .. "C_MountJournal.GetMountInfoExtraByID(mountID)")
   if id <= 0 or not mountSpell(id) then return end
   local row = retailRows[id]
-  return nil, C_Spell.GetSpellDescription(id) or "", "", false, row and row[1] or 230,
+  return mountDisplay(id), C_Spell.GetSpellDescription(id) or "", "", false, row and row[1] or 230,
     row and row[2] or 4, 91, 0
 end

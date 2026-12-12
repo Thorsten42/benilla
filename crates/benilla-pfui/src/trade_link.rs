@@ -453,6 +453,7 @@ mod tests {
             school: 0,
             mechanic: 0,
             prevention_type: 0,
+            enchant_target: None,
         }
     }
 

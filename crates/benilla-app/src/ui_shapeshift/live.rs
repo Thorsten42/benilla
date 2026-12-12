@@ -109,6 +109,28 @@ impl crate::script_calls::live::LiveFamily for StanceLive<'_, '_> {
         ) {
             return true;
         }
+        // ClassicAPI's `player/Display.cpp`: the display fields and the race at the call.
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::player_info::PlayerDisplayQuery| {
+                Some(
+                    self.objects
+                        .player()
+                        .and_then(|e| self.stores.get(e).ok())
+                        .map(|store| {
+                            let fields = &store.0;
+                            benilla_ui::script::pfui_host::player_info::PlayerDisplay {
+                                display_id: fields.unit_displayid().unwrap_or(0) as u32,
+                                native_display_id: fields.unit_native_displayid().unwrap_or(0)
+                                    as u32,
+                                race: fields.unit_bytes_0().unwrap_or(0) & 0xFF,
+                            }
+                        }),
+                )
+            },
+        ) {
+            return true;
+        }
         ask.answer(|q: &ShapeshiftForm| self.form(q.0))
     }
 }

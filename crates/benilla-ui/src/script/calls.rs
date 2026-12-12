@@ -435,6 +435,15 @@ pub enum RecordAsk {
         mail_id: u32,
         lookup: super::MailLookup,
     },
+    /// ClassicAPI's `C_CreatureInfo.RequestLoadCreatureByID` (`creature/Info.cpp`): the creature
+    /// cache by entry, asked on a miss and again on a refusal; the VM keeps the wait.
+    ExtensionCreature(u32),
+    /// ClassicAPI's `C_GameObjectInfo.RequestLoadGameObjectByID` (`gameobject/Info.cpp`): the
+    /// object cache by entry, with no spawn's guid; the VM keeps the wait.
+    ExtensionObject(u32),
+    /// ClassicAPI's `C_PlayerInfo.RequestLoadPlayerDataByGUID` (`player/Info.cpp`): the
+    /// player-name cache by guid; the VM keeps the wait.
+    ExtensionPlayer(u64),
 }
 
 /// The owner id a profession or trainer getter's item lookup passes: `0xb0000000` over a spell id

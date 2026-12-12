@@ -22,6 +22,9 @@ pub(crate) struct NameLive<'w, 's> {
     /// The form table and the type words the creature type resolves through.
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     words: Option<Res<'w, crate::target::CreatureTypes>>,
+    /// The object cache ClassicAPI's `C_GameObjectInfo` peeks.
+    #[cfg(feature = "pfui")]
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
 }
 
 impl NameLive<'_, '_> {
@@ -65,9 +68,14 @@ impl NameLive<'_, '_> {
 
 impl NameLive<'_, '_> {
     /// ClassicAPI's profession link reader: the linker's race and class from the name cache's
-    /// record, read only. Declined in a harness without the cache.
+    /// record, read only; and its creature and game object cache peeks (`creature/Info.cpp`,
+    /// `gameobject/Info.cpp`), a refused entry reading as uncached. Declined in a harness without
+    /// the cache.
     #[cfg(feature = "pfui")]
     fn answer_pfui(&self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::data_loads::{
+            CreatureRecord, CreatureRecordQuery, GameObjectRecord, GameObjectRecordQuery,
+        };
         use benilla_ui::script::pfui_host::professions::TradeLinkerQuery;
         ask.answer(|q: &TradeLinkerQuery| {
             let names = self.names.as_deref()?;
@@ -75,6 +83,28 @@ impl NameLive<'_, '_> {
                 names
                     .player_traits(q.0)
                     .map(|(race, class, _)| (u32::from(race), u32::from(class))),
+            )
+        }) || ask.answer(|q: &CreatureRecordQuery| {
+            let names = self.names.as_deref()?;
+            Some(names.creature_record(q.0).map(|r| CreatureRecord {
+                name: r.name.clone(),
+                sub_name: r.subname.clone().unwrap_or_default(),
+                creature_type: r.creature_type,
+                family: r.pet_family,
+                rank: r.rank,
+                display_id: r.display_id,
+            }))
+        }) || ask.answer(|q: &GameObjectRecordQuery| {
+            let templates = self.go_templates.as_deref()?;
+            Some(
+                templates
+                    .template_store()
+                    .get(q.0)
+                    .map(|t| GameObjectRecord {
+                        name: t.name.clone(),
+                        type_id: t.type_id,
+                        display_id: t.display_id,
+                    }),
             )
         })
     }
