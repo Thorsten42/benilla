@@ -983,8 +983,13 @@ pub(crate) mod schedule_tests {
     const UPDATE_ACTIONABLE_CEILING: usize = 1_467;
     // The optional feeds order stock producers before their consumers, so the pfUI build has its
     // own ratchet. The stage seat reads the scene rig; the rig writers it pairs with hold others.
+    // ClassicAPI's model scenes (`portrait::panes::scenes`) add eight: `sync_scenes` meets the
+    // world systems the character panes' and the file tiles' syncs meet (the material, mesh and
+    // model-form stores, the rig palettes, the markers' booth layers), each on entities of its
+    // own, and `compose_scenes` the pipeline warm's append to the same quad list, which keeps its
+    // own entries.
     #[cfg(feature = "pfui")]
-    const UPDATE_ACTIONABLE_CEILING: usize = 1_475;
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_483;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
