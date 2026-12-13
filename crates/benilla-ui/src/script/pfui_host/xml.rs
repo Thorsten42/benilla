@@ -1,11 +1,13 @@
 //! The FrameXML a ClassicAPI client reads beyond 1.12's, in pfUI's VM: `parentKey` and
 //! `parentArray`, `mixin`, `<KeyValues>`, a script's `method=`, `function=` and `inherit=`,
 //! intrinsic templates (`<EventFrame>`, `CreateFrame("DropdownButton")`), `inherits` lists,
-//! `relativeKey`, `useParentLevel` and a texture's `atlas`. The loader calls each hook; in a VM the
+//! `relativeKey`, `useParentLevel`, an edit box's `countInvisibleLetters`, a slider's
+//! `obeyStepOnDrag` and `stepsPerPage`, a font string's `wordwrap`, `indented` and `bytes`, and a
+//! texture's `atlas`. The loader calls each hook; in a VM the
 //! extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
-use mlua::{Function, Lua, ObjectLike, Table, Value};
+use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
 
 /// The handlers' Lua side: two handlers run in order, for `inherit=` and the intrinsic scripts.
 const HELPERS: &str = r#"
@@ -49,6 +51,49 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             template_info(lua, &name.to_string_lossy())
+        })?,
+    )?;
+    // `GetTemplates()`: `{name, type}` for every registered template.
+    util.set(
+        "GetTemplates",
+        lua.create_function(|lua, ()| {
+            let list = {
+                let model = lua.app_data_ref::<crate::script::Model>().expect("model");
+                let templates = model.framexml_templates.borrow();
+                templates.list()
+            };
+            let out = lua.create_table()?;
+            for (i, (name, tag)) in list.into_iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("name", name)?;
+                row.set("type", tag)?;
+                out.raw_set(i + 1, row)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    // `DoesTemplateExist(name)`: whether the registry holds `name`, matched without case.
+    util.set(
+        "DoesTemplateExist",
+        lua.create_function(|lua, name: Value| {
+            let name = match name {
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => {
+                    lua.coerce_string(name)?
+                }
+                _ => None,
+            };
+            let Some(name) = name else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_XMLUtil.DoesTemplateExist(\"name\")",
+                ));
+            };
+            let model = lua.app_data_ref::<crate::script::Model>().expect("model");
+            let exists = model
+                .framexml_templates
+                .borrow()
+                .get(&name.to_string_lossy())
+                .is_some();
+            Ok(exists)
         })?,
     )?;
     lua.globals().set("C_XMLUtil", util)
@@ -330,15 +375,96 @@ pub(crate) fn frame_created(
     if !active(lua) {
         return Ok(());
     }
-    let Some(parent) = parent else {
-        return Ok(());
-    };
-    link_to_parent(lua, levels, frame, parent)?;
-    if own_attr(levels, "useParentLevel").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-        let level: Value = parent.call_method("GetFrameLevel", ())?;
-        frame.call_method::<()>("SetFrameLevel", level)?;
+    if let Some(parent) = parent {
+        link_to_parent(lua, levels, frame, parent)?;
+    }
+    // Present and not empty, read as the engine's `StringToFlag`, so a node's value overrides its
+    // template's (`frame/UseParentLevel.cpp`).
+    if let Some(value) = own_attr(levels, "useParentLevel").filter(|v| !v.is_empty()) {
+        let on =
+            super::frame_extras::loose_flag(Some(&Value::String(lua.create_string(value)?)), false);
+        frame.call_method::<()>("SetUsingParentLevel", on)?;
+    }
+    // `enableMouseClicks` and `enableMouseMotion` turn a half on, never off; `propagateMouseInput`
+    // ("Motion", "Clicks" or "Both") and `passThroughButtons`, a comma list
+    // (`frame/MouseInput.cpp`, `frame/MotionFocus.cpp`).
+    for (attr, setter) in [
+        ("enableMouseClicks", "SetMouseClickEnabled"),
+        ("enableMouseMotion", "SetMouseMotionEnabled"),
+    ] {
+        if let Some(value) = own_attr(levels, attr) {
+            if string_flag(lua, value)? && frame.get::<Value>(setter)?.is_function() {
+                frame.call_method::<()>(setter, true)?;
+            }
+        }
+    }
+    if let Some(value) = own_attr(levels, "propagateMouseInput") {
+        let both = value.eq_ignore_ascii_case("Both");
+        if (both || value.eq_ignore_ascii_case("Motion"))
+            && frame.get::<Value>("SetPropagateMouseMotion")?.is_function()
+        {
+            frame.call_method::<()>("SetPropagateMouseMotion", true)?;
+        }
+        if (both || value.eq_ignore_ascii_case("Clicks"))
+            && frame.get::<Value>("SetPropagateMouseClicks")?.is_function()
+        {
+            frame.call_method::<()>("SetPropagateMouseClicks", true)?;
+        }
+    }
+    if let Some(list) = own_attr(levels, "passThroughButtons") {
+        if frame.get::<Value>("SetPassThroughButtons")?.is_function() {
+            let names: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .collect();
+            frame.call_method::<()>(
+                "SetPassThroughButtons",
+                MultiValue::from_vec(
+                    names
+                        .into_iter()
+                        .map(|n| lua.create_string(n).map(Value::String))
+                        .collect::<mlua::Result<Vec<_>>>()?,
+                ),
+            )?;
+        }
+    }
+    // An edit box's `countInvisibleLetters`, present and not empty (`editbox/CountInvisibleLetters.cpp`).
+    if let Some(value) = own_attr(levels, "countInvisibleLetters").filter(|v| !v.is_empty()) {
+        if frame
+            .get::<Value>("SetCountInvisibleLetters")?
+            .is_function()
+        {
+            let on = string_flag(lua, value)?;
+            frame.call_method::<()>("SetCountInvisibleLetters", on)?;
+        }
+    }
+    // A slider's `obeyStepOnDrag` and `stepsPerPage` (`slider/Value.cpp`): the page count as
+    // `strtod` reads it, out of the int32 range none.
+    if frame.get::<Value>("SetStepsPerPage")?.is_function() {
+        if let Some(value) = own_attr(levels, "obeyStepOnDrag") {
+            let on = string_flag(lua, value)?;
+            frame.call_method::<()>("SetObeyStepOnDrag", on)?;
+        }
+        if let Some(value) = own_attr(levels, "stepsPerPage") {
+            let n = strtod(value);
+            let n = if n > -2_147_483_649.0 && n < 2_147_483_648.0 {
+                n
+            } else {
+                0.0
+            };
+            frame.call_method::<()>("SetStepsPerPage", n)?;
+        }
     }
     Ok(())
+}
+
+/// An attribute's value read as the engine's `StringToFlag`.
+fn string_flag(lua: &Lua, value: &str) -> mlua::Result<bool> {
+    Ok(super::frame_extras::loose_flag(
+        Some(&Value::String(lua.create_string(value)?)),
+        false,
+    ))
 }
 
 /// A texture or font string just loaded in `frame`: its `parentKey` and `parentArray`, then a
@@ -353,12 +479,101 @@ pub(crate) fn region_created(
         return Ok(());
     }
     link_to_parent(lua, levels, region, frame)?;
+    let font_string = region
+        .call_method::<String>("GetObjectType", ())
+        .is_ok_and(|t| t == "FontString");
+    if font_string {
+        // `wordwrap` and `indented`, present and not empty (`fontstring/WordWrap.cpp`,
+        // `fontstring/IndentedWordWrap.cpp`).
+        for (attr, setter) in [
+            ("wordwrap", "SetWordWrap"),
+            ("indented", "SetIndentedWordWrap"),
+        ] {
+            if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
+                let on = string_flag(lua, value)?;
+                region.call_method::<()>(setter, on)?;
+            }
+        }
+        // `bytes`, the text size `GetFieldSize` answers (`fontstring/Metrics.cpp`).
+        if let Some(bytes) = own_attr(levels, "bytes").and_then(|b| b.trim().parse::<i64>().ok()) {
+            let rh = crate::script::region::region_handle_of(lua, region)?;
+            super::text_metrics::set_field_size(
+                lua,
+                rh,
+                bytes.clamp(0, i64::from(u32::MAX)) as u32,
+            );
+        }
+    }
+    region_scripts(lua, levels, region)?;
     if let Some(atlas) = own_attr(levels, "atlas").filter(|a| !a.is_empty()) {
         let size = own_attr(levels, "useAtlasSize").is_some_and(|v| v.eq_ignore_ascii_case("true"));
         if region.get::<Value>("SetAtlas")?.is_function() {
             region.call_method::<()>("SetAtlas", (atlas, size))?;
         }
     }
+    Ok(())
+}
+
+/// A texture's or font string's `<Scripts>`, each level's in turn so the node's own handler wins
+/// over its template's: the input the handlers ask for turned on, each handler from `function=`,
+/// `method=` or its body, and then its `OnLoad` (`frame/RegionScripts.cpp`).
+fn region_scripts(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Result<()> {
+    if !region.get::<Value>("HasScript")?.is_function() {
+        return Ok(());
+    }
+    let rh = crate::script::region::region_handle_of(lua, region)?;
+    let owner = crate::script::binding_abi::name_of(lua, region);
+    for level in levels {
+        let Some(scripts) = level
+            .children
+            .iter()
+            .find(|c| c.tag.eq_ignore_ascii_case("Scripts"))
+        else {
+            continue;
+        };
+        let enables: Vec<(String, bool)> = scripts
+            .children
+            .iter()
+            .map(|e| {
+                let on = match e.attr("autoEnableInput") {
+                    Some(flag) => string_flag(lua, flag)?,
+                    None => true,
+                };
+                Ok((e.tag.clone(), on))
+            })
+            .collect::<mlua::Result<_>>()?;
+        super::region_input::auto_enable(lua, rh, &enables);
+        for e in &scripts.children {
+            let known = region
+                .call_method::<Value>("HasScript", e.tag.as_str())
+                .is_ok_and(|v| !v.is_nil());
+            if !known {
+                continue;
+            }
+            let bound = e.attr("function").is_some_and(|n| !n.is_empty())
+                || e.attr("method").is_some_and(|n| !n.is_empty());
+            let func = if bound {
+                match attr_handler(lua, e, region) {
+                    Some(func) => func,
+                    None => continue,
+                }
+            } else if e.body.is_empty() {
+                continue;
+            } else {
+                match lua
+                    .load(format!("local self = ...; {}", e.body))
+                    .set_name(format!("{owner}:{}", e.tag))
+                    .set_mode(mlua::ChunkMode::Text)
+                    .into_function()
+                {
+                    Ok(func) => func,
+                    Err(_) => crate::script::object::broken_handler(lua)?,
+                }
+            };
+            region.call_method::<()>("SetScript", (e.tag.as_str(), func))?;
+        }
+    }
+    super::region_input::run_on_load(lua, rh);
     Ok(())
 }
 

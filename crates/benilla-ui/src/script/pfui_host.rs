@@ -40,9 +40,12 @@ pub mod dressup_slots;
 pub mod durations;
 pub mod editbox_arrows;
 mod editbox_caret;
+pub mod editbox_extras;
 mod engine;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
+pub(crate) mod font_info;
+pub mod frame_extras;
 pub mod frame_stack;
 pub mod gossip_info;
 pub mod group_events;
@@ -62,7 +65,7 @@ pub mod macro_run;
 pub mod macro_verbs;
 pub mod maps;
 mod merchant;
-mod message_history;
+pub(crate) mod message_history;
 pub mod mirror_timers;
 mod model_display;
 mod model_keep;
@@ -80,10 +83,12 @@ pub mod profile;
 mod pvp_flag;
 pub mod quests;
 mod recipes;
+pub mod region_input;
 pub mod registered;
 pub mod self_resurrect;
 pub mod session;
 mod sizes;
+pub mod slider_pages;
 pub mod social;
 pub mod soft_targets;
 pub mod sounds;
@@ -96,6 +101,7 @@ mod talent_preview;
 pub mod target_item;
 pub mod text_metrics;
 pub mod tiling;
+pub mod tooltip_layout;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
 pub mod unit_position;
@@ -700,9 +706,21 @@ pub(crate) fn invoke_handler(
         .iter()
         .map(|name| g.get::<Value>(name.as_str()))
         .collect::<mlua::Result<_>>()?;
-    let mut args = vec![Value::Table(wrapper.clone())];
-    args.extend(event.map(Value::String));
-    args.extend(extra.iter().cloned());
+    // `SetModernScriptArgs(false)` leaves the globals alone (`frame/ScriptArgs.cpp`).
+    let args = if frame_extras::modern_args(lua) {
+        let mut args = vec![Value::Table(wrapper.clone())];
+        args.extend(event.clone().map(Value::String));
+        args.extend(extra.iter().cloned());
+        args
+    } else {
+        Vec::new()
+    };
+    // Each OnEvent handler keeps its own `event` global, saved before and put back after it, as
+    // 3.3.5 does per handler: one that assigns it changes it for no listener after it.
+    let saved_event = match event {
+        Some(_) => Some(g.get::<Value>("event")?),
+        None => None,
+    };
     g.set("this", wrapper)?;
     for (name, v) in names.iter().skip(1).zip(extra) {
         g.set(name.as_str(), v)?;
@@ -722,6 +740,9 @@ pub(crate) fn invoke_handler(
     drop(run);
     for (name, v) in names.iter().zip(saved) {
         g.set(name.as_str(), v)?;
+    }
+    if let Some(event) = saved_event {
+        g.set("event", event)?;
     }
     outcome
 }
@@ -807,6 +828,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     sizes::install(lua)?;
     tiling::install(lua)?;
     text_metrics::install(lua)?;
+    font_info::install(lua)?;
     item_search::install(lua)?;
     // ClassicAPI's status bars: a bar texture lays out as its fill.
     if let Some(mut model) = lua.app_data_mut::<crate::script::Model>() {
@@ -844,6 +866,11 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     mirror_timers::install(lua)?;
     gossip_info::install(lua)?;
     mouse_pass::install(lua)?;
+    region_input::install(lua)?;
+    frame_extras::install(lua)?;
+    editbox_extras::install(lua)?;
+    slider_pages::install(lua)?;
+    tooltip_layout::install(lua)?;
     attention::install(lua)?;
     guid_events::install(lua)?;
     super::nameplate::pfui::install(lua)?;

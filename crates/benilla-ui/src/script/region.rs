@@ -599,7 +599,15 @@ fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
+            #[cfg(feature = "pfui")]
+            let drew = model.region_draws(rh);
             model.set_region_hidden(rh, false);
+            // ClassicAPI's region scripts and input: a region that starts or stops drawing.
+            #[cfg(feature = "pfui")]
+            if drew != model.region_draws(rh) {
+                drop(model);
+                super::pfui_host::region_input::region_visibility(lua, rh, true);
+            }
             Ok(())
         })?,
     )?;
@@ -609,7 +617,15 @@ fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
+            #[cfg(feature = "pfui")]
+            let drew = model.region_draws(rh);
             model.set_region_hidden(rh, true);
+            // ClassicAPI's region scripts and input: a region that starts or stops drawing.
+            #[cfg(feature = "pfui")]
+            if drew != model.region_draws(rh) {
+                drop(model);
+                super::pfui_host::region_input::region_visibility(lua, rh, false);
+            }
             Ok(())
         })?,
     )?;

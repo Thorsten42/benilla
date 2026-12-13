@@ -312,6 +312,9 @@ pub(super) fn begin_drag(
     let h = hit?;
     let r = model.frame_rect(h)?;
     let (vertical, fraction, thumb) = match model.arena.frame(h).map(|f| &f.kind_state) {
+        // A ClassicAPI client's disabled slider takes the press as a plain frame does.
+        #[cfg(feature = "pfui")]
+        Some(KindState::Slider(s)) if s.disabled => return None,
         Some(KindState::Slider(s)) => (s.vertical, s.fraction(), s.thumb),
         _ => return None,
     };
@@ -328,6 +331,26 @@ pub(super) fn begin_drag(
     let drawn = thumb.map_or(size, |t| super::region::screen_span(model, t));
     let trect = thumb_rect(r, drawn, vertical, fraction);
     let on_thumb = point_in_rect(trect, x, y);
+    // A ClassicAPI client's paging (`slider/Value.cpp`'s `Page`, 3.80.2's press): off the thumb,
+    // with steps per page 1 or more, the value moves that many steps toward the cursor, rounded
+    // to the step as a script's value is, and no drag starts.
+    #[cfg(feature = "pfui")]
+    if !on_thumb {
+        if let Some(KindState::Slider(s)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+            let pages = s.steps_per_page;
+            if pages >= 1 {
+                let toward_min = if vertical {
+                    trect.top <= y
+                } else {
+                    x <= trect.right
+                };
+                let direction = if toward_min { -1.0 } else { 1.0 };
+                let target = direction * f32::from(pages) * s.step + s.value;
+                let changed = s.store_value(target);
+                return changed.map(|v| (model.frame_id(h), v));
+            }
+        }
+    }
     // Distances from the track's leading edge, where the thumb sits at `min`: `top - y` on a
     // vertical track in this y-up arena, `x - left` on a horizontal one.
     let (cursor, thumb_lead, drawn_len, own_len) = if vertical {

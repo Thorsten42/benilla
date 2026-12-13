@@ -4,8 +4,10 @@
 //! `GameTooltip:HasGameObject()` and `GetGameObject()` → name (empty until the record is known),
 //! template id, GUID string; nothing once the object left the view.
 //!
+//! `GameTooltip:IsEquippedItem()` answers whether the item shown is in an equipped slot.
+//!
 //! Follows ClassicAPI's `item/Tooltip.cpp`, `unit/Tooltip.cpp`, `spell/Tooltip.cpp`,
-//! `gameobject/Tooltip.cpp`.
+//! `gameobject/Tooltip.cpp`, `tooltip/CompareItem.cpp`.
 
 use crate::script::{object::frame_handle_of, tooltip::REG_TOOLTIP_METHODS, Model};
 use crate::widget::{FrameHandle, KindState};
@@ -422,6 +424,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // `IsEquippedItem()` (`tooltip/CompareItem.cpp`): whether an equipped slot (1-19) holds the
+    // item the tooltip shows; false for any other subject.
+    methods.set(
+        "IsEquippedItem",
+        lua.create_function(|lua, this: Value| {
+            let Value::Table(this) = this else {
+                return Err(mlua::Error::runtime("Usage: GameTooltip:IsEquippedItem()"));
+            };
+            let Some(item) = shown_item(lua, frame_handle_of(lua, &this)?).filter(|i| i.id > 0)
+            else {
+                return Ok(false);
+            };
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok((1..=19).any(|slot| {
+                crate::script::worn::worn_slot(lua, &model, slot)
+                    .is_some_and(|worn| worn.item_id == item.id)
+            }))
+        })?,
+    )?;
     for name in ["HasSpell", "GetSpell"] {
         methods.set(
             name,
