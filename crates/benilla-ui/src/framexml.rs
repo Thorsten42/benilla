@@ -249,6 +249,20 @@ impl Templates {
         }
     }
 
+    /// Every template's name as its element writes it and its tag, sorted by the folded name
+    /// (ClassicAPI's `C_XMLUtil.GetTemplates`, which walks the hash table in its own order).
+    #[cfg(feature = "pfui")]
+    pub fn list(&self) -> Vec<(String, String)> {
+        let mut keys: Vec<&String> = self.entries.keys().collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|k| {
+                let el = &self.entries[k].element;
+                (el.attr("name").unwrap_or(k).to_string(), el.tag.clone())
+            })
+            .collect()
+    }
+
     /// The template registered under `name`, case-folded (`0x6ee6f0`).
     pub fn get(&self, name: &str) -> Option<&Element> {
         self.entries
