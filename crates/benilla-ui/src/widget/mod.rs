@@ -290,6 +290,11 @@ pub struct Frame {
     /// frame's key-down and char scripts run and the key walk goes on below it.
     #[cfg(feature = "pfui")]
     pub propagates_keys: bool,
+    /// A ClassicAPI client's `SetAlphaGradient` (`frame/AlphaGradient.cpp`): how far what the
+    /// frame draws fades in from its left, top, right and bottom edges, in its own units; drawn
+    /// while it clips its children or is a scroll child.
+    #[cfg(feature = "pfui")]
+    pub alpha_fade: Option<[f32; 4]>,
 }
 
 impl Frame {
@@ -724,6 +729,8 @@ impl WidgetArena {
             clips_children: false,
             #[cfg(feature = "pfui")]
             propagates_keys: false,
+            #[cfg(feature = "pfui")]
+            alpha_fade: None,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,
