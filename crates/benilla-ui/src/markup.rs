@@ -414,6 +414,25 @@ impl ClassMap {
         self.letters(0, self.text_len())
     }
 
+    /// The letter limit's count in an edit box that counts invisible letters (ClassicAPI's
+    /// `editbox/CountInvisibleLetters.cpp`): a token [`Self::letters`] counts is one letter, and
+    /// any other token, a colour code or a link's hidden part, every byte of it.
+    #[cfg(feature = "pfui")]
+    pub fn num_letters_with_markup(&self) -> usize {
+        let mut at = 0;
+        let mut letters = 0;
+        while at < self.text_len() {
+            let entry = self.entry(at);
+            let Some(class) = entry.class() else { break };
+            letters += match class {
+                TokenClass::LineBreak | TokenClass::EscapedPipe | TokenClass::Char => 1,
+                _ => entry.byte_len(),
+            };
+            at += entry.byte_len();
+        }
+        letters
+    }
+
     /// The byte offset `steps` token steps from `from`, backward when negative: `0x77bb30`, whose
     /// caller `0x77c6b0` signs its result. `atomic_links` is the keyboard's walk (arrows, word
     /// jumps, HOME/END, BACKSPACE, DELETE), crossing a whole `|H…|h[text]|h` in one step; click,
