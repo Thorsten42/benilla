@@ -339,3 +339,163 @@ fn motion_propagates_to_the_frame_below_and_motion_off_passes_the_hover() {
     script.mouse_button(170.0, 170.0, "LeftButton", true);
     assert_eq!(log(&script), "Above down", "its clicks stay on");
 }
+
+/// `SetPropagateKeyboardInput`: the top frame's key script runs and the walk goes on to the frame
+/// below, which then owns the key and gets its up; off again, the top frame takes the key alone.
+#[test]
+fn a_frame_that_propagates_keys_passes_them_to_the_frame_below() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        local function frame(name, level)
+          local f = CreateFrame("Frame", name, UIParent)
+          f:SetFrameLevel(level)
+          f:EnableKeyboard(true)
+          f:SetScript("OnKeyDown", function() table.insert(Log, name .. " down " .. arg1) end)
+          f:SetScript("OnKeyUp", function() table.insert(Log, name .. " up " .. arg1) end)
+          return f
+        end
+        Low = frame("Low", 2)
+        High = frame("High", 8)
+        High:SetPropagateKeyboardInput(true)
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    assert_eq!(format!("{:?}", script.key_down("A")), "Frame");
+    assert_eq!(log(&script), "High down A,Low down A");
+    script.key_up("A");
+    assert_eq!(
+        log(&script),
+        "Low up A",
+        "the frame that took the key owns it"
+    );
+    assert_eq!(
+        script
+            .eval::<String>("return tostring(High:GetPropagateKeyboardInput())")
+            .unwrap(),
+        "true"
+    );
+    script.run("Low:Hide()").unwrap();
+    script.resolve();
+    assert_eq!(
+        format!("{:?}", script.key_down("B")),
+        "Declined",
+        "with nothing below, the key reaches the bindings"
+    );
+    assert_eq!(log(&script), "High down B");
+    script.run("High:SetPropagateKeyboardInput()").unwrap();
+    assert_eq!(format!("{:?}", script.key_down("C")), "Frame");
+    assert_eq!(log(&script), "High down C");
+}
+
+/// `SetMotionScriptsWhileDisabled`: a disabled button runs its bare `OnEnter`/`OnLeave` on hover,
+/// and the notify on the disabled side of `Disable()`/`Enable()` while hovered; without it, none.
+#[test]
+fn a_disabled_button_runs_its_motion_scripts_when_asked() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        B = CreateFrame("Button", "B", UIParent)
+        B:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        B:SetWidth(50); B:SetHeight(50)
+        B:SetScript("OnEnter", function() table.insert(Log, "enter") end)
+        B:SetScript("OnLeave", function() table.insert(Log, "leave") end)
+        B:Disable()
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    script.mouse_move(120.0, 120.0);
+    script.mouse_move(400.0, 400.0);
+    assert_eq!(log(&script), "", "a disabled button runs neither script");
+    script.run("B:SetMotionScriptsWhileDisabled(true)").unwrap();
+    script.mouse_move(120.0, 120.0);
+    assert_eq!(log(&script), "enter");
+    script.run("B:Enable()").unwrap();
+    assert_eq!(
+        log(&script),
+        "leave,enter",
+        "the leave runs disabled, the enter enabled"
+    );
+    script.run("B:Disable()").unwrap();
+    assert_eq!(
+        log(&script),
+        "leave,enter",
+        "the leave runs enabled, the enter disabled"
+    );
+    script.mouse_move(400.0, 400.0);
+    assert_eq!(log(&script), "leave");
+    assert_eq!(
+        script
+            .eval::<String>(
+                "local a = B:GetMotionScriptsWhileDisabled() B:SetMotionScriptsWhileDisabled() return tostring(a) .. ' ' .. tostring(B:GetMotionScriptsWhileDisabled())"
+            )
+            .unwrap(),
+        "true false"
+    );
+}
+
+/// `RegisterForMouse`: a press of a button not registered skips the button's slot, a release not
+/// registered skips its release, `OnMouseUp` needs the press registered too, and a bad name raises.
+#[test]
+fn register_for_mouse_gates_the_buttons_press_and_release() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        B = CreateFrame("Button", "B", UIParent)
+        B:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        B:SetWidth(50); B:SetHeight(50)
+        B:RegisterForClicks("LeftButtonUp", "LeftButtonDown", "RightButtonUp", "RightButtonDown",
+          "MiddleButtonUp", "MiddleButtonDown")
+        B:SetScript("OnMouseDown", function() table.insert(Log, "down " .. arg1) end)
+        B:SetScript("OnMouseUp", function() table.insert(Log, "up " .. arg1) end)
+        B:SetScript("OnClick", function() table.insert(Log, "click " .. arg1) end)
+        B:RegisterForMouse("LeftButtonDown", "leftbuttonup", "RightButtonUp")
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    script.mouse_move(120.0, 120.0);
+    script.mouse_button(120.0, 120.0, "LeftButton", true);
+    script.mouse_button(120.0, 120.0, "LeftButton", false);
+    assert_eq!(
+        log(&script),
+        "down LeftButton,click LeftButton,up LeftButton,click LeftButton"
+    );
+    script.mouse_button(120.0, 120.0, "RightButton", true);
+    script.mouse_button(120.0, 120.0, "RightButton", false);
+    assert_eq!(
+        log(&script),
+        "",
+        "no press slot, so nothing pushed the button for the release's click, and no OnMouseUp \
+         without the press registered"
+    );
+    script.run("B:RegisterForMouse()").unwrap();
+    script.mouse_button(120.0, 120.0, "LeftButton", true);
+    script.mouse_button(120.0, 120.0, "LeftButton", false);
+    assert_eq!(log(&script), "", "nothing registered");
+    script
+        .run("B:RegisterForMouse('AnyDown', 'AnyUp')")
+        .unwrap();
+    script.mouse_button(120.0, 120.0, "MiddleButton", true);
+    script.mouse_button(120.0, 120.0, "MiddleButton", false);
+    assert_eq!(
+        log(&script),
+        "down MiddleButton,click MiddleButton,up MiddleButton,click MiddleButton"
+    );
+    assert_eq!(
+        script
+            .eval::<String>(
+                "local ok, e = pcall(B.RegisterForMouse, B, 'LeftButton') return tostring(ok) .. ' ' .. e"
+            )
+            .unwrap(),
+        "false Usage: self:RegisterForMouse([button1, ...])"
+    );
+}
