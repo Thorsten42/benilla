@@ -583,6 +583,10 @@ pub(crate) struct Model {
     /// The lowercased names a Lua `SetCVar` refuses, the reference's flag bit2 (`rec+0x1c & 4`,
     /// `CVar::SetReadOnly 0x63e030`). Kept beside the rows, so a host re-seed never clears it.
     pub(crate) cvars_read_only: HashSet<String>,
+    /// ClassicAPI's temporary CVars (`cvar/Temp.cpp`), by lowercased name: the value the temp
+    /// set left and the value the row saves while it holds it. The host's registry keeps them
+    /// for the process and seeds each VM.
+    pub(crate) cvar_temps: HashMap<String, (String, String)>,
 
     /// The adapter's multisample formats in dropdown order, the reference's list `[0xb4b444]` of
     /// `{colorBits, depthBits, multisample}` (count `[0xb4b440]`, built by `0x48c3e0`).
@@ -1559,6 +1563,7 @@ impl Model {
             cvar_console: Vec::new(),
             cvars_warned: HashSet::new(),
             cvars_read_only: HashSet::new(),
+            cvar_temps: HashMap::new(),
             multisample_formats: Vec::new(),
             screen_resolutions: Vec::new(),
             current_resolution: None,

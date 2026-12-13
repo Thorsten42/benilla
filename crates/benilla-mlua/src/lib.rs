@@ -554,6 +554,7 @@ impl Lua {
             V::Func(_) => Value::Function(Function(self.make_ref(v))),
             V::User(u) => Value::LightUserData(LightUserData(u.0 as usize as *mut c_void)),
             V::Light(p) => Value::LightUserData(LightUserData(p as *mut c_void)),
+            V::Thread(_) => Value::Thread(Thread(self.make_ref(v))),
         }
     }
 
@@ -568,7 +569,8 @@ impl Lua {
             Value::Table(t) => self.unref(&t.0),
             Value::Function(f) => self.unref(&f.0),
             Value::LightUserData(l) => benilla_lua::Value::Light(l.0 as usize),
-            Value::Thread(_) | Value::Error(_) => benilla_lua::Value::Nil,
+            Value::Thread(t) => self.unref(&t.0),
+            Value::Error(_) => benilla_lua::Value::Nil,
         }
     }
 
@@ -1218,9 +1220,9 @@ pub struct Function(pub(crate) RefH);
 #[derive(Clone, Debug)]
 pub struct String(pub(crate) RefH);
 
-/// A coroutine; 1.12 has none, so no value ever is one.
+/// A coroutine, which ClassicAPI's `coroutine` library makes.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Thread(());
+pub struct Thread(pub(crate) RefH);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LightUserData(pub *mut c_void);
