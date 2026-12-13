@@ -1,6 +1,11 @@
 //! Item subjects follow the stock builders and clear/hide lifecycle, outside stock widget state.
 //!
-//! Follows ClassicAPI's `item/Tooltip.cpp`, `unit/Tooltip.cpp`, `spell/Tooltip.cpp`.
+//! The game object a tooltip shows is the one the world hover's builder kept (`+0x370`):
+//! `GameTooltip:HasGameObject()` and `GetGameObject()` → name (empty until the record is known),
+//! template id, GUID string; nothing once the object left the view.
+//!
+//! Follows ClassicAPI's `item/Tooltip.cpp`, `unit/Tooltip.cpp`, `spell/Tooltip.cpp`,
+//! `gameobject/Tooltip.cpp`.
 
 use crate::script::{object::frame_handle_of, tooltip::REG_TOOLTIP_METHODS, Model};
 use crate::widget::{FrameHandle, KindState};
@@ -465,6 +470,40 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    for name in ["HasGameObject", "GetGameObject"] {
+        methods.set(
+            name,
+            lua.create_function(move |lua, this: Value| {
+                let Value::Table(this) = this else {
+                    return Err(mlua::Error::runtime(format!("Usage: GameTooltip:{name}()")));
+                };
+                let handle = frame_handle_of(lua, &this)?;
+                let guid = {
+                    let model = lua.app_data_ref::<Model>().expect("model");
+                    match model.arena.frame(handle).map(|f| &f.kind_state) {
+                        Some(KindState::Tooltip(t)) => t.object_guid.filter(|g| *g != 0),
+                        _ => None,
+                    }
+                };
+                if name == "HasGameObject" {
+                    return Ok(MultiValue::from_vec(vec![Value::Boolean(guid.is_some())]));
+                }
+                let Some(guid) = guid else {
+                    return Ok(MultiValue::new());
+                };
+                let Some(plate) =
+                    crate::script::live::ask(lua, &crate::script::ObjectPlateQuery(guid)).flatten()
+                else {
+                    return Ok(MultiValue::new());
+                };
+                Ok(MultiValue::from_vec(vec![
+                    Value::String(lua.create_string(plate.name)?),
+                    Value::Integer(((guid >> 24) & 0xff_ffff) as i64),
+                    Value::String(lua.create_string(format!("0x{guid:016X}"))?),
+                ]))
+            })?,
+        )?;
+    }
     for name in ["HasUnit", "GetUnitGUID"] {
         methods.set(
             name,
@@ -494,5 +533,55 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // GameTooltip:GetUnit() → name, token: the unit shown and the token it was shown under (nil
+    // when the token no longer binds the unit shown); nothing when no unit is shown.
+    methods.set(
+        "GetUnit",
+        lua.create_function(|lua, this: Value| {
+            let Value::Table(this) = this else {
+                return Err(mlua::Error::runtime("Usage: GameTooltip:GetUnit()"));
+            };
+            let handle = frame_handle_of(lua, &this)?;
+            let (guid, token) = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                match model.arena.frame(handle).map(|f| &f.kind_state) {
+                    Some(KindState::Tooltip(t)) => (t.unit_guid.unwrap_or(0), t.unit_token.clone()),
+                    _ => (0, None),
+                }
+            };
+            if guid == 0 {
+                return Ok(MultiValue::new());
+            }
+            let name = lua
+                .globals()
+                .get::<Function>("UnitName")?
+                .call::<Value>(format!("0x{guid:016X}"))?;
+            let token = match token {
+                Some(token) => Value::String(lua.create_string(token)?),
+                None => Value::Nil,
+            };
+            Ok(MultiValue::from_vec(vec![name, token]))
+        })?,
+    )?;
+    // GameTooltip:IsUnit(unit) → 1 when the token names the unit shown, by guid; else nil.
+    methods.set(
+        "IsUnit",
+        lua.create_function(|lua, (this, token): (Table, Value)| {
+            let handle = frame_handle_of(lua, &this)?;
+            let token = match &token {
+                Value::String(t) => t.to_string_lossy(),
+                Value::Integer(n) => n.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return Err(mlua::Error::runtime("Usage: GameTooltip:IsUnit(\"unit\")")),
+            };
+            let guid = super::auras::unit_guid(lua, &token).unwrap_or(0);
+            let model = lua.app_data_ref::<Model>().expect("model");
+            let shown = match model.arena.frame(handle).map(|f| &f.kind_state) {
+                Some(KindState::Tooltip(t)) => t.unit_guid.unwrap_or(0),
+                _ => 0,
+            };
+            Ok((guid != 0 && guid == shown).then_some(1))
+        })?,
+    )?;
     Ok(())
 }

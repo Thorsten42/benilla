@@ -131,6 +131,21 @@ pub(crate) struct GlueRoster {
     model_frame: Option<String>,
 }
 
+/// The roster's `(guid, name)` pairs in their order: ClassicAPI's character-order verbs read the
+/// records by index (`charlist/Order.cpp`).
+#[cfg(feature = "pfui")]
+pub(crate) fn roster_entries(lua: &Lua) -> Vec<(u64, String)> {
+    lua.app_data_ref::<Model>().map_or_else(Vec::new, |model| {
+        model
+            .glue
+            .roster
+            .records
+            .iter()
+            .map(|r| (r.character.guid, r.character.name.clone()))
+            .collect()
+    })
+}
+
 /// `rad = deg · 0.017453292` (`0x7ffaac`, a float).
 pub(super) const DEG_TO_RAD: f32 = f32::from_bits(0x3c8e_fa35);
 /// `deg = rad · 57.29578` (`0x803a78`, a float).

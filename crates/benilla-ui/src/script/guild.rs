@@ -348,6 +348,46 @@ fn rank_count(lua: &Lua) -> usize {
         .len()
 }
 
+/// Every roster member's name, offline ones too, in roster order: ClassicAPI's `UnitIsInMyGuild`
+/// walks the whole roster (`VAR_GUILD_ROSTER_TOTAL_COUNT`).
+#[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+pub(crate) fn roster_names(lua: &Lua) -> Vec<String> {
+    let count = match read_live(
+        lua,
+        GuildRead::Count {
+            all: true,
+            show_offline: true,
+        },
+    ) {
+        Some(GuildAnswer::Count(n)) => n,
+        _ => lua
+            .app_data_ref::<Model>()
+            .expect("model app_data")
+            .guild
+            .roster
+            .len(),
+    };
+    (1..=count as i64)
+        .filter_map(|index| {
+            let member = match read_live(
+                lua,
+                GuildRead::Member {
+                    index,
+                    show_offline: true,
+                    named: false,
+                },
+            ) {
+                Some(GuildAnswer::Member(m)) => m,
+                _ => {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    member_at(&model.guild.roster, index).cloned()
+                }
+            };
+            member.map(|m| m.name)
+        })
+        .collect()
+}
+
 /// The roster row at 1-based `index` of the order the show-offline integer gives, `None` for the
 /// failing tuple. `named` says the getter reads the guild record for the rank's name.
 fn member(lua: &Lua, index: i64, named: bool) -> Option<GuildMemberInfo> {

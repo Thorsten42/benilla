@@ -649,6 +649,9 @@ fn open_music_file(
     kit_vol: f32,
 ) -> Option<StreamingSoundHandle<FromFileError>> {
     let mixer_ref = out.mixer.as_mut()?;
+    if super::refused(path) {
+        return None;
+    }
     let bytes = assets
         .read_file_or_loose(path)
         .ok_or_else(|| anyhow::anyhow!("not in the loose files or the patch chain"));
@@ -742,6 +745,9 @@ fn open_lua_music(
     let Some(mixer_ref) = out.mixer.as_mut() else {
         return false;
     };
+    if super::refused(path) {
+        return false;
+    }
     // The addon folder, then the chain: an addon's own track has an `Interface\AddOns\…` path.
     let Some(bytes) = assets.read_file_or_loose(path) else {
         // Silent, as the reference's; the name is used verbatim (`0x458720` appends nothing).
@@ -847,6 +853,9 @@ fn begin_bed_open(
     fade_ms: u64,
     open: impl FnOnce() -> anyhow::Result<StreamingSoundData<FromFileError>> + Send + 'static,
 ) {
+    if super::refused(&path) {
+        return;
+    }
     let task = IoTaskPool::get().spawn(async move { open() });
     zone.ambience_opening = Some(OpeningBed {
         path,

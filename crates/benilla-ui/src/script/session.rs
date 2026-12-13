@@ -141,6 +141,8 @@ impl super::UiScript {
     /// (`0x49096f`), inside the bracket [`Self::open_world_enter`] opened. The chat release follows
     /// it (`0x490974`), the caller's.
     pub fn fire_world_enter_events(&mut self) {
+        #[cfg(feature = "pfui")]
+        super::pfui_host::player_status::world_entering(&self.lua);
         self.seat_reputation();
         let armed = std::mem::take(&mut self.model_mut().player_login_armed);
         // `0x703bc0` with 1: the threshold set to 0 (`0x703bd6`), so the collection runs now.
@@ -151,6 +153,8 @@ impl super::UiScript {
             if self.model_ref().arena.lookup("UIParent").is_some() {
                 self.ui_scale_applied();
             }
+            #[cfg(feature = "pfui")]
+            super::pfui_host::player_status::login_firing(&self.lua);
             self.fire_event("PLAYER_LOGIN", Vec::new());
         }
         self.fire_event("PLAYER_ENTERING_WORLD", Vec::new());

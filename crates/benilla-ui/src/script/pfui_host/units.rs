@@ -78,6 +78,11 @@ pub struct RawUnit {
     pub sheath: u8,
     /// `UNIT_FIELD_BYTES_1` byte 3 bit `0x2`: stealthed.
     pub stealthed: bool,
+    /// `UNIT_FIELD_BYTES_1` byte 0, the stand state: 0 standing, 1 sitting, 3 sleeping, 7 dead.
+    pub stand_state: u8,
+    /// `UNIT_FIELD_CHANNEL_SPELL` and `UNIT_FIELD_CHANNEL_OBJECT`: the channel and what it is at.
+    pub channel_spell: u32,
+    pub channel_object: u64,
     /// Each aura slot's spell, 0 for a slot not populated (`AURAFLAGS` clear).
     pub auras: Vec<u32>,
     pub applications: Vec<u8>,
@@ -183,6 +188,7 @@ pub fn set_raw_units(lua: &Lua, units: impl IntoIterator<Item = (u64, RawUnit)>)
 
 pub fn set_unit_states(lua: &Lua, states: impl IntoIterator<Item = (u64, UnitState, u64)>) {
     focus::feed_states(lua, states);
+    super::pvp_flag::observe(lua);
 }
 
 /// The unit `TargetByName` would find by `name`: the start of a unit's name, all of it with
@@ -206,6 +212,17 @@ pub(super) fn guid_by_name(lua: &Lua, name: &str, exact: bool) -> Option<u64> {
         })
         .min()
         .map(|(_, guid)| guid)
+}
+
+/// Whether the unit held under `guid` is player-controlled (`UnitPlayerControlled`); false for a
+/// unit not held.
+pub fn player_controlled(lua: &Lua, guid: u64) -> bool {
+    focus::state(lua, guid).is_some_and(|state| state.player_controlled)
+}
+
+/// The class file token of the unit held under `guid`, NPCs included.
+pub fn class_file_of(lua: &Lua, guid: u64) -> Option<String> {
+    focus::state(lua, guid)?.class_file
 }
 
 /// The name the client holds for the unit `guid`: a nearby unit's, else a token's.
@@ -572,6 +589,48 @@ pub fn known_spells(lua: &Lua) -> Vec<u32> {
         .unwrap_or_default()
 }
 
+/// The unit `guid`'s state as the getters read it, `None` for a guid the client knows nothing of.
+pub fn unit_state(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
+    focus::state(lua, guid)
+}
+
+/// The player's movement flags as last streamed.
+pub fn player_move_flags(lua: &Lua) -> u32 {
+    lua.app_data_ref::<Metadata>()
+        .map_or(0, |metadata| metadata.player_move_flags)
+}
+
+/// The held unit `guid`'s descriptor snapshot, `None` for a unit not in view.
+pub fn raw_unit(lua: &Lua, guid: u64) -> Option<RawUnit> {
+    lua.app_data_ref::<Metadata>()?.raw.get(&guid).cloned()
+}
+
+/// The unit `guid`'s owner (`OwnerGuid`: the charmer, else the creator), 0 for none or not held.
+pub fn owner_guid(lua: &Lua, guid: u64) -> u64 {
+    lua.app_data_ref::<Metadata>()
+        .and_then(|metadata| metadata.traits.get(&guid).map(|t| t.minion_owner))
+        .unwrap_or(0)
+}
+
+/// `Unit::CreatureID::ForGuid`: a creature's or pet's template, the held instance's entry first,
+/// else a creature GUID's entry bits (a pet's pack its pet number: none); 0 for any other GUID.
+pub fn creature_id_of_guid(lua: &Lua, guid: u64) -> u32 {
+    let high = guid >> 48;
+    if high != 0xf130 && high != 0xf140 {
+        return 0;
+    }
+    if let Some(id) = lua
+        .app_data_ref::<Metadata>()
+        .and_then(|data| data.creatures.get(&guid).copied())
+    {
+        return id;
+    }
+    if high == 0xf140 {
+        return 0;
+    }
+    ((guid >> 24) & 0xff_ffff) as u32
+}
+
 pub fn creature_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
     let Value::String(text) = value else {
         return Ok(None);
@@ -628,6 +687,74 @@ fn power_slot_of_type(kind: i64) -> Option<usize> {
         TYPE_HAPPINESS => Some(4),
         _ => None,
     }
+}
+
+/// `unit/Power.cpp`'s `ReadType`: nil is the display power (`None`); a number's low byte, below 30;
+/// anything else raises `usage`.
+fn power_type_arg(lua: &Lua, kind: Value, usage: &'static str) -> mlua::Result<Option<i64>> {
+    match kind {
+        Value::Nil => Ok(None),
+        kind => {
+            let low = crate::script::binding_abi::number_arg(lua, kind, usage)? as u8;
+            if low >= 30 {
+                return Err(mlua::Error::runtime(usage));
+            }
+            Ok(Some(i64::from(low)))
+        }
+    }
+}
+
+/// `Enum.PowerType`'s alternate powers, which pass the current-value gate on any unit.
+fn is_alternate_power(kind: i64) -> bool {
+    matches!(kind, 10 | 23 | 24 | 25)
+}
+
+/// `UnitHasPowerType`'s answer for `kind` on the unit `token` names.
+fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
+    let guid = super::auras::unit_guid(lua, token);
+    let power = lua
+        .app_data_ref::<Metadata>()
+        .and_then(|metadata| guid.and_then(|guid| metadata.powers.get(&guid)).cloned());
+    let (player, pet) = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        (model.unit_guids.player, model.unit_guids.pet)
+    };
+    let Some(power) = power else {
+        // Out of view: a group member's one power, as the roster holds it.
+        let exists: bool = lua
+            .globals()
+            .get::<mlua::Function>("UnitExists")?
+            .call::<Option<bool>>(token)?
+            .unwrap_or(false);
+        if !exists {
+            return Ok(false);
+        }
+        let active: i64 = lua
+            .globals()
+            .get::<mlua::Function>("UnitPowerType")?
+            .call(token)?;
+        return Ok(u32::try_from(active).is_ok_and(|slot| power_type_of_slot(slot) == kind));
+    };
+    let display = power_type_of_slot(u32::from(power.kind));
+    let is_player = guid == Some(player) && player != 0;
+    let is_pet = pet != 0 && guid == Some(pet);
+    let has_slot = if kind == TYPE_COMBO_POINTS {
+        if !is_player {
+            return Ok(false);
+        }
+        let (_, class): (Value, Option<String>) = lua
+            .globals()
+            .get::<mlua::Function>("UnitClass")?
+            .call("player")?;
+        matches!(class.as_deref(), Some("ROGUE" | "DRUID"))
+    } else {
+        match power_slot_of_type(kind) {
+            None => false,
+            Some(slot) if is_player => power.maximum[slot].unwrap_or(0) != 0,
+            Some(_) => kind == display || kind == TYPE_HAPPINESS,
+        }
+    };
+    Ok(has_slot && (is_player || kind == display || is_alternate_power(kind) || is_pet))
 }
 
 /// ClassicAPI's `UnitPower` / `UnitPowerMax` (`unit/Power.cpp`, the 3.80.2 client's): `kind` in
@@ -1209,21 +1336,66 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, (token, kind, raw): (Value, Value, Value)| {
                 let token = token_arg(&token, usage)?;
-                let kind = match kind {
-                    Value::Nil => None,
-                    kind => {
-                        let low = crate::script::binding_abi::number_arg(lua, kind, usage)? as u8;
-                        if low >= 30 {
-                            return Err(mlua::Error::runtime(usage));
-                        }
-                        Some(i64::from(low))
-                    }
-                };
+                let kind = power_type_arg(lua, kind, usage)?;
                 let raw = !matches!(raw, Value::Nil | Value::Boolean(false));
                 unit_power(lua, &token, kind, raw, maximum)
             })?,
         )?;
     }
+    // `UnitPowerMissing`: `UnitPowerMax` minus the gated `UnitPower`, never clamped (3.80.2's);
+    // `UnitPartialPower`: 1.12 keeps no partial power, 0 after the same argument checks.
+    for (name, partial, usage) in [
+        (
+            "UnitPowerMissing",
+            false,
+            "Usage: local result = UnitPowerMissing(unitToken [, powerType, unmodified])",
+        ),
+        (
+            "UnitPartialPower",
+            true,
+            "Usage: local partialPower = UnitPartialPower(unitToken [, powerType, unmodified])",
+        ),
+    ] {
+        lua.globals().set(
+            name,
+            lua.create_function(move |lua, (token, kind, raw): (Value, Value, Value)| {
+                let token = token_arg(&token, usage)?;
+                let kind = power_type_arg(lua, kind, usage)?;
+                if partial {
+                    return Ok(0.0);
+                }
+                let raw = !matches!(raw, Value::Nil | Value::Boolean(false));
+                let maximum = unit_power(lua, &token, kind, raw, true)?;
+                let current = unit_power(lua, &token, kind, raw, false)?;
+                Ok(f64::from(maximum) - f64::from(current))
+            })?,
+        )?;
+    }
+    // `UnitHasPowerType(unit, type)`: the type is required. A unit in view has it when the type has
+    // a store on it (the player's: a nonzero maximum; any other unit's: its display power or
+    // happiness; combo points: a rogue or druid player) and passes the current-value gate; a unit
+    // out of view through the roster's one power.
+    lua.globals().set(
+        "UnitHasPowerType",
+        lua.create_function(|lua, (token, kind): (Value, Value)| {
+            const USAGE: &str = "Usage: local hasPower = UnitHasPowerType(unitToken, powerType)";
+            let token = token_arg(&token, USAGE)?;
+            let Some(kind) = power_type_arg(lua, kind, USAGE)? else {
+                return Err(mlua::Error::runtime(USAGE));
+            };
+            has_power_type(lua, &token, kind)
+        })?,
+    )?;
+    // `UnitPowerDisplayMod(type)`: the slot's display divisor, 1 for a type with no 1.12 store.
+    lua.globals().set(
+        "UnitPowerDisplayMod",
+        lua.create_function(|lua, kind: Value| {
+            let slot = lua
+                .coerce_number(kind)?
+                .and_then(|n| power_slot_of_type(n as i32 as i64));
+            Ok(f64::from(slot.map_or(1, |slot| POWER_DIVISORS[slot])))
+        })?,
+    )?;
     // ClassicAPI's addon (`Util/PlayerUtil.lua`): `guid == GetPlayerGuid()`, a GUID string
     // compared as Lua compares it (a token is no GUID; nil matches nil before the world).
     lua.globals().set(

@@ -523,6 +523,15 @@ pub enum NearestMode {
     PartyMember,
     /// Mode 4, `TargetNearestRaidMember`: a party or raid member other than us.
     RaidMember,
+    /// ClassicAPI's `TargetNearest`, 4.3.4's type 0: any unit other than us.
+    #[cfg(feature = "pfui")]
+    Any,
+    /// ClassicAPI's `TargetNearestEnemyPlayer`, 4.3.4's type 2: a player mode 1 admits.
+    #[cfg(feature = "pfui")]
+    EnemyPlayer,
+    /// ClassicAPI's `TargetNearestFriendPlayer`, 4.3.4's type 4: a player mode 2 admits.
+    #[cfg(feature = "pfui")]
+    FriendPlayer,
 }
 
 impl ScriptCall {

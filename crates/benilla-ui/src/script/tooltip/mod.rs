@@ -210,6 +210,7 @@ fn clear_content(model: &mut Model, h: FrameHandle) {
         // Clear drops the subject and unregisters its health watcher (`0x5300ad`, `0x53007c`),
         // and drops the game object and the corpse it kept (`0x5300b9`, `0x5300d1`).
         t.unit_guid = None;
+        t.unit_token = None;
         t.object_guid = None;
         t.corpse_guid = None;
     }
