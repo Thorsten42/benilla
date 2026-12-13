@@ -119,6 +119,9 @@ pub(crate) struct Row {
     /// The engine's value shown over the player's, `(shown, held)` ([`Cvars::show`]): the save
     /// writes `held` while `value` is still `shown`.
     overlay: Option<(String, String)>,
+    /// ClassicAPI's temporary value (`cvar/Temp.cpp`), `(temp, saved)`: the save writes `saved`
+    /// while the row (its stage, else its value) still holds `temp`.
+    temp: Option<(String, String)>,
 }
 
 /// What a write did.
@@ -220,6 +223,7 @@ impl Cvars {
                 check: r.check,
                 reset: None,
                 overlay: None,
+                temp: None,
             });
         }
         cvars
@@ -566,6 +570,7 @@ impl Cvars {
             // The saved value is the reset text of the record its line made.
             reset: saved,
             overlay: None,
+            temp: None,
         });
     }
 
@@ -632,6 +637,11 @@ impl Cvars {
     pub(crate) fn seed_vm(&self, script: &mut UiScript) {
         script.set_cvar_saved_base(self.orphans());
         script.seed_cvars(self.vm_seed());
+        script.seed_cvar_temps(self.rows.iter().filter_map(|r| {
+            r.temp
+                .as_ref()
+                .map(|(temp, saved)| (r.name.clone(), temp.clone(), saved.clone()))
+        }));
         script.set_cvar_lua_created(self.lua_created);
     }
 
@@ -649,6 +659,16 @@ impl Cvars {
                 CvarWrite::FillReset { name, value } => self.fill_reset(&name, &value),
                 CvarWrite::Restore { name, value } => {
                     self.restore_from_vm(&name, &value);
+                }
+                CvarWrite::Temp { name, temp, saved } => {
+                    if let Some(i) = self.slot(&name) {
+                        self.rows[i].temp = Some((temp, saved));
+                    }
+                }
+                CvarWrite::EndTemp { name } => {
+                    if let Some(i) = self.slot(&name) {
+                        self.rows[i].temp = None;
+                    }
                 }
             }
         }
@@ -736,7 +756,16 @@ impl Cvars {
                 .as_ref()
                 .filter(|(shown, _)| *shown == row.value)
                 .map(|(_, held)| held);
-            let text = row.pending.as_ref().or(held).unwrap_or(&row.value);
+            let live = row.pending.as_ref().unwrap_or(&row.value);
+            let temp_saved = row
+                .temp
+                .as_ref()
+                .filter(|(temp, _)| temp == live)
+                .map(|(_, saved)| saved);
+            let text = temp_saved
+                .or(row.pending.as_ref())
+                .or(held)
+                .unwrap_or(&row.value);
             // `SaveConfig` skips a value equal to its default case-blind (`0x63da4a`).
             if same_text(text, &row.default) {
                 if let Some(k) = existing {
