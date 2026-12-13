@@ -43,6 +43,28 @@ pub struct CharacterPane {
     /// copy, and the show builds none while one stands. Off by default, 1.12's behaviour.
     #[cfg(feature = "pfui")]
     pub keep_on_hide: bool,
+    /// ClassicAPI's `SetPortraitZoom` and `SetCamDistanceScale` (`model/Camera.cpp`), applied to
+    /// the pane's own camera.
+    #[cfg(feature = "pfui")]
+    pub zoom: PaneZoom,
+}
+
+/// ClassicAPI's two steps after the pane camera's install (4.3.4's `ConfigureCamera`): the eye,
+/// target and fov moved toward the model's portrait camera by `portrait`, then the eye's distance
+/// from the target scaled by `distance`. The defaults leave 1.12's camera untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneZoom {
+    pub portrait: f32,
+    pub distance: f32,
+}
+
+impl Default for PaneZoom {
+    fn default() -> Self {
+        Self {
+            portrait: 0.0,
+            distance: 1.0,
+        }
+    }
 }
 
 /// What a character pane's copy is drawn through ([`CharacterPane::camera`]).
@@ -184,6 +206,18 @@ impl CharacterPane {
             return false;
         }
         true
+    }
+
+    /// The pane camera's zoom ([`PaneZoom`]); the defaults outside the layer.
+    pub fn pane_zoom(&self) -> PaneZoom {
+        #[cfg(feature = "pfui")]
+        {
+            self.zoom
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            PaneZoom::default()
+        }
     }
 
     /// The camera the copy at `+0x318` draws through: a copy on its way first, the one queued
