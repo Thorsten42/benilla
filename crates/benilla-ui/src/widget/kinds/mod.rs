@@ -1390,6 +1390,26 @@ pub struct StatusBarState {
     /// A ClassicAPI client's shown fill, drawn in place of the value's while set (a timer bar, an
     /// eased value); the range, the value and `OnValueChanged` are untouched by it.
     display: Option<f32>,
+    /// A ClassicAPI client's fill modes: reverse, the turned image and the fill style.
+    #[cfg(feature = "pfui")]
+    fill_mode: FillMode,
+}
+
+/// ClassicAPI's status bar modes (`statusbar/Fill.cpp`): `SetReverseFill`, `SetRotatesTexture` and
+/// `SetFillStyle` (0 Standard, 1 StandardNoRangeFill, 2 Center, 3 Reverse).
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FillMode {
+    pub reverse: bool,
+    pub rotates: bool,
+    pub style: u8,
+}
+
+#[cfg(feature = "pfui")]
+impl FillMode {
+    pub const STANDARD_NO_RANGE_FILL: u8 = 1;
+    pub const CENTER: u8 = 2;
+    pub const REVERSE: u8 = 3;
 }
 
 impl StatusBarState {
@@ -1486,6 +1506,37 @@ impl StatusBarState {
         } else {
             0.0
         }
+    }
+
+    /// The fill modes, as the getters answer them.
+    #[cfg(feature = "pfui")]
+    pub fn fill_mode(&self) -> FillMode {
+        self.fill_mode
+    }
+
+    /// A mode change marks the fill, so the next update lays it out again.
+    #[cfg(feature = "pfui")]
+    pub fn set_fill_mode(&mut self, mode: FillMode) {
+        self.fill_mode = mode;
+        self.fill_dirty = true;
+    }
+
+    /// ClassicAPI's update in place of [`Self::take_fill`]: with the same gate, the fill fraction
+    /// to lay out, StandardNoRangeFill drawing a bar whose range is under 0.001 full.
+    #[cfg(feature = "pfui")]
+    pub fn take_fill_fraction(&mut self) -> Option<f32> {
+        let filled = (self.range_valid && self.has_value) || self.display.is_some();
+        if !(self.fill_dirty && self.bar.is_some() && filled) {
+            return None;
+        }
+        self.fill_dirty = false;
+        if self.fill_mode.style == FillMode::STANDARD_NO_RANGE_FILL
+            && self.display.is_none()
+            && (self.max - self.min).abs() < 0.001
+        {
+            return Some(1.0);
+        }
+        Some(self.fraction())
     }
 
     /// The update `CSimpleStatusBar::OnFrameUpdate` (`0x7833c0`) runs after the frame's

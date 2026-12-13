@@ -970,6 +970,10 @@ pub(crate) struct Model {
     /// ([`super::types::RegionData::fill_cut`]).
     #[cfg(feature = "pfui")]
     pub(crate) classicapi_fill_rects: bool,
+    /// How many frames were ever set to clip their children (`frame/ClipChildren.cpp`): while 0,
+    /// the draw and the hit test skip the clip walk.
+    #[cfg(feature = "pfui")]
+    pub(crate) clipping_frames: usize,
     /// The player's level, class, race and skills, for a tooltip's red requirement lines.
     pub(crate) player_req: PlayerReqState,
     /// `Lock.dbc` by lock id, pushed whole at startup, and what the active player opens locks with
@@ -1714,6 +1718,8 @@ impl Model {
             known_spells: HashSet::new(),
             #[cfg(feature = "pfui")]
             classicapi_fill_rects: false,
+            #[cfg(feature = "pfui")]
+            clipping_frames: 0,
             item_stat_reads: HashSet::new(),
             player_req: PlayerReqState::default(),
             lock_rows: HashMap::new(),

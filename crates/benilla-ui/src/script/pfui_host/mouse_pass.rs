@@ -96,6 +96,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    super::motion_focus::install(lua, &halves)?;
     lua.set_named_registry_value(MOUSE_HALVES, halves)?;
     let frames: Table = lua.named_registry_value(super::super::REG_FRAME_METHODS)?;
     frames.set(

@@ -1,9 +1,9 @@
 //! The FrameXML a ClassicAPI client reads beyond 1.12's, in pfUI's VM: `parentKey` and
 //! `parentArray`, `mixin`, `<KeyValues>`, a script's `method=`, `function=` and `inherit=`,
 //! intrinsic templates (`<EventFrame>`, `CreateFrame("DropdownButton")`), `inherits` lists,
-//! `relativeKey`, `useParentLevel`, an edit box's `countInvisibleLetters`, a slider's
-//! `obeyStepOnDrag` and `stepsPerPage`, a font string's `wordwrap`, `indented` and `bytes`, and a
-//! texture's `atlas`. The loader calls each hook; in a VM the
+//! `relativeKey`, `useParentLevel`, `clipChildren`, an edit box's `countInvisibleLetters`, a slider's
+//! `obeyStepOnDrag` and `stepsPerPage`, a status bar's `rotatesTexture`, `reverseFill` and
+//! `fillStyle`, a font string's `wordwrap`, `indented` and `bytes`, and a texture's `atlas`. The loader calls each hook; in a VM the
 //! extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
@@ -385,6 +385,13 @@ pub(crate) fn frame_created(
             super::frame_extras::loose_flag(Some(&Value::String(lua.create_string(value)?)), false);
         frame.call_method::<()>("SetUsingParentLevel", on)?;
     }
+    // `clipChildren`, present and not empty (`frame/ClipChildren.cpp`).
+    if let Some(value) = own_attr(levels, "clipChildren").filter(|v| !v.is_empty()) {
+        if frame.get::<Value>("SetClipsChildren")?.is_function() {
+            let on = string_flag(lua, value)?;
+            frame.call_method::<()>("SetClipsChildren", on)?;
+        }
+    }
     // `enableMouseClicks` and `enableMouseMotion` turn a half on, never off; `propagateMouseInput`
     // ("Motion", "Clicks" or "Both") and `passThroughButtons`, a comma list
     // (`frame/MouseInput.cpp`, `frame/MotionFocus.cpp`).
@@ -454,6 +461,25 @@ pub(crate) fn frame_created(
                 0.0
             };
             frame.call_method::<()>("SetStepsPerPage", n)?;
+        }
+    }
+    // A status bar's `rotatesTexture` and `reverseFill`, each present and not empty, and
+    // `fillStyle`, a name an unknown one of which changes nothing (`statusbar/Fill.cpp`).
+    if frame.get::<Value>("SetFillStyle")?.is_function() {
+        for (attr, setter) in [
+            ("rotatesTexture", "SetRotatesTexture"),
+            ("reverseFill", "SetReverseFill"),
+        ] {
+            if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
+                let on = string_flag(lua, value)?;
+                frame.call_method::<()>(setter, on)?;
+            }
+        }
+        if let Some(value) = own_attr(levels, "fillStyle").filter(|v| !v.is_empty()) {
+            const STYLES: [&str; 4] = ["STANDARD", "STANDARD_NO_RANGE_FILL", "CENTER", "REVERSE"];
+            if STYLES.iter().any(|s| value.eq_ignore_ascii_case(s)) {
+                frame.call_method::<()>("SetFillStyle", value)?;
+            }
         }
     }
     Ok(())
