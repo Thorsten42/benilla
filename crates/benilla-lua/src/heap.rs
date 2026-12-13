@@ -6,7 +6,9 @@ use std::rc::Rc;
 use crate::pools::{Block, Pools, Tally};
 use crate::proto::Proto;
 use crate::table::{Account, Growth, Table};
-use crate::value::{FuncRef, StrRef, TableRef, UserRef, Value, STR_HASH_MASK, STR_ID_BITS, V};
+use crate::value::{
+    FuncRef, StrRef, TableRef, ThreadRef, UserRef, Value, STR_HASH_MASK, STR_ID_BITS, V,
+};
 
 /// A native function. Its arguments are the `nargs` values below the top of the stack; it pushes
 /// its results and answers how many.
@@ -338,6 +340,19 @@ impl Dead for UserObj {
     }
 }
 
+/// A coroutine: its stack, frames and open upvalues while it is not running. While it runs
+/// they are the VM's own and this holds an empty state (`Vm::resume`).
+#[derive(Clone, Default)]
+pub(crate) struct ThreadObj {
+    pub(crate) state: crate::vm::ThreadState,
+}
+
+impl Dead for ThreadObj {
+    fn dead() -> Self {
+        ThreadObj::default()
+    }
+}
+
 impl<T: Dead> Arena<T> {
     fn new() -> Self {
         Arena {
@@ -468,6 +483,7 @@ pub struct Heap {
     funcs: Arena<FuncObj>,
     upvals: Arena<UpvalObj>,
     users: Arena<UserObj>,
+    threads: Arena<ThreadObj>,
     /// 5.0's block count (`nblocks`, `[G+0x28]`): every object at the size the 32-bit client
     /// allocates it, recounted whole at each collection and added to as objects are made; table
     /// resizes are added as [`Heap::bytes`] reads it.
@@ -605,6 +621,7 @@ impl Default for Heap {
             funcs: Arena::new(),
             upvals: Arena::new(),
             users: Arena::new(),
+            threads: Arena::new(),
             bytes: strt_bytes(STRT_FIRST),
             threshold: 64 * 1024,
             trigger: 64 * 1024,
@@ -996,6 +1013,28 @@ impl Heap {
         self.users.get_mut(u.0)
     }
 
+    /// 5.0's `luaE_newthread` (`lua_newthread`): the 0x68-byte `lua_State`, then `stack_init`'s
+    /// stack and call records, which `state` brings as blocks already placed.
+    pub(crate) fn new_thread(&mut self, state: crate::vm::ThreadState) -> ThreadRef {
+        self.bytes += THREAD_BYTES;
+        self.pools().alloc(THREAD_BYTES);
+        ThreadRef(self.threads.alloc(ThreadObj { state }))
+    }
+
+    pub(crate) fn thread(&self, t: ThreadRef) -> &ThreadObj {
+        self.threads.get(t.0)
+    }
+
+    pub(crate) fn thread_mut(&mut self, t: ThreadRef) -> &mut ThreadObj {
+        self.threads.get_mut(t.0)
+    }
+
+    /// Whether a suspended coroutine has a frame, which may be running code a hot reload
+    /// retired.
+    pub(crate) fn threads_hold_frames(&self) -> bool {
+        self.threads.iter_live().any(|(_, t)| t.state.has_frames())
+    }
+
     /// The metatable of a value: tables and userdata carry one; 1.12 has none for any other type.
     pub fn metatable(&self, v: Value) -> Option<TableRef> {
         match v.unpack() {
@@ -1094,7 +1133,9 @@ impl Heap {
                         V::Str(s) => {
                             strs.mark(s.id);
                         }
-                        V::Table(_) | V::Func(_) | V::User(_) if !weak => gray.push(v),
+                        V::Table(_) | V::Func(_) | V::User(_) | V::Thread(_) if !weak => {
+                            gray.push(v)
+                        }
                         _ => {}
                     };
                     for &v in &tab.array {
@@ -1146,6 +1187,15 @@ impl Heap {
                         gray.push(Value::Table(m));
                     }
                 }
+                V::Thread(t) => {
+                    if !self.threads.mark(t.0) {
+                        continue;
+                    }
+                    self.threads
+                        .get(t.0)
+                        .state
+                        .trace(&mut gray, &mut gray_upvals, &mut tally);
+                }
                 _ => {}
             }
         }
@@ -1158,6 +1208,7 @@ impl Heap {
                 V::Table(r) => self.tables.arena.state.get(r.0 as usize) == Some(&MARKED),
                 V::Func(r) => self.funcs.state.get(r.0 as usize) == Some(&MARKED),
                 V::User(r) => self.users.state.get(r.0 as usize) == Some(&MARKED),
+                V::Thread(r) => self.threads.state.get(r.0 as usize) == Some(&MARKED),
                 _ => true,
             };
             if !marked {
@@ -1168,16 +1219,18 @@ impl Heap {
         // (`0x6f7970`), every node of a weak-keyed table, and `cleartablevalues`, every live
         // node of a weak-valued one, each by `removekey`.
         for t in weak_tables {
-            let (tables, funcs, users) = (
+            let (tables, funcs, users, threads) = (
                 &self.tables.arena.state,
                 &self.funcs.state,
                 &self.users.state,
+                &self.threads.state,
             );
             let marked = |st: &Vec<u8>, i: u32| st.get(i as usize) == Some(&MARKED);
             let alive = |v: Value| match v.unpack() {
                 V::Table(r) => marked(tables, r.0),
                 V::Func(r) => marked(funcs, r.0),
                 V::User(r) => marked(users, r.0),
+                V::Thread(r) => marked(threads, r.0),
                 _ => true,
             };
             let tab = &mut self.tables.arena.items[t as usize];
@@ -1232,6 +1285,12 @@ impl Heap {
             drop,
         );
         live += sweep(&mut self.users, |_| fixed_size(USER_BYTES), |_| false, drop);
+        live += sweep(
+            &mut self.threads,
+            |t| fixed_size(THREAD_BYTES) + t.state.bytes(),
+            |_| false,
+            drop,
+        );
         let strs_before = self.strs.live();
         live += sweep(
             &mut self.strs,
@@ -1364,6 +1423,7 @@ impl Heap {
             V::Table(t) => self.tables.is_live(t.0),
             V::Func(f) => self.funcs.is_live(f.0),
             V::User(u) => self.users.is_live(u.0),
+            V::Thread(t) => self.threads.is_live(t.0),
             _ => true,
         }
     }
@@ -1389,6 +1449,8 @@ const UPVAL_BYTES: usize = 0x20;
 /// A userdata in the collector's count: `luaS_newudata`'s header, `size + 0x10` (`0x6f9e45`),
 /// with no block of its own here.
 const USER_BYTES: usize = 0x10;
+/// 5.0's `lua_State`, which `luaE_newthread` allocates for a coroutine (`0x6f6b8d`'s size).
+pub(crate) const THREAD_BYTES: usize = 0x68;
 
 /// 5.0's string table in the collector's count: a pointer a bucket (`luaS_resize`, `0x6f9c62`).
 fn strt_bytes(buckets: usize) -> usize {

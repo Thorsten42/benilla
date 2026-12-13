@@ -11,7 +11,9 @@
 -- that container: the same object every fire passes, whose Cancel stops the timer. A ticker that
 -- used up its count is dropped without being cancelled. After's callback gets no arguments.
 -- A negative duration or one over 4294967.295 s makes no timer and raises.
--- Follows ClassicAPI's `time/Timer.cpp`.
+-- `GetTimeCached()` is GetTime's clock as this pass sampled it, so it holds for a frame; before
+-- the first pass (on the glue screens too) it reads the clock live.
+-- Follows ClassicAPI's `time/Timer.cpp` and `time/Cached.cpp`.
 local reportError, containers = ...
 local MAX_SECONDS = 4294967.295
 
@@ -27,8 +29,12 @@ local function firstDue(t)
   return t.deadline
 end
 
+-- The clock at the last world tick, for GetTimeCached.
+local frameTime
+
 local function update()
   passes = passes + 1
+  frameTime = GetTime()
   if table.getn(timers) == 0 then return end
   local now = clock()
   local due = {}
@@ -94,6 +100,8 @@ local function schedule(kind, seconds, callback, iterations, usage, api)
   table.insert(timers, t)
   if kind ~= "After" then return c end
 end
+
+function GetTimeCached() return frameTime or GetTime() end
 
 C_Timer = {}
 function C_Timer.After(seconds, callback)
