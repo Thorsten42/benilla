@@ -38,6 +38,10 @@ mod net;
 pub(crate) mod output;
 mod probe;
 mod reverb;
+#[cfg(feature = "pfui")]
+mod script_sounds;
+#[cfg(feature = "pfui")]
+pub(crate) use script_sounds::{ScriptSounds, ScriptSoundsLive};
 mod sheathe;
 mod spell;
 mod ui;
@@ -671,4 +675,16 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
         MIX_HEALTH_REPORT.as_secs(),
         20.0 * level.reduction.max(1e-6).log10(),
     );
+}
+
+/// ClassicAPI's `MuteSoundFile`, asked at every open: a muted file does not play, as the engine's
+/// own refusal, and every open is noted for `C_Sound.GetRecentSoundFiles`.
+#[cfg(feature = "pfui")]
+pub(crate) fn refused(path: &str) -> bool {
+    benilla_ui::script::pfui_host::sounds::refuse(path)
+}
+
+#[cfg(not(feature = "pfui"))]
+pub(crate) fn refused(_: &str) -> bool {
+    false
 }

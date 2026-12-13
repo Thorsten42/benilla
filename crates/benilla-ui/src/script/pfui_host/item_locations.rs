@@ -1,6 +1,6 @@
 //! ClassicAPI's `C_Item` calls that take an item location (`item/Location.cpp` and `Exists.cpp`,
 //! `Link.cpp`, `GUID.cpp`, `GetItemLocation.cpp`, `Lock.cpp`, `Data.cpp`, `MaxStackSize.cpp`,
-//! `Info.cpp`), which ClassicAPI's `ItemMixin` and `ItemLocationMixin` build on: pfUI's bag code
+//! `Info.cpp`, `Bound.cpp`, `Openable.cpp`, `WeaponEnchant.cpp`, `GetData.cpp`), which ClassicAPI's `ItemMixin` and `ItemLocationMixin` build on: pfUI's bag code
 //! reads its slots through `Item:CreateFromBagAndSlot`.
 //!
 //! A location is a table, `{equipmentSlotIndex = n}` (the 1-based inventory slot `GetInventoryItem*`
@@ -17,6 +17,14 @@ use crate::script::Model;
 /// the equipped bags (`INVSLOT_*`, 1..=23).
 const EQUIPMENT_SLOTS: std::ops::RangeInclusive<usize> = 1..=23;
 
+/// `ITEM_FIELD_FLAGS` bits: soulbound, unlocked, wrapped.
+const ITEM_FLAG_SOULBOUND: u32 = 0x1;
+const ITEM_FLAG_UNLOCKED: u32 = 0x4;
+const ITEM_FLAG_WRAPPED: u32 = 0x8;
+/// Template flags: opens with a right-click (`ITEM_FLAG_LOOTABLE`), a gift wrapper.
+const RECORD_FLAG_OPENABLE: u32 = 0x4;
+const RECORD_FLAG_WRAPPER: u32 = 0x200;
+
 /// Where a location found its item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -32,6 +40,8 @@ struct Found {
     guid: u64,
     /// Its stack, `ITEM_FIELD_STACK_COUNT`.
     count: u32,
+    /// `ITEM_FIELD_FLAGS`.
+    flags: u32,
 }
 
 /// `IsLocationArg`: a table or a string.
@@ -73,6 +83,7 @@ fn equipment(lua: &Lua, model: &Model, slot: usize) -> Option<Found> {
         item_id: view.item_id,
         guid,
         count: view.count,
+        flags: view.flags,
     })
 }
 
@@ -84,6 +95,7 @@ fn bag(lua: &Lua, model: &Model, bag: i64, slot: u32) -> Option<Found> {
         item_id: held.item_id,
         guid: held.guid,
         count: held.count,
+        flags: held.flags,
     })
 }
 
@@ -108,6 +120,7 @@ fn by_guid(lua: &Lua, model: &Model, guid: u64) -> Option<Found> {
             item_id: item.item_id,
             guid,
             count: item.count,
+            flags: item.flags,
         })
 }
 
@@ -369,7 +382,269 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // `item/Bound.cpp`: the instance's soulbound flag; false for an empty or unknown place.
+    api.set(
+        "IsBound",
+        lua.create_function(|lua, value: Value| {
+            if !is_location(&value) {
+                return Err(mlua::Error::runtime("Usage: C_Item.IsBound(itemLocation)"));
+            }
+            Ok(resolve(lua, &value).is_some_and(|found| found.flags & ITEM_FLAG_SOULBOUND != 0))
+        })?,
+    )?;
+    // `item/Openable.cpp`: whether the item opens with a right-click (its record's openable flag,
+    // or a wrapper that is wrapped) and whether it can be opened now (a gift, or an openable whose
+    // record has no lock or whose instance is unlocked); nothing for an empty place or an uncached
+    // record, which is asked for.
+    api.set(
+        "IsItemOpenable",
+        lua.create_function(|lua, value: Value| {
+            let Some(found) = located(lua, "IsItemOpenable", &value)? else {
+                return Ok(MultiValue::new());
+            };
+            let Some(record) = super::cached(lua, Some(found.item_id), true) else {
+                return Ok(MultiValue::new());
+            };
+            let openable = record.flags & RECORD_FLAG_OPENABLE != 0;
+            let gift =
+                record.flags & RECORD_FLAG_WRAPPER != 0 && found.flags & ITEM_FLAG_WRAPPED != 0;
+            let can_open = gift
+                || (openable && (record.lock_id == 0 || found.flags & ITEM_FLAG_UNLOCKED != 0));
+            Ok(MultiValue::from_vec(vec![
+                Value::Boolean(openable || gift),
+                Value::Boolean(can_open),
+            ]))
+        })?,
+    )?;
+    // `item/WeaponEnchant.cpp`: the temporary enchant of the item at a location, always four
+    // values: whether it has one, the ms left (0 for none), its charges and its id.
+    api.set(
+        "GetItemTempEnchantInfo",
+        lua.create_function(|lua, value: Value| {
+            if !is_location(&value) {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_Item.GetItemTempEnchantInfo(itemLocation)",
+                ));
+            }
+            let guid = resolve(lua, &value).map_or(0, |found| found.guid);
+            Ok(temp_values(temp_enchant(lua, guid)))
+        })?,
+    )?;
+    // The main hand, the off hand and the ranged slot, four values each.
+    api.set(
+        "GetWeaponEnchantInfo",
+        lua.create_function(|lua, ()| {
+            let mut values = Vec::with_capacity(12);
+            for slot in [16, 17, 18] {
+                let guid = {
+                    let model = lua.app_data_ref::<Model>().expect("model");
+                    equipment(lua, &model, slot).map_or(0, |found| found.guid)
+                };
+                values.extend(temp_values(temp_enchant(lua, guid)));
+            }
+            Ok(MultiValue::from_vec(values))
+        })?,
+    )?;
+    let paper_doll: Table = match lua.globals().get::<Option<Table>>("C_PaperDollInfo")? {
+        Some(table) => table,
+        None => {
+            let table = lua.create_table()?;
+            lua.globals().set("C_PaperDollInfo", table.clone())?;
+            table
+        }
+    };
+    // The enchant on a worn slot (1-19) as a table, nothing for no enchant or another slot.
+    paper_doll.set(
+        "GetTemporaryEnchantmentInfo",
+        lua.create_function(|lua, slot: Value| {
+            let slot = crate::script::binding_abi::number_arg(
+                lua,
+                slot,
+                "Usage: C_PaperDollInfo.GetTemporaryEnchantmentInfo(slot)",
+            )?;
+            if !(1..=19).contains(&slot) {
+                return Ok(None);
+            }
+            let guid = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                equipment(lua, &model, slot as usize).map_or(0, |found| found.guid)
+            };
+            let Some(enchant) = temp_enchant(lua, guid) else {
+                return Ok(None);
+            };
+            let info = lua.create_table()?;
+            info.set("enchantID", enchant.id)?;
+            info.set("remainingTimeMs", enchant.remaining_ms as f64)?;
+            info.set("chargesRemaining", enchant.charges)?;
+            info.set("hasExpirationTime", enchant.expires)?;
+            Ok(Some(info))
+        })?,
+    )?;
+    // `item/GetData.cpp`: every static field of the record in one table, peeked, never asked for;
+    // nil for no item or an uncached record.
+    api.set(
+        "GetItemDataByID",
+        lua.create_function(|lua, value: Value| {
+            let id = super::id(lua, value)?;
+            item_data(lua, id)
+        })?,
+    )?;
+    api.set(
+        "GetItemData",
+        lua.create_function(|lua, value: Value| {
+            let Some(found) = located(lua, "GetItemData", &value)? else {
+                return Ok(Value::Nil);
+            };
+            item_data(lua, Some(found.item_id).filter(|id| *id > 0))
+        })?,
+    )?;
+    // `item/Lock.cpp`: the lock by a GUID string, any item object the client holds; a string that
+    // parses to no GUID does nothing.
+    api.set(
+        "LockItemByGUID",
+        lua.create_function(|lua, value: Value| {
+            let Value::String(text) = value else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_Item.LockItemByGUID(itemGUID)",
+                ));
+            };
+            if let Some(guid) = parse_guid(&text.to_string_lossy()) {
+                crate::script::tick::verb(lua, |model| {
+                    crate::script::cursor::lock_item(model, guid);
+                });
+            }
+            Ok(())
+        })?,
+    )?;
+    // The engine's unlock-all (`0x495460`): every lock lifts, then one `ITEM_LOCK_CHANGED`.
+    api.set(
+        "UnlockAllItems",
+        lua.create_function(|lua, ()| {
+            crate::script::tick::verb(lua, |model| {
+                let mut locked: Vec<u64> = model.item_locks.iter().copied().collect();
+                locked.sort_unstable();
+                for guid in locked {
+                    model.set_item_lock(guid, false);
+                }
+                crate::script::cursor::raise_lock_changed(model);
+            });
+            Ok(())
+        })?,
+    )?;
+    // `item/GUID.cpp`: whether the item of a GUID is worn (slots 1-19) or in bags 0-4.
+    api.set(
+        "IsItemGUIDInInventory",
+        lua.create_function(|lua, value: Value| {
+            let Value::String(text) = value else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_Item.IsItemGUIDInInventory(\"itemGUID\")",
+                ));
+            };
+            let Some(guid) = parse_guid(&text.to_string_lossy()) else {
+                return Ok(false);
+            };
+            let model = lua.app_data_ref::<Model>().expect("model");
+            let worn = crate::script::worn::worn_keys(lua, &model);
+            if (1..=19).any(|slot| {
+                worn.get(slot)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|(g, _)| g == guid)
+            }) {
+                return Ok(true);
+            }
+            Ok(crate::script::held::bag_items(lua, &model)
+                .into_iter()
+                .any(|(bag, _, item)| (0..=4).contains(&bag) && item.guid == guid))
+        })?,
+    )?;
     Ok(())
+}
+
+/// `PushDataForItemID`: the host's record fields, with the names, the icon, the equip key, the
+/// bag family and the use spell added here; nil for no item or a record not cached.
+fn item_data(lua: &Lua, id: Option<u32>) -> mlua::Result<Value> {
+    use super::super::spell_state::{ItemDataQuery, ItemDataValue};
+    let Some(id) = id else {
+        return Ok(Value::Nil);
+    };
+    let Some(record) = super::cached(lua, Some(id), false) else {
+        return Ok(Value::Nil);
+    };
+    let Some(fields) = crate::script::live::ask(lua, &ItemDataQuery(id)).flatten() else {
+        return Ok(Value::Nil);
+    };
+    let table = lua.create_table()?;
+    for (key, value) in fields {
+        match value {
+            ItemDataValue::Number(n) => table.set(key, n)?,
+            ItemDataValue::Text(text) => table.set(key, text)?,
+            ItemDataValue::Flag(flag) => table.set(key, flag)?,
+            ItemDataValue::List(list) => table.set(key, lua.create_sequence_from(list)?)?,
+            ItemDataValue::Map(pairs) => {
+                let map = lua.create_table()?;
+                for (k, v) in pairs {
+                    map.set(k, v)?;
+                }
+                table.set(key, map)?;
+            }
+            ItemDataValue::Spells(blocks) => {
+                let spells = lua.create_table()?;
+                for block in blocks {
+                    let entry = lua.create_table()?;
+                    for (name, value) in [
+                        "id",
+                        "trigger",
+                        "charges",
+                        "cooldown",
+                        "category",
+                        "categoryCooldown",
+                    ]
+                    .into_iter()
+                    .zip(block)
+                    {
+                        entry.set(name, value)?;
+                    }
+                    spells.raw_push(entry)?;
+                }
+                table.set(key, spells)?;
+            }
+        }
+    }
+    if let Some(icon) = record.icon.as_deref().filter(|path| !path.is_empty()) {
+        table.set("icon", icon)?;
+    }
+    table.set("className", record.item_type.clone().unwrap_or_default())?;
+    table.set(
+        "subclassName",
+        record.item_sub_type.clone().unwrap_or_default(),
+    )?;
+    table.set("equipLoc", super::equip_token(record.inventory_type))?;
+    table.set("bagFamily", super::bag_family(lua, id))?;
+    if let Some(spell) = record.use_spell.filter(|spell| *spell > 0) {
+        table.set("useSpellID", spell)?;
+    }
+    Ok(Value::Table(table))
+}
+
+/// `ReadTempEnchant`: the temporary enchant on the item object of `guid`, `None` for no item or
+/// no enchant.
+fn temp_enchant(lua: &Lua, guid: u64) -> Option<super::super::spell_state::TempEnchant> {
+    if guid == 0 {
+        return None;
+    }
+    crate::script::live::ask(lua, &super::super::spell_state::TempEnchantQuery(guid)).flatten()
+}
+
+/// `has, expirationMs, charges, enchantID`, zeros for none.
+fn temp_values(enchant: Option<super::super::spell_state::TempEnchant>) -> Vec<Value> {
+    let e = enchant.unwrap_or_default();
+    vec![
+        Value::Boolean(enchant.is_some()),
+        Value::Number(e.remaining_ms as f64),
+        Value::Integer(i64::from(e.charges)),
+        Value::Integer(i64::from(e.id)),
+    ]
 }
 
 /// `GetItemIcon(itemID)`, ClassicAPI's global: the icon path for a number (or a numeric

@@ -1188,11 +1188,68 @@ impl ActionWalk<'_, '_> {
     }
 }
 
+impl ActionWalk<'_, '_> {
+    /// [`benilla_ui::script::pfui_host::ItemUsableQuery`]'s answer: the item arm of the usable
+    /// compute for `entry` with `count` held, as a bar slot holding it reads, its record peeked.
+    #[cfg(feature = "pfui")]
+    fn item_usable(&self, entry: u32, count: u32) -> (bool, bool) {
+        let Self {
+            cooldowns,
+            targeting,
+            spells,
+            cast_state,
+            objects,
+            views,
+            relations,
+            items,
+            sub_classes,
+            ..
+        } = self;
+        let (spell_mods, own_control, skill_lines) = cast_state;
+        let Some(store) = objects.player().and_then(|e| views.get(e).ok()) else {
+            return (false, false);
+        };
+        let Some(template) = items.template(entry, 0, Ask::Read) else {
+            return (false, false);
+        };
+        let stacks = stack_counts(&store.0, &views.item_objects(objects));
+        let me_entity = objects.player();
+        let selection = &targeting.selection;
+        let target = selection
+            .guid
+            .and_then(|g| objects.entity(g))
+            .filter(|&e| Some(e) != me_entity)
+            .and_then(|e| views.get(e).ok());
+        let ctx = usable::UsableCtx {
+            store,
+            target: selection.guid.zip(target),
+            rel: relations.get(),
+            cooldowns,
+            stacks: &stacks,
+            spell_mods,
+            control_lost: own_control.as_ref().is_some_and(|c| c.0),
+            skill_lines: skill_lines.as_deref().map(|s| &s.catalog),
+            sub_classes: sub_classes.as_deref().map(|s| &s.0),
+        };
+        usable::item_usable(
+            entry,
+            template.use_spell.as_ref(),
+            count > 0,
+            &ctx,
+            spells.as_deref(),
+            objects,
+            items,
+        )
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for ActionStates<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         #[cfg(feature = "pfui")]
         if ask.answer(|q: &benilla_ui::script::pfui_host::PetSpellUsableQuery| {
             Some(self.walk.pet_spell_usable(q.0))
+        }) || ask.answer(|q: &benilla_ui::script::pfui_host::ItemUsableQuery| {
+            Some(self.walk.item_usable(q.0, q.1))
         }) {
             return true;
         }

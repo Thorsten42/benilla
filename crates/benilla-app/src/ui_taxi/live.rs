@@ -73,5 +73,32 @@ impl crate::script_calls::live::LiveFamily for TaxiLive<'_, '_> {
                 nodes: cache.slots.len(),
             })
         }) || ask.answer(|q: &TaxiNodeQuery| self.node(q.0))
+            || self.answer_pfui(ask)
+    }
+}
+
+impl TaxiLive<'_, '_> {
+    /// `C_TaxiMap`'s read of a slot as `TakeTaxiNode` reads it.
+    #[cfg(feature = "pfui")]
+    fn answer_pfui(&self, ask: &mut LiveAsk<'_>) -> bool {
+        ask.answer(|q: &benilla_pfui::taxi::TaxiSlotQuery| {
+            let cache = self.cache.as_deref()?;
+            Some(
+                cache
+                    .slots
+                    .get(q.0)
+                    .map(|slot| benilla_pfui::taxi::TaxiSlot {
+                        node: slot.node,
+                        current: cache.current,
+                        direct: slot.direct,
+                        chain: slot.chain.clone(),
+                    }),
+            )
+        })
+    }
+
+    #[cfg(not(feature = "pfui"))]
+    fn answer_pfui(&self, _: &mut LiveAsk<'_>) -> bool {
+        false
     }
 }
