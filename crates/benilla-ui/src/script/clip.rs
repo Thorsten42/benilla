@@ -128,6 +128,32 @@ pub(super) fn children_clip(model: &Model, h: FrameHandle) -> Option<Option<Rect
     Some(clip)
 }
 
+/// The fade frame `h`'s draws take (`frame/AlphaGradient.cpp`): the nearest render node at or
+/// above it, a frame that clips its children or a scroll child, and only its own gradient, so a
+/// nested node without one stops an outer fade. Lengths in the root's units.
+#[cfg(feature = "pfui")]
+pub(super) fn children_fade(model: &Model, h: FrameHandle) -> Option<super::types::AlphaFade> {
+    let mut cur = Some(h);
+    while let Some(p) = cur {
+        let f = model.arena.frame(p)?;
+        let scroll_child = f.scroll_member
+            && f.parent
+                .and_then(|q| model.arena.frame(q))
+                .is_some_and(|pf| !pf.scroll_member);
+        if f.clips_children || scroll_child {
+            let lengths = f.alpha_fade?;
+            let rect = model.frame_rect(p)?;
+            let scale = f.effective_scale;
+            return Some(super::types::AlphaFade {
+                rect,
+                lengths: lengths.map(|l| l * scale),
+            });
+        }
+        cur = f.parent;
+    }
+    None
+}
+
 /// [`hit_clip`]'s ScrollFrame part, 1.12's.
 fn scroll_hit_clip(model: &Model, h: FrameHandle) -> Option<Option<Rect>> {
     let f = model.arena.frame(h)?;

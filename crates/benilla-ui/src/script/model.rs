@@ -974,6 +974,10 @@ pub(crate) struct Model {
     /// the draw and the hit test skip the clip walk.
     #[cfg(feature = "pfui")]
     pub(crate) clipping_frames: usize,
+    /// How many frames were ever given an alpha gradient (`frame/AlphaGradient.cpp`): while 0, the
+    /// draw skips the fade walk.
+    #[cfg(feature = "pfui")]
+    pub(crate) faded_frames: usize,
     /// The player's level, class, race and skills, for a tooltip's red requirement lines.
     pub(crate) player_req: PlayerReqState,
     /// `Lock.dbc` by lock id, pushed whole at startup, and what the active player opens locks with
@@ -1720,6 +1724,8 @@ impl Model {
             classicapi_fill_rects: false,
             #[cfg(feature = "pfui")]
             clipping_frames: 0,
+            #[cfg(feature = "pfui")]
+            faded_frames: 0,
             item_stat_reads: HashSet::new(),
             player_req: PlayerReqState::default(),
             lock_rows: HashMap::new(),

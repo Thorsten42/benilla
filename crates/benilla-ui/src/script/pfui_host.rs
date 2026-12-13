@@ -90,6 +90,7 @@ pub mod region_input;
 pub mod registered;
 pub mod self_resurrect;
 pub mod session;
+pub mod shape;
 mod sizes;
 pub mod slider_pages;
 pub mod social;
@@ -683,6 +684,24 @@ pub fn set_clips_children(lua: &Lua, frame: &Table, on: bool) -> mlua::Result<()
     Ok(())
 }
 
+/// A ClassicAPI client's `SetAlphaGradient` / `ClearAlphaGradient` (`frame/AlphaGradient.cpp`):
+/// the frame's fade lengths in its own units (left, top, right, bottom), `None` to clear.
+pub fn set_alpha_fade(lua: &Lua, frame: &Table, lengths: Option<[f32; 4]>) -> mlua::Result<()> {
+    let h = super::object::frame_handle_of(lua, frame)?;
+    let mut model = lua.app_data_mut::<super::Model>().expect("model");
+    let Some(f) = model.arena.frame_mut(h) else {
+        return Ok(());
+    };
+    if f.alpha_fade == lengths {
+        return Ok(());
+    }
+    f.alpha_fade = lengths;
+    if lengths.is_some() {
+        model.faded_frames += 1;
+    }
+    Ok(())
+}
+
 pub(crate) fn installed(lua: &Lua) -> mlua::Result<bool> {
     Ok(lua.named_registry_value::<Option<bool>>("benilla.pfui.installed")? == Some(true))
 }
@@ -849,6 +868,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     durations::install(lua)?;
     sizes::install(lua)?;
     tiling::install(lua)?;
+    shape::install(lua)?;
     text_metrics::install(lua)?;
     font_info::install(lua)?;
     item_search::install(lua)?;
