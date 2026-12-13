@@ -4,7 +4,8 @@
 //! `relativeKey`, `useParentLevel`, `clipChildren`, `propagateKeyboardInput`, a button's
 //! `motionScriptsWhileDisabled`, an edit box's `countInvisibleLetters`, a slider's
 //! `obeyStepOnDrag` and `stepsPerPage`, a status bar's `rotatesTexture`, `reverseFill` and
-//! `fillStyle`, a font string's `wordwrap`, `indented` and `bytes`, and a texture's `atlas`. The loader calls each hook; in a VM the
+//! `fillStyle`, a font string's `wordwrap`, `indented`, `bytes`, `degrees` and `radians`, and a
+//! texture's `atlas` and `rotation`. The loader calls each hook; in a VM the
 //! extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
@@ -545,6 +546,20 @@ pub(crate) fn region_created(
                 rh,
                 bytes.clamp(0, i64::from(u32::MAX)) as u32,
             );
+        }
+    }
+    // A texture's `rotation` in degrees, a font string's `degrees` or `radians` (the latter
+    // winning), after the engine's loaders (`texture/Transform.cpp`'s `OnTextureNode`,
+    // `OnFontStringNode`).
+    let float = |name: &str| own_attr(levels, name).and_then(|v| v.trim().parse::<f32>().ok());
+    let angle = if font_string {
+        float("radians").or_else(|| float("degrees").map(f32::to_radians))
+    } else {
+        float("rotation").map(f32::to_radians)
+    };
+    if let Some(angle) = angle {
+        if region.get::<Value>("SetRotation")?.is_function() {
+            region.call_method::<()>("SetRotation", angle)?;
         }
     }
     region_scripts(lua, levels, region)?;

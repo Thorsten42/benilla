@@ -1186,8 +1186,61 @@ pub(super) fn paint_script(
 
 /// One extracted entry to its screen quads, plus the side channels some arms write: link spans,
 /// the minimap slot, booth pane aspects and tile requests. The full pass and the splice both call
-/// this; keep [`splice_simple`] in step with each arm's side effects.
+/// this; keep [`splice_simple`] in step with each arm's side effects. An entry under a ClassicAPI
+/// frame's alpha gradient has its quads faded ([`crate::pfui::alpha_fade`]).
 fn convert_entry(
+    eq: benilla_ui::script::ExtractedQuad,
+    s: f32,
+    w: f32,
+    h: f32,
+    dpi: f32,
+    assets: &mut Option<ResMut<WorldAssets>>,
+    images: &mut Assets<Image>,
+    font_atlas: &mut Option<ResMut<UiFontAtlas>>,
+    booths: &mut crate::portrait::BoothBridge,
+    text_ui: Option<&benilla_ui::script::EditBoxTextUi>,
+    caret_pinned: bool,
+    out: &mut Vec<UiQuad>,
+    link_spans: &mut Vec<(
+        benilla_ui::widget::FrameHandle,
+        benilla_ui::layout::Rect,
+        String,
+        String,
+    )>,
+    minimap_slot: &mut Option<crate::minimap::MinimapSlot>,
+    movies: &super::movie::MovieScreen,
+) {
+    #[cfg(feature = "pfui")]
+    let (fade, first) = (eq.fade, out.len());
+    convert_plain(
+        eq,
+        s,
+        w,
+        h,
+        dpi,
+        assets,
+        images,
+        font_atlas,
+        booths,
+        text_ui,
+        caret_pinned,
+        out,
+        link_spans,
+        minimap_slot,
+        movies,
+    );
+    #[cfg(feature = "pfui")]
+    if let Some(fade) = fade {
+        crate::pfui::alpha_fade::apply(
+            out,
+            first,
+            crate::pfui::alpha_fade::ScreenFade::new(fade, s, h),
+        );
+    }
+}
+
+/// [`convert_entry`] before the fade.
+fn convert_plain(
     eq: benilla_ui::script::ExtractedQuad,
     s: f32,
     // The window in logical px: `h` flips y, `w` gives model tiles the screen diagonal.
@@ -1393,7 +1446,7 @@ fn convert_entry(
             wrap,
             circular,
             portrait_unit,
-            rotation,
+            shape,
             desaturated,
         } => {
             // A live unit portrait (`SetPortraitTexture(region, unit)`): the model bake, a 2D
@@ -1514,6 +1567,49 @@ fn convert_entry(
             // folds the frame alpha into every vertex's byte.
             let corner_colors =
                 gradient.map(|corners| corners.map(|v| std::array::from_fn(|i| v[i] * color[i])));
+            // A shaped texture (the pfUI layer's rotations, vertex offsets, lines and slices)
+            // draws its pieces, each with its own corners, coordinates and colours.
+            if let Some(pieces) = shape {
+                let size = handle
+                    .as_ref()
+                    .and_then(|h| images.get(h))
+                    .map(|img| img.texture_descriptor.size);
+                for piece in pieces {
+                    let to_screen = |[x, y]: [f32; 2]| Vec2::new(x * s, h - y * s);
+                    let screen = piece.corners.map(to_screen);
+                    let uv = UvRect::from_corners(piece.uv);
+                    let uv_clamp = size.and_then(|sz| uv_clamp_window(&uv, (sz.width, sz.height)));
+                    let corner_colors = piece
+                        .colors
+                        .map(|corners| corners.map(|v| std::array::from_fn(|i| v[i] * color[i])));
+                    let bounds = screen
+                        .iter()
+                        .fold(Rect::from_corners(screen[0], screen[0]), |r, &p| {
+                            r.union_point(p)
+                        });
+                    let upright = piece.is_upright();
+                    out.push(UiQuad {
+                        rect: if upright {
+                            thin_edge::seat(Rect::from_corners(screen[0], screen[2]), dpi)
+                        } else {
+                            bounds
+                        },
+                        z_key: eq.z,
+                        texture: handle.clone(),
+                        uv,
+                        uv_clamp,
+                        color,
+                        corner_colors,
+                        blend,
+                        // The pass clips upright quads only (`pfui_host::shape`).
+                        clip: clip.filter(|_| upright),
+                        corners: (!upright).then_some(screen),
+                        desaturated,
+                        ..default()
+                    });
+                }
+                return;
+            }
             out.push(UiQuad {
                 rect,
                 z_key: eq.z,
@@ -1524,8 +1620,6 @@ fn convert_entry(
                 corner_colors,
                 blend,
                 clip,
-                // `SetRotation` is counter-clockwise-positive, `UiQuad::rotation` clockwise.
-                rotation: -rotation,
                 desaturated,
                 ..default()
             });
@@ -1582,11 +1676,13 @@ fn convert_entry(
             non_space_wrap,
             max_lines,
             link_owner,
+            rotation,
         } => {
             // No atlas (no client data, or an unreadable font) draws no text.
             let (Some(atlas), Some(text)) = (font_atlas.as_deref_mut(), text) else {
                 return;
             };
+            let first = out.len();
             #[cfg(feature = "pfui")]
             crate::ui_text::inline_texture::prepare(atlas, &text, assets, images);
             text::emit(
@@ -1625,7 +1721,52 @@ fn convert_entry(
                 out,
                 link_spans,
             );
+            if let Some(turn) = rotation {
+                turn_glyphs(&mut out[first..], turn);
+            }
         }
+    }
+}
+
+/// A font string's glyph quads turned about a point of their box: `[radians counter-clockwise,
+/// fraction across, fraction up]` (the pfUI layer's `FontString:SetRotation`), each quad drawn by
+/// its corners, uncut by a clip (the pass clips upright quads only) and with its link spans
+/// upright (`pfui_host::shape`).
+fn turn_glyphs(quads: &mut [UiQuad], [angle, across, up]: [f32; 3]) {
+    let corners = |q: &UiQuad| {
+        q.corners.unwrap_or([
+            q.rect.min,
+            Vec2::new(q.rect.max.x, q.rect.min.y),
+            q.rect.max,
+            Vec2::new(q.rect.min.x, q.rect.max.y),
+        ])
+    };
+    let Some(bounds) = quads
+        .iter()
+        .flat_map(corners)
+        .map(|p| Rect::from_corners(p, p))
+        .reduce(|a, b| a.union(b))
+    else {
+        return;
+    };
+    // Up the box is toward smaller y on the y-down screen.
+    let pivot = Vec2::new(
+        bounds.min.x + across * bounds.width(),
+        bounds.max.y - up * bounds.height(),
+    );
+    let (sin, cos) = angle.sin_cos();
+    for q in quads {
+        let turned = corners(q).map(|p| {
+            let d = p - pivot;
+            pivot + Vec2::new(d.x * cos + d.y * sin, -d.x * sin + d.y * cos)
+        });
+        q.rect = turned
+            .iter()
+            .fold(Rect::from_corners(turned[0], turned[0]), |r, &p| {
+                r.union_point(p)
+            });
+        q.corners = Some(turned);
+        q.clip = None;
     }
 }
 
