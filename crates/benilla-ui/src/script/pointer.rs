@@ -231,6 +231,10 @@ impl UiScript {
         // A drag-active EditBox extends its selection on every move (`0x77a860`).
         editbox::drag_update(&self.lua, x, y);
         let (new_handle, minimap_missed) = self.hover_walk(x, y);
+        // ClassicAPI's region input: the regions above the frame join the motion focus, and one
+        // that does not propagate motion keeps the frame from the hover.
+        #[cfg(feature = "pfui")]
+        let new_handle = super::pfui_host::region_input::hover(&self.lua, x, y, new_handle);
         let new_id = new_handle.and_then(|h| self.model_ref().frame_to_id.get(&h).copied());
         // The Minimap's probe runs in the sweep, ahead of the leave and the enter.
         if minimap_missed {
@@ -599,6 +603,23 @@ impl UiScript {
             self.model_mut().cursor_pos = (x, y);
             self.world_frame_slot(button, true);
             return PointerTarget::World;
+        }
+        // ClassicAPI's region input: a press with no capture held goes to the click regions above
+        // its frame first, and one that does not propagate clicks keeps it from the frame; the
+        // release goes back to the regions the press went to.
+        #[cfg(feature = "pfui")]
+        {
+            let captured = self.model_ref().mouse_capture.is_some();
+            let kept = if down {
+                !captured
+                    && super::pfui_host::region_input::press(&self.lua, x, y, button, press_target)
+            } else {
+                super::pfui_host::region_input::release(&self.lua, x, y, button)
+            };
+            if kept {
+                self.model_mut().cursor_pos = (x, y);
+                return PointerTarget::Ui;
+            }
         }
         let press_id: Option<u32> =
             press_target.and_then(|h| self.model_ref().frame_to_id.get(&h).copied());
