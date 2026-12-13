@@ -23,7 +23,29 @@ mod actions;
 
 #[path = "item_locations.rs"]
 mod locations;
+
+#[path = "container_slots.rs"]
+mod container_slots;
+pub(super) use container_slots::free_general_slot;
+
+#[path = "item_predicates.rs"]
+mod predicates;
 pub(super) use actions::{instance, request_use, use_at_cursor};
+pub(super) use predicates::{find_by_arg, Place as FoundPlace};
+
+/// The item id of the carried item `input` names ([`instance`]), `None` with none.
+pub(super) fn instance_item_id(lua: &Lua, input: Value) -> mlua::Result<Option<u32>> {
+    let Some(guid) = instance(lua, input)? else {
+        return Ok(None);
+    };
+    let extras = lua.app_data_ref::<Extras>().expect("items");
+    Ok(extras
+        .instances
+        .values()
+        .find(|item| item.guid == guid)
+        .map(|item| item.item_id)
+        .filter(|id| *id > 0))
+}
 
 /// The host calls this once after the stock inventory feeds have delivered their events.
 pub fn dispatch_inventory_events(lua: &Lua) {
@@ -339,6 +361,17 @@ fn family_bitmask(raw: u32, class: u32, subclass: u32) -> u32 {
     }
 }
 
+/// `BitmaskForRecord` of item `id`'s record peeked, never asked for: 0 while it is not cached.
+fn bag_family(lua: &Lua, id: u32) -> u32 {
+    cached(lua, Some(id), false).map_or(0, |item| {
+        family_bitmask(
+            record_metadata(lua, Some(id), &item).1,
+            item.class,
+            item.subclass,
+        )
+    })
+}
+
 /// The item in a bag slot (Lua bag numbering): its id, whether it is soulbound, and its display
 /// name.
 pub(crate) fn bag_slot(lua: &Lua, bag: i64, slot: u32) -> Option<(u32, bool, Option<String>)> {
@@ -473,6 +506,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ("GetItemInventoryTypeByID", false),
         ("GetItemMaxStackSizeByID", false),
         ("GetItemSellPriceByID", false),
+        ("GetItemSellPrice", true),
         ("GetCurrentItemLevel", true),
         ("GetDetailedItemLevelInfo", false),
         ("GetItemFamily", false),
@@ -492,7 +526,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "GetItemQuality" | "GetItemQualityByID" => item.quality,
                     "GetItemInventoryType" | "GetItemInventoryTypeByID" => item.inventory_type,
                     "GetItemMaxStackSizeByID" => item.stackable,
-                    "GetItemSellPriceByID" => item.sell_price,
+                    "GetItemSellPriceByID" | "GetItemSellPrice" => item.sell_price,
                     "GetCurrentItemLevel" | "GetDetailedItemLevelInfo" => {
                         record_metadata(lua, id, &item).0
                     }
@@ -612,6 +646,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // `item/Uniqueness.cpp`: a number only (an id, truncated); nothing for anything else or an
     // uncached record, which is asked for.
+    // `item/Uniqueness.cpp`'s location form: limit category 0 (1.12 has none) and the record's
+    // MaxCount; nothing for no location, an empty place or an uncached record (asked for).
+    api.set(
+        "GetItemUniqueness",
+        lua.create_function(|lua, input: Value| {
+            if !matches!(input, Value::Table(_) | Value::String(_)) {
+                return Ok(MultiValue::new());
+            }
+            let id = locations::located_item(lua, "GetItemUniqueness", &input)?;
+            let Some(item) = cached(lua, id, true) else {
+                return Ok(MultiValue::new());
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::Integer(0),
+                Value::Integer(i64::from(item.max_count)),
+            ]))
+        })?,
+    )?;
     api.set(
         "GetItemUniquenessByID",
         lua.create_function(|lua, input: Value| {
@@ -724,6 +776,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
+    predicates::install(lua, &api)?;
     lua.globals().set("C_Item", api)?;
     let player = lua.create_table()?;
     // `player/CanUseItem.cpp`: a number in the int range, or a string naming an item, else the
@@ -932,6 +985,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             )?,
         )?;
     }
+    container_slots::install(lua, &container)?;
     lua.globals().set("C_Container", container)?;
     let engine = lua.create_table()?;
     engine.set(

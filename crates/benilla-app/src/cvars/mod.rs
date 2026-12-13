@@ -3372,16 +3372,18 @@ mod tests {
             .map(|r| r.name)
             .collect();
         strings.sort_unstable(); // the list is the claim, not where the rows sit in the table
-        assert_eq!(
-            strings,
-            vec![
-                "accountName",
-                "gxApi",
-                "gxResolution",
-                "realmList",
-                "realmName"
-            ]
-        );
+        let mut expected = vec![
+            "accountName",
+            "gxApi",
+            "gxResolution",
+            "realmList",
+            "realmName",
+        ];
+        // ClassicAPI's `lastCharacterGuid` (`charlist/Order.cpp`), its Turtle build only.
+        if cfg!(feature = "pfui") {
+            expected.insert(3, "lastCharacterGuid");
+        }
+        assert_eq!(strings, expected);
         let default_of = |name: &str| {
             REGISTERED
                 .iter()
