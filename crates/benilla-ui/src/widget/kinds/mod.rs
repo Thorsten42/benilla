@@ -1122,6 +1122,14 @@ pub struct ButtonState {
     /// The state (`+0x328`), a latch moved only by edges: the enter and leave notifies
     /// (`0x779490`/`0x7794e0`) never write it, so leaving a held button does not un-press it.
     state: ButtonVisualState,
+    /// A ClassicAPI client's `SetMotionScriptsWhileDisabled` (`frame/MotionScriptsWhileDisabled.cpp`):
+    /// a disabled button still runs its bare `OnEnter` and `OnLeave`.
+    #[cfg(feature = "pfui")]
+    pub motion_while_disabled: bool,
+    /// A ClassicAPI client's `RegisterForMouse` mask (`frame/MouseRegistration.cpp`): down bits
+    /// low, up bits `<< 8`, by `pfui_host::mouse_pass::bit`; `None` is every press and release.
+    #[cfg(feature = "pfui")]
+    pub mouse_mask: Option<u16>,
 }
 
 impl Default for ButtonState {
@@ -1149,6 +1157,10 @@ impl Default for ButtonState {
             relink_due: false,
             shown: None,
             state: ButtonVisualState::Normal,
+            #[cfg(feature = "pfui")]
+            motion_while_disabled: false,
+            #[cfg(feature = "pfui")]
+            mouse_mask: None,
         }
     }
 }
