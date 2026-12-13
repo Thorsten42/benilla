@@ -885,6 +885,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own — 1.12 has no player-side perf log; its nearest thing is the \
          Ctrl+R framerate label, a number with no file behind it",
     ),
+    // Turtle WoW's nameplate cast-bar switch: pfUI's `nameplates.lua` writes it at load
+    // (`pcall(SetCVar, "ShowVKeyCastbar", 0)`). Turtle's `Config.wtf` never lists it after that
+    // write, so its default is 0.
+    ours(
+        "ShowVKeyCastbar",
+        "0",
+        "Turtle WoW's own nameplate cast-bar toggle, absent from 1.12; benilla draws no native \
+         nameplate cast bar, so it only accepts pfUI's write and answers GetCVar",
+    ),
     // `lastCharacterIndex` (`0x402d93`, "0" `0x82e570`, category 4, handle `[0x882674]`), help
     // "Last character selected": a 0-based row (the selection cell `[0x83856c]` under `"%d"`), so
     // "0" is the first character. It mirrors

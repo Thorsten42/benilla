@@ -3642,6 +3642,10 @@ mod tests {
             ),
             ("gxApi", "pfUI's system tooltip names the backend"),
             (
+                "ShowVKeyCastbar",
+                "pfUI's nameplates.lua writes it at load; no host knob behind it",
+            ),
+            (
                 "useUiScale",
                 "UIOptionsFrame.lua and OptionsFrame.lua branch on it to gate the uiScale slider",
             ),
