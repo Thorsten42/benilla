@@ -773,22 +773,27 @@ pub fn hit_test<F: Fn(FrameHandle) -> bool>(
     sorted: &[(FrameHandle, PickKey)],
     hits: F,
 ) -> Option<FrameHandle> {
+    probe_order(sorted).find(|&fh| hits(fh))
+}
+
+/// The frames in the order [`hit_test`] probes them: planes descending, and within one the
+/// earlier-linked frame first.
+pub fn probe_order(sorted: &[(FrameHandle, PickKey)]) -> impl Iterator<Item = FrameHandle> + '_ {
     let mut end = sorted.len();
-    while end > 0 {
+    std::iter::from_fn(move || {
+        if end == 0 {
+            return None;
+        }
         let p = sorted[end - 1].1.plane;
         let mut start = end;
         while start > 0 && sorted[start - 1].1.plane == p {
             start -= 1;
         }
-        // Planes descend; within one, the earlier-linked frame is probed first.
-        for &(fh, _) in &sorted[start..end] {
-            if hits(fh) {
-                return Some(fh);
-            }
-        }
+        let plane = &sorted[start..end];
         end = start;
-    }
-    None
+        Some(plane.iter().map(|&(fh, _)| fh))
+    })
+    .flatten()
 }
 
 #[cfg(test)]

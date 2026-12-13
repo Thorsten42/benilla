@@ -834,6 +834,28 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     )?,
                 )?;
                 host.set(
+                    "clips_children",
+                    lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
+                        benilla_ui::script::pfui_host::set_clips_children(lua, &frame, on)
+                    })?,
+                )?;
+                host.set(
+                    "bar_fill",
+                    lua.create_function(
+                        |lua, (bar, reverse, rotates, style): (mlua::Table, bool, bool, u8)| {
+                            benilla_ui::script::pfui_host::bar_fill::set_mode(
+                                lua,
+                                &bar,
+                                benilla_ui::widget::FillMode {
+                                    reverse,
+                                    rotates,
+                                    style,
+                                },
+                            )
+                        },
+                    )?,
+                )?;
+                host.set(
                     "dont_save_position",
                     lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
                         benilla_ui::script::pfui_host::set_dont_save_position(lua, &frame, on)

@@ -128,6 +128,8 @@ impl<T> Arena<T> {
 
 mod kinds;
 pub(crate) use kinds::ButtonFonts;
+#[cfg(feature = "pfui")]
+pub use kinds::FillMode;
 pub use kinds::{
     minimap_radius_yd, model_key, pane_clock_step_ms, slider_fraction, slider_grab,
     slider_set_value, ArmedSequence, ButtonState, ButtonVisualState, CharacterPane,
@@ -280,6 +282,10 @@ pub struct Frame {
     /// ([`WidgetArena::set_frame_level`]).
     #[cfg(feature = "pfui")]
     pub use_parent_level: bool,
+    /// A ClassicAPI client's `SetClipsChildren` (`frame/ClipChildren.cpp`): the frame's regions
+    /// and every frame under it draw and take the mouse only inside its hit rect.
+    #[cfg(feature = "pfui")]
+    pub clips_children: bool,
 }
 
 impl Frame {
@@ -710,6 +716,8 @@ impl WidgetArena {
             created,
             #[cfg(feature = "pfui")]
             use_parent_level: false,
+            #[cfg(feature = "pfui")]
+            clips_children: false,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,
