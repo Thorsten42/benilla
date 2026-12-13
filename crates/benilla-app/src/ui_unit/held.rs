@@ -121,10 +121,12 @@ pub(crate) fn traits_from_name_cache(
     let Some((race, class, gender)) = names.player_traits(guid) else {
         return;
     };
+    let race_id = race;
     let race = tables.race(race);
     let class = tables.class(class);
     s.race = race.map(|(n, _)| n.to_string());
     s.race_file = race.map(|(_, f)| f.to_string());
+    s.race_id = race.map_or(0, |_| race_id);
     s.class = class.map(|(n, _)| n.to_string());
     s.class_file = class.map(|(_, f)| f.to_string());
     // The table has no bound; past its four entries there is nothing to read, so it stays unset.

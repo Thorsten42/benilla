@@ -4,7 +4,7 @@
 //! Follows ClassicAPI's `totem/Tracker.cpp`.
 
 use crate::script::{ScriptCall, ScriptValue, SelectionRequest};
-use mlua::{Lua, MultiValue, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 #[derive(Clone, PartialEq)]
 pub struct Totem {
@@ -157,5 +157,97 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             Ok(())
         })?,
-    )
+    )?;
+    // `GameTooltip:SetTotem(slot)` (`Script_GameTooltipSetTotem`): for a totem down, the tooltip
+    // cleared, the creature's name in NORMAL_FONT_COLOR, the time left in white
+    // (`SPELL_TIME_REMAINING_SEC` floored under a minute, `SPELL_TIME_REMAINING_MIN` rounded up
+    // above), then shown; nothing for a slot outside 1 to 4 or empty. A non-table self or a
+    // non-number slot raises the usage.
+    let methods: Table = lua.named_registry_value(crate::script::tooltip::REG_TOOLTIP_METHODS)?;
+    methods.set(
+        "SetTotem",
+        lua.create_function(|lua, (this, slot): (Value, Value)| {
+            let usage = || mlua::Error::runtime("Usage: GameTooltip:SetTotem(slot)");
+            let Value::Table(this) = this else {
+                return Err(usage());
+            };
+            let Some(slot) = lua.coerce_number(slot)? else {
+                return Err(usage());
+            };
+            let slot = slot as i64;
+            if !(1..=4).contains(&slot) {
+                return Ok(());
+            }
+            let (name, left) = {
+                let state = lua.app_data_ref::<State>().expect("totem state");
+                let Some(totem) = state.active[slot as usize - 1].as_ref() else {
+                    return Ok(());
+                };
+                let now = crate::script::clock::now(lua);
+                let left_ms = ((totem.start + totem.duration - now) * 1000.0).max(0.0) as u64;
+                (totem.name.clone().unwrap_or_default(), left_ms)
+            };
+            let globals = lua.globals();
+            let text = |key: &str, fallback: &str| -> String {
+                match globals.get::<Value>(key) {
+                    Ok(Value::String(s)) => s.to_string_lossy(),
+                    _ => fallback.to_string(),
+                }
+            };
+            let line = if left < 60_000 {
+                crate::strings::fill(
+                    &text("SPELL_TIME_REMAINING_SEC", "%d Sec"),
+                    &[crate::strings::Arg::D((left / 1000) as i64)],
+                )
+            } else {
+                crate::strings::fill(
+                    &text("SPELL_TIME_REMAINING_MIN", "%d Min"),
+                    &[crate::strings::Arg::D(((left - 1) / 60_000 + 1) as i64)],
+                )
+            };
+            // The tooltip's own primitives, as the DLL calls the engine's: the stock methods,
+            // never an addon's hook on the frame.
+            let methods: Table =
+                lua.named_registry_value(crate::script::tooltip::REG_TOOLTIP_METHODS)?;
+            let call = |name: &str, args: MultiValue| -> mlua::Result<()> {
+                let f: mlua::Function = methods.get(name)?;
+                f.call::<()>(args)
+            };
+            let color = |name: &str| -> (f64, f64, f64) {
+                globals
+                    .get::<Option<Table>>(name)
+                    .ok()
+                    .flatten()
+                    .map_or((1.0, 1.0, 1.0), |c| {
+                        (
+                            c.get("r").unwrap_or(1.0),
+                            c.get("g").unwrap_or(1.0),
+                            c.get("b").unwrap_or(1.0),
+                        )
+                    })
+            };
+            call(
+                "ClearLines",
+                MultiValue::from_vec(vec![Value::Table(this.clone())]),
+            )?;
+            for (text, (r, g, b)) in [
+                (name, color("NORMAL_FONT_COLOR")),
+                (line, color("HIGHLIGHT_FONT_COLOR")),
+            ] {
+                call(
+                    "AddLine",
+                    MultiValue::from_vec(vec![
+                        Value::Table(this.clone()),
+                        Value::String(lua.create_string(&text)?),
+                        Value::Number(r),
+                        Value::Number(g),
+                        Value::Number(b),
+                    ]),
+                )?;
+            }
+            let show: mlua::Function = this.get("Show")?;
+            show.call::<()>(this)
+        })?,
+    )?;
+    Ok(())
 }
