@@ -247,7 +247,10 @@ impl UiScript {
         #[cfg(feature = "pfui")]
         let below_leaves: Vec<(FrameHandle, Option<u32>)>;
         #[cfg(feature = "pfui")]
-        let below_enters: Vec<(FrameHandle, u32)>;
+        let below_enters: Vec<(FrameHandle, Option<u32>)>;
+        // The new first frame when its enter notify runs nothing (a disabled Button).
+        #[cfg(feature = "pfui")]
+        let mut silent_enter: Option<FrameHandle> = None;
         // Whether the old first frame stays in the list, and the new first was in it.
         #[cfg(feature = "pfui")]
         let first_stays: (bool, bool);
@@ -294,7 +297,7 @@ impl UiScript {
                     .enters
                     .iter()
                     .filter(|&&h| Some(h) != new_handle)
-                    .filter_map(|&h| notify(h).map(|id| (h, id)))
+                    .map(|&h| (h, notify(h)))
                     .collect();
                 first_stays = (
                     old.is_some_and(|o| !list.leaves.contains(&o)),
@@ -315,6 +318,10 @@ impl UiScript {
                 // is still the hover: the reference moves `[root+0x7c]` before either notify.
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
+                #[cfg(feature = "pfui")]
+                if enter_id.is_none() {
+                    silent_enter = new_handle;
+                }
                 let leave = old_handle.map(|h| (h, old_id));
                 (leave, drag_start, enter_id, slider_change, color_change)
             }
@@ -364,9 +371,17 @@ impl UiScript {
         if let (Some(nid), Some(h)) = (enter_id, new_handle) {
             super::mouseover::enter(&self.lua, h, nid);
         }
+        // A disabled Button with motion scripts while disabled runs its bare `OnEnter`.
+        #[cfg(feature = "pfui")]
+        if let Some(h) = silent_enter.filter(|_| !first_stays.1) {
+            super::mouseover::disabled_motion(&self.lua, h, "OnEnter");
+        }
         #[cfg(feature = "pfui")]
         for (h, id) in below_enters {
-            super::mouseover::enter(&self.lua, h, id);
+            match id {
+                Some(id) => super::mouseover::enter(&self.lua, h, id),
+                None => super::mouseover::disabled_motion(&self.lua, h, "OnEnter"),
+            }
         }
         new_id
     }
@@ -752,6 +767,26 @@ impl UiScript {
             self.world_frame_slot(button, false);
             return PointerTarget::World;
         }
+        // A ClassicAPI client's `RegisterForMouse`: a Button that has not registered this press or
+        // release skips its press or release slot, and `OnMouseUp` also needs the press registered
+        // ([`super::pfui_host::input_flags`]).
+        #[cfg(feature = "pfui")]
+        let (slot_runs, mouse_up_fires) = {
+            let model = self.model_ref();
+            let h = if down {
+                press_target
+            } else {
+                release_target(&model, button)
+            };
+            h.map_or((true, true), |h| {
+                (
+                    super::pfui_host::input_flags::slot_takes(&model, h, button, down),
+                    super::pfui_host::input_flags::fires_mouse_up(&model, h, button),
+                )
+            })
+        };
+        #[cfg(not(feature = "pfui"))]
+        let (slot_runs, mouse_up_fires) = (true, true);
         // The frame this release goes to, read before the borrow below drains `mouse_down_on`.
         let captured_id: Option<u32> = if down {
             None
@@ -792,7 +827,8 @@ impl UiScript {
                 // `…ButtonDown`, then the press edge, `SetButtonState(PUSHED)` (`0x7792b1`), for
                 // either registration, applied below after the scripts as the slot orders them.
                 let inside = press_target.filter(|&h| {
-                    button::is_enabled(&model, h)
+                    slot_runs
+                        && button::is_enabled(&model, h)
                         && button::wants_press_visual(&model, h, button)
                         && frame_contains(&model, h, x, y)
                 });
@@ -801,8 +837,11 @@ impl UiScript {
                 model.mouse_capture = press_target;
                 // The drag arm `0x76bf70`; a started gesture it displaces gets its `OnDragStop`
                 // below, outside this borrow.
-                let abandoned =
-                    cursor::press_drag(&mut model, press_target, button, (x, y), release_lost);
+                let abandoned = if slot_runs {
+                    cursor::press_drag(&mut model, press_target, button, (x, y), release_lost)
+                } else {
+                    None
+                };
                 // A left press on a Slider grabs the thumb, or on the track seats the thumb under
                 // the cursor first (the returned value jump).
                 let jump = if button == "LeftButton" {
@@ -837,7 +876,11 @@ impl UiScript {
                     super::slider::end_drag(&mut model);
                     super::colorselect::end_drag(&mut model);
                 }
-                let release = cursor::take_drag(&mut model, button);
+                let release = if slot_runs {
+                    cursor::take_drag(&mut model, button)
+                } else {
+                    None
+                };
                 let started = release.as_ref().is_some_and(|r| r.started);
                 // The world drop: a completed left click on the world, never a drag release, which
                 // keeps carrying (`0x495300` runs on the WorldFrame click release). The world is
@@ -859,7 +902,7 @@ impl UiScript {
                     None,
                     release,
                     None,
-                    pressed.filter(|_| !started),
+                    pressed.filter(|_| !started && slot_runs),
                     None,
                     None,
                 )
@@ -895,7 +938,7 @@ impl UiScript {
         // `OnMouseUp`; a release of a button the frame does not drag, or of a drag that never
         // started, still does.
         if down {
-            if let Some(id) = press_id {
+            if let Some(id) = press_id.filter(|_| slot_runs) {
                 if let Err(e) =
                     event::fire_widget_handler(&self.lua, id, "OnMouseDown", vec![btn.clone()])
                 {
@@ -911,7 +954,7 @@ impl UiScript {
                     self.push_error(e);
                 }
             }
-        } else if let Some(id) = captured_id {
+        } else if let Some(id) = captured_id.filter(|_| mouse_up_fires) {
             if let Err(e) =
                 event::fire_widget_handler(&self.lua, id, "OnMouseUp", vec![btn.clone()])
             {

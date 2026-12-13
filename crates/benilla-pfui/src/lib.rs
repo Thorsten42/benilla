@@ -840,6 +840,42 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     })?,
                 )?;
                 host.set(
+                    "propagates_keys",
+                    lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
+                        benilla_ui::script::pfui_host::input_flags::set_propagates_keys(
+                            lua, &frame, on,
+                        )
+                    })?,
+                )?;
+                host.set(
+                    "motion_while_disabled",
+                    lua.create_function(|lua, (button, on): (mlua::Table, bool)| {
+                        benilla_ui::script::pfui_host::input_flags::set_motion_while_disabled(
+                            lua, &button, on,
+                        )
+                    })?,
+                )?;
+                host.set(
+                    "mouse_name_mask",
+                    lua.create_function(|_, name: String| {
+                        Ok(benilla_ui::script::pfui_host::input_flags::mouse_name_mask(
+                            &name,
+                        ))
+                    })?,
+                )?;
+                host.set(
+                    "register_for_mouse",
+                    lua.create_function(
+                        |lua, (button, names): (mlua::Table, mlua::Variadic<String>)| {
+                            benilla_ui::script::pfui_host::input_flags::register_for_mouse(
+                                lua,
+                                &button,
+                                names.into_iter().collect(),
+                            )
+                        },
+                    )?,
+                )?;
+                host.set(
                     "bar_fill",
                     lua.create_function(
                         |lua, (bar, reverse, rotates, style): (mlua::Table, bool, bool, u8)| {
