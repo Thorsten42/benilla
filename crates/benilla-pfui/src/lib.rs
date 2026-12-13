@@ -17,6 +17,7 @@ pub mod display;
 pub mod duration_mods;
 mod encoding;
 pub mod icons;
+pub mod item_types;
 pub mod loot;
 mod lua51;
 mod map_info;
@@ -29,7 +30,9 @@ pub mod spell;
 mod strlib;
 pub mod swing;
 pub mod swing_range;
+pub mod taxi;
 pub mod trade_link;
+mod waypoint;
 mod widgets;
 
 #[cfg(feature = "audit")]
@@ -396,6 +399,65 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 .map_or_else(|| lua.create_table(), Ok)
         })?,
     )?;
+    // `carried_items()`: the player list's items in slots 0-68 as `{slot, entry, contents}`, a
+    // container's held entries in `contents` (`GetAverageItemLevel`'s walk).
+    engine.set(
+        "carried_items",
+        lua.create_function(|lua, ()| {
+            use benilla_ui::script::pfui_host::spell_state::CarriedItemsQuery;
+            let items = benilla_ui::script::live::ask(lua, &CarriedItemsQuery).unwrap_or_default();
+            let out = lua.create_table()?;
+            for (slot, entry, contents) in items {
+                let item = lua.create_table()?;
+                item.set("slot", slot)?;
+                item.set("entry", entry)?;
+                if let Some(contents) = contents {
+                    item.set("contents", lua.create_sequence_from(contents)?)?;
+                }
+                out.raw_push(item)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    // `C_AuctionHouse.PostItem`'s engine half: whether an auctioneer is open, a bag slot's
+    // `(id, count, guid)`, the free general bag slot for a split, and one stack posted.
+    engine.set(
+        "auction_open",
+        lua.create_function(|lua, ()| {
+            Ok(benilla_ui::script::pfui_host::auction_house::auctioneer_open(lua))
+        })?,
+    )?;
+    engine.set(
+        "auction_slot",
+        lua.create_function(|lua, (bag, slot): (i64, i64)| {
+            use benilla_ui::script::pfui_host::auction_house::slot_item;
+            Ok(match slot_item(lua, bag, slot) {
+                Some((id, count, guid)) => (Some(id), Some(count), Some(format!("0x{guid:016X}"))),
+                None => (None, None, None),
+            })
+        })?,
+    )?;
+    engine.set(
+        "auction_free_slot",
+        lua.create_function(|lua, ()| {
+            use benilla_ui::script::pfui_host::auction_house::free_general_slot;
+            Ok(free_general_slot(lua).unzip())
+        })?,
+    )?;
+    engine.set(
+        "auction_post",
+        lua.create_function(
+            |lua, (bag, slot, bid, buyout, run_time): (i64, u32, i64, i64, i64)| {
+                benilla_ui::script::pfui_host::auction_house::post_stack(
+                    lua,
+                    (bag, slot),
+                    bid,
+                    buyout,
+                    run_time,
+                )
+            },
+        )?,
+    )?;
     // `fire(event, ...)`: plain values ride the held-raise path; a table payload is dispatched
     // with its Lua values.
     engine.set(
@@ -568,6 +630,41 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 Some(read) => read.call::<Value>(id),
                 None => Ok(Value::Nil),
             }
+        })?,
+    )?;
+    // The spell lockouts' readers (`engine_tail.lua`): a `C_Spell` identifier's spell, a book
+    // item's, the legacy getter's arguments, and the caster validator's exemption scan of a
+    // control-loss arm for the player.
+    engine.set(
+        "resolve_spell",
+        lua.create_function(|lua, value: Value| spell::resolved(lua, &value))?,
+    )?;
+    engine.set(
+        "book_item_spell",
+        lua.create_function(|lua, (slot, book): (Value, Value)| {
+            spell::getters::book_item_spell(lua, &slot, &book)
+        })?,
+    )?;
+    engine.set(
+        "lockout_spell",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            spell::getters::lockout_spell(lua, &args)
+        })?,
+    )?;
+    engine.set(
+        "control_exempt",
+        lua.create_function(|lua, (id, arm): (u32, String)| {
+            use benilla_ui::script::pfui_host::spell_state::{control_exempt, ControlArm};
+            let arm = match arm.as_str() {
+                "STUN" => ControlArm::Stun,
+                "FEAR" => ControlArm::Fear,
+                "CONFUSE" => ControlArm::Confuse,
+                "CHARM" => ControlArm::Charm,
+                "SILENCE" => ControlArm::Silence,
+                "PACIFY" => ControlArm::Pacify,
+                _ => return Ok(false),
+            };
+            Ok(control_exempt(lua, id, arm))
         })?,
     )?;
     engine.set(
@@ -803,6 +900,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             // The roster's armed `GROUP_ROSTER_UPDATE`, and the player's input edges.
             benilla_ui::script::pfui_host::group_events::frame(lua);
             benilla_ui::script::pfui_host::input_events::frame(lua);
+            // The sounds an addon started that ended, `SOUNDKIT_FINISHED`.
+            benilla_ui::script::pfui_host::sounds::frame(lua);
             cursor.and(tiles).and(durations).and(timers)
         })?,
     )?;
@@ -874,6 +973,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     icons::install(lua)?;
     loot::install(lua)?;
     maps::install(lua)?;
+    taxi::install(lua)?;
     lua.load(include_str!("merchant.lua"))
         .set_name("@benilla-pfui/merchant.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.merchant_bridge")?)?;
@@ -926,6 +1026,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("engine_tail.lua"))
         .set_name("@benilla-pfui/engine_tail.lua")
         .call::<()>(engine.clone())?;
+    lua.set_named_registry_value(spell::LOCKOUTS, engine.get::<Value>("lockouts")?)?;
+    lua.load(include_str!("macro_display.lua"))
+        .set_name("@benilla-pfui/macro_display.lua")
+        .call::<()>((
+            benilla_ui::script::pfui_host::macro_display::bridge(lua)?,
+            lua.named_registry_value::<mlua::Table>("__benilla_tooltip_methods")?,
+        ))?;
     lua.load(include_str!("events.lua"))
         .set_name("@benilla-pfui/events.lua")
         .call::<()>(engine)?;
@@ -1187,7 +1294,13 @@ mod group_input_tests;
 mod focus_retention_tests;
 
 #[cfg(test)]
+mod actions_bindings_tests;
+#[cfg(test)]
 mod item_use_tests;
+#[cfg(test)]
+mod items_trade_tests;
+#[cfg(test)]
+mod unit_player_tests;
 
 #[cfg(test)]
 mod macro_verb_tests;
@@ -1195,6 +1308,8 @@ mod macro_verb_tests;
 #[cfg(test)]
 mod profile_tests;
 
+#[cfg(test)]
+mod map_travel_tests;
 #[cfg(test)]
 mod records_tests;
 

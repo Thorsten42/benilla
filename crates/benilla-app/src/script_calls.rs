@@ -1468,6 +1468,7 @@ impl CallHost for ScriptCallHost<'_, '_> {
             }
             ScriptCall::Instance(InstanceCall::Reset) => appliers.instance().reset(),
             ScriptCall::Pvp(PvpCall::Toggle) => appliers.pvp().toggle(),
+            ScriptCall::Pvp(PvpCall::Set(on)) => appliers.pvp().set(on),
             ScriptCall::WornDisplay(set) => appliers.worn().set(set),
             ScriptCall::ActionBar(ActionBarCall::RefreshUsable) => {
                 self.refresh_usable_cache(script, &mut at);

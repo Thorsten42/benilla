@@ -142,6 +142,15 @@ impl crate::script_calls::live::LiveFamily for BookLive<'_, '_> {
         }) {
             return true;
         }
+        // ClassicAPI's book tabs' skill lines (`spell/Tabs.cpp`).
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::spell_state::BookTabLinesQuery| {
+                self.order().map(|o| o.tab_lines.clone())
+            },
+        ) {
+            return true;
+        }
         // ClassicAPI's `DisplayIconPath` weapon leg (`0x4e6870`, `0x4e6990`).
         #[cfg(feature = "pfui")]
         if ask.answer(

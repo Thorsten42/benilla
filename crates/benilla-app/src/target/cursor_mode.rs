@@ -820,19 +820,38 @@ pub(crate) struct InteractReach<'w, 's> {
     inputs: CursorInputs<'w, 's>,
 }
 
+/// What an object is to the classifier: its unit, corpse or GameObject branch.
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HoverKind {
+    Unit,
+    GameObject,
+    Corpse,
+}
+
 #[cfg(feature = "pfui")]
 impl InteractReach<'_, '_> {
+    /// The world cursor the classifier would show over `entity` (`guid`) were it hovered.
+    pub(crate) fn cursor(&self, entity: Entity, guid: u64, kind: HoverKind) -> WorldCursor {
+        let mut hovered = Hovered::default();
+        let mut object = HoveredObject::default();
+        match kind {
+            HoverKind::GameObject => (object.target, object.guid) = (Some(entity), Some(guid)),
+            HoverKind::Corpse => (hovered.corpse, hovered.corpse_guid) = (Some(entity), Some(guid)),
+            HoverKind::Unit => (hovered.target, hovered.guid) = (Some(entity), Some(guid)),
+        }
+        classify(&self.inputs, &hovered, &object).0
+    }
+
     /// The interact cursor over `entity` (`guid`), a GameObject or a unit; an attack, the plain
     /// pointer and the casting cursor offer no interaction.
     pub(crate) fn of(&self, entity: Entity, guid: u64, game_object: bool) -> Reach {
-        let mut hovered = Hovered::default();
-        let mut object = HoveredObject::default();
-        if game_object {
-            (object.target, object.guid) = (Some(entity), Some(guid));
+        let kind = if game_object {
+            HoverKind::GameObject
         } else {
-            (hovered.target, hovered.guid) = (Some(entity), Some(guid));
-        }
-        let (cursor, _) = classify(&self.inputs, &hovered, &object);
+            HoverKind::Unit
+        };
+        let cursor = self.cursor(entity, guid, kind);
         match cursor.kind {
             CursorKind::Point
             | CursorKind::Attack
@@ -842,6 +861,49 @@ impl InteractReach<'_, '_> {
             _ if cursor.unable => Reach::Unable,
             _ => Reach::Now,
         }
+    }
+}
+
+/// ClassicAPI's `Cursor::Hover::ImagePath`: the cursor's image file, none for the resting
+/// pointer unless `low_priority`, and none for a mode with no `Interface\Cursor` file.
+#[cfg(feature = "pfui")]
+pub(crate) fn image_path(cursor: WorldCursor, low_priority: bool) -> Option<String> {
+    match cursor.kind {
+        CursorKind::Point if !low_priority => None,
+        CursorKind::Custom => None,
+        _ => Some(format!("Interface\\Cursor\\{}.blp", cursor.stem())),
+    }
+}
+
+/// `SetUnitCursorTexture`'s read: the image the world cursor would show over a unit, game object
+/// or corpse in view.
+#[cfg(feature = "pfui")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct CursorImageLive<'w, 's> {
+    reach: InteractReach<'w, 's>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+}
+
+#[cfg(feature = "pfui")]
+impl crate::script_calls::live::LiveFamily for CursorImageLive<'_, '_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::unit_readers::UnitCursorImageQuery;
+        ask.answer(|q: &UnitCursorImageQuery| {
+            let entity = self.index.as_deref()?.0.get(&q.guid).copied();
+            let Some(entity) = entity else {
+                return Some(None);
+            };
+            // The high word names the object's kind: corpses 0xF101, game objects 0xF110.
+            let kind = match q.guid >> 48 {
+                0xf101 => HoverKind::Corpse,
+                0xf110 => HoverKind::GameObject,
+                _ => HoverKind::Unit,
+            };
+            Some(image_path(
+                self.reach.cursor(entity, q.guid, kind),
+                q.low_priority,
+            ))
+        })
     }
 }
 

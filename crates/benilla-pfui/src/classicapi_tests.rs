@@ -1444,14 +1444,6 @@ fn a_casts_unit_target_is_named_while_the_cast_runs() {
         target: 7,
         ..Default::default()
     });
-    let healer = UnitState {
-        guid: 9,
-        exists: true,
-        has_object: true,
-        name: Some("Healbot".into()),
-        ..Default::default()
-    };
-    units::set_unit_states(script.lua(), [(9, healer, 0)]);
     let cast = casts::Cast {
         spell_id: 2054,
         name: "Heal".into(),
@@ -1467,6 +1459,26 @@ fn a_casts_unit_target_is_named_while_the_cast_runs() {
         channel: false,
         silenceable: false,
     };
+    let healer = UnitState {
+        guid: 9,
+        exists: true,
+        has_object: true,
+        name: Some("Healbot".into()),
+        player_controlled: true,
+        ..Default::default()
+    };
+    // An NPC's cast at another NPC shows no target (`ShownTargetGuid`).
+    let npc = UnitState {
+        player_controlled: false,
+        ..healer.clone()
+    };
+    units::set_unit_states(script.lua(), [(9, npc, 0)]);
+    casts::set_casts(script.lua(), [(7, cast.clone())]);
+    casts::set_cast_targets(script.lua(), [(7, 9)]);
+    script
+        .run(r#"assert(UnitSpellTargetName("target") == nil and not UnitShouldDisplaySpellTargetName("target"))"#)
+        .unwrap();
+    units::set_unit_states(script.lua(), [(9, healer, 0)]);
     casts::set_casts(script.lua(), [(7, cast)]);
     casts::set_cast_targets(script.lua(), [(7, 9)]);
     script
@@ -1775,6 +1787,9 @@ fn polled_and_field_unit_events_follow_the_dll() {
         mount_display: mount,
         sheath: 0,
         stealthed: false,
+        stand_state: 0,
+        channel_spell: 0,
+        channel_object: 0,
         auras: Vec::new(),
         applications: Vec::new(),
     };
@@ -4235,6 +4250,7 @@ fn shown_icons_follow_the_placeholder_and_the_weapon() {
         mechanic: 0,
         prevention_type: 0,
         enchant_target: None,
+        record: Default::default(),
     };
     records.insert(6603, spell("Interface\\Icons\\Attack", 0));
     records.insert(2337, spell(temp, 201));

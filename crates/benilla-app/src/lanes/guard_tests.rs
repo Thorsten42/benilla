@@ -596,6 +596,12 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     "bevy_ecs::message::messages::Messages<benilla_app::net::AuraFieldsChanged>",
     #[cfg(feature = "pfui")]
     "bevy_ecs::message::messages::Messages<benilla_app::net::FieldChanged>",
+    // ClassicAPI's sound handles, which only the UI sound drain writes (its own `ResMut`, after
+    // the plays), and the `VocalUISounds` rows `PlayVocalErrorSound` reads, loaded once.
+    #[cfg(feature = "pfui")]
+    "::sound::script_sounds::ScriptSounds",
+    #[cfg(feature = "pfui")]
+    "::sound::vocal::VocalUiSounds",
     // What a due arrival's catch-up resolves its mover against (`0x618bb0` → `0x616cb0` →
     // `0x634040`): the collision world's trees and scale, the traces it skips, the terrain's
     // residency gate (`0x634154`) and the liquid index a water-walker's plane is read from
