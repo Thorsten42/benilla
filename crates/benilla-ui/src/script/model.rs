@@ -132,6 +132,13 @@ pub(crate) struct Model {
     /// ([`super::pfui_host::anim_steps`]).
     #[cfg(feature = "pfui")]
     pub(crate) anim_frames: HashSet<crate::widget::FrameHandle>,
+    /// ClassicAPI's `ModelScene` frames, whose turn in the update walk runs the scene's step, and
+    /// what each one's paint draws ([`super::pfui_host::model_scene`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) scene_frames: HashSet<crate::widget::FrameHandle>,
+    #[cfg(feature = "pfui")]
+    pub(crate) model_scenes:
+        HashMap<crate::widget::FrameHandle, super::pfui_host::model_scene::SceneView>,
     /// The frames ClassicAPI's `SetDontSavePosition` keeps out of the layout cache
     /// ([`super::pfui_host::set_dont_save_position`]).
     #[cfg(feature = "pfui")]
@@ -1401,6 +1408,10 @@ impl Model {
             cvar_clamps: HashMap::new(),
             #[cfg(feature = "pfui")]
             anim_frames: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            scene_frames: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            model_scenes: HashMap::new(),
             #[cfg(feature = "pfui")]
             dont_save_position: HashSet::new(),
             addon_index: Vec::new(),

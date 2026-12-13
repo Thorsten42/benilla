@@ -308,6 +308,12 @@ function B:HookScript(script, hook, bindingType)
   return true
 end
 finish(Base)
+-- The machinery a scene's actors share (`model/SceneActor.cpp`'s Actor is an Animation::Object).
+tables.scriptObject = {
+  class = class, finish = finish, newObject = newObject, isA = isA, isOurs = isOurs, S = S,
+  Base = Base, scriptSlot = scriptSlot, displayName = displayName, run = run,
+  hasScript = hasScript, fail = fail, number = number, integer = integer, bool = bool,
+}
 
 -- Regions ----------------------------------------------------------------------------------------
 

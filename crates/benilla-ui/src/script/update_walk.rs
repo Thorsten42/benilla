@@ -111,6 +111,12 @@ impl UiScript {
                     let (arena, anim) = (&model.arena, &mut model.anim_frames);
                     anim.retain(|&h| arena.frame(h).is_some());
                     sc.plates.extend(anim.iter().copied());
+                    let (arena, scenes) = (&model.arena, &mut model.scene_frames);
+                    scenes.retain(|&h| arena.frame(h).is_some());
+                    model
+                        .model_scenes
+                        .retain(|&h, _| model.arena.frame(h).is_some());
+                    sc.plates.extend(scenes.iter().copied());
                 }
                 for &h in model
                     .on_update_frames
@@ -149,7 +155,7 @@ impl UiScript {
                 (None, Some(_)) => sc.dynamic.pop().map(|HeapEntry(p, h)| (p, h)),
                 (None, None) => None,
             } {
-                let (on_update, kind_update, fire_scroll_only, anim) = {
+                let (on_update, kind_update, fire_scroll_only, (anim, scene)) = {
                     let mut model = self.model_mut();
                     let Some(f) = model.arena.frame(h) else {
                         continue;
@@ -171,13 +177,18 @@ impl UiScript {
                     // With no `OnUpdate`, a kind whose update has nothing to do is passed here,
                     // under this borrow; the status bar's fill runs here in full.
                     let mut fire_scroll_only = false;
-                    // A frame with animation groups takes its kind's update in full, then its
-                    // groups' step.
+                    // A frame with animation groups or a scene takes its kind's update in full,
+                    // then their step.
                     #[cfg(feature = "pfui")]
                     let anim = (here && model.anim_frames.contains(&h)).then(|| model.frame_id(h));
                     #[cfg(not(feature = "pfui"))]
                     let anim: Option<u32> = None;
-                    if !on_update && anim.is_none() {
+                    #[cfg(feature = "pfui")]
+                    let scene =
+                        (here && model.scene_frames.contains(&h)).then(|| model.frame_id(h));
+                    #[cfg(not(feature = "pfui"))]
+                    let scene: Option<u32> = None;
+                    if !on_update && anim.is_none() && scene.is_none() {
                         let idle = match kind_update {
                             Some(KindUpdate::StatusBar) => {
                                 statusbar::update(&mut model, h);
@@ -208,13 +219,14 @@ impl UiScript {
                         on_update.then(|| model.frame_id(h)),
                         (!fire_scroll_only).then_some(kind_update).flatten(),
                         fire_scroll_only,
-                        anim,
+                        (anim, scene),
                     )
                 };
                 if on_update.is_none()
                     && kind_update.is_none()
                     && !fire_scroll_only
                     && anim.is_none()
+                    && scene.is_none()
                 {
                     continue;
                 }
@@ -237,8 +249,15 @@ impl UiScript {
                         self.push_error(e);
                     }
                 }
+                // A ClassicAPI scene's clock, timers and actors, after the frame's update.
+                #[cfg(feature = "pfui")]
+                if let Some(id) = scene {
+                    if let Err(e) = super::pfui_host::model_scene::step(&self.lua, id, elapsed) {
+                        self.push_error(e);
+                    }
+                }
                 #[cfg(not(feature = "pfui"))]
-                let _ = anim;
+                let _ = (anim, scene);
                 let mut model = self.model_mut();
                 for linked in model.arena.take_linked() {
                     links += 1;
