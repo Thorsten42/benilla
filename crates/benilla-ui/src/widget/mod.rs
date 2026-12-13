@@ -275,6 +275,11 @@ pub struct Frame {
     created: u64,
     pub kind_state: KindState,
     next_decl: u32,
+    /// A ClassicAPI client's `useParentLevel` (`frame/UseParentLevel.cpp`, 4.3.4's frame flag
+    /// `0x100000`): while set, every level the frame is given is its parent's
+    /// ([`WidgetArena::set_frame_level`]).
+    #[cfg(feature = "pfui")]
+    pub use_parent_level: bool,
 }
 
 impl Frame {
@@ -703,6 +708,8 @@ impl WidgetArena {
             wow_id: 0,
             insertion_seq,
             created,
+            #[cfg(feature = "pfui")]
+            use_parent_level: false,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,

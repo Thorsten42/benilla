@@ -14,9 +14,7 @@
 //! same way: ClassicAPI's click walk skips a frame with clicks off, so the press reaches the
 //! click-enabled frame under it.
 //!
-//! Deviation: the XML attribute `passThroughButtons` (with `enableMouseClicks`,
-//! `enableMouseMotion` and `propagateMouseInput`, `OnFrameNode`) is not read: the XML half of
-//! ClassicAPI's frame mouse input is FINAL.md's D7.
+//! The XML `passThroughButtons`, a comma list, sets it at load (`pfui_host::xml`).
 //!
 //! Follows ClassicAPI's `frame/MouseInput.cpp`, `frame/ClickEvents.cpp`.
 
@@ -41,7 +39,7 @@ pub const MOUSE_HALVES: &str = "benilla.pfui.mouse_halves";
 /// The mask bit of a WoW button name, any case (`ParseButtonName`): the three named buttons or
 /// `Button1`-`Button3`, `Button4`, `Button5`; `Button6`-`Button31` are buttons with no bit, and
 /// anything else is none.
-fn bit(button: &str) -> Option<u8> {
+pub(crate) fn bit(button: &str) -> Option<u8> {
     let is = |word: &str| button.eq_ignore_ascii_case(word);
     if is("LeftButton") || is("Button1") {
         return Some(1);

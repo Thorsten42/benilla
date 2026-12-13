@@ -781,6 +781,9 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         ("dressupmodel", "__benilla_dressupmodel_methods"),
         ("title", "__benilla_title_methods"),
         ("region", "__benilla_region_methods"),
+        ("font", "__benilla_font_methods"),
+        ("simplehtml", "__benilla_simplehtml_methods"),
+        ("messageframe", "__benilla_plain_messageframe_methods"),
         (
             "scrollingmessageframe",
             "__benilla_scrollingmessageframe_methods",
@@ -811,6 +814,14 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     })?,
                 )?;
                 host.set(
+                    "slider_disabled",
+                    lua.create_function(|lua, (slider, disabled): (mlua::Table, bool)| {
+                        benilla_ui::script::pfui_host::slider_pages::set_disabled(
+                            lua, &slider, disabled,
+                        )
+                    })?,
+                )?;
+                host.set(
                     "clamp_insets",
                     lua.create_function(
                         |lua, (frame, l, r, t, b): (mlua::Table, f32, f32, f32, f32)| {
@@ -837,6 +848,12 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 host
             },
         ))?;
+    if let mlua::Value::Function(clear) = tables.get::<mlua::Value>("tooltipTextureClear")? {
+        lua.set_named_registry_value(
+            benilla_ui::script::pfui_host::tooltip_layout::TEXTURE_CLEAR,
+            clear,
+        )?;
+    }
     tables.set("containers", containers)?;
     let callbacks: mlua::Function = lua
         .load(include_str!("callbacks.lua"))
@@ -865,6 +882,21 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
         .call::<()>(tables.clone())?;
+    let (run, has) = lua
+        .load(include_str!("region_scripts.lua"))
+        .set_name("@benilla-pfui/region_scripts.lua")
+        .call::<(mlua::Function, mlua::Function)>((
+            tables.clone(),
+            lua.named_registry_value::<mlua::Table>(baselib::SECURE)?
+                .get::<mlua::Function>("wrap")?,
+        ))?;
+    let pair = lua.create_table()?;
+    pair.set("run", run)?;
+    pair.set("has", has)?;
+    lua.set_named_registry_value(
+        benilla_ui::script::pfui_host::region_input::REGION_SCRIPTS,
+        pair,
+    )?;
     // Duration objects, text bindings and timer bars: the bars' pass runs after C_Timer's, the
     // bindings' at the frame's head.
     let (duration_pass, binding_pass) = lua
@@ -1314,4 +1346,8 @@ mod map_travel_tests;
 mod records_tests;
 
 #[cfg(test)]
+mod region_input_tests;
+#[cfg(test)]
 mod surface_tests;
+#[cfg(test)]
+mod widgets_d7_tests;
