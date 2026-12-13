@@ -162,6 +162,11 @@ impl UiScript {
                             fog: m.scene_fog(),
                             ffx: m.ffx,
                         },
+                        // A ClassicAPI scene, once its step has published a view.
+                        #[cfg(feature = "pfui")]
+                        _ if model.model_scenes.contains_key(&fh) => {
+                            QuadContent::ModelScene { handle: fh }
+                        }
                         // A playing movie's picture, once it has shown one (`0x78d68b`).
                         _ if model.movie_drawn(fh) => QuadContent::Movie { handle: fh },
                         _ => QuadContent::Frame,
@@ -467,6 +472,17 @@ impl UiScript {
                 QuadContent::ModelPane { .. } | QuadContent::Movie { .. } => {
                     zkey.callback(order::DrawLayer::Artwork).raw()
                 }
+                // A ClassicAPI scene's callback, registered for its draw layer
+                // (`model/Scene.cpp`'s `SetDrawLayer`).
+                #[cfg(feature = "pfui")]
+                QuadContent::ModelScene { handle } => zkey
+                    .callback(
+                        model
+                            .model_scenes
+                            .get(handle)
+                            .map_or(order::DrawLayer::Artwork, |v| v.layer),
+                    )
+                    .raw(),
                 _ => zkey.raw(),
             };
             // A slot's texture by its stamp; the colour picker's two images, built when it loads
