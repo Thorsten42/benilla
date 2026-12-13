@@ -73,6 +73,12 @@ pub(super) fn click(lua: &Lua, h: FrameHandle, button: &str) -> bool {
 }
 
 fn fire(lua: &Lua, owner: FrameHandle, script: &str, args: &[&str]) {
+    // A ClassicAPI client's `SetHyperlinksEnabled(false)` skips the enter and the click; the leave
+    // always runs.
+    #[cfg(feature = "pfui")]
+    if script != "OnHyperlinkLeave" && super::pfui_host::frame_extras::hyperlinks_off(lua, owner) {
+        return;
+    }
     let id = {
         let mut model = lua.app_data_mut::<Model>().expect("model");
         if model.arena.frame(owner).is_none() {
