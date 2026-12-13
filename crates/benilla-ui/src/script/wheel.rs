@@ -65,7 +65,26 @@ impl UiScript {
         world_binds: bool,
     ) -> WheelWalk {
         let order = walk_order(&self.model_ref());
+        // ClassicAPI's region input: a wheel region with an `OnMouseWheel` script is offered the
+        // notch before every frame it draws over.
+        #[cfg(feature = "pfui")]
+        let mut regions = super::pfui_host::region_input::wheel_candidates(&self.lua, x, y)
+            .into_iter()
+            .peekable();
         for fh in order {
+            #[cfg(feature = "pfui")]
+            {
+                let under = super::pfui_host::region_input::frame_order_key(&self.lua, fh);
+                while let Some(&(key, rh)) = regions.peek() {
+                    if under.is_some_and(|k| key <= k) {
+                        break;
+                    }
+                    regions.next();
+                    if super::pfui_host::region_input::wheel(&self.lua, rh, delta) {
+                        return WheelWalk::Frame;
+                    }
+                }
+            }
             let (id, world) = {
                 let model = self.model_ref();
                 if !frame_contains(&model, fh, x, y) {
@@ -100,6 +119,12 @@ impl UiScript {
                 if world_binds {
                     return WheelWalk::World;
                 }
+            }
+        }
+        #[cfg(feature = "pfui")]
+        for (_, rh) in regions {
+            if super::pfui_host::region_input::wheel(&self.lua, rh, delta) {
+                return WheelWalk::Frame;
             }
         }
         WheelWalk::Declined

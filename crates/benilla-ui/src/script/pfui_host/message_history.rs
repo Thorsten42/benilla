@@ -1,8 +1,19 @@
 //! A ClassicAPI ScrollingMessageFrame's history: `AddMessage` keeps the arguments after the colour
 //! with the message, `GetMessageInfo(index)` reads a message back, the oldest first, with them,
-//! and `BackFillMessage` adds a message as the oldest (pfUI restores its chat history with it).
+//! `BackFillMessage` adds a message as the oldest (pfUI restores its chat history with it), and
+//! `RemoveMessagesByPredicate(predicate)` removes the messages the predicate selects: it is called
+//! with each message's `GetMessageInfo` values, oldest first, before anything moves, and one that
+//! raises keeps its message (the error is reported).
 //!
-//! Follows ClassicAPI's `scrollingmessageframe/MessageInfo.cpp`.
+//! Also the frame's insert mode, `SetInsertMode(mode)` / `GetInsertMode()` with the
+//! `SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP` (1) and `_BOTTOM` (2) globals: in TOP mode the lines
+//! hang from the top, the newest first; a change lays the lines out again. And
+//! `AddOnDisplayRefreshedCallback(callback)`: each callback runs as `callback(frame)`, in the order
+//! added, once after the frame's own update when what it shows changed since (a relayout or a
+//! message), each under the error handler ([`run_refreshed`]).
+//!
+//! Follows ClassicAPI's `scrollingmessageframe/MessageInfo.cpp`, `scrollingmessageframe/InsertMode.cpp`,
+//! `scrollingmessageframe/DisplayRefreshed.cpp`.
 
 use crate::script::messageframe::{channel, fire_scroll_changes, is_number, message_text};
 use crate::script::object::frame_handle_of;
@@ -12,6 +23,66 @@ use mlua::{Lua, MultiValue, Table, Value};
 
 /// Frame table → { line serial → extra-argument table with its `n` }.
 const REG_EXTRAS: &str = "benilla.pfui.message_extras";
+/// Frame table → its display-refreshed callbacks, in the order added.
+const REG_REFRESHED: &str = "benilla.pfui.message_refreshed";
+
+/// `SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP` and `_BOTTOM`.
+const INSERT_MODE_TOP: i64 = 1;
+const INSERT_MODE_BOTTOM: i64 = 2;
+
+/// Whether [`run_refreshed`] has callbacks to consider for the frame `h`: what it shows changed.
+pub(crate) fn refresh_owed(model: &Model, h: crate::widget::FrameHandle) -> bool {
+    matches!(
+        model.arena.frame(h).map(|f| &f.kind_state),
+        Some(KindState::ScrollingMessage(smf)) if smf.display_dirty
+    )
+}
+
+/// After the frame's own update: its callbacks, when what it shows changed, each as
+/// `callback(frame)` under the error handler; the mark is cleared after them, so a change a
+/// callback makes does not run them again.
+pub(crate) fn run_refreshed(lua: &Lua, h: crate::widget::FrameHandle) {
+    let dirty = refresh_owed(&lua.app_data_ref::<Model>().expect("model"), h);
+    if !dirty {
+        return;
+    }
+    let run = || -> mlua::Result<()> {
+        // A VM without the extension has no callbacks.
+        let Some(frames) = lua.named_registry_value::<Option<Table>>(REG_REFRESHED)? else {
+            return Ok(());
+        };
+        let id = lua.app_data_mut::<Model>().expect("model").frame_id(h);
+        let this = crate::script::object::frame_wrapper(lua, id)?;
+        let Value::Table(callbacks) = frames.raw_get::<Value>(&this)? else {
+            return Ok(());
+        };
+        let handler = crate::script::stdlib::error_function(lua);
+        for callback in callbacks.sequence_values::<mlua::Function>() {
+            let callback = callback?;
+            let outcome = match &handler {
+                Some(handler) => callback.call_under::<()>(handler, this.clone()),
+                None => callback.call::<()>(this.clone()),
+            };
+            if let Err(e) = outcome {
+                lua.app_data_mut::<Model>()
+                    .expect("model")
+                    .record_lua_error(&e);
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = run() {
+        lua.app_data_mut::<Model>()
+            .expect("model")
+            .record_lua_error(&e);
+    }
+    let mut model = lua.app_data_mut::<Model>().expect("model");
+    if let Some(KindState::ScrollingMessage(smf)) =
+        model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+    {
+        smf.display_dirty = false;
+    }
+}
 
 /// The first extra argument's position after `self`: text, r, g, b, then the extras (the stock
 /// id is the first of them).
@@ -95,6 +166,13 @@ fn newest(lua: &Lua, this: &Table) -> mlua::Result<u64> {
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value(REG_EXTRAS, lua.create_table()?)?;
+    lua.set_named_registry_value(REG_REFRESHED, lua.create_table()?)?;
+    lua.globals()
+        .set("SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP", INSERT_MODE_TOP)?;
+    lua.globals().set(
+        "SCROLLING_MESSAGE_FRAME_INSERT_MODE_BOTTOM",
+        INSERT_MODE_BOTTOM,
+    )?;
     let methods: Table =
         lua.named_registry_value(crate::script::messageframe::REG_SCROLLINGMESSAGEFRAME_METHODS)?;
     // The stock method, then the arguments after the colour kept with the message it stored.
@@ -134,6 +212,115 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut values = vec![Value::String(lua.create_string(&line.text)?), r, g, b];
             values.extend(extras(lua, &this, line.serial)?);
             Ok(MultiValue::from_vec(values))
+        })?,
+    )?;
+    methods.set(
+        "SetInsertMode",
+        lua.create_function(|lua, (this, mode): (Table, Value)| {
+            let h = frame_handle_of(lua, &this)?;
+            lines(lua, &this)?;
+            let mode = is_number(lua, &mode).unwrap_or(0.0);
+            if mode != INSERT_MODE_TOP as f64 && mode != INSERT_MODE_BOTTOM as f64 {
+                let name = display_name(&this)?;
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {name}:SetInsertMode(SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP or \
+                     SCROLLING_MESSAGE_FRAME_INSERT_MODE_BOTTOM)"
+                )));
+            }
+            let top = mode == INSERT_MODE_TOP as f64;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            let viewport = UiScript::message_viewport(&model, h);
+            if let Some(KindState::ScrollingMessage(smf)) =
+                model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+            {
+                if smf.insert_top != top {
+                    smf.insert_top = top;
+                    smf.relayout(viewport);
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    methods.set(
+        "GetInsertMode",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            lines(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(match model.arena.frame(h).map(|f| &f.kind_state) {
+                Some(KindState::ScrollingMessage(smf)) if smf.insert_top => INSERT_MODE_TOP,
+                _ => INSERT_MODE_BOTTOM,
+            })
+        })?,
+    )?;
+    methods.set(
+        "AddOnDisplayRefreshedCallback",
+        lua.create_function(|lua, (this, callback): (Table, Value)| {
+            lines(lua, &this)?;
+            let Value::Function(callback) = callback else {
+                let name = display_name(&this)?;
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {name}:AddOnDisplayRefreshedCallback(callback)"
+                )));
+            };
+            let frames: Table = lua.named_registry_value(REG_REFRESHED)?;
+            let list = match frames.raw_get::<Value>(&this)? {
+                Value::Table(list) => list,
+                _ => {
+                    let list = lua.create_table()?;
+                    frames.raw_set(&this, &list)?;
+                    list
+                }
+            };
+            list.raw_set(list.raw_len() + 1, callback)
+        })?,
+    )?;
+    methods.set(
+        "RemoveMessagesByPredicate",
+        lua.create_function(|lua, (this, predicate): (Table, Value)| {
+            let h = frame_handle_of(lua, &this)?;
+            let all = lines(lua, &this)?;
+            let Value::Function(predicate) = predicate else {
+                let name = display_name(&this)?;
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {name}:RemoveMessagesByPredicate(predicate)"
+                )));
+            };
+            let handler = crate::script::stdlib::error_function(lua);
+            let mut remove = Vec::with_capacity(all.len());
+            for line in &all {
+                let [r, g, b] = line.color.map(|c| Value::Number(f64::from(c) / 255.0));
+                let mut values = vec![Value::String(lua.create_string(&line.text)?), r, g, b];
+                values.extend(extras(lua, &this, line.serial)?);
+                let args = MultiValue::from_vec(values);
+                let answer = match &handler {
+                    Some(handler) => predicate.call_under::<Value>(handler, args),
+                    None => predicate.call::<Value>(args),
+                };
+                remove.push(match answer {
+                    Ok(v) => !matches!(v, Value::Nil | Value::Boolean(false)),
+                    Err(e) => {
+                        lua.app_data_mut::<Model>()
+                            .expect("model")
+                            .record_lua_error(&e);
+                        false
+                    }
+                });
+            }
+            let changed = {
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                let viewport = UiScript::message_viewport(&model, h);
+                match model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+                    Some(KindState::ScrollingMessage(smf)) => smf.remove_lines(&remove, viewport),
+                    _ => false,
+                }
+            };
+            if changed {
+                // The extra arguments of the lines that left go with them.
+                store_extras(lua, &this, 0, &[])?;
+                fire_scroll_changes(lua, h);
+            }
+            Ok(())
         })?,
     )?;
     // A frame at its line limit drops the message: it is older than every one kept.
