@@ -10,7 +10,7 @@ use bevy::window::{PrimaryWindow, RawHandleWrapper};
 pub(super) fn register(app: &mut App) {
     app.add_systems(
         Update,
-        (copy_to_clipboard, cursor_point, modifier_sides)
+        (copy_to_clipboard, cursor_point, modifier_sides, held_mouse)
             .in_set(crate::ui_script::UiFeed)
             .run_if(crate::ui_script::ingame_ui_up),
     );
@@ -42,6 +42,25 @@ fn modifier_sides(keys: Option<Res<ButtonInput<KeyCode>>>, script: Option<NonSen
     benilla_ui::script::pfui_host::modifier_keys::set_sides(script.lua(), held);
 }
 
+/// The held mouse buttons as the engine's mask, once a frame.
+fn held_mouse(buttons: Option<Res<ButtonInput<MouseButton>>>, script: Option<NonSend<UiScript>>) {
+    let Some(script) = script else { return };
+    let held = buttons.map_or(0u32, |buttons| {
+        [
+            (MouseButton::Left, 0x01),
+            (MouseButton::Middle, 0x02),
+            (MouseButton::Right, 0x04),
+            // The click names' pairing (`ui_script/input.rs`): Forward is Button4.
+            (MouseButton::Forward, 0x08),
+            (MouseButton::Back, 0x10),
+        ]
+        .iter()
+        .filter(|(button, _)| buttons.pressed(*button))
+        .fold(0, |mask, (_, bit)| mask | bit)
+    });
+    benilla_ui::script::pfui_host::held_mouse::set_held(script.lua(), held);
+}
+
 /// The world point under the cursor as the frame's pick left it, in wire coordinates.
 fn cursor_point(
     pick: Option<Res<crate::target::PickOcclusion>>,
@@ -58,6 +77,7 @@ fn cursor_point(
 /// A press or release, named as the UI's handlers get it, before the frame under the cursor gets
 /// its `OnMouseDown` or `OnMouseUp`.
 pub(crate) fn global_mouse(script: &UiScript, button: &str, down: bool) {
+    benilla_ui::script::pfui_host::held_mouse::set_button(script.lua(), button, down);
     let event = if down {
         "GLOBAL_MOUSE_DOWN"
     } else {

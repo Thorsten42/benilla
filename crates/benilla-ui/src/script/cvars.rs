@@ -66,6 +66,15 @@ pub enum CvarWrite {
     /// `CVar::Reset` (`0x63dff0`) or `CVar::Default` (`0x63e010`): `InternalSet` called directly,
     /// so no callback ran and a latched row took the value at once, its stage kept.
     Restore { name: String, value: String },
+    /// ClassicAPI's `C_CVar.SetTempCVar` past its write (`cvar/Temp.cpp`): the row holds `temp`
+    /// for the session and saves `saved` while it still holds it.
+    Temp {
+        name: String,
+        temp: String,
+        saved: String,
+    },
+    /// `C_CVar.RemoveTempCVar`: the row's temporary entry is gone.
+    EndTemp { name: String },
 }
 
 /// One multisample format the device supports, the reference's triple (`[0xb4b444]`, count
@@ -356,9 +365,22 @@ impl super::UiScript {
                 CvarWrite::Set { name, value } | CvarWrite::Restore { name, value } => {
                     Some((name, value))
                 }
-                CvarWrite::FillReset { .. } => None,
+                CvarWrite::FillReset { .. }
+                | CvarWrite::Temp { .. }
+                | CvarWrite::EndTemp { .. } => None,
             })
             .collect()
+    }
+
+    /// Seed the temporary CVars the host's registry holds, `(name, temp, saved)`
+    /// ([`CvarWrite::Temp`]).
+    pub fn seed_cvar_temps(&self, temps: impl IntoIterator<Item = (String, String, String)>) {
+        let mut model = self.model_mut();
+        for (name, temp, saved) in temps {
+            model
+                .cvar_temps
+                .insert(name.to_ascii_lowercase(), (temp, saved));
+        }
     }
 
     /// Drain the `(name, default)` rows an addon's `RegisterCVar` created since the last call; the
@@ -762,53 +784,7 @@ const TOO_MANY_CVARS: &str = "Attempted to register too many CVars";
 pub const IN_WORLD_READ_ONLY_CVARS: [&str; 3] = ["realmList", "realmName", "scriptMemory"];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // `RegisterCVar(name, value)` (`0x488b00`) declares a CVar the client does not ship, which is
-    // how an addon persists a setting. Re-declaring a live name is a no-op: the reference never
-    // resets a live value on re-registration (`0x488b7d`).
-    lua.globals().set(
-        "RegisterCVar",
-        lua.create_function(|lua, args: mlua::MultiValue| {
-            // `lua_isstring(1)` (`0x488b09`): a string or a number names it.
-            let Some(name) = cvar_arg(args.front()) else {
-                return Err(mlua::Error::runtime(USAGE_REGISTER_CVAR));
-            };
-            // The default only when `lua_isstring(2)` passes (`0x488b56`), else "0".
-            let value = cvar_arg(args.get(1)).unwrap_or_else(|| NO_STRING_FORM.to_string());
-            register(lua, name, value, true)?;
-            Ok(())
-        })?,
-    )?;
-
-    // `GetCVar(name)` (`0x488ba0`).
-    lua.globals().set(
-        "GetCVar",
-        lua.create_function(|lua, args: mlua::MultiValue| {
-            // `lua_isstring(1)` (`0x488ba8`): a string or a number names it.
-            let Some(name) = cvar_arg(args.front()) else {
-                return Err(mlua::Error::runtime(USAGE_GET_CVAR));
-            };
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            match model.cvars.get(&name.to_ascii_lowercase()) {
-                Some(slot) => Ok(Value::String(lua.create_string(&slot.value)?)),
-                None => Err(unknown_cvar(&name)),
-            }
-        })?,
-    )?;
-    // `GetCVarDefault(name)` (`0x488cf0`).
-    lua.globals().set(
-        "GetCVarDefault",
-        lua.create_function(|lua, args: mlua::MultiValue| {
-            // `lua_isstring(1)` (`0x488cf8`): a string or a number names it.
-            let Some(name) = cvar_arg(args.front()) else {
-                return Err(mlua::Error::runtime(USAGE_GET_CVAR_DEFAULT));
-            };
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            match model.cvars.get(&name.to_ascii_lowercase()) {
-                Some(slot) => Ok(Value::String(lua.create_string(&slot.default)?)),
-                None => Err(unknown_cvar(&name)),
-            }
-        })?,
-    )?;
+    install_globals(lua)?;
     // ── The Video options Multisampling dropdown ──────────────────────────────────────────────
     // As `OptionsFrame.lua` drives it: `_OnLoad` seeds the selection from
     // `GetCurrentMultisampleFormat()`, `_Initialize` walks `GetMultisampleFormats()` three values
@@ -887,6 +863,163 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     install_video_verbs(lua)?;
 
+    install_world_detail_verbs(lua)?;
+    super::video_pairs::install(lua)
+}
+
+/// `C_CVar.SetTempCVar(name, value)`'s usage line (`cvar/Temp.cpp`).
+#[cfg(feature = "pfui")]
+const USAGE_SET_TEMP_CVAR: &str = "Usage: C_CVar.SetTempCVar(\"cvar\", value)";
+/// `C_CVar.RemoveTempCVar(name)`'s usage line.
+#[cfg(feature = "pfui")]
+const USAGE_REMOVE_TEMP_CVAR: &str = "Usage: C_CVar.RemoveTempCVar(\"cvar\")";
+
+/// What the config writer would save for a row: its staged value, else its live one.
+#[cfg(feature = "pfui")]
+fn saved_text(model: &Model, key: &str) -> String {
+    model.cvars.get(key).map_or_else(String::new, |slot| {
+        slot.pending.clone().unwrap_or_else(|| slot.value.clone())
+    })
+}
+
+/// `SetCVar`'s lookup and checks with its error text: the row's key and registered name.
+#[cfg(feature = "pfui")]
+fn temp_target(lua: &Lua, name: Option<&Value>, usage: &str) -> mlua::Result<(String, String)> {
+    let Some(name) = cvar_arg(name) else {
+        return Err(mlua::Error::runtime(usage.to_string()));
+    };
+    let key = name.to_ascii_lowercase();
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    let Some(slot) = model.cvars.get(&key) else {
+        return Err(unknown_cvar(&name));
+    };
+    if model.cvars_read_only.contains(&key) {
+        return Err(mlua::Error::runtime(format!("\"{name}\" is read-only")));
+    }
+    Ok((key, slot.name.clone()))
+}
+
+/// ClassicAPI's `C_CVar.SetTempCVar` and `C_CVar.RemoveTempCVar` (`cvar/Temp.cpp`), on the
+/// `C_CVar` table the state holds (made when it has none). A temp set writes as `SetCVar` does,
+/// its callback included, but the row saves the value it had before the first temp set while it
+/// still holds the value that landed; a plain write in between is the player's own and becomes
+/// the saved value. Remove puts the saved value back when the temp value still stands.
+#[cfg(feature = "pfui")]
+pub(super) fn install_temp(lua: &Lua) -> mlua::Result<()> {
+    let table = match lua.globals().get::<Option<mlua::Table>>("C_CVar")? {
+        Some(t) => t,
+        None => {
+            let t = lua.create_table()?;
+            lua.globals().set("C_CVar", t.clone())?;
+            t
+        }
+    };
+    table.set(
+        "SetTempCVar",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            let (key, name) = temp_target(lua, args.front(), USAGE_SET_TEMP_CVAR)?;
+            let value = cvar_arg(args.get(1)).unwrap_or_else(|| NO_STRING_FORM.to_string());
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let live = saved_text(&model, &key);
+                let saved = match model.cvar_temps.get(&key) {
+                    Some((temp, saved)) if *temp == live => saved.clone(),
+                    _ => live,
+                };
+                model.cvar_temps.insert(key.clone(), (String::new(), saved));
+                store(&mut model, &key, value);
+            }
+            written(lua)?;
+            // What landed, not what was asked: the callback may have clamped it.
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let landed = saved_text(&model, &key);
+            if let Some(entry) = model.cvar_temps.get_mut(&key) {
+                entry.0 = landed.clone();
+                let saved = entry.1.clone();
+                model.cvar_changes.push(CvarWrite::Temp {
+                    name,
+                    temp: landed,
+                    saved,
+                });
+            }
+            Ok(())
+        })?,
+    )?;
+    table.set(
+        "RemoveTempCVar",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            let (key, name) = temp_target(lua, args.front(), USAGE_REMOVE_TEMP_CVAR)?;
+            let restore = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let Some((temp, saved)) = model.cvar_temps.remove(&key) else {
+                    return Ok(());
+                };
+                model.cvar_changes.push(CvarWrite::EndTemp { name });
+                let still = temp == saved_text(&model, &key);
+                if still {
+                    store(&mut model, &key, saved);
+                }
+                still
+            };
+            if restore {
+                written(lua)?;
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
+/// `RegisterCVar`, `GetCVar`, `GetCVarDefault` and `SetCVar`, the four the in-game state
+/// registers; the glue state has none of them (ClassicAPI adds them there, `cvar/Glue.cpp`).
+pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
+    // `RegisterCVar(name, value)` (`0x488b00`) declares a CVar the client does not ship, which is
+    // how an addon persists a setting. Re-declaring a live name is a no-op: the reference never
+    // resets a live value on re-registration (`0x488b7d`).
+    lua.globals().set(
+        "RegisterCVar",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            // `lua_isstring(1)` (`0x488b09`): a string or a number names it.
+            let Some(name) = cvar_arg(args.front()) else {
+                return Err(mlua::Error::runtime(USAGE_REGISTER_CVAR));
+            };
+            // The default only when `lua_isstring(2)` passes (`0x488b56`), else "0".
+            let value = cvar_arg(args.get(1)).unwrap_or_else(|| NO_STRING_FORM.to_string());
+            register(lua, name, value, true)?;
+            Ok(())
+        })?,
+    )?;
+
+    // `GetCVar(name)` (`0x488ba0`).
+    lua.globals().set(
+        "GetCVar",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            // `lua_isstring(1)` (`0x488ba8`): a string or a number names it.
+            let Some(name) = cvar_arg(args.front()) else {
+                return Err(mlua::Error::runtime(USAGE_GET_CVAR));
+            };
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            match model.cvars.get(&name.to_ascii_lowercase()) {
+                Some(slot) => Ok(Value::String(lua.create_string(&slot.value)?)),
+                None => Err(unknown_cvar(&name)),
+            }
+        })?,
+    )?;
+    // `GetCVarDefault(name)` (`0x488cf0`).
+    lua.globals().set(
+        "GetCVarDefault",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            // `lua_isstring(1)` (`0x488cf8`): a string or a number names it.
+            let Some(name) = cvar_arg(args.front()) else {
+                return Err(mlua::Error::runtime(USAGE_GET_CVAR_DEFAULT));
+            };
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            match model.cvars.get(&name.to_ascii_lowercase()) {
+                Some(slot) => Ok(Value::String(lua.create_string(&slot.default)?)),
+                None => Err(unknown_cvar(&name)),
+            }
+        })?,
+    )?;
     // `SetCVar(name, value [, token])` (`0x488c10`).
     lua.globals().set(
         "SetCVar",
@@ -932,8 +1065,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    install_world_detail_verbs(lua)?;
-    super::video_pairs::install(lua)
+    Ok(())
 }
 
 /// `gxRestart`'s handler (`0x639f60`) inside the call that runs it: `RestartGx` (`0x48dab0`),

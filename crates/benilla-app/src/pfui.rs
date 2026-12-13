@@ -109,6 +109,23 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The layer's glue part on a glue VM the pfUI build enabled ([`enable_vm`]), before its GlueXML
+/// loads: ClassicAPI registers its glue modules as the glue state is built.
+pub(crate) fn prepare_glue(script: &UiScript) {
+    let lua = script.lua();
+    if lua
+        .named_registry_value::<Option<bool>>("benilla.pfui.enabled")
+        .ok()
+        .flatten()
+        != Some(true)
+    {
+        return;
+    }
+    if let Err(error) = benilla_pfui::install_glue(script) {
+        error!("pfUI glue layer: {error}");
+    }
+}
+
 pub(crate) struct PfuiPlugin;
 
 #[derive(Resource)]
@@ -309,11 +326,13 @@ fn feed_window_pixels(script: Option<NonSend<UiScript>>, pixels: Res<WindowPixel
 fn feed_clock(
     script: Option<NonSend<UiScript>>,
     clock: Res<crate::net::ServerTime>,
+    wall: Option<Res<crate::net::ServerWallClock>>,
     time: Res<Time>,
 ) {
     let Some(script) = script else {
         return;
     };
+    benilla_pfui::clock::set_synced(script.lua(), wall.and_then(|w| w.now_unix()));
     let now = time.elapsed_secs_f64();
     if let Err(error) = benilla_pfui::clock::update(script.lua(), clock.0.pfui_local_epoch(), now) {
         benilla_ui::script::pfui_host::report_error(
