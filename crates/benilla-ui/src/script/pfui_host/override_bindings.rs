@@ -7,13 +7,12 @@
 //! key with no binding. The dispatch reads the overrides through [`overlay`], so a change moves the
 //! binding table's generation; `GetBindingAction(key, true)` and `GetBindingByKey(key)` see them.
 //!
-//! The owner is a frame. pfUI's page master overrides modifier chords of the action keys.
-//! ClassicAPI's typed forms (`SetOverrideBindingSpell` and kin) and the direct actions they bind
-//! are `FINAL.md` D4.
+//! The owner is a frame. pfUI's page master overrides modifier chords of the action keys. The
+//! typed forms (`SetBindingSpell`, `SetOverrideBindingSpell` and kin) and the direct actions they
+//! bind are [`super::binding_commands`]; the key dispatch walks 4.3.4's reduced keys as
+//! `GetBindingByKey` does (`benilla-app`'s `BindingDispatch::resolve`).
 //!
 //! Follows ClassicAPI's `bindings/Api.cpp`.
-// Deviation: the key dispatch keeps 1.12's exact chord and one retry; the DLL's co-hook walks
-// 4.3.4's reduced keys there too (`GetBindingByKey` walks them here).
 
 use mlua::{Lua, Value};
 
@@ -68,7 +67,9 @@ pub(crate) fn overlay(lua: &Lua, mut live: Vec<KeyBinding>) -> Vec<KeyBinding> {
             continue;
         };
         live.retain(|(key, _)| *key != entry.key);
-        if model.as_ref().is_some_and(|m| m.keybinds.knows(command)) {
+        if super::binding_commands::is_direct(command)
+            || model.as_ref().is_some_and(|m| m.keybinds.knows(command))
+        {
             live.push((entry.key.clone(), command.to_string()));
         }
     }
@@ -234,9 +235,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         _ => continue,
                     },
                 };
-                let known = lua
-                    .app_data_ref::<Model>()
-                    .is_some_and(|m| m.keybinds.knows(&command));
+                let known = super::binding_commands::is_direct(&command)
+                    || lua
+                        .app_data_ref::<Model>()
+                        .is_some_and(|m| m.keybinds.knows(&command));
                 if known {
                     return Ok(mlua::MultiValue::from_vec(vec![Value::String(
                         lua.create_string(command)?,

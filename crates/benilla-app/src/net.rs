@@ -2166,6 +2166,8 @@ pub(crate) enum ClientCommand {
     /// `CMSG_TOGGLE_PVP`: nothing changes locally; the answer is the PvP bit, and flagging off
     /// waits out the server's 300 s timer.
     TogglePvp,
+    /// `CMSG_TOGGLE_PVP` with its state byte (ClassicAPI's `SetPVP`).
+    SetPvp(bool),
     /// `CMSG_TOGGLE_HELM`: nothing changes locally; the answer is `PLAYER_FLAGS`' `HIDE_HELM`.
     ToggleHelm,
     /// `CMSG_TOGGLE_CLOAK`, as [`Self::ToggleHelm`].

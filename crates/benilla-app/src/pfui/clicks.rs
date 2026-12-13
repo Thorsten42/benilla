@@ -159,6 +159,7 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
             input,
             named,
             target,
+            button,
         } => {
             let mut calls = Vec::new();
             if let Some(guid) = target {
@@ -174,6 +175,7 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
             calls.push(ScriptCall::PfuiClick(ClickAction::RunMacro {
                 input,
                 named,
+                button,
             }));
             if target.is_some() {
                 calls.push(match cast.targeting.selection.guid {
@@ -186,10 +188,18 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
             }
             crate::pfui::requeue(script, calls);
         }
-        ClickAction::RunMacro { input, named } => {
-            if let Err(error) =
-                attributes::run_macro(script.lua(), &input, named, cast.targeting.selection.guid)
-            {
+        ClickAction::RunMacro {
+            input,
+            named,
+            button,
+        } => {
+            if let Err(error) = attributes::run_macro(
+                script.lua(),
+                &input,
+                named,
+                cast.targeting.selection.guid,
+                button,
+            ) {
                 benilla_ui::script::pfui_host::report_error(
                     script.lua(),
                     (format!("pfUI click macro: {error}")).to_string(),

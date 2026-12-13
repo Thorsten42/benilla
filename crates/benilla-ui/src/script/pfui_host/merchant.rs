@@ -55,6 +55,64 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .filter(|id| *id != 0))
         })?,
     )?;
+    // GetBuybackItemLink(slot): the buy-back object's link; no vendor test, as the DLL's.
+    lua.globals().set(
+        "GetBuybackItemLink",
+        lua.create_function(|lua, index: mlua::Value| {
+            let Some(index) = lua.coerce_number(index)? else {
+                return Err(mlua::Error::runtime("Usage: GetBuybackItemLink(slot)"));
+            };
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(usize::try_from(index as i64)
+                .ok()
+                .and_then(|index| index.checked_sub(1))
+                .and_then(|index| crate::script::merchant::buyback_row(lua, &model, index))
+                .and_then(|item| item.link))
+        })?,
+    )?;
+    // C_MerchantFrame.GetItemInfo(slot): the vendor row as retail's `MerchantItemInfo`, from what
+    // 1.12 holds; nothing with no vendor, out of range or on an empty row.
+    api.set(
+        "GetItemInfo",
+        lua.create_function(|lua, index: mlua::Value| {
+            let Some(index) = lua.coerce_number(index)? else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_MerchantFrame.GetItemInfo(slot)",
+                ));
+            };
+            let item = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                let head = crate::script::merchant::head(lua, &model);
+                usize::try_from(index as i64)
+                    .ok()
+                    .and_then(|index| index.checked_sub(1))
+                    .filter(|index| head.open && *index < head.items)
+                    .and_then(|index| crate::script::merchant::row(lua, &model, index))
+                    .filter(|item| item.item_id != 0)
+            };
+            let Some(item) = item else {
+                return Ok(None);
+            };
+            let info = lua.create_table()?;
+            info.set("itemID", item.item_id)?;
+            info.set("price", item.price)?;
+            info.set("stackCount", item.quantity)?;
+            info.set("numAvailable", item.num_available)?;
+            info.set("isPurchasable", true)?;
+            info.set("isThrottled", false)?;
+            info.set("hasExtendedCost", false)?;
+            Ok(Some(info))
+        })?,
+    )?;
+    // 1.12 has no refunds, and no client gate on selling junk.
+    api.set(
+        "IsMerchantItemRefundable",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(false))?,
+    )?;
+    api.set(
+        "IsSellAllJunkEnabled",
+        lua.create_function(|_, ()| Ok(true))?,
+    )?;
     api.set(
         "GetNumJunkItems",
         lua.create_function(|lua, ()| Ok(junk(lua).len()))?,

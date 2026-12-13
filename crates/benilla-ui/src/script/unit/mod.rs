@@ -17,6 +17,18 @@ use super::{Model, ScriptCall};
 pub enum SelectionRequest {
     #[cfg(feature = "pfui")]
     PfuiGuid(u64),
+    /// ClassicAPI's `TargetDirectionEnemy`/`TargetDirectionFriend(facing[, angle])`: the unit
+    /// nearest a direction on screen from the target or the player, then held until
+    /// `TargetDirectionFinished`; the angles in radians as `f32::to_bits`.
+    #[cfg(feature = "pfui")]
+    PfuiDirection {
+        friend: bool,
+        facing: u32,
+        angle: u32,
+    },
+    /// ClassicAPI's `TargetDirectionFinished()`: the direction lock released.
+    #[cfg(feature = "pfui")]
+    PfuiDirectionFinished,
     /// `TargetUnit(unit)` (`0x4899d0`): the unit the token names.
     Unit(String),
     /// `AssistUnit(unit)` (`0x489b80`): the token's own `UNIT_FIELD_TARGET`; a token with no
@@ -112,6 +124,8 @@ pub struct UnitState {
     pub race: Option<String>,
     /// `UnitRace`'s second return, the file token (`"NightElf"`) texture paths are built from.
     pub race_file: Option<String>,
+    /// The race byte `race_file` was read from (its `ChrRaces.dbc` id); 0 when `race_file` is unset.
+    pub race_id: u8,
     /// `UnitClass`'s localized first return.
     pub class: Option<String>,
     /// `UnitClass`'s second return, the uppercase token (`"WARRIOR"`).

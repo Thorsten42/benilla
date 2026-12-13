@@ -455,6 +455,7 @@ fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
             mechanic,
             prevention_type: 0,
             enchant_target: None,
+            record: Default::default(),
         }
     };
     crate::spell::Catalog(BTreeMap::from([

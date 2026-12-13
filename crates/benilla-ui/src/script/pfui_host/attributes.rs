@@ -2,7 +2,7 @@
 //!
 //! Follows ClassicAPI's `frame/Attributes.cpp`.
 
-use crate::script::{Model, ScriptCall, ScriptValue};
+use crate::script::{Model, ScriptCall};
 use mlua::{Function, Lua, MultiValue, Table};
 
 #[cfg(feature = "nampower")]
@@ -83,11 +83,13 @@ pub enum ClickAction {
         input: String,
         named: bool,
         target: Option<u64>,
+        button: Option<String>,
     },
     /// The macro body runs after its preceding selection has committed.
     RunMacro {
         input: String,
         named: bool,
+        button: Option<String>,
     },
     /// `C_Spell.CastAtUnit` and `CastSpellNoToggle`: the spell at `target`, else as the stock cast
     /// aims. A ground-target spell lands at the unit's feet when `place_ground`, else its reticle
@@ -159,7 +161,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     actions.set(
         "macro",
         lua.create_function(
-            |lua, (input, named, unit): (Option<String>, bool, Option<String>)| {
+            |lua,
+             (input, named, unit, button): (
+                Option<String>,
+                bool,
+                Option<String>,
+                Option<String>,
+            )| {
                 let Some(input) = input.filter(|input| !input.is_empty()) else {
                     return Ok(false);
                 };
@@ -177,6 +185,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         input,
                         named,
                         target,
+                        button,
                     }),
                 )?;
                 Ok(true)
@@ -205,8 +214,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// `Macro::Execute::Saved`'s lookup: a string of digits alone is the macro's 1-based index, any
-/// other its name; the body of the macro it names.
-fn saved_body(lua: &Lua, input: &str) -> Option<String> {
+/// other its name; the body and the id of the macro it names.
+fn saved_macro(lua: &Lua, input: &str) -> Option<(String, Option<u32>)> {
     let model = lua.app_data_ref::<Model>().expect("model");
     let index = if input.bytes().all(|b| b.is_ascii_digit()) {
         // `atoi`: digits past an `int` saturate in the CRT; no table holds that many.
@@ -214,36 +223,37 @@ fn saved_body(lua: &Lua, input: &str) -> Option<String> {
     } else {
         model.macros.index_by_name(input)
     };
-    model.macros.get(index).map(|m| m.body.clone())
+    model
+        .macros
+        .get(index)
+        .map(|m| (m.body.clone(), Some(m.id)))
 }
 
-/// The `macro` verb's run (`frame/Attributes.cpp`): `macrotext` or the saved macro's body, line
-/// by line as `EXECUTE_CHAT_LINE`, with the clicked unit selected; the selection is read off the
+fn saved_body(lua: &Lua, input: &str) -> Option<String> {
+    saved_macro(lua, input).map(|(body, _)| body)
+}
+
+/// The `macro` verb's run (`frame/Attributes.cpp`): `macrotext` or the saved macro's body through
+/// the macro runner ([`super::macro_run::run_body`]: `#` lines skipped, `/stopmacro` honoured, the
+/// clicked button passed), with the clicked unit selected; the selection is read off the
 /// committed target, as the frame feed has not run again yet.
-/// Deviation: the DLL runs the body through the engine's macro runner (`Macro::RunBody`, which
-/// skips `#` lines, honours `/stopmacro` and passes the clicked button); that runner is FINAL.md
-/// D4's (`RunMacroText`), and until then every non-empty line is sent.
-pub fn run_macro(lua: &Lua, input: &str, named: bool, target: Option<u64>) -> mlua::Result<()> {
+pub fn run_macro(
+    lua: &Lua,
+    input: &str,
+    named: bool,
+    target: Option<u64>,
+    button: Option<String>,
+) -> mlua::Result<()> {
     super::units::with_macro_target(lua, target, || {
-        let body = if named {
-            let Some(body) = saved_body(lua, input) else {
+        let (body, id) = if named {
+            let Some(found) = saved_macro(lua, input) else {
                 return Ok(());
             };
-            body
+            found
         } else {
-            input.to_string()
+            (input.to_string(), None)
         };
-        for line in body
-            .split(['\r', '\n'])
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-        {
-            super::fire_pfui_event(
-                lua,
-                "EXECUTE_CHAT_LINE",
-                vec![ScriptValue::Str(line.to_string())],
-            );
-        }
+        super::macro_run::run_body(lua, &body, id, button);
         Ok(())
     })
 }
