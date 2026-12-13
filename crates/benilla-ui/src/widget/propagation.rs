@@ -149,6 +149,17 @@ impl WidgetArena {
     /// Set `h`'s level (`0x76a4f0`); with `propagate`, same-strata children shift by the same
     /// delta. A same-value call returns before relinking (`0x76a509`).
     pub fn set_frame_level(&mut self, h: FrameHandle, level: u16, propagate: bool) {
+        // ClassicAPI's level hook (`frame/UseParentLevel.cpp`) replaces the level of a frame that
+        // uses its parent's, in front of the setter, so its recursion into children goes through
+        // it too.
+        #[cfg(feature = "pfui")]
+        let level = match self.frame(h) {
+            Some(f) if f.use_parent_level => f
+                .parent
+                .and_then(|p| self.frame(p))
+                .map_or(level, |p| p.level),
+            _ => level,
+        };
         let (delta, strata, children) = match self.frame_mut(h) {
             Some(f) => {
                 if f.level == level {
@@ -176,6 +187,21 @@ impl WidgetArena {
                 _ => continue, // cross-strata or stale: untouched
             };
             self.set_frame_level(c, child_new, true);
+        }
+    }
+
+    /// ClassicAPI's `SetUsingParentLevel` (4.3.4's `CSimpleFrame::SetUseParentLevel`): the flag,
+    /// then, when it turns on under a parent, the frame and its children moved to the parent's
+    /// level.
+    #[cfg(feature = "pfui")]
+    pub fn set_use_parent_level(&mut self, h: FrameHandle, on: bool) {
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        f.use_parent_level = on;
+        let parent_level = f.parent.and_then(|p| self.frame(p)).map(|p| p.level);
+        if let (true, Some(level)) = (on, parent_level) {
+            self.set_frame_level(h, level, true);
         }
     }
 

@@ -93,6 +93,14 @@ pub struct ScrollingMessageState {
     /// The last [`MessageLine::serial`] given.
     #[cfg(feature = "pfui")]
     pub next_serial: u64,
+    /// A ClassicAPI client's `SetInsertMode(SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP)`
+    /// (`scrollingmessageframe/InsertMode.cpp`): the lines hang from the top, the newest first.
+    #[cfg(feature = "pfui")]
+    pub insert_top: bool,
+    /// What the frame shows changed since its `AddOnDisplayRefreshedCallback` callbacks last ran
+    /// (`scrollingmessageframe/DisplayRefreshed.cpp`): a relayout or a message marks it.
+    #[cfg(feature = "pfui")]
+    pub display_dirty: bool,
 }
 
 impl Default for ScrollingMessageState {
@@ -119,6 +127,10 @@ impl Default for ScrollingMessageState {
             scroll_changes: 0,
             #[cfg(feature = "pfui")]
             next_serial: 0,
+            #[cfg(feature = "pfui")]
+            insert_top: false,
+            #[cfg(feature = "pfui")]
+            display_dirty: false,
         }
     }
 }
@@ -305,6 +317,10 @@ impl ScrollingMessageState {
         self.lines_shown = 0;
         self.anchor = anchor;
         self.links_dirty = true;
+        #[cfg(feature = "pfui")]
+        {
+            self.display_dirty = true;
+        }
         if !viewport.visible {
             return;
         }
@@ -413,6 +429,11 @@ impl ScrollingMessageState {
     ) {
         let viewport = viewport.into();
         self.lines_gen = self.lines_gen.wrapping_add(1);
+        // A message moves the scroll range even when no line moves.
+        #[cfg(feature = "pfui")]
+        {
+            self.display_dirty = true;
+        }
         let limit = self.limit();
         self.write_pos += 1;
         if self.write_pos >= limit {
@@ -493,6 +514,41 @@ impl ScrollingMessageState {
             self.anchor
         };
         self.layout(at, viewport);
+        true
+    }
+
+    /// ClassicAPI's `RemoveMessagesByPredicate` (4.3.4's `RemoveLines` over the ring): the lines
+    /// `remove` marks, oldest first, leave and the rest keep their order, the oldest in slot 0 and
+    /// the write position on the newest. Nothing kept is a `Clear`; otherwise the lines are laid
+    /// out again at the scroll offset they had, held to the oldest, and the shown ones re-armed.
+    /// False when nothing was marked.
+    #[cfg(feature = "pfui")]
+    pub fn remove_lines(&mut self, remove: &[bool], viewport: impl Into<Viewport>) -> bool {
+        let viewport = viewport.into();
+        let count = self.lines.len();
+        let kept = (0..count)
+            .filter(|&i| !remove.get(i).copied().unwrap_or(false))
+            .count();
+        if kept == count {
+            return false;
+        }
+        let offset = self.scroll_offset();
+        let mut i = 0;
+        self.lines.retain(|_| {
+            let keep = !remove.get(i).copied().unwrap_or(false);
+            i += 1;
+            keep
+        });
+        self.lines_gen = self.lines_gen.wrapping_add(1);
+        self.display_dirty = true;
+        if kept == 0 {
+            self.clear(viewport);
+            return true;
+        }
+        self.write_pos = kept as i32 - 1;
+        let shown = offset.min(kept - 1) as i32;
+        self.layout(self.write_pos - shown, viewport);
+        self.reset_all_fade_times();
         true
     }
 

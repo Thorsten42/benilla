@@ -241,6 +241,43 @@ function M:IsObjectType(kind)
   if kind == "Cooldown" then return true end
   return getmetatable(self).__index.IsObjectType(self, kind)
 end
+-- `SetRotation(radians)` / `GetRotation()`: where the sweep starts, clockwise from the top, 0 until
+-- set. `SetEdgeScale(scale)` / `GetEdgeScale()`: the edge texture's size against the frame, kept as
+-- its inverse with the scale held to 0.001 or more; until it or `SetUseCircularEdge` is called the
+-- getter follows the frame's effective scale. `SetUseCircularEdge([use])`: the same factor, edge
+-- scale 1 when the engine's loose flag reads true, the square root of 2 otherwise.
+-- Deviation: kept, not applied: the swipe's four quarter textures always start at the top, as a
+-- quarter cannot draw a span that begins inside it, and no edge is drawn.
+function M:SetRotation(radians)
+  if not tonumber(radians) then error("Usage: " .. display(self) .. ":SetRotation(radians)", 0) end
+  self.benillaRotation = tonumber(radians)
+end
+function M:GetRotation() return self.benillaRotation or 0 end
+function M:SetEdgeScale(scale)
+  if not tonumber(scale) then error("Usage: " .. display(self) .. ":SetEdgeScale(scale)", 0) end
+  self.benillaEdgeTexScale = 1 / math.max(tonumber(scale), 0.001)
+end
+function M:GetEdgeScale()
+  local stored = self.benillaEdgeTexScale
+  if not stored or stored == 0 then stored = self:GetEffectiveScale() end
+  return 1 / math.max(stored, 0.001)
+end
+local FIRST = {['0'] = false, f = false, n = false, t = true, y = true}
+local WORDS = {off = false, disabled = false, on = true, enabled = true}
+-- The engine's loose flag reader (`0x6F1C10`) with none meaning false.
+local function looseFlag(value)
+  local kind = type(value)
+  if kind == "boolean" then return value end
+  if kind == "number" then return value ~= value or value >= 1 or value <= -1 end
+  if kind ~= "string" then return false end
+  local first = string.lower(string.sub(value, 1, 1))
+  if first >= "1" and first <= "9" then return true end
+  if FIRST[first] ~= nil then return FIRST[first] end
+  return WORDS[string.lower(value)] == true
+end
+function M:SetUseCircularEdge(use)
+  self.benillaEdgeTexScale = looseFlag(use) and 1 or 0.70710677
+end
 function M:SetSwipeColor() end
 function M:SetEdgeColor() end
 function M:SetSwipeTexture() end
