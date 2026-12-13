@@ -34,6 +34,7 @@ fn spell(name: &str, rank: &str, aura: f64) -> crate::spell::Spell {
         mechanic: 0,
         prevention_type: 0,
         enchant_target: None,
+        record: Default::default(),
     }
 }
 
@@ -315,15 +316,19 @@ fn spellbook_slot_lookup_prefers_the_player_book_and_rejects_unknown_ids() {
         .unwrap();
 }
 
+/// `GetMacroSpell` answers the macro's cached spell (`macro/Spell.cpp`, the record's `+0x564`):
+/// the engine's derivation of its first cast, or what the display pass wrote for a show line;
+/// nothing for no cast, an unknown spell, an empty slot or a slot out of range.
 #[test]
-fn macro_spell_reads_a_show_line_then_the_first_cast_and_only_known_spells() {
-    use benilla_ui::script::{MacroState, MacroView};
+fn macro_spell_reads_the_cached_spell_of_the_slot() {
+    use benilla_ui::script::{MacroBinding, MacroState, MacroView};
     let mut script = extended();
     book(&mut script);
     // The table is kept sorted by name, as 1.12.1's is: the names keep the bodies in this order.
     let view = |n: u8, body: &str| MacroView {
         name: format!("m{n}"),
         body: body.into(),
+        id: u32::from(n),
         ..Default::default()
     };
     script.set_macros(MacroState::from_scopes(
@@ -332,14 +337,26 @@ fn macro_spell_reads_a_show_line_then_the_first_cast_and_only_known_spells() {
             view(2, "/say hi\n/cast Fireball"),
             view(3, "#showtooltip Find Herbs\n/cast Fireball"),
             view(4, "/script CastSpellByName(\"Fireball\")"),
-            view(5, "/castsequence reset=5 Find Minerals, Fireball"),
-            view(6, "/say nothing"),
-            view(7, "#showtooltip Linen Bandage\n/cast Fireball"),
-            view(8, "#showtooltip\n/cast Unknown Spell"),
-            view(9, "/cast [mod:alt] Fireball"),
+            view(5, "/say nothing"),
+            view(6, "/cast Unknown Spell"),
         ],
         Vec::new(),
     ));
+    // The derivation reads FrameXML's `/cast` aliases.
+    script
+        .run(r#"SLASH_CAST1 = "/cast" SLASH_CAST2 = "/spell""#)
+        .unwrap();
+    script.derive_macro_bindings(|_, _| true);
+    // The display pass writes the show line's spell into the cache.
+    let mut bindings = script.macro_bindings();
+    bindings.insert(
+        3,
+        MacroBinding {
+            spell: 2383,
+            pet_book: false,
+        },
+    );
+    script.set_macro_bindings(bindings);
     script
         .run(
             r#"
@@ -351,9 +368,9 @@ fn macro_spell_reads_a_show_line_then_the_first_cast_and_only_known_spells() {
         same(2, "Fireball", "Rank 2", 143)
         same(3, "Find Herbs", "", 2383)
         same(4, "Fireball", "Rank 2", 143)
-        same(5, "Find Minerals", "", 2580)
-        for slot = 6, 10 do assert(GetMacroSpell(slot) == nil, slot) end
+        for slot = 5, 10 do assert(GetMacroSpell(slot) == nil, slot) end
         same(1.9, "Fireball", "Rank 1", 133)
+        same("1", "Fireball", "Rank 1", 133)
         assert(select('#', GetMacroSpell(0)) == 0 and select('#', GetMacroSpell(37)) == 0)
         local ok, err = pcall(GetMacroSpell, "x")
         assert(not ok and err == "Usage: GetMacroSpell(macroSlot)", err)
@@ -1164,6 +1181,9 @@ fn swimming_and_sheath_read_the_player() {
         mount_display: 0,
         sheath,
         stealthed: false,
+        stand_state: 0,
+        channel_spell: 0,
+        channel_object: 0,
         auras: vec![],
         applications: vec![],
     };
@@ -1208,6 +1228,9 @@ fn shapeshift_form_and_equipped_item_type_follow_classicapi() {
         mount_display: 0,
         sheath: 0,
         stealthed: false,
+        stand_state: 0,
+        channel_spell: 0,
+        channel_object: 0,
         auras: vec![],
         applications: vec![],
     };
@@ -1745,4 +1768,66 @@ fn cast_spell_no_toggle_follows_the_dlls_checks() {
         )
         .unwrap();
     assert!(script.take_script_calls().is_empty());
+}
+
+/// ClassicAPI's record getters (`spell/School.cpp`, `spell/BaseCooldown.cpp`, `spell/Level.cpp`,
+/// `spell/Info.cpp`): the school as index and name, the base cooldown with its usage, the three
+/// levels, the passive flag through a book slot, and the harmful test of an enemy target.
+#[test]
+fn spell_record_getters_read_school_cooldown_levels_and_targets() {
+    let script = extended();
+    let mut fire = spell("Fireball", "Rank 1", 0.0);
+    fire.school = 2;
+    fire.record.recovery = 8000;
+    fire.record.spell_level = 1;
+    fire.record.base_level = 1;
+    fire.record.max_level = 6;
+    fire.record.targets_a = [6, 0, 0];
+    let mut aura = spell("Frost Armor", "Rank 1", 22.0);
+    aura.attributes = 0x40;
+    crate::spell::Catalog(BTreeMap::from([(133, fire), (168, aura)]))
+        .install(script.lua())
+        .unwrap();
+    script
+        .run(
+            r#"
+        local index, name = GetSpellSchool(133)
+        assert(index == 3 and name == "Fire", tostring(index) .. tostring(name))
+        assert(GetSpellBaseCooldown(133) == 8000 and GetSpellBaseCooldown(168) == nil)
+        assert(not pcall(GetSpellBaseCooldown))
+        local spellLevel, baseLevel, maxLevel = C_Spell.GetSpellLevelInfo(133)
+        assert(spellLevel == 1 and baseLevel == 1 and maxLevel == 6)
+        assert(IsPassiveSpell(168) == true and IsPassiveSpell(133) == false)
+        assert(IsHarmfulSpell(133) == true and C_Spell.IsSpellHarmful(168) == false)
+    "#,
+        )
+        .unwrap();
+}
+
+/// ClassicAPI's lockout getters (`lossofcontrol/SpellCooldown.cpp`): with nothing blocking, a
+/// known spell's lockout reads 0, 0 and an inactive info table filled into a passed buffer; an
+/// unknown spell has no info, and the legacy form names nothing for a stray argument.
+#[test]
+fn spell_lockouts_read_nothing_blocking_as_zero() {
+    let script = extended();
+    crate::spell::Catalog(BTreeMap::from([(133, spell("Fireball", "Rank 1", 0.0))]))
+        .install(script.lua())
+        .unwrap();
+    script
+        .run(
+            r#"
+        local start, duration = C_Spell.GetSpellLossOfControlCooldown(133)
+        assert(start == 0 and duration == 0)
+        local buf = {}
+        local info = C_Spell.GetSpellLossOfControlCooldownInfo(133, buf)
+        assert(info == buf and info.isActive == false and info.modRate == 1)
+        assert(info.shouldReplaceNormalCooldown == false)
+        assert(C_Spell.GetSpellLossOfControlCooldownInfo(99999) == nil)
+        assert(GetSpellLossOfControlCooldown(133) == 0)
+        assert(GetSpellLossOfControlCooldown({}) == nil)
+        assert(C_LossOfControl.GetActiveLossOfControlDataCountByUnit("target") == 0)
+        assert(not pcall(C_LossOfControl.GetActiveLossOfControlDataCountByUnit, {}))
+    "#,
+        )
+        .unwrap();
 }

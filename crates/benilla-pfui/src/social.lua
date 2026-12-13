@@ -1,5 +1,5 @@
 -- C_FriendList's friend, note and /who calls, and the player name lookups.
--- Follows ClassicAPI's `friendlist/{GetFriendInfo,SetNotes,Notes,Who,WhoInfo}.cpp` and
+-- Follows ClassicAPI's `friendlist/{GetFriendInfo,SetNotes,Notes,Who,WhoInfo,AddOrRemove,IsFriend,IsIgnored}.cpp` and
 -- `player/{Info,NameCache}.cpp`.
 local bridge = ...
 local error, type, tonumber, tostring = error, type, tonumber, tostring
@@ -106,6 +106,81 @@ function C_FriendList.SetFriendNotes(name, text)
   local index = friendIndex(name)
   if index then applyNote(index, text) end
 end
+-- AddOrRemoveFriend(name[, notes]): remove the friend whose name matches without case, else add
+-- `name`, its note kept until the friend list names the new slot. No usage error.
+-- Follows ClassicAPI's `friendlist/AddOrRemove.cpp`.
+-- Deviation: the note lands at the first FRIENDLIST_UPDATE whose list names the friend with a
+-- GUID, from the layer's own handler, which runs ahead of every addon's; the DLL writes it as the
+-- engine names the slot, just before that update.
+local pendingNotes = {}
+function AddOrRemoveFriend(name, note)
+  if not isString(name) then return end
+  name = tostring(name)
+  local index = friendIndex(name)
+  if index then
+    RemoveFriend((GetFriendInfo(index)))
+    return
+  end
+  if isString(note) and tostring(note) ~= '' then
+    pendingNotes[string.lower(name)] = tostring(note)
+  end
+  AddFriend(name)
+end
+local noteFrame = CreateFrame('Frame')
+noteFrame:RegisterEvent('FRIENDLIST_UPDATE')
+noteFrame:SetScript('OnEvent', function()
+  if not next(pendingNotes) then return end
+  for key, note in pairs(pendingNotes) do
+    local index, guid = friendIndex(key), bridge.guid(key)
+    local saved = guid and notes()
+    if index and saved then
+      local text = sanitizedNote(note)
+      if text ~= '' then saved[guid] = { name = (GetFriendInfo(index)), note = text } end
+      pendingNotes[key] = nil
+    end
+  end
+end)
+
+-- C_FriendList.IsFriend(guid or name): a GUID string, else a character name, on the friend list.
+-- Follows ClassicAPI's `friendlist/IsFriend.cpp`.
+local function isFriendGuid(guid)
+  if not guid then return false end
+  for index = 1, GetNumFriends() do
+    local found = GetFriendInfo(index)
+    if found and bridge.guid(found) == guid then return true end
+  end
+  return false
+end
+function C_FriendList.IsFriend(arg)
+  if not isString(arg) or tostring(arg) == '' then return false end
+  arg = tostring(arg)
+  return isFriendGuid(bridge.parseGuid(arg) or bridge.guid(arg))
+end
+
+-- C_FriendList.IsIgnored(guid or name) / IsIgnoredByGuid(guid): the ignore list's GUIDs, holes
+-- skipped; a name matches an ignored player's cached name without case.
+-- Follows ClassicAPI's `friendlist/IsIgnored.cpp`.
+local function ignored(guid, name)
+  if name then name = string.lower(name) end
+  for _, row in ipairs(bridge.ignores()) do
+    if guid and row[1] == guid then return true end
+    if name and row[2] and string.lower(row[2]) == name then return true end
+  end
+  return false
+end
+function C_FriendList.IsIgnored(arg)
+  if not isString(arg) or tostring(arg) == '' then return false end
+  arg = tostring(arg)
+  local guid = bridge.parseGuid(arg)
+  if guid then return ignored(guid, (UnitNameFromGUID(guid))) end
+  return ignored(nil, arg)
+end
+function C_FriendList.IsIgnoredByGuid(arg)
+  local guid = type(arg) == 'string' and bridge.parseGuid(arg)
+  if not guid then return false end
+  return ignored(guid, nil)
+end
+
 function C_FriendList.GetNumWhoResults() return GetNumWhoResults() end
 function C_FriendList.GetWhoInfo(index)
   index = int(index)
