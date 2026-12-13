@@ -1,5 +1,4 @@
-//! ClassicAPI's `GetMouseButtonClicked()` and `GetRunningMacroButton()` (`macro/` and
-//! `frame/ClickEvents.cpp`).
+//! ClassicAPI's `GetMouseButtonClicked()` (`frame/ClickEvents.cpp`).
 //!
 //! `GetMouseButtonClicked` names the mouse button that started the handler running now:
 //! `OnMouseDown`, `OnMouseUp`, `PreClick`, `OnClick`, `PostClick` or `OnDoubleClick`, on any frame,
@@ -7,15 +6,7 @@
 //! "RightButton", "Button4" or "Button5"; any other button argument reads "UNKNOWN". The handler
 //! fire marks it around the call ([`enter`]), restoring an outer handler's.
 //!
-//! `GetRunningMacroButton` is the button a running macro was started with: nil for a macro an
-//! action button runs.
-//!
-//! Follows ClassicAPI's `frame/ClickEvents.cpp`, `macro/RunBody.cpp`.
-// Deviation: `GetRunningMacroButton` reads nil for every macro. ClassicAPI's runner holds the
-// button `Run()` hands it for one body: `RunMacroText`'s, the secure button's `macro` verb's
-// click, and "LeftButton" for a `SetBindingMacro` key; that runner is FINAL.md D4's (the verb's
-// body runs line by line here, `attributes::run_macro`), and this client does not tell a bound
-// macro's run its start.
+//! Follows ClassicAPI's `frame/ClickEvents.cpp`.
 
 use mlua::{Lua, Value};
 
@@ -89,10 +80,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<Clicked>()
                 .and_then(|clicked| clicked.0.clone()))
         })?,
-    )?;
-    lua.globals().set(
-        "GetRunningMacroButton",
-        lua.create_function(|_, ()| Ok(Value::Nil))?,
     )?;
     Ok(())
 }

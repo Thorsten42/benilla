@@ -41,7 +41,7 @@ fn eye(place: &Transform, height: Option<&crate::entities::CollisionHeight>) -> 
     place.translation + Vec3::Y * height.copied().unwrap_or_default().0
 }
 
-fn is_unit(store: &crate::net::ObjectStore) -> bool {
+pub(crate) fn is_unit(store: &crate::net::ObjectStore) -> bool {
     matches!(
         store.0.object_type(),
         Some(ObjectType::Unit | ObjectType::Player)

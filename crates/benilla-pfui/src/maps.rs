@@ -840,6 +840,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, area: Value| Catalog::overlays(lua, area, None))?,
     )?;
     crate::map_info::install(lua, &api)?;
+    crate::waypoint::install(lua, &api)?;
     let exploration = namespace(lua, "C_MapExplorationInfo")?;
     exploration.set(
         "GetExploredMapTextures",

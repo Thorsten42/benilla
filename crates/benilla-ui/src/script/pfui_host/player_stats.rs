@@ -94,6 +94,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(lua.app_data_ref::<Stats>().expect("player stats").damage[index])
         })?,
     )?;
+    // ClassicAPI's `GetSpellBonusHealing()` (`spell/BonusDamage.cpp`): the derived healing bonus,
+    // summed at the call ([`super::spell_state::bonus_healing`]).
+    lua.globals().set(
+        "GetSpellBonusHealing",
+        lua.create_function(|lua, ()| Ok(super::spell_state::bonus_healing(lua) as f64))?,
+    )?;
     lua.globals().set(
         "UnitSpellHaste",
         lua.create_function(|lua, unit: Value| {

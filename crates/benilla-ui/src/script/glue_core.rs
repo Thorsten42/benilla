@@ -167,6 +167,10 @@ pub enum GlueRequest {
     /// `LaunchAddOnURL(index)` (`0x46d5e0` → `0x429ff0`, no whitelist) for a URL that passed
     /// [`launch_addon_url`]: already decoded, ready for the player's browser.
     LaunchAddonUrl(String),
+    /// ClassicAPI's `SaveCharacterOrder` (`charlist/Order.cpp`): the roster's GUIDs in display
+    /// order, saved as this realm's order for the next character list.
+    #[cfg(feature = "pfui")]
+    SaveCharacterOrder(Vec<u64>),
 }
 
 /// One of the glue manager's own functions a verb calls (`CGlueMgr`, `[0x46a400, 0x476020)`), run

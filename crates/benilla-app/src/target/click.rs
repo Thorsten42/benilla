@@ -68,6 +68,14 @@ impl PlateLeg<'_, '_> {
         })
     }
 
+    /// Whether `entity` is a corpse, which `InteractUnit` reaches too: never selected
+    /// (`CGCorpse_C` fills the interact slot, `0x5d6bf0`), only looted or reclaimed.
+    pub(crate) fn is_corpse(&self, entity: Entity) -> bool {
+        self.units.get(entity).ok().flatten().is_some_and(|s| {
+            s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Corpse)
+        })
+    }
+
     /// The greeting the left button's leg plays for a unit ahead of its select (`0x4927ff` →
     /// `0x60c270`), the cursor up or not and charmed or not.
     pub(crate) fn greet(&mut self, entity: Entity) {
@@ -112,17 +120,19 @@ pub(crate) struct PlatePick<'w, 's> {
 
 impl PlatePick<'_, '_> {
     /// The pick of the unit `entity`, `guid`; a GameObject (a ClassicAPI client's `InteractUnit`)
-    /// is the object pick, so the dispatcher takes its GameObject leg.
+    /// is the object pick, so the dispatcher takes its GameObject leg, and a corpse the corpse
+    /// slot.
     pub(crate) fn of(&self, entity: Entity, guid: u64, scripted: bool) -> PressPick {
         if !scripted && self.press.hovered.target == Some(entity) {
             return *self.press;
         }
         let mut pick = PressPick::default();
-        let game_object = self.stores.get(entity).is_ok_and(|s| {
-            s.0.object_type() == Some(benilla_protocol::messages::ObjectType::GameObject)
-        });
-        if game_object {
+        use benilla_protocol::messages::ObjectType;
+        let kind = self.stores.get(entity).ok().and_then(|s| s.0.object_type());
+        if kind == Some(ObjectType::GameObject) {
             (pick.object.target, pick.object.guid) = (Some(entity), Some(guid));
+        } else if kind == Some(ObjectType::Corpse) {
+            (pick.hovered.corpse, pick.hovered.corpse_guid) = (Some(entity), Some(guid));
         } else {
             (pick.hovered.target, pick.hovered.guid) = (Some(entity), Some(guid));
         }

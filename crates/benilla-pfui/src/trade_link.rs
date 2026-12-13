@@ -454,6 +454,7 @@ mod tests {
             mechanic: 0,
             prevention_type: 0,
             enchant_target: None,
+            record: Default::default(),
         }
     }
 

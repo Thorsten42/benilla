@@ -169,7 +169,7 @@ fn event_key(event: &str) -> String {
 }
 
 /// A GUID as `UnitGUID` writes it.
-pub(crate) fn guid_string(guid: u64) -> String {
+pub fn guid_string(guid: u64) -> String {
     format!("0x{guid:016X}")
 }
 

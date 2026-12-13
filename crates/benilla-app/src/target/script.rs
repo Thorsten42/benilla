@@ -64,6 +64,8 @@ impl ScriptSelect<'_, '_> {
     pub(crate) fn select(&mut self, request: SelectionRequest) -> SelectDebt {
         let (tokens, last_enemy, errors, by_name) =
             (&self.tokens, &self.last_enemy, &self.errors, &self.by_name);
+        #[cfg(feature = "pfui")]
+        let (scan, history) = (&self.scan, &mut self.history);
         self.commit.owing(|commit| match request {
             // `0x489a08 call 0x515970(token)`, then `0x489a16 call 0x489a40`.
             SelectionRequest::Unit(token) => {
@@ -98,6 +100,27 @@ impl ScriptSelect<'_, '_> {
             SelectionRequest::PfuiGuid(guid) => {
                 commit.select(guid);
             }
+            // ClassicAPI's `TargetDirection*`: a hit selects and locks until the release.
+            #[cfg(feature = "pfui")]
+            SelectionRequest::PfuiDirection {
+                friend,
+                facing,
+                angle,
+            } => {
+                if history.directional != 0 && !scan.direction_lock_holds(history.directional) {
+                    history.directional = 0;
+                }
+                if history.directional == 0 {
+                    let (facing, angle) = (f32::from_bits(facing), f32::from_bits(angle));
+                    if let Some(guid) = scan.direction(friend, facing, angle, commit.selection.guid)
+                    {
+                        commit.select(guid);
+                        history.directional = guid;
+                    }
+                }
+            }
+            #[cfg(feature = "pfui")]
+            SelectionRequest::PfuiDirectionFinished => history.directional = 0,
             // Cargo may unify the UI extension into a client that did not enable its plugin.
             #[cfg(not(feature = "pfui"))]
             #[allow(unreachable_patterns)]

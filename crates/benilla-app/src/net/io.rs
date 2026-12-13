@@ -1996,6 +1996,7 @@ pub(super) fn writer_loop(
                     ClientCommand::DuelAccepted { arbiter } => w.duel_accepted(arbiter),
                     ClientCommand::DuelCancelled { arbiter } => w.duel_cancelled(arbiter),
                     ClientCommand::TogglePvp => w.toggle_pvp(),
+                    ClientCommand::SetPvp(on) => w.set_pvp(on),
                     ClientCommand::ToggleHelm => w.toggle_helm(),
                     ClientCommand::ToggleCloak => w.toggle_cloak(),
                     ClientCommand::TeleportCheat { pos, facing } => w.teleport_cheat(pos, facing),

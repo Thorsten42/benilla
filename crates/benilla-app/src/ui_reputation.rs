@@ -194,6 +194,8 @@ impl ReputationLive<'_, '_> {
             at_war: flags.is_some_and(|f| f & flag::AT_WAR != 0),
             can_toggle_at_war: flags
                 .is_some_and(|f| f & flag::PEACE_FORCED == 0 && standing >= -3000),
+            parent_id: info.team,
+            inactive: flags.is_some_and(|f| f & flag::INACTIVE != 0),
         }))
     }
 

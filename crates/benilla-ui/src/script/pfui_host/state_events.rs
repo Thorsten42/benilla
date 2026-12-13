@@ -60,10 +60,16 @@ fn form_changed(lua: &Lua) {
 /// The engine printed a reputation line (`0x62c5f0`, its chat event fired): ClassicAPI's
 /// `FireNotify_h` raises `FACTION_STANDING_CHANGED` with the faction, its standing now (base plus
 /// stored) and the signed change.
+///
+/// `C_Reputation.GetLastStandingChange` answers the same three values while the event's handlers
+/// run, and nil outside them (ClassicAPI's `faction/StandingChanged.cpp`).
+// Deviation: the DLL's window also covers the reputation chat line's handlers, which run first
+// inside the same hook; here that line is written from the chat queue just before, outside it.
 pub fn standing_changed(lua: &Lua, faction_id: u32, standing: i32, delta: i32) {
     if lua.app_data_ref::<State>().is_none() {
         return;
     }
+    lua.set_app_data(LastStandingChange(Some((faction_id, standing, delta))));
     super::super::fire_pfui_event(
         lua,
         "FACTION_STANDING_CHANGED",
@@ -73,4 +79,16 @@ pub fn standing_changed(lua: &Lua, faction_id: u32, standing: i32, delta: i32) {
             ScriptValue::Int(i64::from(delta)),
         ],
     );
+    lua.set_app_data(LastStandingChange(None));
+}
+
+/// The change `FACTION_STANDING_CHANGED` is firing for, `None` outside it.
+#[derive(Default)]
+struct LastStandingChange(Option<(u32, i32, i32)>);
+
+/// `C_Reputation.GetLastStandingChange()` → factionID, newStanding, delta; nothing outside the
+/// event.
+pub(crate) fn last_standing_change(lua: &Lua) -> Option<(u32, i32, i32)> {
+    lua.app_data_ref::<LastStandingChange>()
+        .and_then(|last| last.0)
 }

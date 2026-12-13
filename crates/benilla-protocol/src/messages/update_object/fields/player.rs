@@ -79,6 +79,14 @@ impl ObjectFields {
     }
     /// `ITEM_FIELD_ENCHANTMENT + 3*slot + 2`: charges left, shown as `" (N Charges)"` if nonzero.
     /// The tooltip skips the duration; a countdown comes from `SMSG_ITEM_ENCHANT_TIME_UPDATE`.
+    /// `ITEM_FIELD_ENCHANTMENT + 3 * slot + 1`: the slot's duration as the server last set it, 0
+    /// for an enchant with no expiry.
+    pub fn item_enchant_duration(&self, slot: u8) -> u32 {
+        (slot < 7)
+            .then(|| self.get_u32(FIELD_ITEM_ENCHANTMENT + 3 * u16::from(slot) + 1))
+            .flatten()
+            .unwrap_or(0)
+    }
     pub fn item_enchant_charges(&self, slot: u8) -> u32 {
         (slot < 7)
             .then(|| self.get_u32(FIELD_ITEM_ENCHANTMENT + 3 * u16::from(slot) + 2))
@@ -302,6 +310,10 @@ impl ObjectFields {
     /// `PLAYER_CRIT_PERCENTAGE`: melee crit chance, already a percent; ranged is the next field.
     pub fn player_crit_percentage(&self) -> Option<f32> {
         self.get_f32(FIELD_PLAYER_CRIT_PERCENTAGE)
+    }
+    /// `PLAYER_RANGED_CRIT_PERCENTAGE`: ranged crit chance, already a percent.
+    pub fn player_ranged_crit_percentage(&self) -> Option<f32> {
+        self.get_f32(FIELD_PLAYER_CRIT_PERCENTAGE + 1)
     }
     /// `PLAYER_FIELD_POSSTAT0 + i`: stat `i`'s positive buff total from gear, enchants and
     /// auras; an int on the wire, narrowed from the server's float (`BuildValuesUpdate`).

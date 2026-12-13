@@ -86,7 +86,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     // `record(itemID)`: nil for an item whose record is not cached (`Item::PeekRecord`, no
     // query sent), else a table of the fields the bag search and `GetContainerItemInfo` read:
     // `shortName` (`ItemSubClass.dbc`'s DisplayName, "" for no row), `subClassFlags`,
-    // `invType`, `flags`, `sellPrice`, `quality`, `icon` (nil for no path) and `name`.
+    // `invType`, `flags`, `sellPrice`, `quality`, `icon` (nil for no path), `name` and
+    // `itemLevel`.
     engine.set(
         "record",
         lua.create_function(|lua, item_id: Value| {
@@ -102,6 +103,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             record.set("quality", item.quality)?;
             record.set("icon", item.icon.filter(|path| !path.is_empty()))?;
             record.set("name", item.name)?;
+            record.set("itemLevel", item.item_level)?;
             Ok(Value::Table(record))
         })?,
     )?;

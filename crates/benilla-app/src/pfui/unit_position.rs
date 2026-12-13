@@ -12,9 +12,11 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use benilla_ui::script::pfui_host::interact::{MouseoverObjectQuery, ObjectsInViewQuery};
 use benilla_ui::script::pfui_host::maps::{UnitMapPositionQuery, UnitZoneQuery};
 use benilla_ui::script::pfui_host::unit_position::{
-    ActiveMoverQuery, CurrentMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery,
+    ActiveMoverQuery, ClosestCreatureQuery, ClosestGameObjectQuery, CurrentMapQuery, InArenaQuery,
+    OnPvpMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitFacingQuery,
     UnitPositionQuery,
 };
 
@@ -22,6 +24,17 @@ use benilla_ui::script::pfui_host::unit_position::{
 pub(crate) struct UnitPositionLive<'w, 's> {
     index: Option<Res<'w, crate::net::GuidIndex>>,
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+    /// Every held object with its guid, for `ClosestUnitPosition`'s walk.
+    objects: Query<'w, 's, (&'static crate::net::Guid, &'static crate::net::ObjectStore)>,
+    /// A unit's relayed motion, whose orientation `UnitFacing` reads.
+    motions: Query<
+        'w,
+        's,
+        (
+            Option<&'static crate::net::RemoteMotion>,
+            Option<&'static Transform>,
+        ),
+    >,
     me: Query<'w, 's, Entity, With<crate::net::SelfPlayer>>,
     /// The active mover (`0xc4da98`), none while control is lost.
     movers: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
@@ -40,6 +53,9 @@ pub(crate) struct UnitPositionLive<'w, 's> {
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
     /// The zone the last commit stored (`0xb4e314`), the player's for `GetBestMapForUnit`.
     zone: Option<Res<'w, crate::area::CommittedZone>>,
+    /// The world pick's two slots, for `InteractUnit("mouseover")`.
+    hovered: Option<Res<'w, crate::target::Hovered>>,
+    hovered_object: Option<Res<'w, crate::target::HoveredObject>>,
 }
 
 impl UnitPositionLive<'_, '_> {
@@ -79,6 +95,81 @@ impl UnitPositionLive<'_, '_> {
 }
 
 impl UnitPositionLive<'_, '_> {
+    /// A held unit's facing: ours while we move it, the relayed one, else where it stands turned
+    /// (as the far-sight camera's unit slot reads it), in `[0, 2π)`.
+    fn facing(&self, guid: u64) -> Option<f32> {
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        if !self.stores.get(entity).is_ok_and(|s| s.is_unit()) {
+            return None;
+        }
+        let yaw = if self.me.single().ok() == Some(entity) {
+            self.player.as_deref()?.facing()
+        } else {
+            let (motion, transform) = self.motions.get(entity).ok()?;
+            match motion {
+                Some(motion) => motion.orientation,
+                None => transform.map_or(0.0, |t| t.rotation.to_euler(EulerRot::YXZ).0),
+            }
+        };
+        Some(yaw.rem_euclid(std::f32::consts::TAU))
+    }
+
+    /// The visible creature of template `entry` (its GUID's entry bits) nearest the player.
+    fn closest_creature(&self, entry: u32) -> Option<([f32; 3], f32)> {
+        self.closest_by_entry(0xf130, entry, true)
+    }
+
+    /// `Object::ClosestByEntry`: the visible object of GUID type `high` whose GUID packs template
+    /// `entry`, nearest the player; a unit when `unit`.
+    fn closest_by_entry(&self, high: u64, entry: u32, unit: bool) -> Option<([f32; 3], f32)> {
+        if entry == 0 {
+            return None;
+        }
+        let me = self.me.single().ok()?;
+        let player = self
+            .objects
+            .get(me)
+            .ok()
+            .and_then(|(guid, _)| self.in_view(guid.0))?
+            .0;
+        let mut best: Option<([f32; 3], f32)> = None;
+        for (guid, store) in &self.objects {
+            let matches = guid.0 >> 48 == high && ((guid.0 >> 24) & 0xff_ffff) as u32 == entry;
+            if !matches || (unit && !store.is_unit()) {
+                continue;
+            }
+            let Some((at, _)) = self.in_view(guid.0) else {
+                continue;
+            };
+            let dist_sq: f32 = (0..3).map(|i| (at[i] - player[i]).powi(2)).sum();
+            if best.is_none_or(|(_, d)| dist_sq < d) {
+                best = Some((at, dist_sq));
+            }
+        }
+        best.map(|(at, dist_sq)| (at, dist_sq.sqrt()))
+    }
+
+    /// The current map is a PvP map: `Map.dbc` instance type 3.
+    fn on_pvp_map(&self) -> bool {
+        let (Some(map), Some(maps)) = (self.map.as_deref(), self.maps.as_deref()) else {
+            return false;
+        };
+        maps.0.instance_type(map.0) == Some(3)
+    }
+
+    /// On a PvP map whose zone carries the arena flag. The DLL tests the subzone, then the zone;
+    /// the arena maps' areas are top-level zones with no children, so the zone answers both.
+    fn in_arena(&self) -> bool {
+        const AREA_FLAG_ARENA: u32 = 0x80;
+        self.on_pvp_map()
+            && self
+                .zone
+                .as_deref()
+                .and_then(|z| z.0)
+                .and_then(|zone| self.areas.as_deref()?.0.get(zone))
+                .is_some_and(|row| row.flags & AREA_FLAG_ARENA != 0)
+    }
+
     fn combat_reach(&self, guid: u64) -> Option<f32> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;
         let store = self.stores.get(entity).ok().filter(|s| s.is_unit())?;
@@ -86,11 +177,58 @@ impl UnitPositionLive<'_, '_> {
     }
 }
 
+impl UnitPositionLive<'_, '_> {
+    /// The game objects and corpses held, each with its squared distance from the player.
+    fn objects_in_view(&self) -> Vec<(u64, f64)> {
+        use benilla_protocol::messages::ObjectType;
+        let Some(player) = self.player.as_deref().map(|p| p.pos) else {
+            return Vec::new();
+        };
+        let Some(index) = self.index.as_deref() else {
+            return Vec::new();
+        };
+        self.objects
+            .iter()
+            .filter(|(_, store)| {
+                matches!(
+                    store.0.object_type(),
+                    Some(ObjectType::GameObject | ObjectType::Corpse)
+                )
+            })
+            .filter_map(|(guid, _)| {
+                let entity = *index.0.get(&guid.0)?;
+                let at = self
+                    .transforms
+                    .compute_global_transform(entity)
+                    .ok()?
+                    .translation();
+                Some((guid.0, f64::from(at.distance_squared(player))))
+            })
+            .collect()
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &UnitPositionQuery| Some(self.position(q.0)))
             || ask.answer(|q: &UnitCombatReachQuery| Some(self.combat_reach(q.0)))
+            || ask.answer(|q: &UnitFacingQuery| Some(self.facing(q.0)))
+            || ask.answer(|_: &InArenaQuery| Some(self.in_arena()))
+            || ask.answer(|_: &OnPvpMapQuery| Some(self.on_pvp_map()))
+            || ask.answer(|q: &ClosestCreatureQuery| Some(self.closest_creature(q.0)))
+            || ask.answer(|q: &ClosestGameObjectQuery| {
+                Some(self.closest_by_entry(0xf110, q.0, false))
+            })
             || ask.answer(|_: &ActiveMoverQuery| Some(self.movers.iter().next().map(|g| g.0)))
+            || ask.answer(|_: &MouseoverObjectQuery| {
+                let (Some(hovered), Some(object)) =
+                    (self.hovered.as_deref(), self.hovered_object.as_deref())
+                else {
+                    return Some(None);
+                };
+                Some(hovered.mouseover_any(object))
+            })
+            || ask.answer(|_: &ObjectsInViewQuery| Some(self.objects_in_view()))
             || ask.answer(|_: &PlayerFacingQuery| {
                 // The facing is the wire orientation itself (`net::motion::wire_yaw`).
                 Some(self.player.as_deref().map(|p| p.facing()))

@@ -427,6 +427,14 @@ impl super::UiScript {
         model.keybinds.signal_owed = true;
     }
 
+    /// Whether a key bound to `command` has a binding under ClassicAPI's dispatch: a direct action
+    /// or a declared command (4.3.4's `GetKeyBinding`).
+    #[cfg(feature = "pfui")]
+    pub fn binding_command_runs(&self, command: &str) -> bool {
+        super::pfui_host::binding_commands::is_direct(command)
+            || self.model_ref().keybinds.knows(command)
+    }
+
     /// The live keys as `(chord, command)` in bind order, for dispatch.
     pub fn binding_keys(&self) -> Vec<KeyBinding> {
         let live = self.model_mut().keybinds.live.clone();
