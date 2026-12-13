@@ -173,6 +173,16 @@ impl Hovered {
             .zip(self.guid)
             .filter(|_| !go_is_nearest(self, go))
     }
+    /// Whatever won the pick, the guid the publisher writes to `0xb4e2c8` (`0x492927`): the
+    /// nearer GameObject, else the unit or the corpse. ClassicAPI's `InteractUnit("mouseover")`
+    /// reads it unresolved.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn mouseover_any(&self, go: &HoveredObject) -> Option<u64> {
+        if go.guid.is_some() && go_is_nearest(self, go) {
+            return go.guid;
+        }
+        self.guid.or(self.corpse_guid).or(go.guid)
+    }
 }
 
 /// The GameObject under the cursor this frame, by [`hover::update_hovered_object`]: usable, never

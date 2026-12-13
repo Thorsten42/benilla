@@ -28,6 +28,51 @@ impl LiveQuery for UnitPositionQuery {
     type Answer = Option<([f32; 3], Option<u32>)>;
 }
 
+/// The unit `guid`'s facing in radians, 0 to 2π counter-clockwise from north, as its mover holds
+/// it (`Unit::Position::Facing`); `None` when the client holds no unit for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitFacingQuery(pub u64);
+
+impl LiveQuery for UnitFacingQuery {
+    type Answer = Option<f32>;
+}
+
+/// `Object::ClosestByEntry` for creatures: the visible creature whose GUID packs template `entry`
+/// nearest the player, as its world position and its distance in yards; `None` for none or no
+/// player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosestCreatureQuery(pub u32);
+
+impl LiveQuery for ClosestCreatureQuery {
+    type Answer = Option<([f32; 3], f32)>;
+}
+
+/// [`ClosestCreatureQuery`] for game objects (`0xF110` GUIDs), `ClosestGameObjectPosition`'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosestGameObjectQuery(pub u32);
+
+impl LiveQuery for ClosestGameObjectQuery {
+    type Answer = Option<([f32; 3], f32)>;
+}
+
+/// `IsActiveBattlefieldArena`'s condition: the current map is a PvP map (`Map.dbc` instance type
+/// 3, which battlegrounds and arenas share) and the player's zone carries `AreaTable.dbc`'s arena
+/// flag (0x80).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InArenaQuery;
+
+impl LiveQuery for InArenaQuery {
+    type Answer = bool;
+}
+
+/// Whether the current map is a PvP map (`Map.dbc` instance type 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnPvpMapQuery;
+
+impl LiveQuery for OnPvpMapQuery {
+    type Answer = bool;
+}
+
 /// The unit `guid`'s combat reach (`UNIT_FIELD_COMBATREACH`), `None` when the client holds no unit
 /// for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

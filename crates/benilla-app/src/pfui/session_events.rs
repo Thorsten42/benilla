@@ -10,6 +10,20 @@ use bevy::prelude::*;
 #[derive(Resource, Default)]
 struct Bound(bool);
 
+/// `IsLoggingOut`'s read: the session's pending logout byte (`0x5ab0d0`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SessionLive<'w> {
+    logout: Option<Res<'w, crate::ui_logout::LogoutState>>,
+}
+
+impl crate::script_calls::live::LiveFamily for SessionLive<'_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        ask.answer(|_: &pfui_host::player_status::LoggingOutQuery| {
+            Some(self.logout.as_deref().is_some_and(|l| l.pending()))
+        })
+    }
+}
+
 pub(super) fn register(app: &mut App) {
     app.init_resource::<Bound>();
     // SMSG_PLAYERBOUND is the innkeeper's confirmation; the bind-point resync on a map change
