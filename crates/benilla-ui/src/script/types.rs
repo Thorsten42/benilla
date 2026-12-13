@@ -476,6 +476,12 @@ pub(crate) struct RegionData {
     /// XML `maxLines` (`0x7710b2`-`0x7710cd`, `+0x128`), 0 for none: the ellipsis truncate fits the
     /// text into that many lines, with or without a height (`0x771ec0`).
     pub(crate) max_lines: u32,
+    /// A ClassicAPI client's `SetWordWrap(false)` and XML `wordwrap="false"`
+    /// (`fontstring/WordWrap.cpp`): style bit `0x40`, which the text layer takes as flag `0x2`
+    /// (`0x44d4c0`), and on which the line layout (`0x5cdc20`) and the line count (`0x5c2070`)
+    /// stop after one line ([`Self::line_cap`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) no_word_wrap: bool,
     /// The client's dword at `CSimpleFontString+0x120`: bits 0-2 horizontal, 3-5 vertical, `0x212`
     /// from the constructor. A cleared axis answers `"UNKNOWN"` to the getter and draws centred.
     pub(crate) justify: crate::justify::Justify,
@@ -636,6 +642,16 @@ impl MeasuredText {
 }
 
 impl RegionData {
+    /// The lines the text is cut to, 0 for none: its `maxLines`, or one for a string that does not
+    /// wrap (`pfui_host::text_metrics`).
+    pub(crate) fn line_cap(&self) -> u32 {
+        #[cfg(feature = "pfui")]
+        if self.no_word_wrap {
+            return 1;
+        }
+        self.max_lines
+    }
+
     /// Write the one vertex colour (`0x77f750`), which collapses a gradient's four (`0x77f87f`).
     /// With no colour yet, white at alpha 254 or more stores nothing (`0x77f766`-`0x77f77c`), so
     /// the slot keeps reading opaque white.
@@ -727,7 +743,7 @@ impl RegionData {
         self.font_shadow.map(|s| s.offset[0]).hash(&mut hasher);
         // The flag moves the wrap and `maxLines` the cut text the height is measured from.
         self.non_space_wrap.hash(&mut hasher);
-        self.max_lines.hash(&mut hasher);
+        self.line_cap().hash(&mut hasher);
         scale.to_bits().hash(&mut hasher);
         hasher.finish()
     }

@@ -1,7 +1,8 @@
 //! The FrameXML a ClassicAPI client reads beyond 1.12's, in pfUI's VM: `parentKey` and
 //! `parentArray`, `mixin`, `<KeyValues>`, a script's `method=`, `function=` and `inherit=`,
 //! intrinsic templates (`<EventFrame>`, `CreateFrame("DropdownButton")`), `inherits` lists,
-//! `relativeKey`, `useParentLevel`, `clipChildren`, an edit box's `countInvisibleLetters`, a slider's
+//! `relativeKey`, `useParentLevel`, `clipChildren`, `propagateKeyboardInput`, a button's
+//! `motionScriptsWhileDisabled`, an edit box's `countInvisibleLetters`, a slider's
 //! `obeyStepOnDrag` and `stepsPerPage`, a status bar's `rotatesTexture`, `reverseFill` and
 //! `fillStyle`, a font string's `wordwrap`, `indented` and `bytes`, and a texture's `atlas`. The loader calls each hook; in a VM the
 //! extension is not installed in, every hook does nothing.
@@ -390,6 +391,22 @@ pub(crate) fn frame_created(
         if frame.get::<Value>("SetClipsChildren")?.is_function() {
             let on = string_flag(lua, value)?;
             frame.call_method::<()>("SetClipsChildren", on)?;
+        }
+    }
+    // `propagateKeyboardInput` and a button's `motionScriptsWhileDisabled`, present and not empty
+    // (`frame/KeyboardPropagation.cpp`, `frame/MotionScriptsWhileDisabled.cpp`).
+    for (attr, setter) in [
+        ("propagateKeyboardInput", "SetPropagateKeyboardInput"),
+        (
+            "motionScriptsWhileDisabled",
+            "SetMotionScriptsWhileDisabled",
+        ),
+    ] {
+        if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
+            if frame.get::<Value>(setter)?.is_function() {
+                let on = string_flag(lua, value)?;
+                frame.call_method::<()>(setter, on)?;
+            }
         }
     }
     // `enableMouseClicks` and `enableMouseMotion` turn a half on, never off; `propagateMouseInput`

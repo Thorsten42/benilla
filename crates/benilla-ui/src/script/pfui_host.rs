@@ -55,6 +55,7 @@ pub(crate) mod guid_events;
 pub mod held_mouse;
 pub mod inline_texture;
 pub mod input_events;
+pub mod input_flags;
 pub mod interact;
 pub mod interrupts;
 pub mod item_ids;
