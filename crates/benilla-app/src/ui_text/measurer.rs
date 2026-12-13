@@ -89,6 +89,43 @@ pub(crate) fn piece_width(
     widest / rs
 }
 
+/// ClassicAPI's wrapped lines of `r` (`fontstring/Metrics.cpp`): its row count in its wrap width,
+/// or its lines unwrapped, cut at its line cap, and the widest row in frame-local units. A row runs
+/// to the next one's start less the whitespace the wrap consumed, which the draw never shows; a
+/// single row is the whole text.
+#[cfg(feature = "pfui")]
+pub(crate) fn wrapped_rows(e: &mut TextEngine, seam: f32, r: &MeasureRequest) -> (usize, f32) {
+    let rs = seam * r.scale;
+    let spec = request_spec(r, rs);
+    let wrap = r.wrap_width.map_or(0.0, |w| w * rs);
+    let mut starts = super::line_rows(e, &r.text, wrap, spec).0;
+    if starts.is_empty() {
+        starts.push(0);
+    }
+    if r.max_lines > 0 {
+        starts.truncate(r.max_lines as usize);
+    }
+    let seed = r.shadow_x * seam;
+    if starts.len() == 1 {
+        let w = super::string_width(e, &r.text, spec, seed);
+        return (1, w / rs);
+    }
+    let mut widest = 0.0f32;
+    for (i, &at) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(r.text.len());
+        let piece = r
+            .text
+            .get(at..end)
+            .unwrap_or("")
+            .trim_end_matches([' ', '\n', '\r', '\t']);
+        if piece.is_empty() {
+            continue;
+        }
+        widest = widest.max(super::string_width(e, piece, spec, seed));
+    }
+    (starts.len(), widest / rs)
+}
+
 /// Answer one EditBox advance table as `(cumulative widths, row starts, row pitch)` in screen UI
 /// units: measured at the drawn size, the seam times the box's scale, and divided by the seam
 /// alone, like the mouse feed. A multi-line box also gets the draw's row starts and pitch. The one
@@ -166,6 +203,15 @@ impl TextMeasure for AtlasMeasurer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(piece_width(&mut e, self.seam, req, max_pieces))
+    }
+
+    #[cfg(feature = "pfui")]
+    fn wrapped_rows(&mut self, req: &MeasureRequest) -> Option<(usize, f32)> {
+        let mut e = self
+            .engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(wrapped_rows(&mut e, self.seam, req))
     }
 }
 
