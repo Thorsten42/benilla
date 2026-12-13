@@ -193,16 +193,15 @@ pub(super) fn region_node_hash(data: &RegionData, owner: Option<u32>) -> u64 {
     node.finish()
 }
 
-/// [`super::types::RegionData::fill_cut`] applied to a resolved rect: from the bottom-left, the
-/// width times the coordinates' span across and the height times their span down, as
-/// `0x770570` cuts the drawn rect.
+/// [`super::types::RegionData::fill_cut`] applied to a resolved rect: the `[x0, x1, y0, y1]`
+/// fractions of its width and height from its bottom-left.
 #[cfg(feature = "pfui")]
-fn cut_to_fill(r: Rect, [left, right, top, bottom]: [f32; 4]) -> Rect {
+pub(super) fn cut_to_fill(r: Rect, [x0, x1, y0, y1]: [f32; 4]) -> Rect {
     Rect::new(
-        r.bottom,
-        r.left,
-        r.bottom + r.height() * (bottom - top).abs(),
-        r.left + r.width() * (right - left).abs(),
+        r.bottom + r.height() * y0,
+        r.left + r.width() * x0,
+        r.bottom + r.height() * y1,
+        r.left + r.width() * x1,
     )
 }
 
