@@ -59,6 +59,12 @@ impl UiScript {
                 let (arena, anim) = (&model.arena, &mut model.anim_frames);
                 anim.retain(|&h| arena.frame(h).is_some());
                 plates.extend(anim.iter().copied());
+                let (arena, scenes) = (&model.arena, &mut model.scene_frames);
+                scenes.retain(|&h| arena.frame(h).is_some());
+                model
+                    .model_scenes
+                    .retain(|&h, _| model.arena.frame(h).is_some());
+                plates.extend(scenes.iter().copied());
             }
             for &h in model
                 .on_update_frames
@@ -79,7 +85,7 @@ impl UiScript {
         let mut relinked: HashMap<FrameHandle, u64> = HashMap::new();
         let mut links = 0u64;
         while let Some((place, h)) = ahead.pop_first() {
-            let (on_update, kind_update, anim) = {
+            let (on_update, kind_update, (anim, scene)) = {
                 let mut model = self.model_mut();
                 let Some(f) = model.arena.frame(h) else {
                     continue;
@@ -106,7 +112,15 @@ impl UiScript {
                 let anim = (here && model.anim_frames.contains(&h)).then(|| model.frame_id(h));
                 #[cfg(not(feature = "pfui"))]
                 let anim: Option<u32> = None;
-                (on_update.then(|| model.frame_id(h)), kind_update, anim)
+                #[cfg(feature = "pfui")]
+                let scene = (here && model.scene_frames.contains(&h)).then(|| model.frame_id(h));
+                #[cfg(not(feature = "pfui"))]
+                let scene: Option<u32> = None;
+                (
+                    on_update.then(|| model.frame_id(h)),
+                    kind_update,
+                    (anim, scene),
+                )
             };
             if let Some(id) = on_update {
                 if let Err(e) = event::fire_update_handler(&self.lua, id, elapsed) {
@@ -123,8 +137,15 @@ impl UiScript {
                     self.push_error(e);
                 }
             }
+            // A ClassicAPI scene's clock, timers and actors, after the frame's update.
+            #[cfg(feature = "pfui")]
+            if let Some(id) = scene {
+                if let Err(e) = super::pfui_host::model_scene::step(&self.lua, id, elapsed) {
+                    self.push_error(e);
+                }
+            }
             #[cfg(not(feature = "pfui"))]
-            let _ = anim;
+            let _ = (anim, scene);
             let mut model = self.model_mut();
             for linked in model.arena.take_linked() {
                 links += 1;

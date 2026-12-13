@@ -197,6 +197,9 @@ live_reads! {
         /// view.
         #[cfg(feature = "pfui")]
         autocomplete: crate::pfui::autocomplete::AutocompleteLive<'static, 'static>,
+        /// ClassicAPI's model scene actors: a display's model file and a unit's display.
+        #[cfg(feature = "pfui")]
+        model_scene: crate::pfui::model_scene::SceneLive<'static, 'static>,
         /// ClassicAPI's monitor list.
         #[cfg(feature = "pfui")]
         monitors: crate::pfui::monitors::MonitorsLive<'static, 'static>,
