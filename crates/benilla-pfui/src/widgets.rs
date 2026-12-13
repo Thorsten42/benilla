@@ -19,6 +19,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(|lua, this: Table| {
                 benilla_ui::script::pfui_host::font_string_has_font(lua, &this)
             })?,
+            lua.named_registry_value::<Table>(super::baselib::SECURE)?
+                .get::<mlua::Function>("wrap")?,
         ))?;
     lua.set_named_registry_value("benilla.pfui.widgets", methods.clone())?;
     lua.set_named_registry_value("benilla.pfui.unit_events", methods.get::<Table>("filters")?)?;

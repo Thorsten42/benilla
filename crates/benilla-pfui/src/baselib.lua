@@ -47,7 +47,7 @@ end
 -- frame's name or object type, else `<table>`, and at the top level its fields follow one space in
 -- between `{` and `}`; a function prints where it is defined. The second argument leaves out
 -- function and userdata values. The text stops at 4095 bytes.
-local frameVariables, functionSource = ...
+local frameVariables, functionSource, threadStack = ...
 local function collect(...) return arg end
 local function skipped(value, skip)
   local kind = type(value)
@@ -128,11 +128,23 @@ function debuglocals(level, skip)
   if string.len(text) > 4095 then text = string.sub(text, 1, 4095) end
   return text
 end
--- This client's VM has no coroutines (1.12 opens none), so a thread never arrives; the native's
--- text, one level further out, so this wrapper is not a level of its own.
+-- The native's text, one level further out, so this wrapper is not a level of its own. With a
+-- coroutine first, its levels are read instead and `start` defaults to 0, its innermost level:
+-- the arguments after it as the DLL leaves them, a 0 put first unless a number is.
 local nativeStack = debugstack
 function debugstack(first, ...)
-  if type(first) == "thread" then return "" end
+  if type(first) == "thread" then
+    -- One level up for the native's own frame.
+    local function levels(...)
+      if type(arg[1]) ~= "number" then return 1, unpack(arg) end
+      arg[1] = arg[1] + 1
+      return unpack(arg)
+    end
+    -- Deviation: the running coroutine's level 0 is this wrapper, where the DLL's is its
+    -- `debugstack` itself; every level past it is the same.
+    if first == coroutine.running() then return nativeStack(levels(unpack(arg))) end
+    return threadStack(first, nativeStack, levels(unpack(arg)))
+  end
   if first == nil then return nativeStack(2) end
   if type(first) ~= "number" then return nativeStack(2, first, unpack(arg)) end
   return nativeStack(first + 1, unpack(arg))
