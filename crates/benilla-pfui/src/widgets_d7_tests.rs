@@ -415,3 +415,54 @@ fn font_heights_and_indented_wrap_answer_on_strings_and_fonts() {
         )
         .unwrap();
 }
+
+/// `SetWordWrap(false)` cuts the text to its first line, as the measure and the line count read
+/// it, and `IsTruncated` answers for a cut by no-wrap or the line cap.
+#[test]
+fn a_string_that_does_not_wrap_keeps_its_first_line_and_reads_truncated() {
+    let mut script = extended();
+    script.set_text_measurer(Box::new(Mono));
+    load(
+        &script,
+        r#"<Ui>
+          <Frame name="WrapFrame">
+            <Size x="200" y="100"/>
+            <Layers><Layer level="ARTWORK">
+              <FontString name="WrapText">
+                <Size x="100" y="0"/>
+              </FontString>
+              <FontString name="WrapOffText" wordwrap="false">
+                <Size x="100" y="0"/>
+              </FontString>
+            </Layer></Layers>
+          </Frame>
+        </Ui>"#,
+    );
+    script
+        .run(
+            r#"
+        local fs = WrapText
+        fs:SetFont("Fonts\\FRIZQT__.TTF", 12)
+        fs:SetText("aaaa bbbb cccc")
+        assert(fs:GetNumLines() == 2 and not fs:IsTruncated())
+        fs:SetWordWrap(false)
+        assert(fs:CanWordWrap() == nil)
+        assert(fs:GetNumLines() == 1, fs:GetNumLines())
+        assert(fs:IsTruncated())
+        fs:SetText("aa")
+        assert(fs:GetNumLines() == 1 and not fs:IsTruncated())
+        fs:SetText("aaaa bbbb cccc")
+        fs:SetWordWrap(true)
+        assert(fs:GetNumLines() == 2 and not fs:IsTruncated())
+        fs:SetMaxLines(1)
+        assert(fs:IsTruncated(), "the line cap cuts a row")
+
+        local off = WrapOffText
+        assert(off:CanWordWrap() == nil)
+        off:SetFont("Fonts\\FRIZQT__.TTF", 12)
+        off:SetText("aaaa bbbb cccc")
+        assert(off:GetNumLines() == 1 and off:IsTruncated())
+    "#,
+        )
+        .unwrap();
+}
