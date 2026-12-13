@@ -1,4 +1,5 @@
-//! The layer's data catalogs (creatures, spells, profession links, the world map, icons),
+//! The layer's data catalogs (creatures, spells, profession links, the world map, the flight
+//! network, icons),
 //! read from the install off the main thread as the client starts, so the world entry's UI load
 //! does not wait on them: read there, they held its frame for about seven seconds, long enough
 //! for the desktop to ask whether the client still responds.
@@ -13,6 +14,9 @@ pub(super) struct Catalogs {
     pub(super) spells: Result<benilla_pfui::spell::Catalog, String>,
     pub(super) trade_links: Result<benilla_pfui::trade_link::Catalog, String>,
     pub(super) map_names: Result<benilla_pfui::maps::Names, String>,
+    pub(super) spell_lines: Result<benilla_pfui::spell::lines::Catalog, String>,
+    pub(super) item_types: Result<benilla_pfui::item_types::Catalog, String>,
+    pub(super) taxi: Result<benilla_pfui::taxi::Catalog, String>,
 }
 
 /// The read started by [`warm`]: still running, or its catalogs, kept for every later VM.
@@ -38,6 +42,12 @@ fn read(locale: &str) -> Catalogs {
         trade_links: benilla_pfui::trade_link::Catalog::read(&reader).map_err(|e| e.to_string()),
         map_names: benilla_pfui::maps::Names::read(&reader, locale)
             .map_err(|e| format!("pfUI map names: {e}")),
+        spell_lines: benilla_pfui::spell::lines::Catalog::read(&reader, locale)
+            .map_err(|e| format!("pfUI skill lines and talents: {e}")),
+        item_types: benilla_pfui::item_types::Catalog::read(&reader, locale)
+            .map_err(|e| format!("pfUI item classes: {e}")),
+        taxi: benilla_pfui::taxi::Catalog::read(&reader, locale)
+            .map_err(|e| format!("pfUI flight network: {e}")),
     };
     let _ = maps();
     let _ = super::icons::catalog();
@@ -111,6 +121,9 @@ mod tests {
             spells: Err(text.into()),
             trade_links: Err(text.into()),
             map_names: Err(text.into()),
+            spell_lines: Err(text.into()),
+            item_types: Err(text.into()),
+            taxi: Err(text.into()),
         }
     }
 

@@ -199,11 +199,11 @@ function methods.click(frame, button)
     end
   elseif verb == 'macro' then
     local body = text('macrotext')
-    if body ~= nil then actions.macro(body, false, unit)
+    if body ~= nil then actions.macro(body, false, unit, button)
     else
       local saved = text('macro')
       if saved == nil then return false end
-      return actions.macro(saved, true, unit) and true or false
+      return actions.macro(saved, true, unit, button) and true or false
     end
   elseif verb == 'stop' or verb == 'stopcasting' then SpellStopCasting()
   elseif verb == 'action' then

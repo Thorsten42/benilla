@@ -13,24 +13,43 @@
 //!
 //! Follows ClassicAPI's `unit/Interact.cpp`.
 // A soft interact pick that is a GameObject (a herb, a mailbox) is clicked too: the engine leg
-// uses it without selecting it.
-//
-// Deviation: ClassicAPI's "mouseover" and name search also reach game objects and corpses; here
-// they find units only.
+// uses it without selecting it. "mouseover" is whatever won the world pick (`0xb4e2c8`), a unit,
+// a game object or a corpse; the name search runs over all three (`TYPEMASK_OBJECT`), a game
+// object by its record's name and a corpse by its owner's.
 // Deviation: a loose call selects for a loose reason (`Target::Reason::SelectFor`), so a target the
 // player chose stays while the interaction runs; target reasons are FINAL.md E1's, and until then
 // the click selects as the plain right-click does.
 
 use mlua::{Lua, Value};
 
+use crate::script::live::LiveQuery;
 use crate::script::nameplate::{PlateAction, PlateClick};
-use crate::script::{Model, ScriptCall};
+use crate::script::{CorpsePlateQuery, Model, ObjectPlateQuery, ScriptCall};
+
+/// The guid the world pick published (`0xb4e2c8`): the nearer game object, else the unit or the
+/// corpse under the cursor.
+pub struct MouseoverObjectQuery;
+
+impl LiveQuery for MouseoverObjectQuery {
+    type Answer = Option<u64>;
+}
+
+/// The game objects and corpses in view, each with its squared distance from the player, for
+/// the name search's non-unit half.
+pub struct ObjectsInViewQuery;
+
+impl LiveQuery for ObjectsInViewQuery {
+    type Answer = Vec<(u64, f64)>;
+}
 
 /// The unit `token` names for an interaction, by ClassicAPI's rules.
 fn resolve(lua: &Lua, token: &str, exact: bool) -> Option<u64> {
     let lower = token.to_ascii_lowercase();
     if lower == "anyleftinteract" {
         return None;
+    }
+    if lower == "mouseover" {
+        return crate::script::live::ask(lua, &MouseoverObjectQuery).flatten();
     }
     if let Some(guid) = super::auras::unit_guid(lua, &lower) {
         return Some(guid);
@@ -42,26 +61,54 @@ fn resolve(lua: &Lua, token: &str, exact: bool) -> Option<u64> {
     nearest_named(lua, &lower, exact)
 }
 
-/// The nearest unit whose name starts with `name` (equals it with `exact`), without regard to
-/// case: by the reach map's distance, a unit with none last.
+/// The nearest object whose name starts with `name` (equals it with `exact`), without regard to
+/// case: a unit, a game object by its record's name, a corpse by its owner's; by distance, a unit
+/// with none last.
 fn nearest_named(lua: &Lua, name: &str, exact: bool) -> Option<u64> {
     // `FindGuidByName`: an empty name names nothing.
     if name.is_empty() {
         return None;
     }
-    let candidates: Vec<u64> = super::units::named_units(lua, |unit| {
-        let unit = unit.to_ascii_lowercase();
+    let matches = |candidate: &str| {
+        let candidate = candidate.to_ascii_lowercase();
         if exact {
-            unit == name
+            candidate == name
         } else {
-            unit.starts_with(name)
+            candidate.starts_with(name)
         }
-    });
-    let model = lua.app_data_ref::<Model>()?;
-    candidates.into_iter().min_by(|a, b| {
-        let d = |g: &u64| model.unit_reach.get(g).map_or(f64::INFINITY, |r| r.dist_sq);
-        d(a).total_cmp(&d(b))
-    })
+    };
+    let units: Vec<u64> = super::units::named_units(lua, |unit| matches(unit));
+    let mut best: Option<(u64, f64)> = {
+        let model = lua.app_data_ref::<Model>()?;
+        units
+            .into_iter()
+            .map(|g| {
+                let d = model
+                    .unit_reach
+                    .get(&g)
+                    .map_or(f64::INFINITY, |r| r.dist_sq);
+                (g, d)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let objects = crate::script::live::ask(lua, &ObjectsInViewQuery).unwrap_or_default();
+    for (guid, dist_sq) in objects {
+        if best.is_some_and(|(_, d)| d <= dist_sq) {
+            continue;
+        }
+        let object_name = crate::script::live::ask(lua, &ObjectPlateQuery(guid))
+            .flatten()
+            .map(|plate| plate.name)
+            .or_else(|| {
+                crate::script::live::ask(lua, &CorpsePlateQuery(guid))
+                    .flatten()
+                    .flatten()
+            });
+        if object_name.is_some_and(|n| !n.is_empty() && matches(&n)) {
+            best = Some((guid, dist_sq));
+        }
+    }
+    best.map(|(guid, _)| guid)
 }
 
 /// Click `guid` as the world's right button does; whether a unit was there to click.

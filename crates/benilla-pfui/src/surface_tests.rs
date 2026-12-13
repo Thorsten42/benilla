@@ -156,12 +156,23 @@ fn vm() -> UiScript {
     let spells = crate::spell::Catalog(Default::default());
     crate::creature::Catalog::default().install(lua).unwrap();
     spells.install(lua).unwrap();
+    crate::spell::lines::Catalog::default()
+        .install(lua, &spells)
+        .unwrap();
+    crate::item_types::Catalog::default().install(lua).unwrap();
     crate::trade_link::Catalog::default()
         .install(lua, &spells)
         .unwrap();
     crate::maps::Catalog::default().install(lua).unwrap();
     script
 }
+
+/// CVars the app registers in its own table (ClassicAPI's, its Turtle build only), each named in
+/// that file.
+const APP_CVARS: &[(&str, &str)] = &[(
+    "lastCharacterGuid",
+    "benilla-app/src/pfui/character_order.rs",
+)];
 
 /// Names the app installs from its own modules, which this crate cannot load, or installs only in
 /// its Turtle build (the DLL's `Turtle::Detected()` registrations): each is defined in that file.
@@ -324,6 +335,12 @@ fn every_registered_name_has_a_state() {
                 "global"
             };
             answered.insert(format!("{kind}\t{name}"));
+        }
+    }
+    for (name, file) in APP_CVARS {
+        let text = std::fs::read_to_string(crates.join(file)).unwrap();
+        if text.contains(&format!("\"{name}\"")) {
+            answered.insert(format!("cvar\t{name}"));
         }
     }
     let sources = layer_sources();

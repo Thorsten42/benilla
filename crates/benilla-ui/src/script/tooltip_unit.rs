@@ -263,12 +263,23 @@ fn render_subject(lua: &Lua, this: &Table, subject: Subject<'_>) -> mlua::Result
         (unit, viewer, req, model.unit_guids.player)
     };
     let player_level = crate::script::ReqRead::head(&req).level;
+    // The token the build binds: the one given, or on a rebuild of the unit shown, the one it had.
+    let token = match subject {
+        Subject::Token(token) => Some(token.to_string()),
+        Subject::Guid(guid) => {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            match model.arena.frame(h).map(|f| &f.kind_state) {
+                Some(KindState::Tooltip(t)) if t.unit_guid == Some(guid) => t.unit_token.clone(),
+                _ => None,
+            }
+        }
+    };
     clear(lua, h);
     let Some(u) = unit else {
         super::visibility::set_shown(lua, h, false);
         return Ok(false);
     };
-    set_subject(lua, h, u.guid, u.has_object);
+    set_subject(lua, h, u.guid, token, u.has_object);
     if let Some(bar) = seed_bar(lua, h, &u) {
         super::visibility::set_shown(lua, bar, true);
     }
@@ -406,11 +417,12 @@ fn keyed_line(lua: &Lua, this: &Table, key: &str, color: [f32; 4]) -> mlua::Resu
 /// status bar (`0x52a07f`-`0x52a0a8`) and the object manager holds the unit: the registration
 /// looks the object up and links nothing without it (`0x467e70` at `0x467e86`, `0x467e8f`), as
 /// for a party member its record alone shows.
-fn set_subject(lua: &Lua, h: FrameHandle, guid: u64, held: bool) {
+fn set_subject(lua: &Lua, h: FrameHandle, guid: u64, token: Option<String>, held: bool) {
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     if let Some(f) = model.arena.frame_mut(h) {
         if let KindState::Tooltip(t) = &mut f.kind_state {
             t.unit_guid = Some(guid);
+            t.unit_token = token;
         }
     }
     if held && super::tooltip::status_bar(&model, h).is_some() {
