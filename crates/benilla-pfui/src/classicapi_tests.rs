@@ -2038,6 +2038,45 @@ fn a_region_anchored_to_the_bar_texture_follows_the_fill() {
         .run(r#"bar:SetOrientation("VERTICAL") bar:SetValue(50)"#)
         .unwrap();
     assert_eq!(span(&mut script), "100 300 50 60");
+    // Reversed, the fill runs from the far edge; Center, from the middle (`statusbar/Fill.cpp`).
+    script
+        .run(r#"bar:SetOrientation("HORIZONTAL") bar:SetValue(25) bar:SetReverseFill(true)"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "250 300 50 70");
+    let coords = |script: &mut UiScript| {
+        script
+            .eval::<String>(
+                r#"local a,b,c,d,e,f,g,h = bar:GetStatusBarTexture():GetTexCoord()
+                   return string.format("%.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g", a,b,c,d,e,f,g,h)"#,
+            )
+            .unwrap()
+    };
+    assert_eq!(coords(&mut script), "0 0 0 1 0.25 0 0.25 1");
+    script
+        .run(r#"bar:SetReverseFill(false) bar:SetFillStyle("CENTER") bar:SetValue(50)"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "150 250 50 70");
+    assert_eq!(coords(&mut script), "0.25 0 0.25 1 0.75 0 0.75 1");
+    // Turned a quarter: the image's top runs along the fill.
+    script
+        .run(r#"bar:SetFillStyle(0) bar:SetRotatesTexture(true) bar:SetValue(100)"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "100 300 50 70");
+    assert_eq!(coords(&mut script), "0 1 1 1 0 0 1 0");
+    // The XML attributes set the same modes.
+    let doc = benilla_ui::framexml::parse(
+        r#"<Ui><StatusBar name="XmlFillBar" reverseFill="true" fillStyle="center"/></Ui>"#,
+    )
+    .unwrap();
+    benilla_ui::loader::load(&script, &doc, &|_| None);
+    assert_eq!(
+        script
+            .eval::<String>(
+                "return tostring(XmlFillBar:GetReverseFill()) .. ' ' .. XmlFillBar:GetFillStyle()"
+            )
+            .unwrap(),
+        "true 2"
+    );
 }
 
 /// ClassicAPI's bag sort, round by round against a server that swaps (merging stacks of one
