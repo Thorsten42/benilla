@@ -328,6 +328,9 @@ pub struct TooltipState {
     /// health watcher (`0x467e70`, registered at `0x52a0a8`) drives the bar; a `set_unit` push of
     /// that unit, under any token, re-drives it.
     pub unit_guid: Option<u64>,
+    /// The token the unit was shown under: `SetUnit`'s, or "mouseover" for the world's; a rebuild of
+    /// the unit shown keeps it, any clear drops it. ClassicAPI's `GameTooltip:GetUnit` reads it.
+    pub unit_token: Option<String>,
     /// The game object this tooltip shows (`+0x370`/`+0x374`, stored at `0x52aa8c`), which the lock
     /// key's record callback builds again (`0x52ad34`); every clear zeroes it (`0x5300b9`).
     pub object_guid: Option<u64>,
