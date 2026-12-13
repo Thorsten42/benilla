@@ -266,6 +266,10 @@ fn named_in(sources: &[String], event: &str) -> bool {
     sources.iter().any(|t| t.contains(&dq) || t.contains(&sq))
 }
 
+/// Table functions the DLL registers in the glue state alone (`GlueModuleAutoRegister` without
+/// a game twin), which the name list files as tables: checked in the glue VM.
+const GLUE_ONLY_TABLES: &[&str] = &["C_Glue.IsFirstLoadThisSession"];
+
 /// Every name ClassicAPI and Nampower register has a state, and the state is true: a built name
 /// answers in a freshly installed VM (glue functions in a glue VM; events are named by a layer
 /// source), a waiting or left-out one does not. Set `BENILLA_SURFACE_DUMP=<file>` to write what
@@ -298,14 +302,17 @@ fn every_registered_name_has_a_state() {
     }
 
     let nampower = cfg!(feature = "nampower");
+    let glue_only = |r: &Row| r.kind == "glue" || GLUE_ONLY_TABLES.contains(&r.name);
     let in_game: Vec<&Row> = rows
         .iter()
-        .filter(|r| !matches!(r.kind, "glue" | "event" | "np-event"))
+        .filter(|r| !glue_only(r) && !matches!(r.kind, "event" | "np-event"))
         .filter(|r| nampower || !r.kind.starts_with("np-"))
         .collect();
-    let glue: Vec<&Row> = rows.iter().filter(|r| r.kind == "glue").collect();
+    let glue: Vec<&Row> = rows.iter().filter(|r| glue_only(r)).collect();
     let mut answered = present(&vm(), &in_game);
-    answered.extend(present(&UiScript::new_glue().unwrap(), &glue));
+    let glue_vm = UiScript::new_glue().unwrap();
+    crate::install_glue(&glue_vm).unwrap();
+    answered.extend(present(&glue_vm, &glue));
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     for (name, file) in APP_INSTALLED {
         let text = std::fs::read_to_string(crates.join(file)).unwrap();
