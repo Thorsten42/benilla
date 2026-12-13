@@ -160,6 +160,12 @@ pub(super) fn set_bar_path_model(
 /// texture's coordinates ([`StatusBarState::take_fill`]), replacing any the texture held, so an
 /// addon's `SetTexCoord` on the bar lasts until the next range, value, orientation or texture.
 pub(super) fn update(model: &mut Model, h: crate::widget::FrameHandle) {
+    // A ClassicAPI client lays the fill out as 4.3.4 does, in place of the crop.
+    #[cfg(feature = "pfui")]
+    if model.classicapi_fill_rects {
+        super::pfui_host::bar_fill::update(model, h);
+        return;
+    }
     let Some(KindState::StatusBar(sb)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) else {
         return;
     };
@@ -167,14 +173,6 @@ pub(super) fn update(model: &mut Model, h: crate::widget::FrameHandle) {
         return;
     };
     model.region_data.entry(bar).or_default().tex_coords = Some(super::TexCoords::Rect(edges));
-    #[cfg(feature = "pfui")]
-    if model.classicapi_fill_rects {
-        let data = model.region_data.entry(bar).or_default();
-        if data.fill_cut != Some(edges) {
-            data.fill_cut = Some(edges);
-            model.invalidate_region(bar, true);
-        }
-    }
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
