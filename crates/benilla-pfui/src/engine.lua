@@ -1,8 +1,7 @@
 -- The functions the ClassicAPI DLL registers from its engine half, which its own Lua addon
 -- (!!!ClassicAPI, loaded from AddOns) and pfUI build on. Each one stands alone: it never calls a
 -- Lua global that addon redefines, or the two would call each other.
--- Follows ClassicAPI's `baselib/SecureCall.cpp`, `baselib/StringLib.cpp` (the split),
--- `time/TickTime.cpp`, `frame/MotionFocus.cpp` (`GetMouseFoci`), `classes/Info.cpp`,
+-- Follows ClassicAPI's `baselib/StringLib.cpp` (the split), `frame/MotionFocus.cpp` (`GetMouseFoci`), `classes/Info.cpp`,
 -- `frame/SourceLocation.cpp` (the exclude list), `ui/Color.cpp`, `item/Quality.cpp` (the
 -- constants), `screen/Info.cpp`, `cvar/Set.cpp`, `cvar/Info.cpp`, `cvar/Bool.cpp`,
 -- `bindings/ModifiedClick.cpp`, `texture/Atlas.cpp`, `texture/ColorTexture.cpp` and
@@ -11,51 +10,6 @@ local bridge = ...
 local error, type, xpcall, unpack, rawget = error, type, xpcall, unpack, rawget
 local strfind, strsub, strlen, gsub = string.find, string.sub, string.len, string.gsub
 local floor = math.floor
-
-local function pack(...) return arg end
-
--- An error goes to the error handler and the call returns nothing (`baselib/SecureCall.cpp`'s
--- `CallProtected`: a `pcall` with the client's handler). Nothing is checked first: calling a
--- value that is no function is an error like any other, reported the same way.
-local function report(message)
-  local handler = geterrorhandler()
-  if handler then handler(message) end
-  return message
-end
-
-local function protected(func, args)
-  local results = pack(xpcall(function() return func(unpack(args, 1, args.n)) end, report))
-  if results[1] then return unpack(results, 2, results.n) end
-end
-
--- A string names a global, read through the globals table's metamethods.
-function securecall(func, ...)
-  if type(func) == "string" then func = getfenv(0)[func] end
-  return protected(func, arg)
-end
-
-function securecallfunction(func, ...)
-  return protected(func, arg)
-end
-
--- `object[method](object, ...)`, the method read raw; a non-table object calls nil.
-function securecallmethod(object, method, ...)
-  local func = type(object) == "table" and rawget(object, method) or nil
-  local args = { n = arg.n + 1, object }
-  for i = 1, arg.n do args[i + 1] = arg[i] end
-  return protected(func, args)
-end
-
--- `func(key, value, ...)` for each entry; a non-table does nothing, and each error is reported
--- on its own.
-function secureexecuterange(tbl, func, ...)
-  if type(tbl) ~= "table" then return end
-  for key, value in pairs(tbl) do
-    local args = {key, value, n = arg.n + 2}
-    for i = 1, arg.n do args[i + 2] = arg[i] end
-    protected(func, args)
-  end
-end
 
 -- Addon code is never secure here, and this is a release client.
 function issecure() return nil end
@@ -105,10 +59,6 @@ function strsplittable(sep, str, pieces)
   return (split("strsplittable", sep, str, pieces))
 end
 
--- The time the current frame advanced: what this frame's OnUpdate scripts receive as elapsed,
--- the host's tick delta (`time/TickTime.cpp` reads the engine's frame-pass delta).
-local tickElapsed = bridge.tick_elapsed
-function GetTickTime() return tickElapsed() end
 
 function GetMouseFoci()
   local focus = GetMouseFocus()
@@ -181,7 +131,7 @@ end
 
 -- ClassicAPI's `C_CVar` getters and setter (`cvar/Set.cpp`, `cvar/Info.cpp`, `cvar/Bool.cpp`),
 -- each reading the registry itself. A number is a name too.
-local cvar, setCVar = bridge.cvar, SetCVar
+local cvar, setCVar, cvarDefault = bridge.cvar, SetCVar, GetCVarDefault
 local function isString(value) return type(value) == "string" or type(value) == "number" end
 C_CVar = {}
 -- The addon's `Compat.lua` sets these two to the globals; the layer standing alone does the same.
@@ -206,6 +156,30 @@ function C_CVar.DoesCVarExist(name)
   if not isString(name) then return false end
   return (select(2, cvar(tostring(name)))) ~= nil
 end
+-- The CVars ClassicAPI keeps per character (`CVar::Character::Register` across its modules).
+local characterCVars = {}
+for _, name in ipairs({
+  "backpackAutosortDisabled", "bankAutosortDisabled", "stopAutoAttackOnTargetChange",
+  "bagSlotFlags1", "bagSlotFlags2", "bagSlotFlags3", "bagSlotFlags4", "bankBagSlotFlags1",
+  "bankBagSlotFlags2", "bankBagSlotFlags3", "bankBagSlotFlags4", "bankBagSlotFlags5",
+  "bankBagSlotFlags6", "damageMeterEnabled", "damageMeterResetOnNewInstance",
+  "nameplateSelectedAlpha", "TargetEnemyAttacker", "TargetAutoEnemy", "TargetAutoFriend",
+}) do
+  characterCVars[string.lower(name)] = true
+end
+-- `GetCVarInfo(name)`: value, default, isStoredServerAccount (never), isStoredServerCharacter,
+-- isLockedFromUser and isSecure (never), isReadOnly; nil for no such CVar (`cvar/Info.cpp`).
+function C_CVar.GetCVarInfo(name)
+  if not isString(name) then error("Usage: C_CVar.GetCVarInfo(\"cvar\")", 0) end
+  name = tostring(name)
+  local value, readOnly = cvar(name)
+  if readOnly == nil then return nil end
+  local default = cvarDefault(name)
+  return value or "", type(default) == "string" and default or "", false,
+    characterCVars[string.lower(name)] == true, false, false, readOnly and true or false
+end
+-- `AreCVarsLoaded()`: the registry is up before any Lua state exists.
+function C_CVar.AreCVarsLoaded() return true end
 -- nil for an unknown name; true for "true" in any case, or text whose leading integer (after
 -- one optional sign) is not zero; false otherwise.
 function C_CVar.GetCVarBool(name)

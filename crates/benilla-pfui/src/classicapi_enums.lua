@@ -1,7 +1,6 @@
 -- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.25.5), with its values, in
 -- one place: the layer's modules and the ClassicAPI addon read these. Each line names the file that
 -- registers it. Loaded before any other chunk of the layer, which only adds tables of its own.
--- `Enum.Base64Variant` (`encoding/Base64.cpp`) waits for the variant argument it names (D1), and
 -- `Constants.MoneyFormattingConstants` is numbers.lua's.
 -- Follows ClassicAPI's `RegisterIntegerEnum` and `RegisterConstants` calls (`Game.cpp`).
 Enum = Enum or {}
@@ -33,6 +32,8 @@ local enums = {
     Keyring = -2, Bank = -1, Backpack = 0, Bag_1 = 1, Bag_2 = 2, Bag_3 = 3, Bag_4 = 4,
     BankBag_1 = 5, BankBag_2 = 6, BankBag_3 = 7, BankBag_4 = 8, BankBag_5 = 9, BankBag_6 = 10,
   },
+  -- encoding/Base64.cpp
+  Base64Variant = { Standard = 0, StandardUrlSafe = 1 },
   -- container/SlotFlags.cpp
   BagSlotFlags = {
     DisableAutoSort = 1, ClassEquipment = 2, ClassConsumables = 4, ClassProfessionGoods = 8,

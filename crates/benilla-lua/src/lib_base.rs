@@ -105,6 +105,9 @@ fn setmetatable(vm: &mut Vm, nargs: usize) -> R<usize> {
         V::Table(m) if nargs >= 2 => Some(m),
         _ => return Err(vm.arg_error(2, "nil or table expected")),
     };
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_METATABLE));
+    }
     if !vm.metafield(Value::Table(t), b"__metatable").is_nil() {
         return Err(vm.error_at(1, "cannot change a protected metatable"));
     }
@@ -306,6 +309,7 @@ fn address(v: Value) -> u32 {
         V::Table(r) => (1u32, r.0),
         V::Func(r) => (2, r.0),
         V::User(r) => (3, r.0),
+        V::Thread(r) => (4, r.0),
         V::Light(p) => return p as u32,
         _ => (0, 0),
     };
@@ -381,6 +385,11 @@ pub fn getn(vm: &mut Vm, t: crate::value::TableRef) -> usize {
 /// `luaL_setn` (`0x6f4ea0`): into `t.n`, as a number, when `checkint` takes the one there, else the
 /// remembered size; either keeps a negative size as given.
 pub fn setn(vm: &mut Vm, t: crate::value::TableRef, n: i32) {
+    // A frozen table keeps its size, so the element write that follows raises with nothing
+    // changed.
+    if vm.heap.table(t).frozen {
+        return;
+    }
     let key = Value::Str(vm.names.n);
     if checkint(vm, vm.heap.table(t).get(key)) >= 0 {
         vm.heap
@@ -430,6 +439,9 @@ fn rawset(vm: &mut Vm, nargs: usize) -> R<usize> {
     let t = vm.check_table(nargs, 1)?;
     let k = vm.check_any(nargs, 2)?;
     let v = vm.check_any(nargs, 3)?;
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_ASSIGN));
+    }
     if let Err(e) = vm.heap.table_mut(t).set(k, v) {
         return Err(vm.rt_error(e.message()));
     }

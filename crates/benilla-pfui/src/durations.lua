@@ -1,12 +1,12 @@
--- ClassicAPI's duration objects (`C_DurationUtil`), their text bindings, the numeric formatter
--- (`C_StringUtil.CreateNumericRuleFormatter`), timer status bars and eased fills, and the
+-- ClassicAPI's duration objects (`C_DurationUtil`), their text bindings (which format through the
+-- number formatters of `formatters.lua`), timer status bars and eased fills, and the
 -- `Unit*Duration`/`GetTotemDuration` getters. The chunk returns its per-frame pass, which the
 -- host runs after the frame's OnUpdate walk, beside C_Timer's: enabled bindings write their text,
 -- timer and easing bars move their fill. The fill a bar shows apart from its value is the
 -- engine's `set_display`.
--- Follows ClassicAPI's `text/NumericFormatter.cpp`, `duration/Object.cpp`,
--- `duration/TextBinding.cpp` and `statusbar/Display.cpp`.
-local tables, engine = ...
+-- Follows ClassicAPI's `duration/Object.cpp`, `duration/TextBinding.cpp` and
+-- `statusbar/Display.cpp`.
+local tables, engine, shared = ...
 local statusbar = tables.statusbar
 
 local function finite(n) return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge end
@@ -19,220 +19,10 @@ end
 local function strict(kind)
   return function() error("Attempt to modify a " .. kind, 0) end
 end
-
-
----------------------------------------------------------------------------------------------------
--- Numeric formatter
----------------------------------------------------------------------------------------------------
--- Follows ClassicAPI's `text/NumericFormatter.cpp` (3.80.2's): breakpoints kept largest threshold
--- first (a new one after every one with the same or a larger threshold); FormatNumber takes the
--- first with threshold <= value, else "%.14g"; its step snaps the value, min and max clamp it, and
--- each component divides by div > 0, takes fmod by mod > 0 and snaps by its own step.
-local NEAREST, UP, DOWN = 0, 1, 2
-local breakpointsOf = setmetatable({}, { __mode = "k" })
-local addressOf = setmetatable({}, { __mode = "k" })
-
--- `Snap`: r = fmod(x, step); Nearest adds a step when r >= step / 2, Up when r > 0, Down never,
--- and each takes r off, so a negative value moves toward zero.
-local function snap(x, step, rounding)
-  if not (step > 0) then return x end
-  local r = fmod(x, step)
-  if rounding == NEAREST then
-    if step * 0.5 <= r then return x - r + step end
-    return x - r
-  elseif rounding == UP then
-    if r > 0 then return x - r + step end
-    return x - r
-  elseif rounding == DOWN then
-    return x - r
-  end
-  return x
-end
-
 local function usageError(slot, usage) error("bad argument #" .. slot .. " to '?' (Usage: " .. usage .. ")", 0) end
-local function fieldError(slot, path, usage, notFinite)
-  error("bad argument #" .. slot .. " to '?' (Current Field: [" .. path .. "], "
-    .. (notFinite and "must be a finite number - " or "") .. "Usage: " .. usage .. ")", 0)
-end
--- t[key] as a finite number: nil when missing, false when wrong.
-local function readNumber(t, key)
-  local v = t[key]
-  if v == nil then return nil end
-  local n = tonumber(v)
-  if not n or not finite(n) then return false end
-  return n
-end
--- An Enum.NumericRuleFormatRounding value: truncated, 0 to 2; nil keeps the default.
-local function readRounding(t)
-  local v = t.rounding
-  if v == nil then return NEAREST end
-  local n = tonumber(v)
-  if not n then return false end
-  n = n >= 0 and math.floor(n) or math.ceil(n)
-  if n < 0 or n > DOWN then return false end
-  return n
-end
--- A breakpoint, or false with the failing field's path and whether it was a number's.
-local function readBreakpoint(t)
-  if type(t) ~= "table" then return false end
-  local bp = { components = {} }
-  local v = readNumber(t, "threshold")
-  if v == false then return false, "threshold", true end
-  if v == nil then return false, "threshold" end
-  bp.threshold = v
-  v = readNumber(t, "step")
-  if v == false then return false, "step", true end
-  bp.step = v or 0
-  v = readRounding(t)
-  if v == false then return false, "rounding" end
-  bp.rounding = v
-  for _, key in ipairs({ "min", "max" }) do
-    v = readNumber(t, key)
-    if v == false then return false, key, true end
-    bp[key] = v
-  end
-  local format = t.format
-  if type(format) ~= "string" and type(format) ~= "number" then return false, "format" end
-  format = tostring(format)
-  local nul = string.find(format, "%z")
-  bp.format = nul and string.sub(format, 1, nul - 1) or format
-  local list = t.components
-  if list ~= nil and type(list) ~= "table" then return false, "components" end
-  local i = 1
-  while list and list[i] ~= nil do
-    local c = list[i]
-    if type(c) ~= "table" then return false, "components" end
-    local entry = {}
-    for _, key in ipairs({ "div", "mod", "step" }) do
-      v = readNumber(c, key)
-      if v == false then return false, "components," .. key, true end
-      entry[key] = v or 0
-    end
-    v = readRounding(c)
-    if v == false then return false, "components,rounding" end
-    entry.rounding = v
-    table.insert(bp.components, entry)
-    i = i + 1
-  end
-  return bp
-end
--- After every breakpoint with the same or a larger threshold.
-local function insertSorted(list, bp)
-  local at = table.getn(list) + 1
-  for i, other in ipairs(list) do
-    if other.threshold < bp.threshold then at = i; break end
-  end
-  table.insert(list, at, bp)
-end
-
-local Formatter = {}
-local FormatterMeta = {
-  __index = Formatter,
-  __newindex = function(self, key, value)
-    if Formatter[key] ~= nil then error("Attempted to assign to read-only key " .. tostring(key), 0) end
-    rawset(self, key, value)
-  end,
-  __tostring = function(self) return "NumericRuleFormatter: " .. (addressOf[self] or "?") end,
-  __metatable = false,
-}
-local function newFormatter(list)
-  local formatter = {}
-  local _, _, address = string.find(tostring(formatter), "^table: (.*)$")
-  setmetatable(formatter, FormatterMeta)
-  breakpointsOf[formatter] = list or {}
-  addressOf[formatter] = address
-  return formatter
-end
-local function own(self, usage)
-  local list = breakpointsOf[self]
-  if not list then usageError(1, usage) end
-  return list
-end
-function Formatter:AddBreakpoint(bp)
-  local usage = "self:AddBreakpoint(breakpoint)"
-  local list = own(self, usage)
-  local read, path, notFinite = readBreakpoint(bp)
-  if not read then
-    if path then fieldError(3, path, usage, notFinite) end
-    usageError(2, usage)
-  end
-  insertSorted(list, read)
-end
-function Formatter:SetBreakpoints(bps)
-  local usage = "self:SetBreakpoints(breakpoints)"
-  local list = own(self, usage)
-  if type(bps) ~= "table" then usageError(2, usage) end
-  local new, i = {}, 1
-  while bps[i] ~= nil do
-    local read, path, notFinite = readBreakpoint(bps[i])
-    if not read then
-      if path then fieldError(4, path, usage, notFinite) end
-      usageError(3, usage)
-    end
-    insertSorted(new, read)
-    i = i + 1
-  end
-  for k = table.getn(list), 1, -1 do table.remove(list, k) end
-  for _, bp in ipairs(new) do table.insert(list, bp) end
-end
-function Formatter:ClearBreakpoints()
-  local list = own(self, "self:ClearBreakpoints()")
-  for i = table.getn(list), 1, -1 do table.remove(list, i) end
-end
-function Formatter:GetBreakpoints()
-  local out = {}
-  for i, bp in ipairs(own(self, "local breakpoints = self:GetBreakpoints()")) do
-    local copy = { threshold = bp.threshold, step = bp.step, rounding = bp.rounding, min = bp.min,
-      max = bp.max, format = bp.format, components = {} }
-    for j, c in ipairs(bp.components) do
-      copy.components[j] = { div = c.div, mod = c.mod, step = c.step, rounding = c.rounding }
-    end
-    out[i] = copy
-  end
-  return out
-end
--- The breakpoints, not the fields.
-function Formatter:Copy()
-  local list = {}
-  for i, bp in ipairs(own(self, "local copy = self:Copy()")) do list[i] = bp end
-  return newFormatter(list)
-end
--- The text for a finite value, or false and the format error.
-local function formatValue(list, n)
-  local chosen
-  for _, bp in ipairs(list) do
-    if bp.threshold <= n then chosen = bp; break end
-  end
-  if not chosen then return true, string.format("%.14g", n) end
-  local value = snap(n, chosen.step, chosen.rounding)
-  if chosen.min and not (chosen.min <= value) then value = chosen.min end
-  if chosen.max and not (value <= chosen.max) then value = chosen.max end
-  if table.getn(chosen.components) > 0 then
-    local values = {}
-    for i, c in ipairs(chosen.components) do
-      local v = value
-      if c.div > 0 then v = v / c.div end
-      if c.mod > 0 then v = fmod(v, c.mod) end
-      values[i] = snap(v, c.step, c.rounding)
-    end
-    return pcall(string.format, chosen.format, unpack(values))
-  end
-  return pcall(string.format, chosen.format, value)
-end
-function Formatter:FormatNumber(number)
-  local usage = "local formatted = self:FormatNumber(number)"
-  local list = own(self, usage)
-  local n = tonumber(number)
-  if n == nil then usageError(2, usage) end
-  if not finite(n) then error("bad argument #2 to '?' (must be a finite number - Usage: " .. usage .. ")", 0) end
-  local ok, text = formatValue(list, n)
-  if not ok then error("NumericFormatter:FormatNumber(): " .. tostring(text), 0) end
-  return text
-end
-
-C_StringUtil = C_StringUtil or {}
-function C_StringUtil.CreateNumericRuleFormatter() return newFormatter() end
-local function isFormatter(value) return type(value) == "table" and breakpointsOf[value] ~= nil end
+local addressOf = setmetatable({}, { __mode = "k" })
+-- Any of the number formatters (`formatters.lua`), and its text for a value.
+local isFormatter, formatValue = shared.isFormatter, shared.format
 
 ---------------------------------------------------------------------------------------------------
 -- Duration objects
@@ -431,7 +221,7 @@ local function formatWith(method, property)
     local s = self_(self, usage)
     if not isFormatter(formatter) then usageError(2, usage) end
     local m = modifierArg(modifier, 3, usage)
-    local ok, text = formatValue(breakpointsOf[formatter], sample(s, property, m))
+    local ok, text = formatValue(formatter, sample(s, property, m))
     if not ok then error("LuaDurationObject:" .. method .. "(): " .. tostring(text), 0) end
     return text
   end
@@ -520,7 +310,7 @@ local function formatted(b)
     if c and string.sub(b.textFormat, i, i + 1) == "{}" then
       local value = sample(d, c.property, b.modifier)
       if isPercent(c.property) then value = value * 100 end
-      local ok, text = formatValue(breakpointsOf[c.formatter], value)
+      local ok, text = formatValue(c.formatter, value)
       if not ok then return false, text end
       table.insert(out, text)
       next, i = next + 1, i + 2
