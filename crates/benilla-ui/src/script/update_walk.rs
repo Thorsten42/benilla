@@ -177,6 +177,11 @@ impl UiScript {
             KindUpdate::MessageFrame | KindUpdate::ScrollingMessageFrame => {
                 messageframe::update(&mut self.model_mut(), h, elapsed);
                 messageframe::fire_scroll_changes(&self.lua, h);
+                // A ClassicAPI client's display-refreshed callbacks, after the frame's update.
+                #[cfg(feature = "pfui")]
+                if kind == KindUpdate::ScrollingMessageFrame {
+                    super::pfui_host::message_history::run_refreshed(&self.lua, h);
+                }
             }
             // A marked range's recompute (`0x787152`), whose change fires `OnScrollRangeChanged`.
             KindUpdate::ScrollFrame => scrollframe::update(&self.lua, h),
