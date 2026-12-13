@@ -813,6 +813,35 @@ function tooltip:SetItemByID(itemID)
   if C_Item and C_Item.GetItemInventoryTypeByID then C_Item.GetItemInventoryTypeByID(itemID) end
   return self:SetHyperlink("item:" .. itemID .. ":0:0:0:0:0:0:0")
 end
+-- `GameTooltip:SetInventoryItemByID(itemID)`: the worn instance of the item (its enchant and
+-- suffix), the lowest of slots 1-19 that holds it, through `SetInventoryItem("player", slot)`;
+-- nothing when it is not worn.
+function tooltip:SetInventoryItemByID(itemID)
+  if type(self) ~= "table" or tonumber(itemID) == nil then
+    error("Usage: GameTooltip:SetInventoryItemByID(itemID)", 0)
+  end
+  itemID = tonumber(itemID)
+  itemID = itemID < 0 and math.ceil(itemID) or math.floor(itemID)
+  if itemID <= 0 then return end
+  for slot = 1, 19 do
+    local link = GetInventoryItemLink("player", slot)
+    local _, _, id = link and string.find(link, "item:(%d+)")
+    if tonumber(id) == itemID then return self:SetInventoryItem("player", slot) end
+  end
+end
+-- `GameTooltip:SetItemByGUID(itemGUID)`: the item object's own link (enchant and suffix) as a
+-- hyperlink tooltip; nothing for a GUID that names no item.
+-- Deviation: the GUID resolves as `C_Item`'s locations do, among the worn items and the bags (the
+-- bank's while the banker is open); the DLL finds any item object the client has loaded.
+function tooltip:SetItemByGUID(itemGUID)
+  if type(self) ~= "table" or type(itemGUID) ~= "string" then
+    error("Usage: GameTooltip:SetItemByGUID(itemGUID)", 0)
+  end
+  local ok, link = pcall(C_Item.GetItemLink, itemGUID)
+  local _, _, payload = ok and link and string.find(link, "|H(item:[^|]+)|h")
+  if not payload then return end
+  return self:SetHyperlink(payload)
+end
 
 -- Textures.
 -- `SetDesaturation(amount)` (`texture/Desaturation.cpp`): a number (not a numeric string);

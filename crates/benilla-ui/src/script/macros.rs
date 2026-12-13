@@ -13,7 +13,7 @@
 //! (`0x4e5a50`'s macro arm returns `[rec+0x564]`) is derived here from the pushed books
 //! ([`bind`]): inside a create or an edit, and when the app's pass asks.
 
-mod bind;
+pub(super) mod bind;
 #[cfg(test)]
 mod lua_tests;
 #[cfg(feature = "pfui")]
@@ -42,7 +42,7 @@ pub const MAX_MACRO_BODY: usize = 0x100;
 
 /// The bytes a body passes through first: `0x4f1550` copies it with `SStrCopy` size 0x400
 /// (`0x4f1556`) before it counts characters.
-const BODY_COPY_BYTES: usize = 0x3ff;
+pub(crate) const BODY_COPY_BYTES: usize = 0x3ff;
 
 /// Where the character scope's ids start, its counter's initial value (`0x807b90`, `0x4eff90`):
 /// the first id it hands out is one more. The account scope's start at 0 (`0x807b8c`).

@@ -25,8 +25,12 @@ pub mod auras;
 pub mod autocomplete;
 pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
+mod action_find;
+pub mod auction_house;
+pub(crate) mod binding_commands;
 mod bubbles;
 pub mod casts;
+mod character_order;
 pub mod chat_event;
 pub mod chat_name_colors;
 mod cursor;
@@ -47,12 +51,14 @@ pub(crate) mod guid_events;
 pub mod held_mouse;
 pub mod inline_texture;
 pub mod input_events;
-pub(crate) mod interact;
+pub mod interact;
 pub mod interrupts;
 pub mod item_ids;
 pub mod item_search;
 pub mod items;
 pub mod line_of_sight;
+pub mod macro_display;
+pub mod macro_run;
 pub mod macro_verbs;
 pub mod maps;
 mod merchant;
@@ -64,21 +70,28 @@ pub mod modifier_keys;
 pub mod monitors;
 pub(crate) mod mouse_button;
 pub mod mouse_pass;
+mod nearest;
 pub(crate) mod override_bindings;
 pub mod player_info;
 pub mod player_stats;
+pub mod player_status;
 pub mod professions;
 pub mod profile;
+mod pvp_flag;
 pub mod quests;
+mod recipes;
 pub mod registered;
+pub mod self_resurrect;
 pub mod session;
 mod sizes;
 pub mod social;
 pub mod soft_targets;
+pub mod sounds;
 pub mod source_location;
 pub mod spell_description;
 pub mod spell_effective;
 pub mod spell_icons;
+pub mod spell_state;
 mod talent_preview;
 pub mod target_item;
 pub mod text_metrics;
@@ -86,6 +99,7 @@ pub mod tiling;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
 pub mod unit_position;
+pub mod unit_readers;
 pub mod units;
 pub(crate) mod xml;
 
@@ -128,6 +142,8 @@ pub fn tracking(lua: &Lua) -> Option<(u32, Option<String>)> {
 pub fn install_glue(lua: &Lua) -> mlua::Result<()> {
     super::cvars::install_globals(lua)?;
     super::client::install_run_script(lua)?;
+    character_order::install(lua)?;
+    player_status::install_glue(lua)?;
     install_temp_cvars(lua)
 }
 
@@ -532,6 +548,16 @@ impl super::live::LiveQuery for PetSpellUsableQuery {
     type Answer = (bool, bool);
 }
 
+/// ClassicAPI's `IsUsableItem` (`item/Usable.cpp`): the action bar's item arm of the usable
+/// compute (`0x4e5050`) for item entry `.0` held `.1` times, `(usable, noMana)`; `(false, false)`
+/// with no player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemUsableQuery(pub u32, pub u32);
+
+impl super::live::LiveQuery for ItemUsableQuery {
+    type Answer = (bool, bool);
+}
+
 /// The pet's spellbook now, as [`player_book`] reads the player's.
 pub(crate) fn pet_book(lua: &Lua) -> super::PetBookState {
     super::live::ask(lua, &super::PetBookNow).unwrap_or_else(|| {
@@ -544,7 +570,7 @@ pub(crate) fn pet_book(lua: &Lua) -> super::PetBookState {
 
 /// The spell `text` names, `Name(Rank N)`, in the player's book and then the pet's, as
 /// `CastSpellByName` resolves it, against the books as they stand at the call.
-pub(crate) fn spell_named(lua: &Lua, text: &str) -> Option<super::NamedSpell> {
+pub fn spell_named(lua: &Lua, text: &str) -> Option<super::NamedSpell> {
     let book = super::live::ask(lua, &super::BookNow);
     let pet = super::live::ask(lua, &super::PetBookNow);
     let model = lua.app_data_ref::<super::Model>().expect("model");
@@ -769,6 +795,10 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     items::install(lua)?;
     cursor::install(lua)?;
     merchant::install(lua)?;
+    auction_house::install(lua)?;
+    recipes::install(lua)?;
+    macro_run::install(lua)?;
+    action_find::install(lua)?;
     addons::install(lua)?;
     bubbles::install(lua)?;
     descriptors::install(lua)?;
@@ -791,6 +821,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     held_mouse::install(lua)?;
     modifier_keys::install(lua)?;
     override_bindings::install(lua)?;
+    binding_commands::install(lua)?;
     area_loot::install(lua)?;
     soft_targets::install(lua);
     line_of_sight::install(lua)?;
@@ -802,6 +833,12 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     chat_event::install(lua)?;
     social::install(lua)?;
     units::install(lua)?;
+    unit_readers::install(lua)?;
+    pvp_flag::install(lua)?;
+    nearest::install(lua)?;
+    sounds::install(lua)?;
+    player_status::install(lua)?;
+    self_resurrect::install(lua)?;
     player_stats::install(lua)?;
     totems::install(lua)?;
     mirror_timers::install(lua)?;
