@@ -114,6 +114,15 @@ impl ItemSteps<'_, '_> {
                 debug!("ui_items: autostore {a:?} as {command:?}");
                 let _ = net.0.send(command);
             }
+            // The server reads the direction off the source: a bank position comes out, any
+            // other goes in.
+            ItemCall::BankStore { bag, slot } => {
+                let Some((bag, slot)) = wire_pos(bag, slot) else {
+                    debug!("ui_items: bank store ({bag}, {slot}) out of range — ignored");
+                    return;
+                };
+                let _ = net.0.send(ClientCommand::AutoStoreBankItem { bag, slot });
+            }
             // Paper first, then the target; eligibility is the server's, refused with an
             // `ERR_CANT_WRAP_*` reason.
             ItemCall::Wrap {

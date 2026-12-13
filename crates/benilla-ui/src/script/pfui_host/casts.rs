@@ -177,25 +177,75 @@ fn info(lua: &Lua, token: &str, channel: bool) -> mlua::Result<MultiValue> {
     Ok(MultiValue::from_vec(values))
 }
 
+/// The shown target of the unit argument 1 names (`ShownTargetForArg`): a string or a number,
+/// else `usage` is raised.
+fn shown_arg(lua: &Lua, unit: Value, usage: &str) -> mlua::Result<Option<u64>> {
+    let token = match unit {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(n) => n.to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(mlua::Error::runtime(usage)),
+    };
+    Ok(super::units::guid(lua, &token)?.and_then(|caster| shown_target(lua, caster)))
+}
+
+/// The unit target of `caster`'s cast while it runs (a channel with no end runs until cleared),
+/// shown only when the target or the caster is player-controlled (`UNIT_FIELD_FLAGS` `0x8`).
+fn shown_target(lua: &Lua, caster: u64) -> Option<u64> {
+    let now_ms = get_time_ms(lua);
+    let running = lua.app_data_ref::<Extras>().is_some_and(|extras| {
+        extras
+            .0
+            .get(&caster)
+            .is_some_and(|cast| (cast.channel && cast.end_ms == 0.0) || cast.end_ms > now_ms)
+    });
+    let target = lua
+        .app_data_ref::<Targets>()
+        .and_then(|targets| targets.0.get(&caster).copied())
+        .filter(|&target| running && target != 0)?;
+    (super::units::player_controlled(lua, target) || super::units::player_controlled(lua, caster))
+        .then_some(target)
+}
+
 pub fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Extras::default());
-    // `UnitSpellTargetName(unit)`: the name of the unit the unit's cast is aimed at; nil without
-    // a cast, without a unit target (self, ground, item) or with nobody to name.
+    // ClassicAPI's spell-target functions, one reader shared (`ShownTargetGuid`): the unit target
+    // of the unit's running cast, shown only when the target or the caster is player-controlled,
+    // so an NPC casting at another NPC shows none.
     lua.globals().set(
         "UnitSpellTargetName",
-        lua.create_function(|lua, unit: String| {
-            let Some(caster) = super::units::guid(lua, &unit)? else {
-                return Ok(None);
-            };
-            let casting = lua
-                .app_data_ref::<Extras>()
-                .is_some_and(|extras| extras.0.contains_key(&caster));
-            let target = lua
-                .app_data_ref::<Targets>()
-                .and_then(|targets| targets.0.get(&caster).copied());
-            Ok(target
-                .filter(|_| casting)
-                .and_then(|target| super::units::name_of(lua, target)))
+        lua.create_function(|lua, unit: Value| {
+            let target = shown_arg(
+                lua,
+                unit,
+                "Usage: local targetName = UnitSpellTargetName(unit)",
+            )?;
+            Ok(target.and_then(|target| super::units::name_of(lua, target)))
+        })?,
+    )?;
+    lua.globals().set(
+        "UnitShouldDisplaySpellTargetName",
+        lua.create_function(|lua, unit: Value| {
+            let usage = "Usage: local result = UnitShouldDisplaySpellTargetName(unit)";
+            Ok(shown_arg(lua, unit, usage)?.is_some())
+        })?,
+    )?;
+    lua.globals().set(
+        "UnitSpellTargetClass",
+        lua.create_function(|lua, unit: Value| {
+            let usage = "Usage: local classFilename = UnitSpellTargetClass(unit)";
+            // Deviation: the DLL falls back to the name cache's class for a player it does not
+            // hold; the layer reads the units it holds alone.
+            Ok(shown_arg(lua, unit, usage)?
+                .and_then(|target| super::units::class_file_of(lua, target)))
+        })?,
+    )?;
+    lua.globals().set(
+        "PlayerIsSpellTarget",
+        lua.create_function(|lua, unit: Value| {
+            let usage = "Usage: local result = PlayerIsSpellTarget(unit)";
+            let me = super::auras::unit_guid(lua, "player");
+            Ok(shown_arg(lua, unit, usage)?.is_some_and(|target| Some(target) == me))
         })?,
     )?;
     let api: Table = lua.globals().get("C_Spell")?;

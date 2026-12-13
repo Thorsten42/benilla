@@ -2,7 +2,7 @@
 //! `GetCurrentChatGUID`: the chat event whose handlers run now, with the arguments they got. An event raised inside another one's handlers is the current one
 //! until its own handlers are done.
 //!
-//! Follows ClassicAPI's `chat/EventArgs.cpp`.
+//! Follows ClassicAPI's `chat/EventArgs.cpp` and `chat/SystemMessage.cpp`.
 
 use crate::script::ScriptValue;
 use mlua::{Lua, MultiValue, Table, Value};
@@ -161,6 +161,29 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 _ => Ok(MultiValue::new()),
             }
+        })?,
+    )?;
+    // SendSystemMessage(msg): a local `CHAT_MSG_SYSTEM` line, as the engine's own system lines
+    // reach the chat frames (ClassicAPI's `chat/SystemMessage.cpp`).
+    globals.set(
+        "SendSystemMessage",
+        lua.create_function(|lua, message: Value| {
+            let text = match message {
+                Value::String(s) => s.to_string_lossy(),
+                Value::Integer(n) => n.to_string(),
+                Value::Number(n) => crate::script::binding_abi::lua_number_text(n),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "Usage: SendSystemMessage(\"message\")",
+                    ))
+                }
+            };
+            crate::script::tick::fire_event_into(
+                lua,
+                "CHAT_MSG_SYSTEM",
+                crate::script::tick::system_chat_args(text),
+            );
+            Ok(())
         })?,
     )
 }

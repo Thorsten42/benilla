@@ -774,6 +774,7 @@ pub(crate) fn snapshot(
         creature_type,
         race: race.map(|(n, _)| n.to_string()),
         race_file: race.map(|(_, f)| f.to_string()),
+        race_id: race.and(store.0.unit_race()).unwrap_or(0),
         class: class.map(|(n, _)| n.to_string()),
         class_file: class.map(|(_, f)| f.to_string()),
         // `UnitHasRelicSlot` (`0x519e50`): TYPEMASK_PLAYER first (`0x519e8d`), then the class
@@ -1121,6 +1122,11 @@ impl PvpSteps<'_> {
     /// `0x48d700`: the empty `CMSG_TOGGLE_PVP` (`0x48d736`).
     pub(crate) fn toggle(&self) {
         let _ = self.net.0.send(crate::net::ClientCommand::TogglePvp);
+    }
+
+    /// ClassicAPI's `SetPVP`: the opcode with its state byte.
+    pub(crate) fn set(&self, on: bool) {
+        let _ = self.net.0.send(crate::net::ClientCommand::SetPvp(on));
     }
 }
 
