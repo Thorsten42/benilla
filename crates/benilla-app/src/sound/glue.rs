@@ -126,6 +126,9 @@ fn open_stream(
     let (Some(assets), Some(mixer_ref)) = (assets, out.mixer.as_mut()) else {
         return None;
     };
+    if super::refused(file) {
+        return None;
+    }
     // Every file FMOD opens is a loose-flagged open (`0x7a8860`).
     let bytes = assets
         .read_file_or_loose(file)
