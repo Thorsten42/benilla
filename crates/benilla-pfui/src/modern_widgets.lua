@@ -406,11 +406,12 @@ function frame:GetClampRectInsets()
   return insets[1], insets[2], insets[3], insets[4]
 end
 -- `SetClipsChildren(clips)` (`frame/ClipChildren.cpp`): a value is required, read as a Lua
--- boolean.
--- Deviation: kept, not applied: children draw and take the mouse outside the frame (D7).
+-- boolean. A clipping frame's regions and every frame under it draw and take the mouse only
+-- inside its hit rect, intersected with each clipping ancestor's (the engine's clip).
 function frame:SetClipsChildren(...)
   required('Usage: self:SetClipsChildren(clipsChildren)', arg.n, arg[1])
   flags(self).clips = arg[1] and true or false
+  host.clips_children(self, flags(self).clips)
 end
 frame.DoesClipChildren = boolGetter("clips")
 -- `SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])`: SetMinResize, and SetMaxResize
@@ -529,8 +530,8 @@ function frame:DesaturateHierarchy(...)
 end
 -- Click and motion as two halves of 1.12's one mouse bit (`frame/MouseInput.cpp`): the bit is on
 -- while either half is; `EnableMouse` sets both; `IsMouseEnabled` is nil while one half is off. A
--- frame with clicks off lets every press through to the frame under it (`pfui_host::mouse_pass`).
--- Deviation: a frame with motion off still takes the hover while its clicks are on (D7).
+-- frame with clicks off lets every press through to the frame under it (`pfui_host::mouse_pass`);
+-- one with motion off is passed over by the hover walk (`pfui_host::motion_focus`).
 local function mouseBit(self, native) return native(self) and true or false end
 local isMouseEnabled = tables.frame.IsMouseEnabled
 local function clickEnabled(self)
@@ -546,11 +547,13 @@ local function halves(self, click, motion)
   own.clickOff = on and not click or nil
   own.motionOff = on and not motion or nil
   mouseHalves.setClickOff(self, own.clickOff and true or false)
+  mouseHalves.setMotionOff(self, own.motionOff and true or false)
 end
 wrapNative('EnableMouse', function(native)
   return function(self, ...)
     local own = flags(self)
     if own.clickOff then mouseHalves.setClickOff(self, false) end
+    if own.motionOff then mouseHalves.setMotionOff(self, false) end
     own.clickOff, own.motionOff = nil, nil
     return native(self, unpack(arg, 1, arg.n))
   end
@@ -571,13 +574,15 @@ end
 frame.EnableMouseMotion = frame.SetMouseMotionEnabled
 function frame:IsMouseClickEnabled() return clickEnabled(self) end
 function frame:IsMouseMotionEnabled() return motionEnabled(self) end
-function frame:IsMouseMotionFocus() return GetMouseFocus() == self end
 -- `SetPropagateMouseMotion(propagate)` / `SetPropagateMouseClicks(propagate)`
--- (`frame/MotionFocus.cpp`, `frame/MouseInput.cpp`): a value is required, read loosely.
--- Deviation: kept, not applied: the engine gives motion and a press to the top frame alone (D7).
+-- (`frame/MotionFocus.cpp`, `frame/MouseInput.cpp`): a value is required, read loosely. A frame
+-- that propagates motion takes the frames under the cursor below it into the hover
+-- (`pfui_host::motion_focus`; `IsMouseMotionFocus` is the engine's).
+-- Deviation: kept, not applied: a press goes to the top frame alone, whatever it propagates (D7).
 function frame:SetPropagateMouseMotion(...)
   required('Usage: self:SetPropagateMouseMotion(propagate)', arg.n, arg[1])
   flags(self).propagateMotion = looseFlag(arg.n, arg[1], false)
+  mouseHalves.setPropagatesMotion(self, flags(self).propagateMotion and true or false)
 end
 frame.CanPropagateMouseMotion = boolGetter("propagateMotion")
 function frame:SetPropagateMouseClicks(...)
@@ -749,17 +754,27 @@ function fontstring:SetTextToFit(...)
   self:SetWidth(self:GetStringWidth())
 end
 
--- Status bars (`statusbar/Fill.cpp`, `statusbar/BarTexture.cpp`).
+-- Status bars (`statusbar/Fill.cpp`, `statusbar/BarTexture.cpp`): the modes go to the engine,
+-- which lays the fill out from them (`pfui_host::bar_fill`).
+local function barMode(self)
+  local own = flags(self)
+  host.bar_fill(self, own.reverseFill and true or false, own.rotatesTexture and true or false,
+    own.fillStyle or 0)
+end
 -- `SetReverseFill([reverse])` / `SetRotatesTexture([rotates])`: flags read loosely, no argument
 -- clearing them.
--- Deviation: kept, not applied: the bar fills from its start edge with the image unturned (D7).
-statusbar.SetReverseFill = flagSetter("reverseFill", false)
+function statusbar:SetReverseFill(...)
+  flags(self).reverseFill = looseFlag(arg.n, arg[1], false)
+  barMode(self)
+end
 statusbar.GetReverseFill = boolGetter("reverseFill")
-statusbar.SetRotatesTexture = flagSetter("rotatesTexture", false)
+function statusbar:SetRotatesTexture(...)
+  flags(self).rotatesTexture = looseFlag(arg.n, arg[1], false)
+  barMode(self)
+end
 statusbar.GetRotatesTexture = boolGetter("rotatesTexture")
 -- `SetFillStyle(fillStyle)`: an integer from 0 to 3 or one of retail's names in any case;
 -- `GetFillStyle()` answers the number, 0 (Standard) by default.
--- Deviation: kept, not applied: every style fills as Standard (D7).
 local FILL_STYLES = {STANDARD = 0, STANDARD_NO_RANGE_FILL = 1, CENTER = 2, REVERSE = 3}
 function statusbar:SetFillStyle(style)
   local value
@@ -770,6 +785,7 @@ function statusbar:SetFillStyle(style)
   end
   if not value then error(string.format('Usage: %s:SetFillStyle(fillStyle)', displayName(self)), 0) end
   flags(self).fillStyle = value
+  barMode(self)
 end
 function statusbar:GetFillStyle() return flags(self).fillStyle or 0 end
 -- `SetColorFill(r, g, b [, a])`: the bar texture filled with a solid colour through the

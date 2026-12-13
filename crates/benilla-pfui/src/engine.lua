@@ -1,7 +1,7 @@
 -- The functions the ClassicAPI DLL registers from its engine half, which its own Lua addon
 -- (!!!ClassicAPI, loaded from AddOns) and pfUI build on. Each one stands alone: it never calls a
 -- Lua global that addon redefines, or the two would call each other.
--- Follows ClassicAPI's `baselib/StringLib.cpp` (the split), `frame/MotionFocus.cpp` (`GetMouseFoci`), `classes/Info.cpp`,
+-- Follows ClassicAPI's `baselib/StringLib.cpp` (the split), `classes/Info.cpp`,
 -- `frame/SourceLocation.cpp` (the exclude list), `ui/Color.cpp`, `item/Quality.cpp` (the
 -- constants), `screen/Info.cpp`, `cvar/Set.cpp`, `cvar/Info.cpp`, `cvar/Bool.cpp`,
 -- `bindings/ModifiedClick.cpp`, `texture/Atlas.cpp`, `texture/ColorTexture.cpp` and
@@ -60,10 +60,7 @@ function strsplittable(sep, str, pieces)
 end
 
 
-function GetMouseFoci()
-  local focus = GetMouseFocus()
-  return focus and {focus} or {}
-end
+-- `GetMouseFoci()` is the engine's (`pfui_host::motion_focus`).
 
 -- The class names of ChrClasses.dbc, by token; `isFemale` is accepted and ignored, as the 1.12
 -- table has one name per class.

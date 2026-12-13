@@ -66,6 +66,11 @@ impl UiScript {
         let mut out = Vec::with_capacity(list.len());
         // A scroll child's subtree clips to its ScrollFrames' rects, nested ones intersecting.
         let mut clips = DrawClips::new(&model, &list);
+        #[cfg(feature = "pfui")]
+        let mut children_clips: std::collections::HashMap<
+            crate::widget::FrameHandle,
+            Option<Option<crate::layout::Rect>>,
+        > = std::collections::HashMap::new();
         // Every texture quad's batch and texture, for the batches' End sort below.
         let mut batch_quads: Vec<layer_batch::BatchQuad> = Vec::new();
         for &order::DrawEntry {
@@ -82,6 +87,29 @@ impl UiScript {
             // Under a ScrollFrame with no rect the callback draws nothing (`0x787253`).
             let Some(clip) = clips.clip(scope) else {
                 continue;
+            };
+            // A ClassicAPI clipping frame's regions and every frame under it draw only inside its
+            // hit rect; a clip with an unresolved frame or no area draws nothing.
+            #[cfg(feature = "pfui")]
+            let clip = {
+                let owner = match target {
+                    ZTarget::Frame(fh) => Some(fh),
+                    ZTarget::Region(rh) => model.arena.region(rh).map(|r| r.owner),
+                };
+                let own = match owner {
+                    Some(o) if model.clipping_frames > 0 => *children_clips
+                        .entry(o)
+                        .or_insert_with(|| super::clip::children_clip(&model, o)),
+                    _ => Some(None),
+                };
+                let Some(own) = own else {
+                    continue;
+                };
+                let clip = super::clip::both(clip, own);
+                if clip.is_some_and(|c| c.right <= c.left || c.top <= c.bottom) {
+                    continue;
+                }
+                clip
             };
             // A region's texture, which ranks it in the batch sort.
             let mut region_tex = None;
@@ -273,7 +301,16 @@ impl UiScript {
                             .region_rect(rh)
                             .or_else(|| (!is_text).then(|| model.region_kept_rect(rh)).flatten());
                     }
-                    if !is_text && data.tex_coord_modifies_rect {
+                    // A ClassicAPI bar texture draws its fill rect, off 1.12's crop.
+                    #[cfg(feature = "pfui")]
+                    let cut = data.fill_cut.filter(|_| bar_fill);
+                    #[cfg(feature = "pfui")]
+                    if let Some(cut) = cut {
+                        rect = rect.map(|r| super::layout::cut_to_fill(r, cut));
+                    }
+                    #[cfg(not(feature = "pfui"))]
+                    let cut: Option<()> = None;
+                    if cut.is_none() && !is_text && data.tex_coord_modifies_rect {
                         rect = rect.map(|r| modified_rect(r, data.tex_coords));
                     }
                     // A pushed label's text moves by its offset, `x · scale + left`,
