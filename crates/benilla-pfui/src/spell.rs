@@ -6,7 +6,9 @@ use crate::creature::{localized, number, rows, string};
 use mlua::{IntoLua, Lua, MultiValue, Table, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
+pub(crate) mod getters;
 mod legacy;
+pub mod lines;
 #[path = "spell_runtime.rs"]
 pub mod runtime;
 mod states;
@@ -17,6 +19,9 @@ mod states;
 const INTERNAL_EFFECT_FIELDS: [&str; 3] = ["itemType", "triggerSpell", "mechanic"];
 /// Registry key of the function `engine_tail.lua`'s loss of control reads a spell through.
 pub const SPELL_CONTROL: &str = "benilla.pfui.spell_control";
+/// Registry key of the spell lockout getters `engine_tail.lua` defines for `C_Spell` and
+/// `C_SpellBook`, attached when the catalog makes those tables.
+pub const LOCKOUTS: &str = "benilla.pfui.spell_lockouts";
 /// `SPELL_EFFECT_LEARN_SPELL` and `SPELL_EFFECT_CREATE_ITEM`.
 const EFFECT_LEARN_SPELL: f64 = 36.0;
 const EFFECT_CREATE_ITEM: f64 = 24.0;
@@ -51,6 +56,36 @@ pub struct Spell {
     /// its target must be: `EquippedItemClass` (column 58), `EquippedItemSubClassMask` (59) and
     /// `EquippedItemInventoryTypeMask` (60).
     pub enchant_target: Option<benilla_ui::script::pfui_host::target_item::EnchantTarget>,
+    /// The columns the record getters read ([`getters`]).
+    pub record: Record,
+}
+
+/// `Spell.dbc` columns ClassicAPI's record getters read (`spell/AutoAttack.cpp`,
+/// `BaseCooldown.cpp`, `Level.cpp`, `Radius.cpp`, `Reactive.cpp`, `RecordFields.cpp`, `Info.cpp`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Record {
+    /// `AttributesEx` (column 7) and `AttributesEx2` (8).
+    pub attributes_ex: u32,
+    pub attributes_ex2: u32,
+    /// `InterruptFlags` (21).
+    pub interrupt_flags: u32,
+    /// `RecoveryTime` (19), `CategoryRecoveryTime` (20) and `StartRecoveryTime` (158), signed ms.
+    pub recovery: i32,
+    pub category_recovery: i32,
+    pub start_recovery: i32,
+    /// `CasterAuraState` (16) and `TargetAuraState` (17).
+    pub caster_aura_state: u32,
+    pub target_aura_state: u32,
+    /// `MaxLevel` (27), `BaseLevel` (28) and `SpellLevel` (29).
+    pub max_level: u32,
+    pub base_level: u32,
+    pub spell_level: u32,
+    /// `EffectImplicitTargetA` (82-84) and `EffectImplicitTargetB` (85-87).
+    pub targets_a: [u32; 3],
+    pub targets_b: [u32; 3],
+    /// The largest `SpellRadius.dbc` base radius of the effects' `EffectRadiusIndex` (88-90);
+    /// `None` when no effect names a row.
+    pub radius: Option<f32>,
 }
 
 /// The icon spell `id` shows (`DisplayIconPath`): the weapon's for Attack and an auto-repeat shot,
@@ -110,7 +145,7 @@ pub(crate) fn info_values(lua: &Lua, id: u32, spell: &Spell) -> InfoValues {
 /// `Spell::Arg::ResolveSpellID` (`spell/Arg.cpp`), which every `C_Spell` getter here but
 /// `DoesSpellExist` reads its argument with: an ID, a link or a name in either book; `None` for
 /// an answer below 1.
-fn resolved(lua: &Lua, input: &Value) -> mlua::Result<Option<u32>> {
+pub(crate) fn resolved(lua: &Lua, input: &Value) -> mlua::Result<Option<u32>> {
     let (id, _) = benilla_ui::script::pfui_host::units::spell_arg(lua, input)?;
     Ok(u32::try_from(id).ok().filter(|id| *id > 0))
 }
@@ -131,6 +166,13 @@ impl Catalog {
         let icons = rows(read, "SpellIcon", 2)?;
         let cast_times = rows(read, "SpellCastTimes", 4)?;
         let ranges = rows(read, "SpellRange", 22)?;
+        // Without it no spell has a radius; the rest of the catalog still reads.
+        let mut radii = BTreeMap::new();
+        if let Ok(rows) = crate::creature::rows_as_stored(read, "SpellRadius") {
+            for row in rows.records() {
+                radii.insert(number(row, 0)?, f32::from_bits(number(row, 1)?));
+            }
+        }
         let mut times = BTreeMap::new();
         for row in cast_times.records() {
             times.insert(number(row, 0)?, (number(row, 1)? as i32).max(0));
@@ -232,6 +274,28 @@ impl Catalog {
                     mechanic: number(row, 5)?,
                     prevention_type: number(row, 165)?,
                     enchant_target,
+                    record: Record {
+                        attributes_ex: number(row, 7)?,
+                        attributes_ex2: number(row, 8)?,
+                        interrupt_flags: number(row, 21)?,
+                        recovery: number(row, 19)? as i32,
+                        category_recovery: number(row, 20)? as i32,
+                        start_recovery: number(row, 158)? as i32,
+                        caster_aura_state: number(row, 16)?,
+                        target_aura_state: number(row, 17)?,
+                        max_level: number(row, 27)?,
+                        base_level: number(row, 28)?,
+                        spell_level: number(row, 29)?,
+                        targets_a: [number(row, 82)?, number(row, 83)?, number(row, 84)?],
+                        targets_b: [number(row, 85)?, number(row, 86)?, number(row, 87)?],
+                        // `MaxBaseRadius`: a row-less index is skipped; the largest base wins.
+                        radius: (88..91)
+                            .filter_map(|col| number(row, col).ok())
+                            .filter_map(|index| radii.get(&index).copied())
+                            .fold(None, |best: Option<f32>, r| {
+                                Some(best.map_or(r, |b| if r > b { r } else { b }))
+                            }),
+                    },
                 },
             );
         }
@@ -573,6 +637,8 @@ impl Catalog {
             })?,
         )?;
         lua.globals().set("C_Spell", api)?;
+        // The record getters join both tables once they stand.
+        getters::install(lua, records.clone())?;
         let r = records.clone();
         benilla_ui::script::pfui_host::auras::install_spell_cancel(lua, move |id| {
             r.contains_key(&id)
@@ -589,6 +655,15 @@ impl Catalog {
         lua.load(SPELL_ENGINE)
             .set_name("@benilla-pfui/spell_engine.lua")
             .exec()?;
+        // The spell lockout getters `engine_tail.lua` left for the tables made here.
+        if let Some(deferred) = lua.named_registry_value::<Option<Table>>(LOCKOUTS)? {
+            for (namespace, functions) in deferred.pairs::<String, Table>().flatten() {
+                let api: Table = lua.globals().get(namespace.as_str())?;
+                for (name, function) in functions.pairs::<String, Value>().flatten() {
+                    api.set(name, function)?;
+                }
+            }
+        }
         runtime::install(lua)
     }
 }

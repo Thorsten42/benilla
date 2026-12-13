@@ -9,7 +9,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_ui::script::live::LiveAsk;
-use benilla_ui::script::{StableQuery, StableView};
+use benilla_ui::script::{StableMasterQuery, StableQuery, StableView};
 
 use super::{snapshot, StableOpen, StableSlotPrices};
 use crate::names::NameCache;
@@ -82,6 +82,8 @@ impl crate::script_calls::live::LiveFamily for StableLive<'_, '_> {
             // A list landed whose `PET_STABLE_SHOW` has not fired: this moment reads the copy.
             self.open.as_deref().filter(|o| o.list == q.list)?;
             self.view()
+        }) || ask.answer(|_: &StableMasterQuery| {
+            Some(self.open.as_deref().is_some_and(|o| o.npc.is_some()))
         })
     }
 }

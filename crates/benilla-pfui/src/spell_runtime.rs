@@ -66,6 +66,25 @@ pub fn set_range_query(lua: &Lua, range: Option<RangeQuery>) {
     }
 }
 
+/// `Spell::Usable::Compute`: `(usable, noMana)` for spell `id`. A pet-book slot (`pet`) takes the
+/// pet's path (`ComputePet`), asked at the call; a spell the player's book lacks and the pet's
+/// holds does too; any other the player's verdict, which the feed holds for the known spells only.
+pub(super) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
+    if pet || benilla_ui::script::pfui_host::pet_book_spell(lua, id) {
+        return benilla_ui::script::live::ask(
+            lua,
+            &benilla_ui::script::pfui_host::PetSpellUsableQuery(id),
+        )
+        .unwrap_or((false, false));
+    }
+    lua.app_data_ref::<Runtime>()
+        .expect("spell runtime")
+        .usable
+        .get(&id)
+        .copied()
+        .unwrap_or((false, false))
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Runtime::default());
     let api: Table = lua.globals().get("C_Spell")?;
@@ -170,22 +189,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(id) = units::spell_identifier(lua, input)? else {
                 return Ok((false, false));
             };
-            // `Compute(id, 0)`: a spell the player knows takes the player's path; one in the
-            // pet's book alone the pet's (`ComputePet`), asked at the call.
-            if benilla_ui::script::pfui_host::pet_book_spell(lua, id) {
-                return Ok(benilla_ui::script::live::ask(
-                    lua,
-                    &benilla_ui::script::pfui_host::PetSpellUsableQuery(id),
-                )
-                .unwrap_or((false, false)));
-            }
-            Ok(lua
-                .app_data_ref::<Runtime>()
-                .expect("spell runtime")
-                .usable
-                .get(&id)
-                .copied()
-                .unwrap_or((false, false)))
+            Ok(usable(lua, id, false))
         })?,
     )?;
     api.set(

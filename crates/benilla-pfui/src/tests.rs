@@ -1394,6 +1394,9 @@ fn raw_fields_and_minion_queries_preserve_server_values() {
                 mount_display: 0,
                 sheath: 0,
                 stealthed: false,
+                stand_state: 0,
+                channel_spell: 0,
+                channel_object: 0,
                 auras,
                 applications,
             },
@@ -1955,6 +1958,9 @@ fn guid_registrations_take_their_units_events() {
                 mount_display: 0,
                 sheath: 0,
                 stealthed: false,
+                stand_state: 0,
+                channel_spell: 0,
+                channel_object: 0,
                 auras: Vec::new(),
                 applications: Vec::new(),
             },
@@ -3748,6 +3754,7 @@ fn legacy_spell_metadata_preserves_tuple_positions_and_resolves_both_books() {
                     mechanic: 0,
                     prevention_type: 0,
                     enchant_target: None,
+                    record: Default::default(),
                 },
             )
         })
@@ -3867,6 +3874,7 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
         mechanic: 0,
         prevention_type: 0,
         enchant_target: None,
+        record: Default::default(),
     };
     Catalog(std::collections::BTreeMap::from([
         (1, spell.clone()),
@@ -5322,6 +5330,7 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
         mechanic: 0,
         prevention_type: 0,
         enchant_target: None,
+        record: Default::default(),
     };
     Catalog(BTreeMap::from([
         (100, spell(78.0, 0.0)),
@@ -5364,6 +5373,9 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
                     mount_display,
                     sheath: 0,
                     stealthed: false,
+                    stand_state: 0,
+                    channel_spell: 0,
+                    channel_object: 0,
                     auras,
                     health: Some(10),
                     applications: vec![],
@@ -5385,6 +5397,9 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
                 mount_display: 0,
                 sheath: 0,
                 stealthed: true,
+                stand_state: 0,
+                channel_spell: 0,
+                channel_object: 0,
                 auras: vec![101, 103, 102],
                 health: Some(10),
                 applications: vec![],
@@ -5432,6 +5447,9 @@ fn mount_stealth_and_form_helpers_follow_live_descriptors_and_authorized_dbc_aur
                 mount_display: 0,
                 sheath: 0,
                 stealthed: false,
+                stand_state: 0,
+                channel_spell: 0,
+                channel_object: 0,
                 auras,
                 health: Some(10),
                 applications: vec![],
@@ -5467,6 +5485,9 @@ fn shapeshift_id_reads_player_descriptor_instead_of_stance_bar_index() {
                         mount_display: 0,
                         sheath: 0,
                         stealthed: false,
+                        stand_state: 0,
+                        channel_spell: 0,
+                        channel_object: 0,
                         form,
                         health: Some(10),
                         auras: vec![],
@@ -5479,6 +5500,9 @@ fn shapeshift_id_reads_player_descriptor_instead_of_stance_bar_index() {
                         mount_display: 0,
                         sheath: 0,
                         stealthed: false,
+                        stand_state: 0,
+                        channel_spell: 0,
+                        channel_object: 0,
                         form: 2,
                         health: Some(10),
                         auras: vec![],
@@ -5571,12 +5595,14 @@ fn frame_spell_and_macro_actions_capture_guid_without_changing_selection() {
             ScriptCall::PfuiClick(ClickAction::Macro {
                 input: "Named".into(),
                 named: true,
-                target: None
+                target: None,
+                button: Some("LeftButton".into()),
             }),
             ScriptCall::PfuiClick(ClickAction::Macro {
                 input: "/cast Heal".into(),
                 named: false,
-                target: Some(4)
+                target: Some(4),
+                button: Some("LeftButton".into()),
             }),
         ]
     );
@@ -5610,7 +5636,7 @@ fn click_macros_use_real_bodies_and_scope_lua_target_reads_even_on_error() {
     script.set_macros(MacroState::from_scopes(
         vec![MacroView {
             name: "Named".into(),
-            body: " /cast Heal\r\n\n/script second() ".into(),
+            body: " /cast Heal\r\n\n/script second() \n #showtooltip\n".into(),
             ..Default::default()
         }],
         Vec::new(),
@@ -5627,16 +5653,17 @@ fn click_macros_use_real_bodies_and_scope_lua_target_reads_even_on_error() {
     "#,
         )
         .unwrap();
-    attributes::run_macro(script.lua(), "Named", true, Some(4)).unwrap();
-    script.run("assert(#lines==2 and lines[1]=='/cast Heal' and lines[2]=='/script second()'); assert(UnitName('target')=='Original' and UnitGUID('targettarget')==nil)").unwrap();
-    attributes::run_macro(script.lua(), "1", true, Some(4)).unwrap();
+    attributes::run_macro(script.lua(), "Named", true, Some(4), None).unwrap();
+    // The runner sends each line from its first character on and skips a `#` line.
+    script.run("assert(#lines==2 and lines[1]=='/cast Heal' and lines[2]=='/script second() '); assert(UnitName('target')=='Original' and UnitGUID('targettarget')==nil)").unwrap();
+    attributes::run_macro(script.lua(), "1", true, Some(4), None).unwrap();
     script.run("assert(#lines==4)").unwrap();
-    attributes::run_macro(script.lua(), "Missing", true, Some(4)).unwrap();
+    attributes::run_macro(script.lua(), "Missing", true, Some(4), None).unwrap();
     // The DLL's verb runs the text itself; an addon's global RunMacro is never asked.
     script
         .run("assert(#lines==4); function RunMacro() error('not asked') end")
         .unwrap();
-    attributes::run_macro(script.lua(), "/say plain", false, Some(4)).unwrap();
+    attributes::run_macro(script.lua(), "/say plain", false, Some(4), None).unwrap();
     script
         .run("assert(#lines==5 and lines[5]=='/say plain' and UnitName('target')=='Original')")
         .unwrap();
