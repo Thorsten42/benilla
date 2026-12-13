@@ -18,6 +18,8 @@ use crate::layout::Len;
 use crate::script::{Outline, UiScript};
 use crate::status;
 
+#[cfg(feature = "pfui")]
+pub mod actor;
 mod backdrop;
 mod geometry;
 mod regions;
