@@ -591,9 +591,13 @@ function frame:SetPropagateMouseClicks(...)
 end
 frame.CanPropagateMouseClicks = boolGetter("propagateClicks")
 -- `SetPropagateKeyboardInput([propagate])` (`frame/KeyboardPropagation.cpp`): no argument clears
--- it.
--- Deviation: kept, not applied: a frame with a key script still takes every key (D7).
-frame.SetPropagateKeyboardInput = flagSetter("propagateKeys", false)
+-- it. The frame's key and char scripts run and the key walk goes on below it
+-- (`pfui_host::input_flags`).
+function frame:SetPropagateKeyboardInput(...)
+  local on = looseFlag(arg.n, arg[1], false)
+  flags(self).propagateKeys = on
+  host.propagates_keys(self, on and true or false)
+end
 frame.GetPropagateKeyboardInput = boolGetter("propagateKeys")
 -- `SetDontSavePosition([dontSave])` (`frame/DontSavePosition.cpp`): no argument sets it; the
 -- getter answers 1 or nil. The layout-cache writer skips a frame that has it (the host's).
@@ -609,32 +613,26 @@ function frame:GetDontSavePosition() if flags(self).dontSave then return 1 end e
 function button:SetEnabled(on)
   if on then self:Enable() else self:Disable() end
 end
--- `RegisterForMouse([button1, ...])` (`frame/MouseRegistration.cpp`): names a button button's
--- presses or releases ("LeftButtonDown", "AnyUp", any case); any other argument raises the usage
--- error.
--- Deviation: kept, not applied: the engine runs a button's mouse scripts for every button (D7).
-local MOUSE_BUTTONS = {leftbutton = true, rightbutton = true, middlebutton = true,
-  button4 = true, button5 = true}
-local function mouseName(name)
-  if type(name) ~= 'string' then return false end
-  name = string.lower(name)
-  if name == 'anydown' or name == 'anyup' then return true end
-  local _, _, down = string.find(name, '^(.+)down$')
-  if down and MOUSE_BUTTONS[down] then return true end
-  local _, _, up = string.find(name, '^(.+)up$')
-  return up ~= nil and MOUSE_BUTTONS[up] == true
-end
+-- `RegisterForMouse([button1, ...])` (`frame/MouseRegistration.cpp`): names a button's presses
+-- and releases ("LeftButtonDown", "Button3Up", "AnyUp", any case); each call replaces the last and
+-- no argument registers nothing. Any other argument raises the usage error. A press or release
+-- not registered skips the button's slot (`pfui_host::input_flags`).
 function button:RegisterForMouse(...)
   for i = 1, arg.n do
-    if not mouseName(arg[i]) then error('Usage: self:RegisterForMouse([button1, ...])', 0) end
+    if type(arg[i]) ~= 'string' or not host.mouse_name_mask(arg[i]) then
+      error('Usage: self:RegisterForMouse([button1, ...])', 0)
+    end
   end
-  flags(self).mouseButtons = {unpack(arg, 1, arg.n)}
+  host.register_for_mouse(self, unpack(arg, 1, arg.n))
 end
 -- `SetMotionScriptsWhileDisabled([enabled])` (`frame/MotionScriptsWhileDisabled.cpp`): no
--- argument clears it.
--- Deviation: kept, not applied: a disabled button's motion scripts follow the engine's own rule
--- (D7).
-button.SetMotionScriptsWhileDisabled = flagSetter("motionWhileDisabled", false)
+-- argument clears it. A disabled button runs its bare OnEnter and OnLeave
+-- (`pfui_host::input_flags`).
+function button:SetMotionScriptsWhileDisabled(...)
+  local on = looseFlag(arg.n, arg[1], false)
+  flags(self).motionWhileDisabled = on
+  host.motion_while_disabled(self, on and true or false)
+end
 button.GetMotionScriptsWhileDisabled = boolGetter("motionWhileDisabled")
 button.SetNormalFontObject = button.SetTextFontObject
 button.GetNormalFontObject = button.GetTextFontObject
@@ -715,10 +713,12 @@ end
 fontstring.GetUnboundedStringWidth = fontstring.GetStringWidth
 -- `GetStringHeight()`: the text's laid-out height, wrapped in its width and cut at its line cap.
 function fontstring:GetStringHeight() return textEngine.stringHeight(self) end
--- `IsTruncated()`: whether the drawn text was cut short.
--- Deviation: read from the measure, not from the drawn string: true when the laid-out text is
--- taller than the string's height; a cut by the line cap alone reads false (D7).
+-- `IsTruncated()`: whether the drawn text was cut short: the line cap or no-wrap cut rows off, or
+-- the laid-out text is taller than the string.
+-- Deviation: read from the measure, not from the drawn string; a row cut by `nonspacewrap` being
+-- off reads false (D7).
 function fontstring:IsTruncated()
+  if textEngine.numLines(self) < textEngine.uncappedLines(self) then return true end
   local height = self:GetHeight()
   return height ~= nil and height > 0 and textEngine.stringHeight(self) > height + 0.5
 end
@@ -738,15 +738,13 @@ function fontstring:GetLineHeight() return textEngine.lineHeight(self) end
 -- `GetFieldSize()`: the bytes of text the string holds, its XML `bytes` less the terminator's, or
 -- infinity when it names none.
 function fontstring:GetFieldSize() return textEngine.fieldSize(self) end
--- `SetWordWrap([wrap])` / `CanWordWrap()` (`fontstring/WordWrap.cpp`): nil or none is on; the
--- getter answers 1 or nil.
--- Deviation: kept, not applied: the text still wraps in its width (D7).
-function fontstring:SetWordWrap(wrap)
-  flags(self).noWordWrap = (wrap == false) or nil
+-- `SetWordWrap([wrap])` / `CanWordWrap()` (`fontstring/WordWrap.cpp`): none is on, nil off; the
+-- getter answers 1 or nil. Off, the text is cut to its first line (`pfui_host::text_metrics`).
+function fontstring:SetWordWrap(...)
+  textEngine.setWordWrap(self, looseFlag(arg.n, arg[1], true) and true or false)
 end
 function fontstring:CanWordWrap()
-  if flags(self).noWordWrap then return nil end
-  return 1
+  if textEngine.canWordWrap(self) then return 1 end
 end
 -- `SetTextToFit([text])`: SetText, then the width set to the unbounded width.
 function fontstring:SetTextToFit(...)
