@@ -248,6 +248,14 @@ pub(crate) struct Creatures {
 }
 
 impl Creatures {
+    /// A display's model file and its scale, which a model scene's actor reads (ClassicAPI's
+    /// `SetModelByCreatureDisplayID`); `None` for a display with no model row.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn display_model_file(&self, display_id: u32) -> Option<(String, f32)> {
+        let model = self.catalog.model(display_id)?;
+        Some((model.model_path, model.scale))
+    }
+
     /// The display row a unit's records come from (`0x60afb0`).
     pub(crate) fn records_row(&self, display_id: u32) -> Option<u32> {
         self.catalog.records_row(display_id)
@@ -1142,7 +1150,7 @@ fn update_display_models(
     }
 
     // A character pane's creature display, a plain creature too; a repeat is free.
-    for &display in pane_displays.iter().flat_map(|d| &d.0) {
+    for display in pane_displays.iter().flat_map(|d| d.all()) {
         actives.push((EntityKind::Unit, display));
     }
 
