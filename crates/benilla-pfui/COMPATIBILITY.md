@@ -55,11 +55,7 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not drawn: the frame draws at its plain alpha (D8).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): the engine's desaturation is on or off, so a partial amount draws fully grey (D8).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: a press goes to the top frame alone, whatever it propagates (D7).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: a frame with a key script still takes every key (D7).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: the engine runs a button's mouse scripts for every button (D7).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: a disabled button's motion scripts follow the engine's own rule (D7).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): read from the measure, not from the drawn string: true when the laid-out text is taller than the string's height; a cut by the line cap alone reads false (D7).
-- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: the text still wraps in its width (D7).
+- **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): read from the measure, not from the drawn string; a row cut by `nonspacewrap` being off reads false (D7).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not applied: the pane keeps its full-body camera (D9).
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): the GUID resolves as `C_Item`'s locations do, among the worn items and the bags (the bank's while the banker is open); the DLL finds any item object the client has loaded.
 - **pfui / modern_widgets** (`crates/benilla-pfui/src/modern_widgets.lua`): kept, not drawn: the texture draws unmasked (D8).
@@ -114,4 +110,5 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **ui / state_events** (`crates/benilla-ui/src/script/pfui_host/state_events.rs`): it rides the alerts' walk, so a recompute that finds no active player (`0x4c7f06`) raises neither; the DLL's co-hook raises it after that bail too. Every caller runs with the player held.
 - **ui / state_events** (`crates/benilla-ui/src/script/pfui_host/state_events.rs`): the DLL's window also covers the reputation chat line's handlers, which run first inside the same hook; here that line is written from the chat queue just before, outside it.
 - **ui / target_item** (`crates/benilla-ui/src/script/pfui_host/target_item.rs`): the inventory walk also skips an item whose object has bit 0 of `[item+0xe4]` set; the layer reads no such state of an item object, so no item is passed over for it.
+- **ui / text_metrics** (`crates/benilla-ui/src/script/pfui_host/text_metrics.rs`): a no-wrap string is cut as `maxLines` 1, so its one line is ellipsized where the reference's fit (`0x5c21c0`, which never reads that flag) finds room for more lines in a box taller than one line, or under a larger `maxLines`, and draws the first line unmarked; and a string with no width to wrap in keeps its hard line breaks, which the reference stops at.
 - **ui / unit_readers** (`crates/benilla-ui/src/script/pfui_host/unit_readers.rs`): the DLL tests the player's cast game object pointer, which benilla does not keep; the channel object being a ritual game object (`GAMEOBJECT_TYPE_SUMMONING_RITUAL`) is the same state, as fishing's bobber and mining's vein are no rituals.

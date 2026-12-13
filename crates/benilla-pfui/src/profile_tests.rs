@@ -431,7 +431,9 @@ fn a_font_string_keeps_its_word_wrap_flag() {
         assert(fs:CanWordWrap() == 1)
         fs:SetWordWrap(false); assert(fs:CanWordWrap() == nil)
         fs:SetWordWrap(); assert(fs:CanWordWrap() == 1)
-        fs:SetWordWrap(0); assert(fs:CanWordWrap() == 1)
+        fs:SetWordWrap(0); assert(fs:CanWordWrap() == nil)
+        fs:SetWordWrap(1); assert(fs:CanWordWrap() == 1)
+        fs:SetWordWrap(nil); assert(fs:CanWordWrap() == nil)
     "#,
         )
         .unwrap();

@@ -1690,7 +1690,7 @@ method	FONTSTRING/TEXTURE:SetPropagateMouseMotion	frame/RegionInput.cpp	built
 method	FONTSTRING/TEXTURE:SetRotation	texture/Transform.cpp	D8
 method	FONTSTRING/TEXTURE:SetScript	frame/RegionScripts.cpp	built
 method	FONTSTRING/TEXTURE:SetVertexOffset	texture/Transform.cpp	D8
-method	FONTSTRING:CanWordWrap	fontstring/WordWrap.cpp	D7:stored
+method	FONTSTRING:CanWordWrap	fontstring/WordWrap.cpp	built
 method	FONTSTRING:ClearAlphaGradient	fontstring/AlphaGradient.cpp	built
 method	FONTSTRING:GetAlphaGradient	fontstring/AlphaGradient.cpp	built
 method	FONTSTRING:GetFieldSize	fontstring/Metrics.cpp	built
@@ -1704,7 +1704,7 @@ method	FONTSTRING:IsTruncated	fontstring/Metrics.cpp	built
 method	FONTSTRING:SetAlphaGradient	fontstring/AlphaGradient.cpp	built
 method	FONTSTRING:SetMaxLines	fontstring/Metrics.cpp	built
 method	FONTSTRING:SetTextToFit	fontstring/Metrics.cpp	built
-method	FONTSTRING:SetWordWrap	fontstring/WordWrap.cpp	D7:stored
+method	FONTSTRING:SetWordWrap	fontstring/WordWrap.cpp	built
 method	FRAME/REGION:AllowAttributeChanges	frame/Protection.cpp	built
 method	FRAME/REGION:CanChangeAttribute	frame/Protection.cpp	built
 method	FRAME/REGION:CanChangeProtectedState	frame/Protection.cpp	built

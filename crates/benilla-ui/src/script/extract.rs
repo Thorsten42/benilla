@@ -338,6 +338,7 @@ impl UiScript {
                         let text_height = data.text_height(model.layout_units());
                         let font_height = data.font_height_script(model.layout_units());
                         let text_color = data.vertex_color_or_white();
+                        let line_cap = data.line_cap();
                         QuadContent::Text {
                             text: text_override.take().or_else(|| data.text.clone()),
                             // The slot's colour as `0x77f8c0` answers it: an empty one, or one
@@ -364,7 +365,7 @@ impl UiScript {
                                     if eb.text_region == Some(rh) && !eb.multi_line
                             ),
                             non_space_wrap: model.non_space_wrap_of(rh),
-                            max_lines: data.max_lines,
+                            max_lines: line_cap,
                             // A block of the SimpleHTML's last `SetText` (`0x78b011`).
                             link_owner: owner.filter(|o| {
                                 model
