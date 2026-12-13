@@ -100,6 +100,11 @@ fn content_kind(c: &QuadContent) -> &'static str {
         QuadContent::ColorValue { .. } => "colorvalue",
         QuadContent::Movie { .. } => "movie",
         QuadContent::Text { .. } => "text",
+        #[cfg(feature = "pfui")]
+        QuadContent::ModelScene { .. } => "modelscene",
+        #[cfg(not(feature = "pfui"))]
+        #[allow(unreachable_patterns)]
+        _ => "other",
     }
 }
 
@@ -310,6 +315,9 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
         | QuadContent::Movie { .. }
         | QuadContent::ColorWheel
         | QuadContent::ColorValue { .. } => true,
+        // One idempotent scene request.
+        #[cfg(feature = "pfui")]
+        QuadContent::ModelScene { .. } => true,
         // Region text only: a message line's link spans replace the whole set, and a line losing
         // its link would leave a stale rect while the tripwire's scratch stays empty.
         QuadContent::Text { .. } => matches!(eq.target, benilla_ui::order::ZTarget::Region(_)),
@@ -480,11 +488,19 @@ pub(super) fn tick_script(
             // behind a dead UI.
             booths.panes.0.clear();
             booths.character.reset(0);
+            #[cfg(feature = "pfui")]
+            if let Some(scenes) = booths.scenes.as_mut() {
+                scenes.reset(0);
+            }
             return;
         };
         let Ok(window) = window.single() else {
             booths.panes.0.clear();
             booths.character.reset(0);
+            #[cfg(feature = "pfui")]
+            if let Some(scenes) = booths.scenes.as_mut() {
+                scenes.reset(0);
+            }
             return;
         };
         // The interface's screen: the window's, or 4:3 and stretched across it
@@ -1065,6 +1081,10 @@ pub(super) fn paint_script(
         // clearing them would put the character panes' cameras to sleep.
         booths.panes.0.clear();
         booths.character.reset(script.session());
+        #[cfg(feature = "pfui")]
+        if let Some(scenes) = booths.scenes.as_mut() {
+            scenes.reset(script.session());
+        }
         let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
         for eq in extracted {
             convert_entry(
@@ -1725,6 +1745,35 @@ fn convert_plain(
                 turn_glyphs(&mut out[first..], turn);
             }
         }
+        // A ClassicAPI `ModelScene` draws its actors in a booth of its own
+        // (`crate::portrait::scenes`), which composites at this frame's rank.
+        #[cfg(feature = "pfui")]
+        QuadContent::ModelScene { handle } => {
+            let dpi = booths.tiles.dpi.max(0.01);
+            if let (true, Some(scenes)) = (
+                rect.width() > 0.0 && rect.height() > 0.0,
+                booths.scenes.as_mut(),
+            ) {
+                scenes.insert(
+                    handle,
+                    crate::portrait::SceneRequest {
+                        rect,
+                        z_key: eq.z,
+                        clip,
+                        size_px: UVec2::new(
+                            (rect.width() * dpi).round().max(1.0) as u32,
+                            (rect.height() * dpi).round().max(1.0) as u32,
+                        ),
+                        // The insets are in the frame's own units.
+                        ui_px: eq.scale * s,
+                    },
+                );
+            }
+        }
+        // Cargo may unify the UI extension into a client that did not enable its plugin.
+        #[cfg(not(feature = "pfui"))]
+        #[allow(unreachable_patterns)]
+        _ => {}
     }
 }
 

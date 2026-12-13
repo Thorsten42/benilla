@@ -823,13 +823,6 @@ function statusbar:GetStatusBarDesaturation()
   return bar and bar:GetDesaturation() or 0
 end
 function statusbar:IsStatusBarDesaturated() return self:GetStatusBarDesaturation() > 0 end
--- `PlayerModel:SetPortraitZoom(zoom)` (`model/Camera.cpp`): a number, 0 the full-body camera, 1
--- the portrait camera.
--- Deviation: kept, not applied: the pane keeps its full-body camera (D9).
-function model:SetPortraitZoom(zoom)
-  if tonumber(zoom) == nil then error('Usage: SetPortraitZoom(zoom)', 0) end
-  flags(self).portraitZoom = tonumber(zoom)
-end
 
 -- `GameTooltip:SetItemByID(itemID)` (`item/Tooltip.cpp`): the item's hyperlink tooltip, the record
 -- asked for first when it is not cached (its landing signals GET_ITEM_INFO_RECEIVED); an ID that
