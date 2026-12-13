@@ -768,8 +768,10 @@ impl UiScript {
                     max_lines: 0,
                     // Only the scrolling class gives its lines link buttons (`0x788ce7`).
                     link_owner: reverse.then_some(fh),
+                    rotation: None,
                 },
                 scale: paint.scale,
+                fade: None,
             });
         }
         if reverse {
