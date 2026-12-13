@@ -57,6 +57,9 @@ fn rawgeti(vm: &Vm, t: TableRef, i: i64) -> Value {
 }
 
 fn rawseti(vm: &mut Vm, t: TableRef, i: i64, v: Value) -> R<()> {
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_ASSIGN));
+    }
     let tab = vm.heap.table_mut(t);
     // The array part inline, as `get_int` reads it; `k` below 1 wraps past its length.
     let k = i as i32;
