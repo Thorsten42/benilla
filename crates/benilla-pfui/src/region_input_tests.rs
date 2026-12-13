@@ -221,3 +221,121 @@ fn a_regions_xml_scripts_load_and_turn_its_input_on() {
         )
         .unwrap();
 }
+
+/// ClassicAPI's `SetClipsChildren` (`frame/ClipChildren.cpp`): a child half outside a clipping
+/// frame takes the hover only inside it, and its quads carry the frame's rect as their clip.
+#[test]
+fn a_clipping_frame_clips_its_childrens_draw_and_mouse() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Clip = CreateFrame("Frame", "Clip")
+        Clip:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        Clip:SetWidth(100); Clip:SetHeight(100)
+        Kid = CreateFrame("Button", "Kid", Clip)
+        Kid:SetPoint("BOTTOMLEFT", Clip, "BOTTOMLEFT", 50, 50)
+        Kid:SetWidth(100); Kid:SetHeight(100)
+        KidTex = Kid:CreateTexture(nil, "ARTWORK")
+        KidTex:SetAllPoints(Kid)
+        KidTex:SetTexture(1, 1, 1)
+        Log = {}
+        Kid:SetScript("OnEnter", function() table.insert(Log, "enter") end)
+        Kid:SetScript("OnLeave", function() table.insert(Log, "leave") end)
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    script.mouse_move(220.0, 170.0);
+    assert_eq!(
+        log(&script),
+        "enter",
+        "unclipped, the overhang takes the hover"
+    );
+    script.run("Clip:SetClipsChildren(true)").unwrap();
+    script.resolve();
+    script.mouse_move(225.0, 175.0);
+    assert_eq!(log(&script), "leave");
+    script.mouse_move(170.0, 170.0);
+    assert_eq!(log(&script), "enter");
+    script.mouse_move(200.0, 170.0);
+    assert_eq!(log(&script), "", "the clip's edge is inside");
+    let tex = script
+        .extract()
+        .into_iter()
+        .find(|q| {
+            matches!(q.content, benilla_ui::script::QuadContent::Texture { .. })
+                && q.rect.is_some_and(|r| (r.left - 150.0).abs() < 0.01)
+        })
+        .expect("the child's texture draws");
+    let clip = tex.clip.expect("clipped");
+    for (got, want) in [
+        (clip.left, 100.0),
+        (clip.bottom, 100.0),
+        (clip.right, 200.0),
+        (clip.top, 200.0),
+    ] {
+        assert!((got - want).abs() < 0.01, "clip {clip:?}");
+    }
+    script.run("Clip:SetClipsChildren(false)").unwrap();
+    script.resolve();
+    script.mouse_move(225.0, 175.0);
+    assert_eq!(log(&script), "", "still on the child, now unclipped");
+}
+
+/// ClassicAPI's motion focus list (`frame/MotionFocus.cpp`): a frame that propagates motion takes
+/// the frame under it into the hover; a frame that stays in the list gets no second enter; a frame
+/// with motion off is passed over by the hover but keeps its clicks.
+#[test]
+fn motion_propagates_to_the_frame_below_and_motion_off_passes_the_hover() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        local function frame(name, parent, x, y, w)
+          local f = CreateFrame("Frame", name, parent)
+          f:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", x, y)
+          f:SetWidth(w); f:SetHeight(w)
+          f:EnableMouse(true)
+          f:SetScript("OnEnter", function() table.insert(Log, name .. " enter") end)
+          f:SetScript("OnLeave", function() table.insert(Log, name .. " leave") end)
+          f:SetScript("OnMouseDown", function() table.insert(Log, name .. " down") end)
+          return f
+        end
+        Below = frame("Below", nil, 100, 100, 200)
+        Above = frame("Above", Below, 150, 150, 50)
+        Above:SetFrameLevel(Below:GetFrameLevel() + 2)
+        Above:SetPropagateMouseMotion(true)
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    script.mouse_move(170.0, 170.0);
+    assert_eq!(log(&script), "Above enter,Below enter");
+    assert_eq!(
+        script
+            .eval::<String>(
+                "local f = GetMouseFoci() return #f .. ' ' .. f[1]:GetName() .. ' ' .. f[2]:GetName() .. ' ' .. tostring(Below:IsMouseMotionFocus())"
+            )
+            .unwrap(),
+        "2 Above Below true"
+    );
+    script.mouse_move(120.0, 120.0);
+    assert_eq!(log(&script), "Above leave", "Below stays in the list");
+    script.mouse_move(170.0, 170.0);
+    assert_eq!(log(&script), "Above enter");
+    script.mouse_move(400.0, 400.0);
+    assert_eq!(log(&script), "Above leave,Below leave");
+    script
+        .run("Above:SetPropagateMouseMotion(false) Above:SetMouseMotionEnabled(false)")
+        .unwrap();
+    script.mouse_move(170.0, 170.0);
+    assert_eq!(
+        log(&script),
+        "Below enter",
+        "motion off: the hover passes Above"
+    );
+    script.mouse_button(170.0, 170.0, "LeftButton", true);
+    assert_eq!(log(&script), "Above down", "its clicks stay on");
+}

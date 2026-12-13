@@ -27,6 +27,7 @@ pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 mod action_find;
 pub mod auction_house;
+pub mod bar_fill;
 pub(crate) mod binding_commands;
 mod bubbles;
 pub mod casts;
@@ -71,6 +72,7 @@ mod model_display;
 mod model_keep;
 pub mod modifier_keys;
 pub mod monitors;
+pub(crate) mod motion_focus;
 pub(crate) mod mouse_button;
 pub mod mouse_pass;
 mod nearest;
@@ -658,6 +660,25 @@ pub fn set_dont_save_position(lua: &Lua, frame: &Table, on: bool) -> mlua::Resul
     } else {
         model.dont_save_position.remove(&h);
     }
+    Ok(())
+}
+
+/// `SetClipsChildren(clips)` (`frame/ClipChildren.cpp`): the flag the draw and the hit test read
+/// ([`super::clip::children_clip`]); the pointer looks for its focus again.
+pub fn set_clips_children(lua: &Lua, frame: &Table, on: bool) -> mlua::Result<()> {
+    let h = super::object::frame_handle_of(lua, frame)?;
+    let mut model = lua.app_data_mut::<super::Model>().expect("model");
+    let Some(f) = model.arena.frame_mut(h) else {
+        return Ok(());
+    };
+    if f.clips_children == on {
+        return Ok(());
+    }
+    f.clips_children = on;
+    if on {
+        model.clipping_frames += 1;
+    }
+    model.hover_repick = true;
     Ok(())
 }
 

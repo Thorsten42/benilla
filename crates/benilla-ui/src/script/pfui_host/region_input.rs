@@ -271,6 +271,20 @@ fn prune(lua: &Lua) {
     }
 }
 
+/// The regions in the motion focus, top first, as their wrappers (`GetMouseFoci`).
+pub(crate) fn focus_wrappers(lua: &Lua) -> mlua::Result<Vec<Table>> {
+    let focus = lua
+        .app_data_ref::<Regions>()
+        .map(|r| r.focus.clone())
+        .unwrap_or_default();
+    let mut out = Vec::with_capacity(focus.len());
+    for rh in focus {
+        let id = lua.app_data_mut::<Model>().expect("model").region_id(rh);
+        out.push(crate::script::region::region_wrapper(lua, id)?);
+    }
+    Ok(out)
+}
+
 // ---- Hit test and order ------------------------------------------------------------------------
 
 /// The draw order key, higher on top: strata, level, 0 for a frame or the draw layer + 1 for a

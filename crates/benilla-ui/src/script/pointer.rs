@@ -231,6 +231,10 @@ impl UiScript {
         // A drag-active EditBox extends its selection on every move (`0x77a860`).
         editbox::drag_update(&self.lua, x, y);
         let (new_handle, minimap_missed) = self.hover_walk(x, y);
+        // ClassicAPI's motion focus: a frame with motion off is passed over, and a frame that
+        // propagates motion takes the frames under it into the hover.
+        #[cfg(feature = "pfui")]
+        let (new_handle, below) = self.motion_walk(x, y, new_handle);
         // ClassicAPI's region input: the regions above the frame join the motion focus, and one
         // that does not propagate motion keeps the frame from the hover.
         #[cfg(feature = "pfui")]
@@ -240,6 +244,13 @@ impl UiScript {
         if minimap_missed {
             super::mouseover::minimap_probe_miss(&self.lua);
         }
+        #[cfg(feature = "pfui")]
+        let below_leaves: Vec<(FrameHandle, Option<u32>)>;
+        #[cfg(feature = "pfui")]
+        let below_enters: Vec<(FrameHandle, u32)>;
+        // Whether the old first frame stays in the list, and the new first was in it.
+        #[cfg(feature = "pfui")]
+        let first_stays: (bool, bool);
         #[allow(clippy::type_complexity)]
         let (leave, drag_start, enter_id, slider_change, color_change): (
             Option<(FrameHandle, Option<u32>)>,
@@ -256,6 +267,40 @@ impl UiScript {
             let color_change = super::colorselect::drag_move(&mut model, x, y);
             let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and(new_handle);
+            // The list's frames below the first leave and enter around the first's own notifies;
+            // a frame that stays in the list gets neither.
+            #[cfg(feature = "pfui")]
+            let list = super::pfui_host::motion_focus::change(
+                &self.lua,
+                model.mouseover.filter(|&h| model.arena.frame(h).is_some()),
+                new_handle,
+                below,
+            );
+            #[cfg(feature = "pfui")]
+            {
+                let old = model.mouseover;
+                let notify = |h: FrameHandle| {
+                    button::hover_notify_runs(&model, Some(h))
+                        .then(|| model.frame_to_id.get(&h).copied())
+                        .flatten()
+                };
+                below_leaves = list
+                    .leaves
+                    .iter()
+                    .filter(|&&h| Some(h) != old)
+                    .map(|&h| (h, notify(h)))
+                    .collect();
+                below_enters = list
+                    .enters
+                    .iter()
+                    .filter(|&&h| Some(h) != new_handle)
+                    .filter_map(|&h| notify(h).map(|id| (h, id)))
+                    .collect();
+                first_stays = (
+                    old.is_some_and(|o| !list.leaves.contains(&o)),
+                    new_handle.is_some_and(|n| !list.enters.contains(&n)),
+                );
+            }
             if new_handle == model.mouseover {
                 (None, drag_start, None, slider_change, color_change)
             } else {
@@ -303,7 +348,16 @@ impl UiScript {
         }
         // The old frame's leave, its class's engine half included ([`super::mouseover::leave`]),
         // runs before the new frame's enter (`0x766229`, then `0x766239`).
+        #[cfg(feature = "pfui")]
+        let (leave, enter_id) = (
+            leave.filter(|_| !first_stays.0),
+            enter_id.filter(|_| !first_stays.1),
+        );
         if let Some((h, script)) = leave {
+            super::mouseover::leave(&self.lua, h, script);
+        }
+        #[cfg(feature = "pfui")]
+        for (h, script) in below_leaves {
             super::mouseover::leave(&self.lua, h, script);
         }
         // A Button's enter reads its state as it runs (`0x779490`), after what the leave did to it.
@@ -312,7 +366,31 @@ impl UiScript {
         if let (Some(nid), Some(h)) = (enter_id, new_handle) {
             super::mouseover::enter(&self.lua, h, nid);
         }
+        #[cfg(feature = "pfui")]
+        for (h, id) in below_enters {
+            super::mouseover::enter(&self.lua, h, id);
+        }
         new_id
+    }
+
+    /// ClassicAPI's motion walk over the engine's pick `first` ([`super::pfui_host::motion_focus`]):
+    /// the first frame taking motion and the frames under it while each propagates.
+    #[cfg(feature = "pfui")]
+    fn motion_walk(
+        &self,
+        x: f32,
+        y: f32,
+        first: Option<FrameHandle>,
+    ) -> (Option<FrameHandle>, Vec<FrameHandle>) {
+        let model = self.model_ref();
+        let sorted = order::pick_order(&model.arena);
+        let probe = order::probe_order(&sorted).filter(|&fh| {
+            model.arena.is_mouse_enabled(fh)
+                && !model.nameplates.vetoes(fh)
+                && frame_contains(&model, fh, x, y)
+                && super::nameplate::pfui::takes_hit(&self.lua, &model, fh, x, y)
+        });
+        super::pfui_host::motion_focus::walk(&self.lua, first, probe).unwrap_or((first, Vec::new()))
     }
 
     /// `SetMouseFocus` (`0x764dc0`) with the `WorldFrame`, which the freelook entry calls after
