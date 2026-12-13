@@ -4,7 +4,7 @@
 -- the frame-wide `SetMaxAnimFramerate`. Follows ClassicAPI's `animation/Group.cpp`,
 -- `animation/Anim.cpp`, `animation/Path.cpp`, `animation/Object.cpp`, `animation/Region.cpp`
 -- and `animation/Framerate.cpp`.
-local tables = ...
+local tables, shapeEngine = ...
 local error, type, tostring, tonumber, pairs, ipairs = error, type, tostring, tonumber, pairs, ipairs
 local getn, tinsert, tremove = table.getn, table.insert, table.remove
 local strlower, strupper, strsub, strlen, strfind = string.lower, string.upper, string.sub,
@@ -315,7 +315,11 @@ local function isFrame(region) return type(region) == 'table' and region.GetChil
 local function objectType(region)
   return type(region) == 'table' and region.GetObjectType and region:GetObjectType()
 end
-local function isTexture(region) return not isFrame(region) and objectType(region) == 'Texture' end
+local function isTexture(region)
+  if isFrame(region) then return false end
+  local kind = objectType(region)
+  return kind == 'Texture' or kind == 'Line'
+end
 local function isFontString(region)
   return not isFrame(region) and objectType(region) == 'FontString'
 end
@@ -686,6 +690,38 @@ local function addAnimTexCoord(region, target, u, v)
     end
     dirty[texture] = data
   end)
+end
+
+-- A flip book's cell (`Region.cpp`'s `SetAnimFlipBookFrame`): frame `count x progress` of the
+-- grid (all its cells when `frames` is 0), left to right then down, through the texture's own
+-- coordinate setter, so it stays when the animation ends and an atlas maps it into its sprite. A
+-- cell is a grid's share, or `frameWidth x frameHeight` pixels of the atlas or image when both
+-- are set and the size is known. It also becomes what a coordinate animation starts from.
+local function setAnimFlipBookFrame(region, target, a, p)
+  local texture = target or region
+  local rows, columns = a.flipRows, a.flipColumns
+  if rows == 0 or columns == 0 or isFrame(texture) or not isTexture(texture) then return end
+  local count = a.flipFrames ~= 0 and a.flipFrames or rows * columns
+  local index = floor(count * p)
+  if index > count - 1 then index = count - 1 end
+  if index < 0 then index = 0 end
+  local cellWidth, cellHeight = 1 / columns, 1 / rows
+  if a.flipFrameWidth ~= 0 and a.flipFrameHeight ~= 0 then
+    local width, height
+    local atlasName = texture.GetAtlas and texture:GetAtlas()
+    local info = atlasName and C_Texture and C_Texture.GetAtlasInfo(atlasName)
+    if info then width, height = info.width, info.height
+    else width, height = shapeEngine.imageSize(texture) end
+    if width and height and width > 0 and height > 0 then
+      cellWidth, cellHeight = a.flipFrameWidth / width, a.flipFrameHeight / height
+    end
+  end
+  local left = math.mod(index, columns) * cellWidth
+  local top = floor(index / columns) * cellHeight
+  local right, bottom = left + cellWidth, top + cellHeight
+  texture:SetTexCoord(left, top, left, bottom, right, top, right, bottom)
+  local data = animData[texture]
+  if data and data.hasTexCoords then data.texCoords = { texture:GetTexCoord() } end
 end
 
 -- A region by global name, or by a key path from an animation ("$parent" steps to the group,
@@ -1068,6 +1104,8 @@ local function apply(anim, p)
     setAnimVertexColor(region, a.target, color)
   elseif k == 'TextureCoordTranslation' then
     addAnimTexCoord(region, a.target, a.texOffsetU * p, a.texOffsetV * p)
+  elseif k == 'FlipBook' then
+    if not inStartDelay(a) then setAnimFlipBookFrame(region, a.target, a, p) end
   end
 end
 
@@ -1369,6 +1407,7 @@ function Group:CreateAnimation(typeName, name, template)
     radians = 0, originPoint = 'CENTER', originX = 0, originY = 0,
     startColor = { 255, 255, 255, 255 }, endColor = { 255, 255, 255, 255 },
     texOffsetU = 0, texOffsetV = 0, controlPoints = {}, sortedPoints = {}, curve = false,
+    flipRows = 0, flipColumns = 0, flipFrames = 0, flipFrameWidth = 0, flipFrameHeight = 0,
   })
   tinsert(S[self].animations, anim)
   notifyAnimAdded(self, anim)
@@ -1682,6 +1721,7 @@ function VertexColor:GetStartColor() return pushColor(S[self].startColor) end
 function VertexColor:GetEndColor() return pushColor(S[self].endColor) end
 
 -- TextureCoordTranslation: what is added to the texture coordinates.
+do
 local TexCoord = KINDS.TextureCoordTranslation.own
 function TexCoord:SetOffset(u, v)
   local usage = 'Usage: self:SetOffset(offsetU, offsetV)'
@@ -1691,6 +1731,30 @@ function TexCoord:SetOffset(u, v)
   S[self].texOffsetU, S[self].texOffsetV = u, v
 end
 function TexCoord:GetOffset() return S[self].texOffsetU, S[self].texOffsetV end
+end
+
+-- FlipBook: the grid's rows and columns, its frame count and a frame's size in pixels, each a
+-- number from 0 to 4294967295, truncated; 0 is accepted, and a grid with no rows or columns
+-- draws nothing.
+do
+local FlipBook = KINDS.FlipBook.own
+for _, field in ipairs({ { 'Rows', 'flipRows', 'rows' }, { 'Columns', 'flipColumns', 'columns' },
+  { 'Frames', 'flipFrames', 'frames' }, { 'FrameWidth', 'flipFrameWidth', 'width' },
+  { 'FrameHeight', 'flipFrameHeight', 'height' } }) do
+  local suffix, key, argName = field[1], field[2], field[3]
+  local method = 'SetFlipBook' .. suffix
+  local usage = 'Usage: self:' .. method .. '(' .. argName .. ')'
+  FlipBook[method] = function(self, value)
+    local n = tonumber(value)
+    if not n then fail(2, method, usage) end
+    if not (n >= 0 and n <= 4294967295) then
+      fail(2, method, usage, 'outside of expected range 0 to 4294967295')
+    end
+    S[self][key] = floor(n)
+  end
+  FlipBook['GetFlipBook' .. suffix] = function(self) return S[self][key] end
+end
+end
 
 -- Paths ------------------------------------------------------------------------------------------
 --

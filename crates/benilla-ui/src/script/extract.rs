@@ -71,6 +71,11 @@ impl UiScript {
             crate::widget::FrameHandle,
             Option<Option<crate::layout::Rect>>,
         > = std::collections::HashMap::new();
+        #[cfg(feature = "pfui")]
+        let mut fades: std::collections::HashMap<
+            crate::widget::FrameHandle,
+            Option<super::types::AlphaFade>,
+        > = std::collections::HashMap::new();
         // Every texture quad's batch and texture, for the batches' End sort below.
         let mut batch_quads: Vec<layer_batch::BatchQuad> = Vec::new();
         for &order::DrawEntry {
@@ -111,6 +116,20 @@ impl UiScript {
                 }
                 clip
             };
+            // A ClassicAPI frame's alpha gradient fades what draws under it.
+            #[cfg(feature = "pfui")]
+            let fade = match target {
+                ZTarget::Frame(fh) => Some(fh),
+                ZTarget::Region(rh) => model.arena.region(rh).map(|r| r.owner),
+            }
+            .filter(|_| model.faded_frames > 0)
+            .and_then(|o| {
+                *fades
+                    .entry(o)
+                    .or_insert_with(|| super::clip::children_fade(&model, o))
+            });
+            #[cfg(not(feature = "pfui"))]
+            let fade = None;
             // A region's texture, which ranks it in the batch sort.
             let mut region_tex = None;
             let (rect, alpha, content, clip, scale) = match target {
@@ -339,6 +358,10 @@ impl UiScript {
                         let font_height = data.font_height_script(model.layout_units());
                         let text_color = data.vertex_color_or_white();
                         let line_cap = data.line_cap();
+                        #[cfg(feature = "pfui")]
+                        let rotation = super::pfui_host::shape::text_rotation(data);
+                        #[cfg(not(feature = "pfui"))]
+                        let rotation = None;
                         QuadContent::Text {
                             text: text_override.take().or_else(|| data.text.clone()),
                             // The slot's colour as `0x77f8c0` answers it: an empty one, or one
@@ -373,6 +396,7 @@ impl UiScript {
                                     .get(o)
                                     .is_some_and(|st| st.blocks.contains(&rh))
                             }),
+                            rotation,
                         }
                     } else {
                         // The draw gate is the texture slot, never the colour (`0x7706e0`: empty
@@ -381,6 +405,15 @@ impl UiScript {
                         let has_path = data.tex.path().is_some();
                         let has_texture = has_path || fill.is_some();
                         let wrap = data.tex.wrap();
+                        #[cfg(feature = "pfui")]
+                        let shape = super::pfui_host::shape::pieces(
+                            &model,
+                            data,
+                            rect,
+                            owner_frame.map_or(1.0, |f| f.effective_scale),
+                        );
+                        #[cfg(not(feature = "pfui"))]
+                        let shape = None;
                         QuadContent::Texture {
                             path: data.tex.path().clone(),
                             color: has_texture
@@ -413,7 +446,7 @@ impl UiScript {
                             wrap,
                             circular: data.circular,
                             portrait_unit: data.portrait_unit.clone(),
-                            rotation: data.rotation,
+                            shape,
                             // Real art only: a solid here is a tint on a white texel, where the
                             // reference's is a texel block it would grey. No stock caller
                             // desaturates a solid.
@@ -458,10 +491,12 @@ impl UiScript {
                 content,
                 clip,
                 scale,
+                fade,
             });
             // A ScrollingMessageFrame adds one Text quad per visible ring line, stacked bottom-up
             // with each line's fade alpha; the ring lives in its kind state, not in FontStrings.
             if let (ZTarget::Frame(fh), Some(fr)) = (target, rect) {
+                let first = out.len();
                 // The lines take the ARTWORK content key, where the client's message strings
                 // live, over the BACKGROUND (hover box) art.
                 let paint = super::layout::FramePaint { alpha, scale };
@@ -474,6 +509,9 @@ impl UiScript {
                     clip,
                     &mut out,
                 );
+                for line in &mut out[first..] {
+                    line.fade = fade;
+                }
             }
         }
         // Each layer batch's End sorts its quads by texture (`0x7731a0`).

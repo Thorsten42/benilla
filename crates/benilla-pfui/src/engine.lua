@@ -371,8 +371,7 @@ end
 -- While a texture shows an atlas its coordinates address the sprite: `SetTexCoord` records the
 -- caller's corners and draws them composed into the rect, `GetTexCoord` reads them back, and
 -- pointing the texture at a file or a colour drops the atlas and draws the caller's corners again.
--- `SetAtlas` with a name no atlas has leaves the texture as it was (retail clears it). This
--- client does not slice a texture yet (FINAL.md D8), so a sliced atlas draws stretched.
+-- `SetAtlas` with a name no atlas has leaves the texture as it was (retail clears it).
 local atlases, applied = {}, setmetatable({}, {__mode = "k"})
 local nextSyntheticID = -1
 C_Texture = {}
@@ -570,6 +569,15 @@ textures.SetAtlas = function(self, name, useAtlasSize, filterMode, resetTexCoord
   textures.SetTexture(self, info.filename)
   applied[self] = { name = info.elementName, info = info, user = user }
   writeCorners(self, compose(info, user))
+  -- An atlas with slice data sets the texture's margins and mode; any other frees the block.
+  local slice = info.sliceData
+  if slice and self.SetTextureSliceMargins then
+    self:SetTextureSliceMargins(slice.marginLeft, slice.marginTop, slice.marginRight,
+      slice.marginBottom)
+    self:SetTextureSliceMode(slice.sliceMode or 0)
+  elseif self.ClearTextureSlice then
+    self:ClearTextureSlice()
+  end
   if useAtlasSize and info.width > 0 and info.height > 0 then
     self:SetWidth(info.width)
     self:SetHeight(info.height)
