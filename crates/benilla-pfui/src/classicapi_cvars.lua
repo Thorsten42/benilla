@@ -40,6 +40,10 @@ local cvars = {
   damageMeterEnabled = "0", damageMeterResetOnNewInstance = "0",
   -- container/SortBags.cpp
   sortBagsRightToLeft = "0", backpackAutosortDisabled = "0", bankAutosortDisabled = "0",
+  -- container/SlotFlags.cpp
+  bagSlotFlags1 = "0", bagSlotFlags2 = "0", bagSlotFlags3 = "0", bagSlotFlags4 = "0",
+  bankBagSlotFlags1 = "0", bankBagSlotFlags2 = "0", bankBagSlotFlags3 = "0",
+  bankBagSlotFlags4 = "0", bankBagSlotFlags5 = "0", bankBagSlotFlags6 = "0",
   -- autocomplete/Names.cpp, localization/Numbers.cpp, equipmentset/Tooltip.cpp, cursor/Extended.cpp
   autoCompleteResortNamesOnRecency = "1", autoCompleteUseContext = "1",
   autoCompleteWhenEditingFromCenter = "1", breakUpLargeNumbers = "1",

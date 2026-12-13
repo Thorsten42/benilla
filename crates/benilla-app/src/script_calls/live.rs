@@ -163,6 +163,11 @@ live_reads! {
         /// resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]
         spell_range: Option<crate::pfui::spells::SpellRangeLive<'static, 'static>>,
+        /// ClassicAPI's spell getters' live facts: reach, reactive gates, the healing bonus and
+        /// the control-loss exemptions; `Option`: the relation and range inputs hold plain
+        /// resources a harness may lack.
+        #[cfg(feature = "pfui")]
+        spell_state: Option<crate::pfui::spell_state::SpellStateLive<'static, 'static>>,
         /// ClassicAPI's `C_SwingTimer.IsTargetWithinSwingRange`, evaluated at the call;
         /// `Option`: the relations' inputs are plain resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]
@@ -195,6 +200,15 @@ live_reads! {
         /// ClassicAPI's monitor list.
         #[cfg(feature = "pfui")]
         monitors: crate::pfui::monitors::MonitorsLive<'static, 'static>,
+        /// The session's logout byte.
+        #[cfg(feature = "pfui")]
+        session: crate::pfui::session_events::SessionLive<'static>,
+        /// The world cursor's image over any object in view.
+        #[cfg(feature = "pfui")]
+        cursor_image: crate::target::cursor_mode::CursorImageLive<'static, 'static>,
+        /// ClassicAPI's sound handles and vocal error kits.
+        #[cfg(feature = "pfui")]
+        sounds: crate::sound::ScriptSoundsLive<'static, 'static>,
         /// ClassicAPI's worn list of the dressing room's pane.
         #[cfg(feature = "pfui")]
         dressup_worn: crate::ui_dressup::DressUpWornLive<'static, 'static>,
