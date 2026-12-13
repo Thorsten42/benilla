@@ -22,6 +22,15 @@ pub enum SoundRequest {
     KitName(String),
     /// `PlaySoundFile("path")`: a file path, no kit.
     File(String),
+    /// ClassicAPI's plays by id or file, with the handle the call returned.
+    #[cfg(feature = "pfui")]
+    Handled(super::pfui_host::sounds::Handled),
+    /// ClassicAPI's `StopSound(handle[, fadeoutTime])`, the fade in seconds.
+    #[cfg(feature = "pfui")]
+    Stop { handle: u32, fade_secs: f32 },
+    /// ClassicAPI's `C_Sound.PlayItemSound`.
+    #[cfg(feature = "pfui")]
+    Item(super::pfui_host::sounds::ItemSound),
 }
 
 /// One queued `PlayMusic` or `StopMusic`, for the app's Lua music slot.

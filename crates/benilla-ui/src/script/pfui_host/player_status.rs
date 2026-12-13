@@ -1,0 +1,254 @@
+//! The player's status readers: `GetCritChance` / `GetRangedCritChance` (the player's crit
+//! fields, 0 with no player); `IsLoggedIn` (true once this VM fired `PLAYER_LOGIN`, so false on
+//! glue, while the addons load and after a `/reload` until the login fires again);
+//! `IsLoggingOut` (a logout request out and unanswered); `IsPlayerInWorld` (from the world-enter
+//! cascade's start to the leave's `PLAYER_LEAVING_WORLD`); and `C_PlayerInfo`'s
+//! `PlayerLocation` accessors (`GetName`, `GetClass`, `GetRace`, `GetSex`, `IsConnected`), which
+//! resolve a location table's `unit` token or `guid` string and read the unit's own record.
+//!
+//! Follows ClassicAPI's `player/CritChance.cpp`, `player/LoginStatus.cpp` and
+//! `player/LocationInfo.cpp`.
+
+use mlua::{Lua, MultiValue, Table, Value};
+
+use crate::script::live::{ask, LiveQuery};
+use crate::script::Model;
+
+/// `IsLoggingOut`: the session's pending logout byte.
+pub struct LoggingOutQuery;
+impl LiveQuery for LoggingOutQuery {
+    type Answer = bool;
+}
+
+#[derive(Default)]
+struct Status {
+    login_fired: bool,
+    in_world: bool,
+}
+
+/// The world-enter cascade started: the player is in the world from here on.
+pub fn world_entering(lua: &Lua) {
+    if let Some(mut status) = lua.app_data_mut::<Status>() {
+        status.in_world = true;
+    }
+}
+
+/// `PLAYER_LOGIN` goes out next: `IsLoggedIn` answers true from its own handlers on.
+pub fn login_firing(lua: &Lua) {
+    if let Some(mut status) = lua.app_data_mut::<Status>() {
+        status.login_fired = true;
+    }
+}
+
+/// `PLAYER_LEAVING_WORLD` went out: the world is left.
+pub fn world_left(lua: &Lua) {
+    if let Some(mut status) = lua.app_data_mut::<Status>() {
+        status.in_world = false;
+    }
+}
+
+fn player_guid(lua: &Lua) -> u64 {
+    lua.app_data_ref::<Model>()
+        .map_or(0, |model| model.unit_guids.player)
+}
+
+/// A `PlayerLocation`'s GUID: its `unit` token through the token table, else its `guid` string;
+/// `None` for any other kind, an empty field, or a token naming nobody.
+fn location_guid(lua: &Lua, location: &Table) -> Option<u64> {
+    let field = |key: &str| -> Option<String> {
+        match location.raw_get::<Value>(key).ok()? {
+            Value::String(s) => Some(s.to_string_lossy()),
+            Value::Integer(n) => Some(n.to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+        .filter(|s| !s.is_empty())
+    };
+    if let Some(token) = field("unit") {
+        return super::auras::unit_guid(lua, &token).filter(|g| *g != 0);
+    }
+    field("guid")
+        .and_then(|text| super::guid_events::parse_guid(&text))
+        .filter(|g| *g != 0)
+}
+
+/// The unit the GUID names, only while it is held (`Object::ByGuid` with the unit mask).
+fn held_unit(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
+    super::units::unit_state(lua, guid).filter(|state| state.has_object)
+}
+
+/// `classFile`'s `ChrClasses` ID, through the same rows `C_CreatureInfo.GetClassInfo` reads.
+fn class_id(lua: &Lua, class_file: &str) -> Option<u32> {
+    let info = lua
+        .globals()
+        .get::<Table>("C_CreatureInfo")
+        .and_then(|t| t.get::<mlua::Function>("GetClassInfo"))
+        .ok()?;
+    (1..=31u32).find(|id| {
+        info.call::<Option<Table>>(*id)
+            .ok()
+            .flatten()
+            .and_then(|row| row.get::<String>("classFile").ok())
+            .is_some_and(|file| file == class_file)
+    })
+}
+
+fn location_arg(lua: &Lua, value: Value) -> Option<u64> {
+    match value {
+        Value::Table(t) => location_guid(lua, &t),
+        _ => None,
+    }
+}
+
+/// The glue state's `IsLoggedIn`: no `PLAYER_LOGIN` fires there, so false.
+pub(super) fn install_glue(lua: &Lua) -> mlua::Result<()> {
+    lua.globals()
+        .set("IsLoggedIn", lua.create_function(|_, ()| Ok(false))?)
+}
+
+pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(Status::default());
+    let g = lua.globals();
+    g.set(
+        "GetCritChance",
+        lua.create_function(|lua, ()| {
+            Ok(crate::script::stat_read::read_own_stats(lua, |s| {
+                s.map_or(0.0, |s| f64::from(s.crit_percent()))
+            }))
+        })?,
+    )?;
+    g.set(
+        "GetRangedCritChance",
+        lua.create_function(|lua, ()| {
+            Ok(crate::script::stat_read::read_own_stats(lua, |s| {
+                s.map_or(0.0, |s| f64::from(s.ranged_crit_percent()))
+            }))
+        })?,
+    )?;
+    g.set(
+        "IsLoggedIn",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Status>()
+                .is_some_and(|status| status.login_fired))
+        })?,
+    )?;
+    g.set(
+        "IsLoggingOut",
+        lua.create_function(|lua, ()| Ok(ask(lua, &LoggingOutQuery).unwrap_or(false)))?,
+    )?;
+    g.set(
+        "IsPlayerInWorld",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Status>()
+                .is_some_and(|status| status.in_world))
+        })?,
+    )?;
+
+    let info = match g.get::<Value>("C_PlayerInfo")? {
+        Value::Table(t) => t,
+        _ => {
+            let t = lua.create_table()?;
+            g.set("C_PlayerInfo", t.clone())?;
+            t
+        }
+    };
+    info.set(
+        "GetName",
+        lua.create_function(|lua, location: Value| {
+            nothing_or(
+                lua,
+                location_arg(lua, location)
+                    .and_then(|guid| held_unit(lua, guid))
+                    .and_then(|state| state.name)
+                    .filter(|name| !name.is_empty()),
+            )
+        })?,
+    )?;
+    info.set(
+        "GetClass",
+        lua.create_function(|lua, location: Value| {
+            let Some(guid) = location_arg(lua, location) else {
+                return Ok(MultiValue::new());
+            };
+            let state = if guid == player_guid(lua) {
+                super::units::unit_state(lua, guid)
+            } else {
+                held_unit(lua, guid)
+            };
+            let Some((name, file)) = state.and_then(|s| Some((s.class, s.class_file?))) else {
+                return Ok(MultiValue::new());
+            };
+            let Some(id) = class_id(lua, &file) else {
+                return Ok(MultiValue::new());
+            };
+            Ok(MultiValue::from_iter([
+                name.map_or(Ok(Value::Nil), |n| lua.create_string(n).map(Value::String))?,
+                Value::String(lua.create_string(file)?),
+                Value::Integer(i64::from(id)),
+            ]))
+        })?,
+    )?;
+    info.set(
+        "GetRace",
+        lua.create_function(|lua, location: Value| {
+            let Some(guid) = location_arg(lua, location) else {
+                return Ok(MultiValue::new());
+            };
+            let state = if guid == player_guid(lua) {
+                super::units::unit_state(lua, guid)
+            } else {
+                held_unit(lua, guid)
+            };
+            nothing_or(lua, state.map(|s| s.race_id).filter(|race| *race > 0))
+        })?,
+    )?;
+    info.set(
+        "GetSex",
+        lua.create_function(|lua, location: Value| {
+            let Some(guid) = location_arg(lua, location) else {
+                return Ok(MultiValue::new());
+            };
+            let state = if guid == player_guid(lua) {
+                super::units::unit_state(lua, guid)
+            } else {
+                held_unit(lua, guid)
+            };
+            // `UnitState::sex` is already the API's 2 male / 3 female.
+            nothing_or(lua, state.map(|s| s.sex.max(2)))
+        })?,
+    )?;
+    info.set(
+        "IsConnected",
+        lua.create_function(|lua, location: Value| {
+            let guid = match location {
+                Value::Table(t) => match location_guid(lua, &t) {
+                    Some(guid) => guid,
+                    None => return Ok(MultiValue::new()),
+                },
+                _ => player_guid(lua),
+            };
+            if guid == 0 {
+                return Ok(MultiValue::new());
+            }
+            // A held unit is online; else the roster's status, as `UnitIsConnected` reads it.
+            nothing_or(
+                lua,
+                Some(
+                    super::units::unit_state(lua, guid)
+                        .is_some_and(|s| s.has_object || s.is_connected),
+                ),
+            )
+        })?,
+    )?;
+    Ok(())
+}
+
+/// The DLL's readers push their one value or return 0: nothing at all, never a nil.
+fn nothing_or<T: mlua::IntoLua>(lua: &Lua, value: Option<T>) -> mlua::Result<MultiValue> {
+    Ok(match value {
+        Some(v) => MultiValue::from_vec(vec![v.into_lua(lua)?]),
+        None => MultiValue::new(),
+    })
+}
