@@ -241,8 +241,10 @@ pub(super) fn clear_silent(lua: &Lua, h: FrameHandle) {
     if let Some(bar) = bar {
         visibility::set_shown(lua, bar, false);
     }
-    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-    clear_content(&mut model, h);
+    clear_content(&mut lua.app_data_mut::<Model>().expect("model app_data"), h);
+    // A ClassicAPI client's `AddTexture` textures come off with the lines.
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_layout::clear_textures(lua, h);
 }
 
 /// The tooltip clear (`0x530050`): [`clear_silent`], then `OnTooltipCleared` (`0x530263`).
