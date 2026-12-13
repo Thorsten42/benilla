@@ -674,13 +674,16 @@ stateAtlas(tables.checkbutton, "SetCheckedTexture", "GetCheckedTexture")
 stateAtlas(tables.checkbutton, "SetDisabledCheckedTexture", "GetDisabledCheckedTexture")
 
 -- Edit boxes and sliders (`editbox/Enable.cpp`, `slider/Enable.cpp`): enabled is a flag; a
--- disable first drops an edit box's focus.
--- Deviation: a disabled slider still drags and takes the press's value (D7).
+-- disable first drops an edit box's focus, and a disabled slider takes a press as a plain frame.
 for _, methods in ipairs({editbox, slider}) do
-  function methods:Enable() flags(self).disabled = false end
+  function methods:Enable()
+    flags(self).disabled = false
+    if self.SetStepsPerPage then host.slider_disabled(self, false) end
+  end
   function methods:Disable()
     flags(self).disabled = true
     if self.ClearFocus then self:ClearFocus() end
+    if self.SetStepsPerPage then host.slider_disabled(self, true) end
   end
   function methods:IsEnabled() return not flags(self).disabled end
   function methods:SetEnabled(on) if on then self:Enable() else self:Disable() end end
@@ -721,6 +724,15 @@ function fontstring:SetMaxLines(n)
   textEngine.setMaxLines(self, n and n > 0 and math.floor(n) or 0)
 end
 function fontstring:GetMaxLines() return textEngine.maxLines(self) end
+-- `GetNumLines()`: 0 for no text, else the laid-out rows, cut at the line cap.
+function fontstring:GetNumLines() return textEngine.numLines(self) end
+-- `GetWrappedWidth()`: the widest laid-out row, less the whitespace a wrap consumed.
+function fontstring:GetWrappedWidth() return textEngine.wrappedWidth(self) end
+-- `GetLineHeight()`: the height the text is drawn at, the spacing not included.
+function fontstring:GetLineHeight() return textEngine.lineHeight(self) end
+-- `GetFieldSize()`: the bytes of text the string holds, its XML `bytes` less the terminator's, or
+-- infinity when it names none.
+function fontstring:GetFieldSize() return textEngine.fieldSize(self) end
 -- `SetWordWrap([wrap])` / `CanWordWrap()` (`fontstring/WordWrap.cpp`): nil or none is on; the
 -- getter answers 1 or nil.
 -- Deviation: kept, not applied: the text still wraps in its width (D7).
@@ -812,6 +824,59 @@ function tooltip:SetItemByID(itemID)
   if itemID <= 0 then return end
   if C_Item and C_Item.GetItemInventoryTypeByID then C_Item.GetItemInventoryTypeByID(itemID) end
   return self:SetHyperlink("item:" .. itemID .. ":0:0:0:0:0:0:0")
+end
+-- `GameTooltip:AddTexture(texture)` (`tooltip/AddTexture.cpp`): 1.12's own texture routine
+-- (`0x5303d0`), which nothing in the client calls. It takes the next of the template's
+-- `<name>Texture1..3` and, for the last line N: anchors line N's TOPLEFT to line N-1's BOTTOMLEFT
+-- at the texture's width and the template's gap, the texture's RIGHT to line N's LEFT, and line
+-- N+1, when the tooltip has one, back to line N at minus the width; then sets the file and shows
+-- the texture. Each anchor replaces the line's, so a texture on a line with one, or on the line
+-- under one, is refused, as are the first line and a fourth texture. Answers whether it placed
+-- one. The clear (`tooltipTextureClear`, run by the engine's tooltip clear) hides them and anchors
+-- each textured line and the one under it back at the gap (`tooltip/Clear.cpp`).
+local LINE_GAP = -2
+local tipTextures = setmetatable({}, {__mode = "k"})
+local function tipLine(self, n)
+  local name = self:GetName()
+  return name and _G[name .. "TextLeft" .. n]
+end
+function tooltip:AddTexture(path)
+  if type(path) ~= "string" then error('Usage: GameTooltip:AddTexture("texture")', 0) end
+  local placed = tipTextures[self] or {}
+  tipTextures[self] = placed
+  local count = table.getn(placed)
+  local n = self:NumLines()
+  if n < 2 or count >= 3 then return false end
+  for _, at in ipairs(placed) do
+    if at == n or at + 1 == n then return false end
+  end
+  local name = self:GetName()
+  local tex = name and _G[name .. "Texture" .. (count + 1)]
+  local line, above = tipLine(self, n), tipLine(self, n - 1)
+  if type(tex) ~= "table" or not line or not above then return false end
+  local width = tex:GetWidth()
+  line:SetPoint("TOPLEFT", above, "BOTTOMLEFT", width, LINE_GAP)
+  tex:ClearAllPoints()
+  tex:SetPoint("RIGHT", line, "LEFT")
+  local below = tipLine(self, n + 1)
+  if below then below:SetPoint("TOPLEFT", line, "BOTTOMLEFT", -width, LINE_GAP) end
+  tex:SetTexture(path)
+  tex:Show()
+  table.insert(placed, n)
+  return true
+end
+tables.tooltipTextureClear = function(self)
+  local placed = tipTextures[self]
+  if not placed or table.getn(placed) == 0 then return end
+  tipTextures[self] = nil
+  local name = self:GetName()
+  for i, n in ipairs(placed) do
+    local tex = name and _G[name .. "Texture" .. i]
+    if type(tex) == "table" then tex:Hide() end
+    local line, above, below = tipLine(self, n), tipLine(self, n - 1), tipLine(self, n + 1)
+    if line and above then line:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, LINE_GAP) end
+    if line and below then below:SetPoint("TOPLEFT", line, "BOTTOMLEFT", 0, LINE_GAP) end
+  end
 end
 -- `GameTooltip:SetInventoryItemByID(itemID)`: the worn instance of the item (its enchant and
 -- suffix), the lowest of slots 1-19 that holds it, through `SetInventoryItem("player", slot)`;
@@ -1250,5 +1315,75 @@ function smf:SetScrollOffset(offset)
   offset = scrollTarget(self, 'SetScrollOffset(offset)', offset)
   if offset ~= self:GetCurrentScroll() then self:SetScrollFromBottom(offset) end
 end
+
+-- The protected-frame queries (`frame/Protection.cpp`): 1.12 has no protected frames and no taint,
+-- so each answers what 4.3.4's does for an unprotected frame in untainted code: IsProtected nil,
+-- nil; CanChangeProtectedState and CanChangeAttribute 1; AllowAttributeChanges nothing.
+for _, methods in ipairs(regions) do
+  methods.IsProtected = function(self) return nil, nil end
+  methods.CanChangeProtectedState = function(self) return 1 end
+end
+function frame:CanChangeAttribute() return 1 end
+function frame:AllowAttributeChanges() end
+
+-- `GetFontHeight()` and `SetFontHeight(height)` on font strings and fonts
+-- (`fontstring/FontHeight.cpp`): the height GetFont answers second, and SetFont with the current
+-- file and flags; a non-number is the usage error, a string with no font "Font not set".
+local function fontHeightPair(methods)
+  if not methods then return end
+  methods = adding(methods)
+  function methods:GetFontHeight()
+    local _, height = self:GetFont()
+    return height
+  end
+  function methods:SetFontHeight(height)
+    if tonumber(height) == nil then
+      error('Usage: ' .. displayName(self) .. ':SetFontHeight(height)', 0)
+    end
+    local file, _, fontFlags = self:GetFont()
+    if type(file) ~= 'string' then
+      error(displayName(self) .. ':SetFontHeight(): Font not set', 0)
+    end
+    self:SetFont(file, tonumber(height), fontFlags)
+  end
+end
+fontHeightPair(tables.fontstring)
+fontHeightPair(tables.font)
+
+-- `GetAlphaGradient()` and `ClearAlphaGradient()` on font strings (`fontstring/AlphaGradient.cpp`):
+-- the stored start and length as 16-bit values, -1 and 0 until one is set; the clear drops the
+-- fade and draws the text again.
+function fontstring:GetAlphaGradient() return textEngine.alphaGradient(self) end
+function fontstring:ClearAlphaGradient() textEngine.clearAlphaGradient(self) end
+
+-- `SetIndentedWordWrap([indent])` / `GetIndentedWordWrap()` (`fontstring/IndentedWordWrap.cpp`)
+-- on font strings and on the font of fonts, edit boxes and message frames: the engine's loose
+-- flag, none meaning on; the getter answers 1 or nil. A SimpleHTML keeps one per text type, named
+-- by an optional "h1", "h2", "h3" or "p" first ("p" otherwise); its flag is read from the same
+-- first argument, as the DLL reads both there.
+-- Deviation: kept, not applied: wrapped lines start at the left edge (D7).
+local HTML_TYPES = {h1 = true, h2 = true, h3 = true, p = true}
+local function indentKey(html, kind)
+  if not html then return 'indented' end
+  kind = type(kind) == 'string' and string.lower(kind)
+  return 'indented_' .. (HTML_TYPES[kind] and kind or 'p')
+end
+local function indentedPair(methods, html)
+  if not methods then return end
+  methods = adding(methods)
+  function methods:SetIndentedWordWrap(...)
+    flags(self)[indentKey(html, arg[1])] = looseFlag(arg.n, arg[1], true)
+  end
+  function methods:GetIndentedWordWrap(kind)
+    if flags(self)[indentKey(html, kind)] then return 1 end
+    return nil
+  end
+end
+indentedPair(tables.fontstring)
+indentedPair(tables.font)
+indentedPair(tables.editbox)
+indentedPair(tables.messageframe)
+indentedPair(tables.scrollingmessageframe)
+indentedPair(tables.simplehtml, true)
 
 return tilePass, arrowPressed

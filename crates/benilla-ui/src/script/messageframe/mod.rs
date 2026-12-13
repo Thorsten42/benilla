@@ -670,6 +670,11 @@ impl UiScript {
                 KindState::ScrollingMessage(smf) => (
                     &smf.lines,
                     smf.lines.len().saturating_sub(1 + smf.scroll_offset()),
+                    // A ClassicAPI client's TOP insert mode hangs the lines from the top, the
+                    // first line's top on the frame's less the top inset, each next one under it.
+                    #[cfg(feature = "pfui")]
+                    smf.insert_top,
+                    #[cfg(not(feature = "pfui"))]
                     false,
                 ),
                 KindState::Message(mf) => (

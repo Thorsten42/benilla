@@ -1535,6 +1535,15 @@ pub struct SliderState {
     /// Whether a drag rounds onto the step, as 1.12 rounds every drag; only a ClassicAPI client's
     /// `SetObeyStepOnDrag(false)` clears it (`slider/Value.cpp`).
     pub obey_step_on_drag: bool,
+    /// A ClassicAPI client's `SetStepsPerPage` (`slider/Value.cpp`), kept as its low byte: a press
+    /// off the thumb moves the value that many steps toward the cursor instead of dragging; below
+    /// 1 the press jumps the thumb and drags as in 1.12.
+    #[cfg(feature = "pfui")]
+    pub steps_per_page: i8,
+    /// A ClassicAPI client's `Disable()` (`slider/Enable.cpp`): a press then reaches the frame's
+    /// own mouse scripts alone, with no drag and no value.
+    #[cfg(feature = "pfui")]
+    pub disabled: bool,
 }
 
 impl Default for SliderState {
@@ -1549,6 +1558,10 @@ impl Default for SliderState {
             vertical: true,
             thumb: None,
             obey_step_on_drag: true,
+            #[cfg(feature = "pfui")]
+            steps_per_page: 0,
+            #[cfg(feature = "pfui")]
+            disabled: false,
         }
     }
 }

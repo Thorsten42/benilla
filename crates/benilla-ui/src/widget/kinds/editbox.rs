@@ -140,6 +140,10 @@ pub struct EditBoxState {
     /// `<HighlightColor>` through `SetSelectionColor` (`0x77e330`), which no Lua method reaches;
     /// the ctor's is `0xFF606060` (`0x779c7a`).
     pub highlight_color: crate::color::Rgba8,
+    /// A ClassicAPI client's `SetCountInvisibleLetters` (`editbox/CountInvisibleLetters.cpp`):
+    /// the letter limit counts a colour code's and a link's hidden characters too.
+    #[cfg(feature = "pfui")]
+    pub count_invisible_letters: bool,
 }
 
 impl EditBoxState {
@@ -193,6 +197,8 @@ impl Default for EditBoxState {
             selection_regions: [None; 3],
             caret_region: None,
             highlight_color: crate::color::Rgba8::rgba(0x60, 0x60, 0x60, 0xff),
+            #[cfg(feature = "pfui")]
+            count_invisible_letters: false,
         }
     }
 }
@@ -1057,6 +1063,12 @@ impl EditBoxState {
             // Letters, not chars: `0x77bc80` counts classes 2, 3 and 6, so an item link costs only
             // its visible name.
             let cap = self.max_letters;
+            #[cfg(feature = "pfui")]
+            if self.count_invisible_letters {
+                self.trim_end_while(|text| {
+                    crate::markup::ClassMap::new(text).num_letters_with_markup() > cap
+                });
+            }
             self.trim_end_while(|text| crate::markup::ClassMap::new(text).num_letters() > cap);
         }
         let len = self.text.len();
