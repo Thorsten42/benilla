@@ -44,6 +44,7 @@ pub mod gossip_info;
 pub mod group_events;
 mod group_verbs;
 pub(crate) mod guid_events;
+pub mod held_mouse;
 pub mod inline_texture;
 pub mod input_events;
 pub(crate) mod interact;
@@ -120,6 +121,20 @@ pub fn tracking(lua: &Lua) -> Option<(u32, Option<String>)> {
         .clone()
         .or_else(|| tracking.icon.clone());
     Some((tracking.spell_id, icon))
+}
+
+/// The engine's own functions ClassicAPI registers in the glue state too: `RegisterCVar`,
+/// `GetCVar`, `GetCVarDefault` and `SetCVar` (`cvar/Glue.cpp`), and `RunScript` (`script/Run.cpp`).
+pub fn install_glue(lua: &Lua) -> mlua::Result<()> {
+    super::cvars::install_globals(lua)?;
+    super::client::install_run_script(lua)?;
+    install_temp_cvars(lua)
+}
+
+/// ClassicAPI's `C_CVar.SetTempCVar` and `C_CVar.RemoveTempCVar` (`cvar/Temp.cpp`), on the state's
+/// `C_CVar` table.
+pub fn install_temp_cvars(lua: &Lua) -> mlua::Result<()> {
+    super::cvars::install_temp(lua)
 }
 
 /// The registry key of the `C_Timer` queue's pass, which the extension's timers set.
@@ -773,6 +788,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     mouse_button::install(lua)?;
     chat_name_colors::install(lua)?;
     interact::install(lua)?;
+    held_mouse::install(lua)?;
     modifier_keys::install(lua)?;
     override_bindings::install(lua)?;
     area_loot::install(lua)?;
