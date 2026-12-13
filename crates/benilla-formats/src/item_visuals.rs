@@ -57,6 +57,17 @@ pub struct EnchantCatalog {
     names: HashMap<u32, String>,
     /// `Flags` for every row, 0 included, so its keys are the reference's `enchantTable[id] != 0`.
     flags: HashMap<u32, u32>,
+    /// The three effects of each row with any.
+    effects: HashMap<u32, [EnchantEffect; 3]>,
+}
+
+/// One of an enchant's three effects: its type (1 proc, 2 weapon damage, 3 equip spell,
+/// 4 resistance, 5 stat, 6 totem, 7 use spell), `EffectPointsMin` and `EffectArg`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EnchantEffect {
+    pub kind: u32,
+    pub amount: i32,
+    pub arg: u32,
 }
 
 /// `Flags & 0x1`: applying the enchant binds the item. It is the only gate on the bind confirm,
@@ -98,6 +109,11 @@ impl EnchantCatalog {
             .then(|| self.name(enchant_id).unwrap_or(""))
     }
 
+    /// The enchant's three effects; `None` for an id with no row or no effect.
+    pub fn effects(&self, enchant_id: u32) -> Option<&[EnchantEffect; 3]> {
+        self.effects.get(&enchant_id)
+    }
+
     fn flag(&self, enchant_id: u32, bit: u32) -> bool {
         self.flags.get(&enchant_id).is_some_and(|f| f & bit != 0)
     }
@@ -118,7 +134,14 @@ impl EnchantCatalog {
             visuals,
             names,
             flags,
+            effects: HashMap::new(),
         }
+    }
+
+    /// The catalog with `effects` as its rows' effects, for tests.
+    pub fn with_effects(mut self, effects: HashMap<u32, [EnchantEffect; 3]>) -> Self {
+        self.effects = effects;
+        self
     }
 
     /// `(enchant id, ItemVisuals id)` for the rows that carry one, in no order.
@@ -230,8 +253,17 @@ pub fn load_enchant_catalog(chain: &mut Chain) -> Result<EnchantCatalog> {
     let mut visuals = HashMap::new();
     let mut names = HashMap::new();
     let mut flags = HashMap::with_capacity(rs.records().len());
+    let mut effects = HashMap::new();
     for r in rs.records() {
         let Some(id) = u32_at(r, 0) else { continue };
+        let row: [EnchantEffect; 3] = std::array::from_fn(|i| EnchantEffect {
+            kind: u32_at(r, 1 + i).unwrap_or(0),
+            amount: u32_at(r, 4 + i).unwrap_or(0) as i32,
+            arg: u32_at(r, 10 + i).unwrap_or(0),
+        });
+        if row.iter().any(|e| e.kind != 0) {
+            effects.insert(id, row);
+        }
         // Every row, `Flags == 0` included: the keys are the row set.
         flags.insert(id, u32_at(r, 23).unwrap_or(0));
         let visual = u32_at(r, 22).unwrap_or(0) as i32;
@@ -247,6 +279,7 @@ pub fn load_enchant_catalog(chain: &mut Chain) -> Result<EnchantCatalog> {
         visuals,
         names,
         flags,
+        effects,
     })
 }
 
