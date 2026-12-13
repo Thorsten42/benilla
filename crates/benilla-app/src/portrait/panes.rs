@@ -25,7 +25,7 @@ use super::booth::{
     spawn_booth_effects, spawn_booth_model, BoothBillboardSpec, BoothEffects, BoothInstance,
     BoothMotion, BoothPart, BoothRider, BoothTwins,
 };
-use super::framing::{body_view, BodyView, PaneUnits, PortraitAnchors, PORTRAIT_FOV};
+use super::framing::{zoomed_body_view, BodyView, PaneUnits, PortraitAnchors, PORTRAIT_FOV};
 use super::{
     booth_anchors, hand_grip, log_bake, new_target_image_sized, wake_booth, Booth, BoothCam,
     BoothPanes, Booths, DressUpBake, DressedLook, GxAspect, PortraitStandIn, SnapKey,
@@ -103,9 +103,19 @@ impl PaneRequests {
 }
 
 /// The creature displays the stand-ins need, which the display cache loads with no wire entity
-/// (a stable pane's pet, `0x505a70`).
+/// (a stable pane's pet, `0x505a70`), and those a model scene's actors show.
 #[derive(Resource, Default)]
-pub(crate) struct PaneDisplays(pub(crate) Vec<u32>);
+pub(crate) struct PaneDisplays {
+    pub(crate) panes: Vec<u32>,
+    pub(crate) scenes: Vec<u32>,
+}
+
+impl PaneDisplays {
+    /// Every display wanted, by either list.
+    pub(crate) fn all(&self) -> impl Iterator<Item = u32> + '_ {
+        self.panes.iter().chain(&self.scenes).copied()
+    }
+}
 
 /// Every live pane booth, by frame handle, for one VM.
 #[derive(Resource, Default)]
@@ -166,7 +176,8 @@ enum Look {
     Assembled(u64),
 }
 
-/// A display subject's stand-in entity ([`PortraitStandIn`]), built from the display cache.
+/// A display subject's stand-in entity ([`PortraitStandIn`]), built from the display cache; a
+/// scene's display actor keeps one too.
 struct StandIn {
     display: u32,
     entity: Entity,
@@ -570,9 +581,10 @@ pub(super) fn sync_panes(
         // orthographic ladder of a capped target.
         let display_aspect = render.gx.0;
         let view_of = move |anchors: &PortraitAnchors| {
-            body_view(
+            zoomed_body_view(
                 anchors,
                 pane.camera,
+                pane.zoom,
                 pane.facing,
                 display_aspect,
                 &req.units,
@@ -596,7 +608,7 @@ pub(super) fn sync_panes(
         };
         sync_stand_in(
             &mut commands,
-            booth_pane,
+            &mut booth_pane.stand_in,
             want_display,
             world.creatures.as_deref(),
         );
@@ -725,8 +737,8 @@ pub(super) fn sync_panes(
     }
     wanted_displays.sort_unstable();
     wanted_displays.dedup();
-    if render.displays.0 != wanted_displays {
-        render.displays.0 = wanted_displays;
+    if render.displays.panes != wanted_displays {
+        render.displays.panes = wanted_displays;
     }
 }
 
@@ -831,15 +843,15 @@ fn retire(
 /// Keep a booth's stand-in on the display its subject names, rebuilding it when that changes.
 fn sync_stand_in(
     commands: &mut Commands,
-    pane: &mut PaneBooth,
+    slot: &mut Option<StandIn>,
     want: Option<u32>,
     creatures: Option<&Creatures>,
 ) {
-    if pane.stand_in.as_ref().map(|s| s.display) != want {
-        if let Some(old) = pane.stand_in.take() {
+    if slot.as_ref().map(|s| s.display) != want {
+        if let Some(old) = slot.take() {
             commands.entity(old.entity).despawn();
         }
-        pane.stand_in = want.map(|display| StandIn {
+        *slot = want.map(|display| StandIn {
             display,
             entity: commands
                 .spawn((
@@ -852,7 +864,7 @@ fn sync_stand_in(
             built: false,
         });
     }
-    let Some(stand_in) = pane.stand_in.as_mut().filter(|s| !s.built) else {
+    let Some(stand_in) = slot.as_mut().filter(|s| !s.built) else {
         return;
     };
     // `None` while the display's model loads.
@@ -936,11 +948,56 @@ fn build(
     source: &Source,
     scene: Option<PaneScene>,
 ) -> Option<PortraitAnchors> {
+    let mut kit = CopyKit {
+        palettes: &mut render.palettes,
+        lights: &mut render.lights,
+        mats: &mut render.mats,
+        anim_data: render.anim_data.as_deref().map(|a| &a.0),
+    };
+    let root = booth.root;
+    let (anchors, turn) = build_into(
+        commands,
+        &mut kit,
+        booth,
+        root,
+        &pane.key,
+        world,
+        source,
+        scene,
+        BoothInstance::default(),
+    )?;
+    pane.turn = turn;
+    Some(anchors)
+}
+
+/// What a copy's build spends: the palette slots, the light pool, the material store and the
+/// animation catalog.
+pub(super) struct CopyKit<'a, 'w> {
+    pub(super) palettes: &'a mut benilla_world::rig_palette::RigPalettes,
+    pub(super) lights: &'a mut PaneLights<'w>,
+    pub(super) mats: &'a mut Assets<WowModelMaterial>,
+    pub(super) anim_data: Option<&'a benilla_formats::AnimDataCatalog>,
+}
+
+/// [`build`] onto any `root` of the booth: a pane's own, or one actor's of a scene. Returns the
+/// anchors and the idle the spawn plays.
+#[allow(clippy::too_many_arguments)]
+fn build_into(
+    commands: &mut Commands,
+    render: &mut CopyKit,
+    booth: &mut Booth,
+    root: Entity,
+    key: &str,
+    world: &PaneWorld,
+    source: &Source,
+    scene: Option<PaneScene>,
+    instance: BoothInstance,
+) -> Option<(PortraitAnchors, Turn)> {
     let creatures = world.creatures.as_deref();
     let mut relight = |m: &Handle<WowModelMaterial>, ok: &mut bool| {
         render
             .lights
-            .twin(scene, m, &mut render.mats)
+            .twin(scene, m, render.mats)
             .unwrap_or_else(|| {
                 *ok = false;
                 m.clone()
@@ -960,7 +1017,7 @@ fn build(
                 .and_then(|n| n.display_id)
                 .or_else(|| world.look.stand_in_display(*unit));
             let grip = hand_grip(&riders, &billboards, &effects);
-            log_bake(&pane.key, "pane", &parts, &riders, &billboards, &effects);
+            log_bake(key, "pane", &parts, &riders, &billboards, &effects);
             let booth_parts: Vec<BoothPart> = parts
                 .iter()
                 .map(|p| BoothPart {
@@ -1083,11 +1140,11 @@ fn build(
     let rig = creatures
         .zip(display_id)
         .and_then(|(c, d)| c.display_rig(d));
-    commands.entity(booth.root).despawn_related::<Children>();
+    commands.entity(root).despawn_related::<Children>();
     let mut booth_rig = spawn_booth_model(
         commands,
-        &mut render.palettes,
-        booth.root,
+        render.palettes,
+        root,
         booth.layer.clone(),
         &parts,
         &riders,
@@ -1096,12 +1153,12 @@ fn build(
                 .as_ref()
                 .map(|ibp| (r.skeleton, ibp, r.animations))
         }),
-        render.anim_data.as_deref().map(|a| &a.0),
+        render.anim_data,
         // The copy animates: the reference's pane renders live.
         BoothMotion::Loop,
         grip,
         &billboards,
-        BoothInstance::default(),
+        instance,
     );
     // The worn items' effects, a live pane's alone.
     spawn_booth_effects(
@@ -1110,16 +1167,15 @@ fn build(
         &booth.layer,
         render.lights.buffer(scene).as_ref(),
         &effects,
-        BoothInstance::default(),
+        instance,
     );
     // The spawn plays the idle the load arms, Stand variation 0 (`0x70ebd0`); the engine's first
     // arm blends from it.
-    pane.turn = Turn {
+    let turn = Turn {
         playing: rig.as_ref().and_then(|r| r.animations).and_then(|a| {
             let stand = render
                 .anim_data
-                .as_deref()
-                .map_or(ANIM_STAND, |d| a.resolve(ANIM_STAND, &d.0).id);
+                .map_or(ANIM_STAND, |d| a.resolve(ANIM_STAND, d).id);
             a.find(stand).map(|c| c.node)
         }),
         ..Turn::default()
@@ -1130,14 +1186,14 @@ fn build(
     booth.parked = false;
     wake_booth(
         booth,
-        &render.mats,
+        render.mats,
         parts
             .iter()
             .map(|p| &p.material)
             .chain(riders.iter().map(|r| &r.material))
             .chain(billboards.iter().map(|b| &b.material)),
     );
-    Some(anchors)
+    Some((anchors, turn))
 }
 
 /// Pose a pane's root and aim its camera at `view`, unless they hold it. The aim goes in as a
@@ -1205,6 +1261,10 @@ impl PaneBooths {
         Some(booths.0.get(&self.panes.get(&h)?.key)?.target.clone())
     }
 }
+
+#[cfg(feature = "pfui")]
+#[path = "scenes.rs"]
+pub(super) mod scenes;
 
 #[cfg(test)]
 #[path = "panes_tests.rs"]
