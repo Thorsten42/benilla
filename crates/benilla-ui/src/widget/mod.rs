@@ -286,6 +286,10 @@ pub struct Frame {
     /// and every frame under it draw and take the mouse only inside its hit rect.
     #[cfg(feature = "pfui")]
     pub clips_children: bool,
+    /// A ClassicAPI client's `SetPropagateKeyboardInput` (`frame/KeyboardPropagation.cpp`): the
+    /// frame's key-down and char scripts run and the key walk goes on below it.
+    #[cfg(feature = "pfui")]
+    pub propagates_keys: bool,
 }
 
 impl Frame {
@@ -718,6 +722,8 @@ impl WidgetArena {
             use_parent_level: false,
             #[cfg(feature = "pfui")]
             clips_children: false,
+            #[cfg(feature = "pfui")]
+            propagates_keys: false,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,

@@ -110,30 +110,51 @@ fn box_declines(lua: &Lua, h: FrameHandle, key: &str) -> bool {
 
 /// Whether the frame's own key or char slot takes the event, firing it: the base gates
 /// `0x76b760` (`OnChar` alone) and `0x76b7d0` (either key slot, `OnKeyDown` fired).
+///
+/// A ClassicAPI client's frame that propagates keys runs the script and answers "not taken", and
+/// is not recorded as the key's owner ([`super::pfui_host::input_flags`]).
 fn frame_takes(lua: &Lua, h: FrameHandle, channel: Channel, arg: &str) -> bool {
     let id = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         model.frame_id(h)
     };
+    let passes = propagates(lua, h);
     match channel {
         Channel::Char => {
             if has_script(lua, id, "OnChar") {
                 fire(lua, id, "OnChar", arg);
-                return true;
+                return !passes;
             }
         }
         Channel::KeyDown => {
             let down = has_script(lua, id, "OnKeyDown");
             if down || has_script(lua, id, "OnKeyUp") {
-                remember(lua, arg, h);
+                if !passes {
+                    remember(lua, arg, h);
+                }
                 if down {
                     fire(lua, id, "OnKeyDown", arg);
                 }
-                return true;
+                return !passes;
             }
         }
     }
     false
+}
+
+/// Whether `h` passes the keys it takes on (a ClassicAPI client's `SetPropagateKeyboardInput`);
+/// never in a plain build.
+fn propagates(lua: &Lua, h: FrameHandle) -> bool {
+    #[cfg(feature = "pfui")]
+    {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        super::pfui_host::input_flags::propagates_keys(&model, h)
+    }
+    #[cfg(not(feature = "pfui"))]
+    {
+        let _ = (lua, h);
+        false
+    }
 }
 
 /// The char walk (`0x765df0`): whether a frame or a box took the character.
@@ -166,6 +187,10 @@ fn walk_key(lua: &Lua, key: &str) -> KeyWalk {
                 continue;
             }
             if super::editbox::key_input(lua, key) {
+                // A box that propagates keys acted on the key and passes it on all the same.
+                if propagates(lua, h) {
+                    continue;
+                }
                 remember(lua, key, h);
                 return KeyWalk::Box;
             }
