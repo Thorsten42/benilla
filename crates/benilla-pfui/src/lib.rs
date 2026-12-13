@@ -35,11 +35,15 @@ mod widgets;
 #[cfg(feature = "audit")]
 pub mod audit;
 
+pub use baselib::set_loose_texture_probe;
 use benilla_ui::script::UiScript;
 use mlua::Value;
 pub use mlua::{Function as LuaFunction, Lua};
 
 const INSTALLED: &str = "benilla.pfui.installed";
+/// The glue state's own guard: the game state's [`INSTALLED`] tells the loaders and the addon
+/// scope that the whole layer runs, which a glue state must never claim.
+const GLUE_INSTALLED: &str = "benilla.pfui.glue_installed";
 
 /// Install the independently implemented compatibility subset, once per VM. Default clients
 /// never call this. No dummy engine API is published; `BenillaClassicAPICompatibility` states
@@ -362,15 +366,12 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             containers.clone(),
         ))?;
     lua.set_named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS, timer_pass)?;
+    baselib::install_secure(lua)?;
     widgets::install(lua)?;
     baselib::install(lua)?;
     benilla_ui::script::pfui_host::install(lua)?;
     duration_mods::install(lua)?;
     let engine = lua.create_table()?;
-    engine.set(
-        "tick_elapsed",
-        lua.create_function(|lua, ()| Ok(benilla_ui::script::pfui_host::tick_elapsed(lua)))?,
-    )?;
     // `cvar(name)`: the CVar's text and whether it is read-only, nothing for no such CVar; the
     // registry's own answer, which a replaced `GetCVar` cannot change.
     engine.set(
@@ -777,12 +778,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::durations::DURATION_ENGINE,
             )?,
+            lua.named_registry_value::<mlua::Table>(baselib::SHARED)?,
         ))?;
     lua.set_named_registry_value(benilla_ui::script::pfui_host::FRAME_HEAD_PASS, binding_pass)?;
     let timer_pass: mlua::Function =
         lua.named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS)?;
     let cursor_pass: mlua::Function = lua
-        .named_registry_value::<mlua::Table>("benilla.pfui.globals_bridge")?
+        .named_registry_value::<mlua::Table>(baselib::SHARED)?
         .get("cursor_pass")?;
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::TIMER_PASS,
@@ -860,6 +862,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("engine.lua"))
         .set_name("@benilla-pfui/engine.lua")
         .call::<()>(engine.clone())?;
+    benilla_ui::script::pfui_host::install_temp_cvars(lua)?;
     benilla_ui::script::pfui_host::source_location::install(
         lua,
         engine.get::<mlua::Table>("source_excludes")?,
@@ -896,9 +899,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .exec()?;
     lua.load(include_str!("enums.lua"))
         .set_name("@benilla-pfui/enums.lua")
-        .exec()?;
-    lua.load(include_str!("curves.lua"))
-        .set_name("@benilla-pfui/curves.lua")
         .exec()?;
     clock::install(lua)?;
     lua.load(include_str!("items.lua"))
@@ -943,7 +943,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .set_name("@benilla-pfui/api_documentation.lua")
         .call::<()>(documented)?;
     // The names ClassicAPI's modules forbid hooksecurefunc, now that the layer holds them.
-    lua.named_registry_value::<mlua::Table>("benilla.pfui.widgets")?
+    lua.named_registry_value::<mlua::Table>(baselib::SECURE)?
         .get::<mlua::Function>("forbidLayer")?
         .call::<()>(())?;
     mirror(lua)?;
@@ -1003,6 +1003,51 @@ fn mirror(lua: &Lua) -> mlua::Result<()> {
         }
     }
     globals.set("ClassicAPI", mirror)
+}
+
+/// Glue-screen boots since the process started: `glue/Session.cpp`'s counter, one per glue
+/// state the layer is installed into.
+static GLUE_BOOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Install the layer's part of a glue screen's state, once per VM: what ClassicAPI's
+/// `GlueModuleAutoRegister` modules register there. The 5.1 grammar and library (the DLL
+/// transpiles glue code too), the string globals, the engine's CVar globals and `RunScript`, the
+/// secure calls and hooks, the base-library additions with the both-states chunks, and
+/// `C_Glue`'s session answers. `GetCursorDelta` marks the cursor at the draw pass, as in the game
+/// state.
+pub fn install_glue(script: &UiScript) -> mlua::Result<()> {
+    let lua = script.lua();
+    if lua.named_registry_value::<Option<bool>>(INSTALLED)? == Some(true)
+        || lua.named_registry_value::<Option<bool>>(GLUE_INSTALLED)? == Some(true)
+    {
+        return Ok(());
+    }
+    lua51::install(lua)?;
+    strlib::install(lua)?;
+    benilla_ui::script::pfui_host::install_glue(lua)?;
+    baselib::install_secure(lua)?;
+    baselib::install(lua)?;
+    let cursor_pass: mlua::Function = lua
+        .named_registry_value::<mlua::Table>(baselib::SHARED)?
+        .get("cursor_pass")?;
+    lua.set_named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS, cursor_pass)?;
+    // `IsFirstLoadThisSession`: true while the first glue state since launch shows; the count
+    // is read at the call, as the DLL's static is.
+    GLUE_BOOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    lua.load(
+        "local first = ...
+         C_Glue = C_Glue or {}
+         function C_Glue.IsFirstLoadThisSession() return first() end
+         function C_Glue.IsOnGlueScreen() return true end",
+    )
+    .set_name("@benilla-pfui/glue.lua")
+    .call::<()>(lua.create_function(|_, ()| {
+        Ok(GLUE_BOOTS.load(std::sync::atomic::Ordering::Relaxed) <= 1)
+    })?)?;
+    lua.named_registry_value::<mlua::Table>(baselib::SECURE)?
+        .get::<mlua::Function>("forbidLayer")?
+        .call::<()>(())?;
+    lua.set_named_registry_value(GLUE_INSTALLED, true)
 }
 
 /// Execute an addon file with its modern `(addonName, privateTable)` arguments. The caller owns
@@ -1121,6 +1166,8 @@ mod tests;
 #[cfg(test)]
 mod classicapi_tests;
 
+#[cfg(test)]
+mod both_states_tests;
 #[cfg(test)]
 mod durations_tests;
 
