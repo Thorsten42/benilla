@@ -58,6 +58,8 @@ fn install_glue_vm(world: &mut World, screen: Option<&str>) -> bool {
     let Some(mut script) = new_vm(world, UiScript::new_glue) else {
         return false;
     };
+    #[cfg(feature = "pfui")]
+    crate::pfui::prepare_glue(&script);
     // The build's size and aspect, and its clear of a pending rebuild (`0x46a7e0`, `0x46a81c`).
     super::glue::glue_built(world);
     seat_raster_seam_for_load(world, &mut script);
@@ -278,6 +280,16 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
     // `SetTexture` runs per frame in the addons that set an icon every `OnUpdate`: the probe
     // keeps what it read of a file.
     let probe = benilla_assets::SpriteProbe::default();
+    // ClassicAPI's `IsLooseFile`: a texture name whose open finds a loose file.
+    #[cfg(feature = "pfui")]
+    {
+        let loose = loose.clone();
+        let _ = benilla_pfui::set_loose_texture_probe(script.lua(), move |path| {
+            benilla_assets::sprite_candidates(path)
+                .iter()
+                .any(|name| loose.find(name, LooseOpen::Index).is_some())
+        });
+    }
     script.set_texture_probe(Box::new(move |path| probe.found(&chain, &loose, path)));
     // Keyed by the path exactly as the region carries it, so a hit allocates nothing (this is
     // asked per zero-size textured region per layout pass); misses are cached too.

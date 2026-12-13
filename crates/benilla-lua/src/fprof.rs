@@ -42,9 +42,9 @@ pub struct FnRecord {
     pub total: u64,
 }
 
-/// A running frame as the profile sees it.
+/// A running frame as the profile sees it. Each coroutine keeps the shadow of its own frames.
 #[derive(Clone, Copy, Debug)]
-struct Shadow {
+pub(crate) struct Shadow {
     func: u32,
     /// The frame's index in the VM's frame list.
     level: u32,
@@ -53,6 +53,8 @@ struct Shadow {
     last: u64,
     /// When the call began (a native's whole call).
     call_start: u64,
+    /// A yield's call, charged when its coroutine yielded: its return charges nothing.
+    done: bool,
 }
 
 /// The per-function profile of one VM ([`crate::Vm::set_function_profile`]).
@@ -169,6 +171,7 @@ impl FuncProfile {
             native,
             last: now,
             call_start: now,
+            done: false,
         });
     }
 
@@ -184,8 +187,10 @@ impl FuncProfile {
         let f = self.stack.pop().unwrap();
         let r = self.rec(f.func);
         if f.native {
-            r.time += now - f.call_start;
-            r.total += now - f.call_start;
+            if !f.done {
+                r.time += now - f.call_start;
+                r.total += now - f.call_start;
+            }
         } else {
             r.time += now - f.last;
             if r.depth == 0 {
@@ -200,6 +205,35 @@ impl FuncProfile {
             }
             self.stack.last_mut().unwrap().last = now;
         }
+    }
+
+    /// A coroutine is swapped in or out: the shadow in effect becomes `other`'s.
+    pub(crate) fn switch(&mut self, other: &mut Vec<Shadow>) {
+        std::mem::swap(&mut self.stack, other);
+    }
+
+    /// `OnResume`: every frame of the coroutine resumed starts a new segment, so its time
+    /// suspended is no one's.
+    pub(crate) fn resumed(&mut self) {
+        let now = self.now();
+        for f in &mut self.stack {
+            f.last = now;
+        }
+    }
+
+    /// `OnYield`: the yield's own call ends as its coroutine yields, not when it is resumed.
+    pub(crate) fn yielded(&mut self) {
+        let now = self.now();
+        let Some(f) = self.stack.last().copied() else {
+            return;
+        };
+        if !f.native || f.done {
+            return;
+        }
+        let r = self.rec(f.func);
+        r.time += now - f.call_start;
+        r.total += now - f.call_start;
+        self.stack.last_mut().unwrap().done = true;
     }
 
     /// A collection ran: frames no longer on the VM's list leave, and the record of every

@@ -1,6 +1,7 @@
 -- ClassicAPI globals pfUI calls directly. Each reads the engine's own state or stock queries.
 -- Follows ClassicAPI's files named at each function (`api/Version.cpp`, `input/Modifier.cpp`,
--- `item/scrape/*ID.cpp`, `spell/Tracking.cpp` and the rest).
+-- `item/scrape/*ID.cpp`, `spell/Tracking.cpp`, `expansion/Level.cpp`, `classes/Color.cpp` and
+-- the rest).
 local bridge = ...
 
 -- pfUI's load gate requires ClassicAPI 1.15.10 (X*10000 + Y*100 + Z) and otherwise raises a
@@ -11,6 +12,43 @@ CLASSIC_API_VERSION = 11510
 BenillaClassicAPICompatibility = {
   implementation = 'Benilla', apiVersion = '1.15.10', emulated = true, fullClassicAPI = false,
 }
+
+-- The expansion levels (`expansion/Constants.cpp`, `expansion/Level.cpp`): the retail enum's
+-- values, this client's level 0 and its highest player level 60.
+local EXPANSIONS = {
+  "CLASSIC", "BURNING_CRUSADE", "WRATH_OF_THE_LICH_KING", "CATACLYSM", "MISTS_OF_PANDARIA",
+  "WARLORDS_OF_DRAENOR", "LEGION", "BATTLE_FOR_AZEROTH", "SHADOWLANDS", "DRAGONFLIGHT",
+  "WAR_WITHIN", "MIDNIGHT",
+}
+for i, name in ipairs(EXPANSIONS) do setglobal("LE_EXPANSION_" .. name, i - 1) end
+LE_EXPANSION_LEVEL_CURRENT = 0
+function GetExpansionLevel() return 0 end
+GetAccountExpansionLevel = GetExpansionLevel
+function GetClassicExpansionLevel() return 0 end
+function GetMaxPlayerLevel() return 60 end
+local function expansionArg(level, usage)
+  if tonumber(level) == nil then error(usage, 0) end
+  local n = tonumber(level)
+  if n >= 0 then return math.floor(n) end
+  return -math.floor(-n)
+end
+function ClassicExpansionAtLeast(level)
+  return 0 >= expansionArg(level, "Usage: ClassicExpansionAtLeast(expansionLevel)")
+end
+function ClassicExpansionAtMost(level)
+  return 0 <= expansionArg(level, "Usage: ClassicExpansionAtMost(expansionLevel)")
+end
+
+-- `C_ClassColor.GetClassColor(className)` (`classes/Color.cpp`): the class's entry of
+-- `RAID_CLASS_COLORS` as FrameXML keeps it (its metamethods answer too); nil for a name that is
+-- no string or with no such table.
+C_ClassColor = C_ClassColor or {}
+function C_ClassColor.GetClassColor(className)
+  if type(className) ~= "string" then return nil end
+  local colors = getglobal("RAID_CLASS_COLORS")
+  if type(colors) ~= "table" then return nil end
+  return colors[className]
+end
 
 -- `IsModifierKeyDown()` (`input/Modifier.cpp`): 1 while any shift, control or alt key is down,
 -- else nil.
@@ -445,15 +483,3 @@ function IsEquippedItemType(kind)
   return nil
 end
 
--- ClassicAPI's `GetCursorDelta()`: how far the cursor moved since the last frame, in
--- `GetCursorPosition`'s units, 0, 0 when it did not. The frame pass records the position after
--- the frame's OnUpdate walk, so every OnUpdate of the next frame reads the same delta.
-local last_x, last_y
-function GetCursorDelta()
-  local x, y = GetCursorPosition()
-  if not last_x or not x then return 0, 0 end
-  return x - last_x, y - last_y
-end
-function bridge.cursor_pass()
-  last_x, last_y = GetCursorPosition()
-end
