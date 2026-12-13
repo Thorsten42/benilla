@@ -805,6 +805,9 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::mouse_pass::MOUSE_HALVES,
             )?,
+            lua.named_registry_value::<mlua::Table>(
+                benilla_ui::script::pfui_host::shape::SHAPE_ENGINE,
+            )?,
             {
                 let host = lua.create_table()?;
                 host.set(
@@ -838,6 +841,18 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
                         benilla_ui::script::pfui_host::set_clips_children(lua, &frame, on)
                     })?,
+                )?;
+                host.set(
+                    "alpha_fade",
+                    lua.create_function(
+                        |lua, (frame, l, t, r, b): (mlua::Table, Option<f32>, f32, f32, f32)| {
+                            benilla_ui::script::pfui_host::set_alpha_fade(
+                                lua,
+                                &frame,
+                                l.map(|l| [l, t, r, b]),
+                            )
+                        },
+                    )?,
                 )?;
                 host.set(
                     "propagates_keys",
@@ -939,7 +954,12 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     )?;
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
-        .call::<()>(tables.clone())?;
+        .call::<()>((
+            tables.clone(),
+            lua.named_registry_value::<mlua::Table>(
+                benilla_ui::script::pfui_host::shape::SHAPE_ENGINE,
+            )?,
+        ))?;
     let (run, has) = lua
         .load(include_str!("region_scripts.lua"))
         .set_name("@benilla-pfui/region_scripts.lua")
@@ -1409,3 +1429,5 @@ mod region_input_tests;
 mod surface_tests;
 #[cfg(test)]
 mod widgets_d7_tests;
+#[cfg(test)]
+mod widgets_d8_tests;

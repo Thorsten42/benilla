@@ -3,6 +3,7 @@
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
+pub(crate) mod alpha_fade;
 pub(crate) mod area_loot;
 mod attention;
 pub(crate) mod autocomplete;
