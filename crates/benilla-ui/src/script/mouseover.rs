@@ -52,6 +52,15 @@ fn leave_class(model: &Model, h: FrameHandle) -> LeaveClass {
 /// a motion leave and 1 for a removal, only clears the drag arm (`0x76b725`); `OnLeave` runs
 /// through the plain runner (`0x76b753` → `0x702690`), which sets no arg global.
 pub(super) fn leave(lua: &Lua, h: FrameHandle, script: Option<u32>) {
+    engine_leave(lua, h, script);
+    #[cfg(feature = "pfui")]
+    if script.is_none() {
+        disabled_motion(lua, h, "OnLeave");
+    }
+}
+
+/// [`leave`]'s engine notify.
+fn engine_leave(lua: &Lua, h: FrameHandle, script: Option<u32>) {
     // An enabled Button's leave refreshes its label after the base leave and its `OnLeave`
     // (`0x7794f4` → `0x76b6f0`, then `0x779502`).
     let refresh = |lua: &Lua| {
@@ -117,6 +126,25 @@ fn set_hover_highlight(model: &mut Model, h: FrameHandle, on: bool) {
         return;
     }
     frame.set_layer_enabled(DrawLayer::Highlight, on);
+}
+
+/// A ClassicAPI client's motion scripts while disabled ([`super::pfui_host::input_flags`]): where
+/// the engine's notify ran nothing for a disabled Button, one with the flag runs its bare `script`
+/// (`OnEnter` or `OnLeave`), after the notify.
+#[cfg(feature = "pfui")]
+pub(super) fn disabled_motion(lua: &Lua, h: FrameHandle, script: &str) {
+    let id = {
+        let model = model(lua);
+        (!super::button::is_enabled(&model, h)
+            && super::pfui_host::input_flags::motion_while_disabled(&model, h))
+        .then(|| model.frame_to_id.get(&h).copied())
+        .flatten()
+    };
+    if let Some(id) = id {
+        if let Err(e) = event::fire_widget_handler(lua, id, script, Vec::new()) {
+            model(lua).record_lua_error(&e);
+        }
+    }
 }
 
 /// The publisher behind the change check: an unchanged mouseover does nothing (`0x4820b5`). A
