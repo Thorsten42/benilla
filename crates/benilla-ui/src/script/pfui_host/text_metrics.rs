@@ -3,7 +3,8 @@
 //! sets and the ellipsis fit reads (`0x771ec0`), and the laid-out text height `GetStringHeight`
 //! answers; the wrapped line count and widest line (`GetNumLines`, `GetWrappedWidth`), the line
 //! height, the XML `bytes` a string holds (`GetFieldSize`), and the alpha gradient's read and
-//! clear. Follows ClassicAPI's `fontstring/Metrics.cpp`, `fontstring/AlphaGradient.cpp`.
+//! clear, and the word wrap switch (`SetWordWrap`). Follows ClassicAPI's `fontstring/Metrics.cpp`,
+//! `fontstring/AlphaGradient.cpp`, `fontstring/WordWrap.cpp`.
 
 use std::collections::HashMap;
 
@@ -13,7 +14,8 @@ use crate::widget::RegionHandle;
 use mlua::{Lua, Table};
 
 /// Registry key of the table `modern_widgets.lua` takes: `setMaxLines(fontString, n)`,
-/// `maxLines(fontString)`, `stringHeight(fontString)`, `numLines(fontString)`,
+/// `maxLines(fontString)`, `setWordWrap(fontString, wrap)`, `canWordWrap(fontString)`,
+/// `stringHeight(fontString)`, `numLines(fontString)`, `uncappedLines(fontString)`,
 /// `wrappedWidth(fontString)`, `lineHeight(fontString)`, `fieldSize(fontString)`,
 /// `alphaGradient(fontString)` and `clearAlphaGradient(fontString)`.
 pub const TEXT_ENGINE: &str = "benilla.pfui.text_engine";
@@ -48,6 +50,11 @@ fn scale_and_units(model: &Model, rh: RegionHandle) -> (f32, crate::layout::Layo
 /// authored width, else its laid-out rect's (the DLL's wrap budget is the rect over the scale),
 /// else unwrapped. `None` for no text, no font or no engine.
 fn wrapped_rows(lua: &Lua, rh: RegionHandle) -> Option<(usize, f32)> {
+    rows_with(lua, rh, false)
+}
+
+/// [`wrapped_rows`], with the line cap lifted when `uncapped`.
+fn rows_with(lua: &Lua, rh: RegionHandle, uncapped: bool) -> Option<(usize, f32)> {
     crate::script::measure::ensure_measured(lua, rh);
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     model.measurer.as_ref()?;
@@ -64,11 +71,23 @@ fn wrapped_rows(lua: &Lua, rh: RegionHandle) -> Option<(usize, f32)> {
             .filter(|w| *w > 0.0)
     });
     let key = d.measure_key_at(d.text.as_deref().unwrap_or(""), wrap, scale);
-    let req = crate::script::layout::measure_request_at(&mut model, rh, wrap, key, scale)?;
+    let mut req = crate::script::layout::measure_request_at(&mut model, rh, wrap, key, scale)?;
+    if uncapped {
+        req.max_lines = 0;
+    }
     let mut engine = model.measurer.take().expect("checked above");
     let rows = crate::script::TextMeasure::wrapped_rows(&mut engine, &req);
     model.measurer = Some(engine);
     rows
+}
+
+/// Whether `rh` holds no text.
+fn text_empty(lua: &Lua, rh: RegionHandle) -> bool {
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    model
+        .region_data
+        .get(&rh)
+        .is_none_or(|d| d.text.as_deref().is_none_or(str::is_empty))
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -85,6 +104,45 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 model.touch_measure(rh);
             }
             Ok(())
+        })?,
+    )?;
+    // `setWordWrap(fontString, wrap)` (`fontstring/WordWrap.cpp`): wrap off cuts the text to its
+    // first line, as the line layout (`0x5cdc20`) and the line count (`0x5c2070`) stop after one
+    // line on the text flag the style bit becomes; a change re-measures the string.
+    // Deviation: a no-wrap string is cut as `maxLines` 1, so its one line is ellipsized where the
+    // reference's fit (`0x5c21c0`, which never reads that flag) finds room for more lines in a box
+    // taller than one line, or under a larger `maxLines`, and draws the first line unmarked; and a
+    // string with no width to wrap in keeps its hard line breaks, which the reference stops at.
+    engine.set(
+        "setWordWrap",
+        lua.create_function(|lua, (this, wrap): (Table, bool)| {
+            let rh = region_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let data = model.region_data.entry(rh).or_default();
+            if data.no_word_wrap == wrap {
+                data.no_word_wrap = !wrap;
+                model.touch_measure(rh);
+            }
+            Ok(())
+        })?,
+    )?;
+    engine.set(
+        "canWordWrap",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(!model.region_data.get(&rh).is_some_and(|d| d.no_word_wrap))
+        })?,
+    )?;
+    // `uncappedLines(fontString)`: as `numLines`, with neither the line cap nor no-wrap cutting.
+    engine.set(
+        "uncappedLines",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            if text_empty(lua, rh) {
+                return Ok(0);
+            }
+            Ok(rows_with(lua, rh, true).map_or(1, |(rows, _)| rows.max(1)))
         })?,
     )?;
     engine.set(
@@ -128,14 +186,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "numLines",
         lua.create_function(|lua, this: Table| {
             let rh = region_handle_of(lua, &this)?;
-            let empty = {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                model
-                    .region_data
-                    .get(&rh)
-                    .is_none_or(|d| d.text.as_deref().is_none_or(str::is_empty))
-            };
-            if empty {
+            if text_empty(lua, rh) {
                 return Ok(0);
             }
             Ok(wrapped_rows(lua, rh).map_or(1, |(rows, _)| rows.max(1)))
