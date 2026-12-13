@@ -2,7 +2,7 @@
 -- this engine does not draw (clipping, alpha gradients, masks) is kept, so its getter answers.
 -- Follows ClassicAPI's files named at each method (`frame/Modern.cpp` and the rest of `frame/`,
 -- `texture/`, `fontstring/Metrics.cpp`, `statusbar/`, `slider/`, `model/Camera.cpp`).
-local tables, tileEngine, textEngine, mouseHalves, host = ...
+local tables, tileEngine, textEngine, mouseHalves, shapeEngine, host = ...
 -- Each table takes a method only where it has none: a native one stays.
 local function adding(target)
   return setmetatable({}, {
@@ -471,8 +471,9 @@ function frame:GetEffectiveAlpha()
 end
 -- `SetAlphaGradient(index, gradient)` (`frame/AlphaGradient.cpp`): an index in int range and a
 -- table with finite `x` and `y`; indices 0 and 1 store their vector, any other only marks the
--- frame. `ClearAlphaGradient()` drops it, `HasAlphaGradient()` answers whether one is set.
--- Deviation: kept, not drawn: the frame draws at its plain alpha (D8).
+-- frame. `ClearAlphaGradient()` drops it, `HasAlphaGradient()` answers whether one is set. Index
+-- 0's x and y fade in from the left and top edges, index 1's from the right and bottom, in the
+-- frame's own units; it draws while the frame clips its children or is a scroll child.
 local GRADIENT_USAGE = 'Usage: self:SetAlphaGradient(index, gradient)'
 local function component(value)
   value = tonumber(value)
@@ -492,8 +493,13 @@ function frame:SetAlphaGradient(...)
   own.gradient = own.gradient or {}
   index = index < 0 and math.ceil(index) or math.floor(index)
   if index == 0 or index == 1 then own.gradient[index] = {x = x, y = y} end
+  local g0, g1 = own.gradient[0] or {x = 0, y = 0}, own.gradient[1] or {x = 0, y = 0}
+  host.alpha_fade(self, g0.x, g0.y, g1.x, g1.y)
 end
-function frame:ClearAlphaGradient() flags(self).gradient = nil end
+function frame:ClearAlphaGradient()
+  flags(self).gradient = nil
+  host.alpha_fade(self, nil, 0, 0, 0)
+end
 function frame:HasAlphaGradient() return flags(self).gradient ~= nil end
 -- Textures' desaturation amount (`texture/Desaturation.cpp`): clamped to 0..1, NaN 0, kept in
 -- 255ths with any amount above 0 at least one; the engine's flag is on for any level.
@@ -1079,6 +1085,235 @@ do
     end)
   end
 end
+
+-- The argument error a method raises (`luaL_argerror` on a method call counts from the first
+-- argument after self).
+local function argFail(slot, method, usage, detail)
+  if detail then usage = detail .. ' - ' .. usage end
+  error('bad argument #' .. (slot - 1) .. ' to `' .. method .. "' (" .. usage .. ')', 0)
+end
+local function trunc(n) if n < 0 then return math.ceil(n) end return math.floor(n) end
+
+-- Corner transforms (`texture/Transform.cpp`): `SetRotation(radians [, cx, cy])` turns a
+-- texture's drawn corners counter-clockwise about a pivot across and up its rect (the pivot set
+-- before, from the centre, unless both are given); `SetVertexOffset(vertexIndex, x, y)` then
+-- moves one corner in the texture's own units, +y up. A font string turns its glyphs, its
+-- measure and anchors upright. A rotation, offsets and pivot that move nothing are dropped.
+local VERTEX_SLOTS = { [1] = 1, [2] = 0, [3] = 3, [4] = 2 }
+local function rotate(self, usage, angle, cx, cy)
+  angle = tonumber(angle)
+  if not angle then error(usage, 0) end
+  cx, cy = tonumber(cx), tonumber(cy)
+  if cx and cy then shapeEngine.setRotation(self, angle, cx, cy)
+  else shapeEngine.setRotation(self, angle) end
+end
+function texture:SetRotation(angle, cx, cy)
+  rotate(self, 'Usage: texture:SetRotation(angle [, cx, cy])', angle, cx, cy)
+end
+function fontstring:SetRotation(angle, cx, cy)
+  rotate(self, 'Usage: fontstring:SetRotation(angle [, cx, cy])', angle, cx, cy)
+end
+function texture:GetRotation() return shapeEngine.rotation(self) end
+fontstring.GetRotation = texture.GetRotation
+local function vertexSlot(index)
+  index = tonumber(index)
+  return index and VERTEX_SLOTS[trunc(index)]
+end
+function texture:SetVertexOffset(index, x, y)
+  local slot = vertexSlot(index)
+  if not slot then error('Usage: texture:SetVertexOffset(vertexIndex, offsetX, offsetY)', 0) end
+  shapeEngine.setVertexOffset(self, slot, tonumber(x) or 0, tonumber(y) or 0)
+end
+function texture:GetVertexOffset(index)
+  local slot = vertexSlot(index)
+  if not slot then error('Usage: texture:GetVertexOffset(vertexIndex)', 0) end
+  return shapeEngine.vertexOffset(self, slot)
+end
+function texture:GetCorners() return shapeEngine.corners(self) end
+function fontstring:GetGlyphVerts() return shapeEngine.glyphBox(self) end
+
+-- Lines (`texture/Line.cpp`): `CreateLine([name, drawLayer, templateName, subLevel])` makes a
+-- texture that answers "Line" as its type and draws the quad around the segment from its start
+-- to its end, its thickness wide (4 when made). The endpoints are the line's own anchors,
+-- TOPLEFT at the start and BOTTOMRIGHT at the end, so whatever an endpoint names moves the line.
+-- A line made without a template has no endpoints and draws nothing until both are set; one
+-- made from a template starts at its parent's TOPLEFT and ends at its BOTTOMRIGHT.
+-- Deviation: a line keeps the four mask methods, a template's `<StartAnchor>`/`<EndAnchor>`,
+-- `thickness` and XML `<Line>` are not read, because no installed addon draws a line from XML.
+local isLine = setmetatable({}, {__mode = "k"})
+local DRAW_LAYERS = { BACKGROUND = true, BORDER = true, ARTWORK = true, OVERLAY = true,
+  HIGHLIGHT = true }
+local LINE_USAGE = 'Usage: local line = self:CreateLine([name, drawLayer, templateName, subLevel])'
+local ENDPOINT_ARGS = 'Arguments: ("relativePoint" [, region or nil] [, offsetX, offsetY])'
+local POINTS = { TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true,
+  RIGHT = true, BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true }
+local function isString(v) return type(v) == 'string' or type(v) == 'number' end
+local function lineError(self, method, message)
+  local name = self:GetName()
+  error((name and name .. ':' or '') .. method .. '(): ' .. message, 0)
+end
+-- An endpoint error names its method as 3.80.2's does, "SetStartPoint()" into a format that adds
+-- "()" again, so the parentheses appear twice.
+local function setEndpoint(self, start, n, relPoint, relative, a, b, c)
+  local method = start and 'SetStartPoint()' or 'SetEndPoint()'
+  if n < 1 or not isString(relPoint) then lineError(self, method, ENDPOINT_ARGS) end
+  relPoint = string.upper(tostring(relPoint))
+  if not POINTS[relPoint] then lineError(self, method, 'Unknown region point') end
+  local x, y = a, b
+  if type(relative) == 'string' then
+    local name = relative
+    relative = getglobal(name)
+    if type(relative) ~= 'table' then
+      lineError(self, method, "Couldn't find region named '" .. name .. "'")
+    end
+  elseif type(relative) == 'table' then
+    if type(relative[0]) ~= 'userdata' then
+      lineError(self, method, "Attempt to find 'this' in non-framescript object")
+    end
+    if not (relative.IsObjectType and (relative:IsObjectType('Frame')
+        or relative:IsObjectType('Texture') or relative:IsObjectType('FontString'))) then
+      lineError(self, method, 'Wrong object type for function')
+    end
+  elseif relative == nil and n >= 2 then
+    -- nil: the screen, as the engine's SetPoint takes it.
+  else
+    -- A number, a boolean or nothing: the parent, the offsets from the second argument.
+    relative, x, y = self:GetParent(), relative, a
+  end
+  if relative == self then lineError(self, method, 'Trying to anchor to itself') end
+  x, y = tonumber(x), tonumber(y)
+  if not (x and y) then x, y = 0, 0 end
+  self:SetPoint(start and 'TOPLEFT' or 'BOTTOMRIGHT', relative, relPoint, x, y)
+end
+local function getEndpoint(self, start)
+  local want = start and 'TOPLEFT' or 'BOTTOMRIGHT'
+  for i = 1, self:GetNumPoints() do
+    local point, relative, relPoint, x, y = self:GetPoint(i)
+    if point == want then return relPoint, relative, x, y end
+  end
+end
+local lineMethods = {
+  SetStartPoint = function(self, ...) setEndpoint(self, true, arg.n, unpack(arg, 1, arg.n)) end,
+  SetEndPoint = function(self, ...) setEndpoint(self, false, arg.n, unpack(arg, 1, arg.n)) end,
+  GetStartPoint = function(self) return getEndpoint(self, true) end,
+  GetEndPoint = function(self) return getEndpoint(self, false) end,
+  SetThickness = function(self, value)
+    value = tonumber(value)
+    if not value then argFail(2, 'SetThickness', 'Usage: self:SetThickness(thickness)') end
+    shapeEngine.setThickness(self, value, false)
+  end,
+  GetThickness = function(self) return shapeEngine.thickness(self, false) end,
+  SetHitRectThickness = function(self, value)
+    value = tonumber(value)
+    if not value then
+      argFail(2, 'SetHitRectThickness', 'Usage: self:SetHitRectThickness(thickness)')
+    end
+    shapeEngine.setThickness(self, value, true)
+  end,
+  GetHitRectThickness = function(self) return shapeEngine.thickness(self, true) end,
+  -- The rectangle around the segment, the thickness plus the hit thickness wide; its offset
+  -- arguments do not apply.
+  IsMouseOver = function(self)
+    local x, y = GetCursorPosition()
+    return shapeEngine.lineOver(self, x, y)
+  end,
+}
+function frame:CreateLine(...)
+  local name, layer, template, subLevel = arg[1], arg[2], arg[3], arg[4]
+  if name ~= nil and not isString(name) then argFail(2, 'CreateLine', LINE_USAGE) end
+  if layer ~= nil and not (type(layer) == 'string' and DRAW_LAYERS[string.upper(layer)]) then
+    argFail(3, 'CreateLine', LINE_USAGE)
+  end
+  if template ~= nil and not isString(template) then argFail(4, 'CreateLine', LINE_USAGE) end
+  if subLevel ~= nil then
+    local level = tonumber(subLevel)
+    if not level then argFail(5, 'CreateLine', LINE_USAGE) end
+    if not (level >= -128 and level <= 127) then
+      argFail(5, 'CreateLine', LINE_USAGE, 'outside of expected range -128 to 127')
+    end
+    level = trunc(level)
+    if level < -8 or level > 7 then
+      local own = self:GetName()
+      error((own and own .. ':' or '') .. 'CreateLine(): Sublevel must be between -8 and 7' ..
+        '\nNo Lua Taint', 0)
+    end
+  end
+  local line = self:CreateTexture(name, layer, template, subLevel)
+  isLine[line] = true
+  for key, fn in pairs(lineMethods) do line[key] = fn end
+  shapeEngine.makeLine(line)
+  if template == nil then line:ClearAllPoints() end
+  return line
+end
+do
+  local getType, isType = tables.texture.GetObjectType, tables.texture.IsObjectType
+  if getType and isType then
+    rawset(tables.texture, 'GetObjectType', function(self, ...)
+      if isLine[self] then return 'Line' end
+      return getType(self, unpack(arg, 1, arg.n))
+    end)
+    rawset(tables.texture, 'IsObjectType', function(self, kind, ...)
+      if isLine[self] and type(kind) == 'string' and string.lower(kind) == 'line' then return 1 end
+      return isType(self, kind, unpack(arg, 1, arg.n))
+    end)
+  end
+end
+
+-- Nine-slice (`texture/Slice.cpp`): `SetTextureSliceMargins(left, top, right, bottom)` in image
+-- pixels from the coordinates' edges, each a number from 0 to 2^32 - 1, truncated, and
+-- `SetTextureSliceMode(mode)`, the number cast to a byte, at most 1 (Tiled). Either makes the
+-- texture's slice block, which the getters read (nothing without one) and `ClearTextureSlice`
+-- frees. An axis drawn no larger than its image is not cut; margins of 0 draw it whole.
+local MARGINS_USAGE = 'Usage: self:SetTextureSliceMargins(left, top, right, bottom)'
+local MODE_USAGE = 'Usage: self:SetTextureSliceMode(sliceMode)'
+function texture:SetTextureSliceMargins(...)
+  local margins = {}
+  for i = 1, 4 do
+    local v = tonumber(arg[i]) or -1
+    if not (v >= 0 and v <= 4294967295) then argFail(1 + i, 'SetTextureSliceMargins', MARGINS_USAGE) end
+    margins[i] = math.floor(v)
+  end
+  shapeEngine.setSlice(self, margins[1], margins[2], margins[3], margins[4])
+end
+function texture:GetTextureSliceMargins()
+  local l, t, r, b = shapeEngine.slice(self)
+  if l then return l, t, r, b end
+end
+function texture:SetTextureSliceMode(value)
+  local v = tonumber(value)
+  if not v then argFail(2, 'SetTextureSliceMode', MODE_USAGE) end
+  local whole = (v > -2147483649 and v < 2147483648) and trunc(v) or -2147483648
+  local mode = math.mod(whole, 256)
+  if mode < 0 then mode = mode + 256 end
+  if mode > 1 then argFail(2, 'SetTextureSliceMode', MODE_USAGE) end
+  shapeEngine.setSliceMode(self, mode)
+end
+function texture:GetTextureSliceMode()
+  local _, _, _, _, mode = shapeEngine.slice(self)
+  return mode
+end
+function texture:ClearTextureSlice() shapeEngine.clearSlice(self) end
+
+-- `SetSpriteSheetCell(cell, numRows, numColumns [, cellWidth, cellHeight])`
+-- (`texture/SpriteSheet.cpp`): the coordinates of one cell of an even grid, counted from 1 left
+-- to right, then down; a cell outside the grid or an empty grid changes nothing. The cell size
+-- arguments are ignored.
+function texture:SetSpriteSheetCell(cell, rows, columns)
+  cell, rows, columns = tonumber(cell), tonumber(rows), tonumber(columns)
+  if not (cell and rows and columns) then
+    error('Usage: texture:SetSpriteSheetCell(cell, numRows, numColumns)', 0)
+  end
+  cell, rows, columns = trunc(cell), trunc(rows), trunc(columns)
+  if rows <= 0 or columns <= 0 or cell < 1 or cell > rows * columns then return end
+  local index = cell - 1
+  local width, height = 1 / columns, 1 / rows
+  local left = math.mod(index, columns) * width
+  local top = math.floor(index / columns) * height
+  self:SetTexCoord(left, left + width, top, top + height)
+end
+
+-- `IsDesaturateSupported()` (`texture/Desaturation.cpp`): 1, the renderer greys any texture.
+function IsDesaturateSupported() return 1 end
 
 -- `SetPoint("point")`: the parent's same point, no offset.
 for _, methods in ipairs({tables.frame, tables.texture, tables.fontstring}) do
