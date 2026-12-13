@@ -106,6 +106,10 @@ pub enum QuadContent {
         /// A `ModelFFX` (`0x46fa00`): the glue screens' scene, which the app's glue booth draws.
         ffx: bool,
     },
+    /// A ClassicAPI `ModelScene`'s paint (`model/Scene.cpp`'s `Paint`), which the app draws from
+    /// [`crate::script::UiScript::model_scenes`].
+    #[cfg(feature = "pfui")]
+    ModelScene { handle: crate::widget::FrameHandle },
     /// A playing `MovieFrame`'s picture, its draw callback's quad (`0x78d1a0`): placed on the
     /// whole window, not the frame's rect, from the movie's [`crate::script::MovieBitmap`]; the
     /// pixels are [`crate::script::UiScript::write_movie_rgba`]'s.
