@@ -1,25 +1,1171 @@
--- ClassicAPI 1.23's ModelScene frame type and C_MountJournal, as far as this client serves them.
---
--- The ModelScene intrinsic is a frame (lib.rs INTRINSICS) whose scene keeps its flags and draws
--- nothing: actors and cameras come from C_ModelInfo's scene data, which this client does not
--- have, so ModelSceneMixin:SetFromModelSceneID and TransitionToModelSceneID return before they
--- create any, and the dressing room's mount mode, its one user, never opens (see
--- GetMountInfoExtraByID). The frame, its control frame and its scripts work as they do.
--- Follows ClassicAPI's `mount/Journal.cpp` (the scene's `model/Scene.cpp` is FINAL.md's D phase).
-BenillaModelSceneMixin = {}
--- A ClassicAPI client has the type itself; here the frame is built as a Frame.
-function BenillaModelSceneMixin:GetObjectType()
-  return "ModelScene"
+-- ClassicAPI's ModelScene frame type, its actors and C_ModelInfo: a frame showing many models in
+-- one 3D scene, with its own camera, light, fog, clock and timers. The scene's state lives here;
+-- each frame the scene's step (the update walk, after its OnUpdate) moves its clock, fires its
+-- timers, updates its actors and publishes what its paint draws to the host, which the renderer
+-- draws (`pfui_host::model_scene`). Scene coordinates: x forward, y left, z up, in yards.
+-- Follows ClassicAPI's `model/Scene.cpp`, `model/SceneActor.cpp`, `model/ModelInfo.cpp` and
+-- `mount/Journal.cpp`.
+local tables, host, newQueue, DATA = ...
+local SO = tables.scriptObject
+local S, fail, number, integer, bool = SO.S, SO.fail, SO.number, SO.integer, SO.bool
+local type, tonumber, tostring, pairs, ipairs, error = type, tonumber, tostring, pairs, ipairs, error
+local getn, tinsert, tremove, tsort = table.getn, table.insert, table.remove, table.sort
+local floor, sqrt, abs, sin, cos, acos, tan = math.floor, math.sqrt, math.abs, math.sin, math.cos,
+  math.acos, math.tan
+local strlower, strsub, strlen = string.lower, string.sub, string.len
+local huge = math.huge
+
+local function truncate(n) if n >= 0 then return floor(n) end return -floor(-n) end
+local function isNumber(v) return tonumber(v) ~= nil end
+local function isString(v) return type(v) == 'string' or type(v) == 'number' end
+local function frameName(frame) return frame:GetName() or '<unnamed>' end
+-- `RaiseClientMethodError`: "<object>:<Method>(): <message>".
+local function methodError(name, method, message)
+  error(name .. ':' .. method .. '(): ' .. message, 0)
 end
-function BenillaModelSceneMixin:IsObjectType(kind)
-  if kind == "ModelScene" then return true end
+-- `NumberArgs`: `count` numbers from stack slot `first` (self is slot 1), else the usage error.
+local function numbers(method, usage, first, ...)
+  local n = select('#', ...)
+  for i = 1, n do
+    if not isNumber((select(i, ...))) then fail(first + i - 1, method, usage) end
+  end
+end
+
+---------------------------------------------------------------------------------------------------
+-- The scene's state
+---------------------------------------------------------------------------------------------------
+
+-- Retail's camera, light and fog defaults (Scene.cpp's InitLight, InitFog).
+local DEFAULT_FOV, DEFAULT_NEAR, DEFAULT_FAR = 0.9424778, 0.2, 100
+local NO_FOG_NEAR, NO_FOG_FAR = 1.0e7, 1.0e8
+local AXIS_EPSILON = 2.3841858e-7
+
+local scenes = setmetatable({}, { __mode = 'k' })
+local byId = {}
+
+-- Deviation: the scene's clock starts at the scene's first method call, not when the frame is
+-- made; a scene no script has touched draws nothing in either client.
+local function scene(frame)
+  local st = scenes[frame]
+  if st then return st end
+  st = {
+    frame = frame, actors = {},
+    position = { 0, 0, 0 }, forward = { 1, 0, 0 }, right = { 0, 1, 0 }, up = { 0, 0, 1 },
+    fov = DEFAULT_FOV, near = DEFAULT_NEAR, far = DEFAULT_FAR, drawLayer = 'ARTWORK',
+    lightType = 0, lightVisible = true, lightDirection = { 0, 1, 0 }, lightPosition = { 0, 0, 0 },
+    ambient = { 178 / 255, 178 / 255, 178 / 255 }, diffuse = { 204 / 255, 204 / 255, 163 / 255 },
+    fogColor = { 255, 255, 255 }, fogNear = NO_FOG_NEAR, fogFar = NO_FOG_FAR,
+    overlapped = false, insets = { 0, 0, 0, 0 }, translation = { 0, 0 },
+    groundTerrain = -1, playWorldModelSounds = false, timeOfDay = -1, clockMs = 0,
+  }
+  st.timers = newQueue(function() return st.clockMs end)
+  st.id = host.watch(frame, true)
+  byId[st.id] = frame
+  scenes[frame] = st
+  return st
+end
+
+-- 3.80.2's world scale F (Scene.cpp's WorldScale): the frame's scale times its effective scale,
+-- times the DDC height 1/sqrt(a^2 + 1) of the screen's aspect and 5/3, at least 0.01. The clip
+-- planes and the fog distances in scene units are what was set over F.
+local function worldScale(frame)
+  local w, h = GetScreenWidth(), GetScreenHeight()
+  local a = (h and h > 0) and w / h or 4 / 3
+  local f = frame:GetScale() * frame:GetEffectiveScale() / sqrt(a * a + 1) * (5 / 3)
+  if f > 0.01 then return f end
+  return 0.01
+end
+
+-- 3.80.2's colour reader byte: clamped to [0, 1], NaN to 0, then trunc(c * 255 + 0.5).
+local function colorByte(c)
+  c = tonumber(c) or 0
+  if not (c > 0) then c = 0 elseif c > 1 then c = 1 end
+  return floor(c * 255 + 0.5)
+end
+
+---------------------------------------------------------------------------------------------------
+-- Actors
+---------------------------------------------------------------------------------------------------
+
+local Actor = SO.class('ModelSceneActor', SO.Base, { 'onload', 'onupdate', 'onmodelcleared',
+  'onmodelloading', 'onmodelloaded', 'onanimfinished', 'onspellvisualimpact', 'onmovefinished' })
+local A = Actor.own
+local actorSerial = 0
+local ANIMATION_END = 1866
+local FADE_MS, FADE_RATE = 2000, 0.0005
+
+local function isActor(v) return SO.isOurs(v) and SO.isA(v, Actor) end
+local function sceneOf(actor) return S[actor].parent end
+
+local function newActor(frame, name)
+  actorSerial = actorSerial + 1
+  return SO.newObject(Actor, frame, name, {
+    id = actorSerial, position = { 0, 0, 0 }, yaw = 0, pitch = 0, roll = 0, scale = 1, alpha = 1,
+    desaturation = 0, shown = true, useCenter = { false, false, false }, origin = { 0, 0, 0 },
+    animation = 0, variation = -1, animSpeed = 1, animOffset = 0, blend = 1, paused = false,
+    globalPaused = false, playMs = 0, preferCollision = false, spellVisualKit = 0,
+    sheathed = false, autoDress = true, hideWeapons = false,
+  })
+end
+
+local function frameAlpha(frame)
+  if frame.GetEffectiveAlpha then return frame:GetEffectiveAlpha() end
+  return frame:GetAlpha()
+end
+
+-- The alpha the actor's model shows (`Actor::ApplyAlpha`): its alpha times the frame's, through
+-- the world's fade pass while it fades out: x = (1 - age / 2000) times that, held to 0..1, shown as
+-- (3 - 2x) x^2.
+local function shownAlpha(actor)
+  local a = S[actor]
+  local alpha = a.alpha * frameAlpha(sceneOf(actor))
+  if a.fadingOut then
+    local x = (1 - (scene(sceneOf(actor)).clockMs - a.fadeStart) * FADE_RATE) * alpha
+    if x <= 0 then x = 0 elseif x > 1 then x = 1 end
+    alpha = (3 - (x + x)) * x * x
+  end
+  return alpha
+end
+
+-- The file sequence the actor's animation plays: the first sequence of its ID, or the variation's.
+-- Deviation: retail and 1.12 pick a random variation by frequency when none is named, and fall
+-- back along AnimationData's chain when the model lacks the animation; this plays the first
+-- variation, and Stand (0) or the file's first sequence for a missing animation.
+local function resolveSequence(facts, animation, variation)
+  local sequences = facts.sequences
+  local first, nth, n = nil, nil, 0
+  for i = 1, getn(sequences) do
+    if sequences[i].id == animation then
+      if not first then first = i end
+      if variation >= 0 and n == variation then nth = i end
+      n = n + 1
+    end
+  end
+  local index = nth or first
+  if not index and animation ~= 0 then return resolveSequence(facts, 0, -1) end
+  if not index and getn(sequences) > 0 then index = 1 end
+  return index
+end
+
+-- `Actor::PlayAnimation`: the animation starts again at its offset.
+local function playAnimation(actor)
+  local a = S[actor]
+  if not a.model then return end
+  a.animFinished = false
+  a.playMs = a.animOffset * 1000
+  a.sequence = a.facts and resolveSequence(a.facts, a.animation, a.variation) or nil
+end
+
+-- The model's load: its file read (and a display's dress) before OnModelLoaded; the centre
+-- useCenterForOrigin stands at is read once per load. Deviation: a display's or a unit copy's
+-- OnModelLoaded runs once its file has loaded, not once its dress composite is done.
+local function finishLoad(actor)
+  local a = S[actor]
+  if not a.model or a.loaded then return false end
+  local facts = host.facts(a.model.facts)
+  if not facts then return false end
+  a.facts = facts
+  a.loaded = true
+  a.sequence = resolveSequence(facts, a.animation, a.variation)
+  local box = facts.box
+  for i = 1, 3 do
+    local centre = (box[i] + box[i + 3]) * 0.5
+    a.origin[i] = abs(centre) < 3.4e38 and centre or 0
+  end
+  SO.run(actor, 'onmodelloaded', 0)
+  return true
+end
+
+-- `Actor::Release`: the model goes; the pause was the model's.
+local function release(actor)
+  local a = S[actor]
+  if not a.model then return end
+  a.model, a.loaded, a.facts, a.sequence = nil, false, nil, nil
+  a.paused, a.globalPaused = false, false
+end
+
+-- `Actor::SetModel`: OnModelLoaded inside the call for a model already loaded, then
+-- OnModelLoading.
+local function setModel(actor, model)
+  release(actor)
+  S[actor].model = model
+  playAnimation(actor)
+  finishLoad(actor)
+  SO.run(actor, 'onmodelloading', 0)
+end
+
+local function clearModel(actor)
+  release(actor)
+  SO.run(actor, 'onmodelcleared', 0)
+end
+
+local function isWmo(path)
+  return strlen(path) >= 4 and strlower(strsub(path, -4)) == '.wmo'
+end
+
+-- A creature display, dressed by its extra record; a display without a model leaves the old one.
+local function showDisplay(actor, display)
+  local path = host.display(display)
+  if not path then return false end
+  setModel(actor, { kind = 'display', display = display, facts = path, path = path })
+  return true
+end
+
+local function setShown(actor, shown)
+  local a = S[actor]
+  a.shown = shown
+  if a.fadingOut then a.fadingOut = false end
+end
+
+-- `Actor::Update`: the load polled, the paused play head held, a finished animation played again
+-- before OnAnimFinished, the fade's end, then OnUpdate.
+local function updateActor(actor, elapsed, sceneMs)
+  local a = S[actor]
+  if a.model and not a.loaded then finishLoad(actor) end
+  if a.model and a.loaded and a.sequence and not (a.paused or a.globalPaused) then
+    a.playMs = a.playMs + sceneMs * a.animSpeed
+    local length = a.facts.sequences[a.sequence].ms
+    if length > 0 and a.playMs >= length then a.animFinished = true end
+  end
+  if a.model and a.animFinished then
+    playAnimation(actor)
+    SO.run(actor, 'onanimfinished', 0)
+  end
+  if a.fadingOut and scene(sceneOf(actor)).clockMs - a.fadeStart > FADE_MS then
+    a.fadingOut = false
+    a.shown = false
+  end
+  if SO.hasScript(actor, 'onupdate') then SO.run(actor, 'onupdate', 1, elapsed) end
+end
+
+-- The actor as the scene's paint places it (`Actor::Place`).
+local function actorView(actor)
+  local a = S[actor]
+  local m = a.model
+  local view = {
+    id = a.id, kind = m.kind, path = m.path, display = m.display, guid = m.guid,
+    position = { a.position[1] * a.scale, a.position[2] * a.scale, a.position[3] * a.scale },
+    yaw = a.yaw, pitch = a.pitch, roll = a.roll, scale = a.scale,
+    origin = { 0, 0, 0 }, alpha = shownAlpha(actor), desaturation = a.desaturation,
+    sequence = a.sequence and (a.sequence - 1) or nil, playMs = floor(a.playMs),
+  }
+  if a.loaded then
+    for i = 1, 3 do
+      if a.useCenter[i] then view.origin[i] = a.origin[i] end
+    end
+  end
+  return view
+end
+
+-- What the scene's paint draws (`Scene::Paint`), handed to the host each step.
+local function publish(frame, st)
+  local scale = worldScale(frame)
+  local actors = {}
+  for _, actor in ipairs(st.actors) do
+    local a = S[actor]
+    if a.model and a.shown then tinsert(actors, actorView(actor)) end
+  end
+  local c = st.fogColor
+  host.publish(frame, {
+    eye = st.position, forward = st.forward, up = st.up, fov = st.fov,
+    near = st.near / scale, far = st.far / scale,
+    insets = st.insets, translation = st.translation,
+    lightOn = st.lightVisible, lightOmni = st.lightType == 1,
+    lightVector = st.lightType == 1 and st.lightPosition or st.lightDirection,
+    ambient = st.ambient, diffuse = st.diffuse,
+    fogColor = 4278190080 + c[1] * 65536 + c[2] * 256 + c[3],
+    fogNear = st.fogNear / scale, fogFar = st.fogFar / scale,
+    overlapped = st.overlapped, drawLayer = st.drawLayer, clockMs = st.clockMs, actors = actors,
+  })
+end
+
+-- The scene's turn after its OnUpdate (`Scene::OnFrameUpdate`): the clock moves, its timers fire,
+-- then each actor updates, by index (a script may create another).
+host.step(function(id, elapsed)
+  local frame = byId[id]
+  local st = frame and scenes[frame]
+  if not st then return end
+  local advanced = floor(elapsed * 1000 + 0.5)
+  st.clockMs = st.clockMs + advanced
+  st.timers.fire(st.clockMs)
+  local i = 1
+  while st.actors[i] do
+    updateActor(st.actors[i], elapsed, advanced)
+    i = i + 1
+  end
+  publish(frame, st)
+end)
+
+---------------------------------------------------------------------------------------------------
+-- Actor methods
+---------------------------------------------------------------------------------------------------
+
+-- The actor's state, or nil for anything but an actor (the method then does nothing).
+local function state(actor) if isActor(actor) then return S[actor] end end
+
+local USAGE_DISPLAY = 'Usage: local success = self:SetModelByCreatureDisplayID(creatureDisplayID [, '
+  .. 'useActivePlayerCustomizations])'
+function A:SetModelByCreatureDisplayID(display)
+  if not state(self) then return end
+  local id = integer(display, 2, 'SetModelByCreatureDisplayID', USAGE_DISPLAY)
+  if id < 0 then id = id + 4294967296 end
+  return showDisplay(self, id)
+end
+
+-- A WMO is not an M2 (the scene shows one, SetWorldModel). Deviation: the DLL's CreateModel
+-- refuses a path that makes no model; here any other path is taken, and a file that does not
+-- exist never loads.
+function A:SetModelByPath(path)
+  if not state(self) then return end
+  if not isString(path) then
+    fail(2, 'SetModelByPath', 'Usage: local success = self:SetModelByPath(asset [, useMips])')
+  end
+  path = tostring(path)
+  if path == '' or isWmo(path) then return false end
+  setModel(self, { kind = 'path', path = path, facts = path })
+  return true
+end
+
+local USAGE_UNIT = 'Usage: local success = self:SetModelByUnit(unit [, sheatheWeapons, autoDress, '
+  .. 'hideWeapons, usePlayerNativeForm, holdBowString, customRaceID])'
+-- A copy of the unit with what it wears; a unit the client holds no model for leaves the old one.
+-- Deviation: the copy is drawn as the unit looks; autoDress off and hideWeapons are stored, not
+-- drawn.
+function A:SetModelByUnit(unit, sheathe, autoDress, hideWeapons)
+  local a = state(self)
+  if not a then return end
+  if not isString(unit) then fail(2, 'SetModelByUnit', USAGE_UNIT) end
+  a.sheathed = sheathe and true or false
+  a.autoDress = autoDress == nil or autoDress ~= false
+  a.hideWeapons = hideWeapons and true or false
+  local guid = UnitGUID(tostring(unit))
+  local display = guid and host.unitDisplay(guid)
+  local path = display and host.display(display)
+  if not path then return false end
+  setModel(self, { kind = 'unit', guid = guid, facts = path, path = '' })
+  return true
+end
+
+function A:SetModelByUnitCreatureDisplayID(unit)
+  if not state(self) then return end
+  if not isString(unit) then
+    fail(2, 'SetModelByUnitCreatureDisplayID',
+      'Usage: local success = self:SetModelByUnitCreatureDisplayID(unit)')
+  end
+  local guid = UnitGUID(tostring(unit))
+  local display = guid and host.unitDisplay(guid)
+  if not display then return false end
+  return showDisplay(self, display)
+end
+
+function A:GetModelUnitGUID()
+  local a = state(self)
+  if a and a.model and a.model.kind == 'unit' then return a.model.guid end
+end
+
+-- The scene exists only in the world, where no glue list is loaded: false.
+function A:SetPlayerModelFromGlues(index, _, _, _, _, race)
+  if not state(self) then return end
+  local usage = 'Usage: local success = self:SetPlayerModelFromGlues([characterIndex, sheatheWeapons, '
+    .. 'autoDress, hideWeapons, usePlayerNativeForm, customRaceID])'
+  if index ~= nil then integer(index, 2, 'SetPlayerModelFromGlues', usage) end
+  if race ~= nil then integer(race, 7, 'SetPlayerModelFromGlues', usage) end
+  return false
+end
+
+function A:ClearModel() if state(self) then clearModel(self) end end
+function A:IsLoaded()
+  local a = state(self)
+  if a then return a.loaded and true or false end
+end
+function A:GetModelPath()
+  local a = state(self)
+  if a then return a.model and a.model.path or '' end
+end
+
+function A:SetPosition(x, y, z)
+  local a = state(self)
+  if not a then return end
+  numbers('SetPosition', 'Usage: self:SetPosition(position)', 2, x, y, z)
+  a.position = { tonumber(x), tonumber(y), tonumber(z) }
+end
+function A:GetPosition()
+  local a = state(self)
+  if a then return a.position[1], a.position[2], a.position[3] end
+end
+
+-- The one-number setters: a finite number.
+local function floatSetter(field, method, clamp)
+  local usage = 'Usage: self:' .. method .. '(' .. field .. ')'
+  return function(actor, value)
+    local a = state(actor)
+    if not a then return end
+    value = number(value, 2, method, usage)
+    if clamp then value = clamp(value) end
+    a[field] = value
+  end
+end
+local function floatGetter(field)
+  return function(actor)
+    local a = state(actor)
+    if a then return a[field] end
+  end
+end
+A.SetYaw = floatSetter('yaw', 'SetYaw')
+A.GetYaw = floatGetter('yaw')
+A.SetPitch = floatSetter('pitch', 'SetPitch')
+A.GetPitch = floatGetter('pitch')
+A.SetRoll = floatSetter('roll', 'SetRoll')
+A.GetRoll = floatGetter('roll')
+A.SetScale = floatSetter('scale', 'SetScale', function(v) if v > 0.01 then return v end return 0.01 end)
+A.GetScale = floatGetter('scale')
+A.GetAlpha = floatGetter('alpha')
+A.GetDesaturation = floatGetter('desaturation')
+
+local function unit(v) if v < 0 then return 0 elseif v > 1 then return 1 end return v end
+function A:SetAlpha(alpha)
+  local a = state(self)
+  if not a then return end
+  a.alpha = unit(number(alpha, 2, 'SetAlpha', 'Usage: self:SetAlpha(alpha)'))
+end
+-- Deviation: the strength is kept and published; the renderer draws the model in full colour.
+function A:SetDesaturation(strength)
+  local a = state(self)
+  if not a then return end
+  a.desaturation = unit(number(strength, 2, 'SetDesaturation', 'Usage: self:SetDesaturation(strength)'))
+end
+
+function A:SetUseCenterForOrigin(x, y, z)
+  local a = state(self)
+  if a then a.useCenter = { x and true or false, y and true or false, z and true or false } end
+end
+function A:IsUsingCenterForOrigin()
+  local a = state(self)
+  if a then return a.useCenter[1], a.useCenter[2], a.useCenter[3] end
+end
+
+-- Six numbers, bottom then top, in the file's coordinates; six nils before the file has loaded.
+-- Deviation: the active box is the file's header box, not the current sequence's bounds, and
+-- the collision box is not read (SetPreferModelCollisionBounds is kept).
+local function box(actor)
+  local a = state(actor)
+  if not a then return end
+  if not a.loaded then return nil, nil, nil, nil, nil, nil end
+  local b = a.facts.box
+  return b[1], b[2], b[3], b[4], b[5], b[6]
+end
+A.GetActiveBoundingBox = box
+A.GetMaxBoundingBox = box
+function A:SetPreferModelCollisionBounds(prefer)
+  local a = state(self)
+  if not a then return end
+  a.preferCollision = bool(prefer, 2, 'SetPreferModelCollisionBounds',
+    'Usage: self:SetPreferModelCollisionBounds(preferCollisionBounds)')
+end
+function A:IsPreferringModelCollisionBounds()
+  local a = state(self)
+  if a then return a.preferCollision end
+end
+
+function A:Show() if state(self) then setShown(self, true) end end
+function A:Hide() if state(self) then setShown(self, false) end end
+function A:SetShown(shown) if state(self) then setShown(self, shown and true or false) end end
+function A:IsShown()
+  local a = state(self)
+  if a then return a.shown end
+end
+function A:IsVisible()
+  local a = state(self)
+  if a then return a.shown and sceneOf(self):IsVisible() and true or false end
+end
+
+-- A loaded model shown at an alpha of 0.01 or more fades over 2 seconds of the scene's clock;
+-- any other hides at once.
+function A:FadeOut()
+  local a = state(self)
+  if not a or not a.shown or a.fadingOut then return end
+  if not a.loaded or a.alpha * frameAlpha(sceneOf(self)) < 0.01 then
+    setShown(self, false)
+    return
+  end
+  a.fadingOut = true
+  a.fadeStart = scene(sceneOf(self)).clockMs
+end
+function A:IsFadingOut()
+  local a = state(self)
+  if a then return a.fadingOut and true or false end
+end
+
+-- An animation ID read as a uint16; one at or past 1866 changes nothing.
+function A:SetAnimation(animation, variation, speed, offset)
+  local a = state(self)
+  if not a then return end
+  if not isNumber(animation) then
+    methodError(SO.displayName(self), 'SetAnimation', 'Invalid animation type used')
+  end
+  local usage = 'Usage: self:SetAnimation(animation [, variation, animSpeed, animOffsetSeconds])'
+  if speed ~= nil and not isNumber(speed) then fail(4, 'SetAnimation', usage) end
+  if offset ~= nil and not isNumber(offset) then fail(5, 'SetAnimation', usage) end
+  local id = truncate(tonumber(animation))
+  id = id - floor(id / 65536) * 65536
+  if id >= ANIMATION_END then return end
+  a.animation = id
+  a.variation = isNumber(variation) and truncate(tonumber(variation)) or -1
+  a.animSpeed = speed ~= nil and tonumber(speed) or 1
+  a.animOffset = offset ~= nil and tonumber(offset) or 0
+  playAnimation(self)
+end
+function A:GetAnimation()
+  local a = state(self)
+  if a then return a.animation end
+end
+-- Retail pushes the variation unsigned: -1 reads 4294967295.
+function A:GetAnimationVariation()
+  local a = state(self)
+  if not a then return end
+  if a.variation < 0 then return a.variation + 4294967296 end
+  return a.variation
+end
+-- Deviation: kept for the next animation; the renderer starts every animation at once.
+function A:SetAnimationBlendOperation(blend)
+  local a = state(self)
+  if not a then return end
+  local usage = 'Usage: self:SetAnimationBlendOperation(blendOp)'
+  if not isNumber(blend) then fail(2, 'SetAnimationBlendOperation', usage) end
+  local v = truncate(tonumber(blend))
+  if not (v >= 0 and v <= 1) then fail(2, 'SetAnimationBlendOperation', usage) end
+  a.blend = v
+end
+function A:GetAnimationBlendOperation()
+  local a = state(self)
+  if a then return a.blend end
+end
+
+-- The pause is the model's: an actor without one does not change.
+function A:SetPaused(paused, affectsGlobalPause)
+  local a = state(self)
+  if not a then return end
+  paused = bool(paused, 2, 'SetPaused', 'Usage: self:SetPaused(paused [, affectsGlobalPause])')
+  if not a.model then return end
+  a.paused = paused
+  if affectsGlobalPause == nil or affectsGlobalPause then a.globalPaused = paused end
+end
+function A:GetPaused()
+  local a = state(self)
+  if not a then return end
+  return a.model ~= nil and a.paused, a.model ~= nil and a.globalPaused
+end
+
+-- Deviation: the kit's ID is kept; its effects are not drawn on the actor (model/VisualKit.cpp is
+-- FINAL.md's D11).
+function A:SetSpellVisualKit(kit, oneShot)
+  local a = state(self)
+  if not a then return end
+  if kit ~= nil then
+    a.spellVisualKit = integer(kit, 2, 'SetSpellVisualKit',
+      'Usage: self:SetSpellVisualKit([spellVisualKitID, oneShot])')
+  else
+    a.spellVisualKit = 0
+  end
+end
+function A:GetSpellVisualKit()
+  local a = state(self)
+  if a then return a.spellVisualKit end
+end
+-- 1.12 has no animation kits: the kit is read and nothing plays.
+function A:PlayAnimationKit(kit)
+  if not state(self) then return end
+  integer(kit, 2, 'PlayAnimationKit', 'Usage: self:PlayAnimationKit(animationKit [, isLooping])')
+end
+function A:StopAnimationKit() end
+-- 1.12 units have no sheathe categories: every hand takes its own sheath point.
+function A:UseUnitSheatheCategory(use)
+  local a = state(self)
+  if a then a.useUnitSheatheCategory = use and true or false end
+end
+SO.finish(Actor)
+
+---------------------------------------------------------------------------------------------------
+-- Scene methods
+---------------------------------------------------------------------------------------------------
+
+-- A ClassicAPI client has the type itself; here the frame is built as a Frame with this mixin
+-- (lib.rs INTRINSICS). Retail's IsObjectType("Model") is false, so is this one.
+BenillaModelSceneMixin = {}
+local M = BenillaModelSceneMixin
+function M:GetObjectType() return 'ModelScene' end
+function M:IsObjectType(kind)
+  if type(kind) == 'string' and strlower(kind) == 'modelscene' then return true end
   return getmetatable(self).__index.IsObjectType(self, kind)
 end
-function BenillaModelSceneMixin:SetAllowOverlappedModels(allow)
-  self.benillaAllowOverlappedModels = allow and true or false
+local function isScene(v) return type(v) == 'table' and v.CreateActor == M.CreateActor end
+
+-- An `<Actor>` template: its chain's mixins and key values, then the named node's attributes and
+-- scripts (Actor::LoadXml). OnLoad runs before the actor joins the scene.
+local function loadTemplate(frame, actor, name)
+  local t = host.template(actor, name)
+  if t.problem then
+    methodError(frameName(frame), 'CreateActor', t.problem .. ' "' .. name .. '"')
+  end
+  if t.parentKey and t.parentKey ~= '' then frame[t.parentKey] = actor end
+  if t.parentArray and t.parentArray ~= '' then
+    local list = frame[t.parentArray]
+    if type(list) ~= 'table' then list = {}; frame[t.parentArray] = list end
+    tinsert(list, actor)
+  end
+  local a = S[actor]
+  if t.file and t.file ~= '' and not isWmo(t.file) then
+    setModel(actor, { kind = 'path', path = t.file, facts = t.file })
+  end
+  local v = tonumber(t.scale)
+  if v then a.scale = v > 0.01 and v or 0.01 end
+  v = tonumber(t.alpha)
+  if v then a.alpha = unit(v) end
+  v = tonumber(t.desaturation)
+  if v then a.desaturation = unit(v) end
+  if t.onload then a.scripts.onload = t.onload end
+  SO.run(actor, 'onload', 0)
 end
-function BenillaModelSceneMixin:GetAllowOverlappedModels()
-  return self.benillaAllowOverlappedModels or false
+
+function M:CreateActor(name, template)
+  local st = scene(self)
+  local actor = newActor(self, isString(name) and tostring(name) or nil)
+  if type(template) == 'string' then loadTemplate(self, actor, template) end
+  tinsert(st.actors, actor)
+  return actor
+end
+function M:GetNumActors() return getn(scene(self).actors) end
+function M:GetActorAtIndex(index)
+  local st = scene(self)
+  if not isNumber(index) then methodError(frameName(self), 'GetActorAtIndex', 'Invalid index passed') end
+  index = truncate(tonumber(index))
+  return st.actors[index]
+end
+-- An actor of another scene leaves its list for this one's, its model cleared (OnModelCleared).
+function M:TakeActor(actor)
+  local st = scene(self)
+  if not isActor(actor) or sceneOf(actor) == self then return end
+  local old = sceneOf(actor)
+  clearModel(actor)
+  local from = scene(old)
+  for i, v in ipairs(from.actors) do
+    if v == actor then tremove(from.actors, i) break end
+  end
+  if from.listener == actor then from.listener = nil end
+  S[actor].parent = self
+  tinsert(st.actors, actor)
+end
+
+-- The camera ----------------------------------------------------------------------------------
+
+function M:SetCameraPosition(x, y, z)
+  local st = scene(self)
+  numbers('SetCameraPosition', 'Usage: self:SetCameraPosition(position)', 2, x, y, z)
+  st.position = { tonumber(x), tonumber(y), tonumber(z) }
+end
+function M:GetCameraPosition()
+  local p = scene(self).position
+  return p[1], p[2], p[3]
+end
+
+local function dot(u, v) return u[1] * v[1] + u[2] * v[2] + u[3] * v[3] end
+-- 3.80.2's orthonormal test: each squared length within 0.001 of 1, each pair's dot within
+-- 2.38e-7 of 0.
+local function orthonormal(a, b, c)
+  for _, v in ipairs({ a, b, c }) do
+    if not (abs(dot(v, v) - 1) < 0.001) then return false end
+  end
+  return abs(dot(a, b)) < AXIS_EPSILON and abs(dot(a, c)) < AXIS_EPSILON
+    and abs(dot(b, c)) < AXIS_EPSILON
+end
+local function setAxes(frame, forward, right, up)
+  if not orthonormal(forward, right, up) then
+    methodError(frameName(frame), 'SetCameraOrientationByAxisVectors', 'Each vector must be orthonormal')
+  end
+  local st = scene(frame)
+  st.forward, st.right, st.up = forward, right, up
+end
+-- forward = (cos p cos y, cos p sin y, -sin p), a positive pitch looking down; right (0, 1, 0)
+-- and up (0, 0, 1) at rest, roll turning both about forward.
+function M:SetCameraOrientationByYawPitchRoll(yaw, pitch, roll)
+  scene(self)
+  local usage = 'Usage: self:SetCameraOrientationByYawPitchRoll(yaw, pitch, roll)'
+  yaw = number(yaw, 2, 'SetCameraOrientationByYawPitchRoll', usage)
+  pitch = number(pitch, 3, 'SetCameraOrientationByYawPitchRoll', usage)
+  roll = number(roll, 4, 'SetCameraOrientationByYawPitchRoll', usage)
+  local cy, sy, cp, sp, cr, sr = cos(yaw), sin(yaw), cos(pitch), sin(pitch), cos(roll), sin(roll)
+  local right0, up0 = { -sy, cy, 0 }, { sp * cy, sp * sy, cp }
+  setAxes(self, { cp * cy, cp * sy, -sp },
+    { cr * right0[1] + sr * up0[1], cr * right0[2] + sr * up0[2], cr * right0[3] + sr * up0[3] },
+    { cr * up0[1] - sr * right0[1], cr * up0[2] - sr * right0[2], cr * up0[3] - sr * right0[3] })
+end
+function M:SetCameraOrientationByAxisVectors(fx, fy, fz, rx, ry, rz, ux, uy, uz)
+  scene(self)
+  numbers('SetCameraOrientationByAxisVectors',
+    'Usage: self:SetCameraOrientationByAxisVectors(forward, right, up)', 2, fx, fy, fz, rx, ry, rz, ux, uy, uz)
+  local n = tonumber
+  setAxes(self, { n(fx), n(fy), n(fz) }, { n(rx), n(ry), n(rz) }, { n(ux), n(uy), n(uz) })
+end
+local function axisGetter(field)
+  return function(frame)
+    local v = scene(frame)[field]
+    return v[1], v[2], v[3]
+  end
+end
+M.GetCameraForward = axisGetter('forward')
+M.GetCameraRight = axisGetter('right')
+M.GetCameraUp = axisGetter('up')
+
+-- The one-number camera setters: a finite number; the field of view held to [0, 2 pi], a clip at
+-- or below 0 made 0.
+local function cameraScalar(field, method, arg, clamp)
+  local usage = 'Usage: self:' .. method .. '(' .. arg .. ')'
+  return function(frame, value)
+    local st = scene(frame)
+    st[field] = clamp(number(value, 2, method, usage))
+  end, function(frame) return scene(frame)[field] end
+end
+local function clampFov(v)
+  if v > 0 then if v < 6.2831855 then return v end return 6.2831855 end
+  return 0
+end
+local function clampClip(v) if v > 0 then return v end return 0 end
+M.SetCameraFieldOfView, M.GetCameraFieldOfView = cameraScalar('fov', 'SetCameraFieldOfView', 'fov', clampFov)
+M.SetCameraNearClip, M.GetCameraNearClip = cameraScalar('near', 'SetCameraNearClip', 'nearClip', clampClip)
+M.SetCameraFarClip, M.GetCameraFarClip = cameraScalar('far', 'SetCameraFarClip', 'farClip', clampClip)
+
+-- The view: insets and translation in the frame's units, y up.
+function M:SetViewInsets(left, right, top, bottom)
+  local st = scene(self)
+  numbers('SetViewInsets', 'Usage: self:SetViewInsets(left, right, top, bottom)', 2, left, right, top, bottom)
+  st.insets = { tonumber(left), tonumber(right), tonumber(top), tonumber(bottom) }
+end
+function M:GetViewInsets()
+  local v = scene(self).insets
+  return v[1], v[2], v[3], v[4]
+end
+function M:SetViewTranslation(x, y)
+  local st = scene(self)
+  numbers('SetViewTranslation', 'Usage: self:SetViewTranslation(translationX, translationY)', 2, x, y)
+  st.translation = { tonumber(x), tonumber(y) }
+end
+function M:GetViewTranslation()
+  local v = scene(self).translation
+  return v[1], v[2]
+end
+
+-- A scene point through the camera the paint draws with, framed over the whole frame (the
+-- insets and translation do not move it): x and y from the bottom-left in the frame's units
+-- times its effective scale, depth 1 at the near clip and 0 at the far. 1.12's camera reads the
+-- field of view across the rect's diagonal (0x5c3cc0): the vertical angle is fov / sqrt(a^2 + 1).
+-- Nothing for a frame without a size or a point in the camera's plane (|w| under 0.001).
+function M:Project3DPointTo2D(x, y, z)
+  local st = scene(self)
+  numbers('Project3DPointTo2D', 'Usage: self:Project3DPointTo2D(pointX, pointY, pointZ)', 2, x, y, z)
+  local s = self:GetEffectiveScale()
+  local w, h = (self:GetWidth() or 0) * s, (self:GetHeight() or 0) * s
+  if not (w > 0 and h > 0) then return end
+  local d = { tonumber(x) - st.position[1], tonumber(y) - st.position[2], tonumber(z) - st.position[3] }
+  local depth = dot(d, st.forward)
+  if not (abs(depth) >= 0.001) then return end
+  local aspect = w / h
+  local t = tan(st.fov / sqrt(aspect * aspect + 1) / 2)
+  local ndcX = -dot(d, st.right) / (depth * t * aspect)
+  local ndcY = dot(d, st.up) / (depth * t)
+  local scale = worldScale(self)
+  local near, far = st.near / scale, st.far / scale
+  local z2 = 0
+  if far ~= near then z2 = (far - depth) / (far - near) end
+  return (ndcX + 1) * 0.5 * w, (ndcY + 1) * 0.5 * h, z2
+end
+
+-- Deviation: no pick on the scene's models: GetActorAtCursor finds none, so OnActorEnter and
+-- OnActorLeave never run.
+function M:GetActorAtCursor() scene(self) end
+-- The ray through the cursor from the near clip to the far, in scene units. Deviation: the DLL
+-- reads the world frame's pick ray; this one is the scene camera's through the cursor.
+function M:GetCursorRay()
+  local st = scene(self)
+  local s = self:GetEffectiveScale()
+  local left, bottom, width, height = self:GetLeft(), self:GetBottom(), self:GetWidth(), self:GetHeight()
+  if not (left and bottom and width and height and width > 0 and height > 0) then return end
+  local cx, cy = GetCursorPosition()
+  local ndcX = (cx / s - left) / width * 2 - 1
+  local ndcY = (cy / s - bottom) / height * 2 - 1
+  local aspect = width / height
+  local t = tan(st.fov / sqrt(aspect * aspect + 1) / 2)
+  local f, r, u = st.forward, st.right, st.up
+  local dir = {}
+  for i = 1, 3 do dir[i] = f[i] - r[i] * ndcX * t * aspect + u[i] * ndcY * t end
+  local scale = worldScale(self)
+  local near, far = st.near / scale, st.far / scale
+  local p = st.position
+  return p[1] + dir[1] * near, p[2] + dir[2] * near, p[3] + dir[3] * near,
+    p[1] + dir[1] * far, p[2] + dir[2] * far, p[3] + dir[3] * far
+end
+
+-- The nearest-unit collector on the actors: shown, with a model, within the radius of the point
+-- (where its model stands), nearest first, ties in creation order.
+function M:GetActorsInRadius(x, y, z, radius)
+  local st = scene(self)
+  numbers('GetActorsInRadius', 'Usage: self:GetActorsInRadius(pointX, pointY, pointZ, radius)', 2,
+    x, y, z, radius)
+  x, y, z, radius = tonumber(x), tonumber(y), tonumber(z), tonumber(radius)
+  local hits = {}
+  for i, actor in ipairs(st.actors) do
+    local a = S[actor]
+    if a.shown and a.model then
+      local dx = a.position[1] * a.scale - x
+      local dy = a.position[2] * a.scale - y
+      local dz = a.position[3] * a.scale - z
+      local d = dx * dx + dy * dy + dz * dz
+      if d <= radius * radius then tinsert(hits, { d = d, i = i, actor = actor }) end
+    end
+  end
+  tsort(hits, function(p, q) if p.d ~= q.d then return p.d < q.d end return p.i < q.i end)
+  local out = {}
+  for i, hit in ipairs(hits) do out[i] = hit.actor end
+  return out
+end
+
+-- Deviation: the marker is kept and read back; it is not drawn.
+function M:SetMoveMarker(x, y, z)
+  local st = scene(self)
+  numbers('SetMoveMarker', 'Usage: self:SetMoveMarker(pointX, pointY, pointZ)', 2, x, y, z)
+  st.moveMarker = { tonumber(x), tonumber(y), tonumber(z) }
+end
+function M:ClearMoveMarker() scene(self).moveMarker = nil end
+function M:GetMoveMarker()
+  local m = scene(self).moveMarker
+  if m then return m[1], m[2], m[3] end
+end
+
+-- The draw layers FrameXML names; the scene draws among its frame's render callbacks of that
+-- layer.
+local LAYERS = { BACKGROUND = true, BORDER = true, ARTWORK = true, OVERLAY = true, HIGHLIGHT = true }
+function M:SetDrawLayer(layer)
+  local st = scene(self)
+  local name = type(layer) == 'string' and string.upper(layer)
+  if not (name and LAYERS[name]) then fail(2, 'SetDrawLayer', 'Usage: self:SetDrawLayer(layer)') end
+  st.drawLayer = name
+end
+function M:GetDrawLayer() return scene(self).drawLayer, 0 end
+
+-- Each actor with a model at the call, as that actor's SetPaused; the scene keeps nothing.
+function M:SetPaused(paused, affectsGlobalPause)
+  local st = scene(self)
+  paused = bool(paused, 2, 'SetPaused', 'Usage: self:SetPaused(paused [, affectsGlobalPause])')
+  local global = affectsGlobalPause == nil or affectsGlobalPause and true or false
+  for _, actor in ipairs(st.actors) do
+    local a = S[actor]
+    if a.model then
+      a.paused = paused
+      if global then a.globalPaused = paused end
+    end
+  end
+end
+
+-- The scene's clock (a ClassicAPI extension): stands still while the scene is hidden.
+function M:GetSceneTime() return scene(self).clockMs / 1000 end
+function M:After(seconds, callback)
+  scene(self).timers.schedule('After', seconds, callback, nil, 'Usage: scene:After(seconds, callback)',
+    'scene:After', 2)
+end
+function M:NewTimer(seconds, callback)
+  return scene(self).timers.schedule('NewTimer', seconds, callback, nil,
+    'Usage: local cbObject = scene:NewTimer(seconds, callback)', 'scene:NewTicker', 2)
+end
+function M:NewTicker(seconds, callback, iterations)
+  return scene(self).timers.schedule('NewTicker', seconds, callback, iterations,
+    'Usage: local cbObject = scene:NewTicker(seconds, callback [, iterations])', 'scene:NewTicker', 2)
+end
+
+-- Deviation: each scene draws into a target of its own, so scenes never share depth; the flag is
+-- kept and read back.
+function M:SetAllowOverlappedModels(allow)
+  local st = scene(self)
+  st.overlapped = bool(allow, 2, 'SetAllowOverlappedModels',
+    'Usage: self:SetAllowOverlappedModels(allowOverlappedModels)')
+end
+function M:GetAllowOverlappedModels() return scene(self).overlapped end
+
+-- Each actor the scene has now; the scene keeps no value.
+function M:SetDesaturation(strength)
+  local st = scene(self)
+  strength = unit(number(strength, 2, 'SetDesaturation', 'Usage: self:SetDesaturation(strength)'))
+  for _, actor in ipairs(st.actors) do S[actor].desaturation = strength end
+end
+
+-- The light ------------------------------------------------------------------------------------
+
+function M:SetLightType(kind)
+  local st = scene(self)
+  local usage = 'Usage: self:SetLightType(lightType)'
+  if not isNumber(kind) then fail(2, 'SetLightType', usage) end
+  local v = truncate(tonumber(kind))
+  if not (v >= 0 and v <= 1) then fail(2, 'SetLightType', usage) end
+  st.lightType = v
+end
+function M:GetLightType() return scene(self).lightType end
+function M:SetLightVisible(visible) scene(self).lightVisible = visible and true or false end
+function M:IsLightVisible() return scene(self).lightVisible end
+-- Stored normalized: a vector whose squared length is above 2.38e-7 is scaled to length 1.
+function M:SetLightDirection(x, y, z)
+  local st = scene(self)
+  numbers('SetLightDirection', 'Usage: self:SetLightDirection(direction)', 2, x, y, z)
+  local v = { tonumber(x), tonumber(y), tonumber(z) }
+  local lengthSq = dot(v, v)
+  if lengthSq > AXIS_EPSILON then
+    local inverse = 1 / sqrt(lengthSq)
+    v = { v[1] * inverse, v[2] * inverse, v[3] * inverse }
+  end
+  st.lightDirection = v
+end
+function M:GetLightDirection()
+  local v = scene(self).lightDirection
+  return v[1], v[2], v[3]
+end
+function M:SetLightPosition(x, y, z)
+  local st = scene(self)
+  numbers('SetLightPosition', 'Usage: self:SetLightPosition(position)', 2, x, y, z)
+  st.lightPosition = { tonumber(x), tonumber(y), tonumber(z) }
+end
+function M:GetLightPosition()
+  local v = scene(self).lightPosition
+  return v[1], v[2], v[3]
+end
+-- The colour reader clamps and quantizes each channel to 1/255.
+local function lightColor(field, method)
+  local usage = 'Usage: self:' .. method .. '(color)'
+  return function(frame, r, g, b)
+    local st = scene(frame)
+    numbers(method, usage, 2, r, g, b)
+    st[field] = { colorByte(r) / 255, colorByte(g) / 255, colorByte(b) / 255 }
+  end, function(frame)
+    local c = scene(frame)[field]
+    return c[1], c[2], c[3]
+  end
+end
+M.SetLightAmbientColor, M.GetLightAmbientColor = lightColor('ambient', 'SetLightAmbientColor')
+M.SetLightDiffuseColor, M.GetLightDiffuseColor = lightColor('diffuse', 'SetLightDiffuseColor')
+
+-- The fog: always on, white with near 1e7 and far 1e8 until set.
+function M:SetFogColor(r, g, b)
+  local st = scene(self)
+  numbers('SetFogColor', 'Usage: self:SetFogColor(color)', 2, r, g, b)
+  st.fogColor = { colorByte(r), colorByte(g), colorByte(b) }
+end
+function M:GetFogColor()
+  local c = scene(self).fogColor
+  return c[1] / 255, c[2] / 255, c[3] / 255
+end
+function M:SetFogNear(near)
+  local st = scene(self)
+  st.fogNear = number(near, 2, 'SetFogNear', 'Usage: self:SetFogNear(near)')
+end
+function M:GetFogNear() return scene(self).fogNear end
+function M:SetFogFar(far)
+  local st = scene(self)
+  st.fogFar = number(far, 2, 'SetFogFar', 'Usage: self:SetFogFar(far)')
+end
+function M:GetFogFar() return scene(self).fogFar end
+function M:ClearFog()
+  local st = scene(self)
+  st.fogNear, st.fogFar = NO_FOG_NEAR, NO_FOG_FAR
+end
+
+-- The world around the actors --------------------------------------------------------------------
+
+-- Deviation: a scene shows no WMO and no terrain (model/SceneWorld.cpp, model/SceneTerrain.cpp):
+-- the setters read their arguments and answer false, so the scene has no ground, and
+-- TraceSegment, GetLiquidAtPoint and SweepCollider answer as the DLL does without one.
+local USAGE_WORLD = 'Usage: self:SetWorldModel(path [, x, y, z [, yaw [, doodadSet [, mapID]]]])'
+function M:SetWorldModel(path, x, y, z, yaw, doodadSet, mapID)
+  scene(self)
+  if not isString(path) then fail(2, 'SetWorldModel', USAGE_WORLD) end
+  if x ~= nil or y ~= nil or z ~= nil then numbers('SetWorldModel', USAGE_WORLD, 3, x, y, z) end
+  if yaw ~= nil then numbers('SetWorldModel', USAGE_WORLD, 6, yaw) end
+  if doodadSet ~= nil then numbers('SetWorldModel', USAGE_WORLD, 7, doodadSet) end
+  if mapID ~= nil then numbers('SetWorldModel', USAGE_WORLD, 8, mapID) end
+  return false
+end
+function M:SetWorldModelByMapID(mapID)
+  scene(self)
+  numbers('SetWorldModelByMapID', 'Usage: self:SetWorldModelByMapID(mapID)', 2, mapID)
+  return false
+end
+function M:ClearWorldModel() scene(self) end
+function M:SetWorldTerrain(mapID)
+  scene(self)
+  numbers('SetWorldTerrain', 'Usage: self:SetWorldTerrain(mapID)', 2, mapID)
+  return false
+end
+function M:ClearWorldTerrain() scene(self) end
+function M:TraceSegment(x1, y1, z1, x2, y2, z2)
+  scene(self)
+  numbers('TraceSegment', 'Usage: self:TraceSegment(startX, startY, startZ, endX, endY, endZ [, camera])', 2,
+    x1, y1, z1, x2, y2, z2)
+end
+function M:GetLiquidAtPoint(x, y, z)
+  scene(self)
+  numbers('GetLiquidAtPoint', 'Usage: self:GetLiquidAtPoint(pointX, pointY, pointZ)', 2, x, y, z)
+end
+-- No ground: the collider moves the whole way and hits nothing.
+function M:SweepCollider(fx, fy, fz, radius, height, mx, my, mz)
+  scene(self)
+  numbers('SweepCollider', 'Usage: self:SweepCollider(feetX, feetY, feetZ, radius, height, moveX, moveY, moveZ)', 2,
+    fx, fy, fz, radius, height, mx, my, mz)
+  return tonumber(fx) + tonumber(mx), tonumber(fy) + tonumber(my), tonumber(fz) + tonumber(mz)
+end
+function M:SetGroundTerrain(terrain)
+  local st = scene(self)
+  if terrain == nil then st.groundTerrain = -1 return end
+  numbers('SetGroundTerrain', 'Usage: self:SetGroundTerrain([terrainTypeID])', 2, terrain)
+  st.groundTerrain = truncate(tonumber(terrain))
+end
+function M:GetGroundTerrain()
+  local t = scene(self).groundTerrain
+  if t >= 0 then return t end
+end
+function M:SetPlayWorldModelSounds(on) scene(self).playWorldModelSounds = on and true or false end
+function M:GetPlayWorldModelSounds() return scene(self).playWorldModelSounds end
+function M:SetWorldTimeOfDay(t)
+  local st = scene(self)
+  numbers('SetWorldTimeOfDay', 'Usage: self:SetWorldTimeOfDay(timeOfDay)', 2, t)
+  t = tonumber(t)
+  local day = t - floor(t)
+  st.timeOfDay = day < 1 and day or 0
+end
+function M:ClearWorldTimeOfDay() scene(self).timeOfDay = -1 end
+function M:GetWorldTimeOfDay()
+  local t = scene(self).timeOfDay
+  if t >= 0 then return t end
+end
+-- Deviation: the listener is kept and read back; the scene plays no sounds.
+function M:SetSoundListenerActor(actor)
+  local st = scene(self)
+  if actor == nil then st.listener = nil return end
+  if not isActor(actor) or sceneOf(actor) ~= self then
+    fail(2, 'SetSoundListenerActor', 'Usage: self:SetSoundListenerActor([actor])')
+  end
+  st.listener = actor
+end
+function M:GetSoundListenerActor() return scene(self).listener end
+
+-- Deviation: the `<ModelScene>` element's drawLayer, fogNear, fogFar, `<FogColor>` and
+-- `<ViewInsets>` are not read (no stock or ClassicAPI template sets them).
+
+---------------------------------------------------------------------------------------------------
+-- C_ModelInfo
+---------------------------------------------------------------------------------------------------
+
+-- `Arg::UInt32`, raised as the function's wrapper raises it: under a protected call as
+-- "bad argument #1 to '?'", or named with the caller's line.
+local function idArg(v, usage, named)
+  local what
+  if v == nil then
+    what = usage
+  else
+    local n = tonumber(v)
+    if n and n >= 0 and n <= 4294967295 then return n - math.mod(n, 1) end
+    what = 'outside of expected range 0 to 4294967295 - ' .. usage
+  end
+  if named then error('bad argument #1 to \'' .. named .. '\' (' .. what .. ')', 3) end
+  error('bad argument #1 to \'?\' (' .. what .. ')', 0)
+end
+local function find(rows, id)
+  for _, row in ipairs(rows) do if row[1] == id then return row end end
+end
+-- A Vector3DMixin table, as 3.80.2 builds its vector3 returns.
+local function vector3(x, y, z)
+  local v = {}
+  if type(Vector3DMixin) == 'table' then for k, f in pairs(Vector3DMixin) do v[k] = f end end
+  v.x, v.y, v.z = x, y, z
+  return v
+end
+local function sceneIDs(rows, id)
+  local out = {}
+  for _, row in ipairs(rows) do if row[2] == id then tinsert(out, row[1]) end end
+  return out
+end
+
+C_ModelInfo = C_ModelInfo or {}
+function C_ModelInfo.GetModelSceneInfoByID(id)
+  id = idArg(id, 'Usage: local modelSceneType, modelCameraIDs, modelActorsIDs, flags = '
+    .. 'C_ModelInfo.GetModelSceneInfoByID(modelSceneID)')
+  local row = find(DATA.scenes, id)
+  if not row then return end
+  return row[2], sceneIDs(DATA.cameras, id), sceneIDs(DATA.actors, id), row[3]
+end
+function C_ModelInfo.GetModelSceneCameraInfoByID(id)
+  id = idArg(id, 'Usage: local modelSceneCameraInfo = C_ModelInfo.GetModelSceneCameraInfoByID(modelSceneCameraID)',
+    'GetModelSceneCameraInfoByID')
+  local r = find(DATA.cameras, id)
+  if not r then return end
+  return {
+    modelSceneCameraID = r[1], scriptTag = r[3], cameraType = 'OrbitCamera',
+    target = vector3(r[4], r[5], r[6]), yaw = r[7], pitch = r[8], roll = r[9],
+    zoomDistance = r[10], minZoomDistance = r[11], maxZoomDistance = r[12],
+    zoomedTargetOffset = vector3(r[13], r[14], r[15]), zoomedYawOffset = r[16],
+    zoomedPitchOffset = r[17], zoomedRollOffset = r[18], flags = r[19],
+  }
+end
+-- The flags split into the three useCenterForOrigin booleans; a normalized scale of 0 and a
+-- display of 0 are nil.
+function C_ModelInfo.GetModelSceneActorInfoByID(id)
+  id = idArg(id, 'Usage: local actorInfo = C_ModelInfo.GetModelSceneActorInfoByID(modelActorID)')
+  local r = find(DATA.actors, id)
+  if not r then return end
+  local flags = r[11]
+  local function bit(b) return math.mod(floor(flags / b), 2) == 1 end
+  return {
+    modelActorID = r[1], scriptTag = r[3], position = vector3(r[4], r[5], r[6]),
+    yaw = r[7], pitch = r[8], roll = r[9],
+    normalizeScaleAggressiveness = r[10] > 0 and r[10] or nil,
+    useCenterForOriginX = bit(2), useCenterForOriginY = bit(4), useCenterForOriginZ = bit(8),
+    modelActorDisplayID = r[12] ~= 0 and r[12] or nil,
+  }
+end
+function C_ModelInfo.GetModelSceneActorDisplayInfoByID(id)
+  id = idArg(id, 'Usage: local actorDisplayInfo = '
+    .. 'C_ModelInfo.GetModelSceneActorDisplayInfoByID(modelActorDisplayID)')
+  local r = find(DATA.displays, id)
+  if not r then return end
+  return {
+    animation = r[2], animationVariation = r[3], animSpeed = r[4],
+    animationKitID = r[5] ~= 0 and r[5] or nil, spellVisualKitID = r[6] ~= 0 and r[6] or nil,
+    alpha = r[7], scale = r[8],
+  }
+end
+-- The active-scene functions check their arguments and do nothing else.
+local function activeCheck(name, usage, isObject, object, id, withID)
+  local what
+  if not isObject(object) then
+    what = usage
+  elseif withID then
+    local n = tonumber(id)
+    if id == nil then what = usage
+    elseif not (n and n >= 0 and n <= 4294967295) then
+      what = 'outside of expected range 0 to 4294967295 - ' .. usage
+    end
+  end
+  if what then error('bad argument #' .. ((isObject(object) and 2) or 1) .. ' to \'' .. name .. '\' ('
+    .. what .. ')', 3) end
+end
+function C_ModelInfo.AddActiveModelScene(frame, id)
+  activeCheck('AddActiveModelScene', 'Usage: C_ModelInfo.AddActiveModelScene(modelSceneFrame, modelSceneID)',
+    isScene, frame, id, true)
+end
+function C_ModelInfo.AddActiveModelSceneActor(actor, id)
+  activeCheck('AddActiveModelSceneActor',
+    'Usage: C_ModelInfo.AddActiveModelSceneActor(modelSceneFrameActor, modelSceneActorID)', isActor, actor, id, true)
+end
+function C_ModelInfo.ClearActiveModelScene(frame)
+  activeCheck('ClearActiveModelScene', 'Usage: C_ModelInfo.ClearActiveModelScene(modelSceneFrame)', isScene, frame)
+end
+function C_ModelInfo.ClearActiveModelSceneActor(actor)
+  activeCheck('ClearActiveModelSceneActor', 'Usage: C_ModelInfo.ClearActiveModelSceneActor(modelSceneFrameActor)',
+    isActor, actor)
 end
 
 -- ClassicAPI's C_MountJournal (mount/Journal.cpp): 1.12 has no Mount table, so a mount's ID is

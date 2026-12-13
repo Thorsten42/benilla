@@ -358,10 +358,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .exec()?;
     // The function containers' view for the timer queue, filled by callbacks.lua below.
     let containers = lua.create_table()?;
-    let timer_pass = lua
+    let (timer_pass, timer_queue) = lua
         .load(include_str!("timers.lua"))
         .set_name("@benilla-pfui/timers.lua")
-        .call::<mlua::Function>((
+        .call::<(mlua::Function, mlua::Function)>((
             lua.create_function(|lua, message: String| {
                 benilla_ui::script::pfui_host::report_error(lua, message);
                 Ok(())
@@ -981,7 +981,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .load(include_str!("durations.lua"))
         .set_name("@benilla-pfui/durations.lua")
         .call::<(mlua::Function, mlua::Function)>((
-            tables,
+            tables.clone(),
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::durations::DURATION_ENGINE,
             )?,
@@ -1057,9 +1057,18 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             .call::<()>(bridge)?;
     }
     benilla_ui::script::pfui_host::registered::install(lua)?;
+    let scene_data: mlua::Table = lua
+        .load(include_str!("model_scene_data.lua"))
+        .set_name("@benilla-pfui/model_scene_data.lua")
+        .call(())?;
     lua.load(include_str!("model_scene.lua"))
         .set_name("@benilla-pfui/model_scene.lua")
-        .exec()?;
+        .call::<()>((
+            tables.clone(),
+            benilla_ui::script::pfui_host::model_scene::host(lua)?,
+            timer_queue,
+            scene_data,
+        ))?;
     let intrinsics = benilla_ui::framexml::parse(INTRINSICS)
         .map_err(|e| mlua::Error::runtime(format!("benilla-pfui intrinsics: {e:?}")))?;
     let report = benilla_ui::loader::load_into(lua, &intrinsics, "", &|_| None);
@@ -1423,6 +1432,8 @@ mod map_travel_tests;
 #[cfg(test)]
 mod records_tests;
 
+#[cfg(test)]
+mod model_scene_tests;
 #[cfg(test)]
 mod region_input_tests;
 #[cfg(test)]

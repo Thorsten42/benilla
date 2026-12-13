@@ -70,6 +70,8 @@ mod light;
 pub(crate) use light::{material_variant, VariantLane};
 use light::{studio_light, BoothLight};
 mod panes;
+#[cfg(feature = "pfui")]
+pub(crate) use panes::scenes::{SceneRequest, SceneRequests};
 pub(crate) use panes::{PaneDisplays, PaneRequest, PaneRequests};
 #[cfg(test)]
 mod loading_tests;
@@ -655,6 +657,10 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) character: ResMut<'w, PaneRequests>,
     /// The file panes' half: a tile request per pane, sampled back from the atlas.
     pub(crate) tiles: ResMut<'w, crate::ui_models::UiModelTiles>,
+    /// ClassicAPI's model scenes' half: each scene's composite, drawn from its own booth; absent
+    /// in a harness without the portrait plugin.
+    #[cfg(feature = "pfui")]
+    pub(crate) scenes: Option<ResMut<'w, SceneRequests>>,
 }
 
 /// [`sync_portraits`]'s group inputs and overflow (it sits at Bevy's 16-parameter limit). The name
@@ -883,6 +889,31 @@ impl Plugin for PortraitPlugin {
             .add_systems(Update, test_bake::dump_booth_target)
             // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
             .add_systems(Update, log_booth_pose.after(PaneSync));
+        // ClassicAPI's model scenes, on the character panes' schedule: listed after the paint
+        // pass, built before the camera gate, composited in the append lane.
+        #[cfg(feature = "pfui")]
+        app.init_resource::<SceneRequests>()
+            .init_resource::<crate::pfui::model_scene::SceneFeed>()
+            .init_resource::<panes::scenes::SceneBooths>()
+            .add_systems(
+                Update,
+                (
+                    crate::pfui::model_scene::feed_scenes
+                        .after(crate::ui_script::UiPaint)
+                        .before(panes::scenes::sync_scenes)
+                        .before(crate::ui_pass::UiQuadAppend),
+                    panes::scenes::sync_scenes
+                        .after(panes::sync_panes)
+                        .in_set(PaneSync)
+                        .before(gate_booth_cameras),
+                    panes::scenes::compose_scenes
+                        .after(panes::scenes::sync_scenes)
+                        .after(panes::compose_panes)
+                        .after(gate_booth_cameras)
+                        .in_set(PaneComposite)
+                        .in_set(crate::ui_pass::UiQuadAppend),
+                ),
+            );
     }
 }
 

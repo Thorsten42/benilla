@@ -723,6 +723,7 @@ impl crate::script::UiScript {
                     copy: c.copy,
                     file: m.path.is_some(),
                     camera: c.view_camera(),
+                    zoom: c.pane_zoom(),
                     facing: m.facing,
                     light: m.light,
                     fog: m.scene_fog(),
@@ -919,6 +920,8 @@ pub struct CharacterPaneFrame {
     pub file: bool,
     /// The camera the copy draws through (`+0x31c`).
     pub camera: crate::widget::CopyCamera,
+    /// ClassicAPI's zoom of the pane's own camera.
+    pub zoom: crate::widget::PaneZoom,
     /// The facing, the root's yaw (`+0x39c`).
     pub facing: f32,
     /// The pane's light and the fog its scene draws with.
