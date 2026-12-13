@@ -261,6 +261,9 @@ fn leave_if_hovered(model: &mut Model, h: FrameHandle) -> Option<Option<u32>> {
 /// in its load window (`0x76b260`/`0x76b290`), and the EditBox's overrides then take or drop the
 /// focus (`0x77a750`/`0x77a780`, base first).
 fn notify(lua: &Lua, h: FrameHandle, visible: bool) {
+    // ClassicAPI's region scripts and input: the frame's shown regions start or stop drawing.
+    #[cfg(feature = "pfui")]
+    super::pfui_host::region_input::frame_visibility(lua, h, visible);
     let id = {
         let mut model = model_mut(lua);
         match model.arena.frame(h) {
