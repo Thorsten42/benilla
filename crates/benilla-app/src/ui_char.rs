@@ -416,6 +416,13 @@ impl CombatRead for StatsObject<'_> {
     fn block_percent(&self) -> f32 {
         self.own_chance(ObjectFields::player_block_percentage)
     }
+    // ClassicAPI's `GetCritChance`/`GetRangedCritChance`: the same kind of player field.
+    fn crit_percent(&self) -> f32 {
+        self.own_chance(ObjectFields::player_crit_percentage)
+    }
+    fn ranged_crit_percent(&self) -> f32 {
+        self.own_chance(ObjectFields::player_ranged_crit_percentage)
+    }
 }
 
 /// Any unit's combat stats off its descriptor alone ([`StatsObject::unit`]).

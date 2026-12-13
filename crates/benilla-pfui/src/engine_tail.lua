@@ -283,6 +283,20 @@ function C_Container.SetItemSearch(text)
   itemSearch.set_text(folded)
   bridge.fire("INVENTORY_SEARCH_UPDATE")
 end
+-- `IsContainerFiltered(containerIndex)`: true when the search is set and no item in the container
+-- matches it (an empty or absent container included); false with no search.
+function C_Container.IsContainerFiltered(bag)
+  if tonumber(bag) == nil then
+    error("Usage: C_Container.IsContainerFiltered(containerIndex)", 0)
+  end
+  if itemSearch.text() == "" then return false end
+  bag = trunc(tonumber(bag))
+  for slot = 1, GetContainerNumSlots(bag) or 0 do
+    local itemID, _, name = itemSearch.slot(bag, slot)
+    if itemID and not filtered(bag, slot, itemID, name) then return false end
+  end
+  return true
+end
 local function numberArgs(a, b) return tonumber(a) ~= nil and tonumber(b) ~= nil end
 -- `GetSetList`: the names of the sets that saved the item, joined by PLAYER_LIST_DELIMITER.
 function C_Container.GetContainerItemEquipmentSetInfo(bag, slot)
@@ -317,6 +331,180 @@ function C_Container.GetContainerItemInfo(bag, slot)
     hasNoValue = record and record.sellPrice == 0 or false, itemID = itemID, isBound = bound,
     itemName = name or record and record.name ~= "" and record.name or nil,
   }
+end
+
+-- Bag slot flags (container/SlotFlags.cpp), Enum.BagSlotFlags bits on the bag slot, not on the bag
+-- in it: one word per equipped bag slot (1-4) and bank bag slot (5-10), each a character CVar,
+-- as 1.12's server keeps no such field. A change fires BAG_SLOT_FLAGS_UPDATED or
+-- BANK_BAG_SLOT_FLAGS_UPDATED with the bag, as the server's update would; the bag sort leaves a
+-- bag with DisableAutoSort alone. The argument errors are 3.80.2's.
+local ALL_SLOT_FLAGS = 1023
+-- The older bag filter numbering, 1-5, not bits.
+LE_BAG_FILTER_FLAG_IGNORE_CLEANUP, LE_BAG_FILTER_FLAG_EQUIPMENT = 1, 2
+LE_BAG_FILTER_FLAG_CONSUMABLES, LE_BAG_FILTER_FLAG_TRADE_GOODS = 3, 4
+LE_BAG_FILTER_FLAG_JUNK, NUM_LE_BAG_FILTER_FLAGS = 5, 5
+local function slotFlagCVar(bag)
+  if bag >= 1 and bag <= 4 then return "bagSlotFlags" .. bag end
+  if bag >= 5 and bag <= 10 then return "bankBagSlotFlags" .. (bag - 4) end
+end
+local function slotFlagWord(name)
+  local word = name and tonumber(GetCVar(name)) or 0
+  return bit.band(math.floor(word), ALL_SLOT_FLAGS)
+end
+local function slotFlagArgError(slot, fn, usage, detail)
+  argError(slot, fn, detail and (detail .. " - " .. usage) or usage)
+end
+local function slotFlagBag(value, fn, usage)
+  if value == nil then slotFlagArgError(1, fn, usage) end
+  local n = tonumber(value)
+  if not n or not (n >= -2147483648 and n <= 2147483647) then
+    slotFlagArgError(1, fn, usage, "outside of expected range -2147483648 to 2147483647")
+  end
+  return trunc(n)
+end
+local function slotFlagBits(value, fn, usage)
+  local n = tonumber(value)
+  if not n or not (n > -1 and n < ALL_SLOT_FLAGS + 1) then slotFlagArgError(2, fn, usage) end
+  return trunc(n)
+end
+function C_Container.GetBagSlotFlag(bag, flag)
+  local usage = "Usage: local isSet = C_Container.GetBagSlotFlag(bagIndex, flag)"
+  bag = slotFlagBag(bag, "GetBagSlotFlag", usage)
+  flag = slotFlagBits(flag, "GetBagSlotFlag", usage)
+  return bit.band(slotFlagWord(slotFlagCVar(bag)), flag) ~= 0
+end
+function C_Container.SetBagSlotFlag(bag, flag, isSet)
+  local usage = "Usage: C_Container.SetBagSlotFlag(bagIndex, flag, isSet)"
+  bag = slotFlagBag(bag, "SetBagSlotFlag", usage)
+  flag = slotFlagBits(flag, "SetBagSlotFlag", usage)
+  if isSet == nil then slotFlagArgError(3, "SetBagSlotFlag", usage) end
+  local name = slotFlagCVar(bag)
+  if not name then return end
+  local before = slotFlagWord(name)
+  local after = isSet and bit.bor(before, flag) or bit.band(before, bit.bnot(flag))
+  after = bit.band(after, ALL_SLOT_FLAGS)
+  if after == before then return end
+  SetCVar(name, tostring(after))
+  bridge.fire(bag <= 4 and "BAG_SLOT_FLAGS_UPDATED" or "BANK_BAG_SLOT_FLAGS_UPDATED", bag)
+end
+-- `flagIndex` counts the bits from 1; true when a bank bag slot has that bit. The slot skipped is
+-- the one at bank-bag position `bagIndex - 1` (0-based), as 3.80.2 skips it.
+function C_Container.IsBagSlotFlagEnabledOnOtherBankBags(bag, flagIndex)
+  local fn = "IsBagSlotFlagEnabledOnOtherBankBags"
+  local usage = "Usage: local isSet = C_Container.IsBagSlotFlagEnabledOnOtherBankBags(bagIndex, flagIndex)"
+  bag = slotFlagBag(bag, fn, usage)
+  if flagIndex == nil then slotFlagArgError(2, fn, usage) end
+  local n = tonumber(flagIndex)
+  if not n or not (n >= 0 and n <= 4294967295) then
+    slotFlagArgError(2, fn, usage, "outside of expected range 0 to 4294967295")
+  end
+  local mask = 2 ^ math.mod(math.mod(trunc(n) - 1 + 4294967296, 4294967296), 32)
+  for i = 0, 5 do
+    if i ~= bag - 1 and bit.band(slotFlagWord("bankBagSlotFlags" .. (i + 1)), mask) == mask then
+      return true
+    end
+  end
+  return false
+end
+
+-- `GetAverageItemLevel()` (item/AverageLevel.cpp, 4.3.4's calculation): the best usable item level
+-- per inventory type over everything carried (the bank too, a container counting by its contents)
+-- and over the worn slots, the second best kept for rings, trinkets and one-hand weapons; the
+-- better of 17 slots with a main and an off hand and 16 with a two-hander. While a record is
+-- being fetched the last complete answer stands, and PLAYER_AVG_ITEM_LEVEL_READY fires when the
+-- last one lands.
+local avgWaiting, avgTotal, avgEquipped = {}, 0, 0
+local avgWatcher = CreateFrame("Frame")
+avgWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+avgWatcher:SetScript("OnEvent", function()
+  local id = tonumber(arg1)
+  if id and avgWaiting[id] then
+    avgWaiting[id] = nil
+    if next(avgWaiting) == nil then bridge.fire("PLAYER_AVG_ITEM_LEVEL_READY") end
+  end
+end)
+local function avgRecord(walk, id)
+  if not id or id <= 0 then return nil end
+  local record = itemSearch.record(id)
+  if record then return record end
+  walk.incomplete = true
+  if not avgWaiting[id] then
+    avgWaiting[id] = true
+    C_Item.GetItemQualityByID(id)
+  end
+  return nil
+end
+local function avgUsable(record, id)
+  return record.invType ~= 0 and C_PlayerInfo.CanUseItem(id)
+end
+local function avgCalculate(items, equippedOnly)
+  if next(avgWaiting) ~= nil then return nil end
+  local walk, lv, second = { incomplete = false }, {}, { [11] = 0, [12] = 0, [13] = 0 }
+  for t = 0, 28 do lv[t] = 0 end
+  local function bucket(record)
+    local t, level = record.invType, record.itemLevel
+    if t > 28 then return end
+    if second[t] then
+      if level > lv[t] then
+        second[t], lv[t] = lv[t], level
+      elseif level > second[t] then
+        second[t] = level
+      end
+    elseif level > lv[t] then
+      lv[t] = level
+    end
+  end
+  local function contents(list)
+    for _, id in ipairs(list) do
+      local record = avgRecord(walk, id)
+      if record and avgUsable(record, id) then bucket(record) end
+    end
+  end
+  for _, item in ipairs(items) do
+    if not equippedOnly or item.slot <= 18 then
+      local record = avgRecord(walk, item.entry)
+      if not record then
+        if item.contents then contents(item.contents) end
+      elseif avgUsable(record, item.entry) then
+        if item.contents then contents(item.contents) else bucket(record) end
+      end
+    end
+  end
+  if walk.incomplete then return nil end
+  local ranged = math.max(lv[26], lv[28], lv[25], lv[15])
+  local twoHand, mainHand, offHand = lv[17]
+  if CanDualWield() then
+    local weapons = { lv[21], math.max(lv[14], lv[22], lv[23]), lv[13], second[13] }
+    table.sort(weapons, function(a, b) return a > b end)
+    mainHand, offHand = weapons[1], weapons[2]
+  else
+    mainHand, offHand = math.max(lv[21], lv[13]), math.max(lv[23], lv[14])
+  end
+  for _, t in ipairs({ 0, 4, 28, 17, 18, 19, 13, 14, 15, 21, 22, 23, 24, 25, 26, 27 }) do
+    lv[t] = 0
+  end
+  lv[5], lv[20] = math.max(lv[5], lv[20]), 0
+  local total = second[11] + second[12] + ranged
+  for t = 1, 28 do total = total + lv[t] end
+  local oneHanded = (total + mainHand + offHand) / 17
+  local twoHanded = (total + twoHand) / 16
+  return oneHanded > twoHanded and oneHanded or twoHanded
+end
+function GetAverageItemLevel()
+  local items = bridge.carried_items()
+  local total = avgCalculate(items, false)
+  local equipped = avgCalculate(items, true)
+  if total and equipped then avgTotal, avgEquipped = total, equipped end
+  return avgTotal, avgEquipped
+end
+
+-- `SetInventoryPortraitTexture(texture, unit, slot)` (item/InventoryPortrait.cpp): the engine's
+-- `SetInventoryPortaitTexture` under the corrected name, its unit read from the second argument
+-- as ClassicAPI patches it, so the slot's icon is painted.
+function SetInventoryPortraitTexture(texture, unit, slot)
+  SetInventoryPortaitTexture(texture, unit, slot)
+  local icon = GetInventoryItemTexture(unit, slot)
+  if icon then texture:SetTexture(icon) end
 end
 
 -- ClassicAPI's C_SettingsUtil (settings/Panel.cpp), the C side of its Settings window: each fires
@@ -539,6 +727,183 @@ function C_LossOfControl.GetActiveLossOfControlData(index)
   end
   if e.auraInstanceID and e.auraInstanceID ~= 0 then data.auraInstanceID = e.auraInstanceID end
   return data
+end
+
+C_ActionBar = C_ActionBar or {}
+-- ClassicAPI's spell lockouts (lossofcontrol/SpellCooldown.cpp): the effect of the list above that
+-- stops a spell's cast, shaped as a cooldown. A school interrupt blocks the spells of its school;
+-- stun, fear, confuse, charm and possess block every cast, silence and pacify the spells of their
+-- prevention type (1 silence, 2 pacify), root and disarm none. A spell whose immunities cover
+-- every aura of the effect's arm passes (bridge.control_exempt: the caster validator's scan).
+-- The `C_Spell` and `C_SpellBook` functions wait in `bridge.lockouts` until the spell catalog
+-- makes those tables. An `Info` getter fills a table passed after its arguments and returns it.
+local deferred = { C_Spell = {}, C_SpellBook = {} }
+bridge.lockouts = deferred
+local function intoBuf(buf, info)
+  if info == nil or type(buf) ~= "table" then return info end
+  for key, value in pairs(info) do buf[key] = value end
+  return buf
+end
+local function armOf(locType, prevention)
+  local name = LOC_TYPES[locType][1]
+  if name == "STUN" or name == "FEAR" or name == "CONFUSE" or name == "CHARM" then return name end
+  if name == "POSSESS" then return "CHARM" end
+  local both = name == "PACIFYSILENCE"
+  if (both or name == "SILENCE") and prevention == 1 then return "SILENCE" end
+  if (both or name == "PACIFY") and prevention == 2 then return "PACIFY" end
+end
+local function blocks(e, spellID, record)
+  if e.type == SCHOOL_INTERRUPT then
+    return bit.band(e.lockoutSchool, math.pow(2, record.school)) ~= 0
+  end
+  local arm = armOf(e.type, record.prevention)
+  return arm ~= nil and not bridge.control_exempt(spellID, arm)
+end
+-- The blocking effect that ends last, skipping what has run out; one with no timer answers at
+-- once, as now to now. `starts, ends` on the GetTime clock, a start 1.12 gave no duration for
+-- read as now; nil when nothing blocks.
+local function lockoutFor(spellID)
+  local record = spellID and spellID > 0 and spellControl(spellID)
+  if not record then return end
+  local now = GetTime()
+  local starts, ends
+  for _, e in ipairs(list) do
+    if not (e.ends ~= 0 and now >= e.ends) and blocks(e, spellID, record) then
+      if e.ends == 0 then return now, now end
+      if not ends or e.ends > ends then
+        starts = e.duration ~= 0 and e.ends - e.duration or 0
+        ends = e.ends
+      end
+    end
+  end
+  if not ends then return end
+  if starts == 0 then starts = now end
+  return starts, ends
+end
+local function lockoutCooldown(spellID)
+  local starts, ends = lockoutFor(spellID)
+  if not starts then return 0, 0 end
+  return starts, ends - starts
+end
+-- Whether the lockout outlasts the spell's own cooldown: always without one.
+local function outlasts(spellID, ends)
+  local cd = C_Spell.GetSpellCooldown(spellID)
+  if not cd or (cd.duration or 0) == 0 then return true end
+  local now = GetTime()
+  return math.max(0, ends - now) > math.max(0, cd.startTime + cd.duration - now)
+end
+local function lockoutInfo(spellID)
+  local starts, ends = lockoutFor(spellID)
+  local start, duration = 0, 0
+  if starts then start, duration = starts, ends - starts end
+  return {
+    startTime = start, duration = duration, modRate = 1,
+    isActive = starts ~= nil and start ~= 0 and duration ~= 0,
+    shouldReplaceNormalCooldown = starts ~= nil and outlasts(spellID, ends),
+  }
+end
+local function lockoutDuration(spellID)
+  local start, duration = lockoutCooldown(spellID)
+  local span = C_DurationUtil.CreateDuration()
+  if start ~= 0 and duration ~= 0 then span:SetTimeFromStart(start, duration)
+  else span:SetTimeFromStart(0, 0) end
+  return span
+end
+-- A C_Spell identifier's spell, nil for no record.
+local function knownSpell(spell)
+  local id = bridge.resolve_spell(spell)
+  if id and spellControl(id) then return id end
+end
+function deferred.C_Spell.GetSpellLossOfControlCooldown(spell)
+  local id = knownSpell(spell)
+  if not id then return end
+  return lockoutCooldown(id)
+end
+function deferred.C_Spell.GetSpellLossOfControlCooldownInfo(spell, buf)
+  local id = knownSpell(spell)
+  if not id then return nil end
+  return intoBuf(buf, lockoutInfo(id))
+end
+function deferred.C_Spell.GetSpellLossOfControlCooldownDuration(spell)
+  local id = knownSpell(spell)
+  if not id then return nil end
+  return lockoutDuration(id)
+end
+-- An action slot's spell: a spell action's own, 0 for anything else; nothing outside 1..120.
+local function actionSpell(slot, fn, usage)
+  if tonumber(slot) == nil then argError(1, fn, usage) end
+  slot = math.floor(tonumber(slot))
+  if slot < 1 or slot > 120 then return end
+  local kind, id = GetActionInfo(slot)
+  return kind == "spell" and id or 0
+end
+function C_ActionBar.GetActionLossOfControlCooldownInfo(slot, buf)
+  local id = actionSpell(slot, "GetActionLossOfControlCooldownInfo",
+    "Usage: local lossOfControlInfo = C_ActionBar.GetActionLossOfControlCooldownInfo(actionID)")
+  if not id then return end
+  return intoBuf(buf, lockoutInfo(id))
+end
+function C_ActionBar.GetActionLossOfControlCooldownDuration(slot)
+  local id = actionSpell(slot, "GetActionLossOfControlCooldownDuration",
+    "Usage: local duration = C_ActionBar.GetActionLossOfControlCooldownDuration(actionID)")
+  if not id then return end
+  return lockoutDuration(id)
+end
+-- `GetSpellLossOfControlCooldown(spellID | slot, bookType | name [, rank])`: a number alone is a
+-- spell ID, a number and a book a player-book slot (the pet book names none), a string a name with
+-- an optional rank; nothing when the arguments name no spell (bridge.lockout_spell).
+function GetSpellLossOfControlCooldown(...)
+  local id = bridge.lockout_spell(unpack(arg, 1, arg.n))
+  if not id then return end
+  return lockoutCooldown(id)
+end
+function deferred.C_SpellBook.GetSpellBookItemLossOfControlCooldownInfo(slot, book, buf)
+  local id = bridge.book_item_spell(slot, book)
+  if not id or id <= 0 then return end
+  return intoBuf(buf, lockoutInfo(id))
+end
+function deferred.C_SpellBook.GetSpellBookItemLossOfControlCooldownDuration(slot, book)
+  local id = bridge.book_item_spell(slot, book)
+  if not id or id <= 0 then return end
+  local _, duration = lockoutCooldown(id)
+  return duration
+end
+-- The `ByUnit` forms answer for the player alone, the one unit the list is kept for.
+local function unitIsPlayer(unit, fn, usage)
+  if type(unit) ~= "string" and type(unit) ~= "number" then argError(1, fn, usage) end
+  local guid = UnitGUID(unit)
+  return guid ~= nil and guid == UnitGUID("player")
+end
+local function indexArg(value, slot, fn, usage)
+  local n = tonumber(value)
+  if not n or not (n >= 0 and n <= 4294967295) then argError(slot, fn, usage) end
+  return math.floor(n)
+end
+local COUNT_BY_UNIT =
+  "Usage: local count = C_LossOfControl.GetActiveLossOfControlDataCountByUnit(unitToken)"
+function C_LossOfControl.GetActiveLossOfControlDataCountByUnit(unit)
+  if not unitIsPlayer(unit, "GetActiveLossOfControlDataCountByUnit", COUNT_BY_UNIT) then return 0 end
+  return table.getn(list)
+end
+local DATA_BY_UNIT =
+  "Usage: local event = C_LossOfControl.GetActiveLossOfControlDataByUnit(unitToken, index)"
+function C_LossOfControl.GetActiveLossOfControlDataByUnit(unit, index)
+  local isPlayer = unitIsPlayer(unit, "GetActiveLossOfControlDataByUnit", DATA_BY_UNIT)
+  local n = indexArg(index, 2, "GetActiveLossOfControlDataByUnit", DATA_BY_UNIT)
+  if not isPlayer then return nil end
+  return C_LossOfControl.GetActiveLossOfControlData(n)
+end
+local DURATION_BY_UNIT =
+  "Usage: local duration = C_LossOfControl.GetActiveLossOfControlDuration(unitToken, index)"
+function C_LossOfControl.GetActiveLossOfControlDuration(unit, index)
+  local isPlayer = unitIsPlayer(unit, "GetActiveLossOfControlDuration", DURATION_BY_UNIT)
+  local n = indexArg(index, 2, "GetActiveLossOfControlDuration", DURATION_BY_UNIT)
+  local e = isPlayer and list[n] or nil
+  if not e then return nil end
+  local span = C_DurationUtil.CreateDuration()
+  if e.ends ~= 0 then span:SetTimeFromStart(e.ends - e.duration, e.duration)
+  else span:SetTimeFromStart(0, 0) end
+  return span
 end
 
 -- ClassicAPI's `CopyToClipboard(text [, removeMarkup])` (clipboard/Copy.cpp): a string or a
@@ -870,26 +1235,6 @@ function C_TTSSettings.SetDefaultSettings()
   bridge.fire("VOICE_CHAT_TTS_VOICES_UPDATE")
 end
 
--- ClassicAPI's `C_Macro.GetMacroIcon(macroSlot)` (macro/IconPath.cpp): the icon path a macro slot
--- (a number, truncated, 1-36) shows, nil for an empty slot; a question-mark icon shows the icon of
--- the spell its #showtooltip names (`GetMacroSpell`).
--- Deviation: an item a #show names keeps the question mark until `GetMacroItem` is built
--- (FINAL.md D4), and a spell shows its base icon where ClassicAPI shows an active stance's.
-C_Macro = C_Macro or {}
-function C_Macro.GetMacroIcon(slot)
-  if not tonumber(slot) then error("Usage: C_Macro.GetMacroIcon(macroSlot)", 0) end
-  slot = trunc(tonumber(slot))
-  if slot < 1 or slot > 36 then return nil end
-  local name, icon = GetMacroInfo(slot)
-  if not name or not icon or icon == "" then return nil end
-  if string.find(string.lower(icon), "inv_misc_questionmark", 1, true) then
-    local _, _, spell = GetMacroSpell(slot)
-    local texture = spell and C_Spell.GetSpellTexture(spell)
-    if texture then return texture end
-  end
-  return icon
-end
-
 -- ClassicAPI's aura lists (`aura/Api.cpp`), over `GetAuraDataByIndex`: `GetUnitAuras` and
 -- `GetUnitAuraInstanceIDs(unit, filter [, maxCount, sortRule, sortDirection])` collect the buffs,
 -- then the debuffs, that the filter selects (a filter naming neither HELPFUL nor HARMFUL selects
@@ -1080,9 +1425,6 @@ takesBuf("C_UnitAuras", "GetUnitAuras", 6, fillList, auraOptional, true)
 takesBuf("C_UnitAuras", "GetUnitAuraInstanceIDs", 6, fillList)
 takesBuf("C_Spell", "GetSpellInfo", 2, fillRecord)
 takesBuf("C_Spell", "GetSpellCooldown", 2, fillRecord)
-takesBuf("C_Spell", "GetSpellLossOfControlCooldownInfo", 2, fillRecord)
-takesBuf("C_SpellBook", "GetSpellBookItemLossOfControlCooldownInfo", 3, fillRecord)
-takesBuf("C_ActionBar", "GetActionLossOfControlCooldownInfo", 2, fillRecord)
 takesBuf("C_Container", "GetContainerItemInfo", 3, fillRecord,
   { "iconFileID", "quality", "hyperlink", "itemName" })
 takesBuf("C_NamePlate", "GetNamePlates", 2, fillList)
@@ -1110,3 +1452,114 @@ function C_Minimap.GetViewRadius() return bridge.minimap_radius() end
 function GetMonitorCount() return bridge.monitor_count() end
 function GetMonitorName(index) return bridge.monitor_name(index) end
 function GetMonitorAspectRatio(index) return bridge.monitor_aspect_ratio(index) end
+
+-- ClassicAPI's `C_AuctionHouse.PostItem(itemLocation, duration, quantity, numStacks, bid, buyout)`
+-- (auctionhouse/PostItem.cpp): `numStacks` auctions of `quantity` each from the one stack at
+-- `itemLocation`. 1.12's sell packet carries no count, so each partial stack is first split into a
+-- free general bag slot, then posted through the stock `StartAuction` once the split lands; the
+-- last exact stack posts the source itself. One job at a time, each step bounded by 10 s, the
+-- job aborted when the auction house closes. AUCTION_MULTISELL_START(total) when accepted,
+-- AUCTION_MULTISELL_UPDATE(done, total) after each post lands, AUCTION_MULTISELL_FAILURE on abort.
+C_AuctionHouse = C_AuctionHouse or {}
+local postJob
+local POST_STEP_TIMEOUT = 10
+local POST_RUN_TIMES = { 120, 480, 1440 }
+local function postFinish(success)
+  postJob = nil
+  if not success then bridge.fire("AUCTION_MULTISELL_FAILURE") end
+end
+local function postStack(job, bag, slot, guid)
+  job.workBag, job.workSlot, job.postGuid = bag, slot, guid
+  bridge.auction_post(bag, slot, job.bid, job.buyout, job.runTime)
+  job.phase = "post"
+  job.deadline = GetTime() + POST_STEP_TIMEOUT
+end
+local postFrame = CreateFrame("Frame")
+postFrame:SetScript("OnUpdate", function()
+  local job = postJob
+  if not job then return end
+  if not bridge.auction_open() then return postFinish(false) end
+  if job.phase == "idle" then
+    if job.posted >= job.total then return postFinish(true) end
+    local id, count, guid = bridge.auction_slot(job.srcBag, job.srcSlot)
+    if not id or id ~= job.itemID or count < job.quantity then return postFinish(false) end
+    if count == job.quantity then
+      postStack(job, job.srcBag, job.srcSlot, guid)
+    else
+      local bag, slot = bridge.auction_free_slot()
+      if not bag or not C_Container.MoveItem(job.srcBag, job.srcSlot, bag, slot, job.quantity) then
+        return postFinish(false)
+      end
+      job.workBag, job.workSlot = bag, slot
+      job.phase = "split"
+      job.deadline = GetTime() + POST_STEP_TIMEOUT
+    end
+  elseif job.phase == "split" then
+    local id, count, guid = bridge.auction_slot(job.workBag, job.workSlot)
+    if id == job.itemID and count == job.quantity then
+      postStack(job, job.workBag, job.workSlot, guid)
+    elseif GetTime() >= job.deadline then
+      postFinish(false)
+    end
+  else
+    local id, _, guid = bridge.auction_slot(job.workBag, job.workSlot)
+    -- The post is confirmed once the server takes the item out of the slot.
+    if not id or guid ~= job.postGuid then
+      job.posted = job.posted + 1
+      bridge.fire("AUCTION_MULTISELL_UPDATE", job.posted, job.total)
+      job.phase = "idle"
+      job.deadline = GetTime() + POST_STEP_TIMEOUT
+    elseif GetTime() >= job.deadline then
+      postFinish(false)
+    end
+  end
+end)
+local POST_USAGE =
+  "Usage: C_AuctionHouse.PostItem(itemLocation, duration, quantity, numStacks, bid, buyout)"
+local function postDuration(d)
+  if d >= 1 and d <= table.getn(POST_RUN_TIMES) then return POST_RUN_TIMES[d] end
+  for _, minutes in ipairs(POST_RUN_TIMES) do
+    if minutes == d then return d end
+  end
+  return 0
+end
+local function truncate(n)
+  n = tonumber(n)
+  if n >= 0 then return math.floor(n) end
+  return math.ceil(n)
+end
+function C_AuctionHouse.PostItem(location, duration, quantity, numStacks, bid, buyout)
+  if type(location) ~= "table" then error(POST_USAGE, 0) end
+  if not (tonumber(duration) and tonumber(quantity) and tonumber(numStacks) and tonumber(bid)) then
+    error(POST_USAGE, 0)
+  end
+  local bag, slot = tonumber(location.bagID), tonumber(location.slotIndex)
+  if not bag or not slot then
+    return false, "itemLocation must be a { bagID, slotIndex } table"
+  end
+  bag, slot = truncate(bag), truncate(slot)
+  duration, quantity = truncate(duration), truncate(quantity)
+  numStacks, bid = truncate(numStacks), truncate(bid)
+  buyout = tonumber(buyout) and truncate(buyout) or 0
+  local runTime = postDuration(duration)
+  if runTime == 0 then return false, "invalid duration (use 1/2/3 or 120/480/1440)" end
+  if quantity < 1 or quantity > 255 then return false, "quantity must be 1..255" end
+  if numStacks < 1 then return false, "numStacks must be >= 1" end
+  if bid < 1 then return false, "bid must be >= 1" end
+  if not bridge.auction_open() then return false, "auction house is not open" end
+  if postJob then return false, "a multi-post is already in progress" end
+  local id, count = bridge.auction_slot(bag, slot)
+  if not id then return false, "source slot is empty" end
+  if count < quantity * numStacks then
+    return false, "not enough items for numStacks x quantity"
+  end
+  if count > quantity and not bridge.auction_free_slot() then
+    return false, "need at least one free general bag slot to split"
+  end
+  postJob = {
+    srcBag = bag, srcSlot = slot, itemID = id, quantity = quantity, total = numStacks,
+    posted = 0, bid = bid, buyout = buyout, runTime = runTime, phase = "idle",
+  }
+  bridge.fire("AUCTION_MULTISELL_START", numStacks)
+  return true
+end

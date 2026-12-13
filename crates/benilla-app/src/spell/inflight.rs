@@ -258,7 +258,7 @@ impl QueuedMeleeSpell {
     }
 
     /// The strike the save holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pfui"))]
     pub(crate) fn saved(&self) -> Option<u32> {
         self.save
     }
@@ -387,6 +387,23 @@ pub(crate) struct CastState<'w, 's> {
 type SelfCastFacts = (Entity, Option<&'static crate::net::ObjectStore>);
 
 impl CastState<'_, '_> {
+    /// ClassicAPI's `IsCurrentSpell` triple: the in-flight slot, the strike a cast pushed aside
+    /// (the save) and the player's `UNIT_CHANNEL_SPELL`; 0 for an empty one.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn current_spells(&self) -> [u32; 3] {
+        let channel = self
+            .me
+            .iter()
+            .next()
+            .and_then(|(_, store)| store)
+            .map_or(0, |store| store.0.unit_channel_spell());
+        [
+            self.view().slot.unwrap_or(0),
+            self.queued_melee.saved().unwrap_or(0),
+            channel,
+        ]
+    }
+
     /// The view as it stands now.
     pub(crate) fn view(&self) -> CastView {
         let me = self.me.iter().next();

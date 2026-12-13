@@ -379,12 +379,12 @@ impl ScriptCallHost<'_, '_> {
         entity: bevy::prelude::Entity,
         click: PlateClick,
     ) {
-        // A GameObject (a ClassicAPI client's `InteractUnit`) is used, never selected.
+        // A GameObject or a corpse (a ClassicAPI client's `InteractUnit`) is used, never selected.
         let game_object = self
             .appliers
             .click()
             .plate()
-            .is_some_and(|plate| plate.is_game_object(entity));
+            .is_some_and(|plate| plate.is_game_object(entity) || plate.is_corpse(entity));
         let owed = self
             .appliers
             .click()

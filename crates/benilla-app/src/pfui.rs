@@ -9,6 +9,7 @@ pub(crate) mod autocomplete;
 mod bags;
 pub(crate) mod casts;
 mod catalogs;
+pub(crate) mod character_order;
 pub(crate) mod clicks;
 mod combat_log;
 mod data_loads;
@@ -28,13 +29,15 @@ pub(crate) mod monitors;
 pub(crate) mod nampower;
 pub(crate) mod quests;
 mod resurrect;
-mod session_events;
+pub(crate) mod session_events;
 mod social;
 pub(crate) mod soft_target;
 #[cfg(feature = "nampower")]
 pub(crate) mod spell_queue;
+pub(crate) mod spell_state;
 pub(crate) mod spell_text;
 pub(crate) mod spells;
+mod stat_accum;
 mod swing;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -76,12 +79,31 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
         warn!("{e}");
         benilla_pfui::maps::Names::default()
     });
+    // Without them the skill-line and talent getters find no rows.
+    let spell_lines = catalogs.spell_lines.unwrap_or_else(|e| {
+        warn!("{e}");
+        benilla_pfui::spell::lines::Catalog::default()
+    });
+    // Without them the item class getters answer nil.
+    let item_types = catalogs.item_types.unwrap_or_else(|e| {
+        warn!("{e}");
+        benilla_pfui::item_types::Catalog::default()
+    });
+    // Without them `C_TaxiMap`'s readers of the flight network find no rows.
+    let taxi = catalogs.taxi.unwrap_or_else(|e| {
+        warn!("{e}");
+        benilla_pfui::taxi::Catalog::default()
+    });
     benilla_pfui::install(script).map_err(|e| e.to_string())?;
     // The feeds below hold the VM alone; what they raise runs with the host lent
     // ([`raise_held_events`]).
     benilla_ui::script::pfui_host::hold_unhosted_raises(lua);
     creatures.install(lua).map_err(|e| e.to_string())?;
     spells.install(lua).map_err(|e| e.to_string())?;
+    spell_lines
+        .install(lua, &spells)
+        .map_err(|e| e.to_string())?;
+    item_types.install(lua).map_err(|e| e.to_string())?;
     trade_links
         .install(lua, &spells)
         .map_err(|e| e.to_string())?;
@@ -91,6 +113,7 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
         .install(lua)
         .map_err(|e| e.to_string())?;
     map_names.install(lua).map_err(|e| e.to_string())?;
+    taxi.install(lua).map_err(|e| e.to_string())?;
     icons::prepare(script)?;
     item_sets::install(lua).map_err(|e| e.to_string())?;
     // ClassicAPI registers the completed-quest functions on a Turtle client alone.

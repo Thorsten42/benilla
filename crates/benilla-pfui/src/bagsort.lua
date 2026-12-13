@@ -264,19 +264,34 @@ local function start(bags, bank)
   driver:Show()
 end
 
+-- A bag whose slot has DisableAutoSort (Enum.BagSlotFlags 0x1, container/SlotFlags.cpp) is left
+-- out, as the backpack and the main bank are with their settings.
+local function autosortDisabled(bag)
+  local name = bag <= 4 and ("bagSlotFlags" .. bag) or ("bankBagSlotFlags" .. (bag - 4))
+  return math.mod(math.floor(tonumber(GetCVar(name)) or 0), 2) == 1
+end
+
+local function startKept(bags, bank)
+  if table.getn(bags) > 0 then start(bags, bank) end
+end
+
 function C_Container.SortBags()
   local bags = {}
   if not flag("backpackAutosortDisabled") then table.insert(bags, 0) end
-  for bag = 1, 4 do table.insert(bags, bag) end
-  start(bags, false)
+  for bag = 1, 4 do
+    if not autosortDisabled(bag) then table.insert(bags, bag) end
+  end
+  startKept(bags, false)
 end
 
 function C_Container.SortBankBags()
   if not engine.bank_open() then return end
   local bags = {}
   if not flag("bankAutosortDisabled") then table.insert(bags, -1) end
-  for bag = 5, 10 do table.insert(bags, bag) end
-  start(bags, true)
+  for bag = 5, 10 do
+    if not autosortDisabled(bag) then table.insert(bags, bag) end
+  end
+  startKept(bags, true)
 end
 
 -- ClassicAPI's `SetBagPortraitTexture` and `C_Container.SetBagPortraitTexture`

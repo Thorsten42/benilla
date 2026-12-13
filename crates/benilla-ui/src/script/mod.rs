@@ -257,7 +257,7 @@ pub use auction::{
     AuctionStartRequest, AuctionState, AuctionSubCategory, BidVerdict, BIDDER, LIST, OWNER,
     SORT_KEYS,
 };
-pub use auction_live::{AuctionCanQuery, AuctionDepositRate, AuctionRowQuery};
+pub use auction_live::{AuctionCanQuery, AuctionDepositRate, AuctionRowQuery, AuctioneerQuery};
 pub use aura::{
     AuraCall, AuraListRead, AuraRead, AuraState, PlayerBuffExpiry, TrackingState, UnitAuraList,
 };
@@ -483,7 +483,8 @@ pub use spellbook::{
     SpellBookState, SpellCanTargetQuery, SpellSlotView, SpellTabName, SpellTabView,
 };
 pub use stable::{
-    StableCall, StableIntent, StablePetSlot, StableQuery, StableState, StableView, NUM_STABLE_SLOTS,
+    StableCall, StableIntent, StableMasterQuery, StablePetSlot, StableQuery, StableState,
+    StableView, NUM_STABLE_SLOTS,
 };
 pub use summon::{SummonCall, SummonConfirmUiState};
 pub use talent::{
