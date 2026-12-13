@@ -5,8 +5,11 @@
 //! default) or a number from 0 to its last value; anything else raises the function's usage as a
 //! bad argument. A body's own failure raises `<function>(): <message>` with the taint line.
 //!
-//! Follows ClassicAPI's `encoding/Args.h`, `encoding/Base64.cpp`, `encoding/Compress.cpp`,
-//! `encoding/JSON.cpp`, `encoding/CBOR.cpp`.
+//! Hex: two lowercase digits a byte; a decode reads its source to the first NUL, refuses an odd
+//! length, and stops at a character that is no hex digit, the rest of the output left zero.
+//!
+//! Follows ClassicAPI's `encoding/Args.h`, `encoding/Base64.cpp`, `encoding/Hex.cpp`,
+//! `encoding/Compress.cpp`, `encoding/JSON.cpp`, `encoding/CBOR.cpp`.
 
 use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
@@ -1531,12 +1534,70 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_iter(results))
         })?,
     )?;
+    api.set(
+        "EncodeHex",
+        lua.create_function(|lua, args: Variadic<Value>| {
+            const USAGE: &str = "Usage: local output = C_EncodingUtil.EncodeHex(source)";
+            let src = source(lua, &args, "EncodeHex", USAGE)?;
+            lua.create_string(encode_hex(&src))
+        })?,
+    )?;
+    api.set(
+        "DecodeHex",
+        lua.create_function(|lua, args: Variadic<Value>| {
+            const USAGE: &str = "Usage: local output = C_EncodingUtil.DecodeHex(source)";
+            let src = source(lua, &args, "DecodeHex", USAGE)?;
+            let end = src.iter().position(|b| *b == 0).unwrap_or(src.len());
+            let out = decode_hex(&src[..end]).ok_or_else(|| {
+                raise(
+                    "DecodeHex",
+                    "attempted to decode a string that does not have an even number of bytes",
+                )
+            })?;
+            lua.create_string(out)
+        })?,
+    )?;
     lua.globals().set("C_EncodingUtil", api)
+}
+
+/// `EncodeHex`: two lowercase digits a byte.
+fn encode_hex(src: &[u8]) -> Vec<u8> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    src.iter()
+        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 0xf)]])
+        .collect()
+}
+
+/// `DecodeHex` over a source already cut at its first NUL: `None` for an odd length; a pair that
+/// is not two hex digits ends the decode, the bytes from it left zero.
+fn decode_hex(src: &[u8]) -> Option<Vec<u8>> {
+    if !src.len().is_multiple_of(2) {
+        return None;
+    }
+    let nibble = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = vec![0u8; src.len() / 2];
+    for (i, pair) in src.chunks(2).enumerate() {
+        let (Some(hi), Some(lo)) = (nibble(pair[0]), nibble(pair[1])) else {
+            break;
+        };
+        out[i] = hi << 4 | lo;
+    }
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Hex.cpp`: lowercase out; either case in, an odd length refused, a stranger ends the decode
+    /// with the rest zero.
+    #[test]
+    fn hex_follows_the_dll() {
+        assert_eq!(encode_hex(&[0x00, 0xab, 0x7f]), b"00ab7f");
+        assert_eq!(decode_hex(b"00AB7f"), Some(vec![0x00, 0xab, 0x7f]));
+        assert_eq!(decode_hex(b"abc"), None);
+        assert_eq!(decode_hex(b"41zz42"), Some(vec![0x41, 0, 0]));
+    }
 
     /// `Base64.cpp`: padded in both alphabets; decoding skips strangers, stops at `=`, drops an
     /// unpadded tail.
