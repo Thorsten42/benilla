@@ -363,9 +363,19 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
             model.drag = None;
         }
     }
+    // A ClassicAPI client's motion scripts while disabled: the notify that runs on the disabled
+    // side, the leave before an enable and the enter after a disable, fires the bare script.
+    #[cfg(feature = "pfui")]
+    if hovered_change.is_some() && on {
+        super::mouseover::disabled_motion(lua, h, "OnLeave");
+    }
     apply_enabled(lua, h, on)?;
     if let (Some(id), true) = (hovered_change, on) {
         super::mouseover::enter(lua, h, id);
+    }
+    #[cfg(feature = "pfui")]
+    if hovered_change.is_some() && !on {
+        super::mouseover::disabled_motion(lua, h, "OnEnter");
     }
     Ok(())
 }
