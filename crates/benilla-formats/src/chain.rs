@@ -47,6 +47,40 @@ fn is_patch_glob_match(name: &str) -> bool {
 /// archive that does not open (`0x4038ef` → `0x64d0e0`, Error #134); `speech2.MPQ` and the patches
 /// are optional.
 fn mount_order(dir_names: &[String]) -> Result<Vec<String>> {
+    mount_order_with(dir_names, letter_patches())
+}
+
+/// tortoise deviation: whether the lettered patch archives (`patch-A.mpq` to `patch-Z.mpq`) mount.
+/// The reference and a server's own client number their patches; a letter is the convention
+/// player-installed art packs use to sort above them, so this one switch takes an install back to
+/// the server's own look: digits are the game and always mount, letters are visual only. Process-
+/// wide and read by every [`Chain::open`], so set it before the first one.
+static LETTER_PATCHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Mount (`true`, the default) or skip the lettered patch archives in every later [`Chain::open`].
+pub fn set_letter_patches(mount: bool) {
+    LETTER_PATCHES.store(mount, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the lettered patch archives mount ([`set_letter_patches`]).
+pub fn letter_patches() -> bool {
+    LETTER_PATCHES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The letter of a `patch-?.MPQ` name whose one character is a letter, lowercased.
+fn patch_letter(name: &str) -> Option<u8> {
+    let c = *name.as_bytes().get("patch-".len())?;
+    (is_patch_glob_match(name) && c.is_ascii_alphabetic()).then(|| c.to_ascii_lowercase())
+}
+
+/// Whether `name` mounts: any archive with the lettered patches in, else all but the lettered
+/// ones.
+fn mounts(name: &str, letters: bool) -> bool {
+    letters || patch_letter(name).is_none()
+}
+
+/// [`mount_order`] with the lettered patches in (`letters`) or out.
+fn mount_order_with(dir_names: &[String], letters: bool) -> Result<Vec<String>> {
     let find = |want: &str| {
         dir_names
             .iter()
@@ -65,6 +99,7 @@ fn mount_order(dir_names: &[String]) -> Result<Vec<String>> {
     let mut patches: Vec<String> = dir_names
         .iter()
         .filter(|n| is_patch_glob_match(n))
+        .filter(|n| mounts(n, letters))
         .cloned()
         .collect();
     patches.sort_by_key(|n| n.to_ascii_lowercase());
@@ -465,6 +500,39 @@ mod tests {
         assert_eq!(
             &got[10..],
             &owned(&["patch.MPQ", "patch-2.MPQ", "patch-3.MPQ", "speech2.MPQ"])[..]
+        );
+    }
+
+    /// With the lettered archives switched off, only the numbered patches mount, in their order.
+    #[test]
+    fn the_letter_switch_drops_every_lettered_patch() {
+        assert_eq!(patch_letter("patch-A.mpq"), Some(b'a'));
+        assert_eq!(patch_letter("PATCH-z.MPQ"), Some(b'z'));
+        assert_eq!(patch_letter("patch-3.mpq"), None);
+        assert_eq!(patch_letter("patch.MPQ"), None);
+        assert_eq!(patch_letter("patch-AB.mpq"), None);
+        let dir = with_bases(&[
+            "patch-A.mpq",
+            "patch-2.MPQ",
+            "patch-Z.mpq",
+            "patch-R.mpq",
+            "patch-W.mpq",
+            "patch.MPQ",
+        ]);
+        assert_eq!(
+            &mount_order_with(&dir, false).unwrap()[10..],
+            &owned(&["patch.MPQ", "patch-2.MPQ"])[..]
+        );
+        assert_eq!(
+            &mount_order_with(&dir, true).unwrap()[10..],
+            &owned(&[
+                "patch.MPQ",
+                "patch-2.MPQ",
+                "patch-A.mpq",
+                "patch-R.mpq",
+                "patch-W.mpq",
+                "patch-Z.mpq"
+            ])[..]
         );
     }
 
