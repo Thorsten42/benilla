@@ -64,6 +64,9 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the circle is not drawn under the model yet (FINAL.md D10).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the reticle is not drawn at the feet yet (FINAL.md D10).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the blob shadow is not drawn under the model yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the kit is kept as the rider's, not drawn yet (FINAL.md D10, part 3).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the point answers once the scene has drawn the actor, a frame or more after its file has loaded; nothing before.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the box is the file's header box, as GetActiveBoundingBox reads it; a point the scene has not drawn yet reads as missing.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): weapons are drawn in the hands, as the dressing room shows them: the sheathe state, the sheathe categories and a sheathed ranged weapon's sheath point are kept, not drawn, and a ranged weapon shows only while ranged-drawn (`SetSheatheState(2)`); item enchant glows are not drawn on a dressed actor.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): a recipe is tried on as itself, not as the item it makes.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): an enchant link ("enchant:") tries on nothing (the item its trade spell makes is not resolved); it reads as not equippable.
