@@ -231,6 +231,21 @@ pub(super) fn tick_shard_emitters(
     }
 }
 
+/// Whether a dest-anchored model's flat quads drape the terrain ([`benilla_world::ground_fx`]).
+///
+/// tortoise deviation: Turtle's Dirk of the Beast area models (spell visuals 8018 and 8019) carry
+/// a 23 by 25 yd horizontal quad with a black radial flare at alpha 0.8, authored for the
+/// reference's plain depth-tested draw (`0x5d57c0`, `0x6e8088`), where the ground buries most of
+/// it and a faint ring is left. Draped, it paints its whole footprint black, so these two draw
+/// flat as the Turtle client draws them. Every other model keeps upstream's drape.
+fn drapes(path: &str) -> bool {
+    const FLAT: &str = "spells\\dirkofthebeast_area_";
+    !path
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+        .starts_with(FLAT)
+}
+
 /// Attach each pending instance's parts once its M2 builds, start the one-shot clocks, arm the
 /// loops and despawn expired one-shots.
 pub(super) fn attach_ground_fx_models(
@@ -259,7 +274,7 @@ pub(super) fn attach_ground_fx_models(
                 entity,
                 dm,
                 now,
-                true, // a dest-anchored model's flat quads are ground decals
+                drapes(&inst.path), // a dest-anchored model's flat quads are ground decals
                 // Chained to nothing: its trail stays world-frozen and its pool finishes in place.
                 super::spell_fx::EffectHost::default(),
                 // Not a `CEffect` on a unit: its own span clock, the plain single-clip arm.
@@ -305,6 +320,15 @@ pub(super) fn attach_ground_fx_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_dirk_of_the_beast_area_models_draw_flat() {
+        assert!(!drapes("Spells\\DirkOfTheBeast_Area_PreCast.mdx"));
+        assert!(!drapes("spells/dirkofthebeast_area_cast.m2"));
+        assert!(drapes("Spells\\DirkOfTheBeast_Impact_Base.mdx"));
+        assert!(drapes("Spells\\Consecration_Impact_Base.mdx"));
+        assert!(drapes("Spells\\FlamestrikeSmall_Impact_Base.mdx"));
+    }
 
     #[test]
     fn the_shard_rate_follows_the_spell_effect_level_record() {
