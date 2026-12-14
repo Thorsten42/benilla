@@ -489,6 +489,7 @@ fn set_model_without_set_camera_keeps_the_old_files_camera() {
         sequences: Vec::new(),
         bbox: ([0.0; 3], [0.0; 3]),
         cameras,
+        motion: None,
     };
     let camera = |s: &UiScript| pane(s, "MSwap").camera;
     let on = |file: &str, index| {
@@ -528,6 +529,7 @@ fn set_camera_is_a_raw_index_bounds_checked_against_the_file() {
         }],
         bbox: ([0.0; 3], [0.0; 3]),
         cameras,
+        motion: None,
     };
     let state = |s: &UiScript, name: &str| {
         let m = pane(s, name);
