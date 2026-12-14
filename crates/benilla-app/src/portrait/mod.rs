@@ -59,7 +59,7 @@ pub(crate) use drain::PortraitMarks;
 mod dressup;
 pub(crate) use dressup::{DressUpBake, DressUpLook, DressUpPreview};
 #[cfg(feature = "pfui")]
-pub(crate) use panes::scenes::SceneOutfits;
+pub(crate) use panes::scenes::{SceneBooths, SceneOutfits};
 mod glue_booth;
 /// A model file's own authored lights, folded as the reference's gather does (`0x718960`).
 pub(crate) use glue_booth::{scene_rig, SceneRig};
