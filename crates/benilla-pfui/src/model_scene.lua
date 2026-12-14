@@ -186,9 +186,12 @@ local function finishLoad(actor)
 end
 
 -- `Actor::Release`: the model goes; the pause was the model's.
+local unseatAround
+
 local function release(actor)
   local a = S[actor]
   if not a.model then return end
+  unseatAround(actor)
   a.model, a.loaded, a.facts, a.sequence = nil, false, nil, nil
   a.paused, a.globalPaused = false, false
   a.displayScale, a.gameObjectAnim = 1, -1
@@ -269,6 +272,9 @@ local function actorView(actor)
     sequence = a.sequence and (a.sequence - 1) or nil, playMs = floor(a.playMs),
     highlight = a.highlightBits ~= 0,
   }
+  if a.seat then
+    view.seatActor, view.seatAttachment = S[a.seat.actor].id, a.seat.attachment
+  end
   if view.outfit then view.kind = 'outfit' end
   if a.loaded then
     for i = 1, 3 do
@@ -906,6 +912,176 @@ function A:IsShadowShown()
   local a = state(self)
   if a then return a.shadowShown end
 end
+---------------------------------------------------------------------------------------------------
+-- Attachments: a mount's seat (`Mount`, 0x00607A00) and ClassicAPI's attach on any point
+---------------------------------------------------------------------------------------------------
+
+-- `a.seat` names the actor a model hangs on and the attachment; the scene then places the actor
+-- relative to that point, posed as the parent's model animates.
+local ANIM_MOUNT = 91
+local PLAYER_NAME, PLAYER_NAME_MOUNTED = 18, 29
+local NAME_HEIGHT_FACTOR = 1.25
+
+-- `M2::CanAttach`: both models exist and the parent is neither the child nor hangs below it.
+local function canAttach(child, parent)
+  if not (S[child].model and S[parent].model) then return false end
+  local m = parent
+  while m do
+    if m == child then return false end
+    local seat = S[m].seat
+    m = seat and seat.actor
+  end
+  return true
+end
+
+-- An id as the engine's `uint32_t` cast reads it.
+local function u32(n)
+  n = mod(n, 4294967296)
+  if n < 0 then n = n + 4294967296 end
+  return n
+end
+
+local function seat(child, parent, attachment)
+  S[child].seat = { actor = parent, attachment = attachment }
+end
+
+-- A model that goes leaves its seat, and the model's destructor detaches every child.
+unseatAround = function(actor)
+  S[actor].seat = nil
+  for _, other in ipairs(scene(sceneOf(actor)).actors) do
+    local s = S[other].seat
+    if s and s.actor == actor then S[other].seat = nil end
+  end
+end
+
+-- The rider, else the usage error.
+local function riderArg(rider, method, usage)
+  if not isActor(rider) then fail(2, method, usage) end
+  return rider
+end
+
+-- 3.80.2's: the animation a number below 1866, 0 standing for Mount; the kit always set, 0
+-- clearing the rider's. 1.12 seats only a rider of the same scene whose model the mount can hold.
+-- Deviation: the kit is kept as the rider's, not drawn yet (FINAL.md D10, part 3).
+local USAGE_MOUNT = 'Usage: local success = self:AttachToMount(rider, animation [, spellKitVisualID])'
+function A:AttachToMount(rider, animation, kit)
+  if not state(self) then return end
+  riderArg(rider, 'AttachToMount', USAGE_MOUNT)
+  numbers('AttachToMount', USAGE_MOUNT, 3, animation)
+  local anim = truncate(tonumber(animation))
+  if not (anim >= 0 and anim < ANIMATION_END) then fail(3, 'AttachToMount', USAGE_MOUNT) end
+  local kitID = 0
+  if kit ~= nil then kitID = integer(kit, 4, 'AttachToMount', USAGE_MOUNT) end
+  local seated = sceneOf(rider) == sceneOf(self) and canAttach(rider, self)
+  if seated then
+    local r = S[rider]
+    seat(rider, self, 0)
+    r.animation = anim ~= 0 and anim or ANIM_MOUNT
+    playAnimation(rider)
+    r.spellVisualKit = kitID
+  end
+  return seated
+end
+
+-- The rider off whatever it sits on, true when the rider and both models exist.
+function A:DetachFromMount(rider)
+  local m = state(self)
+  if not m then return end
+  riderArg(rider, 'DetachFromMount', 'Usage: local success = self:DetachFromMount(rider)')
+  local detached = m.model ~= nil and S[rider].model ~= nil
+  if detached then S[rider].seat = nil end
+  return detached
+end
+
+-- AttachToMount on any attachment, from the child's side, without a seat animation. An id the
+-- parent's model lacks hangs the child at the parent's origin.
+local USAGE_ATTACH = 'Usage: self:AttachToActor(parent, attachmentID)'
+function A:AttachToActor(parent, attachment)
+  if not state(self) then return end
+  if not isActor(parent) then fail(2, 'AttachToActor', USAGE_ATTACH) end
+  numbers('AttachToActor', USAGE_ATTACH, 3, attachment)
+  local attached = sceneOf(parent) == sceneOf(self) and canAttach(self, parent)
+  if attached then seat(self, parent, u32(truncate(tonumber(attachment)))) end
+  return attached
+end
+
+function A:DetachFromActor()
+  local a = state(self)
+  if not a then return end
+  local attached = a.model ~= nil and a.seat ~= nil
+  if attached then a.seat = nil end
+  return attached
+end
+
+-- The model and every parent it hangs on loaded.
+local function chainLoaded(actor)
+  local m = actor
+  while m do
+    if not (S[m].model and S[m].loaded) then return false end
+    local s = S[m].seat
+    m = s and s.actor
+  end
+  return true
+end
+
+-- The engine's GetAttachmentPosition: the point in scene units, off the bones of the frame the
+-- scene last drew.
+-- Deviation: the point answers once the scene has drawn the actor, a frame or more after its
+-- file has loaded; nothing before.
+function A:GetAttachmentPosition(id)
+  local a = state(self)
+  if not a then return end
+  numbers('GetAttachmentPosition', 'Usage: self:GetAttachmentPosition(attachmentID)', 2, id)
+  if not chainLoaded(self) then return end
+  return host.attachmentPoint(sceneOf(self), a.id, u32(truncate(tonumber(id))))
+end
+
+-- The model's base matrix translation (`Actor::Place`): the origin, then the useCenterForOrigin
+-- shift turned by yaw, pitch and roll at the drawn scale.
+local function baseTranslation(b)
+  local s = b.scale
+  local x, y, z = 0, 0, 0
+  if b.loaded then
+    if b.useCenter[1] then x = -b.origin[1] end
+    if b.useCenter[2] then y = -b.origin[2] end
+    if b.useCenter[3] then z = -b.origin[3] end
+  end
+  local c, n = cos(b.roll), sin(b.roll)
+  y, z = y * c - z * n, y * n + z * c
+  c, n = cos(b.pitch), sin(b.pitch)
+  x, z = x * c + z * n, z * c - x * n
+  c, n = cos(b.yaw), sin(b.yaw)
+  x, y = x * c - y * n, x * n + y * c
+  return b.position[1] * s + x * s, b.position[2] * s + y * s, b.position[3] * s + z * s
+end
+
+-- GetNamePosition (0x00608640): a seated actor's name is its mount's PlayerNameMounted point,
+-- else the model's PlayerName; without the point, 1.25 times the scaled box height above the
+-- model's base.
+-- Deviation: the box is the file's header box, as GetActiveBoundingBox reads it; a point the
+-- scene has not drawn yet reads as missing.
+function A:GetNamePosition()
+  local a = state(self)
+  if not a or not a.model or not a.loaded then return end
+  local body = a.seat and a.seat.actor or self
+  local b = S[body]
+  local id = a.seat and PLAYER_NAME_MOUNTED or PLAYER_NAME
+  if b.loaded then
+    local x, y, z = host.attachmentPoint(sceneOf(self), b.id, id)
+    if x then return x, y, z end
+  end
+  if not (b.loaded and b.facts) then return end
+  local box = b.facts.box
+  local x, y, z = baseTranslation(b)
+  return x, y, b.scale * (box[6] - box[3]) * NAME_HEIGHT_FACTOR + z
+end
+
+function A:IsGeoReady()
+  local a = state(self)
+  if not a then return end
+  return a.model ~= nil and host.geoReady(sceneOf(self), a.id) and true or false
+end
+
 ---------------------------------------------------------------------------------------------------
 -- Dressing (`model/Outfit.cpp`, `model/TryOn.cpp`)
 ---------------------------------------------------------------------------------------------------
