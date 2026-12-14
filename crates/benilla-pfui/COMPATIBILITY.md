@@ -54,7 +54,6 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / maps** (`crates/benilla-pfui/src/maps.rs`): until a query lands on one of an overlay's tiles, the DLL tests a point against the tiles' exact edges and answers 0 off them without decoding; once the art is decoded, it reads whole pixels. This reads whole pixels from the first query, so a point within half a pixel outside a tile's edge reads the same whatever was asked before.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the scene's clock starts at the scene's first method call, not when the frame is made; a scene no script has touched draws nothing in either client.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): retail and 1.12 pick a random variation by frequency when none is named, and fall back along AnimationData's chain when the model lacks the animation; this plays the first variation, and Stand (0) or the file's first sequence for a missing animation.
-- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the copy is drawn as the unit looks; autoDress off and hideWeapons are stored, not drawn.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the strength is kept and published; the renderer draws the model in full colour.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the active box is the file's header box, not the current sequence's bounds, and the collision box is not read (SetPreferModelCollisionBounds is kept).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept for the next animation; the renderer starts every animation at once.
@@ -65,6 +64,10 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the circle is not drawn under the model yet (FINAL.md D10).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the reticle is not drawn at the feet yet (FINAL.md D10).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the blob shadow is not drawn under the model yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): weapons are drawn in the hands, as the dressing room shows them: the sheathe state, the sheathe categories and a sheathed ranged weapon's sheath point are kept, not drawn, and a ranged weapon shows only while ranged-drawn (`SetSheatheState(2)`); item enchant glows are not drawn on a dressed actor.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): a recipe is tried on as itself, not as the item it makes.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): an enchant link ("enchant:") tries on nothing (the item its trade spell makes is not resolved); it reads as not equippable.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): drawn on a character body only.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): no pick on the scene's models: GetActorAtCursor finds none, so OnActorEnter and OnActorLeave never run.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the marker is kept and read back; it is not drawn.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): each scene draws into a target of its own, so scenes never share depth; the flag is kept and read back.
