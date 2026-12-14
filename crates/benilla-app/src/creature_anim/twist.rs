@@ -11,6 +11,9 @@ use bevy::prelude::*;
 pub(crate) struct BodyTwist {
     /// `wrap(aim − rendered root yaw)` in radians; zero while the body faces its aim.
     pub(crate) yaw_gap: f32,
+    /// The `(spine, head)` angles to write as they are, in place of the shares of `yaw_gap`: a
+    /// scene actor's, which `model_scene.lua` works out as ClassicAPI's `TurnBody` does.
+    pub(crate) shares: Option<(f32, f32)>,
     spine: Option<Channel>,
     head: Option<Channel>,
 }
@@ -19,6 +22,7 @@ impl BodyTwist {
     pub(crate) fn new(spine: Option<u16>, head: Option<u16>) -> Self {
         Self {
             yaw_gap: 0.0,
+            shares: None,
             spine: spine.map(Channel::new),
             head: head.map(Channel::new),
         }
@@ -97,10 +101,12 @@ pub(super) fn apply_body_twist(
         return;
     }
     for (unit, mut twist) in &mut units {
-        let mounted = stores
-            .get(unit)
-            .is_ok_and(|s| s.0.unit_mount_display_id() != 0);
-        let (spine, head) = armed_shares(twist.yaw_gap, mounted);
+        let (spine, head) = twist.shares.unwrap_or_else(|| {
+            let mounted = stores
+                .get(unit)
+                .is_ok_and(|s| s.0.unit_mount_display_id() != 0);
+            armed_shares(twist.yaw_gap, mounted)
+        });
         let twist = &mut *twist;
         for (channel, angle) in [(&mut twist.spine, spine), (&mut twist.head, head)] {
             let Some(ch) = channel else { continue };
