@@ -385,6 +385,88 @@ pub(in crate::entities) fn build_dressup_preview(
     state.built = true;
 }
 
+/// Assemble every outfit a ClassicAPI scene actor wears ([`crate::portrait::SceneOutfits`]) as
+/// the dressing room's look is: the race's body with the appearance bytes and the worn pieces,
+/// weapons in hand. A bake no actor wears any more goes; one whose item model is still loading
+/// retries next frame.
+#[cfg(feature = "pfui")]
+#[allow(clippy::too_many_arguments)]
+pub(in crate::entities) fn build_scene_outfits(
+    mut outfits: ResMut<crate::portrait::SceneOutfits>,
+    creatures: Option<Res<Creatures>>,
+    characters: Option<Res<Characters>>,
+    mut displays: Option<ResMut<ItemDisplays>>,
+    mut glows: Option<ResMut<ItemGlows>>,
+    sections: Option<Res<SkinSections>>,
+    mut images: ResMut<Assets<Image>>,
+    mut skin_composites: ResMut<SkinComposites>,
+    asset_server: Res<AssetServer>,
+    mut mats: benilla_world::model_render::M2BatchMaterials,
+) {
+    let outfits = &mut *outfits;
+    if outfits.wanted.is_empty() && outfits.bakes.is_empty() {
+        return;
+    }
+    let wanted = &outfits.wanted;
+    outfits.bakes.retain(|(o, _)| wanted.contains(o));
+    let Some(creatures) = creatures.as_deref() else {
+        return;
+    };
+    for want in outfits.wanted.clone() {
+        if outfits.bakes.iter().any(|(o, _)| *o == want) {
+            continue;
+        }
+        let mut equipment = [CharEnumItem::default(); 19];
+        for (slot, &(display_id, inventory_type)) in equipment.iter_mut().zip(&want.equipment) {
+            *slot = CharEnumItem {
+                display_id,
+                inventory_type,
+            };
+        }
+        let spec = PreviewSpec {
+            display_id: want.display,
+            race: want.race,
+            sex: want.sex,
+            skin: want.skin,
+            face: want.face,
+            hair_style: want.hair_style,
+            hair_color: want.hair_color,
+            facial_hair: want.facial_hair,
+            equipment,
+            emblem: None,
+            flags: 0,
+            ranged_in_hand: true,
+        };
+        let Some(a) = assemble(
+            &spec,
+            &mut PreviewCtx {
+                creatures,
+                characters: characters.as_deref(),
+                displays: displays.as_deref_mut(),
+                glows: glows.as_deref_mut(),
+                sections: sections.as_deref(),
+                images: &mut images,
+                skin_composites: &mut skin_composites,
+                asset_server: &asset_server,
+                mats: &mut mats,
+            },
+        ) else {
+            continue; // an item model is still loading
+        };
+        let bake = DressUpBake {
+            look: None,
+            display_id: want.display,
+            parts: a.parts,
+            riders: a.riders,
+            effects: a.effects,
+            billboards: a.billboards,
+            grip: a.grip,
+            revision: 0,
+        };
+        outfits.bakes.push((want, bake));
+    }
+}
+
 /// The character-select ghost's `SpellVisualKit` row, hard-coded as in the reference: `0x47280f`
 /// loads `idmap[989]` behind the bound check at `0x4727f6`. It is `SpellVisual` 886's state kit,
 /// spell 8326 Ghost's, which a released ghost in the world rides too (`0x5ff350`).
