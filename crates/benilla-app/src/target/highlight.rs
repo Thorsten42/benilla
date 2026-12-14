@@ -17,7 +17,7 @@ use benilla_world::mesh_tag::HIGHLIGHT_BIT;
 
 use super::{go_is_nearest, Hovered, HoveredObject, Selection};
 
-/// The bit's only writer: ORs [`HIGHLIGHT_BIT`] onto every part of the hovered and targeted roots
+/// The bit's world writer: ORs [`HIGHLIGHT_BIT`] onto every part of the hovered and targeted roots
 /// and clears it on roots that left the set, the reason mask collapsed to set membership. Runs in
 /// PostUpdate, after the Update writers that overwrite the whole tag. The mouseover reason covers
 /// any hoverable object, so a GameObject lights like a unit, through the click's nearer-pick.
