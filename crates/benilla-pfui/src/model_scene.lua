@@ -10,8 +10,8 @@ local SO = tables.scriptObject
 local S, fail, number, integer, bool = SO.S, SO.fail, SO.number, SO.integer, SO.bool
 local type, tonumber, tostring, pairs, ipairs, error = type, tonumber, tostring, pairs, ipairs, error
 local getn, tinsert, tremove, tsort = table.getn, table.insert, table.remove, table.sort
-local floor, sqrt, abs, sin, cos, acos, tan = math.floor, math.sqrt, math.abs, math.sin, math.cos,
-  math.acos, math.tan
+local floor, sqrt, abs, sin, cos, acos, tan, mod = math.floor, math.sqrt, math.abs, math.sin, math.cos,
+  math.acos, math.tan, math.mod
 local strlower, strsub, strlen = string.lower, string.sub, string.len
 local huge = math.huge
 
@@ -104,7 +104,12 @@ local function newActor(frame, name)
     desaturation = 0, shown = true, useCenter = { false, false, false }, origin = { 0, 0, 0 },
     animation = 0, variation = -1, animSpeed = 1, animOffset = 0, blend = 1, paused = false,
     globalPaused = false, playMs = 0, preferCollision = false, spellVisualKit = 0,
-    sheathed = false, autoDress = true, hideWeapons = false,
+    sheathed = false, autoDress = true, hideWeapons = false, displayScale = 1, gameObjectAnim = -1,
+    gameObjectAnimStart = 0, creatureID = 0, attacking = false, moving = false,
+    playAnimationSounds = false, shadowShown = false, highlightBits = 0, nameText = '',
+    nameColor = { 255, 255, 255 }, selectionShown = false, selection = { 0, 0, 0, 0 },
+    reticleShown = false, reticleRadius = 0, reticleValid = true, useTransmogSkin = false,
+    useTransmogChoices = false, obeyHideInTransmogFlag = false,
   })
 end
 
@@ -156,6 +161,8 @@ local function playAnimation(actor)
   a.sequence = a.facts and resolveSequence(a.facts, a.animation, a.variation) or nil
 end
 
+local playGameObject, gameObjectFollowOn
+
 -- The model's load: its file read (and a display's dress) before OnModelLoaded; the centre
 -- useCenterForOrigin stands at is read once per load. Deviation: a display's or a unit copy's
 -- OnModelLoaded runs once its file has loaded, not once its dress composite is done.
@@ -167,6 +174,7 @@ local function finishLoad(actor)
   a.facts = facts
   a.loaded = true
   a.sequence = resolveSequence(facts, a.animation, a.variation)
+  playGameObject(actor)
   local box = facts.box
   for i = 1, 3 do
     local centre = (box[i] + box[i + 3]) * 0.5
@@ -182,13 +190,15 @@ local function release(actor)
   if not a.model then return end
   a.model, a.loaded, a.facts, a.sequence = nil, false, nil, nil
   a.paused, a.globalPaused = false, false
+  a.displayScale, a.gameObjectAnim = 1, -1
 end
 
 -- `Actor::SetModel`: OnModelLoaded inside the call for a model already loaded, then
 -- OnModelLoading.
-local function setModel(actor, model)
+local function setModel(actor, model, displayScale)
   release(actor)
   S[actor].model = model
+  S[actor].displayScale = displayScale or 1
   playAnimation(actor)
   finishLoad(actor)
   SO.run(actor, 'onmodelloading', 0)
@@ -205,9 +215,9 @@ end
 
 -- A creature display, dressed by its extra record; a display without a model leaves the old one.
 local function showDisplay(actor, display)
-  local path = host.display(display)
+  local path, scale = host.display(display)
   if not path then return false end
-  setModel(actor, { kind = 'display', display = display, facts = path, path = path })
+  setModel(actor, { kind = 'display', display = display, facts = path, path = path }, scale)
   return true
 end
 
@@ -228,7 +238,7 @@ local function updateActor(actor, elapsed, sceneMs)
     if length > 0 and a.playMs >= length then a.animFinished = true end
   end
   if a.model and a.animFinished then
-    playAnimation(actor)
+    if not gameObjectFollowOn(actor) then playAnimation(actor) end
     SO.run(actor, 'onanimfinished', 0)
   end
   if a.fadingOut and scene(sceneOf(actor)).clockMs - a.fadeStart > FADE_MS then
@@ -248,6 +258,7 @@ local function actorView(actor)
     yaw = a.yaw, pitch = a.pitch, roll = a.roll, scale = a.scale,
     origin = { 0, 0, 0 }, alpha = shownAlpha(actor), desaturation = a.desaturation,
     sequence = a.sequence and (a.sequence - 1) or nil, playMs = floor(a.playMs),
+    highlight = a.highlightBits ~= 0,
   }
   if a.loaded then
     for i = 1, 3 do
@@ -340,9 +351,10 @@ function A:SetModelByUnit(unit, sheathe, autoDress, hideWeapons)
   a.hideWeapons = hideWeapons and true or false
   local guid = UnitGUID(tostring(unit))
   local display = guid and host.unitDisplay(guid)
-  local path = display and host.display(display)
+  local path, scale
+  if display then path, scale = host.display(display) end
   if not path then return false end
-  setModel(self, { kind = 'unit', guid = guid, facts = path, path = '' })
+  setModel(self, { kind = 'unit', guid = guid, facts = path, path = '' }, scale)
   return true
 end
 
@@ -513,6 +525,7 @@ function A:SetAnimation(animation, variation, speed, offset)
   a.variation = isNumber(variation) and truncate(tonumber(variation)) or -1
   a.animSpeed = speed ~= nil and tonumber(speed) or 1
   a.animOffset = offset ~= nil and tonumber(offset) or 0
+  a.gameObjectAnim = -1
   playAnimation(self)
 end
 function A:GetAnimation()
@@ -582,6 +595,311 @@ function A:StopAnimationKit() end
 function A:UseUnitSheatheCategory(use)
   local a = state(self)
   if a then a.useUnitSheatheCategory = use and true or false end
+end
+---------------------------------------------------------------------------------------------------
+-- Game objects (`model/SceneGameObject.cpp`)
+---------------------------------------------------------------------------------------------------
+
+-- A family A handler's animation state (0..12) and the animation each plays: 1.12's table at
+-- 0x8607e4 (Spawn, Closed, Open, Opened, Close, Destroy, Destroyed, Rebuild, ...).
+local GO_STATE_ANIMS = { [0] = 145, 147, 148, 149, 146, 150, 151, 152, 153, 154, 155, 156, 157 }
+local GO_CLOSED, GO_OPENING, GO_OPENED, GO_CLOSING = 1, 2, 3, 4
+local GO_DESTROYING, GO_DESTROYED, GO_REBUILDING = 5, 6, 7
+local ANIM_CLOSE, ANIM_CLOSED, ANIM_OPEN, ANIM_OPENED = 146, 147, 148, 149
+local ANIM_DESTROY, ANIM_DESTROYED = 150, 151
+
+-- The state a moving one leads to when it ends, else nil.
+local GO_END_OF = { [GO_OPENING] = GO_OPENED, [GO_CLOSING] = GO_CLOSED, [GO_REBUILDING] = GO_CLOSED,
+  [GO_DESTROYING] = GO_DESTROYED }
+
+local function firstSequence(facts, animation)
+  for i = 1, getn(facts.sequences) do
+    if facts.sequences[i].id == animation then return facts.sequences[i] end
+  end
+end
+
+-- The animation and speed the state plays: its table entry, or, on a loaded model without it,
+-- the fallback 1.12's PlayAnimatedHandlerState (0x5f3930) takes, some held still at speed 0.
+local function gameObjectAnimation(a)
+  local anim = GO_STATE_ANIMS[a.gameObjectAnim]
+  if not a.loaded or firstSequence(a.facts, anim) then return anim, 1 end
+  local function has(id) return firstSequence(a.facts, id) ~= nil end
+  if anim == ANIM_CLOSE then
+    if not has(ANIM_OPEN) then return ANIM_CLOSED, 1 end
+  elseif anim == ANIM_CLOSED then
+    if not has(ANIM_CLOSE) then
+      if has(ANIM_OPEN) then return ANIM_OPEN, 0 end
+      return 0, 1
+    end
+  elseif anim == ANIM_OPEN then
+    if not has(ANIM_CLOSE) then
+      if has(ANIM_DESTROY) then return ANIM_DESTROY, 1 end
+      return ANIM_OPENED, 1
+    end
+  elseif anim == ANIM_OPENED then
+    if not has(ANIM_OPEN) then
+      if has(ANIM_CLOSE) then return ANIM_CLOSE, 0 end
+      return ANIM_DESTROYED, 1
+    end
+  end
+  return anim, 1
+end
+
+-- `GameObjects::Play`: the state's animation from its start; a moving state that ended before
+-- its model loaded is at its end now.
+function playGameObject(actor)
+  local a = S[actor]
+  if not a.model or not GO_STATE_ANIMS[a.gameObjectAnim] then return end
+  local anim, speed = gameObjectAnimation(a)
+  local clock = scene(sceneOf(actor)).clockMs
+  local offset = 0
+  local finish = GO_END_OF[a.gameObjectAnim]
+  if a.loaded and finish then
+    offset = clock - a.gameObjectAnimStart
+    local seq = firstSequence(a.facts, anim)
+    local length = seq and seq.ms or 0
+    if offset >= length then
+      a.gameObjectAnim = finish
+      a.gameObjectAnimStart = a.gameObjectAnimStart + length
+      anim, speed = gameObjectAnimation(a)
+      offset = 0
+    end
+  end
+  a.animation, a.variation, a.animSpeed, a.animOffset = anim, -1, speed, offset / 1000
+  playAnimation(actor)
+end
+
+-- `GameObjects::FollowOn`: a moving state whose animation ended goes on to its end state.
+function gameObjectFollowOn(actor)
+  local a = S[actor]
+  local finish = a.gameObjectAnim >= 0 and GO_END_OF[a.gameObjectAnim]
+  if not finish then return false end
+  a.gameObjectAnim = finish
+  a.gameObjectAnimStart = scene(sceneOf(actor)).clockMs
+  playGameObject(actor)
+  return true
+end
+
+-- A GameObjectDisplayInfo's model; a display without one, or a map object, leaves the old model.
+function A:SetModelByGameObjectDisplayID(display)
+  if not state(self) then return end
+  numbers('SetModelByGameObjectDisplayID',
+    'Usage: self:SetModelByGameObjectDisplayID(gameObjectDisplayID)', 2, display)
+  local id = truncate(tonumber(display))
+  if id < 0 then id = id + 4294967296 end
+  local path = id ~= 0 and host.gameObjectModel(id)
+  if not path or path == '' or isWmo(path) then return false end
+  setModel(self, { kind = 'path', path = path, facts = path })
+  return true
+end
+
+-- GAMEOBJECT_STATE's animation (`GameObjects::SetState`, 1.12's 0x5f3cb0): to 0 (open) from 1
+-- opens first, to 1 (closed) from 0 closes and from 2 rebuilds first, to 2 (destroyed) from 1
+-- is destroyed first; any other change goes straight to the end state.
+function A:SetGameObjectState(goState, previous)
+  local a = state(self)
+  if not a then return end
+  numbers('SetGameObjectState', 'Usage: self:SetGameObjectState(state [, previousState])', 2, goState)
+  previous = isNumber(previous) and truncate(tonumber(previous)) or -1
+  goState = truncate(tonumber(goState))
+  local anim
+  if goState == 0 then
+    anim = previous == 1 and GO_OPENING or GO_OPENED
+  elseif goState == 1 then
+    anim = (previous == 0 and GO_CLOSING) or (previous == 2 and GO_REBUILDING) or GO_CLOSED
+  elseif goState == 2 then
+    anim = previous == 1 and GO_DESTROYING or GO_DESTROYED
+  else
+    return
+  end
+  a.gameObjectAnim = anim
+  a.gameObjectAnimStart = scene(sceneOf(self)).clockMs
+  playGameObject(self)
+end
+
+---------------------------------------------------------------------------------------------------
+-- Stored state: the unit-ish flags, transmog and dress switches
+---------------------------------------------------------------------------------------------------
+
+-- A required boolean setter and its getter.
+local function flag(field, method, usage)
+  return function(actor, value)
+    local a = state(actor)
+    if a then a[field] = bool(value, 2, method, usage) end
+  end, function(actor)
+    local a = state(actor)
+    if a then return a[field] end
+  end
+end
+-- Deviation: kept and read back; the actor has no transmog appearances to choose among (1.12
+-- has none), as in the DLL.
+A.SetUseTransmogSkin, A.GetUseTransmogSkin = flag('useTransmogSkin', 'SetUseTransmogSkin',
+  'Usage: self:SetUseTransmogSkin(use)')
+A.SetUseTransmogChoices, A.GetUseTransmogChoices = flag('useTransmogChoices',
+  'SetUseTransmogChoices', 'Usage: self:SetUseTransmogChoices(use)')
+A.SetObeyHideInTransmogFlag, A.GetObeyHideInTransmogFlag = flag('obeyHideInTransmogFlag',
+  'SetObeyHideInTransmogFlag', 'Usage: self:SetObeyHideInTransmogFlag(obey)')
+A.SetAutoDress, A.GetAutoDress = flag('autoDress', 'SetAutoDress', 'Usage: self:SetAutoDress(autoDress)')
+-- A try-on picks its hand each time: nothing to reset.
+function A:ResetNextHandSlot() end
+
+-- The creature whose record (type flag 0x8, no wound animation) the wound and parry
+-- animations ask.
+function A:SetCreatureID(creatureID)
+  local a = state(self)
+  if not a then return end
+  numbers('SetCreatureID', 'Usage: self:SetCreatureID(creatureID)', 2, creatureID)
+  local id = truncate(tonumber(creatureID))
+  a.creatureID = id > 0 and id or 0
+end
+function A:SetAttacking(attacking)
+  local a = state(self)
+  if a then a.attacking = attacking and true or false end
+end
+function A:SetMoving(moving)
+  local a = state(self)
+  if a then a.moving = moving and true or false end
+end
+-- Deviation: kept and read back; the actor's model events play no sounds yet (FINAL.md D10).
+function A:SetPlayAnimationSounds(enabled)
+  local a = state(self)
+  if a then a.playAnimationSounds = enabled and true or false end
+end
+function A:GetPlayAnimationSounds()
+  local a = state(self)
+  if a then return a.playAnimationSounds end
+end
+
+-- The mount's CreatureDisplayInfo scale (1 for a file); the rider is checked, not read.
+function A:CalculateMountScale(rider)
+  local a = state(self)
+  if not a then return end
+  if not isActor(rider) then
+    fail(2, 'CalculateMountScale', 'Usage: local scale = self:CalculateMountScale(rider)')
+  end
+  return a.displayScale
+end
+
+---------------------------------------------------------------------------------------------------
+-- Highlight, name, selection circle, ground reticle, shadow
+---------------------------------------------------------------------------------------------------
+
+local HIGHLIGHT_KINDS = { target = 1, mouseover = 2 }
+
+-- The model's emissive is the scene light's ambient while any reason is set (the world's
+-- SetHighlight 0x614550); the renderer adds it through the model shader's highlight bit.
+function A:SetHighlight(kind, highlighted)
+  local a = state(self)
+  if not a then return end
+  local bit = type(kind) == 'string' and HIGHLIGHT_KINDS[kind]
+  if not bit then
+    fail(2, 'SetHighlight', 'Usage: self:SetHighlight("target" or "mouseover", highlighted)')
+  end
+  local has = mod(floor(a.highlightBits / bit), 2) == 1
+  if highlighted then
+    if not has then a.highlightBits = a.highlightBits + bit end
+  elseif has then
+    a.highlightBits = a.highlightBits - bit
+  end
+end
+function A:IsHighlighted(kind)
+  local a = state(self)
+  if not a then return end
+  local bit = type(kind) == 'string' and HIGHLIGHT_KINDS[kind]
+  if bit then return mod(floor(a.highlightBits / bit), 2) == 1 end
+  return a.highlightBits ~= 0
+end
+
+-- 3.80.2's colour byte for the name and circle: clamped to [0, 1], NaN to 1.
+local function nameByte(c)
+  c = tonumber(c)
+  if c ~= c then c = 1 elseif c < 0 then c = 0 elseif c > 1 then c = 1 end
+  return floor(c * 255 + 0.5)
+end
+
+-- Deviation: kept and read back; the name is not drawn above the model yet (FINAL.md D10).
+function A:SetNameText(text, r, g, b)
+  local a = state(self)
+  if not a then return end
+  local usage = 'Usage: self:SetNameText(text [, colorR, colorG, colorB])'
+  if not isString(text) then fail(2, 'SetNameText', usage) end
+  local colored = isNumber(r)
+  if colored then numbers('SetNameText', usage, 3, r, g, b) end
+  text = tostring(text)
+  if text == '' then
+    a.nameText = ''
+    return
+  end
+  a.nameText = text
+  if colored then
+    a.nameColor = { nameByte(r), nameByte(g), nameByte(b) }
+  else
+    a.nameColor = { 255, 255, 255 }
+  end
+end
+function A:ClearNameText()
+  local a = state(self)
+  if a then a.nameText = '' end
+end
+function A:GetNameText()
+  local a = state(self)
+  if not a or a.nameText == '' then return end
+  local c = a.nameColor
+  return a.nameText, c[1] / 255, c[2] / 255, c[3] / 255
+end
+
+-- Deviation: kept and read back; the circle is not drawn under the model yet (FINAL.md D10).
+function A:SetSelectionCircle(r, g, b, alpha)
+  local a = state(self)
+  if not a then return end
+  numbers('SetSelectionCircle', 'Usage: self:SetSelectionCircle(colorR, colorG, colorB [, a])', 2,
+    r, g, b)
+  a.selection = { nameByte(r), nameByte(g), nameByte(b), isNumber(alpha) and nameByte(alpha) or 255 }
+  a.selectionShown = true
+end
+function A:ClearSelectionCircle()
+  local a = state(self)
+  if a then a.selectionShown = false end
+end
+function A:GetSelectionCircle()
+  local a = state(self)
+  if not a or not a.selectionShown then return end
+  local c = a.selection
+  return c[1] / 255, c[2] / 255, c[3] / 255, c[4] / 255
+end
+
+-- The reticle's radius; 0 draws the world's default.
+local RETICLE_RADIUS = 1.3888889
+-- Deviation: kept and read back; the reticle is not drawn at the feet yet (FINAL.md D10).
+function A:SetGroundReticle(radius, valid)
+  local a = state(self)
+  if not a then return end
+  local r = tonumber(radius)
+  if not (r and r >= 0) then
+    fail(2, 'SetGroundReticle', 'Usage: self:SetGroundReticle(radius [, valid])')
+  end
+  a.reticleRadius = r
+  a.reticleValid = valid == nil or (valid and true or false)
+  a.reticleShown = true
+end
+function A:ClearGroundReticle()
+  local a = state(self)
+  if a then a.reticleShown = false end
+end
+function A:GetGroundReticle()
+  local a = state(self)
+  if not a or not a.reticleShown then return end
+  return a.reticleRadius > 0 and a.reticleRadius or RETICLE_RADIUS, a.reticleValid
+end
+
+-- Deviation: kept and read back; the blob shadow is not drawn under the model yet (FINAL.md D10).
+function A:SetShadowShown(shown)
+  local a = state(self)
+  if a then a.shadowShown = shown and true or false end
+end
+function A:IsShadowShown()
+  local a = state(self)
+  if a then return a.shadowShown end
 end
 SO.finish(Actor)
 
