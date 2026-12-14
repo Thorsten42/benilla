@@ -342,3 +342,191 @@ fn an_actors_flags_name_circle_and_reticle_read_back() {
         "the mouseover reason is set"
     );
 }
+
+/// A player (GUID 0x10) wearing a chest (item 1000) and a one-hander (2000), the item records and
+/// the human male body.
+struct Wardrobe;
+
+impl benilla_ui::script::CallHost for Wardrobe {
+    fn apply(
+        &mut self,
+        _: &mut UiScript,
+        _: benilla_ui::script::ScriptCall,
+    ) -> Option<benilla_ui::script::CallTail> {
+        None
+    }
+
+    fn read_live(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::model_scene::{
+            DisplayModelQuery, ItemLook, ItemLookQuery, RaceDisplayQuery, UnitLook, UnitLookQuery,
+        };
+        ask.answer(|q: &UnitLookQuery| {
+            Some((q.0 == 0x10).then(|| {
+                let mut worn = [(0, 0); 19];
+                worn[4] = (1000, 0);
+                worn[15] = (2000, 0);
+                UnitLook {
+                    display: 49,
+                    race: 1,
+                    sex: 0,
+                    skin: 1,
+                    face: 2,
+                    hair_style: 3,
+                    hair_color: 4,
+                    facial_hair: 5,
+                    player: true,
+                    me: true,
+                    worn,
+                }
+            }))
+        }) || ask.answer(|q: &ItemLookQuery| {
+            let item = |display, inventory_type| ItemLook::Item {
+                display,
+                inventory_type,
+                class: 0,
+                subclass: 0,
+                sheathe: 0,
+            };
+            Some(match q.0 {
+                1000 => item(5000, 5),
+                2000 => item(6000, 13),
+                3000 => item(8000, 17),
+                4000 => item(7000, 14),
+                5000 => item(9000, 2),
+                9999 => ItemLook::Pending,
+                _ => ItemLook::Missing,
+            })
+        }) || ask.answer(|q: &RaceDisplayQuery| Some((q.race == 1 && q.sex == 0).then_some(49)))
+            || ask.answer(|q: &DisplayModelQuery| {
+                Some(
+                    (q.0 == 49).then(|| ("Character\\Human\\Male\\HumanMale.mdx".to_string(), 1.0)),
+                )
+            })
+    }
+}
+
+fn outfit_of(
+    script: &UiScript,
+    actor: usize,
+) -> Option<benilla_ui::script::pfui_host::model_scene::ActorOutfit> {
+    match &script.model_scenes()[0].1.actors[actor].source {
+        ActorSource::Outfit(o) => Some(o.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_player_copy_dresses_and_tries_on_as_the_dlls_outfit() {
+    let mut script = extended();
+    script.set_model_facts(
+        "Character\\Human\\Male\\HumanMale.mdx",
+        door_facts(&[(0, 1000)]),
+    );
+    script.set_model_facts("Creature\\Horse\\Horse.mdx", door_facts(&[(0, 1000)]));
+    script
+        .run(
+            r#"
+        UnitGUID = function(u) if u == 'player' then return '0x0000000000000010' end end
+        ItemTransmogInfoMixin = { IsEqual = function() end }
+        Errors = {}
+        local e = CreateFrame('Frame')
+        e:RegisterEvent('UI_ERROR_MESSAGE')
+        e:SetScript('OnEvent', function() table.insert(Errors, arg1) end)
+        S = CreateFrame("ModelScene", "Scene", UIParent)
+        S:SetWidth(200); S:SetHeight(200)
+        S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    "#,
+        )
+        .unwrap();
+    let mut world = Wardrobe;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A = S:CreateActor()
+            assert(A:SetModelByUnit('player') == true and A:IsLoaded())
+            local chest = A:GetItemTransmogInfo(5)
+            assert(chest.appearanceID == 1000 and chest.illusionID == 0 and chest.IsEqual)
+            assert(A:GetItemTransmogInfo(6) == nil)
+            local list = A:GetItemTransmogInfoList()
+            assert(table.getn(list) == 19 and list[16].appearanceID == 2000)
+            assert(list[16].secondaryAppearanceID == -1 and list[5].secondaryAppearanceID == 0)
+            assert(A:IsSlotAllowed(5) and A:IsSlotVisible(19) and not A:IsSlotAllowed(11))
+            assert(not A:IsSlotAllowed(16))
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    assert!(
+        outfit_of(&script, 0).is_none(),
+        "an untouched copy shows the unit"
+    );
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            -- A shield goes to the off hand beside the one-hander.
+            assert(A:TryOn(4000) == 0)
+            -- An uncached record waits.
+            assert(A:TryOn('item:9999:0') == 3)
+            -- A neck piece shows nowhere: not equippable, with the error line.
+            assert(A:TryOn(5000) == 2 and Errors[1] ~= nil)
+            assert(A:TryOn(0) == 2)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    let o = outfit_of(&script, 0).expect("a dressed copy is an outfit");
+    assert_eq!((o.display, o.race, o.skin, o.facial_hair), (49, 1, 1, 5));
+    assert_eq!(o.equipment[4], (5000, 5), "the chest");
+    assert_eq!(o.equipment[15], (6000, 13), "the one-hander");
+    assert_eq!(o.equipment[16], (7000, 14), "the shield");
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            -- A two-hander takes the main hand and empties the off hand.
+            assert(A:TryOn(3000) == 0)
+            assert(A:GetItemTransmogInfo(17) == nil and A:GetItemTransmogInfo(16).appearanceID == 3000)
+            -- Weapons hidden: not drawn, still worn.
+            A:SetSheathed(true, true)
+            assert(A:GetSheathed() == true)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    let o = outfit_of(&script, 0).unwrap();
+    assert_eq!(o.equipment[15], (0, 0), "hidden weapons are not drawn");
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A:Undress()
+            assert(A:GetItemTransmogInfo(5) == nil and A:GetItemTransmogInfo(16) == nil)
+            -- The player's own chest back on.
+            A:DressPlayerSlot(5)
+            -- A body by its appearance wears nothing until it tries something on.
+            B = S:CreateActor()
+            assert(B:SetModelByCharacterAppearance({ raceID = 1, sex = 0, skin = 7, face = -3 }))
+            assert(B:SetItemTransmogInfo({ appearanceID = 1000 }) == 0)
+            assert(B:SetItemTransmogInfo({ appearanceID = 0 }) == 2)
+            assert(B:SetModelByCharacterAppearance({ raceID = 1, sex = 2 }) == false)
+            local ok, err = pcall(B.SetModelByCharacterAppearance, B, 1)
+            assert(not ok and string.find(err, 'SetModelByCharacterAppearance%(appearance%)'), err)
+            -- A file actor shows no armor.
+            C = S:CreateActor()
+            C:SetModelByPath("Creature\\Horse\\Horse.mdx")
+            assert(C:TryOn(1000) == 2 and C:IsSlotAllowed(5) == false)
+            ok, err = pcall(C.SetSheathedCategory, C, 16, 4)
+            assert(not ok and string.find(err, 'SetSheathedCategory'), err)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    let o = outfit_of(&script, 0).unwrap();
+    assert_eq!(o.equipment[4], (5000, 5), "the player's own chest again");
+    assert_eq!(o.equipment[15], (0, 0));
+    let b = outfit_of(&script, 1).expect("an appearance body is an outfit");
+    assert_eq!((b.display, b.skin, b.face), (49, 7, 0));
+    assert_eq!(b.equipment[4], (5000, 5));
+}
