@@ -990,8 +990,11 @@ pub(crate) mod schedule_tests {
     // own entries. Its actors' highlight adds six more: the `MeshTag` writers (aura alpha, the
     // self fade, the ground shade, the sky's, the booths' material alpha), all on world entities
     // but the last, which writes only the alpha field of a tag whose flag bit the scene keeps.
+    // Its dressed actors' bake (`build_scene_outfits`, chained after the dressing room's) adds
+    // seven: the material and art-scope stores, the sky's and the markers' builds, which the
+    // dressing room's own bake meets the same way, on the bake's own parts.
     #[cfg(feature = "pfui")]
-    const UPDATE_ACTIONABLE_CEILING: usize = 1_489;
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_496;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

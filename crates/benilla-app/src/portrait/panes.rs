@@ -883,29 +883,30 @@ fn sync_stand_in(
 }
 
 /// Where a copy's look comes from.
-enum Source {
+enum Source<'a> {
     /// A unit or stand-in entity whose dressed look is mirrored.
     Mirror(Entity),
-    /// The dressing room's assembly (`DressUpModel` on the player).
-    Assembled,
+    /// An assembly of a look nobody in the world wears: the dressing room's (`DressUpModel` on the
+    /// player), or a scene actor's outfit.
+    Assembled(&'a DressUpBake),
 }
 
 /// The look a subject's copy is built from; `None` for a GUID the client holds no unit for, or a
 /// model still loading.
-fn resolve(
-    world: &PaneWorld,
+fn resolve<'a>(
+    world: &'a PaneWorld,
     subject: Subject,
     kind: FrameKind,
     me: Option<Entity>,
     pane: &PaneBooth,
-) -> Option<Source> {
+) -> Option<Source<'a>> {
     match subject {
         Subject::Unit(guid) => {
             let unit = *world.index.0.get(&guid)?;
             // The dressing room on the player wears the room's try-ons, an assembly of the
             // player's own look, not a mirror of the player.
             if kind == FrameKind::DressUpModel && Some(unit) == me {
-                return (!world.bake.parts.is_empty()).then_some(Source::Assembled);
+                return (!world.bake.parts.is_empty()).then_some(Source::Assembled(&world.bake));
             }
             Some(Source::Mirror(unit))
         }
@@ -933,7 +934,7 @@ fn look_key(world: &PaneWorld, source: &Source) -> Look {
                 rev,
             ))
         }
-        Source::Assembled => Look::Assembled(world.bake.revision),
+        Source::Assembled(bake) => Look::Assembled(bake.revision),
     }
 }
 
@@ -1070,8 +1071,7 @@ fn build_into(
                 grip,
             )
         }
-        Source::Assembled => {
-            let bake = &world.bake;
+        Source::Assembled(bake) => {
             let booth_parts: Vec<BoothPart> = bake
                 .parts
                 .iter()
