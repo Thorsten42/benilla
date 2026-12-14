@@ -139,6 +139,12 @@ pub(crate) struct Model {
     #[cfg(feature = "pfui")]
     pub(crate) model_scenes:
         HashMap<crate::widget::FrameHandle, super::pfui_host::model_scene::SceneView>,
+    /// The scene actors' movers (`SetMovementEnabled`), by the id the layer holds
+    /// ([`super::pfui_host::scene_mover`]), and the next id.
+    #[cfg(feature = "pfui")]
+    pub(crate) scene_bodies: HashMap<u32, super::pfui_host::scene_mover::Body>,
+    #[cfg(feature = "pfui")]
+    pub(crate) next_scene_body: u32,
     /// The frames ClassicAPI's `SetDontSavePosition` keeps out of the layout cache
     /// ([`super::pfui_host::set_dont_save_position`]).
     #[cfg(feature = "pfui")]
@@ -1412,6 +1418,10 @@ impl Model {
             scene_frames: HashSet::new(),
             #[cfg(feature = "pfui")]
             model_scenes: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            scene_bodies: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            next_scene_body: 0,
             #[cfg(feature = "pfui")]
             dont_save_position: HashSet::new(),
             addon_index: Vec::new(),

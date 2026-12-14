@@ -16,6 +16,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 
+use crate::creature_anim::BodyTwist;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{m2_url_on, M2Model, MPQ_LOOSE_SOURCE};
 use benilla_ui::script::pfui_host::model_scene::{ActorOutfit, ActorSource, ActorView, SceneView};
@@ -134,6 +135,8 @@ struct Stage {
     wants_seat: Option<(u32, u32)>,
     /// Where it hangs: the seat node under the parent's attachment, which `place` is a child of.
     seat: Option<StageSeat>,
+    /// The twist bones the model's [`BodyTwist`] turns, while the actor's mover twists it.
+    twist_bones: [Option<u16>; 2],
 }
 
 /// A seated actor's seat (`M2::Attach`): a node at the attachment's offset under the parent rig's
@@ -390,6 +393,7 @@ pub(crate) fn sync_scenes(
     mut highlight: SceneHighlight,
     mut outfits: ResMut<SceneOutfits>,
     mut poses: Query<&mut benilla_world::rig_anim::RigPose>,
+    mut twists: Query<&mut BodyTwist>,
 ) {
     let state = &mut *state;
     state.drawn.clear();
@@ -542,6 +546,7 @@ pub(crate) fn sync_scenes(
                     points: Vec::new(),
                     wants_seat: None,
                     seat: None,
+                    twist_bones: [None, None],
                 }
             });
             stage.wants_seat = actor.seat;
@@ -610,6 +615,25 @@ pub(crate) fn sync_scenes(
                         active.seek_to(actor.play_ms as f32 / 1000.0);
                     }
                 }
+            }
+            // The mover's twist on the SpineLow and Head bones, the angles the layer worked out; the
+            // twist goes with the mover, and the animation re-keys the bones.
+            let bones = actor.twist.map(|t| t.map(|(bone, _)| bone));
+            let shares = (
+                actor.twist[0].map_or(0.0, |(_, a)| a),
+                actor.twist[1].map_or(0.0, |(_, a)| a),
+            );
+            if stage.twist_bones != bones {
+                stage.twist_bones = bones;
+                if bones == [None, None] {
+                    commands.entity(stage.model).try_remove::<BodyTwist>();
+                } else {
+                    let mut twist = BodyTwist::new(bones[0], bones[1]);
+                    twist.shares = Some(shares);
+                    commands.entity(stage.model).try_insert(twist);
+                }
+            } else if let Ok(mut twist) = twists.get_mut(stage.model) {
+                twist.shares = Some(shares);
             }
         }
         // Riders hang on their parents' attachments once those are built and composed.
@@ -1543,6 +1567,7 @@ mod tests {
             selection: None,
             reticle: None,
             shadow: false,
+            twist: [None, None],
         };
         let t = actor_place(&a);
         assert_eq!(t.translation, wow_to_bevy([1.0, 2.0, 3.0]));

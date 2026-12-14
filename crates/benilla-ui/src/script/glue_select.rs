@@ -1137,6 +1137,7 @@ mod tests {
             sequences: Vec::new(),
             bbox: ([0.0; 3], [1.0; 3]),
             cameras,
+            motion: None,
         };
         let camera = |s: &UiScript| {
             s.glue_scene()
@@ -1183,6 +1184,7 @@ mod tests {
                 sequences: Vec::new(),
                 bbox: ([0.0; 3], [1.0; 3]),
                 cameras: 2,
+                motion: None,
             },
         );
         s.run(
