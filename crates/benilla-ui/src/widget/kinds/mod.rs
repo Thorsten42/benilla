@@ -595,6 +595,24 @@ pub struct ModelFileFacts {
     pub bbox: ([f32; 3], [f32; 3]),
     /// The camera table's size (`MD20+0x124`), `SetCamera`'s bound (`0x76cec0`); 0 for most models.
     pub cameras: u32,
+    /// What a unit's movement reads off the file, for a scene actor's mover; `None` where the host
+    /// has not read it.
+    pub motion: Option<ModelMotionFacts>,
+}
+
+/// The motion facts of a model file (`CM2Model::GetSequenceInfo` `0x711a20`, `GetCollisionBox`
+/// `0x713700`, attachment 17's unposed offset), WoW model space at scale 1.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelMotionFacts {
+    /// By [`ModelFileFacts::sequences`] index: the sequence's move speed (`+0x0C`) and its box
+    /// (min xyz, max xyz).
+    pub sequences: Vec<(f32, [f32; 6])>,
+    /// The header's collision box (`MD20+0xD0`), min xyz then max xyz.
+    pub collision: [f32; 6],
+    /// Attachment 17's height, the follow camera's mouth point; `None` without one.
+    pub mouth_z: Option<f32>,
+    /// The KeyBoneID 4 (SpineLow) and 6 (Head) bones, by skeleton index: the twist bones.
+    pub key_bones: [Option<u16>; 2],
 }
 
 impl ModelFileFacts {

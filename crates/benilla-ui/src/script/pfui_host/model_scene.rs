@@ -145,6 +145,10 @@ pub struct ActorView {
     pub reticle: Option<(f32, bool)>,
     /// `SetShadowShown`.
     pub shadow: bool,
+    /// The mover's spine twist (`TurnBody`'s tail): the SpineLow and Head bones by skeleton index
+    /// with the yaw each turns, 0 for a cleared bone; `None` for a bone the model lacks or an
+    /// actor without the mover.
+    pub twist: [Option<(u16, f32)>; 2],
 }
 
 /// An actor's name above its model: the text, its colour bytes and its point in scene units.
@@ -192,6 +196,14 @@ pub struct DisplayModelQuery(pub u32);
 
 impl LiveQuery for DisplayModelQuery {
     type Answer = Option<(String, f32)>;
+}
+
+/// A creature display's `CreatureModelData` collision width and height, raw model units; `None`
+/// for a display with no model row (`SizeMover`'s read).
+pub struct DisplayCollisionQuery(pub u32);
+
+impl LiveQuery for DisplayCollisionQuery {
+    type Answer = Option<(f32, f32)>;
 }
 
 /// A `GameObjectDisplayInfo` row's model file; `None` for a display with no row or no path.
@@ -243,15 +255,31 @@ fn facts_table(lua: &Lua, facts: Option<Arc<ModelFileFacts>>) -> mlua::Result<Va
     let t = lua.create_table()?;
     let (min, max) = facts.bbox;
     t.set("box", lua.create_sequence_from(min.into_iter().chain(max))?)?;
+    let motion = facts.motion.as_ref();
     let sequences = lua.create_table()?;
     for (i, s) in facts.sequences.iter().enumerate() {
         let row = lua.create_table()?;
         row.set("id", s.anim_id)?;
         row.set("ms", s.duration_ms)?;
         row.set("loops", s.looping)?;
+        // The sequence's move speed and box (`GetSequenceInfo`), for the mover's animations and
+        // the camera pivot.
+        if let Some((speed, bounds)) = motion.and_then(|m| m.sequences.get(i)) {
+            row.set("speed", *speed)?;
+            row.set("box", lua.create_sequence_from(bounds.iter().copied())?)?;
+        }
         sequences.set(i + 1, row)?;
     }
     t.set("sequences", sequences)?;
+    if let Some(m) = motion {
+        t.set(
+            "collision",
+            lua.create_sequence_from(m.collision.iter().copied())?,
+        )?;
+        t.set("mouth", m.mouth_z)?;
+        t.set("spineBone", m.key_bones[0])?;
+        t.set("headBone", m.key_bones[1])?;
+    }
     Ok(Value::Table(t))
 }
 
@@ -332,6 +360,17 @@ fn actor_view(t: &Table) -> mlua::Result<ActorView> {
             None => None,
         },
         shadow: t.get::<Option<bool>>("shadow")?.unwrap_or(false),
+        twist: match t.get::<Option<Table>>("twist")? {
+            Some(w) => [
+                w.get::<Option<u16>>("spineBone")?
+                    .map(|b| Ok::<_, mlua::Error>((b, w.get("spine")?)))
+                    .transpose()?,
+                w.get::<Option<u16>>("headBone")?
+                    .map(|b| Ok::<_, mlua::Error>((b, w.get("head")?)))
+                    .transpose()?,
+            ],
+            None => [None, None],
+        },
     })
 }
 
@@ -585,7 +624,170 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
             Ok(out)
         })?,
     )?;
+    // displayCollision(id) -> width, height in raw model units, or nothing.
+    host.set(
+        "displayCollision",
+        lua.create_function(|lua, id: u32| {
+            Ok(match ask(lua, &DisplayCollisionQuery(id)).flatten() {
+                Some((w, h)) => (Some(w), Some(h)),
+                None => (None, None),
+            })
+        })?,
+    )?;
+    movers(lua, &host)?;
     Ok(host)
+}
+
+/// The mover's functions (`SetMovementEnabled`'s body, [`super::scene_mover`]): `moverNew` makes a
+/// body and gives its id, `moverFree` drops it, `mover(id, verb, ...)` runs one of its functions,
+/// and `moverState(id)` reads it back.
+fn movers(lua: &Lua, host: &Table) -> mlua::Result<()> {
+    use super::scene_mover::{Body, Speed};
+    // moverNew(x, y, z, facing, now) -> id.
+    host.set(
+        "moverNew",
+        lua.create_function(|lua, (x, y, z, facing, now): (f32, f32, f32, f32, u32)| {
+            let mut m = model(lua);
+            m.next_scene_body = m.next_scene_body.wrapping_add(1);
+            let id = m.next_scene_body;
+            m.scene_bodies.insert(id, Body::new([x, y, z], facing, now));
+            Ok(id)
+        })?,
+    )?;
+    host.set(
+        "moverFree",
+        lua.create_function(|lua, id: u32| {
+            model(lua).scene_bodies.remove(&id);
+            Ok(())
+        })?,
+    )?;
+    // mover(id, verb, a, b, c, d) -> the verb's answer (a boolean or a number), or nothing.
+    host.set(
+        "mover",
+        lua.create_function(
+            |lua,
+             (id, verb, a, b, c, d): (
+                u32,
+                String,
+                Option<f64>,
+                Option<f64>,
+                Option<f64>,
+                Option<f64>,
+            )| {
+                let mut m = model(lua);
+                let Some(body) = m.scene_bodies.get_mut(&id) else {
+                    return Ok(Value::Nil);
+                };
+                let f = |v: Option<f64>| v.unwrap_or(0.0) as f32;
+                let on = |v: Option<f64>| v.is_some_and(|v| v != 0.0);
+                let answer = match verb.as_str() {
+                    "tick" => Value::Boolean(body.tick(f(a) as u32)),
+                    "hold" => {
+                        body.hold(a.unwrap_or(0.0) as u32);
+                        Value::Nil
+                    }
+                    "reset" => {
+                        body.reset([f(a), f(b), f(c)], f(d));
+                        Value::Nil
+                    }
+                    "fallGate" => Value::Boolean(body.fall_gate()),
+                    "setFacing" => {
+                        body.set_facing(f(a));
+                        Value::Nil
+                    }
+                    "startMove" => Value::Boolean(body.start_move(on(a))),
+                    "stopMove" => Value::Boolean(body.stop_move()),
+                    "startStrafe" => Value::Boolean(body.start_strafe(on(a))),
+                    "stopStrafe" => Value::Boolean(body.stop_strafe()),
+                    "startTurn" => {
+                        body.start_turn(on(a));
+                        Value::Nil
+                    }
+                    "stopTurn" => Value::Boolean(body.stop_turn()),
+                    "startPitch" => {
+                        body.start_pitch(on(a));
+                        Value::Nil
+                    }
+                    "stopPitch" => Value::Boolean(body.stop_pitch()),
+                    "jump" => Value::Boolean(body.jump()),
+                    "setRunMode" => {
+                        body.set_run_mode(on(a));
+                        Value::Nil
+                    }
+                    "clearSpline" => {
+                        body.clear_spline();
+                        Value::Nil
+                    }
+                    "moveTo" => {
+                        Value::Boolean(body.move_to([f(a), f(b), f(c)], d.map(|v| v as f32)))
+                    }
+                    "knockBack" => {
+                        body.knock_back(f(a), f(b), f(c), f(d));
+                        Value::Nil
+                    }
+                    "swimState" => Value::Boolean(body.update_swim_state(on(a), f(b))),
+                    _ => return Err(mlua::Error::runtime(format!("unknown mover verb {verb}"))),
+                };
+                Ok(answer)
+            },
+        )?,
+    )?;
+    // moverSize(id, width, height, scale, displayScale): `SetCollisionSize`.
+    host.set(
+        "moverSize",
+        lua.create_function(
+            |lua, (id, width, height, scale, display_scale): (u32, f32, f32, f32, f32)| {
+                if let Some(body) = model(lua).scene_bodies.get_mut(&id) {
+                    body.set_collision_size(width, height, scale, display_scale);
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    // moverSpeed(id, name [, value]) -> the speed, or whether the setter stored; nil for a name
+    // that is no speed.
+    host.set(
+        "moverSpeed",
+        lua.create_function(|lua, (id, name, value): (u32, String, Option<f32>)| {
+            let Some(which) = Speed::named(&name) else {
+                return Ok(Value::Nil);
+            };
+            let mut m = model(lua);
+            let Some(body) = m.scene_bodies.get_mut(&id) else {
+                return Ok(Value::Nil);
+            };
+            Ok(match value {
+                Some(v) => Value::Boolean(body.set_speed(which, v)),
+                None => Value::Number(f64::from(body.speed_of(which))),
+            })
+        })?,
+    )?;
+    // moverState(id) -> a table of what the actor reads back, or nil.
+    host.set(
+        "moverState",
+        lua.create_function(|lua, id: u32| {
+            let m = model(lua);
+            let Some(b) = m.scene_bodies.get(&id) else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            t.set("x", b.position[0])?;
+            t.set("y", b.position[1])?;
+            t.set("z", b.position[2])?;
+            t.set("facing", b.facing)?;
+            t.set("flags", b.flags)?;
+            t.set("modelPitch", b.model_pitch())?;
+            t.set("fallSpeedNow", b.fall_speed_now())?;
+            t.set("fallSpeed", b.fall_speed)?;
+            t.set("speed", b.current_speed())?;
+            t.set("walkSpeed", b.walk_speed)?;
+            t.set("turnRate", b.turn_rate)?;
+            t.set("height", b.height)?;
+            t.set("onSpline", b.on_spline())?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+    Ok(())
 }
 
 /// A watched scene's turn in the update walk, right after its `OnUpdate` (`Scene::OnFrameUpdate`).

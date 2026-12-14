@@ -110,7 +110,8 @@ local function newActor(frame, name)
     nameColor = { 255, 255, 255 }, selectionShown = false, selection = { 0, 0, 0, 0 },
     reticleShown = false, reticleRadius = 0, reticleValid = true, useTransmogSkin = false,
     useTransmogChoices = false, obeyHideInTransmogFlag = false, worn = {}, looks = {},
-    pendingTryOns = {}, sheatheCategory = {}, rangedDrawn = false,
+    pendingTryOns = {}, sheatheCategory = {}, rangedDrawn = false, movesFinished = 0,
+    facings = { display = 0, body = 0, turning = false, stamp = 0, shuffle = 0 },
   })
 end
 
@@ -162,7 +163,7 @@ local function playAnimation(actor)
   a.sequence = a.facts and resolveSequence(a.facts, a.animation, a.variation) or nil
 end
 
-local playGameObject, gameObjectFollowOn
+local playGameObject, gameObjectFollowOn, repick, activeBox
 
 -- The model's load: its file read (and a display's dress) before OnModelLoaded; the centre
 -- useCenterForOrigin stands at is read once per load. Deviation: a display's or a unit copy's
@@ -175,10 +176,11 @@ local function finishLoad(actor)
   a.facts = facts
   a.loaded = true
   a.sequence = resolveSequence(facts, a.animation, a.variation)
+  repick(actor)
   playGameObject(actor)
-  local box = facts.box
+  local box = activeBox(a)
   for i = 1, 3 do
-    local centre = (box[i] + box[i + 3]) * 0.5
+    local centre = box and (box[i] + box[i + 3]) * 0.5 or 0
     a.origin[i] = abs(centre) < 3.4e38 and centre or 0
   end
   SO.run(actor, 'onmodelloaded', 0)
@@ -196,6 +198,7 @@ local function release(actor)
   a.paused, a.globalPaused = false, false
   a.displayScale, a.gameObjectAnim = 1, -1
   a.body, a.dressed, a.worn, a.looks, a.pendingTryOns, a.unitGuid = nil, false, {}, {}, {}, nil
+  a.twist = nil
 end
 
 -- `Actor::SetModel`: OnModelLoaded inside the call for a model already loaded, then
@@ -233,12 +236,400 @@ local function setShown(actor, shown)
   if a.fadingOut then a.fadingOut = false end
 end
 
--- `Actor::Update`: the load polled, the paused play head held, a finished animation played again
--- before OnAnimFinished, the fade's end, then OnUpdate.
+
+---------------------------------------------------------------------------------------------------
+-- The mover (SetMovementEnabled, a ClassicAPI extension)
+---------------------------------------------------------------------------------------------------
+
+-- An actor with the mover on is a body the movement manager steps (`pfui_host::scene_mover`, which
+-- names what a scene without ground leaves out) and animates as the client's unit does from its
+-- own mover (SceneLocomotion.cpp): the pick, the play at the mover's speed, and the picks a command,
+-- a turn on the spot or a sequence's end makes. A substep's landing, fall and arrival
+-- (Locomotion::OnStep) need the ground the scene lacks, so none is reported.
+-- Deviation: the facing arithmetic runs in Lua's doubles where the DLL rounds to floats between
+-- steps.
+
+local Mover = {}
+do
+  local FLAG = { BACKWARD = 0x2, STRAFE_LEFT = 0x4, TURN_LEFT = 0x10, TURN_RIGHT = 0x20, WALK = 0x100,
+    FALLING = 0x2000, FALLING_FAR = 0x4000, SWIMMING = 0x200000 }
+  local PI, TWO_PI, HALF_PI, QUARTER_PI = 3.1415927, 6.2831855, 1.5707964, 0.7853982
+  -- The facing epsilon, the sprint speed, and AnimationData's row count (no animation).
+  local FACING_EPSILON, SPRINT_SPEED, NO_ANIMATION = 1.0e-5, 11, 208
+
+  local function idSet(ids)
+    local set = {}
+    for _, id in ipairs(ids) do set[id] = true end
+    return set
+  end
+  -- The animation classes the client tests (M2's IsMoveAnimation 0x005FEE80 and its kin).
+  local MOVE_ANIMATIONS = idSet({ 4, 5, 11, 12, 13, 37, 38, 39, 42, 43, 44, 45, 135, 143, 187 })
+  local EMOTE_ANIMATIONS = idSet({ 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 76, 77,
+    78, 80, 81, 82, 83, 84, 113, 136, 137, 138, 178, 185, 186, 195 })
+  local CAST_ANIMATIONS = idSet({ 2, 32, 33, 53, 54 })
+  local RANGED_ANIMATIONS = idSet({ 107, 111, 112, 46, 105, 109, 49, 106, 110 })
+  local DEATH_ANIMATIONS = idSet({ 1, 6, 131, 132 })
+  local ANIM = { STAND = 0, DEATH = 1, WALK = 4, RUN = 5, DEAD = 6, SHUFFLE_LEFT = 11,
+    SHUFFLE_RIGHT = 12, WALK_BACKWARDS = 13, JUMP_START = 37, JUMP = 38, JUMP_END = 39, FALL = 40,
+    SWIM_IDLE = 41, SWIM = 42, SWIM_LEFT = 43, SWIM_RIGHT = 44, SWIM_BACKWARDS = 45, SPRINT = 143,
+    JUMP_LAND_RUN = 187, DROWN = 131, DROWNED = 132 }
+
+  local function band(a, b) return bit.band(a, b) end
+  local function has(flags, mask) return bit.band(flags, mask) ~= 0 end
+  local function clockOf(actor) return scene(sceneOf(actor)).clockMs end
+  -- WrapAngleToPi (0x006084F0): into (-pi, pi].
+  local function wrapPi(angle)
+    local r = PI - angle
+    return PI - (r - floor(r / TWO_PI) * TWO_PI)
+  end
+  local function copysign(x, sign)
+    if sign < 0 then return -abs(x) end
+    return abs(x)
+  end
+  local function bodyOf(a) return host.moverState(a.mover) end
+
+  -- The first sequence of `animation` (variation 0) as GetSequenceInfo (0x00711A20) reads it: its
+  -- length, its move speed times the drawn scale, its bounds; nil for one the file lacks.
+  local function sequenceOf(a, animation)
+    local sequences = a.facts.sequences
+    for i = 1, getn(sequences) do
+      if sequences[i].id == animation then return sequences[i], i end
+    end
+  end
+
+  -- The chain runs for an actor with the mover and a loaded model that is not dead.
+  local function active(a)
+    return a.mover and a.model and a.loaded and not DEATH_ANIMATIONS[a.animation]
+  end
+
+  -- A fall the pick holds through (0x005FD8EE): falling far, or a fall whose start speed is not 0.
+  local function airborne(b)
+    if not has(b.flags, FLAG.FALLING) then return false end
+    return has(b.flags, FLAG.FALLING_FAR) or b.fallSpeed < 0 or b.fallSpeed > 0
+  end
+
+  -- ResolveMoveAnimation (0x005FD100) for a body with a direction bit.
+  local function moveAnimation(b)
+    local f = b.flags
+    if has(f, FLAG.SWIMMING) then
+      if not has(f, 0x3C) then
+        return has(f, FLAG.BACKWARD) and ANIM.SWIM_BACKWARDS or ANIM.SWIM
+      end
+      if has(f, 0x30) then return ANIM.SWIM_IDLE end
+      return has(f, FLAG.STRAFE_LEFT) and ANIM.SWIM_LEFT or ANIM.SWIM_RIGHT
+    end
+    if has(f, FLAG.BACKWARD) then return ANIM.WALK_BACKWARDS end
+    if SPRINT_SPEED <= b.speed then return ANIM.SPRINT end
+    if b.walkSpeed + b.walkSpeed < b.speed then return ANIM.RUN end
+    return ANIM.WALK
+  end
+
+  -- CanShuffle (0x005FCE30): turning or catching up, and not swimming, rooted or in an emote, a
+  -- cast, a ranged animation or JumpEnd.
+  local function canShuffle(a, b, lock)
+    if not has(b.flags, 0x30) and a.facings.shuffle == 0 then return false end
+    if has(b.flags, 0x40200800) then return false end
+    local anim = a.animation
+    if EMOTE_ANIMATIONS[anim] or CAST_ANIMATIONS[anim] or RANGED_ANIMATIONS[anim] then return false end
+    return not lock
+  end
+
+  -- SelectBaseAnimation (0x005FD8B0), mask -1.
+  local function select_(a, b, lock)
+    if airborne(b) then return NO_ANIMATION end
+    if has(b.flags, 0xF) then return moveAnimation(b) end
+    if canShuffle(a, b, lock) then
+      if not has(b.flags, FLAG.TURN_LEFT) and a.facings.shuffle <= 0 then return ANIM.SHUFFLE_RIGHT end
+      return ANIM.SHUFFLE_LEFT
+    end
+    if lock then return NO_ANIMATION end
+    return has(b.flags, FLAG.SWIMMING) and ANIM.SWIM_IDLE or ANIM.STAND
+  end
+
+  local function jumpEndLock(a) return a.animation == ANIM.JUMP_END end
+
+  -- The variation the playing sequence is of its animation (GetAnimState's).
+  local function playingVariation(a)
+    local sequences, n = a.facts.sequences, 0
+    local id = sequences[a.sequence].id
+    for i = 1, a.sequence - 1 do
+      if sequences[i].id == id then n = n + 1 end
+    end
+    return n
+  end
+
+  -- CGUnit_C::PlayAnimation (0x005FE2F0) of `anim`: a move animation at the mover's speed over the
+  -- sequence's, from the phase of the sequence it replaces (32-bit, as the client's imul and two
+  -- divs, 0x005FE606); nothing when it already plays, unless that sequence just ended.
+  local function play(actor, anim, ended)
+    local a = S[actor]
+    if not ended and a.animation == anim then return end
+    local rate, offsetMs = 1, 0
+    local info = sequenceOf(a, anim)
+    local speed = info and (info.speed or 0) * a.scale or 0
+    if speed > 0 and MOVE_ANIMATIONS[anim] then
+      rate = bodyOf(a).speed / speed
+      local was = a.sequence and a.facts.sequences[a.sequence]
+      if info.ms ~= 0 and was and (was.speed or 0) > 0 and was.ms ~= 0 then
+        local product = mod(floor(a.playMs) * info.ms, 4294967296)
+        offsetMs = mod(floor(product / was.ms), info.ms)
+      end
+    end
+    a.animation, a.variation, a.animSpeed, a.animOffset = anim, -1, rate, offsetMs / 1000
+    a.gameObjectAnim = -1
+    playAnimation(actor)
+  end
+
+  -- UpdateBaseAnimation (0x005FD9E0), mask -1.
+  local function pick(actor, lock, ended)
+    local a = S[actor]
+    local anim = select_(a, bodyOf(a), lock)
+    if anim ~= NO_ANIMATION then play(actor, anim, ended) end
+  end
+
+  repick = function(actor)
+    local a = S[actor]
+    if active(a) then pick(actor, jumpEndLock(a), false) end
+  end
+
+  -- A movement message the client animates (AnimateMoveOpcode 0x0060E480).
+  local PICKS_ON = idSet({ 'stop', 'stopStrafe', 'startTurnLeft', 'startTurnRight', 'stopTurn',
+    'teleportAck', 'stopSwim' })
+  local STARTS = idSet({ 'startForward', 'startBackward', 'startStrafeLeft', 'startStrafeRight',
+    'startSwim' })
+  local function onMove(actor, move)
+    local a = S[actor]
+    if not active(a) then return end
+    if STARTS[move] then
+      pick(actor, jumpEndLock(a), false)
+    elseif move == 'jump' then
+      play(actor, ANIM.JUMP_START, false)
+    elseif move == 'knockBack' then
+      play(actor, ANIM.FALL, false)
+    elseif move == 'runMode' or move == 'walkMode' then
+      if has(bodyOf(a).flags, 0xF) then pick(actor, jumpEndLock(a), false) end
+    elseif PICKS_ON[move] then
+      pick(actor, jumpEndLock(a), false)
+    end
+  end
+
+  -- The body's turn on the spot (the tail of CGUnit_C::Update 0x00607ED0): the shuffle.
+  local function onBodyTurn(actor, turn)
+    local a = S[actor]
+    local f = a.facings
+    f.shuffle = 0
+    if not active(a) then return end
+    local b = bodyOf(a)
+    if has(b.flags, 0xF) or has(b.flags, FLAG.FALLING) or has(b.flags, FLAG.SWIMMING) then return end
+    if FACING_EPSILON < turn then
+      f.shuffle = 1
+    elseif turn < -FACING_EPSILON then
+      f.shuffle = -1
+    end
+    local current, want = a.animation, nil
+    if has(b.flags, FLAG.TURN_LEFT) or f.shuffle > 0 then
+      want = ANIM.SHUFFLE_LEFT
+    elseif has(b.flags, FLAG.TURN_RIGHT) or f.shuffle < 0 then
+      want = ANIM.SHUFFLE_RIGHT
+    elseif current == ANIM.SHUFFLE_LEFT or current == ANIM.SHUFFLE_RIGHT then
+      want = ANIM.STAND
+    else
+      return
+    end
+    local lock = jumpEndLock(a)
+    if current ~= want and canShuffle(a, b, lock) then pick(actor, lock, false) end
+  end
+
+  -- A sequence's end (PlayFollowOnAnimation 0x005FC3F0): a death holds its last pose, a jump goes on
+  -- to Jump, a fall falls on, the rest pick again; false when the chain is not the actor's.
+  local function locomotionFollowOn(actor)
+    local a = S[actor]
+    if a.mover and a.model and a.loaded then
+      local hold
+      if a.animation == ANIM.DEATH or a.animation == ANIM.DEAD then
+        hold = ANIM.DEAD
+      elseif a.animation == ANIM.DROWN or a.animation == ANIM.DROWNED then
+        hold = ANIM.DROWNED
+      end
+      if hold then
+        a.variation = a.sequence and playingVariation(a) or -1
+        a.animation, a.animSpeed, a.animOffset = hold, 1, 0
+        playAnimation(actor)
+        return true
+      end
+    end
+    if not active(a) then return false end
+    if a.animation == ANIM.JUMP_START or a.animation == ANIM.JUMP then
+      play(actor, ANIM.JUMP, true)
+    elseif a.animation == ANIM.FALL then
+      play(actor, ANIM.FALL, true)
+    else
+      local anim = select_(a, bodyOf(a), false)
+      play(actor, anim == NO_ANIMATION and a.animation or anim, true)
+    end
+    return true
+  end
+
+  -- The movement manager's tick to the scene's clock, then the unit's step: the swim decision.
+  -- A scene shows no liquid (D9's written deviation), so a swim ends at the first tick.
+  local function advance(actor)
+    local a = S[actor]
+    if not host.mover(a.mover, 'tick', clockOf(actor)) then return end
+    local swam = has(bodyOf(a).flags, FLAG.SWIMMING)
+    host.mover(a.mover, 'swimState', 0, 0)
+    local swims = has(bodyOf(a).flags, FLAG.SWIMMING)
+    if swims ~= swam then onMove(actor, swims and 'startSwim' or 'stopSwim') end
+  end
+
+  -- The twist bones at rest (ClearTwist).
+  local function clearTwist(a)
+    if not a.twist then return end
+    if a.twist.spineBone then a.twist.spine = 0 end
+    if a.twist.headBone then a.twist.head = 0 end
+  end
+
+  -- The body pass (0x00608075 to 0x006083E6): the body facing follows the display facing, toward a
+  -- side angle while strafing, at once while moving straight, else past a quarter turn or, standing
+  -- still and not turning, at eight times the turn rate; the twist bones take the rest, the lower
+  -- half of it and the upper what remains, an eighth of a turn each at most (a rider's lower bone is
+  -- its mount's). Returns the turn it made.
+  local function turnBody(actor, b)
+    local a = S[actor]
+    local f = a.facings
+    local flags = b.flags
+    if has(flags, FLAG.SWIMMING) then
+      f.body = f.display
+    elseif has(flags, 0xC) then
+      local aside = has(flags, 0x3) and QUARTER_PI or HALF_PI
+      if band(floor(flags / 2), 2) == band(flags, 2) then aside = -aside end
+      local step = wrapPi(f.display - f.body + aside) * 0.25
+      f.body = wrapPi(step + f.body)
+    elseif has(flags, 0x2003) then
+      f.body = f.display
+    end
+    local facts = a.loaded and a.facts
+    if facts and not a.twist and (facts.spineBone or facts.headBone) then
+      a.twist = { spineBone = facts.spineBone, spine = 0, headBone = facts.headBone, head = 0 }
+    end
+    local gap = wrapPi(f.display - f.body)
+    local absGap = abs(gap)
+    if absGap < FACING_EPSILON then
+      clearTwist(a)
+      return 0
+    end
+    local turn = 0
+    if absGap > HALF_PI then turn = copysign(absGap - HALF_PI, gap) end
+    if not has(flags, 0xC) and not f.turning then
+      local catchUp = (clockOf(actor) - f.stamp) * 0.001 * b.turnRate * 8
+      if catchUp > absGap then catchUp = absGap end
+      turn = copysign(catchUp, gap) + turn
+    end
+    local body = wrapPi(turn + f.body)
+    f.body = body
+    local rest = abs(wrapPi(f.display - body))
+    if not facts then return turn end
+    if rest < FACING_EPSILON then
+      clearTwist(a)
+      return turn
+    end
+    local w, left = a.twist, rest
+    if w and not a.seat and w.spineBone then
+      local low = rest * 0.5
+      if low > QUARTER_PI then low = QUARTER_PI end
+      w.spine = copysign(low, gap)
+      left = rest - low
+    end
+    if w and w.headBone then
+      if not (left < QUARTER_PI) then left = QUARTER_PI end
+      w.head = copysign(left, gap)
+    end
+    return turn
+  end
+
+  -- The display facing (0x00600CD0): the mover's own, and when it last stood still.
+  local function faceDisplay(actor, b)
+    local f = S[actor].facings
+    f.display = b.facing
+    if has(b.flags, 0x30) then
+      f.turning = true
+    else
+      f.turning = false
+      f.stamp = clockOf(actor)
+    end
+  end
+
+  -- The facings of a body put down: both the mover's, standing still.
+  local function resetFacings(actor)
+    local a = S[actor]
+    local facing = bodyOf(a).facing
+    a.facings = { display = facing, body = facing, turning = false, stamp = clockOf(actor), shuffle = 0 }
+  end
+
+  -- The collision box the client gives a unit of the actor's display (UpdateCollisionSize
+  -- 0x0060B270), the actor's scale standing in for the unit's; a model file keeps the body's own.
+  local NO_BOX = 9.5367431640625e-7
+  local function sizeMover(a)
+    local display = a.model and a.model.kind == 'display' and a.model.display
+    if not display then return end
+    local width, height = host.displayCollision(display)
+    if not width then return end
+    local displayScale = a.displayScale
+    local scale = a.scale < displayScale and displayScale or a.scale
+    if abs(width) < NO_BOX or abs(height) < NO_BOX or abs(scale) < NO_BOX then return end
+    host.moverSize(a.mover, width, height, scale, displayScale)
+  end
+
+  -- Puts the body down where the actor stands (a near teleport's reset 0x007C69A0, then the fall
+  -- gate 0x007C61C0); as every move that is not the player's own, it ends a MoveTo first.
+  local function putDown(actor)
+    local a = S[actor]
+    advance(actor)
+    host.mover(a.mover, 'clearSpline')
+    local p, s = a.position, a.scale
+    host.mover(a.mover, 'reset', p[1] * s, p[2] * s, p[3] * s, a.yaw)
+    host.mover(a.mover, 'fallGate')
+    onMove(actor, 'teleportAck')
+  end
+
+  -- `Actor::Update`'s mover part: a paused actor holds its walk, the body steps, the actor stands
+  -- where it is, then the body pass and the display facing.
+  local function updateMover(actor)
+    local a = S[actor]
+    if a.model and (a.paused or a.globalPaused) then
+      host.mover(a.mover, 'hold', clockOf(actor))
+    end
+    advance(actor)
+    local b = bodyOf(a)
+    a.position = { b.x / a.scale, b.y / a.scale, b.z / a.scale }
+    a.yaw, a.pitch = b.facing, b.modelPitch
+    onBodyTurn(actor, turnBody(actor, b))
+    faceDisplay(actor, bodyOf(a))
+  end
+
+  Mover.FLAG = FLAG
+  Mover.ANIM = ANIM
+  Mover.PI = PI
+  Mover.idSet = idSet
+  Mover.has = has
+  Mover.clockOf = clockOf
+  Mover.bodyOf = bodyOf
+  Mover.sequenceOf = sequenceOf
+  Mover.onMove = onMove
+  Mover.advance = advance
+  Mover.sizeMover = sizeMover
+  Mover.putDown = putDown
+  Mover.resetFacings = resetFacings
+  Mover.updateMover = updateMover
+  Mover.locomotionFollowOn = locomotionFollowOn
+end
+
+-- `Actor::Update`: the mover, the load polled, the paused play head held, a finished animation
+-- played again before OnAnimFinished, the fade's end, the finished moves, then OnUpdate.
 local settleOutfit
 
 local function updateActor(actor, elapsed, sceneMs)
   local a = S[actor]
+  if a.mover then Mover.updateMover(actor) end
   if a.model and not a.loaded then finishLoad(actor) end
   if a.body or a.pendingTryOns[1] then settleOutfit(actor) end
   if a.model and a.loaded and a.sequence and not (a.paused or a.globalPaused) then
@@ -247,13 +638,17 @@ local function updateActor(actor, elapsed, sceneMs)
     if length > 0 and a.playMs >= length then a.animFinished = true end
   end
   if a.model and a.animFinished then
-    if not gameObjectFollowOn(actor) then playAnimation(actor) end
+    if not gameObjectFollowOn(actor) and not Mover.locomotionFollowOn(actor) then playAnimation(actor) end
     SO.run(actor, 'onanimfinished', 0)
   end
   if a.fadingOut and scene(sceneOf(actor)).clockMs - a.fadeStart > FADE_MS then
     a.fadingOut = false
     a.shown = false
   end
+  -- The moves the mover reported done, counted first: a script may move the actor again.
+  local finished = a.movesFinished
+  a.movesFinished = 0
+  for _ = 1, finished do SO.run(actor, 'onmovefinished', 0) end
   if SO.hasScript(actor, 'onupdate') then SO.run(actor, 'onupdate', 1, elapsed) end
 end
 
@@ -267,7 +662,7 @@ local function actorView(actor)
     id = a.id, kind = m.kind, path = m.path, display = m.display, guid = m.guid,
     outfit = outfitView(a),
     position = { a.position[1] * a.scale, a.position[2] * a.scale, a.position[3] * a.scale },
-    yaw = a.yaw, pitch = a.pitch, roll = a.roll, scale = a.scale,
+    yaw = a.mover and a.facings.body or a.yaw, pitch = a.pitch, roll = a.roll, scale = a.scale,
     origin = { 0, 0, 0 }, alpha = shownAlpha(actor), desaturation = a.desaturation,
     sequence = a.sequence and (a.sequence - 1) or nil, playMs = floor(a.playMs),
     highlight = a.highlightBits ~= 0,
@@ -285,6 +680,7 @@ local function actorView(actor)
   if a.selectionShown then view.selection = a.selection end
   if a.reticleShown then view.reticle = { a.reticleRadius, a.reticleValid } end
   view.shadow = a.shadowShown
+  if a.mover then view.twist = a.twist end
   if view.outfit then view.kind = 'outfit' end
   if a.loaded then
     for i = 1, 3 do
@@ -421,6 +817,7 @@ function A:SetPosition(x, y, z)
   if not a then return end
   numbers('SetPosition', 'Usage: self:SetPosition(position)', 2, x, y, z)
   a.position = { tonumber(x), tonumber(y), tonumber(z) }
+  if a.mover then Mover.putDown(self) end
 end
 function A:GetPosition()
   local a = state(self)
@@ -444,7 +841,17 @@ local function floatGetter(field)
     if a then return a[field] end
   end
 end
-A.SetYaw = floatSetter('yaw', 'SetYaw')
+-- With the mover, the facing a server sets (MSG_MOVE_SET_FACING, which ends a MoveTo).
+function A:SetYaw(yaw)
+  local a = state(self)
+  if not a then return end
+  a.yaw = number(yaw, 2, 'SetYaw', 'Usage: self:SetYaw(yaw)')
+  if a.mover then
+    Mover.advance(self)
+    host.mover(a.mover, 'clearSpline')
+    host.mover(a.mover, 'setFacing', a.yaw)
+  end
+end
 A.GetYaw = floatGetter('yaw')
 A.SetPitch = floatSetter('pitch', 'SetPitch')
 A.GetPitch = floatGetter('pitch')
@@ -477,18 +884,39 @@ function A:IsUsingCenterForOrigin()
   if a then return a.useCenter[1], a.useCenter[2], a.useCenter[3] end
 end
 
--- Six numbers, bottom then top, in the file's coordinates; six nils before the file has loaded.
--- Deviation: the active box is the file's header box, not the current sequence's bounds, and
--- the collision box is not read (SetPreferModelCollisionBounds is kept).
-local function box(actor)
-  local a = state(actor)
-  if not a then return end
-  if not a.loaded then return nil, nil, nil, nil, nil, nil end
-  local b = a.facts.box
+-- Six numbers, bottom then top, in the file's coordinates; six nils before the file has loaded or
+-- for a box that is not valid (a bottom above its top).
+local function validBox(b) return b[1] <= b[4] and b[2] <= b[5] and b[3] <= b[6] end
+local function pushBox(b)
+  if not (b and validBox(b)) then return nil, nil, nil, nil, nil, nil end
   return b[1], b[2], b[3], b[4], b[5], b[6]
 end
-A.GetActiveBoundingBox = box
-A.GetMaxBoundingBox = box
+-- The active box (0x14194AC40): the model's collision box while SetPreferModelCollisionBounds is
+-- on and the model has one, else the bounds of the animation it plays.
+-- Deviation: an animation the file lacks reads the bounds of the sequence it plays in its place
+-- (resolveSequence's fallback), not AnimationData's chain.
+activeBox = function(a)
+  local facts = a.facts
+  local c = facts.collision
+  if a.preferCollision and c and validBox(c)
+    and (c[1] ~= c[4] or c[2] ~= c[5] or c[3] ~= c[6]) then
+    return c
+  end
+  local i = resolveSequence(facts, a.animation, a.variation < 0 and 0 or a.variation)
+  local b = i and facts.sequences[i].box
+  if b and validBox(b) then return b end
+end
+function A:GetActiveBoundingBox()
+  local a = state(self)
+  if not a then return end
+  if not a.loaded then return pushBox(nil) end
+  return pushBox(activeBox(a))
+end
+function A:GetMaxBoundingBox()
+  local a = state(self)
+  if not a then return end
+  return pushBox(a.loaded and a.facts.box)
+end
 function A:SetPreferModelCollisionBounds(prefer)
   local a = state(self)
   if not a then return end
@@ -498,6 +926,225 @@ end
 function A:IsPreferringModelCollisionBounds()
   local a = state(self)
   if a then return a.preferCollision end
+end
+
+---------------------------------------------------------------------------------------------------
+-- The mover's methods (a ClassicAPI extension)
+---------------------------------------------------------------------------------------------------
+
+do
+  local FLAG, ANIM, PI, idSet, has, clockOf, bodyOf, sequenceOf, onMove, advance, sizeMover, putDown, resetFacings =
+    Mover.FLAG, Mover.ANIM, Mover.PI, Mover.idSet, Mover.has, Mover.clockOf, Mover.bodyOf, Mover.sequenceOf, Mover.onMove, Mover.advance, Mover.sizeMover, Mover.putDown, Mover.resetFacings
+  -- SetMovementEnabled(true) makes the body where the actor stands, sized as its display's unit, put
+  -- down, facing as the actor; false drops it, and the twist with it.
+  function A:SetMovementEnabled(enabled)
+    local a = state(self)
+    if not a then return end
+    if not enabled then
+      if a.mover then
+        host.moverFree(a.mover)
+        a.mover, a.twist = nil, nil
+      end
+      return
+    end
+    if not a.mover then
+      local p, s = a.position, a.scale
+      a.mover = host.moverNew(p[1] * s, p[2] * s, p[3] * s, a.yaw, clockOf(self))
+    end
+    sizeMover(a)
+    putDown(self)
+    resetFacings(self)
+  end
+  function A:IsMovementEnabled()
+    local a = state(self)
+    if a then return a.mover ~= nil end
+  end
+
+  -- A movement command at the body's tick. The script stands in for the server, so a command is a
+  -- move that is not the player's own: it ends a MoveTo first (ClearSpline in
+  -- UpdatePlayerMovement 0x00615C30). Whether the mover took it; nothing without the mover.
+  local function command(apply)
+    return function(actor)
+      local a = state(actor)
+      if not a or not a.mover then return end
+      advance(actor)
+      host.mover(a.mover, 'clearSpline')
+      local took, move = apply(a.mover)
+      if move then onMove(actor, move) end
+      return took and true or false
+    end
+  end
+  -- A command whose message goes only when the mover took it.
+  local function sent(verb, arg, move)
+    return command(function(id)
+      local took = host.mover(id, verb, arg)
+      return took, took and move or nil
+    end)
+  end
+  A.StartMovingForward = sent('startMove', 1, 'startForward')
+  A.StartMovingBackward = sent('startMove', 0, 'startBackward')
+  A.StopMoving = sent('stopMove', nil, 'stop')
+  A.StartStrafingLeft = sent('startStrafe', 1, 'startStrafeLeft')
+  A.StartStrafingRight = sent('startStrafe', 0, 'startStrafeRight')
+  A.StopStrafing = sent('stopStrafe', nil, 'stopStrafe')
+  A.Jump = sent('jump', nil, 'jump')
+  -- The turns' messages go whatever the mover did.
+  A.StartTurningLeft = command(function(id)
+    host.mover(id, 'startTurn', 1)
+    return true, 'startTurnLeft'
+  end)
+  A.StartTurningRight = command(function(id)
+    host.mover(id, 'startTurn', 0)
+    return true, 'startTurnRight'
+  end)
+  A.StopTurning = command(function(id) return host.mover(id, 'stopTurn'), 'stopTurn' end)
+  -- The pitch commands act only while swimming, and animate nothing.
+  local function pitch(up)
+    return command(function(id)
+      local swimming = has(host.moverState(id).flags, FLAG.SWIMMING)
+      host.mover(id, 'startPitch', up)
+      return swimming
+    end)
+  end
+  A.StartPitchingUp = pitch(1)
+  A.StartPitchingDown = pitch(0)
+  A.StopPitching = command(function(id) return host.mover(id, 'stopPitch') end)
+
+  -- The server's move (SMSG_MONSTER_MOVE, OnMonsterMove 0x006018F0): the mover's path, or its spline
+  -- done at once, then the animation picked again (UpdateBaseAnimation 0x005FD9E0).
+  function A:MoveTo(x, y, z, facing)
+    local a = state(self)
+    if not a then return end
+    numbers('MoveTo', 'Usage: self:MoveTo(x, y, z [, facing])', 2, x, y, z)
+    if not a.mover then return end
+    advance(self)
+    local faces = isNumber(facing)
+    if not host.mover(a.mover, 'moveTo', tonumber(x), tonumber(y), tonumber(z),
+      faces and tonumber(facing) or nil) then
+      a.movesFinished = a.movesFinished + 1
+    end
+    repick(self)
+  end
+
+  -- A server's knockback (Unit::KnockBackFrom): away from the source, or the facing turned half a
+  -- circle on it; the vertical speed negated into the client's down-positive fall speed; a MoveTo
+  -- ends, then the launch (0x006179C0) and its Fall. False without the mover.
+  function A:KnockBack(fromX, fromY, horizontal, vertical)
+    local a = state(self)
+    if not a then return end
+    numbers('KnockBack', 'Usage: self:KnockBack(fromX, fromY, horizontalSpeed, verticalSpeed)', 2,
+      fromX, fromY, horizontal, vertical)
+    if not a.mover then return false end
+    advance(self)
+    local b = bodyOf(a)
+    local dx, dy = b.x - tonumber(fromX), b.y - tonumber(fromY)
+    local angle = (dx == 0 and dy == 0) and b.facing + PI or math.atan2(dy, dx)
+    host.mover(a.mover, 'clearSpline')
+    host.mover(a.mover, 'knockBack', cos(angle), sin(angle), tonumber(horizontal), -tonumber(vertical))
+    onMove(self, 'knockBack')
+    return true
+  end
+
+  -- MSG_MOVE_SET_WALK_MODE and MSG_MOVE_SET_RUN_MODE: the run mode, which a moving body animates.
+  function A:SetWalking(walking)
+    local a = state(self)
+    if not a or not a.mover then return end
+    advance(self)
+    host.mover(a.mover, 'clearSpline')
+    host.mover(a.mover, 'setRunMode', walking and 0 or 1)
+    onMove(self, walking and 'walkMode' or 'runMode')
+  end
+  function A:IsWalking()
+    local a = state(self)
+    if a then return a.mover ~= nil and has(bodyOf(a).flags, FLAG.WALK) end
+  end
+  function A:IsSwimming()
+    local a = state(self)
+    if a then return a.mover ~= nil and has(bodyOf(a).flags, FLAG.SWIMMING) end
+  end
+  -- In the air: true and how fast it rises (negative falling); else false.
+  function A:IsFalling()
+    local a = state(self)
+    if not a then return end
+    local b = a.mover and bodyOf(a)
+    if not b or not has(b.flags, FLAG.FALLING) then return false end
+    return true, -b.fallSpeedNow
+  end
+
+  local SPEED_NAMES = idSet({ 'walk', 'run', 'runBack', 'swim', 'swimBack', 'turn' })
+  local USAGE_SET_SPEED = 'Usage: self:SetMovementSpeed("walk", "run", "runBack", "swim", "swimBack" or '
+    .. '"turn", speed)'
+  local function speedName(v) return isString(v) and SPEED_NAMES[tostring(v)] and tostring(v) end
+  -- A server's speed change (the spline forms of SMSG_SPLINE_SET_*_SPEED): the setter at once, then
+  -- the animation picked again, so a moving body takes the new speed's animation and rate. A MoveTo
+  -- keeps the speed it started with.
+  function A:SetMovementSpeed(name, speed)
+    local a = state(self)
+    if not a then return end
+    local which = speedName(name)
+    if not which then fail(2, 'SetMovementSpeed', USAGE_SET_SPEED) end
+    if not (isNumber(speed) and tonumber(speed) > 0) then fail(3, 'SetMovementSpeed', USAGE_SET_SPEED) end
+    if not a.mover then return end
+    advance(self)
+    if host.moverSpeed(a.mover, which, tonumber(speed)) then repick(self) end
+  end
+  function A:GetMovementSpeed(name)
+    local a = state(self)
+    if not a then return end
+    local which = speedName(name)
+    if not which then
+      fail(2, 'GetMovementSpeed', 'Usage: self:GetMovementSpeed("walk", "run", "runBack", "swim", '
+        .. '"swimBack" or "turn")')
+    end
+    if a.mover then return host.moverSpeed(a.mover, which) end
+  end
+
+  -- The pivot height the world's follow camera eases to for its target (BuildPivotHeights
+  -- 0x0050CA90): the mouth's height (attachment 17) plus 7/72 yard, or 0.9 of the collision box's
+  -- height, times the scale; near lowered by how much lower the stand state's animation reaches than
+  -- Stand, swimming by Swim's; the swimming one for a swimmer, else near under 1.8315 yards, else far
+  -- (ArmPivotHeight 0x0050F880); each kept from 5/6 to 15 yards. The animation the actor plays stands
+  -- in for a unit's stand state, which cameraHeightIgnoreStandState ignores.
+  local STANCE_ANIMATIONS = idSet({ 97, 100, 102, 103, 104, ANIM.DEAD, 115 })
+  local PIVOT = { lift = 7 / 72, min = 5 / 6, max = 15, nearDistance = 1.8315 }
+  function A:GetCameraPivotHeight(distance)
+    local a = state(self)
+    if not a then return end
+    numbers('GetCameraPivotHeight', 'Usage: self:GetCameraPivotHeight(distance)', 2, distance)
+    if not (a.model and a.loaded) then return end
+    local facts, scale = a.facts, a.scale
+    local stance = STANCE_ANIMATIONS[a.animation] and a.animation or ANIM.STAND
+    if (tonumber((GetCVar('cameraHeightIgnoreStandState'))) or 0) ~= 0 then stance = ANIM.STAND end
+    local base
+    if facts.mouth then
+      base = (facts.mouth + PIVOT.lift) * scale
+    else
+      local c = facts.collision or { 0, 0, 0, 0, 0, 0 }
+      base = (c[6] - c[3]) * scale * 0.9
+    end
+    local near, far, swim = base, base, base
+    local function top(animation)
+      local box = sequenceOf(a, animation).box
+      return (box and box[6] or 0) * scale
+    end
+    if not sequenceOf(a, stance) then stance = ANIM.STAND end
+    if sequenceOf(a, ANIM.STAND) then
+      local standTop = top(ANIM.STAND)
+      if sequenceOf(a, ANIM.SWIM) then swim = swim - (standTop - top(ANIM.SWIM)) end
+      near = near - (standTop - top(stance))
+    end
+    local height
+    if a.mover and has(bodyOf(a).flags, FLAG.SWIMMING) then
+      height = swim
+    elseif tonumber(distance) < PIVOT.nearDistance then
+      height = near
+    else
+      height = far
+    end
+    if height < PIVOT.min then return PIVOT.min end
+    if height < PIVOT.max then return height end
+    return PIVOT.max
+  end
 end
 
 function A:Show() if state(self) then setShown(self, true) end end
@@ -1076,8 +1723,7 @@ end
 -- GetNamePosition (0x00608640): a seated actor's name is its mount's PlayerNameMounted point,
 -- else the model's PlayerName; without the point, 1.25 times the scaled box height above the
 -- model's base.
--- Deviation: the box is the file's header box, as GetActiveBoundingBox reads it; a point the
--- scene has not drawn yet reads as missing.
+-- Deviation: a point the scene has not drawn yet reads as missing.
 namePosition = function(actor)
   local a = S[actor]
   if not a.model or not a.loaded then return end

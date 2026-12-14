@@ -205,6 +205,7 @@ fn door_facts(anims: &[(u16, u32)]) -> benilla_ui::widget::ModelFileFacts {
             .collect(),
         bbox: ([-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]),
         cameras: 0,
+        motion: None,
     }
 }
 
@@ -674,4 +675,151 @@ fn an_actors_marks_are_published_for_the_paint() {
     // The rider's name stands on its mount's mounted point.
     assert_eq!(r.name.as_ref().map(|n| n.at), Some([1.0, 2.0, 3.0]));
     assert!(r.selection.is_none() && r.reticle.is_none() && !r.shadow);
+}
+
+/// A character file for the mover: Stand, Walk, Run, ShuffleLeft, Fall and Sit with their move
+/// speeds and boxes, a collision box, a mouth and both twist bones.
+fn body_facts() -> benilla_ui::widget::ModelFileFacts {
+    let rows: [(u16, u32, f32, f32); 6] = [
+        (0, 1000, 0.0, 2.0),
+        (4, 1000, 2.5, 2.0),
+        (5, 800, 7.0, 2.0),
+        (11, 1000, 0.0, 2.0),
+        (40, 1000, 0.0, 2.0),
+        (97, 1000, 0.0, 1.0),
+    ];
+    benilla_ui::widget::ModelFileFacts {
+        sequences: rows
+            .iter()
+            .map(
+                |&(anim_id, duration_ms, _, _)| benilla_ui::widget::SequenceFacts {
+                    anim_id,
+                    duration_ms,
+                    looping: true,
+                },
+            )
+            .collect(),
+        bbox: ([-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]),
+        cameras: 0,
+        motion: Some(benilla_ui::widget::ModelMotionFacts {
+            sequences: rows
+                .iter()
+                .map(|&(_, _, speed, top)| (speed, [-0.5, -0.5, 0.0, 0.5, 0.5, top]))
+                .collect(),
+            collision: [-0.3, -0.3, 0.0, 0.3, 0.3, 1.8],
+            mouth_z: Some(1.5),
+            key_bones: [Some(3), Some(7)],
+        }),
+    }
+}
+
+#[test]
+fn an_actor_with_the_mover_animates_as_a_unit() {
+    let mut script = extended();
+    script.set_model_facts("Char.mdx", body_facts());
+    script
+        .run(
+            r#"
+        local function near(a, b) return math.abs(a - b) < 1e-4 end
+        S = CreateFrame("ModelScene", "Scene", UIParent)
+        S:SetWidth(200); S:SetHeight(200)
+        S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        A = S:CreateActor()
+        assert(A:SetModelByPath("Char.mdx") and A:IsLoaded())
+        -- Without the mover the commands do nothing.
+        assert(A:IsMovementEnabled() == false and A:IsFalling() == false and A:IsWalking() == false)
+        assert(A:StartMovingForward() == nil and A:KnockBack(0, 0, 1, 1) == false)
+        assert(A:GetMovementSpeed("run") == nil)
+        A:SetPosition(1, 2, 3)
+        A:SetYaw(0.5)
+        A:SetMovementEnabled(true)
+        assert(A:IsMovementEnabled())
+        -- Put down: a fall from rest, which the pick stands through.
+        assert(A:IsFalling() == true)
+        assert(A:GetAnimation() == 0, A:GetAnimation())
+        assert(A:GetMovementSpeed("run") == 7 and A:GetMovementSpeed("walk") == 2.5)
+        local ok, err = pcall(A.SetMovementSpeed, A, "fly", 1)
+        assert(not ok and string.find(err, 'Usage: self:SetMovementSpeed%("walk"'), err)
+        ok, err = pcall(A.SetMovementSpeed, A, "run", 0)
+        assert(not ok and string.find(err, 'or "turn", speed%)'), err)
+        ok, err = pcall(A.GetMovementSpeed, A)
+        assert(not ok and string.find(err, 'Usage: self:GetMovementSpeed'), err)
+        -- A turn on the spot shuffles; its stop stands again.
+        assert(A:StartTurningLeft() == true and A:GetAnimation() == 11, A:GetAnimation())
+        assert(A:StopTurning() == true and A:GetAnimation() == 0, A:GetAnimation())
+        -- A start runs at the mover's speed over the sequence's.
+        assert(A:StartMovingForward() == true and A:GetAnimation() == 5, A:GetAnimation())
+        -- Walking: the walk speed is under twice itself, so Walk.
+        A:SetWalking(true)
+        assert(A:IsWalking() and A:GetAnimation() == 4, A:GetAnimation())
+        A:SetWalking(false)
+        assert(not A:IsWalking() and A:GetAnimation() == 5)
+        -- In the air a stop waits for the landing.
+        assert(A:StopMoving() == false)
+        -- A knockback falls at once.
+        assert(A:KnockBack(0, 2, 5, 3) == true and A:GetAnimation() == 40, A:GetAnimation())
+        local falling, speed = A:IsFalling()
+        assert(falling == true and speed == 3, tostring(speed))
+        -- The pivot: the mouth plus 7/72, near lowered by the sit's lower top, held at 5/6.
+        A:SetMovementEnabled(false)
+        assert(not A:IsMovementEnabled())
+        assert(near(A:GetCameraPivotHeight(5), 1.5 + 7 / 72))
+        A:SetAnimation(97)
+        assert(near(A:GetCameraPivotHeight(1), 5 / 6), A:GetCameraPivotHeight(1))
+        assert(near(A:GetCameraPivotHeight(5), 1.5 + 7 / 72))
+        ok, err = pcall(A.GetCameraPivotHeight, A)
+        assert(not ok and string.find(err, 'Usage: self:GetCameraPivotHeight%(distance%)'), err)
+        -- The boxes: the sequence's, the collision box when preferred, the header's.
+        local x, _, _, _, _, top = A:GetActiveBoundingBox()
+        assert(x == -0.5 and top == 1, x .. " " .. top)
+        A:SetPreferModelCollisionBounds(true)
+        x, _, _, _, _, top = A:GetActiveBoundingBox()
+        assert(near(x, -0.3) and near(top, 1.8), x .. " " .. top)
+        x = A:GetMaxBoundingBox()
+        assert(x == -1, x)
+
+        -- A strafe turns the body a quarter turn aside; the spine and head take the rest.
+        B = S:CreateActor()
+        assert(B:SetModelByPath("Char.mdx"))
+        B:SetMovementEnabled(true)
+        assert(B:StartStrafingLeft() == true and B:GetAnimation() == 5, B:GetAnimation())
+        assert(B:StartMovingForward() == false, "in the air a second direction waits")
+        Finished = 0
+        C = S:CreateActor()
+        assert(C:SetModelByPath("Char.mdx"))
+        C:SetScript("OnMoveFinished", function() Finished = Finished + 1 end)
+        C:SetMovementEnabled(true)
+        C:MoveTo(6, 0, 0)
+    "#,
+        )
+        .unwrap();
+    for _ in 0..30 {
+        script.tick(0.05);
+    }
+    script
+        .run(
+            r#"
+        -- The path is followed by the warp check alone (no ground in a scene): hops along x.
+        local x, y = C:GetPosition()
+        assert(x > 1 and x <= 6 and math.abs(y) < 1e-3, x .. " " .. y)
+        assert(B:GetYaw() == 0, "the mover's facing holds")
+    "#,
+        )
+        .unwrap();
+    let scenes = script.model_scenes();
+    let view = &scenes[0].1;
+    let b = &view.actors[1];
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+    assert!(
+        (b.yaw - FRAC_PI_2).abs() < 1e-2,
+        "the body aside: {}",
+        b.yaw
+    );
+    let [spine, head] = b.twist;
+    let (spine, head) = (spine.unwrap(), head.unwrap());
+    assert_eq!((spine.0, head.0), (3, 7));
+    assert!((spine.1 + FRAC_PI_4).abs() < 1e-2, "spine {}", spine.1);
+    assert!((head.1 + FRAC_PI_4).abs() < 1e-2, "head {}", head.1);
+    // Without the mover no twist is published.
+    assert_eq!(view.actors[0].twist, [None, None]);
 }
