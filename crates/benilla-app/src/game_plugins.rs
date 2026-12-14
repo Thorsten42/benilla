@@ -995,9 +995,11 @@ pub(crate) mod schedule_tests {
     // dressing room's own bake meets the same way, on the bake's own parts. Its riders' seats
     // add seven: `sync_scenes` takes the anchor for a parent's attachment bone out of the actor's
     // `RigPose`, which the world's rig readers and writers (combat text, nameplates, raid marks,
-    // quest markers, the parked-rig reaper) meet on world units' rigs only.
+    // quest markers, the parked-rig reaper) meet on world units' rigs only. The actors' names
+    // add three: `sync_scene_marks` lays its name out in the glyph atlas the world's names, the
+    // combat text and the text engine's init also lay glyphs into; a layout only adds glyphs.
     #[cfg(feature = "pfui")]
-    const UPDATE_ACTIONABLE_CEILING: usize = 1_503;
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_506;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
