@@ -987,9 +987,11 @@ pub(crate) mod schedule_tests {
     // world systems the character panes' and the file tiles' syncs meet (the material, mesh and
     // model-form stores, the rig palettes, the markers' booth layers), each on entities of its
     // own, and `compose_scenes` the pipeline warm's append to the same quad list, which keeps its
-    // own entries.
+    // own entries. Its actors' highlight adds six more: the `MeshTag` writers (aura alpha, the
+    // self fade, the ground shade, the sky's, the booths' material alpha), all on world entities
+    // but the last, which writes only the alpha field of a tag whose flag bit the scene keeps.
     #[cfg(feature = "pfui")]
-    const UPDATE_ACTIONABLE_CEILING: usize = 1_483;
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_489;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

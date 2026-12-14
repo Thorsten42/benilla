@@ -59,6 +59,12 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the active box is the file's header box, not the current sequence's bounds, and the collision box is not read (SetPreferModelCollisionBounds is kept).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept for the next animation; the renderer starts every animation at once.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the kit's ID is kept; its effects are not drawn on the actor (model/VisualKit.cpp is FINAL.md's D11).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the actor has no transmog appearances to choose among (1.12 has none), as in the DLL.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the actor's model events play no sounds yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the name is not drawn above the model yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the circle is not drawn under the model yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the reticle is not drawn at the feet yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the blob shadow is not drawn under the model yet (FINAL.md D10).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): no pick on the scene's models: GetActorAtCursor finds none, so OnActorEnter and OnActorLeave never run.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the marker is kept and read back; it is not drawn.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): each scene draws into a target of its own, so scenes never share depth; the flag is kept and read back.

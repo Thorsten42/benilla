@@ -451,6 +451,12 @@ pub(crate) struct GameObjects {
 }
 
 impl GameObjects {
+    /// This display's model file, `None` for a display with no row or no path.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn model_path(&self, display_id: u32) -> Option<String> {
+        self.catalog.model_path(display_id).map(str::to_owned)
+    }
+
     /// Whether this display's model is a map object (`.wmo`), `None` for a display with no path.
     pub(crate) fn is_wmo(&self, display_id: u32) -> Option<bool> {
         self.catalog

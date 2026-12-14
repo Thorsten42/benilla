@@ -190,3 +190,155 @@ fn a_scene_draws_among_its_layers_callbacks() {
         .z;
     assert!(lo < z && z < scene[0], "{lo} < {z} < {}", scene[0]);
 }
+
+fn door_facts(anims: &[(u16, u32)]) -> benilla_ui::widget::ModelFileFacts {
+    benilla_ui::widget::ModelFileFacts {
+        sequences: anims
+            .iter()
+            .map(
+                |&(anim_id, duration_ms)| benilla_ui::widget::SequenceFacts {
+                    anim_id,
+                    duration_ms,
+                    looping: true,
+                },
+            )
+            .collect(),
+        bbox: ([-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]),
+        cameras: 0,
+    }
+}
+
+#[test]
+fn a_game_object_state_plays_its_handlers_animations() {
+    let mut script = extended();
+    // Closed, Open, Opened, Close.
+    script.set_model_facts(
+        "World\\Door.mdx",
+        door_facts(&[(147, 1000), (148, 500), (149, 1000), (146, 500)]),
+    );
+    // A chest that only opens.
+    script.set_model_facts("World\\Chest.mdx", door_facts(&[(0, 1000), (148, 500)]));
+    script
+        .run(
+            r#"
+        S = CreateFrame("ModelScene", "Scene", UIParent)
+        S:SetWidth(200); S:SetHeight(200)
+        S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        A = S:CreateActor()
+        assert(A:SetModelByPath("World\\Door.mdx") and A:IsLoaded())
+        -- Open from closed: the opening animation, then the open one.
+        A:SetGameObjectState(0, 1)
+        assert(A:GetAnimation() == 148, A:GetAnimation())
+        local ok, err = pcall(A.SetGameObjectState, A)
+        assert(not ok and string.find(err, "Usage: self:SetGameObjectState%(state %[, previousState%]%)"), err)
+        -- An unknown state changes nothing.
+        A:SetGameObjectState(7)
+        assert(A:GetAnimation() == 148)
+    "#,
+        )
+        .unwrap();
+    script.tick(0.3);
+    script.run("assert(A:GetAnimation() == 148)").unwrap();
+    script.tick(0.3);
+    script
+        .run(
+            r#"
+        assert(A:GetAnimation() == 149, A:GetAnimation())
+        -- Closed with no previous state: straight to closed.
+        A:SetGameObjectState(1)
+        assert(A:GetAnimation() == 147)
+        -- The script's own animation ends the state's.
+        A:SetAnimation(0)
+        assert(A:GetAnimation() == 0)
+        -- A chest without Close holds Open still for closed.
+        B = S:CreateActor()
+        B:SetModelByPath("World\\Chest.mdx")
+        B:SetGameObjectState(1)
+        assert(B:GetAnimation() == 148, B:GetAnimation())
+        -- It has Open, so its opened state keeps Opened, which the file lacks.
+        B:SetGameObjectState(0)
+        assert(B:GetAnimation() == 149, B:GetAnimation())
+        -- A display with no game object row leaves the model.
+        assert(B:SetModelByGameObjectDisplayID(0) == false)
+        assert(B:GetModelPath() == "World\\Chest.mdx")
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_actors_flags_name_circle_and_reticle_read_back() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        S = CreateFrame("ModelScene", "Scene", UIParent)
+        S:SetWidth(200); S:SetHeight(200)
+        S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        A = S:CreateActor()
+        A:SetModelByPath("Creature\\Horse\\Horse.mdx")
+        -- Required booleans.
+        assert(A:GetUseTransmogSkin() == false and A:GetAutoDress() == true)
+        A:SetUseTransmogSkin(true); A:SetAutoDress(false); A:SetObeyHideInTransmogFlag(1)
+        assert(A:GetUseTransmogSkin() == true and A:GetAutoDress() == false)
+        assert(A:GetObeyHideInTransmogFlag() == true and A:GetUseTransmogChoices() == false)
+        local ok, err = pcall(A.SetUseTransmogChoices, A)
+        assert(not ok and string.find(err, "Usage: self:SetUseTransmogChoices%(use%)"), err)
+        assert(A:ResetNextHandSlot() == nil)
+        -- Plain booleans.
+        A:SetPlayAnimationSounds(1); A:SetShadowShown(nil)
+        assert(A:GetPlayAnimationSounds() == true and A:IsShadowShown() == false)
+        ok, err = pcall(A.SetCreatureID, A, "x")
+        assert(not ok and string.find(err, "Usage: self:SetCreatureID%(creatureID%)"), err)
+        A:SetCreatureID(-5); A:SetAttacking(true); A:SetMoving(nil)
+        -- The highlight's two reasons.
+        assert(A:IsHighlighted() == false)
+        A:SetHighlight("target", true)
+        A:SetHighlight("mouseover", true)
+        A:SetHighlight("target", false)
+        assert(A:IsHighlighted("mouseover") and not A:IsHighlighted("target") and A:IsHighlighted())
+        ok, err = pcall(A.SetHighlight, A, "focus", true)
+        assert(not ok and string.find(err, 'self:SetHighlight%("target" or "mouseover", highlighted%)'), err)
+        -- The name: bytes, NaN reads 1, empty text clears.
+        assert(A:GetNameText() == nil)
+        A:SetNameText("Steed", 0.5, 2, 0/0)
+        local text, r, g, b = A:GetNameText()
+        assert(text == "Steed" and r == 128 / 255 and g == 1 and b == 1, tostring(r))
+        A:SetNameText("Plain")
+        text, r = A:GetNameText()
+        assert(text == "Plain" and r == 1)
+        A:SetNameText("")
+        assert(A:GetNameText() == nil)
+        ok, err = pcall(A.SetNameText, A, "x", 1, "y", 1)
+        assert(not ok and string.find(err, "Usage: self:SetNameText"), err)
+        -- The circle and the reticle.
+        assert(A:GetSelectionCircle() == nil)
+        A:SetSelectionCircle(1, 0, 0)
+        local cr, cg, cb, ca = A:GetSelectionCircle()
+        assert(cr == 1 and cg == 0 and cb == 0 and ca == 1)
+        A:ClearSelectionCircle()
+        assert(A:GetSelectionCircle() == nil)
+        A:SetGroundReticle(0)
+        local radius, valid = A:GetGroundReticle()
+        assert(math.abs(radius - 1.3888889) < 1e-6 and valid == true)
+        A:SetGroundReticle(3, false)
+        radius, valid = A:GetGroundReticle()
+        assert(radius == 3 and valid == false)
+        ok, err = pcall(A.SetGroundReticle, A, -1)
+        assert(not ok and string.find(err, "Usage: self:SetGroundReticle"), err)
+        A:ClearGroundReticle()
+        assert(A:GetGroundReticle() == nil)
+        -- A file's mount scale is 1; the rider must be an actor.
+        assert(A:CalculateMountScale(A) == 1)
+        ok, err = pcall(A.CalculateMountScale, A, {})
+        assert(not ok and string.find(err, "CalculateMountScale%(rider%)"), err)
+    "#,
+        )
+        .unwrap();
+    script.tick(0.1);
+    let scenes = script.model_scenes();
+    assert!(
+        scenes[0].1.actors[0].highlight,
+        "the mouseover reason is set"
+    );
+}
