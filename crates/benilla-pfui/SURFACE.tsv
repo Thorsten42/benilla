@@ -1172,8 +1172,8 @@ enum	Enum.Vocalerrorsounds	sound/VocalError.cpp	built
 method	-:AddAuraVisual	model/SceneActor.cpp	D10
 method	-:After	model/Scene.cpp	built
 method	-:ApplySpellVisualKit	model/SceneActor.cpp	D10
-method	-:AttachToActor	model/SceneActor.cpp	D10
-method	-:AttachToMount	model/SceneActor.cpp	D10
+method	-:AttachToActor	model/SceneActor.cpp	built
+method	-:AttachToMount	model/SceneActor.cpp	built
 method	-:CalculateMountScale	model/SceneActor.cpp	built
 method	-:Clear	frame/Cooldown.cpp	built
 method	-:ClearFog	model/Scene.cpp	built
@@ -1189,8 +1189,8 @@ method	-:ClearWorldTimeOfDay	model/Scene.cpp	built
 method	-:CreateActor	model/Scene.cpp	built
 method	-:CreateAnimation	animation/Group.cpp	built
 method	-:CreateControlPoint	animation/Path.cpp	built
-method	-:DetachFromActor	model/SceneActor.cpp	D10
-method	-:DetachFromMount	model/SceneActor.cpp	D10
+method	-:DetachFromActor	model/SceneActor.cpp	built
+method	-:DetachFromMount	model/SceneActor.cpp	built
 method	-:Dress	model/SceneActor.cpp	built
 method	-:DressPlayerSlot	model/SceneActor.cpp	built
 method	-:FadeOut	model/SceneActor.cpp	built
@@ -1206,7 +1206,7 @@ method	-:GetAnimationBlendOperation	model/SceneActor.cpp	built
 method	-:GetAnimationSpeedMultiplier	animation/Group.cpp	built
 method	-:GetAnimationVariation	model/SceneActor.cpp	built
 method	-:GetAnimations	animation/Group.cpp	built
-method	-:GetAttachmentPosition	model/SceneActor.cpp	D10
+method	-:GetAttachmentPosition	model/SceneActor.cpp	built
 method	-:GetAutoDress	model/SceneActor.cpp	built
 method	-:GetCameraFarClip	model/Scene.cpp	built
 method	-:GetCameraFieldOfView	model/Scene.cpp	built
@@ -1271,7 +1271,7 @@ method	-:GetModelUnitGUID	model/SceneActor.cpp	built
 method	-:GetMoveMarker	model/Scene.cpp	built
 method	-:GetMovementSpeed	model/SceneActor.cpp	D10
 method	-:GetName	animation/Anim.cpp	built
-method	-:GetNamePosition	model/SceneActor.cpp	D10
+method	-:GetNamePosition	model/SceneActor.cpp	built
 method	-:GetNameText	model/SceneActor.cpp	built
 method	-:GetNumActors	model/Scene.cpp	built
 method	-:GetObeyHideInTransmogFlag	model/SceneActor.cpp	built
@@ -1320,7 +1320,7 @@ method	-:IsDelaying	animation/Anim.cpp	built
 method	-:IsDone	animation/Anim.cpp	built
 method	-:IsFadingOut	model/SceneActor.cpp	built
 method	-:IsFalling	model/SceneActor.cpp	D10
-method	-:IsGeoReady	model/SceneActor.cpp	D10
+method	-:IsGeoReady	model/SceneActor.cpp	built
 method	-:IsHighlighted	model/SceneActor.cpp	built
 method	-:IsLightVisible	model/Scene.cpp	built
 method	-:IsLoaded	model/SceneActor.cpp	built

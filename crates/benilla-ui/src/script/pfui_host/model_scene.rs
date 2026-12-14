@@ -132,6 +132,9 @@ pub struct ActorView {
     /// `SetHighlight`: a reason is set, so the model adds the scene's ambient (the world's
     /// highlight emissive).
     pub highlight: bool,
+    /// The actor it hangs on (`AttachToMount`, `AttachToActor`) and the attachment id; its
+    /// placement is then relative to that point.
+    pub seat: Option<(u32, u32)>,
 }
 
 /// One shown scene's camera, light, fog and actors, as its paint draws them (`Scene::Paint`).
@@ -178,6 +181,29 @@ pub struct GameObjectModelQuery(pub u32);
 
 impl LiveQuery for GameObjectModelQuery {
     type Answer = Option<String>;
+}
+
+/// An actor's attachment point as the scene last drew it (`CM2Model::GetAttachmentPosition`), in
+/// scene units; `None` while the actor or a parent it hangs on is not drawn, or for an id its model
+/// lacks.
+pub struct ActorPointQuery {
+    pub scene: FrameHandle,
+    pub actor: u32,
+    pub attachment: u32,
+}
+
+impl LiveQuery for ActorPointQuery {
+    type Answer = Option<[f32; 3]>;
+}
+
+/// Whether the scene has built the actor's model with everything it shows (`IsGeoReady`).
+pub struct ActorReadyQuery {
+    pub scene: FrameHandle,
+    pub actor: u32,
+}
+
+impl LiveQuery for ActorReadyQuery {
+    type Answer = bool;
 }
 
 /// The display a unit's model shows, by GUID; `None` for a unit the client holds no object for.
@@ -260,6 +286,10 @@ fn actor_view(t: &Table) -> mlua::Result<ActorView> {
         sequence: t.get("sequence")?,
         play_ms: t.get("playMs")?,
         highlight: t.get::<Option<bool>>("highlight")?.unwrap_or(false),
+        seat: match t.get::<Option<u32>>("seatActor")? {
+            Some(parent) => Some((parent, t.get("seatAttachment")?)),
+            None => None,
+        },
     })
 }
 
@@ -443,6 +473,40 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
         "raceDisplay",
         lua.create_function(|lua, (race, sex): (u8, u8)| {
             Ok(ask(lua, &RaceDisplayQuery { race, sex }).flatten())
+        })?,
+    )?;
+    // attachmentPoint(frame, actor, id) -> x, y, z of the point as last drawn, or nothing.
+    host.set(
+        "attachmentPoint",
+        lua.create_function(|lua, (frame, actor, attachment): (Table, u32, u32)| {
+            let scene = frame_handle_of(lua, &frame)?;
+            Ok(
+                match ask(
+                    lua,
+                    &ActorPointQuery {
+                        scene,
+                        actor,
+                        attachment,
+                    },
+                )
+                .flatten()
+                {
+                    Some([x, y, z]) => mlua::MultiValue::from_vec(vec![
+                        Value::Number(f64::from(x)),
+                        Value::Number(f64::from(y)),
+                        Value::Number(f64::from(z)),
+                    ]),
+                    None => mlua::MultiValue::new(),
+                },
+            )
+        })?,
+    )?;
+    // geoReady(frame, actor) -> whether the scene has built the actor's model.
+    host.set(
+        "geoReady",
+        lua.create_function(|lua, (frame, actor): (Table, u32)| {
+            let scene = frame_handle_of(lua, &frame)?;
+            Ok(ask(lua, &ActorReadyQuery { scene, actor }).unwrap_or(false))
         })?,
     )?;
     // unitDisplay(guid) -> the display the unit shows, or nil.

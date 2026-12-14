@@ -606,6 +606,11 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // reads through the host; only the glue's create stage writes them.
     #[cfg(feature = "pfui")]
     "::entities::CharCreate",
+    // The scene booths, whose built actors and attachment points a scene actor's
+    // `GetAttachmentPosition` and `IsGeoReady` read through the host; only the scene sync writes
+    // them, after the VM's paint.
+    #[cfg(feature = "pfui")]
+    "::portrait::panes::scenes::SceneBooths",
     // What a due arrival's catch-up resolves its mover against (`0x618bb0` → `0x616cb0` →
     // `0x634040`): the collision world's trees and scale, the traces it skips, the terrain's
     // residency gate (`0x634154`) and the liquid index a water-walker's plane is read from
