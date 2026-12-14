@@ -58,6 +58,8 @@ mod drain;
 pub(crate) use drain::PortraitMarks;
 mod dressup;
 pub(crate) use dressup::{DressUpBake, DressUpLook, DressUpPreview};
+#[cfg(feature = "pfui")]
+pub(crate) use panes::scenes::SceneOutfits;
 mod glue_booth;
 /// A model file's own authored lights, folded as the reference's gather does (`0x718960`).
 pub(crate) use glue_booth::{scene_rig, SceneRig};
@@ -895,6 +897,7 @@ impl Plugin for PortraitPlugin {
         app.init_resource::<SceneRequests>()
             .init_resource::<crate::pfui::model_scene::SceneFeed>()
             .init_resource::<panes::scenes::SceneBooths>()
+            .init_resource::<panes::scenes::SceneOutfits>()
             .add_systems(
                 Update,
                 (

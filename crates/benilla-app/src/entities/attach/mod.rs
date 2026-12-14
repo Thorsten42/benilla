@@ -35,6 +35,8 @@ use dress::{spawn_group, PartDress};
 pub(super) use merge::MergedFormsCache;
 mod preview;
 pub(super) use preview::build_dressup_preview;
+#[cfg(feature = "pfui")]
+pub(super) use preview::build_scene_outfits;
 pub(crate) use preview::equip_slot;
 /// tortoise: how long a player's body waits for its equipment to settle before it is built with
 /// the armour known so far, seconds (see the gate in [`attach_entity_visuals`]).
