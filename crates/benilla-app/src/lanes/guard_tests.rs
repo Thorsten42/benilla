@@ -602,6 +602,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     "::sound::script_sounds::ScriptSounds",
     #[cfg(feature = "pfui")]
     "::sound::vocal::VocalUiSounds",
+    // The create screen's race bodies, which a scene actor's `SetModelByCharacterAppearance`
+    // reads through the host; only the glue's create stage writes them.
+    #[cfg(feature = "pfui")]
+    "::entities::CharCreate",
     // What a due arrival's catch-up resolves its mover against (`0x618bb0` → `0x616cb0` →
     // `0x634040`): the collision world's trees and scale, the traces it skips, the terrain's
     // residency gate (`0x634154`) and the liquid index a water-walker's plane is read from

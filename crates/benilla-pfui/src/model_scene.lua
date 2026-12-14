@@ -109,7 +109,8 @@ local function newActor(frame, name)
     playAnimationSounds = false, shadowShown = false, highlightBits = 0, nameText = '',
     nameColor = { 255, 255, 255 }, selectionShown = false, selection = { 0, 0, 0, 0 },
     reticleShown = false, reticleRadius = 0, reticleValid = true, useTransmogSkin = false,
-    useTransmogChoices = false, obeyHideInTransmogFlag = false,
+    useTransmogChoices = false, obeyHideInTransmogFlag = false, worn = {}, looks = {},
+    pendingTryOns = {}, sheatheCategory = {}, rangedDrawn = false,
   })
 end
 
@@ -191,14 +192,16 @@ local function release(actor)
   a.model, a.loaded, a.facts, a.sequence = nil, false, nil, nil
   a.paused, a.globalPaused = false, false
   a.displayScale, a.gameObjectAnim = 1, -1
+  a.body, a.dressed, a.worn, a.looks, a.pendingTryOns, a.unitGuid = nil, false, {}, {}, {}, nil
 end
 
 -- `Actor::SetModel`: OnModelLoaded inside the call for a model already loaded, then
 -- OnModelLoading.
-local function setModel(actor, model, displayScale)
+local function setModel(actor, model, displayScale, prepare)
   release(actor)
   S[actor].model = model
   S[actor].displayScale = displayScale or 1
+  if prepare then prepare(S[actor]) end
   playAnimation(actor)
   finishLoad(actor)
   SO.run(actor, 'onmodelloading', 0)
@@ -229,9 +232,12 @@ end
 
 -- `Actor::Update`: the load polled, the paused play head held, a finished animation played again
 -- before OnAnimFinished, the fade's end, then OnUpdate.
+local settleOutfit
+
 local function updateActor(actor, elapsed, sceneMs)
   local a = S[actor]
   if a.model and not a.loaded then finishLoad(actor) end
+  if a.body or a.pendingTryOns[1] then settleOutfit(actor) end
   if a.model and a.loaded and a.sequence and not (a.paused or a.globalPaused) then
     a.playMs = a.playMs + sceneMs * a.animSpeed
     local length = a.facts.sequences[a.sequence].ms
@@ -249,17 +255,21 @@ local function updateActor(actor, elapsed, sceneMs)
 end
 
 -- The actor as the scene's paint places it (`Actor::Place`).
+local outfitView
+
 local function actorView(actor)
   local a = S[actor]
   local m = a.model
   local view = {
     id = a.id, kind = m.kind, path = m.path, display = m.display, guid = m.guid,
+    outfit = outfitView(a),
     position = { a.position[1] * a.scale, a.position[2] * a.scale, a.position[3] * a.scale },
     yaw = a.yaw, pitch = a.pitch, roll = a.roll, scale = a.scale,
     origin = { 0, 0, 0 }, alpha = shownAlpha(actor), desaturation = a.desaturation,
     sequence = a.sequence and (a.sequence - 1) or nil, playMs = floor(a.playMs),
     highlight = a.highlightBits ~= 0,
   }
+  if view.outfit then view.kind = 'outfit' end
   if a.loaded then
     for i = 1, 3 do
       if a.useCenter[i] then view.origin[i] = a.origin[i] end
@@ -337,11 +347,11 @@ function A:SetModelByPath(path)
   return true
 end
 
+local dressAsUnit
 local USAGE_UNIT = 'Usage: local success = self:SetModelByUnit(unit [, sheatheWeapons, autoDress, '
   .. 'hideWeapons, usePlayerNativeForm, holdBowString, customRaceID])'
--- A copy of the unit with what it wears; a unit the client holds no model for leaves the old one.
--- Deviation: the copy is drawn as the unit looks; autoDress off and hideWeapons are stored, not
--- drawn.
+-- A copy of the unit with what it wears (`dressAsUnit`); a unit the client holds no model for
+-- leaves the old one. A creature's copy shows the unit as it looks, its weapons included.
 function A:SetModelByUnit(unit, sheathe, autoDress, hideWeapons)
   local a = state(self)
   if not a then return end
@@ -350,12 +360,7 @@ function A:SetModelByUnit(unit, sheathe, autoDress, hideWeapons)
   a.autoDress = autoDress == nil or autoDress ~= false
   a.hideWeapons = hideWeapons and true or false
   local guid = UnitGUID(tostring(unit))
-  local display = guid and host.unitDisplay(guid)
-  local path, scale
-  if display then path, scale = host.display(display) end
-  if not path then return false end
-  setModel(self, { kind = 'unit', guid = guid, facts = path, path = '' }, scale)
-  return true
+  return dressAsUnit(self, guid)
 end
 
 function A:SetModelByUnitCreatureDisplayID(unit)
@@ -900,6 +905,432 @@ end
 function A:IsShadowShown()
   local a = state(self)
   if a then return a.shadowShown end
+end
+---------------------------------------------------------------------------------------------------
+-- Dressing (`model/Outfit.cpp`, `model/TryOn.cpp`)
+---------------------------------------------------------------------------------------------------
+
+-- The worn list is by inventory slot (1..19): `{ item, enchant }`; `looks` the drawn piece of each,
+-- `{ item, display, invType }`, resolved off the item's record. A unit copy draws as the unit
+-- until a verb changes what it wears; then, and for a `SetModelByCharacterAppearance` body, the
+-- outfit is assembled as the dressing room's look.
+-- Deviation: weapons are drawn in the hands, as the dressing room shows them: the sheathe state,
+-- the sheathe categories and a sheathed ranged weapon's sheath point are kept, not drawn, and a
+-- ranged weapon shows only while ranged-drawn (`SetSheatheState(2)`); item enchant glows are not
+-- drawn on a dressed actor.
+local ARMOR_SLOT_OF = { [1] = 1, [3] = 3, [4] = 4, [5] = 5, [20] = 5, [6] = 6, [7] = 7, [8] = 8,
+  [9] = 9, [10] = 10, [16] = 15, [19] = 19 }
+local ARMOR_SLOTS = { [1] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true,
+  [8] = true, [9] = true, [10] = true, [15] = true, [19] = true }
+local RANGED_TYPES = { [15] = true, [25] = true, [26] = true }
+local OFF_HAND_TYPES = { [14] = true, [22] = true, [23] = true }
+local MAIN_HAND_TYPES = { [13] = true, [17] = true, [21] = true }
+local INVTYPE_AMMO = 24
+local TRY_ON_SUCCESS, TRY_ON_NOT_EQUIPPABLE, TRY_ON_PENDING = 0, 2, 3
+local NAMED_HANDS = { mainhandslot = 16, secondaryhandslot = 17 }
+
+-- `Actor::Dresses`: a character body (a player's copy or an appearance).
+local function dresses(a) return a.body ~= nil end
+
+-- The outfit the renderer assembles; nil while the actor shows the unit's own look.
+function outfitView(a)
+  if not a.body or not a.dressed then return nil end
+  local b = a.body
+  local o = { display = b.display, race = b.race, sex = b.sex, skin = b.skin, face = b.face,
+    hairStyle = b.hairStyle, hairColor = b.hairColor, facialHair = b.facialHair }
+  for slot = 1, 19 do
+    local l = a.looks[slot]
+    local held = slot >= 16
+    if l and l.display > 0 and not (held and a.hideWeapons) and not (slot == 18 and not a.rangedDrawn) then
+      o[slot] = { l.display, l.invType }
+    end
+  end
+  return o
+end
+
+-- A worn piece's look, off its record once cached.
+local function resolveLook(a, slot)
+  local w = a.worn[slot]
+  if not w or w[1] == 0 then return end
+  local l = a.looks[slot]
+  if l and l.item == w[1] then return end
+  local display, invType = host.itemLook(w[1])
+  if display == 'pending' then return end
+  a.looks[slot] = { item = w[1], display = display or 0, invType = invType or 0 }
+end
+
+local function notEquippable()
+  host.uiError(type(ERR_NOT_EQUIPPABLE) == 'string' and ERR_NOT_EQUIPPABLE
+    or "You can't equip that item.")
+end
+
+local function clearSlot(a, slot)
+  a.worn[slot], a.looks[slot] = nil, nil
+end
+
+-- `0x504bc0(main, off, dualWield)`: a one-hand main hand holds a shield or holdable beside it,
+-- and a one-hand off hand under dual wield.
+local function handsCoexist(main, off, dual)
+  return (main == 13 or main == 21) and (off == 14 or off == 23 or (dual and (off == 13 or off == 22)))
+end
+
+-- An actor without a unit may always dual wield; a unit copy only as the player who can.
+local function canDualWield(a)
+  if not a.unitGuid then return true end
+  return a.body and a.body.me and CanDualWield ~= nil and CanDualWield() and true or false
+end
+
+-- `TryOnReason`: what the actor can show of an item of this type.
+local function tryOnReason(a, invType)
+  if not a.model or a.model.kind == 'path' then return TRY_ON_NOT_EQUIPPABLE end
+  if invType == INVTYPE_AMMO then return TRY_ON_SUCCESS end
+  if ARMOR_SLOT_OF[invType] then
+    return dresses(a) and TRY_ON_SUCCESS or TRY_ON_NOT_EQUIPPABLE
+  end
+  if RANGED_TYPES[invType] or OFF_HAND_TYPES[invType] or MAIN_HAND_TYPES[invType] then
+    return TRY_ON_SUCCESS
+  end
+  return TRY_ON_NOT_EQUIPPABLE
+end
+
+-- `PutOn`: the piece in its slot; a held piece in the named hand, else by its type, the other
+-- hand emptied when both cannot be held.
+local function putOn(a, item, enchant, hand, display, invType)
+  if invType == INVTYPE_AMMO then
+    a.ammoDisplay = display
+    return
+  end
+  local slot = RANGED_TYPES[invType] and 18 or ARMOR_SLOT_OF[invType]
+  if not slot then
+    if hand then
+      slot = hand
+    elseif invType == 13 then
+      local main = a.looks[16]
+      slot = (main and (main.invType == 13 or main.invType == 21) and canDualWield(a)) and 17 or 16
+    elseif OFF_HAND_TYPES[invType] then
+      slot = 17
+    else
+      slot = 16
+    end
+    local other = slot == 16 and 17 or 16
+    local o = a.looks[other]
+    if o then
+      local main, off = invType, o.invType
+      if slot == 17 then main, off = o.invType, invType end
+      if not handsCoexist(main, off, canDualWield(a)) then clearSlot(a, other) end
+    end
+  end
+  a.worn[slot] = { item, enchant }
+  a.looks[slot] = { item = item, display = display, invType = invType }
+  a.dressed = true
+end
+
+-- `TryOnItem`: the record read (a pending one queued, 3), the gate, then the piece on now, or
+-- once the model has loaded.
+-- Deviation: a recipe is tried on as itself, not as the item it makes.
+local function tryOnItem(actor, item, enchant, hand, quiet)
+  local a = S[actor]
+  if not a.model then
+    if not quiet then notEquippable() end
+    return TRY_ON_NOT_EQUIPPABLE
+  end
+  local display, invType = host.itemLook(item)
+  if display == 'pending' then
+    tinsert(a.pendingTryOns, { item = item, enchant = enchant, hand = hand, quiet = quiet })
+    return TRY_ON_PENDING
+  end
+  local reason = display and tryOnReason(a, invType) or TRY_ON_NOT_EQUIPPABLE
+  if reason ~= TRY_ON_SUCCESS then
+    if not quiet then notEquippable() end
+    return reason
+  end
+  if not a.loaded then
+    tinsert(a.pendingTryOns, { item = item, enchant = enchant, hand = hand, quiet = quiet })
+  else
+    putOn(a, item, enchant, hand, display, invType)
+  end
+  return TRY_ON_SUCCESS
+end
+
+-- The looks still to resolve and the try-ons that waited on a record or the load.
+function settleOutfit(actor)
+  local a = S[actor]
+  for slot = 1, 19 do resolveLook(a, slot) end
+  if a.pendingTryOns[1] and a.loaded then
+    local queue = a.pendingTryOns
+    a.pendingTryOns = {}
+    for _, t in ipairs(queue) do tryOnItem(actor, t.item, t.enchant, t.hand, true) end
+  end
+end
+
+local function undress(a, weapons)
+  for slot = 1, 19 do
+    if weapons or slot < 16 or slot == 19 then clearSlot(a, slot) end
+  end
+  if weapons then a.rangedDrawn = false end
+  a.dressed = true
+end
+
+-- A unit copy (`SetUnitModel`): a player's copy dresses as the unit, its appearance and visible
+-- items; with autoDress off it is undressed; a creature's copy shows the unit as it looks.
+function dressAsUnit(actor, guid)
+  local look = guid and host.unitLook(guid)
+  local path, scale
+  if look then path, scale = host.display(look.display) end
+  if not path then return false end
+  setModel(actor, { kind = 'unit', guid = guid, facts = path, path = '' }, scale, function(a)
+    a.unitGuid = guid
+    if not look.player then return end
+    a.body = { display = look.display, race = look.race, sex = look.sex, skin = look.skin,
+      face = look.face, hairStyle = look.hairStyle, hairColor = look.hairColor,
+      facialHair = look.facialHair, me = look.me }
+    for slot = 1, 19 do
+      local w = look.worn[slot]
+      if w and w[1] ~= 0 then a.worn[slot] = { w[1], w[2] } end
+    end
+    if not a.autoDress then undress(a, true) end
+    a.dressed = not a.autoDress or a.hideWeapons
+  end)
+  return true
+end
+
+local function itemFromLink(link)
+  local _, _, id, enchant = string.find(link, 'item:(%d+):?(%d*)')
+  if id then return tonumber(id), tonumber(enchant) or 0 end
+end
+
+-- An item the player carries, by name: worn, then the bags.
+local function itemByName(name)
+  local function match(link)
+    if not link then return end
+    local _, _, linked = string.find(link, '%[(.-)%]')
+    if linked and strlower(linked) == strlower(name) then return (itemFromLink(link)) end
+  end
+  for slot = 1, 19 do
+    local id = match(GetInventoryItemLink('player', slot))
+    if id then return id end
+  end
+  for bag = 0, 4 do
+    for slot = 1, GetContainerNumSlots(bag) do
+      local id = match(GetContainerItemLink(bag, slot))
+      if id then return id end
+    end
+  end
+end
+
+-- Deviation: an enchant link ("enchant:") tries on nothing (the item its trade spell makes is
+-- not resolved); it reads as not equippable.
+function A:TryOn(link, hand, enchant)
+  if not state(self) then return end
+  local item, ench = 0, 0
+  if type(link) == 'number' then
+    item = truncate(link)
+  elseif type(link) == 'string' and not string.find(link, 'enchant:', 1, true) then
+    local id, e = itemFromLink(link)
+    if id then
+      item, ench = id, e
+    elseif tonumber(link) then
+      item = truncate(tonumber(link))
+    else
+      item = itemByName(link) or 0
+    end
+  end
+  hand = type(hand) == 'string' and NAMED_HANDS[strlower(hand)] or nil
+  if type(enchant) == 'number' then ench = truncate(enchant) end
+  if item <= 0 then
+    notEquippable()
+    return TRY_ON_NOT_EQUIPPABLE
+  end
+  return tryOnItem(self, item, ench, hand, false)
+end
+
+function A:SetItemTransmogInfo(info, slots)
+  if not state(self) then return end
+  if type(info) ~= 'table' then
+    fail(2, 'SetItemTransmogInfo', 'Usage: local result = self:SetItemTransmogInfo(transmogInfo [, '
+      .. 'inventorySlots, ignoreChildItems])')
+  end
+  local item = tonumber(info.appearanceID) or 0
+  local enchant = tonumber(info.illusionID) or 0
+  item = item > 0 and truncate(item) or 0
+  enchant = enchant > 0 and truncate(enchant) or 0
+  local hand = (slots == 16 or slots == 17) and slots or nil
+  if item == 0 then return TRY_ON_NOT_EQUIPPABLE end
+  local reason = tryOnItem(self, item, enchant, hand, true)
+  if reason == TRY_ON_SUCCESS or reason == TRY_ON_PENDING then return 0 end
+  return TRY_ON_NOT_EQUIPPABLE
+end
+
+-- An `ItemTransmogInfoMixin` object as the DLL builds one: the mixin's keys copied, no
+-- metatable.
+local function transmogInfo(item, enchant, secondary)
+  local mixin = rawget(_G, 'ItemTransmogInfoMixin')
+  if type(mixin) ~= 'table' then
+    error('unable to find mixin or metatable (ItemTransmogInfoMixin)', 0)
+  end
+  local t = {}
+  for k, v in pairs(mixin) do t[k] = v end
+  t.appearanceID, t.secondaryAppearanceID, t.illusionID = item, secondary or 0, enchant
+  return t
+end
+
+function A:GetItemTransmogInfo(slot)
+  local a = state(self)
+  if not a then return end
+  slot = integer(slot, 2, 'GetItemTransmogInfo',
+    'Usage: local itemTransmogInfo = self:GetItemTransmogInfo(inventorySlots)')
+  if not a.model or slot < 1 or slot > 19 then return end
+  local w = a.worn[slot]
+  if not w or (w[1] == 0 and w[2] == 0) then return end
+  return transmogInfo(w[1], w[2])
+end
+
+function A:GetItemTransmogInfoList()
+  local a = state(self)
+  if not a then return end
+  local list = {}
+  for slot = 1, 19 do
+    local w = a.worn[slot] or { 0, 0 }
+    list[slot] = transmogInfo(w[1], w[2], (slot == 16 and w[1] ~= 0) and -1 or 0)
+  end
+  return list
+end
+
+function A:Undress(weapons)
+  local a = state(self)
+  if not a or not a.model then return end
+  undress(a, weapons == nil or (weapons and true or false))
+end
+
+function A:UndressSlot(slot)
+  local a = state(self)
+  if not a then return end
+  numbers('UndressSlot', 'Usage: self:UndressSlot(inventorySlots)', 2, slot)
+  slot = truncate(tonumber(slot))
+  if slot == 18 or not a.model or not dresses(a) or slot < 1 or slot > 19 then return end
+  clearSlot(a, slot)
+  a.dressed = true
+end
+
+-- A unit copy dressed again as its unit; another player's loses hideWeapons.
+function A:Dress()
+  local a = state(self)
+  if not a or not a.unitGuid then return end
+  local guid, keep = a.unitGuid, a.autoDress
+  if not (a.body and a.body.me) then a.hideWeapons = false end
+  a.autoDress = true
+  dressAsUnit(self, guid)
+  a.autoDress = keep
+end
+
+-- The player's own piece of one slot, on the player's copy.
+function A:DressPlayerSlot(slot)
+  local a = state(self)
+  if not a then return end
+  numbers('DressPlayerSlot', 'Usage: self:DressPlayerSlot(invSlot)', 2, slot)
+  slot = truncate(tonumber(slot))
+  if not (a.body and a.body.me) or slot == 18 or slot < 1 or slot > 19 then return end
+  local look = host.unitLook(a.unitGuid)
+  local w = look and look.worn[slot]
+  if w and w[1] ~= 0 then
+    a.worn[slot] = { w[1], w[2] }
+  else
+    clearSlot(a, slot)
+  end
+  a.dressed = true
+end
+
+-- Armor slots show on a character body.
+local function slotAllowed(method, usage)
+  return function(actor, slot)
+    local a = state(actor)
+    if not a then return end
+    numbers(method, usage, 2, slot)
+    slot = truncate(tonumber(slot))
+    return a.model ~= nil and ARMOR_SLOTS[slot] == true and dresses(a)
+  end
+end
+A.IsSlotAllowed = slotAllowed('IsSlotAllowed', 'Usage: local allowed = self:IsSlotAllowed(inventorySlots)')
+A.IsSlotVisible = slotAllowed('IsSlotVisible', 'Usage: local visible = self:IsSlotVisible(inventorySlots)')
+
+-- A race's body with these appearance bytes, wearing nothing.
+function A:SetModelByCharacterAppearance(appearance)
+  if not state(self) then return end
+  if type(appearance) ~= 'table' then
+    fail(2, 'SetModelByCharacterAppearance',
+      'Usage: local success = self:SetModelByCharacterAppearance(appearance)')
+  end
+  local function field(name)
+    local v = tonumber(appearance[name]) or 0
+    return v > 0 and truncate(v) or 0
+  end
+  local race, sex = field('raceID'), field('sex')
+  local display = sex <= 1 and host.raceDisplay(race, sex)
+  local path, scale
+  if display then path, scale = host.display(display) end
+  if not path then return false end
+  setModel(self, { kind = 'outfit', display = display, facts = path, path = path }, scale, function(a)
+    a.body = { display = display, race = race, sex = sex, skin = field('skin'), face = field('face'),
+      hairStyle = field('hairStyle'), hairColor = field('hairColor'),
+      facialHair = field('facialHair') }
+    a.dressed = true
+  end)
+  return true
+end
+
+function A:SetSheathed(sheathed, hidden)
+  local a = state(self)
+  if not a then return end
+  a.sheathed = bool(sheathed, 2, 'SetSheathed', 'Usage: self:SetSheathed(sheathed [, hidden])')
+  a.hideWeapons = hidden ~= nil and (hidden and true or false) or false
+  a.rangedDrawn = false
+  if a.body and a.hideWeapons then a.dressed = true end
+end
+function A:GetSheathed()
+  local a = state(self)
+  if a then return a.sheathed end
+end
+-- 2 draws the ranged weapon; 1 sheathes, anything else draws the melee pair.
+function A:SetSheatheState(sheatheState)
+  local a = state(self)
+  if not a then return end
+  numbers('SetSheatheState', 'Usage: self:SetSheatheState(state)', 2, sheatheState)
+  local v = truncate(tonumber(sheatheState))
+  if v == 2 then
+    a.sheathed, a.rangedDrawn = false, true
+  else
+    a.sheathed, a.rangedDrawn = v ~= 1, false
+  end
+  if a.body and a.worn[18] then a.dressed = true end
+end
+function A:SetSheathedCategory(slots, category)
+  local a = state(self)
+  if not a then return end
+  local usage = 'Usage: self:SetSheathedCategory(inventorySlots, category)'
+  numbers('SetSheathedCategory', usage, 2, slots, category)
+  local c = truncate(tonumber(category))
+  if c ~= tonumber(category) or c < 0 or c > 3 then fail(3, 'SetSheathedCategory', usage) end
+  slots = truncate(tonumber(slots))
+  if slots == 16 or slots == 17 then a.sheatheCategory[slots] = c end
+end
+
+-- A held piece by its display: main hand, off hand or ranged; display 0 empties the slot.
+-- Deviation: drawn on a character body only.
+function A:SetHeldItem(slot, display, _, _, invType)
+  local a = state(self)
+  if not a then return end
+  numbers('SetHeldItem', 'Usage: self:SetHeldItem(inventorySlot [, itemDisplayID, itemClass, '
+    .. 'itemSubclass, inventoryType, sheatheType])', 2, slot)
+  slot = truncate(tonumber(slot))
+  if slot < 16 or slot > 18 then return end
+  display = isNumber(display) and truncate(tonumber(display)) or 0
+  clearSlot(a, slot)
+  if display > 0 then
+    a.worn[slot] = { 0, 0 }
+    a.looks[slot] = { item = 0, display = display,
+      invType = isNumber(invType) and truncate(tonumber(invType)) or 0 }
+  end
+  a.dressed = true
 end
 SO.finish(Actor)
 
