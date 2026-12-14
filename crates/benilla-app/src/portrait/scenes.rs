@@ -981,6 +981,465 @@ pub(crate) fn compose_scenes(
     }
 }
 
+/// The world's selection circle, blob shadow and reticle textures.
+const CIRCLE_TEXTURE: &str = "mpq://textures/unitselecttexture.blp";
+const SHADOW_TEXTURE: &str = "mpq://textures/shadowblob.blp";
+const RETICLE_IN_RANGE: &str = "mpq://interface/spellshadow/spell-shadow-acceptable.blp";
+const RETICLE_OUT_OF_RANGE: &str = "mpq://interface/spellshadow/spell-shadow-unacceptable.blp";
+/// The reticle's half size for a radius of 0 (`0x004837B0`).
+const RETICLE_DEFAULT_RADIUS: f32 = 1.388_889;
+/// The shadow box's clamp, pre-scale (`MakeBlob`).
+const SHADOW_CLAMP: f32 = 5.0;
+
+/// What an actor shows at its feet and above its head, each a mesh under the booth root.
+#[derive(Default)]
+struct ActorMarks {
+    name: Option<(Entity, String, [u8; 3])>,
+    circle: Option<(Entity, Handle<StandardMaterial>)>,
+    reticle: Option<(Entity, bool)>,
+    shadow: Option<(Entity, Handle<StandardMaterial>)>,
+}
+
+/// The scenes' marks, the textures and meshes they share, and the name meshes by text.
+#[derive(Resource, Default)]
+pub(crate) struct SceneMarks {
+    actors: HashMap<(FrameHandle, u32), ActorMarks>,
+    quad: Option<Handle<Mesh>>,
+    textures: Option<[Handle<Image>; 4]>,
+    /// The blob texture as black at alpha `1 - texel` inside its disc, which over what is behind
+    /// it leaves what the world's multiply leaves.
+    shadow_image: Option<Handle<Image>>,
+    reticle_mats: Option<[Handle<StandardMaterial>; 2]>,
+    name_meshes: HashMap<String, Handle<Mesh>>,
+    name_mats: HashMap<[u8; 3], Handle<StandardMaterial>>,
+    /// The glyph sheet generation and the face the name meshes were laid out from.
+    baked: Option<(u64, Option<String>)>,
+}
+
+/// A unit quad in the booth's ground plane, `[-0.5, 0.5]` on X and Z; `uv` (0.5 − x, 0.5 − z), so
+/// `u` runs along the model's `y` and `v` along its `x`, as `DrawQuad` lays them.
+fn ground_quad() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let corners = [[-0.5f32, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        corners
+            .iter()
+            .map(|[x, z]| [*x, 0.0, *z])
+            .collect::<Vec<_>>(),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        corners
+            .iter()
+            .map(|[x, z]| [0.5 - x, 0.5 - z])
+            .collect::<Vec<_>>(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 4]);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    mesh
+}
+
+/// The blob as black at alpha `1 - gray` inside its alpha disc; `None` before it loads or for a
+/// format other than 8-bit RGBA.
+fn inverted_blob(blob: &Image) -> Option<Image> {
+    use bevy::render::render_resource::TextureFormat;
+    if !matches!(
+        blob.texture_descriptor.format,
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
+    ) {
+        return None;
+    }
+    let data = blob.data.as_ref()?;
+    let out: Vec<u8> = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [0, 0, 0, if p[3] > 0 { 255 - p[0] } else { 0 }])
+        .collect();
+    let size = blob.texture_descriptor.size;
+    Some(Image::new(
+        size,
+        bevy::render::render_resource::TextureDimension::D2,
+        out,
+        TextureFormat::Rgba8Unorm,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+fn mark_material(texture: Handle<Image>, color: Color, alpha_mode: AlphaMode) -> StandardMaterial {
+    StandardMaterial {
+        base_color: color,
+        base_color_texture: Some(texture),
+        unlit: true,
+        alpha_mode,
+        cull_mode: None,
+        fog_enabled: false,
+        ..default()
+    }
+}
+
+/// A colour's bytes as the frame's raw values, as the world's names and rings pass them.
+fn byte_color(c: [u8; 3], a: u8) -> Color {
+    Color::linear_rgba(
+        f32::from(c[0]) / 255.0,
+        f32::from(c[1]) / 255.0,
+        f32::from(c[2]) / 255.0,
+        f32::from(a) / 255.0,
+    )
+}
+
+/// The model's Stand box in WoW model axes, `(min, max)`, off the built model's clips.
+fn stand_box(
+    anims: &benilla_assets::ModelAnimations,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+) -> Option<([f32; 3], [f32; 3])> {
+    let stand = catalog.map_or(0, |c| anims.resolve(0, c).id);
+    let clip = anims.find(stand)?;
+    let a = benilla_assets::coords::bevy_to_wow(clip.bounds_min);
+    let b = benilla_assets::coords::bevy_to_wow(clip.bounds_max);
+    Some((
+        [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
+        [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])],
+    ))
+}
+
+/// The scene marks' render inputs.
+#[derive(SystemParam)]
+pub(crate) struct MarkRender<'w> {
+    asset_server: Res<'w, AssetServer>,
+    images: ResMut<'w, Assets<Image>>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    atlas: Option<ResMut<'w, crate::ui_text::UiFontAtlas>>,
+    font: Option<Res<'w, crate::nameplates::UnitNameFont>>,
+    shadows: Option<Res<'w, crate::blob_shadow::ShadowSettings>>,
+    anim_data: Option<Res<'w, crate::creature_anim::AnimData>>,
+}
+
+/// Each drawn scene's names, selection circles, ground reticles and blob shadows, as the paint
+/// draws them (`Actor::DrawName`, `DrawSelectionCircle`, `DrawGroundReticle`, `DrawShadow`).
+pub(crate) fn sync_scene_marks(
+    mut commands: Commands,
+    feed: Res<crate::pfui::model_scene::SceneFeed>,
+    state: Res<SceneBooths>,
+    booths: Res<Booths>,
+    mut marks: ResMut<SceneMarks>,
+    mut render: MarkRender,
+    anims: Query<&benilla_assets::ModelAnimations>,
+) {
+    let marks = &mut *marks;
+    let render = &mut render;
+    if marks.textures.is_none() {
+        let load = |p: &'static str| render.asset_server.load::<Image>(p);
+        marks.textures = Some([
+            load(CIRCLE_TEXTURE),
+            load(SHADOW_TEXTURE),
+            load(RETICLE_IN_RANGE),
+            load(RETICLE_OUT_OF_RANGE),
+        ]);
+        marks.quad = Some(render.meshes.add(ground_quad()));
+    }
+    let Some([circle_tex, blob_tex, in_range, out_of_range]) = marks.textures.clone() else {
+        return;
+    };
+    let quad = marks.quad.clone().unwrap_or_default();
+    if marks.shadow_image.is_none() {
+        let inverted = render.images.get(&blob_tex).and_then(inverted_blob);
+        if let Some(image) = inverted {
+            marks.shadow_image = Some(render.images.add(image));
+        }
+    }
+    let reticle_mats = marks
+        .reticle_mats
+        .get_or_insert_with(|| {
+            [in_range, out_of_range].map(|t| {
+                render
+                    .materials
+                    .add(mark_material(t, Color::WHITE, AlphaMode::Blend))
+            })
+        })
+        .clone();
+    // A glyph-sheet reset or a new name face moves the name meshes' UVs.
+    let font = render.font.as_deref().and_then(|f| f.0.clone());
+    let baked = render
+        .atlas
+        .as_deref()
+        .map(|a| (a.generation, font.clone()));
+    if marks.baked != baked {
+        marks.baked = baked;
+        marks.name_meshes.clear();
+        for m in marks.actors.values_mut() {
+            if let Some((e, ..)) = m.name.take() {
+                commands.entity(e).try_despawn();
+            }
+        }
+    }
+    let shadow_lod = render.shadows.as_deref().is_none_or(|s| s.lod == 1);
+    let catalog = render.anim_data.as_deref().map(|a| &a.0);
+
+    let mut seen: Vec<(FrameHandle, u32)> = Vec::new();
+    for (h, view) in &feed.rows {
+        if !state.drawn.contains(h) {
+            continue;
+        }
+        let (Some(scene), Some(booth)) = (
+            state.scenes.get(h),
+            state.scenes.get(h).and_then(|s| booths.0.get(&s.key)),
+        ) else {
+            continue;
+        };
+        let camera = scene_camera(view);
+        let eye = view.eye;
+        for actor in &view.actors {
+            let Some(stage) = scene.actors.get(&actor.id) else {
+                continue;
+            };
+            let key = (*h, actor.id);
+            seen.push(key);
+            let m = marks.actors.entry(key).or_default();
+            let built = stage.built.is_some();
+            let seated = actor.seat.is_some();
+            let spawn =
+                |commands: &mut Commands, bundle: (Mesh3d, MeshMaterial3d<StandardMaterial>)| {
+                    commands
+                        .spawn((
+                            bundle,
+                            Transform::IDENTITY,
+                            Visibility::Visible,
+                            booth.layer.clone(),
+                            ChildOf(scene.root),
+                        ))
+                        .id()
+                };
+            let place = |commands: &mut Commands, e: Entity, t: Transform| {
+                commands.entity(e).insert(t);
+            };
+            let box_of = stage
+                .seat
+                .is_none()
+                .then(|| anims.get(stage.model).ok())
+                .flatten()
+                .and_then(|a| stand_box(a, catalog));
+
+            // The name, in the world's unit name font, faced to the camera, `height_scale` by its
+            // height over the base it stands on (a seated actor's mount's).
+            let want_name = actor.name.as_ref().filter(|_| render.atlas.is_some());
+            match (want_name, &m.name) {
+                (Some(n), Some((_, text, color))) if *text == n.text && *color == n.color => {}
+                (want, _) => {
+                    if let Some((e, ..)) = m.name.take() {
+                        commands.entity(e).try_despawn();
+                    }
+                    if let (Some(n), Some(atlas)) = (want, render.atlas.as_deref_mut()) {
+                        let lines: Vec<String> = n.text.split('\n').map(str::to_owned).collect();
+                        let mesh = marks
+                            .name_meshes
+                            .entry(n.text.clone())
+                            .or_insert_with(|| {
+                                render.meshes.add(crate::nameplates::build_name_mesh(
+                                    atlas,
+                                    &lines,
+                                    font.as_deref(),
+                                ))
+                            })
+                            .clone();
+                        let image = atlas.image();
+                        let material = marks
+                            .name_mats
+                            .entry(n.color)
+                            .or_insert_with(|| {
+                                render.materials.add(mark_material(
+                                    image,
+                                    byte_color(n.color, 255),
+                                    AlphaMode::Blend,
+                                ))
+                            })
+                            .clone();
+                        let e = spawn(&mut commands, (Mesh3d(mesh), MeshMaterial3d(material)));
+                        m.name = Some((e, n.text.clone(), n.color));
+                    }
+                }
+            }
+            if let (Some((e, ..)), Some(n)) = (&m.name, &actor.name) {
+                let feet = actor
+                    .seat
+                    .and_then(|(p, _)| view.actors.iter().find(|a| a.id == p))
+                    .map_or(actor.base[2], |p| p.base[2]);
+                place(
+                    &mut commands,
+                    *e,
+                    Transform {
+                        translation: wow_to_bevy(n.at),
+                        rotation: camera.rotation,
+                        scale: Vec3::splat(crate::nameplates::height_scale(n.at[2] - feet)),
+                    },
+                );
+            }
+
+            // The selection circle (`DrawSelectionCircle`): the unit's ring radius off the Stand
+            // box times the scale, about the feet, turned by the heading from the eye.
+            let circle = actor.selection.filter(|_| built && !seated);
+            match (circle, &m.circle) {
+                (Some(_), Some(_)) => {}
+                (None, None) => {}
+                (want, _) => {
+                    if let Some((e, _)) = m.circle.take() {
+                        commands.entity(e).try_despawn();
+                    }
+                    if want.is_some() {
+                        let material = render.materials.add(mark_material(
+                            circle_tex.clone(),
+                            Color::WHITE,
+                            AlphaMode::Add,
+                        ));
+                        let e = spawn(
+                            &mut commands,
+                            (Mesh3d(quad.clone()), MeshMaterial3d(material.clone())),
+                        );
+                        m.circle = Some((e, material));
+                    }
+                }
+            }
+            if let (Some((e, material)), Some(c)) = (&m.circle, circle) {
+                let r = box_of.map_or(benilla_formats::DEGENERATE_RING_FOOTPRINT, |(lo, hi)| {
+                    let (dx, dy) = (hi[0] - lo[0], hi[1] - lo[1]);
+                    if dx == 0.0 && dy == 0.0 {
+                        benilla_formats::DEGENERATE_RING_FOOTPRINT
+                    } else {
+                        ((dx * dx + dy * dy).sqrt() * 0.5).sqrt()
+                    }
+                }) * actor.scale;
+                let p = actor.base;
+                let heading = (p[1] - eye[1]).atan2(p[0] - eye[0]);
+                if let Some(mat) = render.materials.get_mut(material) {
+                    let want = byte_color([c[0], c[1], c[2]], c[3]);
+                    if mat.base_color != want {
+                        mat.base_color = want;
+                    }
+                }
+                place(
+                    &mut commands,
+                    *e,
+                    Transform {
+                        translation: wow_to_bevy(p),
+                        rotation: Quat::from_axis_angle(Vec3::Y, heading),
+                        scale: Vec3::new(2.0 * r, 1.0, 2.0 * r),
+                    },
+                );
+            }
+
+            // The ground reticle (`DrawGroundReticle`): about the actor's position, unturned.
+            match (actor.reticle, &m.reticle) {
+                (Some((_, ok)), Some((_, was))) if ok == *was => {}
+                (want, _) => {
+                    if let Some((e, _)) = m.reticle.take() {
+                        commands.entity(e).try_despawn();
+                    }
+                    if let Some((_, ok)) = want {
+                        let material = reticle_mats[usize::from(!ok)].clone();
+                        let e = spawn(
+                            &mut commands,
+                            (Mesh3d(quad.clone()), MeshMaterial3d(material)),
+                        );
+                        m.reticle = Some((e, ok));
+                    }
+                }
+            }
+            if let (Some((e, _)), Some((radius, _))) = (&m.reticle, actor.reticle) {
+                let r = if radius != 0.0 {
+                    radius
+                } else {
+                    RETICLE_DEFAULT_RADIUS
+                };
+                place(
+                    &mut commands,
+                    *e,
+                    Transform {
+                        translation: wow_to_bevy(actor.position),
+                        rotation: Quat::IDENTITY,
+                        scale: Vec3::new(2.0 * r, 1.0, 2.0 * r),
+                    },
+                );
+            }
+
+            // The blob shadow (`MakeBlob`, `DrawQuad`): the Stand box clamped to ±5, scaled,
+            // turned by the yaw, flat at the base, in the model's alpha.
+            let blob = box_of
+                .filter(|(lo, hi)| {
+                    (hi[0] - lo[0]).abs() >= f32::EPSILON && (hi[1] - lo[1]).abs() >= f32::EPSILON
+                })
+                .filter(|_| actor.shadow && built && !seated && shadow_lod);
+            let blob = blob.zip(marks.shadow_image.clone());
+            match (&blob, &m.shadow) {
+                (Some(_), Some(_)) | (None, None) => {}
+                (want, _) => {
+                    if let Some((e, _)) = m.shadow.take() {
+                        commands.entity(e).try_despawn();
+                    }
+                    if let Some((_, image)) = want {
+                        let material = render.materials.add(mark_material(
+                            image.clone(),
+                            Color::BLACK,
+                            AlphaMode::Blend,
+                        ));
+                        let e = spawn(
+                            &mut commands,
+                            (Mesh3d(quad.clone()), MeshMaterial3d(material.clone())),
+                        );
+                        m.shadow = Some((e, material));
+                    }
+                }
+            }
+            if let (Some((e, material)), Some(((lo, hi), _))) = (&m.shadow, &blob) {
+                let c = |v: f32| v.clamp(-SHADOW_CLAMP, SHADOW_CLAMP);
+                let (x0, y0, x1, y1) = (c(lo[0]), c(lo[1]), c(hi[0]), c(hi[1]));
+                let s = actor.scale;
+                let rotation = Quat::from_axis_angle(Vec3::Y, actor.yaw);
+                let centre = wow_to_bevy([(x0 + x1) * 0.5 * s, (y0 + y1) * 0.5 * s, 0.0]);
+                if let Some(mat) = render.materials.get_mut(material) {
+                    let want = Color::linear_rgba(0.0, 0.0, 0.0, actor.alpha.clamp(0.0, 1.0));
+                    if mat.base_color != want {
+                        mat.base_color = want;
+                    }
+                }
+                place(
+                    &mut commands,
+                    *e,
+                    Transform {
+                        translation: wow_to_bevy(actor.base) + rotation * centre,
+                        rotation,
+                        scale: Vec3::new((y1 - y0) * s, 1.0, (x1 - x0) * s),
+                    },
+                );
+            }
+        }
+    }
+    // Marks of actors no longer drawn go.
+    marks.actors.retain(|key, m| {
+        if seen.contains(key) {
+            return true;
+        }
+        for e in [
+            m.name.as_ref().map(|n| n.0),
+            m.circle.as_ref().map(|c| c.0),
+            m.reticle.as_ref().map(|r| r.0),
+            m.shadow.as_ref().map(|s| s.0),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            commands.entity(e).try_despawn();
+        }
+        false
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,6 +1538,11 @@ mod tests {
             play_ms: 0,
             highlight: false,
             seat: None,
+            base: [0.0; 3],
+            name: None,
+            selection: None,
+            reticle: None,
+            shadow: false,
         };
         let t = actor_place(&a);
         assert_eq!(t.translation, wow_to_bevy([1.0, 2.0, 3.0]));

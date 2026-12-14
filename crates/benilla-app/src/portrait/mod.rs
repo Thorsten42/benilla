@@ -898,6 +898,7 @@ impl Plugin for PortraitPlugin {
             .init_resource::<crate::pfui::model_scene::SceneFeed>()
             .init_resource::<panes::scenes::SceneBooths>()
             .init_resource::<panes::scenes::SceneOutfits>()
+            .init_resource::<panes::scenes::SceneMarks>()
             .add_systems(
                 Update,
                 (
@@ -905,7 +906,10 @@ impl Plugin for PortraitPlugin {
                         .after(crate::ui_script::UiPaint)
                         .before(panes::scenes::sync_scenes)
                         .before(crate::ui_pass::UiQuadAppend),
-                    panes::scenes::sync_scenes
+                    // The marks read the booths as the sync left them; a rig the sync spawned
+                    // this frame has its marks the next, so no sync point.
+                    (panes::scenes::sync_scenes, panes::scenes::sync_scene_marks)
+                        .chain_ignore_deferred()
                         .after(panes::sync_panes)
                         .in_set(PaneSync)
                         .before(gate_booth_cameras),
