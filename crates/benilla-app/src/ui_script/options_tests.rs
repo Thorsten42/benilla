@@ -2459,10 +2459,10 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             untipped.push(row.to_string());
             continue;
         }
-        // Seven rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
-        // Render Scale, the upscaler's two, Frame Generation and Enable Sound in Background have
-        // no 1.12 setting, Display Mode's
-        // string describes a checkbox, and `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
+        // Eight rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
+        // Render Scale, the upscaler's two, Frame Generation, HD Patches and Enable Sound in
+        // Background have no 1.12 setting, Display Mode's string describes a checkbox, and
+        // `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
         const BENILLA_OWNED: &[(&str, &str)] = &[
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             ("BENILLA_TOOLTIP_UPSCALER", "GraphicsRowUpscaler"),
@@ -2471,6 +2471,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_FRAME_GENERATION",
                 "GraphicsRowFrameGeneration",
             ),
+            ("BENILLA_TOOLTIP_HD_PATCHES", "GraphicsRowHdPatches"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             (
                 "BENILLA_TOOLTIP_BACKGROUND_SOUND",
