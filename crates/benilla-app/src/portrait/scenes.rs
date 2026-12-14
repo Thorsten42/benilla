@@ -18,7 +18,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{m2_url_on, M2Model, MPQ_LOOSE_SOURCE};
-use benilla_ui::script::pfui_host::model_scene::{ActorSource, ActorView, SceneView};
+use benilla_ui::script::pfui_host::model_scene::{ActorOutfit, ActorSource, ActorView, SceneView};
 use benilla_ui::widget::{FrameHandle, ModelFog};
 use benilla_world::model_forms::ModelForms;
 use benilla_world::model_render::M2BatchMaterials;
@@ -84,6 +84,21 @@ pub(crate) struct SceneBooths {
     next_layer: usize,
     /// The scenes composited this frame.
     drawn: Vec<FrameHandle>,
+}
+
+/// The outfits the scenes' dressed actors wear, assembled as the dressing room's look
+/// (`entities::attach::build_scene_outfits`), one bake per distinct outfit.
+#[derive(Resource, Default)]
+pub(crate) struct SceneOutfits {
+    /// Every outfit a shown actor wears this frame.
+    pub(crate) wanted: Vec<ActorOutfit>,
+    pub(crate) bakes: Vec<(ActorOutfit, super::super::DressUpBake)>,
+}
+
+impl SceneOutfits {
+    fn bake(&self, outfit: &ActorOutfit) -> Option<&super::super::DressUpBake> {
+        self.bakes.iter().find(|(o, _)| o == outfit).map(|(_, b)| b)
+    }
 }
 
 /// One scene's booth: its camera, target and actors.
@@ -312,6 +327,7 @@ pub(crate) fn sync_scenes(
     mut cams: Query<&mut RenderTarget, With<BoothCam>>,
     mut rigs: Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
     mut highlight: SceneHighlight,
+    mut outfits: ResMut<SceneOutfits>,
 ) {
     let state = &mut *state;
     state.drawn.clear();
@@ -341,6 +357,7 @@ pub(crate) fn sync_scenes(
         }
     }
     let mut wanted_displays: Vec<u32> = Vec::new();
+    let mut wanted_outfits: Vec<ActorOutfit> = Vec::new();
     for (h, view) in &feed.rows {
         let Some(req) = requests.get(feed.session, *h) else {
             continue; // not extracted yet
@@ -450,6 +467,11 @@ pub(crate) fn sync_scenes(
                 world.creatures.as_deref(),
             );
             wanted_displays.extend(want_display);
+            if let ActorSource::Outfit(o) = &actor.source {
+                if !wanted_outfits.contains(o) {
+                    wanted_outfits.push(o.clone());
+                }
+            }
             let alpha = alpha_byte(actor.alpha);
             let current = Some((actor.source.clone(), alpha));
             if stage.built != current {
@@ -463,6 +485,7 @@ pub(crate) fn sync_scenes(
                     stage,
                     actor,
                     light,
+                    &outfits,
                 ) {
                     stage.built = current;
                     stage.armed = None;
@@ -507,6 +530,9 @@ pub(crate) fn sync_scenes(
     wanted_displays.dedup();
     if render.displays.scenes != wanted_displays {
         render.displays.scenes = wanted_displays;
+    }
+    if outfits.wanted != wanted_outfits {
+        outfits.wanted = wanted_outfits;
     }
 }
 
@@ -607,6 +633,7 @@ fn build_actor(
     stage: &mut Stage,
     actor: &ActorView,
     scene: Option<PaneScene>,
+    outfits: &SceneOutfits,
 ) -> bool {
     let instance = BoothInstance {
         alpha: actor.alpha.clamp(0.0, 1.0),
@@ -622,6 +649,10 @@ fn build_actor(
         ActorSource::Unit(guid) => match world.index.0.get(guid) {
             Some(&unit) => Source::Mirror(unit),
             None => return false,
+        },
+        ActorSource::Outfit(outfit) => match outfits.bake(outfit) {
+            Some(bake) => Source::Assembled(bake),
+            None => return false, // assembling
         },
     };
     stage.file = None;
