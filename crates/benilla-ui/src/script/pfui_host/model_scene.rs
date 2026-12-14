@@ -26,6 +26,84 @@ pub enum ActorSource {
     Display(u32),
     /// A copy of a unit's model (`SetModelByUnit`), by GUID.
     Unit(u64),
+    /// A character body wearing the actor's own outfit: a unit copy the script dressed, or a
+    /// `SetModelByCharacterAppearance` body.
+    Outfit(ActorOutfit),
+}
+
+/// A dressed character body: the race's display, the appearance bytes, and the worn
+/// `ItemDisplayInfo` id and InventoryType by equipment slot (inventory slot − 1).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ActorOutfit {
+    pub display: u32,
+    pub race: u8,
+    pub sex: u8,
+    pub skin: u8,
+    pub face: u8,
+    pub hair_style: u8,
+    pub hair_color: u8,
+    pub facial_hair: u8,
+    pub equipment: [(u32, u8); 19],
+}
+
+/// A unit's body and what it wears, for an actor that dresses as it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnitLook {
+    pub display: u32,
+    pub race: u8,
+    pub sex: u8,
+    pub skin: u8,
+    pub face: u8,
+    pub hair_style: u8,
+    pub hair_color: u8,
+    pub facial_hair: u8,
+    /// The unit is a player (it has the appearance bytes and visible items).
+    pub player: bool,
+    /// The unit is the active player.
+    pub me: bool,
+    /// The item entry and its permanent enchant by equipment slot, `(0, 0)` for none; a hidden
+    /// helm or cloak is left out.
+    pub worn: [(u32, u32); 19],
+}
+
+/// A unit's [`UnitLook`] by GUID; `None` for a unit the client holds no object for.
+pub struct UnitLookQuery(pub u64);
+
+impl LiveQuery for UnitLookQuery {
+    type Answer = Option<UnitLook>;
+}
+
+/// An item's look as `TryOn` reads it from the cached record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemLook {
+    /// The record is not cached; its query went out.
+    Pending,
+    /// No such item.
+    Missing,
+    Item {
+        display: u32,
+        inventory_type: u8,
+        class: u8,
+        subclass: u8,
+        sheathe: u8,
+    },
+}
+
+/// An item's [`ItemLook`] by entry, asking the server for an uncached record.
+pub struct ItemLookQuery(pub u32);
+
+impl LiveQuery for ItemLookQuery {
+    type Answer = ItemLook;
+}
+
+/// The `ChrRaces` body display of a race and sex (0 male, 1 female), and its scale.
+pub struct RaceDisplayQuery {
+    pub race: u8,
+    pub sex: u8,
+}
+
+impl LiveQuery for RaceDisplayQuery {
+    type Answer = Option<u32>;
 }
 
 /// One actor as the scene's paint places it (`Actor::Place`), in scene units: `z` up, yards.
@@ -138,10 +216,32 @@ fn vec3(t: &Table, key: &str) -> mlua::Result<[f32; 3]> {
     Ok([v.get(1)?, v.get(2)?, v.get(3)?])
 }
 
+fn actor_outfit(t: &Table) -> mlua::Result<ActorOutfit> {
+    let o: Table = t.get("outfit")?;
+    let mut equipment = [(0u32, 0u8); 19];
+    for (i, slot) in equipment.iter_mut().enumerate() {
+        if let Some(row) = o.get::<Option<Table>>(i + 1)? {
+            *slot = (row.get(1)?, row.get(2)?);
+        }
+    }
+    Ok(ActorOutfit {
+        display: o.get("display")?,
+        race: o.get("race")?,
+        sex: o.get("sex")?,
+        skin: o.get("skin")?,
+        face: o.get("face")?,
+        hair_style: o.get("hairStyle")?,
+        hair_color: o.get("hairColor")?,
+        facial_hair: o.get("facialHair")?,
+        equipment,
+    })
+}
+
 fn actor_view(t: &Table) -> mlua::Result<ActorView> {
     let source = match t.get::<String>("kind")?.as_str() {
         "path" => ActorSource::Path(t.get("path")?),
         "display" => ActorSource::Display(t.get("display")?),
+        "outfit" => ActorSource::Outfit(actor_outfit(t)?),
         _ => ActorSource::Unit(
             super::guid_events::parse_guid(&t.get::<String>("guid")?).unwrap_or(0),
         ),
@@ -264,6 +364,86 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
     host.set(
         "gameObjectModel",
         lua.create_function(|lua, id: u32| Ok(ask(lua, &GameObjectModelQuery(id)).flatten()))?,
+    )?;
+    // unitLook(guid) -> the unit's body and worn items, or nil.
+    host.set(
+        "unitLook",
+        lua.create_function(|lua, guid: String| {
+            let Some(look) = super::guid_events::parse_guid(&guid)
+                .and_then(|guid| ask(lua, &UnitLookQuery(guid)).flatten())
+            else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            t.set("display", look.display)?;
+            t.set("race", look.race)?;
+            t.set("sex", look.sex)?;
+            t.set("skin", look.skin)?;
+            t.set("face", look.face)?;
+            t.set("hairStyle", look.hair_style)?;
+            t.set("hairColor", look.hair_color)?;
+            t.set("facialHair", look.facial_hair)?;
+            t.set("player", look.player)?;
+            t.set("me", look.me)?;
+            let worn = lua.create_table()?;
+            for (i, (item, enchant)) in look.worn.iter().enumerate() {
+                worn.set(i + 1, lua.create_sequence_from([*item, *enchant])?)?;
+            }
+            t.set("worn", worn)?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+    // itemLook(entry) -> "pending" | nil | display, inventoryType, class, subclass, sheathe.
+    host.set(
+        "itemLook",
+        lua.create_function(|lua, entry: u32| {
+            let none = (Value::Nil, None, None, None, None);
+            // No host to ask reads as pending: the look is asked again next frame.
+            Ok(
+                match ask(lua, &ItemLookQuery(entry)).unwrap_or(ItemLook::Pending) {
+                    ItemLook::Pending => (
+                        Value::String(lua.create_string("pending")?),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    ItemLook::Missing => none,
+                    ItemLook::Item {
+                        display,
+                        inventory_type,
+                        class,
+                        subclass,
+                        sheathe,
+                    } => (
+                        Value::Integer(i64::from(display)),
+                        Some(inventory_type),
+                        Some(class),
+                        Some(subclass),
+                        Some(sheathe),
+                    ),
+                },
+            )
+        })?,
+    )?;
+    // uiError(text): the engine's red error line (`UI_ERROR_MESSAGE`), as a refused try-on shows.
+    host.set(
+        "uiError",
+        lua.create_function(|lua, text: String| {
+            super::fire_pfui_event(
+                lua,
+                "UI_ERROR_MESSAGE",
+                vec![crate::script::ScriptValue::Str(text)],
+            );
+            Ok(())
+        })?,
+    )?;
+    // raceDisplay(race, sex) -> the race's body display, or nil.
+    host.set(
+        "raceDisplay",
+        lua.create_function(|lua, (race, sex): (u8, u8)| {
+            Ok(ask(lua, &RaceDisplayQuery { race, sex }).flatten())
+        })?,
     )?;
     // unitDisplay(guid) -> the display the unit shows, or nil.
     host.set(
