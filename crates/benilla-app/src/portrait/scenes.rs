@@ -264,6 +264,38 @@ pub(crate) struct SceneRender<'w> {
     displays: ResMut<'w, super::PaneDisplays>,
 }
 
+/// An actor's `SetHighlight`: bit 31 of every drawn part's `MeshTag`, which makes the model shader
+/// add the light's ambient, the scene's here (the DLL's `FUN_M2MODEL_SET_EMISSIVE` with the scene
+/// light's ambient). A part spawned without a tag reads the untagged sentinel, so it takes one.
+#[derive(SystemParam)]
+pub(crate) struct SceneHighlight<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    tags: Query<'w, 's, &'static mut bevy::mesh::MeshTag>,
+    parts: Query<'w, 's, (), With<Mesh3d>>,
+}
+
+impl SceneHighlight<'_, '_> {
+    fn apply(&mut self, commands: &mut Commands, root: Entity, on: bool) {
+        use benilla_world::mesh_tag::HIGHLIGHT_BIT;
+        for e in std::iter::once(root).chain(self.children.iter_descendants(root)) {
+            if let Ok(mut tag) = self.tags.get_mut(e) {
+                let bits = if on {
+                    tag.0 | HIGHLIGHT_BIT
+                } else {
+                    tag.0 & !HIGHLIGHT_BIT
+                };
+                if tag.0 != bits {
+                    tag.0 = bits;
+                }
+            } else if on && self.parts.contains(e) {
+                commands
+                    .entity(e)
+                    .try_insert(bevy::mesh::MeshTag(HIGHLIGHT_BIT));
+            }
+        }
+    }
+}
+
 /// The per-frame pass over the VM's scenes: a booth per shown scene, its camera aimed, each
 /// actor built, placed and posed.
 #[allow(clippy::too_many_arguments)]
@@ -279,6 +311,7 @@ pub(crate) fn sync_scenes(
     mut render: SceneRender,
     mut cams: Query<&mut RenderTarget, With<BoothCam>>,
     mut rigs: Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    mut highlight: SceneHighlight,
 ) {
     let state = &mut *state;
     state.drawn.clear();
@@ -437,6 +470,7 @@ pub(crate) fn sync_scenes(
                 }
                 continue; // the player is up the frame after the spawn
             }
+            highlight.apply(&mut commands, stage.model, actor.highlight);
             // The play head the layer keeps (`Actor::Update`), seeked into the file's sequence.
             if let Ok((mut player, anims)) = rigs.get_mut(stage.model) {
                 let clip = actor
@@ -833,6 +867,7 @@ mod tests {
             desaturation: 0.0,
             sequence: None,
             play_ms: 0,
+            highlight: false,
         };
         let t = actor_place(&a);
         assert_eq!(t.translation, wow_to_bevy([1.0, 2.0, 3.0]));
