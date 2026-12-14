@@ -106,6 +106,8 @@ struct SceneBooth {
     key: String,
     layer: usize,
     camera: Entity,
+    /// The booth root, the scene's space.
+    root: Entity,
     size: UVec2,
     /// The light scene the actors' twins bind; a new one rebuilds them.
     scene: Option<PaneScene>,
@@ -125,6 +127,65 @@ struct Stage {
     stand_in: Option<StandIn>,
     /// The sequence the player holds.
     armed: Option<u16>,
+    /// The built model's attachment points (bone and offset), read by a child's seat and
+    /// `GetAttachmentPosition`.
+    points: Vec<benilla_assets::ModelAttachment>,
+    /// The actor and attachment the view hangs this one on, this frame.
+    wants_seat: Option<(u32, u32)>,
+    /// Where it hangs: the seat node under the parent's attachment, which `place` is a child of.
+    seat: Option<StageSeat>,
+}
+
+/// A seated actor's seat (`M2::Attach`): a node at the attachment's offset under the parent rig's
+/// anchor for the attachment's bone, or under the parent's model root for an id it lacks.
+struct StageSeat {
+    on: (u32, u32),
+    node: Entity,
+}
+
+impl SceneBooths {
+    /// An actor's attachment point as the scene last drew it, in scene units (the booth root's
+    /// space, WoW axes): the posed bone of the last composed frame. `None` while the actor or a
+    /// parent it hangs on is not built, or for an id its model lacks.
+    pub(crate) fn actor_point(
+        &self,
+        scene: FrameHandle,
+        actor: u32,
+        attachment: u32,
+        poses: &Query<(&benilla_world::rig_anim::RigPose, &GlobalTransform)>,
+        globals: &Query<&GlobalTransform>,
+    ) -> Option<[f32; 3]> {
+        let booth = self.scenes.get(&scene)?;
+        let stage = booth.actors.get(&actor)?;
+        // The model and every parent it hangs on drawn.
+        let mut link = stage;
+        for _ in 0..booth.actors.len() {
+            link.built.as_ref()?;
+            match link.wants_seat {
+                None => break,
+                Some((parent, _)) => {
+                    link.seat.as_ref()?;
+                    link = booth.actors.get(&parent)?;
+                }
+            }
+        }
+        let id = u16::try_from(attachment).ok()?;
+        let point = stage.points.iter().find(|p| p.id == id)?;
+        let (pose, model) = poses.get(stage.model).ok()?;
+        let at = pose.posed_point(model, point.bone, point.offset)?;
+        let root = globals.get(booth.root).ok()?;
+        Some(benilla_assets::coords::bevy_to_wow(
+            root.affine().inverse().transform_point3(at),
+        ))
+    }
+
+    /// Whether the scene has built the actor's model (`IsGeoReady`).
+    pub(crate) fn actor_ready(&self, scene: FrameHandle, actor: u32) -> bool {
+        self.scenes
+            .get(&scene)
+            .and_then(|b| b.actors.get(&actor))
+            .is_some_and(|s| s.built.is_some())
+    }
 }
 
 /// The 1.12 projection a scene draws through (`0x5c3cc0`) inside the frame (`FitProjection`):
@@ -328,6 +389,7 @@ pub(crate) fn sync_scenes(
     mut rigs: Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
     mut highlight: SceneHighlight,
     mut outfits: ResMut<SceneOutfits>,
+    mut poses: Query<&mut benilla_world::rig_anim::RigPose>,
 ) {
     let state = &mut *state;
     state.drawn.clear();
@@ -413,8 +475,33 @@ pub(crate) fn sync_scenes(
             }
         }
 
-        // Actors that left the scene's list (hidden, released, a new model) go.
         let ids: Vec<u32> = view.actors.iter().map(|a| a.id).collect();
+        // The actors that build again this frame. A rider whose seat goes (detached, its parent
+        // gone or building again) is taken off first, so the parent's despawn never reaches it.
+        let stale: Vec<u32> = view
+            .actors
+            .iter()
+            .filter(|a| {
+                scene.actors.get(&a.id).is_none_or(|st| {
+                    st.built.as_ref().map(|(s, b)| (s, *b))
+                        != Some((&a.source, alpha_byte(a.alpha)))
+                })
+            })
+            .map(|a| a.id)
+            .collect();
+        for actor in &view.actors {
+            let Some(stage) = scene.actors.get_mut(&actor.id) else {
+                continue;
+            };
+            let Some(on) = stage.seat.as_ref().map(|s| s.on) else {
+                continue;
+            };
+            if actor.seat != Some(on) || !ids.contains(&on.0) || stale.contains(&on.0) {
+                unseat(&mut commands, scene.root, stage);
+            }
+        }
+
+        // Actors that left the scene's list (hidden, released, a new model) go.
         let left: Vec<u32> = scene
             .actors
             .keys()
@@ -452,9 +539,21 @@ pub(crate) fn sync_scenes(
                     file: None,
                     stand_in: None,
                     armed: None,
+                    points: Vec::new(),
+                    wants_seat: None,
+                    seat: None,
                 }
             });
-            commands.entity(stage.place).insert(actor_place(actor));
+            stage.wants_seat = actor.seat;
+            // A rider shows once it hangs on its parent.
+            let shown = if actor.seat.is_some() && stage.seat.is_none() {
+                Visibility::Hidden
+            } else {
+                Visibility::Visible
+            };
+            commands
+                .entity(stage.place)
+                .insert((actor_place(actor), shown));
             commands.entity(stage.model).insert(actor_origin(actor));
             let want_display = match actor.source {
                 ActorSource::Display(d) => Some(d),
@@ -512,6 +611,56 @@ pub(crate) fn sync_scenes(
                     }
                 }
             }
+        }
+        // Riders hang on their parents' attachments once those are built and composed.
+        for actor in &view.actors {
+            let Some((parent, attachment)) = actor.seat else {
+                continue;
+            };
+            if stale.contains(&parent)
+                || scene.actors.get(&actor.id).is_none_or(|s| s.seat.is_some())
+            {
+                continue;
+            }
+            let Some(p) = scene.actors.get(&parent).filter(|p| p.built.is_some()) else {
+                continue;
+            };
+            let (pmodel, point) = (
+                p.model,
+                u16::try_from(attachment)
+                    .ok()
+                    .and_then(|id| p.points.iter().find(|a| a.id == id))
+                    .copied(),
+            );
+            // `M2::Attach`: the attachment's bone, posed; an id the parent lacks hangs the child at
+            // the parent's origin.
+            let (host, offset) = point
+                .and_then(|pt| {
+                    let anchor =
+                        poses
+                            .get_mut(pmodel)
+                            .ok()?
+                            .anchor_for(&mut commands, pmodel, pt.bone)?;
+                    Some((anchor, pt.offset))
+                })
+                .unwrap_or((pmodel, Vec3::ZERO));
+            let Some(child) = scene.actors.get_mut(&actor.id) else {
+                continue;
+            };
+            let node = commands
+                .spawn((
+                    Name::new(format!("scene actor {} seat", actor.id)),
+                    Transform::from_translation(offset),
+                    Visibility::default(),
+                    benilla_world::rig_anim::RigFrame(child.model),
+                    ChildOf(host),
+                ))
+                .id();
+            commands.entity(child.place).insert(ChildOf(node));
+            child.seat = Some(StageSeat {
+                on: (parent, attachment),
+                node,
+            });
         }
         booth.live = true;
         booth.rigged = true;
@@ -580,6 +729,7 @@ fn open(
         key,
         layer,
         camera,
+        root,
         size,
         scene: None,
         actors: HashMap::new(),
@@ -613,9 +763,20 @@ fn retire(
     free_layers.push(scene.layer);
 }
 
+/// Take a rider off its seat, back onto the booth root.
+fn unseat(commands: &mut Commands, root: Entity, stage: &mut Stage) {
+    if let Some(seat) = stage.seat.take() {
+        commands.entity(stage.place).insert(ChildOf(root));
+        commands.entity(seat.node).try_despawn();
+    }
+}
+
 /// Take one actor down.
 fn retire_stage(commands: &mut Commands, stage: Stage) {
     commands.entity(stage.place).despawn();
+    if let Some(seat) = stage.seat {
+        commands.entity(seat.node).try_despawn();
+    }
     if let Some(stand_in) = stage.stand_in {
         commands.entity(stand_in.entity).despawn();
     }
@@ -638,10 +799,20 @@ fn build_actor(
     let instance = BoothInstance {
         alpha: actor.alpha.clamp(0.0, 1.0),
     };
-    let source = match &actor.source {
+    let display = match &actor.source {
         ActorSource::Path(path) => {
             return build_file(commands, files, render, booth, stage, path, scene, instance);
         }
+        ActorSource::Display(d) => Some(*d),
+        ActorSource::Unit(guid) => world
+            .index
+            .0
+            .get(guid)
+            .and_then(|&u| world.nets.get(u).ok()?.display_id),
+        ActorSource::Outfit(outfit) => outfits.bake(outfit).map(|b| b.display_id),
+    };
+    let source = match &actor.source {
+        ActorSource::Path(_) => return false,
         ActorSource::Display(_) => match stage.stand_in.as_ref().filter(|s| s.built) {
             Some(s) => Source::Mirror(s.entity),
             None => return false,
@@ -662,7 +833,7 @@ fn build_actor(
         mats: render.mats.materials(),
         anim_data: render.anim_data.as_deref().map(|a| &a.0),
     };
-    build_into(
+    let built = build_into(
         commands,
         &mut kit,
         booth,
@@ -673,7 +844,14 @@ fn build_actor(
         scene,
         instance,
     )
-    .is_some()
+    .is_some();
+    if built {
+        stage.points = display
+            .zip(world.creatures.as_deref())
+            .map(|(d, c)| c.display_attachments(d).to_vec())
+            .unwrap_or_default();
+    }
+    built
 }
 
 /// A file actor: the file's batches, rig and emitters under the scene's light, as a glue scene's
@@ -708,6 +886,7 @@ fn build_file(
     if !render.mats.ready() {
         return false;
     }
+    stage.points = model.attachments.clone();
     files
         .forms
         .ensure_now_rigged(&handle, &model.submeshes, &mut files.meshes);
@@ -899,6 +1078,7 @@ mod tests {
             sequence: None,
             play_ms: 0,
             highlight: false,
+            seat: None,
         };
         let t = actor_place(&a);
         assert_eq!(t.translation, wow_to_bevy([1.0, 2.0, 3.0]));

@@ -530,3 +530,104 @@ fn a_player_copy_dresses_and_tries_on_as_the_dlls_outfit() {
     assert_eq!((b.display, b.skin, b.face), (49, 7, 0));
     assert_eq!(b.equipment[4], (5000, 5));
 }
+
+/// A scene host whose actors are all built, with a PlayerNameMounted point (29) at (1, 2, 3)
+/// and no PlayerName point (18).
+struct Stable;
+
+impl benilla_ui::script::CallHost for Stable {
+    fn apply(
+        &mut self,
+        _: &mut UiScript,
+        _: benilla_ui::script::ScriptCall,
+    ) -> Option<benilla_ui::script::CallTail> {
+        None
+    }
+
+    fn read_live(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::model_scene::{ActorPointQuery, ActorReadyQuery};
+        ask.answer(|q: &ActorPointQuery| Some((q.attachment == 29).then_some([1.0, 2.0, 3.0])))
+            || ask.answer(|_: &ActorReadyQuery| Some(true))
+    }
+}
+
+#[test]
+fn a_rider_hangs_on_its_mounts_seat_and_names_from_it() {
+    let mut script = extended();
+    script.set_model_facts("Creature\\Horse\\Horse.mdx", door_facts(&[(0, 1000)]));
+    script.set_model_facts(
+        "Creature\\Rider\\Rider.mdx",
+        door_facts(&[(0, 1000), (91, 1000)]),
+    );
+    let mut host = Stable;
+    script.hosted(&mut host, |s| {
+        s.run(
+            r#"
+            S = CreateFrame("ModelScene", "Scene", UIParent)
+            S:SetWidth(200); S:SetHeight(200)
+            S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+            M = S:CreateActor(); M:SetModelByPath("Creature\\Horse\\Horse.mdx")
+            R = S:CreateActor(); R:SetModelByPath("Creature\\Rider\\Rider.mdx")
+            -- The seat: attachment 0, the Mount animation for 0.
+            assert(M:AttachToMount(R, 0) == true)
+            assert(R:GetAnimation() == 91, R:GetAnimation())
+            -- A mount cannot sit on its own rider, nor an actor of another scene.
+            assert(R:AttachToMount(M, 0) == false)
+            T = CreateFrame("ModelScene", "Other", UIParent)
+            O = T:CreateActor(); O:SetModelByPath("Creature\\Rider\\Rider.mdx")
+            assert(M:AttachToMount(O, 0) == false)
+            local ok, err = pcall(M.AttachToMount, M, R)
+            assert(not ok and string.find(err, "AttachToMount%(rider, animation"), err)
+            ok, err = pcall(M.AttachToMount, M, R, 1866)
+            assert(not ok, "an animation past the table is refused")
+            ok, err = pcall(M.AttachToMount, M, {}, 0)
+            assert(not ok, "the rider must be an actor")
+            -- A seated rider's name is its mount's mounted point; the mount's own falls back to
+            -- 1.25 box heights above its base.
+            local x, y, z = R:GetNamePosition()
+            assert(x == 1 and y == 2 and z == 3, tostring(x))
+            M:SetPosition(1, 0, 0); M:SetScale(2)
+            x, y, z = M:GetNamePosition()
+            assert(x == 2 and y == 0 and math.abs(z - 5) < 1e-6, x .. " " .. y .. " " .. z)
+            x, y, z = M:GetAttachmentPosition(29)
+            assert(x == 1 and z == 3)
+            assert(M:GetAttachmentPosition(18) == nil)
+            ok, err = pcall(M.GetAttachmentPosition, M)
+            assert(not ok and string.find(err, "GetAttachmentPosition%(attachmentID%)"), err)
+            assert(M:IsGeoReady() == true and S:CreateActor():IsGeoReady() == false)
+            assert(M:CalculateMountScale(R) == 1)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    let scenes = script.model_scenes();
+    let view = &scenes.iter().find(|(_, v)| v.actors.len() >= 2).unwrap().1;
+    let (m, r) = (&view.actors[0], &view.actors[1]);
+    assert_eq!(
+        r.seat,
+        Some((m.id, 0)),
+        "the rider hangs on the mount's seat"
+    );
+    assert_eq!(m.seat, None);
+    script.hosted(&mut host, |s| {
+        s.run(
+            r#"
+            assert(M:DetachFromMount(R) == true)
+            assert(R:DetachFromActor() == false, "already off")
+            assert(R:AttachToActor(M, 5) == true)
+            assert(R:DetachFromActor() == true)
+            assert(R:AttachToActor(M, -1) == true)
+            -- A mount that drops its model unseats its rider.
+            M:ClearModel()
+            assert(R:DetachFromActor() == false)
+            assert(R:AttachToActor(M, 1) == false, "a mount without a model holds nothing")
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    script
+        .run("assert(R:AttachToActor(S:CreateActor(), 3) == false, 'a parent without a model')")
+        .unwrap();
+}
