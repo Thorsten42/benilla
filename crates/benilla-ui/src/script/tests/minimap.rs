@@ -260,6 +260,7 @@ fn the_arrow_centres_apart_from_its_facing() {
             sequences: Vec::new(),
             bbox: ([-0.01; 3], [0.01; 3]),
             cameras: 0,
+            motion: None,
         },
     );
     s.centre_minimap_player_arrows();
