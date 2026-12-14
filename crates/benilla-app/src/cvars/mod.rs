@@ -968,6 +968,12 @@ fn load_config(world: &mut World) {
         // `gxApi` is the render backend, a fact about the machine that `sync_cvars` pushes live, so
         // it is never persisted.
         cvars.own_for_session("gxApi", None);
+        // tortoise: `restartClient` is a verb, and `$WOW_HD_PATCHES` owns `hdPatches` for a run.
+        cvars.own_for_session("restartClient", None);
+        if let Some(v) = std::env::var_os("WOW_HD_PATCHES") {
+            let on = v.to_str().map(str::trim) != Some("0");
+            cvars.own_for_session("hdPatches", Some(if on { "1" } else { "0" }));
+        }
         cvars.announce_locale_defaults();
         let (file_has_account, can_save) = match &stored {
             StoredConfig::Table(t) => (
