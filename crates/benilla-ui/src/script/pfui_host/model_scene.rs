@@ -51,6 +51,9 @@ pub struct ActorView {
     /// resolved), `None` for none, and the play head within it.
     pub sequence: Option<u16>,
     pub play_ms: u32,
+    /// `SetHighlight`: a reason is set, so the model adds the scene's ambient (the world's
+    /// highlight emissive).
+    pub highlight: bool,
 }
 
 /// One shown scene's camera, light, fog and actors, as its paint draws them (`Scene::Paint`).
@@ -90,6 +93,13 @@ pub struct DisplayModelQuery(pub u32);
 
 impl LiveQuery for DisplayModelQuery {
     type Answer = Option<(String, f32)>;
+}
+
+/// A `GameObjectDisplayInfo` row's model file; `None` for a display with no row or no path.
+pub struct GameObjectModelQuery(pub u32);
+
+impl LiveQuery for GameObjectModelQuery {
+    type Answer = Option<String>;
 }
 
 /// The display a unit's model shows, by GUID; `None` for a unit the client holds no object for.
@@ -149,6 +159,7 @@ fn actor_view(t: &Table) -> mlua::Result<ActorView> {
         desaturation: t.get("desaturation")?,
         sequence: t.get("sequence")?,
         play_ms: t.get("playMs")?,
+        highlight: t.get::<Option<bool>>("highlight")?.unwrap_or(false),
     })
 }
 
@@ -248,6 +259,11 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
                 None => (None, None),
             })
         })?,
+    )?;
+    // gameObjectModel(id) -> the game object display's model file, or nil.
+    host.set(
+        "gameObjectModel",
+        lua.create_function(|lua, id: u32| Ok(ask(lua, &GameObjectModelQuery(id)).flatten()))?,
     )?;
     // unitDisplay(guid) -> the display the unit shows, or nil.
     host.set(
