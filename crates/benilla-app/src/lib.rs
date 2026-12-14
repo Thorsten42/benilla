@@ -63,6 +63,7 @@ mod game_plugins;
 mod glue_session;
 mod go_anim;
 mod go_templates;
+mod hd_patches;
 #[cfg(feature = "dev")]
 mod hover_log;
 mod item_lane;
@@ -291,6 +292,8 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
 
     // Fonts, art and the stock interface all come from the install, so without one the client
     // ends here, before any window or plugin exists (`no_install`).
+    // Before anything opens the patch chain: whether the lettered archives are part of it.
+    hd_patches::apply_saved();
     let data_dir = match no_install::resolve() {
         Ok(data_dir) => data_dir,
         Err(err) => return no_install::fail(&err, run_mode::unattended()),
@@ -301,6 +304,8 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     app.set_error_handler(crash::command_error_handler);
     // The panel footer and the build banner read the stamp back.
     app.insert_resource(build);
+    // `restartClient`: quit and start again, for a setting read only at start.
+    app.add_observer(hd_patches::on_cvar);
     // Static-scene transform tracking pinned on: the default threshold re-decides every frame with
     // two full scans of the rows the tracking exists to skip, and this scene is static-heavy. It
     // costs more only when most rows move in one frame (a load burst into a near-empty world).
@@ -490,5 +495,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
 
     // Returns the app's exit status: a failed capture sets `AppExit::error()`
     // (`capture::drive_capture`), which must not exit 0 with no PNG on disk.
-    app.run()
+    let exit = app.run();
+    hd_patches::relaunch_if_requested();
+    exit
 }
