@@ -90,6 +90,7 @@ pub mod quests;
 mod recipes;
 pub mod region_input;
 pub mod registered;
+pub mod scene_mover;
 pub mod self_resurrect;
 pub mod session;
 pub mod shape;

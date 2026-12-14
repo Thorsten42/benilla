@@ -1733,6 +1733,39 @@ fn facts_of(model: &M2Model) -> ModelFileFacts {
             .as_ref()
             .map_or(([0.0; 3], [0.0; 3]), |b| (b.bbox_min, b.bbox_max)),
         cameras: model.cameras.len() as u32,
+        motion: Some(motion_of(model)),
+    }
+}
+
+/// A file's motion facts in WoW model space: each sequence's move speed and box (its clip's, in
+/// Bevy axes `x → −Z`, `y → −X`, `z → +Y`, turned back), the collision box and attachment 17.
+fn motion_of(model: &M2Model) -> benilla_ui::widget::ModelMotionFacts {
+    let clips = model
+        .animations
+        .as_ref()
+        .map_or(&[][..], |a| a.clips.as_slice());
+    let sequences = model
+        .sequences
+        .iter()
+        .map(|s| {
+            clips
+                .iter()
+                .find(|c| c.seq_index == s.seq_index)
+                .map_or((0.0, [0.0; 6]), |c| {
+                    let (lo, hi) = (c.bounds_min, c.bounds_max);
+                    (c.move_speed, [-hi.z, -hi.x, lo.y, -lo.z, -lo.x, hi.y])
+                })
+        })
+        .collect();
+    let (collision, mouth_z) = model.bounds.as_ref().map_or(([0.0; 6], None), |b| {
+        let (lo, hi) = (b.collision_min, b.collision_max);
+        ([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]], b.pivot_z)
+    });
+    benilla_ui::widget::ModelMotionFacts {
+        sequences,
+        collision,
+        mouth_z,
+        key_bones: [model.skeleton.spine_bone, model.skeleton.head_bone],
     }
 }
 
@@ -2348,6 +2381,7 @@ mod tests {
             ],
             bbox: ([0.0; 3], [0.0; 3]),
             cameras: 0,
+            motion: None,
         }
     }
 

@@ -12,8 +12,9 @@ use bevy::prelude::*;
 use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::pfui_host::model_scene::{
-    ActorPointQuery, ActorReadyQuery, DisplayModelQuery, GameObjectModelQuery, ItemLook,
-    ItemLookQuery, RaceDisplayQuery, SceneView, UnitDisplayQuery, UnitLook, UnitLookQuery,
+    ActorPointQuery, ActorReadyQuery, DisplayCollisionQuery, DisplayModelQuery,
+    GameObjectModelQuery, ItemLook, ItemLookQuery, RaceDisplayQuery, SceneView, UnitDisplayQuery,
+    UnitLook, UnitLookQuery,
 };
 use benilla_ui::widget::FrameHandle;
 
@@ -118,6 +119,12 @@ impl LiveFamily for SceneLive<'_, '_> {
                 self.creatures
                     .as_deref()
                     .and_then(|c| c.display_model_file(q.0)),
+            )
+        }) || ask.answer(|q: &DisplayCollisionQuery| {
+            Some(
+                self.creatures
+                    .as_deref()
+                    .and_then(|c| Some((c.collision_width(q.0)?, c.collision_height(q.0)?))),
             )
         }) || ask.answer(|q: &GameObjectModelQuery| {
             Some(self.game_objects.as_deref().and_then(|g| g.model_path(q.0)))
