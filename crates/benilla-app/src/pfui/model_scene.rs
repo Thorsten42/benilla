@@ -9,9 +9,11 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::pfui_host::model_scene::{
-    DisplayModelQuery, GameObjectModelQuery, SceneView, UnitDisplayQuery,
+    DisplayModelQuery, GameObjectModelQuery, ItemLook, ItemLookQuery, RaceDisplayQuery, SceneView,
+    UnitDisplayQuery, UnitLook, UnitLookQuery,
 };
 use benilla_ui::widget::FrameHandle;
 
@@ -25,6 +27,78 @@ pub(crate) struct SceneLive<'w, 's> {
     game_objects: Option<Res<'w, crate::entities::GameObjects>>,
     index: Option<Res<'w, crate::net::GuidIndex>>,
     nets: Query<'w, 's, &'static crate::net::NetEntity>,
+    stores: Query<
+        'w,
+        's,
+        (
+            &'static crate::net::ObjectStore,
+            Option<&'static crate::entities::WornPins>,
+            Has<crate::net::SelfPlayer>,
+        ),
+    >,
+    items: Option<Res<'w, crate::items::Items>>,
+    net: Option<Res<'w, crate::net::NetCommands>>,
+    char_create: Option<Res<'w, crate::entities::CharCreate>>,
+}
+
+impl SceneLive<'_, '_> {
+    /// A unit's body and visible items (`Outfit::DressFromUnit`): the appearance bytes and the
+    /// `PLAYER_VISIBLE_ITEM_*` entries with their permanent enchant, a hidden helm or cloak left out
+    /// as the world's model shows it.
+    fn unit_look(&self, guid: u64) -> Option<UnitLook> {
+        let unit = *self.index.as_deref()?.0.get(&guid)?;
+        let display = self.nets.get(unit).ok()?.display_id?;
+        let (store, pins, me) = self.stores.get(unit).ok()?;
+        let s = &store.0;
+        let player = s.object_type() == Some(ObjectType::Player);
+        let mut worn = [(0u32, 0u32); 19];
+        if player {
+            let (hide_helm, hide_cloak) = crate::entities::WornPins::hidden(pins, s);
+            for (i, slot) in worn.iter_mut().enumerate() {
+                if (i == 0 && hide_helm) || (i == 14 && hide_cloak) {
+                    continue;
+                }
+                let i = i as u8;
+                if let Some(entry) = s.player_visible_item_entry(i) {
+                    *slot = (entry, s.player_visible_item_enchant(i, 0).unwrap_or(0));
+                }
+            }
+        }
+        Some(UnitLook {
+            display,
+            race: s.unit_race().unwrap_or(0),
+            sex: s.unit_gender().unwrap_or(0),
+            skin: s.player_skin().unwrap_or(0),
+            face: s.player_face().unwrap_or(0),
+            hair_style: s.player_hair_style().unwrap_or(0),
+            hair_color: s.player_hair_color().unwrap_or(0),
+            facial_hair: s.player_facial_hair().unwrap_or(0),
+            player,
+            me,
+            worn,
+        })
+    }
+
+    /// An item's look off its cached record, asking the server for one it does not hold.
+    fn item_look(&self, entry: u32) -> ItemLook {
+        let Some(items) = self.items.as_deref() else {
+            return ItemLook::Missing;
+        };
+        let ask = match self.net.as_deref() {
+            Some(net) => crate::query_cache::Ask::New(net),
+            None => crate::query_cache::Ask::Read,
+        };
+        match items.template(entry, 0, ask) {
+            Some(t) => ItemLook::Item {
+                display: t.display_info_id,
+                inventory_type: t.inventory_type as u8,
+                class: t.class as u8,
+                subclass: t.subclass as u8,
+                sheathe: t.sheath as u8,
+            },
+            None => ItemLook::Pending,
+        }
+    }
 }
 
 impl LiveFamily for SceneLive<'_, '_> {
@@ -37,10 +111,19 @@ impl LiveFamily for SceneLive<'_, '_> {
             )
         }) || ask.answer(|q: &GameObjectModelQuery| {
             Some(self.game_objects.as_deref().and_then(|g| g.model_path(q.0)))
-        }) || ask.answer(|q: &UnitDisplayQuery| {
-            let unit = self.index.as_deref().and_then(|i| i.0.get(&q.0).copied());
-            Some(unit.and_then(|e| self.nets.get(e).ok()?.display_id))
-        })
+        }) || ask.answer(|q: &UnitLookQuery| Some(self.unit_look(q.0)))
+            || ask.answer(|q: &ItemLookQuery| Some(self.item_look(q.0)))
+            || ask.answer(|q: &RaceDisplayQuery| {
+                Some(
+                    self.char_create
+                        .as_deref()
+                        .and_then(|c| c.0.body_display(q.race, q.sex)),
+                )
+            })
+            || ask.answer(|q: &UnitDisplayQuery| {
+                let unit = self.index.as_deref().and_then(|i| i.0.get(&q.0).copied());
+                Some(unit.and_then(|e| self.nets.get(e).ok()?.display_id))
+            })
     }
 }
 
