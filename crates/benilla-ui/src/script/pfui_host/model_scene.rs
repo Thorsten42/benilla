@@ -135,6 +135,24 @@ pub struct ActorView {
     /// The actor it hangs on (`AttachToMount`, `AttachToActor`) and the attachment id; its
     /// placement is then relative to that point.
     pub seat: Option<(u32, u32)>,
+    /// The model's base translation (`Actor::Place`), its feet, in its parent's space.
+    pub base: [f32; 3],
+    /// `SetNameText`, with where the name stands (`GetNamePosition`).
+    pub name: Option<ActorName>,
+    /// `SetSelectionCircle`'s colour bytes, RGBA.
+    pub selection: Option<[u8; 4]>,
+    /// `SetGroundReticle`'s radius (0 for the world's default) and whether it is in range.
+    pub reticle: Option<(f32, bool)>,
+    /// `SetShadowShown`.
+    pub shadow: bool,
+}
+
+/// An actor's name above its model: the text, its colour bytes and its point in scene units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorName {
+    pub text: String,
+    pub color: [u8; 3],
+    pub at: [f32; 3],
 }
 
 /// One shown scene's camera, light, fog and actors, as its paint draws them (`Scene::Paint`).
@@ -290,6 +308,30 @@ fn actor_view(t: &Table) -> mlua::Result<ActorView> {
             Some(parent) => Some((parent, t.get("seatAttachment")?)),
             None => None,
         },
+        base: match t.get::<Option<Table>>("base")? {
+            Some(_) => vec3(t, "base")?,
+            None => [0.0; 3],
+        },
+        name: match t.get::<Option<Table>>("name")? {
+            Some(n) => {
+                let c: Table = n.get("color")?;
+                Some(ActorName {
+                    text: n.get("text")?,
+                    color: [c.get(1)?, c.get(2)?, c.get(3)?],
+                    at: vec3(&n, "at")?,
+                })
+            }
+            None => None,
+        },
+        selection: match t.get::<Option<Table>>("selection")? {
+            Some(c) => Some([c.get(1)?, c.get(2)?, c.get(3)?, c.get(4)?]),
+            None => None,
+        },
+        reticle: match t.get::<Option<Table>>("reticle")? {
+            Some(r) => Some((r.get(1)?, r.get(2)?)),
+            None => None,
+        },
+        shadow: t.get::<Option<bool>>("shadow")?.unwrap_or(false),
     })
 }
 
