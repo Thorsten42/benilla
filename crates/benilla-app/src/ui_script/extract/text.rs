@@ -98,8 +98,10 @@ pub(super) fn emit(
         alpha_gradient: style.alpha_gradient,
         non_space_wrap: style.non_space_wrap,
         max_lines: style.max_lines,
-        // The string's effective scale, ClassicAPI's extra icon factor ([`FontSpec::layout_scale`]).
-        layout_scale: host.scale,
+        // The string's effective scale, ClassicAPI's extra icon factor ([`FontSpec::layout_scale`]):
+        // the frame's, as the measure takes it (`measure_request`), never the window's seam, or
+        // an icon draws wider than the box measured for it and the text is cut behind "...".
+        layout_scale: host.font_scale,
     };
     // A single-line editbox's region holds its window (`0x77d858`), drawn from the line origin,
     // unwrapped and cut at the box edge, focused or not; the focused box's selection goes behind
