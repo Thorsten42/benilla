@@ -631,3 +631,47 @@ fn a_rider_hangs_on_its_mounts_seat_and_names_from_it() {
         .run("assert(R:AttachToActor(S:CreateActor(), 3) == false, 'a parent without a model')")
         .unwrap();
 }
+
+#[test]
+fn an_actors_marks_are_published_for_the_paint() {
+    let mut script = extended();
+    script.set_model_facts("Creature\\Horse\\Horse.mdx", door_facts(&[(0, 1000)]));
+    let mut host = Stable;
+    script.hosted(&mut host, |s| {
+        s.run(
+            r#"
+            S = CreateFrame("ModelScene", "Scene", UIParent)
+            S:SetWidth(200); S:SetHeight(200)
+            S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+            M = S:CreateActor(); M:SetModelByPath("Creature\\Horse\\Horse.mdx")
+            M:SetPosition(1, 2, 0); M:SetScale(2)
+            M:SetNameText("Steed", 1, 0.5, 0)
+            M:SetSelectionCircle(0, 1, 0, 0.5)
+            M:SetGroundReticle(0, false)
+            M:SetShadowShown(true)
+            R = S:CreateActor(); R:SetModelByPath("Creature\\Horse\\Horse.mdx")
+            R:SetNameText("Rider")
+            M:AttachToMount(R, 0)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    let scenes = script.model_scenes();
+    let (m, r) = (&scenes[0].1.actors[0], &scenes[0].1.actors[1]);
+    assert_eq!(
+        m.base,
+        [2.0, 4.0, 0.0],
+        "the base is the position times the scale"
+    );
+    let name = m.name.as_ref().expect("a named actor publishes its name");
+    assert_eq!((name.text.as_str(), name.color), ("Steed", [255, 128, 0]));
+    // No PlayerName point: 1.25 box heights above the base, at scale 2.
+    assert_eq!(name.at, [2.0, 4.0, 5.0]);
+    assert_eq!(m.selection, Some([0, 255, 0, 128]));
+    assert_eq!(m.reticle, Some((0.0, false)));
+    assert!(m.shadow);
+    // The rider's name stands on its mount's mounted point.
+    assert_eq!(r.name.as_ref().map(|n| n.at), Some([1.0, 2.0, 3.0]));
+    assert!(r.selection.is_none() && r.reticle.is_none() && !r.shadow);
+}
