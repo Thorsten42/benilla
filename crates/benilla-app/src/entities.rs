@@ -28,7 +28,12 @@ use display::{
 
 /// Attaching a visual to each net entity: skeleton, animation, character geosets and skin, fade.
 pub(crate) mod attach;
+#[cfg(feature = "pfui")]
+use attach::build_scene_outfits;
 use attach::{attach_entity_visuals, build_dressup_preview};
+/// The plain build has no scenes to dress.
+#[cfg(not(feature = "pfui"))]
+fn build_scene_outfits() {}
 
 /// Composited body skins by look, built off the main thread.
 mod skin_composite;
@@ -775,8 +780,9 @@ impl Plugin for EntitiesPlugin {
                 // The glue screens' character and pet assemble in their own stage, ahead of
                 // `Update` (`attach::glue_stage`).
                 update_display_models.in_set(DisplayBuildSet),
-                // The dressing room's preview, assembled from the display built just above.
-                build_dressup_preview,
+                // The dressing room's preview, assembled from the display built just above, then
+                // the ClassicAPI scenes' dressed actors the same way.
+                (build_dressup_preview, build_scene_outfits).chain(),
                 attach_entity_visuals,
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 resolve_wmo_gameobject_props,
