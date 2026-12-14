@@ -12,8 +12,8 @@ use bevy::prelude::*;
 use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::pfui_host::model_scene::{
-    DisplayModelQuery, GameObjectModelQuery, ItemLook, ItemLookQuery, RaceDisplayQuery, SceneView,
-    UnitDisplayQuery, UnitLook, UnitLookQuery,
+    ActorPointQuery, ActorReadyQuery, DisplayModelQuery, GameObjectModelQuery, ItemLook,
+    ItemLookQuery, RaceDisplayQuery, SceneView, UnitDisplayQuery, UnitLook, UnitLookQuery,
 };
 use benilla_ui::widget::FrameHandle;
 
@@ -39,6 +39,16 @@ pub(crate) struct SceneLive<'w, 's> {
     items: Option<Res<'w, crate::items::Items>>,
     net: Option<Res<'w, crate::net::NetCommands>>,
     char_create: Option<Res<'w, crate::entities::CharCreate>>,
+    booths: Option<Res<'w, crate::portrait::SceneBooths>>,
+    poses: Query<
+        'w,
+        's,
+        (
+            &'static benilla_world::rig_anim::RigPose,
+            &'static GlobalTransform,
+        ),
+    >,
+    globals: Query<'w, 's, &'static GlobalTransform>,
 }
 
 impl SceneLive<'_, '_> {
@@ -118,6 +128,18 @@ impl LiveFamily for SceneLive<'_, '_> {
                     self.char_create
                         .as_deref()
                         .and_then(|c| c.0.body_display(q.race, q.sex)),
+                )
+            })
+            || ask.answer(|q: &ActorPointQuery| {
+                Some(self.booths.as_deref().and_then(|b| {
+                    b.actor_point(q.scene, q.actor, q.attachment, &self.poses, &self.globals)
+                }))
+            })
+            || ask.answer(|q: &ActorReadyQuery| {
+                Some(
+                    self.booths
+                        .as_deref()
+                        .is_some_and(|b| b.actor_ready(q.scene, q.actor)),
                 )
             })
             || ask.answer(|q: &UnitDisplayQuery| {
