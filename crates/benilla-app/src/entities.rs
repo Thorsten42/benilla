@@ -261,6 +261,18 @@ impl Creatures {
         Some((model.model_path, model.scale))
     }
 
+    /// A built display model's attachment points; empty while it loads (a scene actor's
+    /// `AttachToActor` parent, `GetAttachmentPosition`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn display_attachments(
+        &self,
+        display_id: u32,
+    ) -> &[benilla_assets::ModelAttachment] {
+        self.models
+            .get(&display_id)
+            .map_or(&[], |m| m.attachments.as_slice())
+    }
+
     /// The display row a unit's records come from (`0x60afb0`).
     pub(crate) fn records_row(&self, display_id: u32) -> Option<u32> {
         self.catalog.records_row(display_id)
