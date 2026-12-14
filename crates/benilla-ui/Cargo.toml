@@ -13,7 +13,7 @@ workspace = true
 # tests check the UI with. Only their dev-dependencies enable it: the player build has neither.
 test-support = []
 # Fork extension seam; building the feature alone leaves every ordinary VM unchanged.
-pfui = []
+pfui = ["dep:benilla-collision"]
 # Nampower's queue-aware frame attributes, on top of `pfui`.
 nampower = ["pfui"]
 
@@ -29,6 +29,8 @@ benilla-movie = { path = "../benilla-movie" }
 libc = "0.2"
 # The update walk's handle-keyed sets, which SipHash only slows.
 rustc-hash = "2"
+# The client's fall law, which a `ModelScene` actor's mover shares (`pfui_host::scene_mover`).
+benilla-collision = { path = "../benilla-collision", optional = true }
 
 [dev-dependencies]
 # The synthetic movie the movie frame's tests open.
