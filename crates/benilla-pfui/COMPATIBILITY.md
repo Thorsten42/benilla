@@ -60,10 +60,8 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the kit's ID is kept; its effects are not drawn on the actor (model/VisualKit.cpp is FINAL.md's D11).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the actor has no transmog appearances to choose among (1.12 has none), as in the DLL.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the actor's model events play no sounds yet (FINAL.md D10).
-- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the name is not drawn above the model yet (FINAL.md D10).
-- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the circle is not drawn under the model yet (FINAL.md D10).
-- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the reticle is not drawn at the feet yet (FINAL.md D10).
-- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): kept and read back; the blob shadow is not drawn under the model yet (FINAL.md D10).
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the name stands where the scene last drew its point, a frame behind the pose.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): a scene's ground is not drawn, so every mark (circle, reticle, shadow) lies flat at the actor's feet as the DLL lays it in a scene without one; the circle's height ramp (UnitSelectionRamp) is not applied.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the kit is kept as the rider's, not drawn yet (FINAL.md D10, part 3).
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the point answers once the scene has drawn the actor, a frame or more after its file has loaded; nothing before.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the box is the file's header box, as GetActiveBoundingBox reads it; a point the scene has not drawn yet reads as missing.

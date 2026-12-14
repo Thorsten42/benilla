@@ -335,7 +335,11 @@ pub(crate) struct UnitNameFont(pub(crate) Option<String>);
 /// `lineCount - i`, one pitch being the font size. The baseline sits `TextEngine::ascent_ratio`
 /// into the layout cell (the `[0x17c]` load param), as in the 2-D path. `font` is the
 /// `UNIT_NAME_FONT` face, for the baseline and the glyphs both.
-fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String], font: Option<&str>) -> Mesh {
+pub(crate) fn build_name_mesh(
+    atlas: &mut UiFontAtlas,
+    lines: &[String],
+    font: Option<&str>,
+) -> Mesh {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
 

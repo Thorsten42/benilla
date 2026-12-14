@@ -258,7 +258,7 @@ local function updateActor(actor, elapsed, sceneMs)
 end
 
 -- The actor as the scene's paint places it (`Actor::Place`).
-local outfitView
+local outfitView, baseTranslation, namePosition
 
 local function actorView(actor)
   local a = S[actor]
@@ -275,6 +275,16 @@ local function actorView(actor)
   if a.seat then
     view.seatActor, view.seatAttachment = S[a.seat.actor].id, a.seat.attachment
   end
+  -- What the paint draws at the model's feet and above its head.
+  local bx, by, bz = baseTranslation(a)
+  view.base = { bx, by, bz }
+  if a.nameText ~= '' then
+    local x, y, z = namePosition(actor)
+    if x then view.name = { text = a.nameText, color = a.nameColor, at = { x, y, z } } end
+  end
+  if a.selectionShown then view.selection = a.selection end
+  if a.reticleShown then view.reticle = { a.reticleRadius, a.reticleValid } end
+  view.shadow = a.shadowShown
   if view.outfit then view.kind = 'outfit' end
   if a.loaded then
     for i = 1, 3 do
@@ -828,7 +838,9 @@ local function nameByte(c)
   return floor(c * 255 + 0.5)
 end
 
--- Deviation: kept and read back; the name is not drawn above the model yet (FINAL.md D10).
+-- The name draws above the model in the world's unit name font, as the world's names
+-- (`UpdatePlate`, 0x006C6E90).
+-- Deviation: the name stands where the scene last drew its point, a frame behind the pose.
 function A:SetNameText(text, r, g, b)
   local a = state(self)
   if not a then return end
@@ -859,7 +871,11 @@ function A:GetNameText()
   return a.nameText, c[1] / 255, c[2] / 255, c[3] / 255
 end
 
--- Deviation: kept and read back; the circle is not drawn under the model yet (FINAL.md D10).
+-- The circle lies at the feet, r = the unit's selection radius times the scale, added by its
+-- alpha in UnitSelectTexture turned to the camera, as the world's (0x00608E00); not on a rider.
+-- Deviation: a scene's ground is not drawn, so every mark (circle, reticle, shadow) lies flat at
+-- the actor's feet as the DLL lays it in a scene without one; the circle's height ramp
+-- (UnitSelectionRamp) is not applied.
 function A:SetSelectionCircle(r, g, b, alpha)
   local a = state(self)
   if not a then return end
@@ -881,7 +897,8 @@ end
 
 -- The reticle's radius; 0 draws the world's default.
 local RETICLE_RADIUS = 1.3888889
--- Deviation: kept and read back; the reticle is not drawn at the feet yet (FINAL.md D10).
+-- The reticle lies at the actor's position, the in-range or out-of-range spell shadow, as the
+-- world's ground-target reticle (0x004837B0).
 function A:SetGroundReticle(radius, valid)
   local a = state(self)
   if not a then return end
@@ -903,7 +920,8 @@ function A:GetGroundReticle()
   return a.reticleRadius > 0 and a.reticleRadius or RETICLE_RADIUS, a.reticleValid
 end
 
--- Deviation: kept and read back; the blob shadow is not drawn under the model yet (FINAL.md D10).
+-- The world's blob shadow (0x006D7920) under the Stand box, only while shadowLOD is 1; not on a
+-- rider. The multiply is drawn as black at alpha 1 - texel, which leaves the same pixels.
 function A:SetShadowShown(shown)
   local a = state(self)
   if a then a.shadowShown = shown and true or false end
@@ -1038,7 +1056,7 @@ end
 
 -- The model's base matrix translation (`Actor::Place`): the origin, then the useCenterForOrigin
 -- shift turned by yaw, pitch and roll at the drawn scale.
-local function baseTranslation(b)
+baseTranslation = function(b)
   local s = b.scale
   local x, y, z = 0, 0, 0
   if b.loaded then
@@ -1060,20 +1078,23 @@ end
 -- model's base.
 -- Deviation: the box is the file's header box, as GetActiveBoundingBox reads it; a point the
 -- scene has not drawn yet reads as missing.
-function A:GetNamePosition()
-  local a = state(self)
-  if not a or not a.model or not a.loaded then return end
-  local body = a.seat and a.seat.actor or self
+namePosition = function(actor)
+  local a = S[actor]
+  if not a.model or not a.loaded then return end
+  local body = a.seat and a.seat.actor or actor
   local b = S[body]
   local id = a.seat and PLAYER_NAME_MOUNTED or PLAYER_NAME
   if b.loaded then
-    local x, y, z = host.attachmentPoint(sceneOf(self), b.id, id)
+    local x, y, z = host.attachmentPoint(sceneOf(actor), b.id, id)
     if x then return x, y, z end
   end
   if not (b.loaded and b.facts) then return end
   local box = b.facts.box
   local x, y, z = baseTranslation(b)
   return x, y, b.scale * (box[6] - box[3]) * NAME_HEIGHT_FACTOR + z
+end
+function A:GetNamePosition()
+  if state(self) then return namePosition(self) end
 end
 
 function A:IsGeoReady()
