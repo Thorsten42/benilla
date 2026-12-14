@@ -18,6 +18,7 @@ fn facts(rows: &[(u16, u32, bool)]) -> ModelFileFacts {
             .collect(),
         bbox: ([0.0; 3], [0.0; 3]),
         cameras: 0,
+        motion: None,
     }
 }
 
@@ -404,6 +405,7 @@ fn a_size_less_pane_takes_its_files_rect_in_layout_units() {
                 }],
                 bbox: ([-0.0127, -0.0118, 0.0], [0.0135, 0.0145, 0.0]),
                 cameras: 0,
+                motion: None,
             },
         );
     };
