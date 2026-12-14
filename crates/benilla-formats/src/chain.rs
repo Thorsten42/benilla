@@ -22,6 +22,9 @@ pub struct Chain {
     archives: Vec<Archive>,
     /// The locale the chain's `Wow.ini` names, read once at open as start-up reads it once.
     locale: Locale,
+    /// The index of the archive whose client tables [`Chain::resolve`] passes over
+    /// ([`passes_over_tables`]); `None` with the lettered patches in.
+    tables_passed_over: Option<usize>,
 }
 
 /// `patch-?.MPQ` as the reference's `FindFirstFileW` glob matches it (template `0x82edbc`, wrapper
@@ -47,6 +50,63 @@ fn is_patch_glob_match(name: &str) -> bool {
 /// archive that does not open (`0x4038ef` → `0x64d0e0`, Error #134); `speech2.MPQ` and the patches
 /// are optional.
 fn mount_order(dir_names: &[String]) -> Result<Vec<String>> {
+    mount_order_with(dir_names, letter_patches())
+}
+
+/// tortoise deviation: whether the lettered patch archives (`patch-A.mpq` to `patch-Z.mpq`) mount.
+/// The reference and a server's own client number their patches; a letter is the convention
+/// player-installed art packs use to sort above them, so this one switch takes an install back to
+/// the server's own look. Process-wide and read by every [`Chain::open`], so set it before the
+/// first one.
+///
+/// Two letters stay when the switch is off ([`KEPT_LETTERS`]), as the original client's HD Switch
+/// protects them: `patch-R` (the server's own tables with the local feature rows) whole, and
+/// `patch-Z` (the local features' models, textures and login screen) without its client tables
+/// ([`Chain::resolve`]), which are merged with the art packs' rows and so follow them; R's serve.
+static LETTER_PATCHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The lettered archives that mount with the switch off.
+const KEPT_LETTERS: &[u8] = b"rz";
+
+/// The kept archive whose client tables are passed over with the switch off.
+const KEPT_WITHOUT_TABLES: u8 = b'z';
+
+/// Mount (`true`, the default) or skip the lettered patch archives in every later [`Chain::open`].
+pub fn set_letter_patches(mount: bool) {
+    LETTER_PATCHES.store(mount, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the lettered patch archives mount ([`set_letter_patches`]).
+pub fn letter_patches() -> bool {
+    LETTER_PATCHES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The letter of a `patch-?.MPQ` name whose one character is a letter, lowercased.
+fn patch_letter(name: &str) -> Option<u8> {
+    let c = *name.as_bytes().get("patch-".len())?;
+    (is_patch_glob_match(name) && c.is_ascii_alphabetic()).then(|| c.to_ascii_lowercase())
+}
+
+/// Whether `name` mounts: any archive with the lettered patches in, else all but the lettered
+/// ones outside [`KEPT_LETTERS`].
+fn mounts(name: &str, letters: bool) -> bool {
+    letters || patch_letter(name).is_none_or(|c| KEPT_LETTERS.contains(&c))
+}
+
+/// Whether the archive `name` is the kept one whose client tables are passed over: `patch-Z` with
+/// the lettered patches out.
+fn passes_over_tables(name: &str, letters: bool) -> bool {
+    !letters && patch_letter(name) == Some(KEPT_WITHOUT_TABLES)
+}
+
+/// A client table's path, `DBFilesClient\*.dbc` in either slash and any case.
+fn is_client_table(name: &str) -> bool {
+    let n = name.to_ascii_lowercase().replace('/', "\\");
+    n.starts_with("dbfilesclient\\") && n.ends_with(".dbc")
+}
+
+/// [`mount_order`] with the lettered patches in (`letters`) or out.
+fn mount_order_with(dir_names: &[String], letters: bool) -> Result<Vec<String>> {
     let find = |want: &str| {
         dir_names
             .iter()
@@ -65,6 +125,7 @@ fn mount_order(dir_names: &[String]) -> Result<Vec<String>> {
     let mut patches: Vec<String> = dir_names
         .iter()
         .filter(|n| is_patch_glob_match(n))
+        .filter(|n| mounts(n, letters))
         .cloned()
         .collect();
     patches.sort_by_key(|n| n.to_ascii_lowercase());
@@ -82,6 +143,7 @@ impl Chain {
     /// skipped corrupt archive surfaces only as missing files far downstream.
     pub fn open(path: &Path) -> Result<Self> {
         let mut archives = Vec::new();
+        let mut tables_passed_over = None;
         if path.is_dir() {
             let mut names: Vec<String> = std::fs::read_dir(path)
                 .with_context(|| format!("listing {}", path.display()))?
@@ -97,6 +159,9 @@ impl Chain {
             let order = mount_order(&names)
                 .with_context(|| format!("mounting the archives in {}", path.display()))?;
             for name in order {
+                if passes_over_tables(&name, letter_patches()) {
+                    tables_passed_over = Some(archives.len());
+                }
                 let mpq = path.join(&name);
                 archives.push(
                     Archive::open(&mpq).with_context(|| format!("opening {}", mpq.display()))?,
@@ -110,6 +175,7 @@ impl Chain {
         let mut chain = Self {
             archives,
             locale: Locale::default(),
+            tables_passed_over,
         };
         chain.locale = crate::wow_ini::client_locale(&chain);
         Ok(chain)
@@ -131,7 +197,13 @@ impl Chain {
     /// The highest-priority archive with an entry for `name`, a delete marker included, as a
     /// tombstone shadows every lower copy: check [`Archive::is_delete_marker`] for a readable file.
     fn resolve(&self, name: &str) -> Option<&Archive> {
-        self.archives.iter().rev().find(|a| a.contains(name))
+        let table = self.tables_passed_over.is_some() && is_client_table(name);
+        self.archives
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(i, a)| !(table && self.tables_passed_over == Some(*i)) && a.contains(name))
+            .map(|(_, a)| a)
     }
 
     /// Whether `name` (`/` or `\`, any case) is a readable file, not a delete marker.
@@ -466,6 +538,44 @@ mod tests {
             &got[10..],
             &owned(&["patch.MPQ", "patch-2.MPQ", "patch-3.MPQ", "speech2.MPQ"])[..]
         );
+    }
+
+    /// With the lettered archives switched off, the numbered patches and the two kept letters
+    /// still mount in their order.
+    #[test]
+    fn the_letter_switch_drops_the_lettered_patches_but_the_kept_ones() {
+        assert_eq!(patch_letter("patch-A.mpq"), Some(b'a'));
+        assert_eq!(patch_letter("PATCH-z.MPQ"), Some(b'z'));
+        assert_eq!(patch_letter("patch-3.mpq"), None);
+        assert_eq!(patch_letter("patch.MPQ"), None);
+        assert_eq!(patch_letter("patch-AB.mpq"), None);
+        let dir = with_bases(&[
+            "patch-A.mpq",
+            "patch-2.MPQ",
+            "patch-Z.mpq",
+            "patch-R.mpq",
+            "patch-W.mpq",
+            "patch.MPQ",
+        ]);
+        assert_eq!(
+            &mount_order_with(&dir, false).unwrap()[10..],
+            &owned(&["patch.MPQ", "patch-2.MPQ", "patch-R.mpq", "patch-Z.mpq"])[..]
+        );
+        assert_eq!(
+            &mount_order_with(&dir, true).unwrap()[10..],
+            &owned(&[
+                "patch.MPQ",
+                "patch-2.MPQ",
+                "patch-A.mpq",
+                "patch-R.mpq",
+                "patch-W.mpq",
+                "patch-Z.mpq"
+            ])[..]
+        );
+        assert!(passes_over_tables("patch-Z.mpq", false));
+        assert!(!passes_over_tables("patch-Z.mpq", true));
+        assert!(!passes_over_tables("patch-R.mpq", false));
+        assert!(!passes_over_tables("patch-9.mpq", false));
     }
 
     #[test]
