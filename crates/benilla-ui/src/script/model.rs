@@ -135,6 +135,9 @@ pub(crate) struct Model {
     /// what each one's paint draws ([`super::pfui_host::model_scene`]).
     #[cfg(feature = "pfui")]
     pub(crate) scene_frames: HashSet<crate::widget::FrameHandle>,
+    /// The scenes found hidden at the last update walk, each told once (its loop sounds stop).
+    #[cfg(feature = "pfui")]
+    pub(crate) scenes_hidden: HashSet<crate::widget::FrameHandle>,
     #[cfg(feature = "pfui")]
     pub(crate) model_scenes:
         HashMap<crate::widget::FrameHandle, super::pfui_host::model_scene::SceneView>,
@@ -1415,6 +1418,8 @@ impl Model {
             anim_frames: HashSet::new(),
             #[cfg(feature = "pfui")]
             scene_frames: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            scenes_hidden: HashSet::new(),
             #[cfg(feature = "pfui")]
             model_scenes: HashMap::new(),
             #[cfg(feature = "pfui")]
