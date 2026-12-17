@@ -56,6 +56,8 @@ pub(crate) fn kit_decodes() -> u32 {
 }
 pub(crate) use glue::GlueMusicRequest;
 pub(crate) use greeting::NpcGreetingRequest;
+#[cfg(feature = "pfui")]
+pub(crate) use kit::LoopingSoundKits;
 /// Named by the schedule tests' class table (`game_plugins::schedule_tests::Classes`).
 #[cfg(test)]
 pub(crate) use kit::SoundKits;
