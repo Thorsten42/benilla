@@ -791,6 +791,11 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     ] {
         tables.set(key, lua.named_registry_value::<mlua::Table>(registry)?)?;
     }
+    // Glue has no PlayerModel.
+    tables.set(
+        "playermodel",
+        lua.named_registry_value::<Option<mlua::Table>>("__benilla_playermodel_methods")?,
+    )?;
     let (tile_pass, arrow_pressed) = lua
         .load(include_str!("modern_widgets.lua"))
         .set_name("@benilla-pfui/modern_widgets.lua")
@@ -916,6 +921,20 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     "dressup_worn",
                     lua.create_function(|lua, ()| {
                         benilla_ui::script::pfui_host::dressup_slots::worn(lua)
+                    })?,
+                )?;
+                host.set(
+                    "dressup_sheathe",
+                    lua.create_function(|lua, (sheathed, hide): (bool, bool)| {
+                        benilla_ui::script::pfui_host::dressup_slots::sheathe(lua, sheathed, hide)
+                    })?,
+                )?;
+                host.set(
+                    "pane_model",
+                    lua.create_function(|lua, pane: mlua::Table| {
+                        let m =
+                            benilla_ui::script::pfui_host::dressup_slots::pane_model(lua, &pane)?;
+                        Ok((m.has, m.loaded, m.armor))
                     })?,
                 )?;
                 host

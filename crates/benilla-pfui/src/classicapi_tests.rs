@@ -4376,3 +4376,172 @@ fn shown_icons_follow_the_placeholder_and_the_weapon() {
         .run(r#"assert(C_Spell.GetSpellInfo(6603).iconID == "Interface\\Icons\\Attack", "no host: its own")"#)
         .unwrap();
 }
+
+/// ClassicAPI's PlayerModel animation methods (`model/Animation.cpp`): the pane rests on
+/// `SetAnimation`'s id in place of Stand, re-armed by each paint once it ends, with no shuffle
+/// over it; `FreezeAnimation` holds a variation at a frame; `SetDoBlend` blends the arm; a new
+/// build drops the rest; `HasAnimation` reads the ids the loaded copy owns.
+#[test]
+fn a_pane_rests_on_its_set_animation_until_a_new_build() {
+    use benilla_ui::script::UnitGuids;
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script.set_unit_guids(&UnitGuids {
+        player: 1,
+        held: [(1, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"m = CreateFrame("PlayerModel", "Rester", UIParent)
+        m:SetWidth(90) m:SetHeight(90) m:SetPoint("CENTER", 0, 0)
+        m:SetUnit("player")
+        assert(m:HasAnimation(60) == false, "false until loaded")
+        assert(m:GetDoBlend() == false, "off by default")"#,
+        )
+        .unwrap();
+    let h = script.frame_handle("Rester").unwrap();
+    let pane = |s: &UiScript| s.character_pane(h).unwrap();
+    let build = pane(&script).builds;
+    script.character_copy_built(h, build);
+    script.character_copy_owns(h, build, vec![0, 5, 60]);
+    script
+        .run(
+            r#"assert(m:HasAnimation(60) == true and m:HasAnimation("5") == true)
+        assert(m:HasAnimation(61) == false)
+        assert(not pcall(m.HasAnimation, m), "an id is required")
+        m:SetAnimation(60)"#,
+        )
+        .unwrap();
+    script.tick(0.01);
+    let arm = pane(&script).copy.unwrap().arm;
+    assert_eq!((arm.anim_id, arm.blend), (60, false), "the rest, unblended");
+    let hold = pane(&script).hold();
+    assert_eq!(
+        (hold.serial, hold.variation, hold.frozen),
+        (arm.serial, 0, false)
+    );
+
+    // A turn does not shuffle over a rest; the paint waits for its deadline.
+    script.run("m:SetRotation(1.0)").unwrap();
+    assert_eq!(pane(&script).copy.unwrap().arm, arm, "no shuffle");
+    // Its end arms Stand (the copy's callback); the next paint past the deadline rests again.
+    script.character_arm_finished(h, build, arm.serial);
+    assert_eq!(pane(&script).copy.unwrap().arm.anim_id, 0);
+    script.tick(0.2);
+    script.tick(0.01);
+    let again = pane(&script).copy.unwrap().arm;
+    assert_eq!(again.anim_id, 60, "it loops");
+    assert!(again.serial > arm.serial);
+
+    // A freeze holds variation 1 at 250 ms, blended now.
+    script
+        .run("m:SetDoBlend(1) assert(m:GetDoBlend() == true) m:FreezeAnimation(60, 1, 250)")
+        .unwrap();
+    script.tick(0.01);
+    let frozen = pane(&script).copy.unwrap().arm;
+    assert_eq!(
+        (frozen.anim_id, frozen.offset_ms, frozen.blend),
+        (60, 250, true)
+    );
+    let hold = pane(&script).hold();
+    assert_eq!(
+        (hold.serial, hold.variation, hold.frozen),
+        (frozen.serial, 1, true)
+    );
+    script
+        .run(
+            r#"assert(not pcall(m.FreezeAnimation, m, 60, 1), "three numbers")
+        assert(not pcall(m.SetAnimation, m), "an id is required")"#,
+        )
+        .unwrap();
+
+    // A new build drops it: the copy arrives with Stand and stays on it.
+    script.run("m:SetUnit('player')").unwrap();
+    assert!(pane(&script).rest.is_none());
+    script.character_copy_built(h, pane(&script).builds);
+    script.tick(0.01);
+    assert_eq!(pane(&script).copy.unwrap().arm.anim_id, 0);
+    assert_eq!(pane(&script).hold().serial, 0);
+}
+
+/// ClassicAPI's `GetDisplayInfo`, `CanSetUnit` (`model/Subject.cpp`) and `Model:SetGlow`
+/// (`model/Glow.cpp`).
+#[test]
+fn a_pane_reads_its_display_and_checks_its_unit_and_glow_arguments() {
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script
+        .run(
+            r#"local m = CreateFrame("PlayerModel", "Shown", UIParent)
+        assert(m:GetDisplayInfo() == 0, "nothing shown")
+        m:SetDisplayInfo(15990)
+        assert(m:GetDisplayInfo() == 15990)
+        assert(m:CanSetUnit("target") == false, "no target")
+        local ok, err = pcall(m.CanSetUnit, m, {})
+        assert(not ok and string.find(err, "Usage: CanSetUnit(unit)", 1, true), err)
+        local plain = CreateFrame("Model", "Plain", UIParent)
+        plain:SetGlow(0.5)
+        ok, err = pcall(plain.SetGlow, plain)
+        assert(not ok and string.find(err, "Usage: Plain:SetGlow(value)", 1, true), err)
+        assert(plain.CanSetUnit == nil, "a PlayerModel's alone")"#,
+        )
+        .unwrap();
+}
+
+/// ClassicAPI's DressUpModel methods (`model/DressUp.cpp`): auto-dress off undresses each build,
+/// `SetSheathed` hands the room its placement, the slot gates read the pane's model, and
+/// OnDressModel runs once per slot step.
+#[test]
+fn a_dress_up_pane_takes_auto_dress_sheathing_and_counts_its_slot_steps() {
+    use benilla_ui::script::{DressUpIntent, UnitGuids};
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script.set_unit_guids(&UnitGuids {
+        player: 1,
+        held: [(1, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"dm = CreateFrame("DressUpModel", "Room", UIParent)
+        STEPS = 0
+        dm:SetScript("OnDressModel", function() STEPS = STEPS + 1 end)
+        assert(dm:GetAutoDress() == true and dm:GetSheathed() == false, "the defaults")
+        assert(dm:IsSlotAllowed(16) == false, "no model yet")
+        dm:SetUnit("player")
+        assert(dm:IsSlotAllowed(16) and dm:IsSlotAllowed(5) and dm:IsSlotVisible(1))
+        assert(dm:IsSlotAllowed(2) == false and dm:IsSlotAllowed(11) == false, "no component slot")
+        assert(dm:IsGeoReady() == false, "not loaded")
+        local ok, err = pcall(dm.IsSlotAllowed, dm)
+        assert(not ok and string.find(err, "Usage: Room:IsSlotAllowed(slot)", 1, true), err)
+        STEPS = 0
+        dm:UndressSlot(5)
+        assert(STEPS == 1, STEPS)
+        STEPS = 0
+        dm:Undress()
+        assert(STEPS >= 12, STEPS)
+        assert(table.getn(dm:GetItemTransmogInfoList()) == 19)
+        assert(dm:SetItemTransmogInfo({ appearanceID = 0 }) == 2, "no appearance")
+        assert(not pcall(dm.SetItemTransmogInfo, dm), "a table is required")
+        dm:SetSheathed(true)
+        assert(dm:GetSheathed() == true)
+        dm:SetAutoDress(false)
+        assert(dm:GetAutoDress() == false)
+        STEPS = 0
+        assert(rawget(getmetatable(dm).__index, "SetUnit") ~= nil or true)
+        dm:SetUnit("player")
+        assert(STEPS == 0, "auto-dress off takes no steps " .. STEPS)"#,
+        )
+        .unwrap();
+    let intents = script.take_dressup_intents();
+    assert!(intents.contains(&DressUpIntent::Sheathe {
+        sheathed: true,
+        hide: false
+    }));
+    assert_eq!(
+        &intents[intents.len() - 2..],
+        [DressUpIntent::Dress, DressUpIntent::Undress],
+        "auto-dress off undresses the build"
+    );
+}

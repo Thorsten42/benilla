@@ -148,6 +148,9 @@ struct PaneBooth {
     /// The display stand-in a display subject is mirrored from.
     stand_in: Option<StandIn>,
     turn: Turn,
+    /// The build whose owned animation ids the engine was told (ClassicAPI's `HasAnimation`).
+    #[cfg(feature = "pfui")]
+    owned_told: u64,
 }
 
 /// What a booth's copy was built from.
@@ -235,10 +238,15 @@ fn play_arm(
     blend: bool,
     offset: f32,
     now: f64,
+    hold: Hold,
 ) -> bool {
     let outgoing = turn.playing;
     let res = anims.resolve(id, catalog);
-    let Some(clip) = anims.pick_variation(res.id, rng.draw()) else {
+    let clip = match hold.variation {
+        Some(n) => nth_variation(anims, res.id, n),
+        None => anims.pick_variation(res.id, rng.draw()),
+    };
+    let Some(clip) = clip else {
         return false;
     };
     let replays = rng.replay_count(clip.replay);
@@ -287,14 +295,50 @@ fn play_arm(
     } else {
         RepeatAnimation::Never
     });
-    active.set_speed(1.0);
+    active.set_speed(if hold.frozen { 0.0 } else { 1.0 });
     active.seek_to(offset);
     // λ = 1 on a blended arm's first frame, so the pose does not move on the frame it lands.
     active.set_weight(if turn.fade.is_some() { 0.0 } else { 1.0 });
     turn.playing = Some(node);
     turn.completed = false;
-    turn.ends = Some(now - f64::from(offset) + f64::from(clip.duration) * f64::from(replays));
+    // A frozen arm never ends: ClassicAPI sets the slot's done latch.
+    turn.ends = (!hold.frozen)
+        .then(|| now - f64::from(offset) + f64::from(clip.duration) * f64::from(replays));
     true
+}
+
+/// How one arm plays beyond the engine's `0x7121a0` defaults: a fixed variation in place of the
+/// roll, and a freeze (ClassicAPI's `SetAnimation` / `FreezeAnimation`, [`PaneHold`]).
+#[derive(Clone, Copy, Default)]
+struct Hold {
+    variation: Option<u16>,
+    frozen: bool,
+}
+
+impl Hold {
+    /// The engine's hold for arm `arm`: the pane's rest, when it names that arm.
+    fn of(hold: benilla_ui::widget::PaneHold, arm: &PaneArm) -> Self {
+        if hold.serial == 0 || hold.serial != arm.serial {
+            return Hold::default();
+        }
+        Hold {
+            variation: u16::try_from(hold.variation).ok(),
+            frozen: hold.frozen,
+        }
+    }
+}
+
+/// Variation `n` of `anim_id`: `n` steps down the id's variation chain from its head.
+fn nth_variation(
+    anims: &benilla_assets::ModelAnimations,
+    anim_id: u16,
+    n: u16,
+) -> Option<&benilla_assets::AnimClip> {
+    let mut clip = anims.find(anim_id)?;
+    for _ in 0..n {
+        clip = anims.clips.get(clip.variation_next?)?;
+    }
+    Some(clip)
 }
 
 /// Advance the fade: λ, smoothstep of the window still to run (`0x714880`), weights the secondary
@@ -330,6 +374,7 @@ fn step_copy(
     turn: &mut Turn,
     arm: PaneArm,
     now: f64,
+    hold: Hold,
 ) -> Option<u64> {
     if turn.played != Some(arm.serial) {
         // A fresh copy's arm blends from the idle Stand its load armed (`0x71d5d0` → `0x70ebd0`).
@@ -344,6 +389,7 @@ fn step_copy(
             arm.blend,
             offset,
             now,
+            hold,
         ) {
             // Nothing resolved, nothing armed: no end is owed.
             turn.ends = None;
@@ -413,12 +459,32 @@ fn step_stand_chain(
         .and_then(|n| player.animation(n))
         .map(|a| a.speed());
     let arm = chain.arm();
-    if step_copy(player, anims, catalog, rng, &mut chain.turn, arm, now).is_some() {
+    if step_copy(
+        player,
+        anims,
+        catalog,
+        rng,
+        &mut chain.turn,
+        arm,
+        now,
+        Hold::default(),
+    )
+    .is_some()
+    {
         // The window's end calls back with reason 0 (`0x7194fd`), drained in its frame
         // (`0x7074b0`), and the callback replays Stand with a fresh pick (`0x47309a`, `0x470c9a`).
         chain.serial += 1;
         let arm = chain.arm();
-        step_copy(player, anims, catalog, rng, &mut chain.turn, arm, now);
+        step_copy(
+            player,
+            anims,
+            catalog,
+            rng,
+            &mut chain.turn,
+            arm,
+            now,
+            Hold::default(),
+        );
     }
     if let (Some(speed), Some(cur)) = (
         speed,
@@ -703,9 +769,20 @@ pub(super) fn sync_panes(
                 &mut booth_pane.turn,
                 copy.arm,
                 now,
+                Hold::of(pane.hold, &copy.arm),
             );
             if let Some(serial) = finished {
                 answers.finished.push((pane.handle, copy.build, serial));
+            }
+            // The copy's model has loaded: the ids its AnimationLookup owns, once per build.
+            #[cfg(feature = "pfui")]
+            if booth_pane.owned_told != copy.build {
+                booth_pane.owned_told = copy.build;
+                let owned = (0..anims.animation_lookup.len())
+                    .filter(|&i| anims.animation_lookup[i] != 0xffff)
+                    .filter_map(|i| u16::try_from(i).ok())
+                    .collect();
+                answers.owned.push((pane.handle, copy.build, owned));
             }
         }
         marks.0.insert(booth_pane.key.clone(), aspect);
@@ -818,6 +895,8 @@ fn open(
         built: None,
         stand_in: None,
         turn: Turn::default(),
+        #[cfg(feature = "pfui")]
+        owned_told: 0,
     }
 }
 

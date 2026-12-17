@@ -724,6 +724,7 @@ impl crate::script::UiScript {
                     file: m.path.is_some(),
                     camera: c.view_camera(),
                     zoom: c.pane_zoom(),
+                    hold: c.hold(),
                     facing: m.facing,
                     light: m.light,
                     fog: m.scene_fog(),
@@ -753,6 +754,20 @@ impl crate::script::UiScript {
             m.armed = None;
             m.pending_seed = false;
             m.icon = None;
+        }
+    }
+
+    /// The copy of build `build` on the pane `h` has loaded, and its model owns the animation ids
+    /// `owned` (ClassicAPI's `HasAnimation` reads them). An answer for another build is dropped.
+    #[cfg(feature = "pfui")]
+    pub fn character_copy_owns(&mut self, h: FrameHandle, build: u64, owned: Vec<u16>) {
+        let mut model = self.model_mut();
+        if let Some(KindState::Model(m)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+            if let Some(c) = &mut m.character {
+                if c.copy.is_some_and(|copy| copy.build == build) {
+                    c.owned = Some((build, owned));
+                }
+            }
         }
     }
 
@@ -922,6 +937,8 @@ pub struct CharacterPaneFrame {
     pub camera: crate::widget::CopyCamera,
     /// ClassicAPI's zoom of the pane's own camera.
     pub zoom: crate::widget::PaneZoom,
+    /// ClassicAPI's resting animation: how the host plays the arm it names.
+    pub hold: crate::widget::PaneHold,
     /// The facing, the root's yaw (`+0x39c`).
     pub facing: f32,
     /// The pane's light and the fog its scene draws with.

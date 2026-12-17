@@ -108,6 +108,7 @@ impl Copy {
             &mut self.turn,
             arm,
             now,
+            Hold::default(),
         )
     }
 }
@@ -619,6 +620,8 @@ fn a_drawn_pane_composites_its_own_target_at_its_own_rect() {
                 built: None,
                 stand_in: None,
                 turn: Turn::default(),
+                #[cfg(feature = "pfui")]
+                owned_told: 0,
             },
         );
         requests.insert(
