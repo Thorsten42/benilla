@@ -47,6 +47,7 @@ impl CallHost for World {
                 family: 1,
                 rank: 0,
                 display_id: 447,
+                type_flags: 0,
             }))
         }) || ask.answer(|q: &GameObjectRecordQuery| {
             Some((q.0 == 1731).then(|| GameObjectRecord {

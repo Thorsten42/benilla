@@ -1761,11 +1761,29 @@ fn motion_of(model: &M2Model) -> benilla_ui::widget::ModelMotionFacts {
         let (lo, hi) = (b.collision_min, b.collision_max);
         ([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]], b.pivot_z)
     });
+    let events = model
+        .sequences
+        .iter()
+        .map(|s| {
+            clips
+                .iter()
+                .find(|c| c.seq_index == s.seq_index)
+                .map_or_else(Vec::new, |c| {
+                    c.events
+                        .iter()
+                        .map(|e| ((e.time * 1000.0).round() as u32, e.ident, e.data))
+                        .collect()
+                })
+        })
+        .collect();
     benilla_ui::widget::ModelMotionFacts {
         sequences,
         collision,
         mouth_z,
         key_bones: [model.skeleton.spine_bone, model.skeleton.head_bone],
+        events,
+        attachments: model.attachments.iter().map(|a| a.id).collect(),
+        sphere: model.bounds.as_ref().map_or(0.0, |b| b.sphere_radius),
     }
 }
 
