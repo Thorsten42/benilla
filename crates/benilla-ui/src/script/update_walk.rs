@@ -71,6 +71,33 @@ impl UiScript {
     /// Run the walk: each frame's `OnUpdate(self, elapsed)` (`0x76b2c0`, reading the handler when
     /// its turn comes), then its kind's own update ([`Self::kind_update`]).
     pub(super) fn update_walk(&mut self, elapsed: f32) {
+        // A ClassicAPI scene that hid since the last walk: its update stops, so its loop sounds
+        // go silent (the frame's `Hide`). Told once, by an elapsed time below 0.
+        #[cfg(feature = "pfui")]
+        {
+            let hid: Vec<u32> = {
+                let mut model = self.model_mut();
+                if model.scene_frames.is_empty() {
+                    Vec::new()
+                } else {
+                    let now: std::collections::HashSet<FrameHandle> = model
+                        .scene_frames
+                        .iter()
+                        .copied()
+                        .filter(|&h| model.arena.frame(h).is_some_and(|f| !f.effective_visible))
+                        .collect();
+                    let new: Vec<FrameHandle> =
+                        now.difference(&model.scenes_hidden).copied().collect();
+                    model.scenes_hidden = now;
+                    new.into_iter().map(|h| model.frame_id(h)).collect()
+                }
+            };
+            for id in hid {
+                if let Err(e) = super::pfui_host::model_scene::step(&self.lua, id, -1.0) {
+                    self.push_error(e);
+                }
+            }
+        }
         UPDATE_WALK_SCRATCH.with(|cell| {
             let mut fallback = None;
             let mut guard = cell.try_borrow_mut().ok();

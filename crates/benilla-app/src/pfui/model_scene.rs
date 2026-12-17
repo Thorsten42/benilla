@@ -13,9 +13,11 @@ use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::pfui_host::model_scene::{
     ActorPointQuery, ActorReadyQuery, DisplayCollisionQuery, DisplayModelQuery,
-    GameObjectModelQuery, ItemLook, ItemLookQuery, RaceDisplayQuery, SceneView, UnitDisplayQuery,
-    UnitLook, UnitLookQuery,
+    GameObjectModelQuery, ItemLook, ItemLookQuery, KitFacts, LevelUpEffectQuery, RaceDisplayQuery,
+    SceneView, SpellVisualFacts, SpellVisualQuery, UnitDisplayQuery, UnitLook, UnitLookQuery,
+    VisualKitQuery,
 };
+use benilla_ui::script::pfui_host::sounds::SoundKitLoopsQuery;
 use benilla_ui::widget::FrameHandle;
 
 use crate::script_calls::live::LiveFamily;
@@ -50,9 +52,100 @@ pub(crate) struct SceneLive<'w, 's> {
         ),
     >,
     globals: Query<'w, 's, &'static GlobalTransform>,
+    visuals: Option<Res<'w, crate::creature_anim::SpellVisuals>>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    displays: Option<Res<'w, crate::entities::equipment::ItemDisplays>>,
+    mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    looping_kits: Option<Res<'w, crate::sound::LoopingSoundKits>>,
 }
 
+/// `SPELL_AURA_MOD_ROOT`.
+const AURA_MOD_ROOT: u32 = 26;
+/// The missile's attachment for a visual index past the table (`0x61ceb0`).
+const MISSILE_ATTACH_FALLBACK: u32 = 15;
+/// The hard-coded effect `CGUnit_C::OnLevelChanged` plays (`s_hardcodedEffectIds[5]`).
+const LEVEL_UP_EFFECT: &str = "HARDCODED Unit Level Up";
+
 impl SceneLive<'_, '_> {
+    /// A kit's row as a scene shows it: the effect columns that name a file, each with its
+    /// column's attachment, the world effect's file and the procedures a scene applies.
+    fn kit(&self, id: u32) -> Option<KitFacts> {
+        use benilla_formats::{char_proc_type, KIT_SLOT_TAGS};
+        let catalog = &self.visuals.as_deref()?.0;
+        let kit = catalog.kit(id)?;
+        let path = |effect: u32| catalog.effect_path(effect).map(str::to_owned);
+        Some(KitFacts {
+            animation: kit.anim_id.map_or(-1, i32::from),
+            sound: kit.sound.unwrap_or(0),
+            effects: kit
+                .effect_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| Some((u32::from(KIT_SLOT_TAGS[i]), path((*e)?)?)))
+                .collect(),
+            world_effect: kit.world_effect.and_then(path),
+            alpha: kit.char_proc_param(char_proc_type::ALPHA),
+            tints: kit.char_proc_param(char_proc_type::TINT).is_some(),
+            anim_speed: kit.char_proc_param(char_proc_type::ANIM_RATE),
+        })
+    }
+
+    /// A spell's visual as `Casts::BuildVisual` makes it: the spell's own row, a ranged spell's
+    /// filled from the held ranged weapon's `ItemDisplayInfo` visual (`0x60d450`), and the spell
+    /// fields a scene's cast reads.
+    fn spell_visual(&self, spell: u32, ranged_display: u32) -> Option<SpellVisualFacts> {
+        use benilla_formats::{VisualStages, MISSILE_ATTACH_TABLE};
+        let spells = self.spells.as_deref()?;
+        let def = spells.catalog.get(spell)?;
+        let catalog = &self.visuals.as_deref()?.0;
+        let own = catalog.stages(def.visual).copied();
+        let weapon = (def.ranged_slot() && ranged_display != 0)
+            .then(|| self.displays.as_deref()?.catalog.get(ranged_display))
+            .flatten()
+            .and_then(|d| catalog.stages(d.spell_visual))
+            .copied();
+        let v = match (own, weapon) {
+            (Some(own), Some(weapon)) => own.merged_over_weapon(&weapon),
+            (Some(own), None) => own,
+            (None, Some(weapon)) => VisualStages::default().merged_over_weapon(&weapon),
+            (None, None) => return None,
+        };
+        let path = |effect: u32| catalog.effect_path(effect).map(str::to_owned);
+        let me = self
+            .stores
+            .iter()
+            .find_map(|(store, _, me)| me.then_some(&store.0));
+        // Deviation: a cast time row that scales by level reads the player's level, not the
+        // skill in the spell's line.
+        let level = crate::spell::SpellLevel::Known(me.and_then(|s| s.unit_level()).unwrap_or(0));
+        let cast_ms = self.mods.as_deref().map_or(0, |mods| {
+            spells.cast_time_unclamped_ms(def, me, level, mods)
+        });
+        let duration_ms = super::casts::duration(spells, def, me, None);
+        Some(SpellVisualFacts {
+            kits: [v.precast, v.cast, v.impact, v.state, v.channel],
+            roots: def.effect_apply_aura.contains(&AURA_MOD_ROOT),
+            missile: v.missile_gate != 0,
+            missile_effect: v.missile_model as i32,
+            missile_file: path(v.missile_model),
+            missile_attachment: MISSILE_ATTACH_TABLE
+                .get(v.missile_attach as usize)
+                .map_or(MISSILE_ATTACH_FALLBACK, |a| u32::from(*a)),
+            missile_sound: v.missile_sound.unwrap_or(0),
+            impact_file: path(v.area_effect),
+            area: v.area_gate != 0,
+            area_size: catalog.effect_area_size(v.area_effect).unwrap_or(0.0),
+            area_kit: v.area_kit,
+            speed: def.speed,
+            ranged: def.ranged_slot(),
+            auto_repeat: def.auto_repeat(),
+            channeled: def.tooltip_channeled(),
+            harmful: def.is_harmful(),
+            cast_ms,
+            duration_ms,
+        })
+    }
+
     /// A unit's body and visible items (`Outfit::DressFromUnit`): the appearance bytes and the
     /// `PLAYER_VISIBLE_ITEM_*` entries with their permanent enchant, a hidden helm or cloak left out
     /// as the world's model shows it.
@@ -148,6 +241,21 @@ impl LiveFamily for SceneLive<'_, '_> {
                         .as_deref()
                         .is_some_and(|b| b.actor_ready(q.scene, q.actor)),
                 )
+            })
+            || ask.answer(|q: &VisualKitQuery| Some(self.kit(q.0)))
+            || ask.answer(|q: &SoundKitLoopsQuery| {
+                Some(
+                    self.looping_kits
+                        .as_deref()
+                        .is_some_and(|k| k.0.contains(&q.0)),
+                )
+            })
+            || ask.answer(|q: &SpellVisualQuery| Some(self.spell_visual(q.spell, q.ranged_display)))
+            || ask.answer(|_: &LevelUpEffectQuery| {
+                Some(self.visuals.as_deref().and_then(|v| {
+                    v.0.hardcoded_effect(LEVEL_UP_EFFECT)
+                        .map(|(_, path)| path.to_owned())
+                }))
             })
             || ask.answer(|q: &UnitDisplayQuery| {
                 let unit = self.index.as_deref().and_then(|i| i.0.get(&q.0).copied());
