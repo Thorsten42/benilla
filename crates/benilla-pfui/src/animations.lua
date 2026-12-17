@@ -155,23 +155,34 @@ local function scriptSlot(object, name)
   end
 end
 
--- Runs a script with the values the engine passes: `this` and `arg1` set, the object and the
--- value as arguments, an error to the error handler; the globals are put back after.
-local function run(object, script, nargs, value)
+-- Runs a script with the values the engine passes: `this` and `arg1`..`argN` set, the object and
+-- the values as arguments, an error to the error handler; the globals are put back after.
+local run
+do
+local ARG_NAMES = { 'arg1', 'arg2', 'arg3' }
+function run(object, script, nargs, v1, v2, v3)
   local handler = S[object].scripts[script]
   if not handler then return end
-  local oldThis, oldArg = rawget(G, 'this'), rawget(G, 'arg1')
+  local values = { v1, v2, v3 }
+  local oldThis = rawget(G, 'this')
+  local old = {}
   rawset(G, 'this', object)
-  if nargs > 0 then rawset(G, 'arg1', value) end
+  for i = 1, nargs do
+    old[i] = rawget(G, ARG_NAMES[i])
+    rawset(G, ARG_NAMES[i], values[i])
+  end
   local onError = geterrorhandler and geterrorhandler()
   if type(onError) ~= 'function' then onError = function() end end
-  if nargs > 0 then
-    xpcall(function() handler(object, value) end, onError)
-  else
+  if nargs == 0 then
     xpcall(function() handler(object) end, onError)
+  elseif nargs == 1 then
+    xpcall(function() handler(object, v1) end, onError)
+  else
+    xpcall(function() handler(object, v1, v2, v3) end, onError)
   end
   rawset(G, 'this', oldThis)
-  if nargs > 0 then rawset(G, 'arg1', oldArg) end
+  for i = 1, nargs do rawset(G, ARG_NAMES[i], old[i]) end
+end
 end
 local function hasScript(object, script) return S[object].scripts[script] ~= nil end
 
