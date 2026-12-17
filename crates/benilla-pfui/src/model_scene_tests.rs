@@ -1615,3 +1615,103 @@ fn spell_visuals_stop_channel_plant_and_size_areas() {
     });
     assert_eq!(script.model_scenes()[0].1.actors[2].scale, 1.0);
 }
+
+/// The portrait key each texture region carries, by the region's global name.
+fn portrait_keys(script: &UiScript) -> Vec<(f32, String)> {
+    let mut keys: Vec<(f32, String)> = script
+        .extract()
+        .into_iter()
+        .filter_map(|q| match q.content {
+            benilla_ui::script::QuadContent::Texture {
+                portrait_unit: Some(u),
+                circular: true,
+                ..
+            } => Some((q.rect?.left, u)),
+            _ => None,
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keys
+}
+
+/// ClassicAPI's `model/Portrait.cpp`: `SetPortraitTextureFromCreatureDisplayID` binds a texture
+/// to a display's portrait and leaves it alone for a display with no model; an actor's
+/// `SetPortraitTexture` binds its model's subject and follows a new model at the next paint,
+/// unless the script pointed the texture elsewhere since.
+#[test]
+fn a_subject_portrait_binds_a_display_and_follows_the_actors_model() {
+    let mut script = extended();
+    script.set_model_facts(
+        "Character\\Human\\Male\\HumanMale.mdx",
+        door_facts(&[(0, 1000)]),
+    );
+    script
+        .run(
+            r#"
+        UnitGUID = function(u) if u == 'player' then return '0x0000000000000010' end end
+        S = CreateFrame("ModelScene", "Scene", UIParent)
+        S:SetWidth(200); S:SetHeight(200)
+        S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        F = CreateFrame("Frame", "PF", UIParent)
+        F:SetWidth(200); F:SetHeight(64); F:SetPoint("TOPLEFT", 0, 0)
+        P = F:CreateTexture(nil, "ARTWORK")
+        P:SetWidth(64); P:SetHeight(64); P:SetPoint("TOPLEFT", 0, 0)
+        Q = F:CreateTexture(nil, "ARTWORK")
+        Q:SetWidth(64); Q:SetHeight(64); Q:SetPoint("TOPLEFT", 100, 0)
+    "#,
+        )
+        .unwrap();
+    let mut world = Wardrobe;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            local ok, err = pcall(SetPortraitTextureFromCreatureDisplayID, P, {})
+            assert(not ok and string.find(err, "Usage: SetPortraitTextureFromCreatureDisplayID(texture, displayID)", 1, true), err)
+            SetPortraitTextureFromCreatureDisplayID(P, 12)
+            SetPortraitTextureFromCreatureDisplayID(P, "49")
+            A = S:CreateActor()
+            assert(A:SetModelByUnit('player') == true)
+            ok, err = pcall(A.SetPortraitTexture, A, F)
+            assert(not ok and string.find(err, "bad argument #1 to `SetPortraitTexture' (Usage: self:SetPortraitTexture(texture))", 1, true), err)
+            A:SetPortraitTexture(Q)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(
+        portrait_keys(&script),
+        [
+            (0.0, "DISPLAY:49".to_string()),
+            (100.0, "GUID:0000000000000010".to_string())
+        ]
+    );
+    script.hosted(&mut world, |s| {
+        s.run("assert(A:SetModelByCreatureDisplayID(49) ~= false)")
+            .unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(
+        portrait_keys(&script),
+        [
+            (0.0, "DISPLAY:49".to_string()),
+            (100.0, "DISPLAY:49".to_string())
+        ],
+        "the new model's subject at the next paint"
+    );
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            Q:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+            assert(A:SetModelByUnit('player') == true)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(
+        portrait_keys(&script),
+        [(0.0, "DISPLAY:49".to_string())],
+        "a texture pointed elsewhere keeps what it was given"
+    );
+}

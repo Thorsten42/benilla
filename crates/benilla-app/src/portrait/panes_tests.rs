@@ -619,6 +619,8 @@ fn a_drawn_pane_composites_its_own_target_at_its_own_rect() {
                 view: None,
                 built: None,
                 stand_in: None,
+                #[cfg(feature = "pfui")]
+                item_stand_in: None,
                 turn: Turn::default(),
                 #[cfg(feature = "pfui")]
                 owned_told: 0,

@@ -314,7 +314,7 @@ global	SetOverrideBindingItem	bindings/Api.cpp	built
 global	SetOverrideBindingMacro	bindings/Api.cpp	built
 global	SetOverrideBindingSpell	bindings/Api.cpp	built
 global	SetPVP	pvp/Flag.cpp	built
-global	SetPortraitTextureFromCreatureDisplayID	model/Portrait.cpp	D11
+global	SetPortraitTextureFromCreatureDisplayID	model/Portrait.cpp	built
 global	SetRaidTarget	unit/RaidTargetSet.cpp	built
 global	SetTracking	spell/Tracking.cpp	built
 global	SetUnitCursorTexture	unit/CursorTexture.cpp	built
@@ -1448,7 +1448,7 @@ method	-:SetPlayAnimationSounds	model/SceneActor.cpp	built
 method	-:SetPlayWorldModelSounds	model/Scene.cpp	built
 method	-:SetPlayerModelFromGlues	model/SceneActor.cpp	built
 method	-:SetPlaying	animation/Anim.cpp	built
-method	-:SetPortraitTexture	model/SceneActor.cpp	D11
+method	-:SetPortraitTexture	model/SceneActor.cpp	built
 method	-:SetPosition	model/SceneActor.cpp	built
 method	-:SetPreferModelCollisionBounds	model/SceneActor.cpp	built
 method	-:SetRadians	animation/Anim.cpp	built
@@ -1822,7 +1822,7 @@ method	PLAYERMODEL:SetCamDistanceScale	model/Camera.cpp	built
 method	PLAYERMODEL:SetCreature	model/DisplayInfo.cpp	built
 method	PLAYERMODEL:SetDisplayInfo	model/DisplayInfo.cpp	built
 method	PLAYERMODEL:SetDoBlend	model/Animation.cpp	built
-method	PLAYERMODEL:SetItem	model/ItemDisplay.cpp	D11
+method	PLAYERMODEL:SetItem	model/ItemDisplay.cpp	built
 method	PLAYERMODEL:SetKeepModelOnHide	model/KeepOnHide.cpp	built
 method	PLAYERMODEL:SetPortraitZoom	model/Camera.cpp	built
 method	PLAYERMODEL:SetRotation	model/Rotation.cpp	built
