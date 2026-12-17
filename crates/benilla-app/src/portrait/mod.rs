@@ -77,6 +77,8 @@ pub(crate) use panes::scenes::{SceneRequest, SceneRequests};
 pub(crate) use panes::{PaneDisplays, PaneRequest, PaneRequests};
 #[cfg(test)]
 mod loading_tests;
+#[cfg(feature = "pfui")]
+mod subjects;
 pub(crate) mod test_bake;
 #[cfg(test)]
 mod unheld_tests;
@@ -101,6 +103,17 @@ const SLOTS: [&str; 14] = [
     "partypet4",
     benilla_ui::script::LOOT_PORTRAIT_UNIT,
 ];
+/// The booths past the round slots, on the same ladder: the pfUI layer's subject portraits.
+#[cfg(feature = "pfui")]
+const EXTRA_SLOTS: [&str; 1] = [subjects::SUBJECT_SLOT];
+#[cfg(not(feature = "pfui"))]
+const EXTRA_SLOTS: [&str; 0] = [];
+
+/// Every booth slot token, the round slots first.
+fn slot_tokens() -> impl Iterator<Item = &'static str> {
+    SLOTS.into_iter().chain(EXTRA_SLOTS)
+}
+
 /// The character panes' booth pass ([`panes::sync_panes`]), for the systems that share its
 /// booths and light pool.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,7 +134,7 @@ const PORTRAIT_LAYER_BASE: usize = 2;
 /// The glue booth's layer, the first past the portrait slots. Every booth layer is computed in
 /// this one ladder: two cameras on one layer collide silently, in rendering and in the
 /// emitter-to-camera match (`particles::sim` takes the first camera whose layers intersect).
-pub(super) const GLUE_LAYER: usize = PORTRAIT_LAYER_BASE + SLOTS.len();
+pub(super) const GLUE_LAYER: usize = PORTRAIT_LAYER_BASE + SLOTS.len() + EXTRA_SLOTS.len();
 /// The warm pass's twin booth layer; only the warm menagerie rides it, only while the pass runs
 /// ([`spawn_warm_booth`]).
 pub(crate) const WARM_BOOTH_LAYER: usize = GLUE_LAYER + 1;
@@ -151,7 +164,7 @@ const _: () = assert!(
     "booth render layers must be distinct — see GLUE_LAYER"
 );
 const _: () = assert!(
-    GLUE_LAYER > PORTRAIT_LAYER_BASE + SLOTS.len() - 1,
+    GLUE_LAYER > PORTRAIT_LAYER_BASE + SLOTS.len() + EXTRA_SLOTS.len() - 1,
     "booth layers must not overlap the per-slot portrait layers"
 );
 /// The round portraits' bake size, square (the reference bakes 64²); `ui_quad.wgsl`'s `circular`
@@ -689,6 +702,9 @@ pub(crate) struct PartyBooths<'w, 's> {
     marks: ResMut<'w, PortraitMarks>,
     /// A held player's GUID, the key of its cached face (`0x524fe2`).
     guids: Query<'w, 's, &'static crate::net::Guid>,
+    /// The pfUI layer's subject portraits, which the [`subjects::SUBJECT_SLOT`] booth bakes.
+    #[cfg(feature = "pfui")]
+    subjects: Option<ResMut<'w, subjects::SubjectBakes>>,
 }
 
 /// Tags a booth camera with its slot token (not the M2 rig, `benilla_assets::PortraitCamera`).
@@ -899,9 +915,20 @@ impl Plugin for PortraitPlugin {
             .init_resource::<panes::scenes::SceneBooths>()
             .init_resource::<panes::scenes::SceneOutfits>()
             .init_resource::<panes::scenes::SceneMarks>()
+            .init_resource::<subjects::SubjectBakes>()
             .add_systems(
                 Update,
                 (
+                    // The subject portraits' queue, before the booth that bakes them; after the
+                    // cache clear, which it mirrors for its own faces.
+                    subjects::feed_subjects
+                        .after(clear_portrait_caches)
+                        .after(glue_booth::drive_create_test)
+                        // It names a display the cache builds: a creator orders before the build.
+                        .before(crate::entities::DisplayBuildSet)
+                        .before(sync_portraits)
+                        .before(panes::sync_panes)
+                        .before(panes::scenes::sync_scenes),
                     crate::pfui::model_scene::feed_scenes
                         .after(crate::ui_script::UiPaint)
                         .before(panes::scenes::sync_scenes)
@@ -1020,11 +1047,11 @@ fn setup_booths(
         mirrors.0.insert("portrait", b.clone());
     }
 
-    for (i, token) in SLOTS.iter().enumerate() {
+    for (i, token) in slot_tokens().enumerate() {
         let image = images.add(new_target_image(PORTRAIT_SIZE));
         portraits
             .0
-            .insert((*token).to_string(), PortraitSource::Live(image.clone()));
+            .insert(token.to_string(), PortraitSource::Live(image.clone()));
         let layer = RenderLayers::layer(PORTRAIT_LAYER_BASE + i);
         let root = commands
             .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
@@ -1049,11 +1076,11 @@ fn setup_booths(
                 ..default()
             }),
             layer.clone(),
-            BoothCam((*token).to_string()),
+            BoothCam(token.to_string()),
         ));
         booths
             .0
-            .insert((*token).to_string(), Booth::new(layer, root, image));
+            .insert(token.to_string(), Booth::new(layer, root, image));
     }
 
     // The glue booth: its own slot/layer/target, framed per-bake.
@@ -1312,7 +1339,7 @@ fn sync_portraits(
     if test_mode(&mut env_cache) {
         return; // the test bake owns the booths
     }
-    for token in SLOTS {
+    for token in slot_tokens() {
         // A unit the object manager does not hold draws what `0x519fe6` gives its guid: a
         // player's stand-in by race and sex (`0x525ba0`), a group pet record's (`0x525cb0`), or
         // nothing; `unseen` carries that art.
@@ -1365,6 +1392,12 @@ fn sync_portraits(
                         .and_then(|g| party.index.0.get(&g).copied())
                 })
                 .flatten(),
+            // The subject portrait sitting in its booth: a display's stand-in, or a unit by GUID.
+            #[cfg(feature = "pfui")]
+            subjects::SUBJECT_SLOT => party
+                .subjects
+                .as_deref()
+                .and_then(|s| s.seat(|g| party.index.0.get(&g).copied())),
             // A party member's pet, gated on the UI drawing it as `"targettarget"` is: a slot's
             // frame ships hidden, and an undrawn one would bake for nothing.
             tok if tok.starts_with("partypet") => {
@@ -1483,7 +1516,12 @@ fn sync_portraits(
         // A changed occupant re-bakes even at an identical look, or the handover files one
         // member's face under another's guid.
         if booth.baked.as_ref() != Some(&key) || booth.baked_guid != occupant {
-            let display_id = ent_q.get(unit).ok().and_then(|n| n.display_id);
+            // A stand-in carries its display on itself: it has no wire entity.
+            let display_id = ent_q
+                .get(unit)
+                .ok()
+                .and_then(|n| n.display_id)
+                .or_else(|| look.stand_in_display(unit));
             // Resolve the anchors before any teardown; a still-loading display waits.
             let Some(anchors) = booth_anchors(creatures.as_deref(), display_id) else {
                 booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
@@ -1596,6 +1634,18 @@ fn sync_portraits(
         let live = PortraitSource::Live(booth.target.clone());
         if portraits.0.get(token) != Some(&live) {
             portraits.0.insert(token.to_string(), live);
+        }
+        // A settled subject bake is that subject's face for good; the booth moves on.
+        #[cfg(feature = "pfui")]
+        if token == subjects::SUBJECT_SLOT && booth.settled() {
+            if let Some(bakes) = party.subjects.as_deref_mut() {
+                let face = take_target(booth, token, &mut party.images, &mut party.targets);
+                // Never the engine's display cache: the face is the subject's.
+                booth.baked_display = None;
+                if let Some(stand_in) = bakes.file(face) {
+                    commands.entity(stand_in).despawn();
+                }
+            }
         }
     }
 }
