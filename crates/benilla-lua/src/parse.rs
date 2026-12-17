@@ -15,6 +15,9 @@ use crate::proto::*;
 const MAXVARS: usize = 200;
 /// The client's `MAXUPVALUES`, 5.0's 32 (`0x6fdfdc`).
 const MAXUPVALUES: usize = 32;
+/// pfUI carry (pfUI's 5.1 dialect, [`Heap::set_pfui_lua51`]): 5.1's `MAXUPVALUES`, 60, which
+/// ClassicAPI raises the client's ceiling to on its states.
+const PFUI_MAXUPVALUES: usize = 60;
 /// The client's `LUA_MAXPARAMS`, 5.0's 100 (`0x6fdac7`): a function's parameters, `self` among
 /// them and `arg` not.
 const MAXPARAMS: usize = 100;
@@ -335,8 +338,13 @@ impl<'a> Parser<'a> {
         if let Some(i) = fs.upvals.iter().position(|&u| u == key) {
             return Ok(Some(Kind::Upval(i as u16)));
         }
-        if fs.upvals.len() + 1 > MAXUPVALUES {
-            return Err(self.errorlimit(MAXUPVALUES, "upvalues"));
+        let limit = if self.heap.pfui_lua51() {
+            PFUI_MAXUPVALUES
+        } else {
+            MAXUPVALUES
+        };
+        if fs.upvals.len() + 1 > limit {
+            return Err(self.errorlimit(limit, "upvalues"));
         }
         let decl = match k {
             Kind::Local(r) => self.fs[level - 1].local_decl(r),
