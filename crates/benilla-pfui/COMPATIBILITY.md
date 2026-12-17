@@ -83,6 +83,7 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): a recipe is tried on as itself, not as the item it makes.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): an enchant link ("enchant:") tries on nothing (the item its trade spell makes is not resolved); it reads as not equippable.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): drawn on a character body only.
+- **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the app bakes the subject the model shows (a creature display, or the unit a copy was made of, as that unit looks), not the actor's own copy: a file model and a body built from appearance bytes show no portrait, and a unit copy the script re-dressed shows the unit's look.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): no pick on the scene's models: GetActorAtCursor finds none, so OnActorEnter and OnActorLeave never run.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): the marker is kept and read back; it is not drawn.
 - **pfui / model_scene** (`crates/benilla-pfui/src/model_scene.lua`): each scene draws into a target of its own, so scenes never share depth; the flag is kept and read back.
