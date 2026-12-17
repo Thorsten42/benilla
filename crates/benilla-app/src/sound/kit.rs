@@ -927,6 +927,12 @@ impl SoundKits {
     }
 }
 
+/// The kits whose row loops, read apart from [`SoundKits`], which the UI drain writes while the
+/// script's live reads run: the model scenes' kits ask whether a lasting kit's sound loops.
+#[cfg(feature = "pfui")]
+#[derive(Resource, Default)]
+pub(crate) struct LoopingSoundKits(pub(crate) std::collections::HashSet<u32>);
+
 /// First-play decodes so far, each a main-thread read and decode; `FPS_PROBE` reads it per frame
 /// to annotate a slow frame.
 pub(crate) static DECODES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -942,6 +948,8 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     match loaded {
         Ok(catalog) => {
             info!("sound: {} kits loaded", catalog.len());
+            #[cfg(feature = "pfui")]
+            commands.insert_resource(LoopingSoundKits(catalog.looping_ids().collect()));
             commands.insert_resource(SoundKits::new(catalog));
         }
         Err(e) => warn!("sound: SoundEntries failed to load — kits disabled: {e:#}"),
