@@ -895,37 +895,84 @@ fn build_file(
     scene: Option<PaneScene>,
     instance: BoothInstance,
 ) -> bool {
-    let handle = match &stage.file {
-        Some(h) => h.clone(),
-        None => {
-            let h = files
-                .asset_server
-                .load::<M2Model>(m2_url_on(MPQ_LOOSE_SOURCE, path));
-            stage.file = Some(h.clone());
-            h
+    let handle = stage.file.get_or_insert_with(|| files.load(path)).clone();
+    let mut kit = FileKit {
+        mats: &mut render.mats,
+        palettes: &mut render.palettes,
+        lights: &mut render.lights,
+        anim_data: render.anim_data.as_deref().map(|a| &a.0),
+    };
+    // The layer's play head drives the player.
+    match spawn_file_model(
+        commands,
+        files,
+        &mut kit,
+        booth,
+        stage.model,
+        &handle,
+        scene,
+        instance,
+        BoothMotion::Frozen,
+    ) {
+        Some(points) => {
+            stage.points = points;
+            true
         }
-    };
-    let Some(model) = files.m2s.get(&handle) else {
-        return false;
-    };
-    if !render.mats.ready() {
-        return false;
+        None => false,
     }
-    stage.points = model.attachments.clone();
+}
+
+/// What a file model's build spends: the batch materials, the palette slots, the light pool and
+/// the animation catalog.
+pub(super) struct FileKit<'a, 'w> {
+    pub(super) mats: &'a mut M2BatchMaterials<'w>,
+    pub(super) palettes: &'a mut benilla_world::rig_palette::RigPalettes,
+    pub(super) lights: &'a mut PaneLights<'w>,
+    pub(super) anim_data: Option<&'a benilla_formats::AnimDataCatalog>,
+}
+
+impl SceneFiles<'_> {
+    /// Start loading a model file by its game path.
+    pub(super) fn load(&self, path: &str) -> Handle<M2Model> {
+        self.asset_server
+            .load::<M2Model>(m2_url_on(MPQ_LOOSE_SOURCE, path))
+    }
+
+    /// Whether the file of `handle` has loaded.
+    pub(super) fn loaded(&self, handle: &Handle<M2Model>) -> bool {
+        self.m2s.contains(handle)
+    }
+}
+
+/// Spawn model file `handle` onto `root` of the booth: its batches, rig and own emitters under the
+/// scene's light, with `motion`'s player. Returns its attachment points; `None`, touching nothing,
+/// while the file or a material loads.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_file_model(
+    commands: &mut Commands,
+    files: &mut SceneFiles,
+    render: &mut FileKit,
+    booth: &mut Booth,
+    root: Entity,
+    handle: &Handle<M2Model>,
+    scene: Option<PaneScene>,
+    instance: BoothInstance,
+    motion: BoothMotion,
+) -> Option<Vec<benilla_assets::ModelAttachment>> {
+    let model = files.m2s.get(handle)?;
+    if !render.mats.ready() {
+        return None;
+    }
     files
         .forms
-        .ensure_now_rigged(&handle, &model.submeshes, &mut files.meshes);
-    let built = files.forms.slices(&handle);
+        .ensure_now_rigged(handle, &model.submeshes, &mut files.meshes);
+    let built = files.forms.slices(handle);
     let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
     let mut parts: Vec<BoothPart> = Vec::with_capacity(model.submeshes.len());
     for (i, sub) in model.submeshes.iter().enumerate() {
         let order = u16::try_from(i + 1).unwrap_or(u16::MAX);
-        let Some(world) = render.mats.steady(sub, sub.texture.clone(), order) else {
-            return false;
-        };
-        let Some(material) = render.lights.twin(scene, &world, render.mats.materials()) else {
-            return false;
-        };
+        let world = render.mats.steady(sub, sub.texture.clone(), order)?;
+        let material = render.lights.twin(scene, &world, render.mats.materials())?;
         parts.push(BoothPart {
             skinned: skin_forms.get(i).cloned(),
             static_mesh: stat_forms
@@ -938,11 +985,11 @@ fn build_file(
             mat_anim: false,
         });
     }
-    commands.entity(stage.model).despawn_related::<Children>();
+    commands.entity(root).despawn_related::<Children>();
     let mut rig = spawn_booth_model(
         commands,
-        &mut render.palettes,
-        stage.model,
+        render.palettes,
+        root,
         booth.layer.clone(),
         &parts,
         &[],
@@ -951,9 +998,8 @@ fn build_file(
             &model.inverse_bindposes,
             model.animations.as_ref(),
         )),
-        render.anim_data.as_deref().map(|a| &a.0),
-        // The layer's play head drives the player.
-        BoothMotion::Frozen,
+        render.anim_data,
+        motion,
         [false, false],
         &[],
         instance,
@@ -961,11 +1007,11 @@ fn build_file(
     spawn_booth_own_emitters(
         commands,
         &mut rig,
-        stage.model,
+        root,
         &booth.layer,
         render.lights.buffer(scene).as_ref(),
         &model.emitters,
-        benilla_world::particles::EmitClock::Host(stage.model),
+        benilla_world::particles::EmitClock::Host(root),
     );
     rig.finish(commands);
     booth.live = true;
@@ -975,7 +1021,7 @@ fn build_file(
         render.mats.materials(),
         parts.iter().map(|p| &p.material),
     );
-    true
+    Some(model.attachments.clone())
 }
 
 /// The composite: each drawn scene's target at its frame's rect, premultiplied. The actors' own
