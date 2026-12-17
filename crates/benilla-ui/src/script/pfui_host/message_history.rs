@@ -151,7 +151,7 @@ fn extras(lua: &Lua, this: &Table, serial: u64) -> mlua::Result<Vec<Value>> {
 }
 
 /// `ObjectDisplayName`: the frame's name, else "<unnamed>".
-fn display_name(this: &Table) -> mlua::Result<String> {
+pub(super) fn display_name(this: &Table) -> mlua::Result<String> {
     let name = match this.get::<Option<mlua::Function>>("GetName")? {
         Some(get) => get.call::<Option<String>>(this)?,
         None => None,
