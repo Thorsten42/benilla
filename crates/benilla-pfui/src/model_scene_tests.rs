@@ -1715,3 +1715,59 @@ fn a_subject_portrait_binds_a_display_and_follows_the_actors_model() {
         "a texture pointed elsewhere keeps what it was given"
     );
 }
+
+/// `PlayerModel:ApplySpellVisualKit` (`model/VisualKit.cpp`): a number or the usage line; a kit
+/// with no row, or a pane with no model, keeps nothing; the kits stay in apply order with their
+/// one-shot flag until the pane builds a new model.
+#[test]
+fn a_pane_keeps_its_kits_until_a_new_model_replaces_them() {
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script
+        .run(
+            r#"
+        M = CreateFrame("PlayerModel", "Kitted", UIParent)
+        M:SetWidth(100); M:SetHeight(100); M:SetPoint("CENTER", 0, 0)
+        N = CreateFrame("PlayerModel", "Bare", UIParent)
+        N:SetWidth(100); N:SetHeight(100); N:SetPoint("CENTER", 0, 0)
+    "#,
+        )
+        .unwrap();
+    let mut world = Arena;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            local ok, err = pcall(M.ApplySpellVisualKit, M, {})
+            assert(not ok and string.find(err, "Usage: ApplySpellVisualKit(spellVisualKitID [, oneShot])", 1, true), err)
+            N:ApplySpellVisualKit(10)
+            M:SetDisplayInfo(15990)
+            M:ApplySpellVisualKit(10)
+            M:ApplySpellVisualKit("11", 1)
+            M:ApplySpellVisualKit(999)
+        "#,
+        )
+        .unwrap();
+    });
+    let pane = |script: &UiScript, name: &str| {
+        script
+            .character_panes()
+            .into_iter()
+            .find(|p| p.name.as_deref() == Some(name))
+            .expect("the pane")
+    };
+    let kits = |script: &UiScript, name: &str| {
+        pane(script, name)
+            .kits
+            .iter()
+            .map(|k| (k.id, k.one_shot, k.serial))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kits(&script, "Bare"), vec![]);
+    assert_eq!(kits(&script, "Kitted"), vec![(10, false, 1), (11, true, 2)]);
+    script.run("M:SetDisplayInfo(15991)").unwrap();
+    assert_eq!(kits(&script, "Kitted"), vec![]);
+    script.hosted(&mut world, |s| {
+        s.run("M:ApplySpellVisualKit(12)").unwrap();
+    });
+    assert_eq!(kits(&script, "Kitted"), vec![(12, false, 3)]);
+}
