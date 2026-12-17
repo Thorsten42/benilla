@@ -85,6 +85,9 @@ pub(in crate::entities) struct PreviewSpec {
     /// `0x504b44`) and literal sheath 0 (`0x504adc`) put a tried-on ranged weapon in a hand
     /// whatever its SheatheType, as [`placement`]'s ranged arm does: a bow left, the rest right.
     pub(in crate::entities) ranged_in_hand: bool,
+    /// ClassicAPI's `SetSheathed(true)` on a dressing-room pane: the main, off and ranged items'
+    /// `SheatheType`, each hung at its sheath point (`0x47a070`); `None` holds them in hand.
+    pub(in crate::entities) held_sheath: Option<[u8; 3]>,
 }
 
 /// What [`assemble`] produced: a preview bake's content, in the booth's shape.
@@ -210,6 +213,7 @@ pub(in crate::entities) fn build_glue_preview(
         flags,
         // The select build skips the ranged slot (`0x472bfe`).
         ranged_in_hand: false,
+        held_sheath: None,
     };
     let Some(a) = assemble(
         &spec,
@@ -343,6 +347,7 @@ pub(in crate::entities) fn build_dressup_preview(
         // The ranged slot here only holds a try-on: `SetUnit` clones the live model, which shows
         // a ranged weapon only while ranged-drawn, so `crate::ui_dressup` leaves a worn one out.
         ranged_in_hand: true,
+        held_sheath: look.held_sheath,
     };
     let Some(a) = assemble(
         &spec,
@@ -436,6 +441,7 @@ pub(in crate::entities) fn build_scene_outfits(
             emblem: None,
             flags: 0,
             ranged_in_hand: true,
+            held_sheath: None,
         };
         let Some(a) = assemble(
             &spec,
@@ -616,7 +622,14 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
     } else {
         equipment[ENUM_HELM].display_id
     };
-    let mut held = held_wants(&equipment, helm, race, sex, spec.ranged_in_hand);
+    let mut held = held_wants(
+        &equipment,
+        helm,
+        race,
+        sex,
+        spec.ranged_in_hand,
+        spec.held_sheath,
+    );
     // Grip `[right, left]`: a hand whose attach point holds something closes (`0x5059a0`); a
     // shield sits on the forearm point, so its hand stays open.
     let grip = [
@@ -864,12 +877,16 @@ struct HeldWant {
 /// melee-drawn arm. A held off-hand frill takes the same hand law; `0x47a0c0` is traced for
 /// weapons and shields only.
 /// `ranged_in_hand` asks the ranged slot ranged-drawn instead, the dressing room's hand install.
+/// `held_sheath` hangs each held item by its own sheathe type with the unit's sheath state 0, as
+/// ClassicAPI's `SetSheathed(true)` attaches it (`AttachItemModel` with the sheathed flag); a
+/// ranged item takes its lane's side, a bow left.
 fn held_wants(
     equipment: &[CharEnumItem; 19],
     helm: u32,
     race: u8,
     sex: u8,
     ranged_in_hand: bool,
+    held_sheath: Option<[u8; 3]>,
 ) -> Vec<HeldWant> {
     let mut wants = Vec::new();
     if helm != 0 {
@@ -905,7 +922,18 @@ fn held_wants(
         } else {
             1
         };
-        let Some(attach) = placement(held_slot, item.inventory_type as u32, 0, unit_sheath) else {
+        let attach = match held_sheath {
+            Some(types) => {
+                let lane = match held_slot {
+                    2 if item.inventory_type == 15 => 1,
+                    2 => 0,
+                    lane => lane,
+                };
+                placement(lane, item.inventory_type as u32, types[held_slot], 0)
+            }
+            None => placement(held_slot, item.inventory_type as u32, 0, unit_sheath),
+        };
+        let Some(attach) = attach else {
             continue;
         };
         let kind = if item.inventory_type == 14 {
@@ -1457,10 +1485,10 @@ mod tests {
         ] {
             let e = ranged(inv);
             assert!(
-                held_wants(&e, 0, 1, 0, false).is_empty(),
+                held_wants(&e, 0, 1, 0, false, None).is_empty(),
                 "the select mannequin skips the ranged slot ({what})"
             );
-            let wants = held_wants(&e, 0, 1, 0, true);
+            let wants = held_wants(&e, 0, 1, 0, true, None);
             assert_eq!(wants.len(), 1, "the dressing room holds the {what}");
             assert_eq!(wants[0].attach, hand, "{what} rides the right hand point");
             assert_eq!(wants[0].display, 8500);
@@ -1481,7 +1509,7 @@ mod tests {
             inventory_type: 14, // SHIELD
         };
         for ranged_in_hand in [false, true] {
-            let wants = held_wants(&e, 0, 1, 0, ranged_in_hand);
+            let wants = held_wants(&e, 0, 1, 0, ranged_in_hand, None);
             let at = |display: u32| {
                 wants
                     .iter()
@@ -1491,5 +1519,38 @@ mod tests {
             assert_eq!(at(5500), Some(attach_id::HAND_RIGHT));
             assert_eq!(at(5600), Some(attach_id::SHIELD));
         }
+    }
+
+    /// ClassicAPI's `SetSheathed(true)` on the dressing room: each held item hangs at its own
+    /// sheathe type's point (a hip sword, a shield on the back), a bow on the off side.
+    #[test]
+    fn a_sheathed_room_hangs_each_held_item_at_its_sheath_point() {
+        let mut e = [CharEnumItem::default(); 19];
+        e[ENUM_HELD[0]] = CharEnumItem {
+            display_id: 5500,
+            inventory_type: 21, // WEAPONMAINHAND
+        };
+        e[ENUM_HELD[1]] = CharEnumItem {
+            display_id: 5600,
+            inventory_type: 14, // SHIELD
+        };
+        e[ENUM_HELD[2]] = CharEnumItem {
+            display_id: 5700,
+            inventory_type: 15, // RANGED: a bow
+        };
+        let wants = held_wants(&e, 0, 1, 0, true, Some([3, 4, 1]));
+        let at = |display: u32| {
+            wants
+                .iter()
+                .find(|w| w.display == display)
+                .map(|w| w.attach)
+        };
+        assert_eq!(at(5500), Some(attach_id::HIP_MAIN));
+        assert_eq!(at(5600), Some(attach_id::SHIELD_BACK));
+        assert_eq!(
+            at(5700),
+            Some(attach_id::BACK_LEFT),
+            "a bow takes the off lane's side"
+        );
     }
 }
