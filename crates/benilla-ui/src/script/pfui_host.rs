@@ -73,6 +73,7 @@ mod model_animation;
 mod model_camera;
 mod model_display;
 mod model_keep;
+mod model_kits;
 pub mod model_scene;
 pub mod modifier_keys;
 pub mod monitors;
@@ -930,6 +931,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     line_of_sight::install(lua)?;
     dressup_slots::install(lua)?;
     model_display::install(lua)?;
+    model_kits::install(lua)?;
     model_keep::install(lua)?;
     model_animation::install(lua)?;
     portrait_subjects::install(lua)?;

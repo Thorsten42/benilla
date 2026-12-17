@@ -1809,7 +1809,7 @@ method	NUMERICRULEFORMATTER:ClearBreakpoints	text/NumericFormatter.cpp	built
 method	NUMERICRULEFORMATTER:Copy	text/NumericFormatter.cpp	built
 method	NUMERICRULEFORMATTER:GetBreakpoints	text/NumericFormatter.cpp	built
 method	NUMERICRULEFORMATTER:SetBreakpoints	text/NumericFormatter.cpp	built
-method	PLAYERMODEL:ApplySpellVisualKit	model/VisualKit.cpp	D11
+method	PLAYERMODEL:ApplySpellVisualKit	model/VisualKit.cpp	built
 method	PLAYERMODEL:CanSetUnit	model/Subject.cpp	built
 method	PLAYERMODEL:FreezeAnimation	model/Animation.cpp	built
 method	PLAYERMODEL:GetDisplayInfo	model/Subject.cpp	built
