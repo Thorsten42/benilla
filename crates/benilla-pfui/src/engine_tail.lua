@@ -521,14 +521,15 @@ end
 
 -- `CLASSIC_API_VERSION` (`api/Version.cpp`): the version an addon's load gate reads.
 -- Deviation: ClassicAPI sets its own version at load; the layer claims 1.15.10 until the
--- `!!!ClassicAPI` addon (its Lua half) has loaded, and 1.24.3 after, the newest version whose
--- surface the layer builds in full (FINAL.md: 12505 once phase D is done).
+-- `!!!ClassicAPI` addon (its Lua half) has loaded, and 1.25.5 after: every name of v1.25.5 is
+-- built but the features behind CVars and events and the debug tools (`SURFACE.tsv`'s E and F
+-- rows) and the names left out on purpose.
 local versionFrame = CreateFrame("Frame")
 versionFrame:RegisterEvent("ADDON_LOADED")
 versionFrame:SetScript("OnEvent", function()
   if arg1 == "!!!ClassicAPI" then
-    CLASSIC_API_VERSION = 12403
-    BenillaClassicAPICompatibility.apiVersion = "1.24.3"
+    CLASSIC_API_VERSION = 12505
+    BenillaClassicAPICompatibility.apiVersion = "1.25.5"
     versionFrame:UnregisterEvent("ADDON_LOADED")
   end
 end)
