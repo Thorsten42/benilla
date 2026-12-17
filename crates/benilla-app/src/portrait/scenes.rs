@@ -867,6 +867,7 @@ fn build_actor(
         &source,
         scene,
         instance,
+        None,
     )
     .is_some();
     if built {
