@@ -69,6 +69,7 @@ pub mod maps;
 mod merchant;
 pub(crate) mod message_history;
 pub mod mirror_timers;
+mod model_animation;
 mod model_camera;
 mod model_display;
 mod model_keep;
@@ -895,6 +896,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     dressup_slots::install(lua)?;
     model_display::install(lua)?;
     model_keep::install(lua)?;
+    model_animation::install(lua)?;
     model_camera::install(lua)?;
     talent_preview::install(lua)?;
     unit_position::install(lua)?;
