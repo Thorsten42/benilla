@@ -153,6 +153,9 @@ pub(crate) struct DressUpRoom {
     /// Held try-ons in landing order, latest last, each with its item entry: each picks its lane
     /// from the lanes the earlier ones left ([`held_lanes`]).
     held: Vec<(u32, CharEnumItem)>,
+    /// A ClassicAPI client's `SetSheathed(sheathed, hideWeapons)`: kept through `Dress`, as the
+    /// DLL keeps it per pane; `None` until the first call (the pane's own placement).
+    sheath: Option<(bool, bool)>,
     /// Try-ons whose record the cache did not hold at the call, each with the callback `0x504ba0`
     /// waiting in the item cache (`0x504579`), whose answer lands it ([`Self::answered`]).
     pending: Vec<u32>,
@@ -193,6 +196,10 @@ impl DressUpRoom {
                     _ => {}
                 }
             }
+            DressUpIntent::Sheathe { sheathed, hide } => {
+                self.open = true;
+                self.sheath = Some((sheathed, hide));
+            }
             DressUpIntent::Undress => {
                 self.open = true;
                 self.bare = true;
@@ -223,6 +230,7 @@ impl DressUpRoom {
     /// state is never seen.
     fn close(&mut self) {
         self.open = false;
+        // `sheath` stays: the DLL keeps it per pane until a reload.
         self.bare = false;
         self.bare_slots = 0;
         self.lane_cut = [None; 2];
@@ -476,7 +484,8 @@ fn player_look(
     dual_wield: bool,
 ) -> Option<DressUpLook> {
     let s = &store.0;
-    let (equipment, _) = compose(store, pins, room, items, dual_wield);
+    let (mut equipment, entries) = compose(store, pins, room, items, dual_wield);
+    let held_sheath = sheathe(&mut equipment, &entries, room, items);
     Some(DressUpLook {
         display_id: net.display_id?,
         race: s.unit_race()?,
@@ -489,7 +498,44 @@ fn player_look(
         equipment,
         // `feed_dressup` stamps the crest in.
         emblem: None,
+        held_sheath,
     })
+}
+
+/// ClassicAPI's `SetSheathed` on the composed look: hidden weapons leave the held slots empty;
+/// sheathed ones hang by their own `SheatheType` (the main hand's, the off hand's, the ranged
+/// item's from the lane that holds it), which the bake's placement reads.
+fn sheathe(
+    equipment: &mut [CharEnumItem; 19],
+    entries: &[u32; 19],
+    room: &DressUpRoom,
+    items: &Items,
+) -> Option<[u8; 3]> {
+    let (sheathed, hide) = room.sheath?;
+    if hide {
+        for slot in HELD_SLOTS {
+            equipment[slot] = CharEnumItem::default();
+        }
+        return None;
+    }
+    if !sheathed {
+        return None;
+    }
+    let sheath_of = |entry: u32| {
+        items
+            .template(entry, 0, Ask::Read)
+            .map_or(0, |t| u8::try_from(t.sheath).unwrap_or(0))
+    };
+    let ranged_lane = |entry: u32| {
+        items
+            .template(entry, 0, Ask::Read)
+            .is_some_and(|t| matches!(t.inventory_type, 15 | 25 | 26))
+    };
+    let ranged = [entries[15], entries[16]]
+        .into_iter()
+        .find(|&e| e != 0 && ranged_lane(e))
+        .map_or(0, sheath_of);
+    Some([sheath_of(entries[15]), sheath_of(entries[16]), ranged])
 }
 
 /// The booth's pieces by equipment slot: the player's own gear with the room's substitutions
@@ -747,6 +793,65 @@ mod tests {
     /// The held pair, main hand then off hand.
     fn hands(look: &DressUpLook) -> (u32, u32) {
         (look.equipment[15].display_id, look.equipment[16].display_id)
+    }
+
+    /// ClassicAPI's `SetSheathed`: sheathed, the held items carry their own sheathe types to the
+    /// bake; hidden, the held slots are empty; in hand again, neither. The choice outlives a
+    /// `Dress`.
+    #[test]
+    fn set_sheathed_hangs_the_held_items_by_their_sheathe_type_or_hides_them() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        let sheathed = |name, display, inv, sheath| ItemInfo {
+            sheath,
+            ..worn(name, display, inv)
+        };
+        items.insert_template(3000, Some(sheathed("Sword", 6000, 13, 3)));
+        items.insert_template(3001, Some(sheathed("Shield", 6001, 14, 4)));
+        let store = player(&[(15, 3000), (16, 3001)]);
+        let mut room = DressUpRoom::default();
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!(look.held_sheath, None, "in hand until the first call");
+
+        room.apply(
+            DressUpIntent::Sheathe {
+                sheathed: true,
+                hide: false,
+            },
+            &items,
+            &cmds,
+        );
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!(
+            look.held_sheath,
+            Some([3, 4, 0]),
+            "the hip and the shield's back"
+        );
+        assert_eq!(hands(&look), (6000, 6001));
+
+        room.apply(
+            DressUpIntent::Sheathe {
+                sheathed: true,
+                hide: true,
+            },
+            &items,
+            &cmds,
+        );
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!((look.held_sheath, hands(&look)), (None, (0, 0)), "hidden");
+
+        room.apply(
+            DressUpIntent::Sheathe {
+                sheathed: false,
+                hide: false,
+            },
+            &items,
+            &cmds,
+        );
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!((look.held_sheath, hands(&look)), (None, (6000, 6001)));
     }
 
     #[test]

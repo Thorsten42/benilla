@@ -31,6 +31,10 @@ pub enum DressUpIntent {
     /// layer's method sends it; ungated, as feature unification can build this crate with `pfui`
     /// under an app without it.
     UndressSlot(u8),
+    /// A ClassicAPI client's `SetSheathed(sheathed, hideWeapons)` (`model/DressUp.cpp`): from now
+    /// on the held items hang in their sheaths, in the hands, or not at all. Only the layer's
+    /// method sends it; ungated for the reason above.
+    Sheathe { sheathed: bool, hide: bool },
 }
 
 impl super::UiScript {

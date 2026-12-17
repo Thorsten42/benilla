@@ -47,6 +47,46 @@ pub struct CharacterPane {
     /// the pane's own camera.
     #[cfg(feature = "pfui")]
     pub zoom: PaneZoom,
+    /// ClassicAPI's `SetAnimation` / `FreezeAnimation` (`model/Animation.cpp`): the animation the
+    /// copy rests on in place of Stand, until the pane builds a new model.
+    #[cfg(feature = "pfui")]
+    pub rest: Option<PaneRest>,
+    /// ClassicAPI's `SetDoBlend`: the rest's arm blends from the pose it replaces.
+    #[cfg(feature = "pfui")]
+    pub do_blend: bool,
+    /// The animation ids the copy of build `.0` owns (its AnimationLookup rows), as the host read
+    /// them once the copy's model loaded; ClassicAPI's `HasAnimation` reads them.
+    #[cfg(feature = "pfui")]
+    pub owned: Option<(u64, Vec<u16>)>,
+}
+
+/// A pane's resting animation ([`CharacterPane::rest`]): 4.3.4's `m_sequence` and
+/// `m_sequenceVariation` in place of Stand, with ClassicAPI's freeze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneRest {
+    pub anim_id: u32,
+    /// The variation to play; −1 rolls one.
+    pub variation: i32,
+    /// `FreezeAnimation`: held at `frame_ms` at speed 0, never ending.
+    pub frozen: bool,
+    pub frame_ms: u32,
+    /// Set since the last arm: the next paint arms it even when it already plays, so a call with
+    /// the animation that plays still starts or ends a freeze.
+    pub pending: bool,
+    /// The serial of the arm that played it last ([`PaneArm::serial`]), 0 for none.
+    pub serial: u64,
+}
+
+/// How the host plays one arm of a pane's copy beyond [`PaneArm`]: the rest's variation and
+/// freeze, for the arm whose serial it names ([`CharacterPane::hold`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneHold {
+    /// The arm it applies to; 0 for none.
+    pub serial: u64,
+    /// The variation to play; −1 rolls one.
+    pub variation: i32,
+    /// Played at speed 0 from the arm's offset, never ending.
+    pub frozen: bool,
 }
 
 /// ClassicAPI's two steps after the pane camera's install (4.3.4's `ConfigureCamera`): the eye,
@@ -137,6 +177,42 @@ impl CharacterPane {
             self.builds += 1;
             self.queued = None;
             self.queued_camera = None;
+            self.drop_rest();
+        }
+    }
+
+    /// The pane's model is replaced or dropped (ClassicAPI's `SetModelInstance` hook): its resting
+    /// animation goes with it.
+    fn drop_rest(&mut self) {
+        #[cfg(feature = "pfui")]
+        {
+            self.rest = None;
+        }
+    }
+
+    /// The rest's arm, for the host ([`PaneHold`]); none outside the layer.
+    pub fn hold(&self) -> PaneHold {
+        #[cfg(feature = "pfui")]
+        if let Some(r) = self.rest.filter(|r| r.serial != 0) {
+            return PaneHold {
+                serial: r.serial,
+                variation: r.variation,
+                frozen: r.frozen,
+            };
+        }
+        PaneHold::default()
+    }
+
+    /// ClassicAPI's `HasRestingAnimation`: a rest other than Stand, which a turn does not shuffle
+    /// over.
+    fn resting(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        {
+            self.rest.is_some_and(|r| r.anim_id != 0)
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            false
         }
     }
 
@@ -191,6 +267,7 @@ impl CharacterPane {
         self.answered = self.builds;
         self.queued = None;
         self.queued_camera = None;
+        self.drop_rest();
     }
 
     /// `SetCamera(idx)` on the copy (`0x76cec0` with the model resident): installed on the copy
@@ -325,7 +402,8 @@ impl super::ModelState {
         } else {
             ANIM_STAND
         };
-        if self.key_bone().is_some_and(|k| k != i32::from(id)) {
+        let resting = self.character.as_ref().is_some_and(CharacterPane::resting);
+        if !resting && self.key_bone().is_some_and(|k| k != i32::from(id)) {
             self.arm_key_bone(i32::from(id), 0, true, facts);
         }
         if let Some(c) = &mut self.character {
@@ -341,6 +419,11 @@ impl super::ModelState {
         let Some(c) = &self.character else {
             return;
         };
+        #[cfg(feature = "pfui")]
+        if c.rest.is_some() {
+            self.rest_paint(now_ms);
+            return;
+        }
         let due = !c.turn_latch && now_ms > c.turn_deadline_ms;
         if due && self.key_bone().is_some_and(|k| k != i32::from(ANIM_STAND)) {
             self.arm_key_bone(i32::from(ANIM_STAND), 0, true, facts);
@@ -351,6 +434,36 @@ impl super::ModelState {
         if let Some(c) = &mut self.character {
             c.turn_latch = false;
         }
+    }
+
+    /// ClassicAPI's `UpdateModel` for a pane with a rest, 4.3.4's `CGCharacterModelBase` paint:
+    /// with no turn since the last paint, the deadline reached (or none) and a loaded copy, the
+    /// rest is armed when it was just set or the key bone plays anything else (Stand after its
+    /// end included, so it loops); the deadline goes to 0. The latch clears on every path.
+    #[cfg(feature = "pfui")]
+    fn rest_paint(&mut self, now_ms: u64) {
+        let Some(c) = &mut self.character else {
+            return;
+        };
+        if let Some(mut rest) = c.rest {
+            let ready = !c.turn_latch
+                && (c.turn_deadline_ms == 0 || now_ms >= c.turn_deadline_ms)
+                && !c.pending()
+                && c.copy.is_some();
+            let plays = c.key_bone().map(u32::from);
+            if ready && (rest.pending || plays != Some(rest.anim_id)) {
+                // An id past the table plays nothing, and the key bone keeps what it had.
+                if let Ok(id) = u16::try_from(rest.anim_id) {
+                    let offset = if rest.frozen { rest.frame_ms } else { 0 };
+                    c.arm(id, c.do_blend, offset);
+                    rest.serial = c.arms;
+                }
+                rest.pending = false;
+                c.rest = Some(rest);
+                c.turn_deadline_ms = 0;
+            }
+        }
+        c.turn_latch = false;
     }
 
     /// The hide hook (`0x505ce0`): slot 36 with null releases whatever `+0x318` holds, a file

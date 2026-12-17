@@ -1388,135 +1388,285 @@ local function arrowPressed(self, key)
   this, arg1 = before, beforeArg
 end
 
--- ClassicAPI's ItemTransmogInfo methods and OnDressModel script on a DressUpModel
--- (model/DressUp.cpp): what the pane wears in an inventory slot, the item ID as the appearance,
--- and a script run after the verbs that change it. A pane wears its unit's visible items when it
--- is dressed (the helm and cloak only while shown), then each item tried on in its slot; Undress
--- and UndressSlot take them off.
+-- ClassicAPI's DressUpModel methods (model/DressUp.cpp) over the dressing room: what the pane
+-- wears in an inventory slot (the item ID as the appearance), auto-dress, sheathing, the
+-- TryOn result and the quiet try-on of an ItemTransmogInfo, and the OnDressModel script.
+-- A pane wears its unit's visible items when it is dressed (the helm and cloak only while shown),
+-- then each item tried on in its slot; Undress and UndressSlot take them off.
 -- An item tried on before its record is cached takes its slot when the record lands
 -- (GET_ITEM_INFO_RECEIVED), with its own OnDressModel, as the engine's try-on callback does.
 -- GetItemTransmogInfo reads what the shown pane wears from the dressing room, the engine's lane
 -- choice included; the slots kept here from the verbs stand in with no room to ask.
--- Deviation: OnDressModel runs once per verb, not once per slot step (D11, with the pane's
--- sheathing and auto-dress steps).
-local dressup = adding(tables.dressupmodel)
-local worn = setmetatable({}, {__mode = "k"})
-local paneUnit = setmetatable({}, {__mode = "k"})
-local pending = setmetatable({}, {__mode = "k"})
-local VISIBLE = { 1, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19 }
-local SLOT_OF = {
-  INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4, INVTYPE_CHEST = 5,
-  INVTYPE_ROBE = 5, INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8, INVTYPE_WRIST = 9,
-  INVTYPE_HAND = 10, INVTYPE_FINGER = 11, INVTYPE_TRINKET = 13, INVTYPE_CLOAK = 15,
-  INVTYPE_WEAPON = 16, INVTYPE_2HWEAPON = 16, INVTYPE_WEAPONMAINHAND = 16, INVTYPE_SHIELD = 17,
-  INVTYPE_WEAPONOFFHAND = 17, INVTYPE_HOLDABLE = 17, INVTYPE_RANGED = 18, INVTYPE_RANGEDRIGHT = 18,
-  INVTYPE_THROWN = 18, INVTYPE_RELIC = 18, INVTYPE_TABARD = 19,
-}
-local function dressFromUnit(self)
-  pending[self] = nil
-  local slots, unit = {}, paneUnit[self] or "player"
-  for _, slot in ipairs(VISIBLE) do
-    local id = GetInventoryItemID and GetInventoryItemID(unit, slot)
-    if (slot == 1 and ShowingHelm and not ShowingHelm()) or (slot == 15 and ShowingCloak and not ShowingCloak()) then
-      id = nil
+-- OnDressModel runs once per slot step, after the verb: a build with auto-dress two per armor
+-- slot it fills and one per hand, Undress the 12 component slots and each hand that held an
+-- item, UndressSlot one, an armor try-on two, a held one each detach (the room's lanes before
+-- and after the call) and its install, a sheathing change both hands and each held item again.
+-- Deviation: a try-on whose record lands later runs OnDressModel once, not once per step; the
+-- room lands it in the host, after which the lanes it changed are no longer known.
+-- Deviation: TryOn's hand and enchant arguments are not applied: the room picks the lane by the
+-- worker's own rule (0x5048e8) and draws no enchant glow on a try-on; a recipe is not swapped
+-- for the item it makes; an item that names nothing shows ERR_NOT_EQUIPPABLE in UIErrorsFrame
+-- directly, with no UI_ERROR_MESSAGE.
+do
+  local dressup = adding(tables.dressupmodel)
+  local worn = setmetatable({}, {__mode = "k"})
+  local paneUnit = setmetatable({}, {__mode = "k"})
+  local pending = setmetatable({}, {__mode = "k"})
+  local manual = setmetatable({}, {__mode = "k"})
+  local sheath = setmetatable({}, {__mode = "k"})
+  local VISIBLE = { 1, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19 }
+  local ARMOR = { [1] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true, [8] = true,
+    [9] = true, [10] = true, [15] = true, [19] = true }
+  local COMPONENT_SLOTS = 12
+  local SLOT_OF = {
+    INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4, INVTYPE_CHEST = 5,
+    INVTYPE_ROBE = 5, INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8, INVTYPE_WRIST = 9,
+    INVTYPE_HAND = 10, INVTYPE_FINGER = 11, INVTYPE_TRINKET = 13, INVTYPE_CLOAK = 15,
+    INVTYPE_WEAPON = 16, INVTYPE_2HWEAPON = 16, INVTYPE_WEAPONMAINHAND = 16, INVTYPE_SHIELD = 17,
+    INVTYPE_WEAPONOFFHAND = 17, INVTYPE_HOLDABLE = 17, INVTYPE_RANGED = 18, INVTYPE_RANGEDRIGHT = 18,
+    INVTYPE_THROWN = 18, INVTYPE_RELIC = 18, INVTYPE_TABARD = 19,
+  }
+  -- Outfit::ArmOf: the armor arm (a component slot), the held arm, else nothing to show.
+  local HELD = { INVTYPE_WEAPON = true, INVTYPE_2HWEAPON = true, INVTYPE_WEAPONMAINHAND = true,
+    INVTYPE_SHIELD = true, INVTYPE_WEAPONOFFHAND = true, INVTYPE_HOLDABLE = true,
+    INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true, INVTYPE_THROWN = true }
+  local SUCCESS, NOT_EQUIPPABLE, DATA_PENDING = 0, 2, 3
+
+  local function dressFromUnit(self)
+    pending[self] = nil
+    local slots, unit = {}, paneUnit[self] or "player"
+    for _, slot in ipairs(VISIBLE) do
+      local id = GetInventoryItemID and GetInventoryItemID(unit, slot)
+      if (slot == 1 and ShowingHelm and not ShowingHelm()) or (slot == 15 and ShowingCloak and not ShowingCloak()) then
+        id = nil
+      end
+      slots[slot] = id
     end
+    worn[self] = slots
+  end
+  local function itemOf(item)
+    if type(item) == "number" then return math.floor(item) end
+    if type(item) ~= "string" then return nil end
+    local _, _, id = string.find(item, "item:(%d+)")
+    if id then return tonumber(id) end
+    if tonumber(item) then return math.floor(tonumber(item)) end
+    local _, link = GetItemInfo(item)
+    if link then
+      _, _, id = string.find(link, "item:(%d+)")
+      return tonumber(id)
+    end
+  end
+  local function slotsOf(self)
+    if not worn[self] then dressFromUnit(self) end
+    return worn[self]
+  end
+  -- What the pane wears by slot: the room's answer, else the slots kept here.
+  local function wearing(self)
+    local room = host.dressup_worn()
+    if room then return room end
+    local out, slots = {}, slotsOf(self)
+    for slot = 1, 19 do out[slot] = slots[slot] or 0 end
+    return out
+  end
+  local function steps(self, n)
+    for _ = 1, n do fireState(self, "OnDressModel") end
+  end
+  -- A build's steps with auto-dress: two per armor slot it fills, one per hand.
+  local function buildSteps(self)
+    local has = host.pane_model(self)
+    if not has then return 0 end
+    local n, now = 0, wearing(self)
+    for slot = 1, 19 do
+      if (now[slot] or 0) ~= 0 then
+        if ARMOR[slot] then n = n + 2 elseif slot == 16 or slot == 17 then n = n + 1 end
+      end
+    end
+    return n
+  end
+  -- TryOn's result (the worker's gates, TryOnResult): an uncached record is pending, an armor
+  -- piece needs a character model, a held one any model.
+  local function result(self, id)
+    local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+    if not name then return DATA_PENDING end
+    local has, _, armor = host.pane_model(self)
+    if not has then return NOT_EQUIPPABLE end
+    local slot = SLOT_OF[equipLoc or ""]
+    if HELD[equipLoc or ""] then return SUCCESS end
+    if slot and ARMOR[slot] then return armor and SUCCESS or NOT_EQUIPPABLE end
+    return NOT_EQUIPPABLE
+  end
+  -- Puts item `id` in its slot; false while its record is not cached.
+  local function wear(self, id)
+    local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+    if not name then return false end
+    local slot = SLOT_OF[equipLoc or ""]
+    if not slot then return true end
+    local slots = slotsOf(self)
     slots[slot] = id
+    if equipLoc == "INVTYPE_2HWEAPON" then slots[17] = nil end
+    return true
   end
-  worn[self] = slots
-end
-local function itemOf(item)
-  if type(item) == "number" then return item end
-  if type(item) ~= "string" then return nil end
-  local _, _, id = string.find(item, "item:(%d+)")
-  if id then return tonumber(id) end
-  local _, link = GetItemInfo(item)
-  if link then
-    _, _, id = string.find(link, "item:(%d+)")
-    return tonumber(id)
+
+  local nativeDress, nativeUndress = tables.dressupmodel.Dress, tables.dressupmodel.Undress
+  local nativeUndressSlot, nativeTryOn = tables.dressupmodel.UndressSlot, tables.dressupmodel.TryOn
+  for _, name in ipairs({ "SetUnit", "RefreshUnit" }) do
+    -- PlayerModel's own verbs, which a DressUpModel reaches by the chain.
+    local native = tables.dressupmodel[name] or (tables.playermodel or {})[name]
+    if native then
+      rawset(tables.dressupmodel, name, function(self, unit, a2, a3)
+        if name == "SetUnit" and type(unit) == "string" then paneUnit[self] = unit end
+        local r1 = native(self, unit, a2, a3)
+        if manual[self] then
+          -- Auto-dress off: the build is undressed at once, with no slot steps.
+          if nativeUndress then nativeUndress(self) end
+          worn[self], pending[self] = {}, nil
+          return r1
+        end
+        dressFromUnit(self)
+        steps(self, buildSteps(self))
+        return r1
+      end)
+    end
   end
-end
-local function slotsOf(self)
-  if not worn[self] then dressFromUnit(self) end
-  return worn[self]
-end
-local function dressed(self)
-  fireState(self, "OnDressModel")
-end
-local function verb(name, apply)
-  local native = tables.dressupmodel[name]
-  if not native then return end
-  rawset(tables.dressupmodel, name, function(self, a1, a2, a3)
-    local r1, r2 = native(self, a1, a2, a3)
-    apply(self, a1)
-    dressed(self)
-    return r1, r2
-  end)
-end
-for _, name in ipairs({ "SetUnit", "RefreshUnit" }) do
-  local native = tables.dressupmodel[name]
-  if native then
-    rawset(tables.dressupmodel, name, function(self, unit, a2, a3)
-      if name == "SetUnit" and type(unit) == "string" then paneUnit[self] = unit end
-      local r1 = native(self, unit, a2, a3)
+  if nativeDress then
+    rawset(tables.dressupmodel, "Dress", function(self)
+      local r1 = nativeDress(self)
       dressFromUnit(self)
-      dressed(self)
+      steps(self, buildSteps(self))
       return r1
     end)
   end
-end
-verb("Dress", dressFromUnit)
-verb("Undress", function(self) worn[self], pending[self] = {}, nil end)
-verb("UndressSlot", function(self, slot)
-  slot = tonumber(slot)
-  if slot then slotsOf(self)[math.floor(slot)] = nil end
-end)
--- Puts item `id` in its slot; false while its record is not cached.
-local function wear(self, id)
-  local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
-  if not name then return false end
-  local slot = SLOT_OF[equipLoc or ""]
-  if not slot then return true end
-  local slots = slotsOf(self)
-  slots[slot] = id
-  if equipLoc == "INVTYPE_2HWEAPON" then slots[17] = nil end
-  return true
-end
-verb("TryOn", function(self, item)
-  local id = itemOf(item)
-  if id and not wear(self, id) then
-    pending[self] = pending[self] or {}
-    table.insert(pending[self], id)
+  if nativeUndress then
+    rawset(tables.dressupmodel, "Undress", function(self)
+      local has = host.pane_model(self)
+      local before = wearing(self)
+      local r1 = nativeUndress(self)
+      worn[self], pending[self] = {}, nil
+      if has then
+        local n = COMPONENT_SLOTS
+        if (before[16] or 0) ~= 0 then n = n + 1 end
+        if (before[17] or 0) ~= 0 then n = n + 1 end
+        steps(self, n)
+      end
+      return r1
+    end)
   end
-end)
-local landing = CreateFrame("Frame")
-landing:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-landing:SetScript("OnEvent", function()
-  local id = tonumber(arg1)
-  for pane, waiting in pairs(pending) do
-    for i = table.getn(waiting), 1, -1 do
-      if waiting[i] == id and wear(pane, id) then
-        table.remove(waiting, i)
-        dressed(pane)
+  if nativeUndressSlot then
+    rawset(tables.dressupmodel, "UndressSlot", function(self, slot)
+      local has, _, armor = host.pane_model(self)
+      local r1 = nativeUndressSlot(self, slot)
+      slot = tonumber(slot) and math.floor(tonumber(slot))
+      if slot then slotsOf(self)[slot] = nil end
+      if has and armor and (slot == 16 or slot == 17 or ARMOR[slot]) then steps(self, 1) end
+      return r1
+    end)
+  end
+  -- The worker on item `id`, then its steps; the result is read before any OnDressModel runs.
+  local function tryOn(self, id, quiet)
+    local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+    if quiet and name and not SLOT_OF[equipLoc or ""] then
+      return NOT_EQUIPPABLE -- a quiet try-on skips the worker's ERR_NOT_EQUIPPABLE
+    end
+    local before = wearing(self)
+    nativeTryOn(self, id)
+    local res = result(self, id)
+    if not wear(self, id) then
+      pending[self] = pending[self] or {}
+      table.insert(pending[self], id)
+    end
+    local n = 0
+    if res == SUCCESS and HELD[equipLoc or ""] then
+      local now = wearing(self)
+      n = 1
+      for _, lane in ipairs({ 16, 17 }) do
+        if (before[lane] or 0) ~= 0 and (now[lane] or 0) ~= before[lane] then n = n + 1 end
+      end
+    elseif res == SUCCESS then
+      n = 2
+    end
+    steps(self, n)
+    return res
+  end
+  if nativeTryOn then
+    rawset(tables.dressupmodel, "TryOn", function(self, item)
+      local id = itemOf(item)
+      if not id or id <= 0 then
+        nativeTryOn(self, 0)
+        if UIErrorsFrame and ERR_NOT_EQUIPPABLE then UIErrorsFrame:AddMessage(ERR_NOT_EQUIPPABLE, 1.0, 0.1, 0.1, 1.0) end
+        return NOT_EQUIPPABLE
+      end
+      return tryOn(self, id, false)
+    end)
+  end
+  local landing = CreateFrame("Frame")
+  landing:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+  landing:SetScript("OnEvent", function()
+    local id = tonumber(arg1)
+    for pane, waiting in pairs(pending) do
+      for i = table.getn(waiting), 1, -1 do
+        if waiting[i] == id and wear(pane, id) then
+          table.remove(waiting, i)
+          steps(pane, 1)
+        end
       end
     end
+  end)
+
+  local function info(id, enchant)
+    id = id or Constants.Transmog.NoTransmogID
+    if ItemTransmogInfoMixin and CreateAndInitFromMixin then
+      return CreateAndInitFromMixin(ItemTransmogInfoMixin, id, 0, enchant or 0)
+    end
+    return { appearanceID = id, secondaryAppearanceID = 0, illusionID = enchant or 0 }
   end
-end)
-function dressup:GetItemTransmogInfo(slot)
-  slot = tonumber(slot)
-  if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 0) end
-  local room = host.dressup_worn()
-  local id
-  if room then
-    id = room[math.floor(slot)]
+  local function wornIn(self, slot)
+    local id = wearing(self)[slot]
     if id == 0 then id = nil end
-  else
-    id = slotsOf(self)[math.floor(slot)]
+    return id
   end
-  id = id or Constants.Transmog.NoTransmogID
-  if ItemTransmogInfoMixin and CreateAndInitFromMixin then
-    return CreateAndInitFromMixin(ItemTransmogInfoMixin, id)
+  function dressup:GetItemTransmogInfo(slot)
+    slot = tonumber(slot)
+    if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 0) end
+    return info(wornIn(self, math.floor(slot)))
   end
-  return { appearanceID = id, secondaryAppearanceID = 0, illusionID = 0 }
+  function dressup:GetItemTransmogInfoList()
+    local list = {}
+    for slot = 1, 19 do list[slot] = info(wornIn(self, slot)) end
+    return list
+  end
+  function dressup:SetItemTransmogInfo(transmog)
+    if type(transmog) ~= "table" then
+      error("Usage: local result = self:SetItemTransmogInfo(itemTransmogInfo [, inventorySlot, ignoreChildItems])", 0)
+    end
+    local id = tonumber(transmog.appearanceID) or 0
+    if id <= 0 then return NOT_EQUIPPABLE end
+    return tryOn(self, math.floor(id), true)
+  end
+  function dressup:SetAutoDress(enabled)
+    manual[self] = not enabled or nil
+  end
+  function dressup:GetAutoDress()
+    return not manual[self]
+  end
+  -- SetSheathed: on a change, both hands are cleared and each held item hung again.
+  function dressup:SetSheathed(sheathed, hide)
+    sheathed, hide = sheathed and true or false, hide and true or false
+    local old = sheath[self] or {}
+    local has = host.pane_model(self)
+    local n = 0
+    if has and (sheathed ~= (old.sheathed or false) or hide ~= (old.hide or false)) then
+      local now = wearing(self)
+      n = 2
+      if (now[16] or 0) ~= 0 then n = n + 1 end
+      if (now[17] or 0) ~= 0 then n = n + 1 end
+    end
+    sheath[self] = { sheathed = sheathed, hide = hide }
+    host.dressup_sheathe(sheathed, hide)
+    steps(self, n)
+  end
+  function dressup:GetSheathed()
+    return (sheath[self] or {}).sheathed or false
+  end
 end
 
 -- A ScrollingMessageFrame's scroll offset (`scrollingmessageframe/Scroll.cpp`): lines away from
