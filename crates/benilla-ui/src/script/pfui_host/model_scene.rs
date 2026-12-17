@@ -14,7 +14,8 @@ use crate::script::object::frame_handle_of;
 use crate::script::{Model, UiScript};
 use crate::widget::{FrameHandle, ModelFileFacts, ModelLight};
 
-/// Registry key of the layer's scene step, `fn(frameId, elapsed)`.
+/// Registry key of the layer's scene step, `fn(frameId, elapsed)`; a hidden scene's turn passes
+/// an elapsed time below 0.
 const STEP: &str = "benilla.pfui.scene_step";
 
 /// What an actor shows.
@@ -243,6 +244,95 @@ impl LiveQuery for UnitDisplayQuery {
     type Answer = Option<u32>;
 }
 
+/// A `SpellVisualKit` row as a scene shows it on an actor (`Model::VisualKit`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KitFacts {
+    /// The kit's animation, −1 for none.
+    pub animation: i32,
+    /// The kit's `SoundEntries` id, 0 for none.
+    pub sound: u32,
+    /// The effect columns that name a model file, each with its column's attachment id.
+    pub effects: Vec<(u32, String)>,
+    /// The world effect's model file, planted where the actor stands.
+    pub world_effect: Option<String>,
+    /// The alpha procedure's value (kind 14).
+    pub alpha: Option<f32>,
+    /// Whether the kit has a tint procedure (kind 1).
+    pub tints: bool,
+    /// The animation speed procedure's value (kind 11), a state kit's hold.
+    pub anim_speed: Option<f32>,
+}
+
+/// A `SpellVisualKit` row by id; `None` for an id with no row.
+pub struct VisualKitQuery(pub u32);
+
+impl LiveQuery for VisualKitQuery {
+    type Answer = Option<KitFacts>;
+}
+
+/// What a scene reads of a spell to show it (`Casts::BuildVisual`): its visual's kits and columns,
+/// a ranged spell's filled from the ranged weapon's visual, and the spell's own fields.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpellVisualFacts {
+    /// The visual's precast, cast, impact, state and channel kits, 0 for none.
+    pub kits: [u32; 5],
+    /// Whether an effect of the spell applies a root (aura 26): its world effect follows the unit.
+    pub roots: bool,
+    /// The has-missile column (`+0x18`), nonzero after a ranged weapon's merge.
+    pub missile: bool,
+    /// The missile model column (`+0x1C`): below 1 the ammo flies; else its file, the error cube
+    /// for an id with no row.
+    pub missile_effect: i32,
+    /// The missile model column's file, `None` for an id below 1 or with no row.
+    pub missile_file: Option<String>,
+    /// The attachment the missile homes to (`0x860a18[+0x24]`, 15 past the table).
+    pub missile_attachment: u32,
+    /// The missile's flight loop sound (`+0x28`), 0 for none.
+    pub missile_sound: u32,
+    /// The impact model column's file (`+0x30`): planted at a ground point, left at a missile's
+    /// arrival, and a spell area's own model.
+    pub impact_file: Option<String>,
+    /// The area column (`+0x2C`): the impact model is a spell area's.
+    pub area: bool,
+    /// The impact model row's area size (`SpellVisualEffectName+0x10`), 0 for none.
+    pub area_size: f32,
+    /// The area kit (`+0x34`), 0 for none.
+    pub area_kit: u32,
+    /// The spell's missile speed (`Spell.dbc` speed), yards per second.
+    pub speed: f32,
+    /// `Attributes & 0x2`: a ranged-slot spell.
+    pub ranged: bool,
+    /// `AttributesEx2 & 0x20`: an auto-repeat spell, which also draws the ranged weapon.
+    pub auto_repeat: bool,
+    /// `AttributesEx & 0x44`: a channeled spell.
+    pub channeled: bool,
+    /// `GetSpellHostility` reads harmful.
+    pub harmful: bool,
+    /// The cast time the engine gives the spell, ms.
+    pub cast_ms: i32,
+    /// The spell's duration without modifiers, ms; −1 for an endless one.
+    pub duration_ms: i32,
+}
+
+/// A spell's visual by spell id, with the display of the ranged weapon the caster holds (0 for
+/// none); `None` for a spell with no record, or with neither its own visual row nor a weapon's.
+pub struct SpellVisualQuery {
+    pub spell: u32,
+    pub ranged_display: u32,
+}
+
+impl LiveQuery for SpellVisualQuery {
+    type Answer = Option<SpellVisualFacts>;
+}
+
+/// The model file of the hard-coded "unit level up" effect (`s_hardcodedEffectIds[5]`); `None`
+/// without the row.
+pub struct LevelUpEffectQuery;
+
+impl LiveQuery for LevelUpEffectQuery {
+    type Answer = Option<String>;
+}
+
 fn model(lua: &Lua) -> mlua::AppDataRefMut<'_, Model> {
     lua.app_data_mut::<Model>().expect("model app_data")
 }
@@ -268,6 +358,21 @@ fn facts_table(lua: &Lua, facts: Option<Arc<ModelFileFacts>>) -> mlua::Result<Va
             row.set("speed", *speed)?;
             row.set("box", lua.create_sequence_from(bounds.iter().copied())?)?;
         }
+        // The sequence's model events (`$CAH`, `$CPP`, `$SND`), in time order.
+        if let Some(events) = motion
+            .and_then(|m| m.events.get(i))
+            .filter(|e| !e.is_empty())
+        {
+            let rows = lua.create_table()?;
+            for (n, (ms, tag, data)) in events.iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("ms", *ms)?;
+                e.set("tag", lua.create_string(tag)?)?;
+                e.set("data", *data)?;
+                rows.set(n + 1, e)?;
+            }
+            row.set("events", rows)?;
+        }
         sequences.set(i + 1, row)?;
     }
     t.set("sequences", sequences)?;
@@ -279,6 +384,12 @@ fn facts_table(lua: &Lua, facts: Option<Arc<ModelFileFacts>>) -> mlua::Result<Va
         t.set("mouth", m.mouth_z)?;
         t.set("spineBone", m.key_bones[0])?;
         t.set("headBone", m.key_bones[1])?;
+        let attachments = lua.create_table()?;
+        for id in &m.attachments {
+            attachments.set(*id, true)?;
+        }
+        t.set("attachments", attachments)?;
+        t.set("sphere", m.sphere)?;
     }
     Ok(Value::Table(t))
 }
@@ -588,6 +699,89 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
         lua.create_function(|lua, (frame, actor): (Table, u32)| {
             let scene = frame_handle_of(lua, &frame)?;
             Ok(ask(lua, &ActorReadyQuery { scene, actor }).unwrap_or(false))
+        })?,
+    )?;
+    // kit(id) -> the spell visual kit's row as a table, or nil.
+    host.set(
+        "kit",
+        lua.create_function(|lua, id: u32| {
+            let Some(kit) = ask(lua, &VisualKitQuery(id)).flatten() else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            t.set("animation", kit.animation)?;
+            t.set("sound", kit.sound)?;
+            let effects = lua.create_table()?;
+            for (i, (attachment, path)) in kit.effects.into_iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("attachment", attachment)?;
+                e.set("path", path)?;
+                effects.set(i + 1, e)?;
+            }
+            t.set("effects", effects)?;
+            t.set("world", kit.world_effect)?;
+            t.set("alpha", kit.alpha)?;
+            t.set("tints", kit.tints)?;
+            t.set("animSpeed", kit.anim_speed)?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+    // spellVisual(spellID [, rangedDisplay]) -> the spell's visual as a table, or nil for a spell
+    // without one.
+    host.set(
+        "spellVisual",
+        lua.create_function(|lua, (spell, ranged): (u32, Option<u32>)| {
+            let query = SpellVisualQuery {
+                spell,
+                ranged_display: ranged.unwrap_or(0),
+            };
+            let Some(v) = ask(lua, &query).flatten() else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            for (key, kit) in ["precast", "cast", "impact", "state", "channel"]
+                .into_iter()
+                .zip(v.kits)
+            {
+                t.set(key, kit)?;
+            }
+            t.set("roots", v.roots)?;
+            t.set("missile", v.missile)?;
+            t.set("missileEffect", v.missile_effect)?;
+            t.set("missileFile", v.missile_file)?;
+            t.set("missileAttachment", v.missile_attachment)?;
+            t.set("missileSound", v.missile_sound)?;
+            t.set("impactFile", v.impact_file)?;
+            t.set("area", v.area)?;
+            t.set("areaSize", v.area_size)?;
+            t.set("areaKit", v.area_kit)?;
+            t.set("speed", v.speed)?;
+            t.set("ranged", v.ranged)?;
+            t.set("autoRepeat", v.auto_repeat)?;
+            t.set("channeled", v.channeled)?;
+            t.set("harmful", v.harmful)?;
+            t.set("castMs", v.cast_ms)?;
+            t.set("durationMs", v.duration_ms)?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+    // levelUpEffect() -> the level-up effect's model file, or nil.
+    host.set(
+        "levelUpEffect",
+        lua.create_function(|lua, ()| Ok(ask(lua, &LevelUpEffectQuery).flatten()))?,
+    )?;
+    // creatureFlags(entry) -> the cached creature record's type flags, or nil while not cached.
+    host.set(
+        "creatureFlags",
+        lua.create_function(|lua, entry: u32| {
+            Ok(super::data_loads::creature_record(lua, entry).map(|r| r.type_flags))
+        })?,
+    )?;
+    // soundLoops(id) -> whether the sound's definition loops (`Sounds::KitLoops`).
+    host.set(
+        "soundLoops",
+        lua.create_function(|lua, id: u32| {
+            Ok(ask(lua, &super::sounds::SoundKitLoopsQuery(id)).unwrap_or(false))
         })?,
     )?;
     // unitDisplay(guid) -> the display the unit shows, or nil.
