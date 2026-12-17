@@ -880,7 +880,7 @@ fn the_version_is_the_classicapi_addons_once_it_has_loaded() {
     );
     script
         .run(
-            "assert(CLASSIC_API_VERSION == 12403 and BenillaClassicAPICompatibility.apiVersion == '1.24.3'
+            "assert(CLASSIC_API_VERSION == 12505 and BenillaClassicAPICompatibility.apiVersion == '1.25.5'
                and BenillaClassicAPICompatibility.fullClassicAPI == false)",
         )
         .unwrap();
