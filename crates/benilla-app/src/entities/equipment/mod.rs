@@ -451,6 +451,84 @@ pub(in crate::entities) fn ensure_item_model(
     held.models.insert((display, kind), dm);
 }
 
+/// An item's own model as a character pane mirrors it (ClassicAPI's `SetItem`): its batches, its
+/// camera-facing cards, and the framing its file authors.
+#[cfg(feature = "pfui")]
+pub(crate) struct ItemMirror {
+    pub(crate) parts: Vec<crate::portrait::PortraitPart>,
+    pub(crate) cards: Vec<crate::portrait::PortraitBillboard>,
+    pub(crate) anchors: crate::portrait::PortraitAnchors,
+}
+
+/// The model of item display `display` of InventoryType `inventory_type`, as ClassicAPI's
+/// `SetItem` makes it (4.3.4's `CreateItemModel` with 1.12's steps): the directory by inventory
+/// type (head, shoulder, shield, ammo, quiver, else weapon), model 0 else model 1 for a shoulder,
+/// a head item named for `race` and `sex` (the player's: a pane has no unit). `None` while the
+/// model loads; a display with no model is an empty mirror.
+#[cfg(feature = "pfui")]
+pub(crate) fn item_mirror(
+    held: &mut ItemDisplays,
+    display: u32,
+    inventory_type: u32,
+    race: u8,
+    sex: u8,
+    asset_server: &AssetServer,
+) -> Option<ItemMirror> {
+    let kind = match inventory_type {
+        1 => ItemModelKind::Helm { race, sex }, // INVTYPE_HEAD
+        3 => {
+            // INVTYPE_SHOULDERS: name 0, else name 1.
+            let left = held
+                .catalog
+                .get(display)
+                .is_some_and(|d| d.model[0].is_some());
+            if left {
+                ItemModelKind::ShoulderLeft
+            } else {
+                ItemModelKind::ShoulderRight
+            }
+        }
+        14 => ItemModelKind::Shield, // INVTYPE_SHIELD
+        24 => ItemModelKind::Ammo,   // INVTYPE_AMMO
+        27 => ItemModelKind::Quiver, // INVTYPE_QUIVER
+        _ => ItemModelKind::Weapon,
+    };
+    ensure_item_model(held, display, kind, asset_server);
+    let dm = held.models.get(&(display, kind))?;
+    let parts = dm.parts.as_deref()?;
+    let mut meshes = Vec::new();
+    let mut cards = Vec::new();
+    for part in parts {
+        match &part.billboard {
+            Some(info) => cards.push(crate::portrait::PortraitBillboard {
+                mesh: part.mesh.clone(),
+                material: part.material.clone(),
+                bone: info.bone,
+                seat: crate::portrait::PortraitSeat::Body,
+                kind: info.kind,
+                attach: None,
+            }),
+            None => meshes.push(crate::portrait::PortraitPart {
+                static_mesh: part.mesh.clone(),
+                skinned_mesh: part.skinned_mesh.clone(),
+                material: part.material.clone(),
+            }),
+        }
+    }
+    Some(ItemMirror {
+        parts: meshes,
+        cards,
+        anchors: crate::portrait::PortraitAnchors {
+            camera: dm.portrait_camera,
+            cameras: dm.cameras.clone(),
+            bbox_center: dm.bake_center_local,
+            head: None,
+            pivot_height: dm.pivot_height_local,
+            ground_radius: dm.ground_radius_local,
+        },
+    })
+}
+
 #[cfg(test)]
 mod helm_model_tests {
     use super::helm_model_name;
