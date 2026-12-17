@@ -63,6 +63,11 @@ pub(super) fn fire_update_handler(lua: &Lua, id: u32, elapsed: f32) -> mlua::Res
         Some(t) => t,
         None => frame_wrapper(lua, id)?,
     };
+    // pfUI's VM also hands its handlers `self, elapsed`, as [`fire`] does.
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::installed(lua)? {
+        return super::pfui_host::invoke_update(lua, wrapper, &func, arg1);
+    }
     let globals = [("this", Value::Table(wrapper)), ("arg1", arg1)];
     super::origin::within(super::origin::Origin::Script, || {
         super::stdlib::with_capture(|| lua.call_with_globals(&func, &globals, handler.as_ref()))
