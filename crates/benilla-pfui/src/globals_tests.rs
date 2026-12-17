@@ -1831,3 +1831,31 @@ fn spell_lockouts_read_nothing_blocking_as_zero() {
         )
         .unwrap();
 }
+
+/// An `OnUpdate` handler runs as every other script on a layer state: `self` and the elapsed time
+/// as its arguments, so a mixin method set as the handler finds its frame, and `this`/`arg1` set
+/// around the call and put back after it.
+#[test]
+fn on_update_hands_its_handler_self_and_the_elapsed_time() {
+    let mut script = extended();
+    script
+        .run(
+            r#"SEEN = {}
+        this, arg1 = "outer", "outer1"
+        local f = CreateFrame("Frame", "UpdateSelfTest")
+        f.label = "mixin"
+        function f:Tick(elapsed)
+            table.insert(SEEN, self.label .. " " .. tostring(elapsed == arg1) .. " "
+                .. tostring(this == self) .. " " .. type(elapsed))
+        end
+        f:SetScript("OnUpdate", f.Tick)"#,
+        )
+        .unwrap();
+    script.tick(0.016);
+    script
+        .run(
+            r#"assert(SEEN[1] == "mixin true true number", tostring(SEEN[1]))
+        assert(this == "outer" and arg1 == "outer1", tostring(this) .. " " .. tostring(arg1))"#,
+        )
+        .unwrap();
+}
