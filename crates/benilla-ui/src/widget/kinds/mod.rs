@@ -613,6 +613,13 @@ pub struct ModelMotionFacts {
     pub mouth_z: Option<f32>,
     /// The KeyBoneID 4 (SpineLow) and 6 (Head) bones, by skeleton index: the twist bones.
     pub key_bones: [Option<u16>; 2],
+    /// By [`ModelFileFacts::sequences`] index: the sequence's model events in time order, each
+    /// its time in ms, its 4CC stored forward (`*b"$CAH"`) and its payload.
+    pub events: Vec<Vec<(u32, [u8; 4], u32)>>,
+    /// The ids of the file's attachment points (`CM2Model::HasAttachment`).
+    pub attachments: Vec<u16>,
+    /// The header's bounding-sphere radius (`CM2Model::GetBoundingSphere` `0x713680`).
+    pub sphere: f32,
 }
 
 impl ModelFileFacts {
