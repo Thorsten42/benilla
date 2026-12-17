@@ -115,3 +115,30 @@ fn each_pass_of_a_loop_has_its_own_variables() {
         1
     );
 }
+
+/// A pfUI state takes 5.1's 60 upvalues per function, as ClassicAPI's `luasyntax/Upvalues.cpp`
+/// raises the client's 32; a stock state keeps 32.
+#[test]
+fn a_function_takes_sixty_upvalues_where_the_stock_grammar_takes_32() {
+    let names = |n: usize| {
+        (1..=n)
+            .map(|i| format!("v{i}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let ups = |n: usize| {
+        format!(
+            "local {} = {}\nlocal f = function() return {} end return table.getn({{f()}})",
+            names(n),
+            (1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join(","),
+            names(n)
+        )
+    };
+    assert_eq!(ok(&ups(60)), ["60"]);
+    assert!(run_on(true, &ups(61))
+        .unwrap_err()
+        .contains("too many upvalues (limit=60)"));
+    assert!(run_on(false, &ups(33))
+        .unwrap_err()
+        .contains("too many upvalues (limit=32)"));
+}
