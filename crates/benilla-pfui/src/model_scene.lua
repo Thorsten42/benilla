@@ -756,6 +756,7 @@ local function actorView(actor)
   view.shadow = a.shadowShown
   if a.mover then view.twist = a.twist end
   if view.outfit then view.kind = 'outfit' end
+  if a.portraits then Fx.refreshPortraits(a) end
   if a.loaded then
     for i = 1, 3 do
       if a.useCenter[i] then view.origin[i] = a.origin[i] end
@@ -3647,6 +3648,46 @@ function A:SetHeldItem(slot, display, _, _, invType)
   end
   a.dressed = true
 end
+-- `SetPortraitTexture(texture)` (`Script_SetPortraitTexture`): the texture shows the portrait of
+-- the actor's model, baked again when the model changes (`portraitDirty` from `SetModel`); the
+-- bake waits for the model to load and the actor to be drawn, as the paint is where a changed
+-- model rebinds here. A region the script points elsewhere since keeps what it was given.
+-- Deviation: the app bakes the subject the model shows (a creature display, or the unit a copy was
+-- made of, as that unit looks), not the actor's own copy: a file model and a body built from
+-- appearance bytes show no portrait, and a unit copy the script re-dressed shows the unit's look.
+do
+  local USAGE = 'Usage: self:SetPortraitTexture(texture)'
+  local function token(a)
+    local m = a.model
+    if not m then return nil end
+    return host.portraitToken(m.kind, m.display, m.guid)
+  end
+  local function isTexture(v)
+    if type(v) ~= 'table' or type(v.GetObjectType) ~= 'function' then return false end
+    local ok, kind = pcall(v.GetObjectType, v)
+    return ok and kind == 'Texture'
+  end
+  function A:SetPortraitTexture(texture)
+    local a = state(self)
+    if not a then return end
+    if not isTexture(texture) then fail(2, 'SetPortraitTexture', USAGE) end
+    a.portraits = a.portraits or setmetatable({}, { __mode = 'k' })
+    local t = token(a)
+    host.bindPortrait(texture, t)
+    a.portraits[texture] = t or false
+  end
+  -- Each bound region still showing the actor's last subject moves to the current one.
+  function Fx.refreshPortraits(a)
+    local t = token(a)
+    for texture, was in pairs(a.portraits) do
+      if (was or nil) ~= t then
+        local ok, bound = pcall(host.bindPortrait, texture, t, was or nil)
+        if ok and bound then a.portraits[texture] = t or false else a.portraits[texture] = nil end
+      end
+    end
+  end
+end
+
 SO.finish(Actor)
 
 ---------------------------------------------------------------------------------------------------
