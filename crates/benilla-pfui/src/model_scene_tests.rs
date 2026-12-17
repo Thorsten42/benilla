@@ -709,6 +709,7 @@ fn body_facts() -> benilla_ui::widget::ModelFileFacts {
             collision: [-0.3, -0.3, 0.0, 0.3, 0.3, 1.8],
             mouth_z: Some(1.5),
             key_bones: [Some(3), Some(7)],
+            ..Default::default()
         }),
     }
 }
@@ -822,4 +823,795 @@ fn an_actor_with_the_mover_animates_as_a_unit() {
     assert!((head.1 + FRAC_PI_4).abs() < 1e-2, "head {}", head.1);
     // Without the mover no twist is published.
     assert_eq!(view.actors[0].twist, [None, None]);
+}
+
+/// A model file with events and attachments: `(animation, ms, events)` rows.
+/// A sequence row of a test file: its animation, length in ms and model events.
+type SequenceRow<'a> = (u16, u32, &'a [(u32, &'a [u8; 4], u32)]);
+
+fn effect_facts(
+    rows: &[SequenceRow<'_>],
+    attachments: &[u16],
+) -> benilla_ui::widget::ModelFileFacts {
+    benilla_ui::widget::ModelFileFacts {
+        sequences: rows
+            .iter()
+            .map(
+                |&(anim_id, duration_ms, _)| benilla_ui::widget::SequenceFacts {
+                    anim_id,
+                    duration_ms,
+                    looping: false,
+                },
+            )
+            .collect(),
+        bbox: ([-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]),
+        cameras: 0,
+        motion: Some(benilla_ui::widget::ModelMotionFacts {
+            sequences: rows.iter().map(|_| (0.0, [0.0; 6])).collect(),
+            events: rows
+                .iter()
+                .map(|&(_, _, events)| {
+                    events
+                        .iter()
+                        .map(|&(ms, tag, data)| (ms, *tag, data))
+                        .collect()
+                })
+                .collect(),
+            attachments: attachments.to_vec(),
+            ..Default::default()
+        }),
+    }
+}
+
+/// A fighter's file: Stand, Death, the wounds, the swings with their contact events, a parry, a
+/// block, a dodge and a stun, by sequence index 0 to 10.
+fn fighter_facts() -> benilla_ui::widget::ModelFileFacts {
+    effect_facts(
+        &[
+            (0, 1000, &[]),
+            (1, 1000, &[]),
+            (8, 400, &[]),
+            (9, 400, &[]),
+            (10, 400, &[]),
+            (16, 1000, &[(500, b"$CAH", 0)]),
+            (17, 1000, &[(300, b"$CPP", 0), (500, b"$CAH", 0)]),
+            (21, 500, &[]),
+            (24, 500, &[]),
+            (30, 500, &[]),
+            (14, 2000, &[]),
+            (51, 1000, &[]),
+            (32, 600, &[]),
+        ],
+        &[17, 19, 20],
+    )
+}
+
+/// The player (GUID 0x10) with a sword in the main hand, the kits and spells of the effect tests,
+/// and a creature whose record keeps wounds off.
+struct Arena;
+
+impl benilla_ui::script::CallHost for Arena {
+    fn apply(
+        &mut self,
+        _: &mut UiScript,
+        _: benilla_ui::script::ScriptCall,
+    ) -> Option<benilla_ui::script::CallTail> {
+        None
+    }
+
+    fn read_live(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::data_loads::{CreatureRecord, CreatureRecordQuery};
+        use benilla_ui::script::pfui_host::model_scene::{
+            DisplayModelQuery, ItemLook, ItemLookQuery, KitFacts, LevelUpEffectQuery,
+            SpellVisualFacts, SpellVisualQuery, UnitLook, UnitLookQuery, VisualKitQuery,
+        };
+        use benilla_ui::script::pfui_host::sounds::SoundKitLoopsQuery;
+        ask.answer(|q: &UnitLookQuery| {
+            Some((q.0 == 0x10).then(|| {
+                let mut worn = [(0, 0); 19];
+                worn[15] = (2000, 0);
+                UnitLook {
+                    display: 49,
+                    race: 1,
+                    sex: 0,
+                    skin: 0,
+                    face: 0,
+                    hair_style: 0,
+                    hair_color: 0,
+                    facial_hair: 0,
+                    player: true,
+                    me: true,
+                    worn,
+                }
+            }))
+        }) || ask.answer(|q: &ItemLookQuery| {
+            Some(match q.0 {
+                // A one-handed sword.
+                2000 => ItemLook::Item {
+                    display: 6000,
+                    inventory_type: 13,
+                    class: 2,
+                    subclass: 7,
+                    sheathe: 3,
+                },
+                _ => ItemLook::Missing,
+            })
+        }) || ask.answer(|q: &DisplayModelQuery| {
+            Some((q.0 == 49).then(|| ("Fighter.mdx".to_string(), 1.0)))
+        }) || ask.answer(|q: &CreatureRecordQuery| {
+            Some((q.0 == 500).then(|| CreatureRecord {
+                type_flags: 8,
+                ..Default::default()
+            }))
+        }) || ask.answer(|q: &VisualKitQuery| {
+            Some(match q.0 {
+                // Two effect columns (the model lacks attachment 34), a world effect, an alpha.
+                10 => Some(KitFacts {
+                    animation: -1,
+                    effects: vec![(20, "Fx\\Glow.mdx".into()), (34, "Fx\\Once.mdx".into())],
+                    world_effect: Some("Fx\\Ring.mdx".into()),
+                    alpha: Some(0.5),
+                    ..Default::default()
+                }),
+                // A stun: its animation pinned, a looping sound, an effect and a world effect.
+                11 => Some(KitFacts {
+                    animation: 14,
+                    sound: 77,
+                    effects: vec![(19, "Fx\\Glow.mdx".into())],
+                    world_effect: Some("Fx\\Ring.mdx".into()),
+                    ..Default::default()
+                }),
+                // A freeze: animation speed 0.
+                12 => Some(KitFacts {
+                    animation: -1,
+                    anim_speed: Some(0.0),
+                    ..Default::default()
+                }),
+                // A precast's loop, SpellPrecast.
+                13 => Some(KitFacts {
+                    animation: 51,
+                    ..Default::default()
+                }),
+                // A cast, SpellCastDirected, whose end releases the missile.
+                14 => Some(KitFacts {
+                    animation: 32,
+                    ..Default::default()
+                }),
+                // An impact: an effect on the target's chest.
+                15 => Some(KitFacts {
+                    animation: -1,
+                    effects: vec![(19, "Fx\\Once.mdx".into())],
+                    ..Default::default()
+                }),
+                // A channel: the stun's animation, held.
+                16 => Some(KitFacts {
+                    animation: 14,
+                    ..Default::default()
+                }),
+                _ => None,
+            })
+        }) || ask.answer(|q: &SpellVisualQuery| {
+            let state = |kit, roots| SpellVisualFacts {
+                kits: [0, 0, 0, kit, 0],
+                roots,
+                ..Default::default()
+            };
+            Some(match q.spell {
+                100 => Some(state(11, true)),
+                101 => Some(state(12, false)),
+                102 => Some(state(0, false)),
+                // A bolt: a 1.5 s precast, then a missile at 20 yd/s and an impact kit.
+                200 => Some(SpellVisualFacts {
+                    kits: [13, 14, 15, 0, 0],
+                    missile: true,
+                    missile_effect: 7,
+                    missile_file: Some("Fx\\Bolt.mdx".into()),
+                    missile_attachment: 20,
+                    speed: 20.0,
+                    harmful: true,
+                    cast_ms: 1500,
+                    ..Default::default()
+                }),
+                // A channel of 1 s, instant.
+                201 => Some(SpellVisualFacts {
+                    kits: [0, 0, 0, 0, 16],
+                    channeled: true,
+                    duration_ms: 1000,
+                    ..Default::default()
+                }),
+                // A spell area.
+                202 => Some(SpellVisualFacts {
+                    area: true,
+                    impact_file: Some("Fx\\Area.mdx".into()),
+                    ..Default::default()
+                }),
+                // A ground effect without a missile.
+                203 => Some(SpellVisualFacts {
+                    impact_file: Some("Fx\\Ring.mdx".into()),
+                    ..Default::default()
+                }),
+                _ => None,
+            })
+        }) || ask.answer(|_: &LevelUpEffectQuery| Some(Some("Spells\\LevelUp.mdx".to_string())))
+            || ask.answer(|q: &SoundKitLoopsQuery| Some(q.0 == 77))
+            || ask.answer(
+                |_: &benilla_ui::script::pfui_host::sounds::SoundHandleQuery| {
+                    Some(benilla_ui::script::pfui_host::sounds::HandleState::Playing(
+                        1.0,
+                    ))
+                },
+            )
+    }
+}
+
+const ARENA: &str = r#"
+    UnitGUID = function(u) if u == 'player' then return '0x0000000000000010' end end
+    S = CreateFrame("ModelScene", "Scene", UIParent)
+    S:SetWidth(200); S:SetHeight(200)
+    S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    Finished = {}
+    function watch(actor, name)
+      Finished[name] = 0
+      actor:SetScript('OnAnimFinished', function() Finished[name] = Finished[name] + 1 end)
+    end
+"#;
+
+fn arena() -> UiScript {
+    let mut script = extended();
+    script.set_model_facts("Fighter.mdx", fighter_facts());
+    script.set_model_facts(
+        "Fx\\Glow.mdx",
+        effect_facts(&[(0, 500, &[]), (158, 300, &[]), (159, 200, &[])], &[]),
+    );
+    script.set_model_facts("Fx\\Once.mdx", effect_facts(&[(0, 500, &[])], &[]));
+    script.set_model_facts("Fx\\Ring.mdx", effect_facts(&[(0, 500, &[])], &[]));
+    script.set_model_facts(
+        "Fx\\Bolt.mdx",
+        effect_facts(&[(0, 300, &[]), (144, 300, &[])], &[]),
+    );
+    let mut area = effect_facts(&[(158, 1000, &[])], &[]);
+    area.motion.as_mut().unwrap().sphere = 2.0;
+    script.set_model_facts("Fx\\Area.mdx", area);
+    script.set_model_facts(
+        "Spells\\LevelUp.mdx",
+        effect_facts(&[(0, 800, &[(100, b"$SND", 888)])], &[]),
+    );
+    script.run(ARENA).unwrap();
+    script
+}
+
+/// The published sequence index and play head of the scene's actor `i`.
+fn playing(script: &UiScript, i: usize) -> (Option<u16>, u32) {
+    let a = &script.model_scenes()[0].1.actors[i];
+    (a.sequence, a.play_ms)
+}
+
+/// `PlaySwing` plays the swing of the attacker's hands; its `$CPP` event presents the victim's
+/// parry, dodge or block and its `$CAH` event wounds the victim of a hit or slows a missed swing;
+/// a reaction is the unit's kit animation, which gives the actor's own back with no
+/// OnAnimFinished; a dead actor, one under a no-wound creature record and one without the
+/// sequence do not react.
+#[test]
+fn a_swing_plays_its_reactions_on_the_victim() {
+    let mut script = arena();
+    let mut world = Arena;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            X = S:CreateActor()
+            V = S:CreateActor()
+            assert(X:SetModelByUnit('player') and V:SetModelByUnit('player'))
+            assert(X:IsLoaded() and V:IsLoaded())
+            watch(X, 'x'); watch(V, 'v')
+            local ok, err = pcall(X.PlaySwing, X, 1, "HIT")
+            assert(not ok and string.find(err, "Usage: self:PlaySwing%(victim, result %[, critical, offHand%]%)"), err)
+            ok, err = pcall(X.PlaySwing, X, V)
+            assert(not ok and string.find(err, "Usage: self:PlaySwing"), err)
+            X:PlaySwing(V, "HIT")
+            -- The swing is the spell's, not the script's animation.
+            assert(X:GetAnimation() == 0)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.35);
+    });
+    // The sword's swing, Attack1H; the victim stands through `$CPP` of a hit.
+    assert_eq!(playing(&script, 0), (Some(6), 350));
+    assert_eq!(playing(&script, 1).0, Some(0));
+    script.hosted(&mut world, |s| s.tick(0.2));
+    // `$CAH`: the victim's StandWound.
+    assert_eq!(playing(&script, 1), (Some(2), 0));
+    script.hosted(&mut world, |s| s.tick(0.5));
+    // The wound ended and gave Stand back; the swing ended too. Neither ran OnAnimFinished.
+    assert_eq!(playing(&script, 1).0, Some(0));
+    assert_eq!(playing(&script, 0).0, Some(0));
+    script
+        .run("assert(Finished.x == 0 and Finished.v == 0, Finished.x .. ' ' .. Finished.v)")
+        .unwrap();
+    // A parry shows at `$CPP`, and the victim's main hand picks it: Parry1H for a sword.
+    script.hosted(&mut world, |s| {
+        s.run("X:PlaySwing(V, 'PARRY')").unwrap();
+        s.tick(0.35);
+    });
+    assert_eq!(playing(&script, 1), (Some(7), 0));
+    // A dodged swing: Dodge at `$CPP`, then the attacker follows through at half speed.
+    script.hosted(&mut world, |s| {
+        s.tick(1.0);
+        s.run("X:PlaySwing(V, 'DODGE')").unwrap();
+        s.tick(0.35);
+    });
+    assert_eq!(playing(&script, 1), (Some(9), 0));
+    script.hosted(&mut world, |s| s.tick(0.2));
+    assert_eq!(playing(&script, 0), (Some(6), 550));
+    script.hosted(&mut world, |s| s.tick(0.2));
+    assert_eq!(
+        playing(&script, 0),
+        (Some(6), 650),
+        "half speed after the miss"
+    );
+    // A swing over a swing doubles the playing one and waits; an attacker plays it at the end.
+    script.hosted(&mut world, |s| {
+        s.tick(1.0);
+        s.run(
+            "X:SetAttacking(true) X:PlaySwing(nil, 'MISS') X:PlaySwing(nil, 'MISS', false, true)",
+        )
+        .unwrap();
+        s.tick(0.2);
+    });
+    assert_eq!(playing(&script, 0), (Some(6), 400), "twice the speed");
+    script.hosted(&mut world, |s| s.tick(0.4));
+    // The off hand is empty: AttackUnarmedOff, which the file lacks, so Stand's sequence stands in.
+    script.run("assert(Finished.x == 0)").unwrap();
+    script.hosted(&mut world, |s| {
+        s.tick(1.2);
+        s.run(
+            r#"
+            X:SetAttacking(false)
+            -- An attacker is wounded in combat; a critical hit has its own.
+            V:SetAttacking(true)
+            V:PlayWoundAnimation()
+        "#,
+        )
+        .unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(playing(&script, 1).0, Some(3));
+    script.hosted(&mut world, |s| {
+        s.run("V:PlayWoundAnimation(true)").unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(playing(&script, 1).0, Some(4));
+    // A creature whose record keeps wounds off, and a dead actor, do not react.
+    script.hosted(&mut world, |s| {
+        s.tick(1.0);
+        s.run("V:SetCreatureID(500) V:PlayWoundAnimation(true) V:PlayParryAnimation()")
+            .unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(playing(&script, 1).0, Some(0));
+    script.hosted(&mut world, |s| {
+        s.run("V:SetCreatureID(0) V:SetAnimation(1) V:PlayWoundAnimation() V:PlayParryAnimation()")
+            .unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(playing(&script, 1).0, Some(1), "the death plays on");
+    // A parry on its own, from a living actor with a sword.
+    script.hosted(&mut world, |s| {
+        s.run("V:SetAnimation(0) V:PlayParryAnimation()").unwrap();
+        s.tick(0.05);
+    });
+    assert_eq!(playing(&script, 1).0, Some(7));
+}
+
+/// A kit's effect models hang on the attachments the model has and its world effect stands where
+/// the actor does; a lasting effect holds Hold or plays again, a one-shot one goes at its end;
+/// `SetSpellVisualKit` replaces the actor's one kit and `ApplySpellVisualKit` adds to the model.
+#[test]
+fn a_spell_visual_kit_hangs_its_effects_on_the_actor() {
+    let mut script = arena();
+    let mut world = Arena;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A = S:CreateActor()
+            A:SetPosition(1, 2, 0)
+            assert(A:SetModelByPath("Fighter.mdx") and A:IsLoaded())
+            A:SetSpellVisualKit(10)
+            assert(A:GetSpellVisualKit() == 10)
+            local ok, err = pcall(A.ApplySpellVisualKit, A)
+            assert(not ok and string.find(err, "Usage: self:ApplySpellVisualKit%(spellVisualKitID %[, oneShot%]%)"), err)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.1);
+        s.tick(0.1);
+    });
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors.len(), 3, "the actor, the glow and the ring");
+    let actor = view.actors[0].id;
+    assert_eq!(view.actors[0].alpha, 0.5, "the kit's alpha procedure");
+    let glow = &view.actors[1];
+    assert_eq!(glow.source, ActorSource::Path("Fx\\Glow.mdx".into()));
+    assert_eq!(glow.seat, Some((actor, 20)));
+    assert_eq!(glow.sequence, Some(0));
+    let ring = &view.actors[2];
+    assert_eq!(ring.source, ActorSource::Path("Fx\\Ring.mdx".into()));
+    assert_eq!((ring.seat, ring.position), (None, [1.0, 2.0, 0.0]));
+    // At its end the glow holds Hold; the ring, without one, plays again.
+    script.hosted(&mut world, |s| s.tick(0.5));
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors[1].sequence, Some(1));
+    assert_eq!(
+        (view.actors[2].sequence, view.actors[2].play_ms),
+        (Some(0), 0)
+    );
+    // The kit goes: its effects and its alpha with it.
+    script.hosted(&mut world, |s| {
+        s.run("A:SetSpellVisualKit() assert(A:GetSpellVisualKit() == 0)")
+            .unwrap();
+        s.tick(0.1);
+    });
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!((view.actors.len(), view.actors[0].alpha), (1, 1.0));
+    // A one-shot kit on the model plays once.
+    script.hosted(&mut world, |s| {
+        s.run("A:SetAlpha(1) A:ApplySpellVisualKit(10, true) A:ApplySpellVisualKit(999)")
+            .unwrap();
+        s.tick(0.1);
+        s.tick(0.1);
+    });
+    assert_eq!(
+        script.model_scenes()[0].1.actors.len(),
+        2,
+        "no world effect"
+    );
+    script.hosted(&mut world, |s| s.tick(0.5));
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 1);
+    // The effects go with the model.
+    script.hosted(&mut world, |s| {
+        s.run("A:SetSpellVisualKit(10)").unwrap();
+        s.tick(0.1);
+        s.run("A:ClearModel()").unwrap();
+        s.tick(0.1);
+    });
+    assert!(script.model_scenes()[0].1.actors.is_empty());
+}
+
+/// An aura shows its spell's state kit until it is removed: the kit's animation pinned on a
+/// standing actor, its looping sound, its world effect following a rooted actor; its end plays the
+/// effects' Decay. An aura with an animation speed holds the actor. The level-up glow plays once
+/// with its sound, and `PlaySound` answers as the global does.
+#[test]
+fn an_aura_visual_shows_its_state_kit_until_removed() {
+    use benilla_ui::script::pfui_host::sounds::HandledSource;
+    use benilla_ui::script::SoundRequest;
+    let kits = |sounds: &[SoundRequest]| -> Vec<u32> {
+        sounds
+            .iter()
+            .filter_map(|r| match r {
+                SoundRequest::Handled(h) => match h.source {
+                    HandledSource::Kit(id) => Some(id),
+                    HandledSource::File(_) => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let mut script = arena();
+    let mut world = Arena;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A = S:CreateActor()
+            assert(A:SetModelByPath("Fighter.mdx") and A:IsLoaded())
+            watch(A, 'a')
+            local ok, err = pcall(A.AddAuraVisual, A)
+            assert(not ok and string.find(err, "Usage: self:AddAuraVisual%(spellID%)"), err)
+            assert(A:AddAuraVisual(102) == false and A:AddAuraVisual(999) == false)
+            assert(A:AddAuraVisual(100) == true and A:AddAuraVisual(100) == true)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.1);
+        s.tick(0.1);
+    });
+    assert_eq!(kits(&script.take_sounds()), [77], "the loop starts once");
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors.len(), 3);
+    assert_eq!(view.actors[0].sequence, Some(10), "the stun is pinned");
+    assert_eq!(view.actors[1].seat, Some((view.actors[0].id, 19)));
+    // A hidden scene silences the loop; shown again, the loop starts again.
+    script.hosted(&mut world, |s| {
+        s.run("S:Hide()").unwrap();
+        s.tick(0.1);
+    });
+    assert!(script
+        .take_sounds()
+        .iter()
+        .any(|r| matches!(r, SoundRequest::Stop { fade_secs, .. } if *fade_secs == 0.0)));
+    script.hosted(&mut world, |s| {
+        s.run("S:Show()").unwrap();
+        s.tick(0.1);
+    });
+    assert_eq!(kits(&script.take_sounds()), [77]);
+    // A rooting spell's world effect follows the actor.
+    script.hosted(&mut world, |s| {
+        s.run("A:SetPosition(5, 0, 0)").unwrap();
+        s.tick(0.1);
+    });
+    assert_eq!(
+        script.model_scenes()[0].1.actors[2].position,
+        [5.0, 0.0, 0.0]
+    );
+    // The end: the glow decays, the ring (no Decay) goes at once, the loop fades out.
+    script.hosted(&mut world, |s| {
+        s.run("A:RemoveAuraVisual(100)").unwrap();
+        s.tick(0.1);
+    });
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors.len(), 2);
+    assert_eq!(view.actors[1].sequence, Some(2), "Decay");
+    assert!(script.take_sounds().iter().any(
+        |r| matches!(r, SoundRequest::Stop { fade_secs, .. } if (*fade_secs - 0.15).abs() < 1e-6)
+    ));
+    script.hosted(&mut world, |s| s.tick(0.2));
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors.len(), 1);
+    // The stun plays on to its sequence's end, then the actor stands.
+    assert_eq!(view.actors[0].sequence, Some(10));
+    script.hosted(&mut world, |s| s.tick(2.0));
+    assert_eq!(playing(&script, 0).0, Some(0));
+    // A freeze holds the play head and keeps wounds off; its end lets go.
+    script.hosted(&mut world, |s| {
+        s.run("assert(A:AddAuraVisual(101) == true) A:PlayWoundAnimation()")
+            .unwrap();
+        s.tick(0.1);
+    });
+    let held = playing(&script, 0);
+    script.hosted(&mut world, |s| s.tick(0.3));
+    assert_eq!(playing(&script, 0), held);
+    script.hosted(&mut world, |s| {
+        s.run("A:RemoveAuraVisual()").unwrap();
+        s.tick(0.3);
+    });
+    assert_eq!(playing(&script, 0), (held.0, held.1 + 300));
+    // The auras stay through a new model and end with ClearModel.
+    script.hosted(&mut world, |s| {
+        s.run(r#"A:AddAuraVisual(100) A:SetModelByPath("Fighter.mdx")"#)
+            .unwrap();
+        s.tick(0.1);
+        s.tick(0.1);
+    });
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 3);
+    script.hosted(&mut world, |s| {
+        s.run(r#"A:ClearModel() A:SetModelByPath("Fighter.mdx")"#)
+            .unwrap();
+        s.tick(0.1);
+        s.tick(0.1);
+    });
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 1);
+    script.take_sounds();
+    // The level-up glow, once, with its model's sound event.
+    script.hosted(&mut world, |s| {
+        s.run("A:PlayLevelUpEffect()").unwrap();
+        s.tick(0.05);
+        s.tick(0.1);
+    });
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(
+        view.actors[1].source,
+        ActorSource::Path("Spells\\LevelUp.mdx".into())
+    );
+    assert_eq!(view.actors[1].seat, Some((view.actors[0].id, 19)));
+    assert_eq!(kits(&script.take_sounds()), [888]);
+    script.hosted(&mut world, |s| s.tick(0.8));
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 1);
+    // PlaySound at the actor.
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            local willPlay, handle = A:PlaySound(5)
+            assert(willPlay == true and type(handle) == "number")
+            willPlay, handle = A:PlaySound(0)
+            assert(willPlay == false and handle == nil)
+            local ok, err = pcall(A.PlaySound, A)
+            assert(not ok and string.find(err, "Usage: self:PlaySound%(soundKitID%)"), err)
+        "#,
+        )
+        .unwrap();
+    });
+    assert_eq!(kits(&script.take_sounds()), [5]);
+    script.run("assert(Finished.a >= 1)").unwrap();
+}
+
+/// `PlaySpellVisual`: the precast kit's animation loops for the cast time, the cast kit's
+/// animation plays and its end releases the missile, which flies from the hand (the caster's
+/// origin here) to the target's chest, plays the target's wound and impact kit there, and runs
+/// the caster's OnSpellVisualImpact with the spell, the target and the cast ID.
+#[test]
+fn a_spell_visual_flies_its_missile_to_the_target() {
+    let mut script = arena();
+    let mut world = Arena;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A = S:CreateActor()
+            B = S:CreateActor()
+            assert(A:SetModelByPath("Fighter.mdx") and B:SetModelByPath("Fighter.mdx"))
+            B:SetPosition(10, 0, 0)
+            Hits = {}
+            A:SetScript('OnSpellVisualImpact', function(self, spell, target, id)
+              table.insert(Hits, { spell, target, id })
+            end)
+            local ok, err = pcall(A.PlaySpellVisual, A)
+            assert(not ok and string.find(err, "Usage: self:PlaySpellVisual%(spellID %[, target %[, castTimeMs %[, channelTimeMs%]%]%]%)"), err)
+            ok, err = pcall(A.PlaySpellVisual, A, 200, { 1 })
+            assert(not ok and string.find(err, "Usage: self:PlaySpellVisual"), err)
+            ok, err = pcall(A.PlaySpellVisual, A, 200, B, 'x')
+            assert(not ok and string.find(err, "Usage: self:PlaySpellVisual"), err)
+            assert(A:PlaySpellVisual(999, B) == nil)
+            Cast = A:PlaySpellVisual(200, B)
+            assert(type(Cast) == 'number' and Cast > 0)
+        "#,
+        )
+        .unwrap();
+        s.tick(1.0);
+    });
+    // The precast's SpellPrecast.
+    assert_eq!(playing(&script, 0).0, Some(11));
+    script.hosted(&mut world, |s| s.tick(0.6));
+    // The cast: SpellCastDirected; the missile waits for its end, unseen.
+    assert_eq!(playing(&script, 0).0, Some(12));
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 2);
+    script.hosted(&mut world, |s| s.tick(0.4));
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 2, "still waiting");
+    script.hosted(&mut world, |s| s.tick(0.3));
+    // Released at the animation's end: the bolt flies at the chest, its box top times 0.75 (the
+    // scene has drawn no attachment 20), at full speed for the time spent waiting.
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors.len(), 3);
+    let bolt = &view.actors[2];
+    assert_eq!(bolt.source, ActorSource::Path("Fx\\Bolt.mdx".into()));
+    assert_eq!(bolt.position, [0.0, 0.0, 0.0]);
+    assert!(
+        (bolt.pitch + (1.5f32).atan2(10.0)).abs() < 1e-5,
+        "{}",
+        bolt.pitch
+    );
+    script.run("assert(table.getn(Hits) == 0)").unwrap();
+    script.hosted(&mut world, |s| s.tick(0.2));
+    // Arrived: the target's wound and impact effect, then the caster's script.
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(
+        view.actors.len(),
+        3,
+        "the bolt gone, the impact effect on the target"
+    );
+    assert_eq!(
+        view.actors[2].source,
+        ActorSource::Path("Fx\\Once.mdx".into())
+    );
+    assert_eq!(view.actors[2].seat, Some((view.actors[1].id, 19)));
+    script
+        .run(
+            "assert(table.getn(Hits) == 1 and Hits[1][1] == 200 and Hits[1][2] == B \
+             and Hits[1][3] == Cast)",
+        )
+        .unwrap();
+    script.hosted(&mut world, |s| s.tick(0.05));
+    assert_eq!(playing(&script, 1).0, Some(2), "StandWound");
+}
+
+/// A precast and a channel end with `StopSpellVisual`; a channel without a cast time runs its
+/// duration with its kit's animation held; a cast at a point plants its impact model there; a
+/// spell area's model is sized to its radius over its sphere and holds Hold.
+#[test]
+fn spell_visuals_stop_channel_plant_and_size_areas() {
+    let mut script = arena();
+    let mut world = Arena;
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A = S:CreateActor()
+            B = S:CreateActor()
+            assert(A:SetModelByPath("Fighter.mdx") and B:SetModelByPath("Fighter.mdx"))
+            Hits = {}
+            A:SetScript('OnSpellVisualImpact', function(self, spell, target, id)
+              table.insert(Hits, { spell, target or false, id })
+            end)
+            local c = A:PlaySpellVisual(200, B)
+            A:StopSpellVisual(c + 1)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.1);
+    });
+    assert_eq!(
+        playing(&script, 0).0,
+        Some(11),
+        "another cast ID stops nothing"
+    );
+    script.hosted(&mut world, |s| {
+        s.run("A:StopSpellVisual()").unwrap();
+        s.tick(0.1);
+    });
+    assert_eq!(playing(&script, 0).0, Some(0));
+    // A channel on the caster, from its duration.
+    script.hosted(&mut world, |s| {
+        s.run("Channel = A:PlaySpellVisual(201)").unwrap();
+        s.tick(0.5);
+    });
+    assert_eq!(playing(&script, 0).0, Some(10));
+    script
+        .run("assert(table.getn(Hits) == 1 and Hits[1][1] == 201 and Hits[1][2] == A and Hits[1][3] == Channel)")
+        .unwrap();
+    script.hosted(&mut world, |s| s.tick(0.6));
+    assert_eq!(playing(&script, 0).0, Some(0), "the channel ended");
+    // A channel for the time given, stopped early.
+    script.hosted(&mut world, |s| {
+        s.run("A:PlaySpellVisual(201, nil, 0, 5000)").unwrap();
+        s.tick(0.1);
+        s.run("A:StopSpellVisual()").unwrap();
+        s.tick(0.1);
+    });
+    assert_eq!(playing(&script, 0).0, Some(0));
+    // A ground point: the impact model there, turned by the caster, once.
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            A:SetYaw(1)
+            local ok, err = pcall(A.PlaySpellVisualAtPoint, A, 203, 5, 5)
+            assert(not ok and string.find(err, "Usage: self:PlaySpellVisualAtPoint%(spellID, x, y, z"), err)
+            Point = A:PlaySpellVisualAtPoint(203, 5, 5, 0)
+            assert(Point)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.1);
+    });
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(view.actors.len(), 3);
+    assert_eq!(
+        view.actors[2].source,
+        ActorSource::Path("Fx\\Ring.mdx".into())
+    );
+    assert_eq!(
+        (view.actors[2].position, view.actors[2].yaw),
+        ([5.0, 5.0, 0.0], 1.0)
+    );
+    script
+        .run("assert(table.getn(Hits) == 3 and Hits[3][1] == 203 and Hits[3][2] == false and Hits[3][3] == Point)")
+        .unwrap();
+    script.hosted(&mut world, |s| s.tick(0.6));
+    assert_eq!(script.model_scenes()[0].1.actors.len(), 2, "played once");
+    // A spell area: radius 8 over a sphere of 2.
+    script.hosted(&mut world, |s| {
+        s.run(
+            r#"
+            D = S:CreateActor()
+            local ok, err = pcall(D.SetModelBySpellArea, D, 202)
+            assert(not ok and string.find(err, "bad argument #2"), err)
+            ok, err = pcall(D.SetModelBySpellArea, D, 'x', 8)
+            assert(not ok and string.find(err, "bad argument #1"), err)
+            ok, err = pcall(D.SetModelBySpellArea, D, 202, 8, 'x')
+            assert(not ok and string.find(err, "Usage: local success = self:SetModelBySpellArea%(spellID, radius %[, areaType%]%)"), err)
+            assert(D:SetModelBySpellArea(100, 8) == false)
+            assert(D:SetModelBySpellArea(202, 8) == true)
+            assert(D:GetModelPath() == "Fx\\Area.mdx")
+        "#,
+        )
+        .unwrap();
+        s.tick(0.1);
+    });
+    let view = script.model_scenes()[0].1.clone();
+    assert_eq!(
+        (view.actors[2].scale, view.actors[2].sequence),
+        (4.0, Some(0))
+    );
+    // An area typed as the world's area spell keeps its size.
+    script.hosted(&mut world, |s| {
+        s.run("assert(D:SetModelBySpellArea(202, 8, 1))").unwrap();
+        s.tick(0.1);
+    });
+    assert_eq!(script.model_scenes()[0].1.actors[2].scale, 1.0);
 }
