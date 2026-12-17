@@ -136,14 +136,15 @@ pub use kinds::{
     ColorSelectState, CopyCamera, EditAction, EditBoxState, EditOutcome, EditUnit, FrameKind,
     InsertMode, InstalledCamera, KindState, KindUpdate, MessageFrameState, MessageLine, MinimapArt,
     MinimapArtSlot, MinimapState, MinimapStatics, ModelFileFacts, ModelFog, ModelLight,
-    ModelMotionFacts, ModelPlayHead, ModelState, PaneArm, PaneCopy, PaneHold, PaneItem, PaneRest,
-    PaneZoom, RegionKind, ScrollFrameState, ScrollingMessageState, SequenceFacts, ShownWrites,
-    SliderState, StatusBarState, TooltipAnchor, TooltipState, Viewport, ANIM_SHUFFLE_LEFT,
-    ANIM_SHUFFLE_RIGHT, ANIM_STAND, MINIMAP_ARROW_SCALE, MINIMAP_DEFAULT_ARROW_MODEL,
-    MINIMAP_DEFAULT_MASK, MINIMAP_DEFAULT_PLAYER_MODEL, MINIMAP_DEFAULT_ZOOM, MINIMAP_DISC,
-    MINIMAP_ENGINE_CHILDREN, MINIMAP_GROUP_ARROWS, MINIMAP_INDOOR_RADII, MINIMAP_RIM_ARROWS,
-    MINIMAP_ZOOM_CHUNKS, MINIMAP_ZOOM_LEVELS, TOOLTIP_COLUMN_GAP, TOOLTIP_FADE_SECS,
-    TOOLTIP_LINE_GAP, TOOLTIP_PLATE_PAD, TOOLTIP_WRAP_WIDTH, TURN_HOLD_MS,
+    ModelMotionFacts, ModelPlayHead, ModelState, PaneArm, PaneCopy, PaneHold, PaneItem, PaneKit,
+    PaneRest, PaneZoom, RegionKind, ScrollFrameState, ScrollingMessageState, SequenceFacts,
+    ShownWrites, SliderState, StatusBarState, TooltipAnchor, TooltipState, Viewport,
+    ANIM_SHUFFLE_LEFT, ANIM_SHUFFLE_RIGHT, ANIM_STAND, MINIMAP_ARROW_SCALE,
+    MINIMAP_DEFAULT_ARROW_MODEL, MINIMAP_DEFAULT_MASK, MINIMAP_DEFAULT_PLAYER_MODEL,
+    MINIMAP_DEFAULT_ZOOM, MINIMAP_DISC, MINIMAP_ENGINE_CHILDREN, MINIMAP_GROUP_ARROWS,
+    MINIMAP_INDOOR_RADII, MINIMAP_RIM_ARROWS, MINIMAP_ZOOM_CHUNKS, MINIMAP_ZOOM_LEVELS,
+    TOOLTIP_COLUMN_GAP, TOOLTIP_FADE_SECS, TOOLTIP_LINE_GAP, TOOLTIP_PLATE_PAD, TOOLTIP_WRAP_WIDTH,
+    TURN_HOLD_MS,
 };
 
 // ── Frame and Region nodes ───────────────────────────────────────────────────────────────────
