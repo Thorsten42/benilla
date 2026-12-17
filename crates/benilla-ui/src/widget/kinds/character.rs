@@ -62,7 +62,32 @@ pub struct CharacterPane {
     /// place of a unit or a display; storing either clears it.
     #[cfg(feature = "pfui")]
     pub item: Option<PaneItem>,
+    /// ClassicAPI's `ApplySpellVisualKit` (`model/VisualKit.cpp`): the kits on the copy, oldest
+    /// first; their effects are children of the model, so a new model drops them.
+    #[cfg(feature = "pfui")]
+    pub kits: Vec<PaneKit>,
+    /// Kits ever applied to this pane, so the host tells each apply from the next.
+    #[cfg(feature = "pfui")]
+    pub kit_serial: u64,
 }
+
+/// One `ApplySpellVisualKit` call on a pane's model ([`CharacterPane::kits`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneKit {
+    /// The `SpellVisualKit` id.
+    pub id: u32,
+    /// The effects play their sequence once and stop; else they last until the model goes.
+    pub one_shot: bool,
+    /// Its place among the pane's applies.
+    pub serial: u64,
+}
+
+/// The most kits a pane keeps; an apply past it drops the oldest.
+///
+/// Deviation: the DLL keeps every lasting effect until the model goes; a pane here keeps the
+/// newest 64 applies, so a script that re-applies a kit each frame does not grow without bound.
+#[cfg(feature = "pfui")]
+pub const PANE_KITS_MAX: usize = 64;
 
 /// A pane's resting animation ([`CharacterPane::rest`]): 4.3.4's `m_sequence` and
 /// `m_sequenceVariation` in place of Stand, with ClassicAPI's freeze.
@@ -210,11 +235,43 @@ impl CharacterPane {
     }
 
     /// The pane's model is replaced or dropped (ClassicAPI's `SetModelInstance` hook): its resting
-    /// animation goes with it.
+    /// animation and its kits' effects go with it.
     fn drop_rest(&mut self) {
         #[cfg(feature = "pfui")]
         {
             self.rest = None;
+            self.kits.clear();
+        }
+    }
+
+    /// ClassicAPI's `ApplySpellVisualKit` on the pane's model: false, keeping nothing, with no
+    /// model (`Pane::Model` null: no copy stands and none is on its way).
+    #[cfg(feature = "pfui")]
+    pub fn apply_kit(&mut self, id: u32, one_shot: bool) -> bool {
+        if self.copy.is_none() && !self.pending() {
+            return false;
+        }
+        if self.kits.len() >= PANE_KITS_MAX {
+            self.kits.remove(0);
+        }
+        self.kit_serial += 1;
+        self.kits.push(PaneKit {
+            id,
+            one_shot,
+            serial: self.kit_serial,
+        });
+        true
+    }
+
+    /// The kits on the copy ([`Self::kits`]); none outside the layer.
+    pub fn pane_kits(&self) -> &[PaneKit] {
+        #[cfg(feature = "pfui")]
+        {
+            &self.kits
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            &[]
         }
     }
 

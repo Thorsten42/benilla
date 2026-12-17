@@ -691,6 +691,20 @@ impl Model {
         }
     }
 
+    /// ClassicAPI's `ApplySpellVisualKit` on the pane `h`'s model ([`CharacterPane::apply_kit`]).
+    ///
+    /// [`CharacterPane::apply_kit`]: crate::widget::CharacterPane::apply_kit
+    #[cfg(feature = "pfui")]
+    pub(crate) fn apply_pane_kit(&mut self, h: FrameHandle, id: u32, one_shot: bool) {
+        if let Some(f) = self.arena.frame_mut(h) {
+            if let KindState::Model(m) = &mut f.kind_state {
+                if let Some(c) = &mut m.character {
+                    c.apply_kit(id, one_shot);
+                }
+            }
+        }
+    }
+
     fn set_pane_subject(&mut self, h: FrameHandle, guid: u64, display: u32) {
         let Some(f) = self.arena.frame_mut(h) else {
             return;
@@ -744,6 +758,7 @@ impl crate::script::UiScript {
                     guid: c.guid,
                     display: c.display,
                     item: c.pane_item(),
+                    kits: c.pane_kits().to_vec(),
                     builds: c.builds,
                     pending: c.pending(),
                     copy: c.copy,
@@ -953,6 +968,8 @@ pub struct CharacterPaneFrame {
     pub display: u32,
     /// ClassicAPI's `SetItem`: an item shown in place of either.
     pub item: Option<crate::widget::PaneItem>,
+    /// ClassicAPI's `ApplySpellVisualKit`: the kits on the copy, oldest first.
+    pub kits: Vec<crate::widget::PaneKit>,
     /// Builds asked so far; a host whose copy answers an older one builds again.
     pub builds: u64,
     /// The latest build is unanswered, and no file or clear has overtaken it.

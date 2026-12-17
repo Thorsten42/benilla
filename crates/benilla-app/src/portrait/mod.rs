@@ -916,6 +916,7 @@ impl Plugin for PortraitPlugin {
             .init_resource::<panes::scenes::SceneOutfits>()
             .init_resource::<panes::scenes::SceneMarks>()
             .init_resource::<subjects::SubjectBakes>()
+            .init_resource::<panes::kits::PaneKits>()
             .add_systems(
                 Update,
                 (
@@ -935,7 +936,13 @@ impl Plugin for PortraitPlugin {
                         .before(crate::ui_pass::UiQuadAppend),
                     // The marks read the booths as the sync left them; a rig the sync spawned
                     // this frame has its marks the next, so no sync point.
-                    (panes::scenes::sync_scenes, panes::scenes::sync_scene_marks)
+                    // The panes' kit effects hang on the copies the pane sync built a frame
+                    // before, so no sync point either.
+                    (
+                        panes::scenes::sync_scenes,
+                        panes::scenes::sync_scene_marks,
+                        panes::kits::sync_pane_kits,
+                    )
                         .chain_ignore_deferred()
                         .after(panes::sync_panes)
                         .in_set(PaneSync)
@@ -1254,9 +1261,33 @@ struct DressedLook<'w, 's> {
     dress: Query<'w, 's, &'static crate::entities::DressKey>,
     revs: Query<'w, 's, &'static ModelRevision>,
     stand_in: Query<'w, 's, &'static PortraitStandIn>,
+    /// The parts' and riders' material records, whose blend twins a translucent copy draws.
+    fades: Query<'w, 's, &'static benilla_world::model_fade::FadeMaterials>,
 }
 
 impl DressedLook<'_, '_> {
+    /// Walk `unit`'s descendants once, depth first, each with whether it is inside a mount.
+    fn walk(&self, unit: Entity, mut visit: impl FnMut(Entity, bool)) {
+        let mut stack: Vec<(Entity, bool)> = vec![(unit, false)];
+        while let Some((e, mut in_mount)) = stack.pop() {
+            in_mount |= self.mounts.contains(e);
+            visit(e, in_mount);
+            if let Ok(c) = self.children.get(e) {
+                stack.extend(c.iter().map(|child| (child, in_mount)));
+            }
+        }
+    }
+
+    /// The parts [`Self::collect`] keeps: a mount's are pruned (`Model:SetUnit` binds the player).
+    fn kept_part(&self, e: Entity, in_mount: bool) -> Option<&PortraitPart> {
+        (!in_mount).then(|| self.parts.get(e).ok()).flatten()
+    }
+
+    /// The riders [`Self::collect`] keeps: those the duplicate's attachment reset leaves.
+    fn kept_rider(&self, e: Entity) -> Option<&PortraitRider> {
+        self.riders.get(e).ok().filter(|r| !attach_reset(r.attach))
+    }
+
     /// Walk `unit`'s descendants once; empty while the model loads. A mount's parts and `Body`
     /// cards are pruned (`Model:SetUnit` binds the player), but riders, item cards and effects
     /// are kept: mounted, the rider's joints re-root inside the mount subtree.
@@ -1273,19 +1304,9 @@ impl DressedLook<'_, '_> {
         let mut riders = Vec::new();
         let mut billboards = Vec::new();
         let mut effects = Vec::new();
-        let mut stack: Vec<(Entity, bool)> = vec![(unit, false)];
-        while let Some((e, mut in_mount)) = stack.pop() {
-            in_mount |= self.mounts.contains(e);
-            if !in_mount {
-                if let Ok(p) = self.parts.get(e) {
-                    parts.push(p);
-                }
-            }
-            if let Ok(r) = self.riders.get(e) {
-                if !attach_reset(r.attach) {
-                    riders.push(r);
-                }
-            }
+        self.walk(unit, |e, in_mount| {
+            parts.extend(self.kept_part(e, in_mount));
+            riders.extend(self.kept_rider(e));
             if let Ok(b) = self.billboards.get(e) {
                 if (!in_mount || b.seat != PortraitSeat::Body) && !attach_reset(b.attach) {
                     billboards.push(b);
@@ -1297,11 +1318,31 @@ impl DressedLook<'_, '_> {
                     effects.push(fx);
                 }
             }
-            if let Ok(c) = self.children.get(e) {
-                stack.extend(c.iter().map(|child| (child, in_mount)));
-            }
-        }
+        });
         (parts, riders, billboards, effects)
+    }
+
+    /// The material record of each part and rider [`Self::collect`] returns, in its order; `None`
+    /// for one with no record.
+    #[allow(clippy::type_complexity)]
+    fn collect_fades(
+        &self,
+        unit: Entity,
+    ) -> (
+        Vec<Option<&benilla_world::model_fade::FadeMaterials>>,
+        Vec<Option<&benilla_world::model_fade::FadeMaterials>>,
+    ) {
+        let mut parts = Vec::new();
+        let mut riders = Vec::new();
+        self.walk(unit, |e, in_mount| {
+            if self.kept_part(e, in_mount).is_some() {
+                parts.push(self.fades.get(e).ok());
+            }
+            if self.kept_rider(e).is_some() {
+                riders.push(self.fades.get(e).ok());
+            }
+        });
+        (parts, riders)
     }
 
     fn stand_in_display(&self, unit: Entity) -> Option<u32> {
