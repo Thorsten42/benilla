@@ -829,6 +829,7 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     movers(lua, &host)?;
+    super::portrait_subjects::host(lua, &host)?;
     Ok(host)
 }
 
