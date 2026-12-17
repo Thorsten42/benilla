@@ -36,6 +36,34 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // SetItem(itemID [, appearanceModID, itemVisualID]) (`model/ItemDisplay.cpp`): a number, or
+    // the usage line; the visual only when the fourth argument is a number. appearanceModID has
+    // no meaning without item appearance mods.
+    methods.set(
+        "SetItem",
+        lua.create_function(
+            |lua, (this, item, _modifier, visual): (Table, Value, Value, Value)| {
+                with_model(lua, &this, |_| ())?;
+                let Some(item) = lua.coerce_number(item)? else {
+                    return Err(mlua::Error::runtime(
+                        "Usage: SetItem(itemID [, appearanceModID, itemVisualID])",
+                    ));
+                };
+                let visual = lua.coerce_number(visual)?.map_or(0, |v| v as i64 as u32);
+                let handle = frame_handle_of(lua, &this)?;
+                lua.app_data_mut::<Model>()
+                    .expect("model app_data")
+                    .set_pane_item(
+                        handle,
+                        crate::widget::PaneItem {
+                            entry: item as i64 as u32,
+                            visual,
+                        },
+                    );
+                Ok(())
+            },
+        )?,
+    )?;
     methods.set(
         "SetCreature",
         lua.create_function(|lua, (this, creature, display): (Table, Value, Value)| {
