@@ -57,6 +57,7 @@ local function scene(frame)
     fogColor = { 255, 255, 255 }, fogNear = NO_FOG_NEAR, fogFar = NO_FOG_FAR,
     overlapped = false, insets = { 0, 0, 0, 0 }, translation = { 0, 0 },
     groundTerrain = -1, playWorldModelSounds = false, timeOfDay = -1, clockMs = 0,
+    props = {},
   }
   st.timers = newQueue(function() return st.clockMs end)
   st.id = host.watch(frame, true)
@@ -112,6 +113,10 @@ local function newActor(frame, name)
     useTransmogChoices = false, obeyHideInTransmogFlag = false, worn = {}, looks = {},
     pendingTryOns = {}, sheatheCategory = {}, rangedDrawn = false, movesFinished = 0,
     facings = { display = 0, body = 0, turning = false, stamp = 0, shuffle = 0 },
+    kitAnimation = -1, kitAnimationLoops = false, kitLoopAnimation = -1, playSpeed = 1,
+    queuedSwing = -1, spellVisualKitOneShot = false, kitEffects = {}, pendingKits = {}, auras = {},
+    casts = {}, castsMade = {}, impacts = {}, releaseEvent = false, castAnimationEnded = false,
+    areaRunning = false,
   })
 end
 
@@ -125,6 +130,8 @@ end
 -- (3 - 2x) x^2.
 local function shownAlpha(actor)
   local a = S[actor]
+  -- A kit's alpha procedure is a plain store on the model, until the actor's alpha is applied again.
+  if a.kitAlpha and not a.fadingOut then return a.kitAlpha end
   local alpha = a.alpha * frameAlpha(sceneOf(actor))
   if a.fadingOut then
     local x = (1 - (scene(sceneOf(actor)).clockMs - a.fadeStart) * FADE_RATE) * alpha
@@ -154,13 +161,35 @@ local function resolveSequence(facts, animation, variation)
   return index
 end
 
--- `Actor::PlayAnimation`: the animation starts again at its offset.
+-- The spell effects an actor shows (model/VisualKit.cpp, SceneAura.cpp and the unit's reactions),
+-- filled in below.
+local Fx = { step = 0 }
+
+-- `Actor::PlayAnimation`: the animation starts again at its offset. An actor whose own animation
+-- is a death drops a kit's animation that is none; the newest aura's kit animation is pinned on
+-- an actor that neither moves nor swims, and an aura's animation speed holds the play at speed 0;
+-- a spell kit's animation plays in place of the actor's own.
 local function playAnimation(actor)
   local a = S[actor]
   if not a.model then return end
+  if a.kitAnimation >= 0 and Fx.isDeath(a.animation) and not Fx.isDeath(a.kitAnimation) then
+    a.kitAnimation, a.kitAnimationLoops, a.kitLoopAnimation = -1, false, -1
+  end
   a.animFinished = false
-  a.playMs = a.animOffset * 1000
-  a.sequence = a.facts and resolveSequence(a.facts, a.animation, a.variation) or nil
+  local pinned, frozen = 0, false
+  if not Fx.isDeath(Fx.current(a)) then pinned, frozen = Fx.effect(actor, Fx.pinMoving(a)) end
+  local hold = frozen and 0 or 1
+  if pinned > 0 then
+    a.playing, a.playingVariation, a.playMs, a.playSpeed = pinned, -1, 0, 1
+  elseif a.kitAnimation >= 0 then
+    a.playing, a.playingVariation, a.playMs, a.playSpeed = a.kitAnimation, -1, 0, hold
+  else
+    a.playing, a.playingVariation = a.animation, a.variation
+    a.playMs, a.playSpeed = a.animOffset * 1000, a.animSpeed * hold
+  end
+  a.eventMs = a.playMs - 1
+  a.playedStep = Fx.step
+  a.sequence = a.facts and resolveSequence(a.facts, a.playing, a.playingVariation) or nil
 end
 
 local playGameObject, gameObjectFollowOn, repick, activeBox
@@ -175,9 +204,11 @@ local function finishLoad(actor)
   if not facts then return false end
   a.facts = facts
   a.loaded = true
-  a.sequence = resolveSequence(facts, a.animation, a.variation)
+  a.sequence = resolveSequence(facts, a.playing or a.animation, a.playingVariation or a.variation)
+  Fx.onLoaded(actor)
   repick(actor)
   playGameObject(actor)
+  Fx.sizeArea(actor)
   local box = activeBox(a)
   for i = 1, 3 do
     local centre = box and (box[i] + box[i + 3]) * 0.5 or 0
@@ -193,6 +224,7 @@ local unseatAround
 local function release(actor)
   local a = S[actor]
   if not a.model then return end
+  Fx.onRelease(actor)
   unseatAround(actor)
   a.model, a.loaded, a.facts, a.sequence = nil, false, nil, nil
   a.paused, a.globalPaused = false, false
@@ -215,6 +247,7 @@ end
 
 local function clearModel(actor)
   release(actor)
+  S[actor].auras = {}
   SO.run(actor, 'onmodelcleared', 0)
 end
 
@@ -632,15 +665,55 @@ local function updateActor(actor, elapsed, sceneMs)
   if a.mover then Mover.updateMover(actor) end
   if a.model and not a.loaded then finishLoad(actor) end
   if a.body or a.pendingTryOns[1] then settleOutfit(actor) end
-  if a.model and a.loaded and a.sequence and not (a.paused or a.globalPaused) then
-    a.playMs = a.playMs + sceneMs * a.animSpeed
-    local length = a.facts.sequences[a.sequence].ms
-    if length > 0 and a.playMs >= length then a.animFinished = true end
+  -- A play another actor's event started in this step (a victim's wound) moves from the next one.
+  if a.model and a.loaded and a.sequence and not (a.paused or a.globalPaused)
+    and a.playedStep ~= Fx.step then
+    local sequence = a.sequence
+    local row = a.facts.sequences[sequence]
+    local from = a.eventMs or (a.playMs - 1)
+    a.playMs = a.playMs + sceneMs * a.playSpeed
+    a.eventMs = a.playMs
+    -- The model's events the play head passed (the engine's event callback).
+    if row.events then
+      for _, e in ipairs(row.events) do
+        if a.sequence ~= sequence then break end
+        if e.ms > from and e.ms <= a.eventMs then Fx.onModelEvent(actor, e.tag, e.data) end
+      end
+    end
+    if a.sequence == sequence and row.ms > 0 and a.playMs >= row.ms then
+      a.animFinished = true
+      Fx.animEnded(a)
+    end
   end
   if a.model and a.animFinished then
-    if not gameObjectFollowOn(actor) and not Mover.locomotionFollowOn(actor) then playAnimation(actor) end
-    SO.run(actor, 'onanimfinished', 0)
+    a.animFinished = false
+    -- A swing over a swing waits for the body track's end.
+    local queued = a.queuedSwing
+    a.queuedSwing = -1
+    if a.kitAnimation >= 0 then
+      -- A kit's animation is the spell's, not the script's: no OnAnimFinished. A ranged load goes
+      -- on to its hold; else a once-only one gives back the precast's loop, or the actor's own.
+      local after = Fx.rangedAfter(actor, a.kitAnimation)
+      if after >= 0 then
+        a.kitAnimation = after
+        if a.kitAnimationLoops then a.kitLoopAnimation = after end
+      elseif not a.kitAnimationLoops then
+        a.kitAnimation = a.kitLoopAnimation
+        a.kitAnimationLoops = a.kitLoopAnimation >= 0
+      end
+      if not Fx.playQueuedSwing(actor, queued) then playAnimation(actor) end
+    else
+      if not Fx.playQueuedSwing(actor, queued) and not gameObjectFollowOn(actor)
+        and not Mover.locomotionFollowOn(actor) then
+        playAnimation(actor)
+      end
+      SO.run(actor, 'onanimfinished', 0)
+    end
   end
+  Fx.updateCasts(actor, sceneMs)
+  Fx.updateArea(actor)
+  Fx.updateAuras(actor)
+  Fx.runImpacts(actor)
   if a.fadingOut and scene(sceneOf(actor)).clockMs - a.fadeStart > FADE_MS then
     a.fadingOut = false
     a.shown = false
@@ -662,7 +735,8 @@ local function actorView(actor)
     id = a.id, kind = m.kind, path = m.path, display = m.display, guid = m.guid,
     outfit = outfitView(a),
     position = { a.position[1] * a.scale, a.position[2] * a.scale, a.position[3] * a.scale },
-    yaw = a.mover and a.facings.body or a.yaw, pitch = a.pitch, roll = a.roll, scale = a.scale,
+    yaw = a.mover and a.facings.body or a.yaw, pitch = a.pitch, roll = a.roll,
+    scale = a.scale * (a.areaScale or 1),
     origin = { 0, 0, 0 }, alpha = shownAlpha(actor), desaturation = a.desaturation,
     sequence = a.sequence and (a.sequence - 1) or nil, playMs = floor(a.playMs),
     highlight = a.highlightBits ~= 0,
@@ -698,6 +772,7 @@ local function publish(frame, st)
     local a = S[actor]
     if a.model and a.shown then tinsert(actors, actorView(actor)) end
   end
+  Fx.views(st, actors)
   local c = st.fogColor
   host.publish(frame, {
     eye = st.position, forward = st.forward, up = st.up, fov = st.fov,
@@ -718,14 +793,21 @@ host.step(function(id, elapsed)
   local frame = byId[id]
   local st = frame and scenes[frame]
   if not st then return end
+  -- A hidden scene (the frame's `Hide`): its update stops, so its loop sounds go silent.
+  if elapsed < 0 then
+    Fx.silence(st)
+    return
+  end
   local advanced = floor(elapsed * 1000 + 0.5)
   st.clockMs = st.clockMs + advanced
   st.timers.fire(st.clockMs)
+  Fx.step = Fx.step + 1
   local i = 1
   while st.actors[i] do
     updateActor(st.actors[i], elapsed, advanced)
     i = i + 1
   end
+  Fx.updateProps(st, advanced)
   publish(frame, st)
 end)
 
@@ -735,6 +817,1395 @@ end)
 
 -- The actor's state, or nil for anything but an actor (the method then does nothing).
 local function state(actor) if isActor(actor) then return S[actor] end end
+
+---------------------------------------------------------------------------------------------------
+-- Spell effects and reactions (ClassicAPI extensions, for replays)
+---------------------------------------------------------------------------------------------------
+
+-- What a unit shows of a spell, on an actor: a spell visual kit's effect models, the auras'
+-- state kits, the level-up glow, and the unit's reactions to a swing (wound, parry, dodge, block)
+-- with the swing itself. An effect model is a prop: a model file of its own the scene draws,
+-- hung on an attachment of the actor's model or planted where the actor stands, which plays its
+-- sequence from the scene's clock.
+-- Follows ClassicAPI's `model/VisualKit.cpp`, `model/SceneAura.cpp`, `model/SceneEvents.cpp` and
+-- the reactions of `model/SceneActor.cpp`.
+-- Deviation: the booth plays one animation track per model, so a request the unit's routing sends
+-- to the upper-body key bone (a wound, parry or swing while moving, turning, attacking or mounted)
+-- plays on the whole body, and an aura's speed hold has no key bone 4 to hold.
+-- Deviation: a kit's tint procedure is not drawn; its alpha procedure is.
+-- Deviation: a stopped effect goes at once, where the DLL hides it and lets the particles already
+-- out finish; a kit's camera shake is not played.
+-- Deviation: a scene's sounds are not placed: they play at full volume, where the DLL hears them
+-- from the scene's camera.
+do
+  local idSet, has, bodyOf = Mover.idSet, Mover.has, Mover.bodyOf
+  local ANIM_HOLD, ANIM_DECAY = 158, 159
+  local ATTACH_BASE = 19
+  -- The engine's animation classes: IsDeathAnimation (0x005FDA90), the swings with their parries,
+  -- blocks and dodges (0x005FCC10), the ready stances (0x005FDE60), the upper-body set (0x005FED90),
+  -- the mount's full-body set (0x005FEC80).
+  local function range(set, from, to)
+    for id = from, to do set[id] = true end
+    return set
+  end
+  local DEATH = idSet({ 1, 6, 131, 132 })
+  local SWING = range(range(range(idSet({ 10, 30, 36, 95, 117, 118 }), 16, 24), 57, 59), 85, 88)
+  local READY = range({}, 25, 29)
+  local UPPER_BODY = idSet({ 2, 117, 118, 133, 134, 185, 186, 195 })
+  for _, r in ipairs({ { 8, 10 }, { 14, 36 }, { 46, 49 }, { 51, 74 }, { 76, 78 }, { 80, 90 },
+    { 105, 113 }, { 122, 125 }, { 128, 130 }, { 136, 138 } }) do
+    range(UPPER_BODY, r[1], r[2])
+  end
+  local FULL_BODY = idSet({ 0, 1, 119, 120, 127, 131, 132, 135, 143, 187 })
+  for _, r in ipairs({ { 3, 6 }, { 8, 13 }, { 37, 45 }, { 92, 95 } }) do range(FULL_BODY, r[1], r[2]) end
+  -- ApplyEffectAnimation's mask (the four directions, swimming), PlayWoundAnimation's (those and
+  -- falling).
+  local PIN_MOVING, WOUND_MOVING = 0x20000F, 0x20200F
+  local CREATURE_NO_WOUND_ANIM = 8
+  local ITEM_CLASS_WEAPON = 2
+  local STOP_FADE_MS = 150
+
+  local function isDeath(anim) return DEATH[anim] == true end
+  local function current(a)
+    if a.kitAnimation >= 0 then return a.kitAnimation end
+    return a.animation
+  end
+  local function moverFlags(a) return a.mover and bodyOf(a).flags or 0 end
+  local function pinMoving(a) return has(moverFlags(a), PIN_MOVING) end
+  local function moving(a) return a.moving or has(moverFlags(a), WOUND_MOVING) end
+  local function hasAnimation(facts, anim)
+    for i = 1, getn(facts.sequences) do
+      if facts.sequences[i].id == anim then return i end
+    end
+  end
+  local function hasAttachment(a, id)
+    return a.facts ~= nil and a.facts.attachments ~= nil and a.facts.attachments[id] == true
+  end
+  -- Where the actor's model stands in the scene (`Actor::Origin`), and the facing it shows.
+  local function originOf(a)
+    return { a.position[1] * a.scale, a.position[2] * a.scale, a.position[3] * a.scale }
+  end
+  local function shownYaw(a) return a.mover and a.facings.body or a.yaw end
+
+  ---- Sounds (model/SceneSound.cpp) ----
+
+  local function playSound(id)
+    if not (id and id > 0) then return false end
+    return C_Sound.PlaySound(id)
+  end
+  local function stopSound(handle, fadeMs)
+    if handle then StopSound(handle, fadeMs) end
+  end
+
+  ---- Props ----
+
+  -- A prop on `owner`: hung at `attachment` of its model, or planted at `position`.
+  local function newProp(owner, path, oneShot)
+    actorSerial = actorSerial + 1
+    local prop = { id = actorSerial, owner = owner, path = path, oneShot = oneShot, playMs = 0 }
+    tinsert(scene(sceneOf(owner)).props, prop)
+    return prop
+  end
+
+  local function hang(owner, path, attachment, oneShot)
+    if not hasAttachment(S[owner], attachment) then return end
+    local prop = newProp(owner, path, oneShot)
+    prop.attachment = attachment
+    return prop
+  end
+
+  -- PlantEffect (0x0061FCF0): where the actor stands, turned by its facing and scaled by its
+  -- scale, 1 for a scale at or below 0.
+  local function plant(owner, path, oneShot)
+    local a = S[owner]
+    local prop = newProp(owner, path, oneShot)
+    prop.position, prop.yaw = originOf(a), shownYaw(a)
+    prop.scale = a.scale > 0 and a.scale or 1
+    return prop
+  end
+
+  -- `VisualKit::Stop`, `Casts::Retire`: a loaded effect with Decay plays it and goes at its end;
+  -- any other goes at once.
+  local function stopProp(prop)
+    if not prop or prop.gone then return end
+    local decay = prop.facts and hasAnimation(prop.facts, ANIM_DECAY)
+    if decay then
+      prop.sequence, prop.playMs, prop.decaying, prop.eventMs = decay, 0, true, -1
+    else
+      prop.gone = true
+    end
+  end
+
+  local function dropProp(prop)
+    if prop then prop.gone = true end
+  end
+
+  -- The effect model's clock: its file read, then its sequence from the start. At a sequence's end
+  -- a one-shot effect or a decay goes (EffectDoneCallback 0x005FBF50); a lasting one holds Hold
+  -- (158) when its model has it (KitEffectHoldCallback 0x005FF170), else plays the ended sequence
+  -- again (KitEffectLoopCallback 0x0060ED00).
+  local function updateProp(prop, ms)
+    if not prop.facts then
+      prop.facts = host.facts(prop.path)
+      if not prop.facts then return end
+      prop.sequence = resolveSequence(prop.facts, 0, -1)
+      prop.playMs, prop.eventMs = 0, -1
+      return
+    end
+    local row = prop.sequence and prop.facts.sequences[prop.sequence]
+    if not row then return end
+    local from = prop.eventMs
+    prop.playMs = prop.playMs + ms
+    prop.eventMs = prop.playMs
+    if prop.onEvent and row.events then
+      for _, e in ipairs(row.events) do
+        if e.ms > from and e.ms <= prop.eventMs then prop.onEvent(e.tag, e.data) end
+      end
+    end
+    if row.ms > 0 and prop.playMs >= row.ms then
+      if prop.oneShot or prop.decaying then
+        prop.gone = true
+      else
+        -- A missile replays its sequence (VisualKit::LoopCallback).
+        if not prop.loops then prop.sequence = hasAnimation(prop.facts, ANIM_HOLD) or prop.sequence end
+        prop.playMs, prop.eventMs = 0, -1
+      end
+    end
+  end
+
+  function Fx.updateProps(st, ms)
+    local props = st.props
+    local i = 1
+    while props[i] do
+      local prop = props[i]
+      if not prop.gone then updateProp(prop, ms) end
+      if prop.gone then tremove(props, i) else i = i + 1 end
+    end
+  end
+
+  -- The props the paint draws: those of a shown actor, an effect that follows its actor placed
+  -- where it stands now (0x006205A5).
+  function Fx.views(st, actors)
+    for _, prop in ipairs(st.props) do
+      local a = S[prop.owner]
+      if not prop.gone and not prop.hidden and prop.facts and a.shown
+        and (not prop.attachment or a.model) then
+        if prop.follows then prop.position = originOf(a) end
+        local view = {
+          id = prop.id, kind = 'path', path = prop.path,
+          position = prop.position or { 0, 0, 0 }, yaw = prop.yaw or 0, pitch = prop.pitch or 0,
+          roll = 0, scale = prop.scale or 1, origin = { 0, 0, 0 }, alpha = prop.alpha or 1,
+          desaturation = 0,
+          sequence = prop.sequence and (prop.sequence - 1) or nil, playMs = floor(prop.playMs),
+        }
+        if prop.attachment then view.seatActor, view.seatAttachment = a.id, prop.attachment end
+        tinsert(actors, view)
+      end
+    end
+  end
+
+  ---- Spell visual kits (model/VisualKit.cpp) ----
+
+  -- The ghost kit's procedure step: the alpha procedure, clamped to 0..1.
+  local function applyProcedures(a, kit)
+    if kit.alpha then
+      a.kitAlpha = kit.alpha < 0 and 0 or kit.alpha > 1 and 1 or kit.alpha
+    end
+  end
+
+  -- `VisualKit::Apply`: each effect column's model on its attachment, when the model has it.
+  local function applyEffects(owner, kit, oneShot, effects)
+    for _, e in ipairs(kit.effects) do
+      local prop = hang(owner, e.path, e.attachment, oneShot)
+      if prop and effects then tinsert(effects, prop) end
+    end
+    applyProcedures(S[owner], kit)
+  end
+
+  -- `DropKitEffects`: the actor's kit's effects go and its alpha is the actor's again.
+  local function dropKitEffects(a)
+    for _, prop in ipairs(a.kitEffects) do dropProp(prop) end
+    a.kitEffects = {}
+    dropProp(a.kitWorld)
+    a.kitWorld, a.kitAlpha = nil, nil
+  end
+
+  -- `ApplyKit`: the actor's one kit, once its model has loaded, with the kit's world effect
+  -- planted where the actor stands; it stays there, as a kit given without a spell roots nothing.
+  local function applyKit(owner)
+    local a = S[owner]
+    if not (a.model and a.loaded) or a.spellVisualKit == 0 then return end
+    local kit = host.kit(a.spellVisualKit)
+    if not kit then return end
+    applyEffects(owner, kit, a.spellVisualKitOneShot, a.kitEffects)
+    if kit.world then a.kitWorld = plant(owner, kit.world, a.spellVisualKitOneShot) end
+  end
+
+  function Fx.setKit(owner, kitID, oneShot)
+    local a = S[owner]
+    dropKitEffects(a)
+    a.spellVisualKit, a.spellVisualKitOneShot = kitID, oneShot
+    applyKit(owner)
+  end
+
+  local USAGE_APPLY_KIT = 'Usage: self:ApplySpellVisualKit(spellVisualKitID [, oneShot])'
+  -- The kit joins the ones shown, its effects the model's own: they go with the model.
+  function A:ApplySpellVisualKit(kitID, oneShot)
+    local a = state(self)
+    if not a then return end
+    numbers('ApplySpellVisualKit', USAGE_APPLY_KIT, 2, kitID)
+    local id = truncate(tonumber(kitID))
+    local kit = id >= 0 and host.kit(id)
+    if not kit or not a.model then return end
+    oneShot = oneShot and true or false
+    if a.loaded then
+      applyEffects(self, kit, oneShot)
+    else
+      tinsert(a.pendingKits, { id, oneShot })
+    end
+  end
+
+  -- AddHardcodedEffect (0x0061FAE0) of kind 5, the unit's level-up glow: its model once on the
+  -- base attachment, with the model's events (`Casts::OnEffectEvent`): a sound, and a `$HIT`
+  -- that wounds the actor.
+  function A:PlayLevelUpEffect()
+    local a = state(self)
+    if not a or not (a.model and a.loaded) then return end
+    local path = host.levelUpEffect()
+    local prop = path and hang(self, path, ATTACH_BASE, true)
+    if not prop then return end
+    local owner = self
+    prop.onEvent = function(tag, data)
+      if tag == '$SND' then
+        playSound(data)
+      elseif tag == '$HIT' then
+        Fx.wound(owner, false)
+      end
+    end
+  end
+
+  -- PlaySound's `willPlay, soundHandle`, at the actor.
+  function A:PlaySound(soundKitID)
+    if not state(self) then return end
+    numbers('PlaySound', 'Usage: self:PlaySound(soundKitID)', 2, soundKitID)
+    local willPlay, handle = playSound(truncate(tonumber(soundKitID)))
+    return willPlay and true or false, willPlay and handle or nil
+  end
+
+  ---- Aura visuals (model/SceneAura.cpp) ----
+
+  -- The walk of the unit's effects, newest first: an aura's animation speed freezes every play;
+  -- else the newest state kit with an animation is pinned on an actor that does not move.
+  function Fx.effect(owner, isMoving)
+    local auras = S[owner].auras
+    for i = getn(auras), 1, -1 do
+      local aura = auras[i]
+      if aura.shown then
+        if aura.setsSpeed then return 0, true end
+        if not isMoving and aura.kit.animation > 0 then return aura.kit.animation, false end
+      end
+    end
+    return 0, false
+  end
+
+  local function setsSpeed(a)
+    for _, aura in ipairs(a.auras) do
+      if aura.shown and aura.setsSpeed then return true end
+    end
+    return false
+  end
+
+  local function mountOf(a)
+    local m = a.seat and S[a.seat.actor]
+    if m and m.model and m.loaded then return m end
+  end
+
+  -- `ShowOne`: the state kit as a lasting kit, its speed hold, its sound once or looped until the
+  -- aura's end, its world effect planted where the actor stands.
+  local function showAura(owner, aura)
+    local a = S[owner]
+    if aura.shown or not (a.model and a.loaded) then return end
+    aura.shown = true
+    local kit = aura.kit
+    applyEffects(owner, kit, false, aura.effects)
+    -- AddAnimSpeedEffect (0x006201D0): the mount's and the body's speeds are kept and replaced.
+    if kit.animSpeed then
+      aura.setsSpeed = true
+      local mount = mountOf(a)
+      aura.savedMount = 1
+      if mount then
+        aura.savedMount = mount.playSpeed
+        mount.playSpeed = kit.animSpeed
+      end
+      aura.savedBody = a.playSpeed
+      a.playSpeed = kit.animSpeed
+    end
+    if host.soundLoops(kit.sound) then
+      aura.loopSoundID = kit.sound
+      local _, handle = playSound(kit.sound)
+      aura.loopSound = handle
+    elseif kit.sound > 0 then
+      playSound(kit.sound)
+    end
+    if kit.world then
+      aura.world = plant(owner, kit.world, false)
+      aura.world.follows = aura.follows
+    end
+  end
+
+  -- `HideOne`: the aura's effects stop as its end stops them, or go at once with the model; the
+  -- aura's end gives back the nonzero speeds it replaced.
+  local function hideAura(owner, aura, stop)
+    local a = S[owner]
+    stopSound(aura.loopSound, stop and STOP_FADE_MS or 0)
+    aura.loopSound, aura.loopSoundID = nil, nil
+    for _, prop in ipairs(aura.effects) do
+      if stop then stopProp(prop) else dropProp(prop) end
+    end
+    aura.effects = {}
+    if stop then stopProp(aura.world) else dropProp(aura.world) end
+    aura.world, aura.shown = nil, false
+    if stop and aura.setsSpeed and a.model and a.loaded then
+      local mount = mountOf(a)
+      if mount and aura.savedMount ~= 0 then mount.playSpeed = aura.savedMount end
+      if aura.savedBody ~= 0 then a.playSpeed = aura.savedBody end
+    end
+    aura.setsSpeed = false
+  end
+
+  -- Each spell shows once; false for a spell whose visual has no state kit. A state kit with an
+  -- animation picks the animation again unless the actor already plays it.
+  function A:AddAuraVisual(spellID)
+    local a = state(self)
+    if not a then return end
+    numbers('AddAuraVisual', 'Usage: self:AddAuraVisual(spellID)', 2, spellID)
+    local id = truncate(tonumber(spellID))
+    for _, aura in ipairs(a.auras) do
+      if aura.spell == id then return true end
+    end
+    local visual = id >= 0 and host.spellVisual(id)
+    local kit = visual and visual.state ~= 0 and host.kit(visual.state)
+    if not kit then return false end
+    local aura = { spell = id, kit = kit, follows = visual.roots, effects = {}, shown = false }
+    tinsert(a.auras, aura)
+    showAura(self, aura)
+    if a.model and a.loaded then
+      local pinned = Fx.effect(self, false)
+      if pinned > 0 and a.playing ~= pinned then playAnimation(self) end
+    end
+    return true
+  end
+
+  -- The spell's aura ends, or every aura without a spell. An aura with an alpha gives the actor's
+  -- own back, then the kits still on it apply theirs.
+  function A:RemoveAuraVisual(spellID)
+    local a = state(self)
+    if not a then return end
+    local id = type(spellID) == 'number' and truncate(spellID) or nil
+    local colored = false
+    local i = 1
+    while a.auras[i] do
+      local aura = a.auras[i]
+      if id and id ~= 0 and aura.spell ~= id then
+        i = i + 1
+      else
+        colored = colored or (aura.shown and (aura.kit.alpha ~= nil or aura.kit.tints))
+        hideAura(self, aura, true)
+        tremove(a.auras, i)
+      end
+    end
+    if colored and a.model then
+      a.kitAlpha = nil
+      local kit = a.spellVisualKit ~= 0 and host.kit(a.spellVisualKit)
+      if kit then applyProcedures(a, kit) end
+      for _, aura in ipairs(a.auras) do
+        if aura.shown then applyProcedures(a, aura.kit) end
+      end
+    end
+  end
+
+  -- `AuraVisuals::Update`: a paused actor silences its auras' loops, which start again when the
+  -- pause ends.
+  function Fx.updateAuras(owner)
+    local a = S[owner]
+    if not a.auras[1] then return end
+    local held = a.paused or a.globalPaused
+    for _, aura in ipairs(a.auras) do
+      if aura.loopSoundID then
+        if held and aura.loopSound then
+          stopSound(aura.loopSound, 0)
+          aura.loopSound = nil
+        elseif not held and not aura.loopSound then
+          local _, handle = playSound(aura.loopSoundID)
+          aura.loopSound = handle
+        end
+      end
+    end
+  end
+
+  -- `AuraVisuals::Silence`: a hidden scene's loops stop at once; they start again when it shows.
+  function Fx.silence(st)
+    for _, owner in ipairs(st.actors) do
+      Fx.silenceCasts(S[owner])
+      for _, aura in ipairs(S[owner].auras) do
+        if aura.loopSound then
+          stopSound(aura.loopSound, 0)
+          aura.loopSound = nil
+        end
+      end
+    end
+  end
+
+  -- `FinishLoad`'s kit steps: the actor's kit, its auras, then the kits that waited for the load.
+  function Fx.onLoaded(owner)
+    local a = S[owner]
+    applyKit(owner)
+    for _, aura in ipairs(a.auras) do showAura(owner, aura) end
+    local pending = a.pendingKits
+    a.pendingKits = {}
+    for _, p in ipairs(pending) do
+      local kit = host.kit(p[1])
+      if kit then applyEffects(owner, kit, p[2]) end
+    end
+  end
+
+  -- `ReleaseModel`: every effect on the model or planted for it goes with it, and the kit's
+  -- animation and the swing with them.
+  -- Deviation: the auras stay through a new model, as ClassicAPI's documentation says; its
+  -- `Actor::SetModel` drops them with the old model.
+  function Fx.onRelease(owner)
+    local a = S[owner]
+    dropKitEffects(a)
+    Fx.dropCasts(owner)
+    for _, aura in ipairs(a.auras) do hideAura(owner, aura, false) end
+    for _, prop in ipairs(scene(sceneOf(owner)).props) do
+      if prop.owner == owner then prop.gone = true end
+    end
+    a.pendingKits, a.pendingSwing, a.queuedSwing = {}, nil, -1
+    a.kitAnimation, a.kitAnimationLoops, a.kitLoopAnimation = -1, false, -1
+    a.playing, a.playingVariation, a.playSpeed = nil, nil, 1
+  end
+
+  ---- The unit's reactions ----
+
+  -- The reactions' gates (PlayWoundAnimation 0x0060EA70, PlayParryAnimation 0x0060EC00): the
+  -- model loaded, not dead, and the creature's record without the no-wound type flag; a creature
+  -- not in the cache keeps nothing off.
+  local function canReact(a)
+    if not (a.model and a.loaded) or isDeath(current(a)) then return false end
+    if a.creatureID == 0 then return true end
+    local flags = host.creatureFlags(a.creatureID)
+    return flags == nil or not has(flags, CREATURE_NO_WOUND_ANIM)
+  end
+
+  -- `Actor::PlayKitAnimation`.
+  local function playKitAnimation(owner, anim, loops)
+    local a = S[owner]
+    if loops then a.kitLoopAnimation = anim end
+    a.kitAnimation, a.kitAnimationLoops = anim, loops
+    playAnimation(owner)
+  end
+  Fx.playKitAnimation = playKitAnimation
+
+  -- The hand's item class and subclass off its record, nil for an empty hand or a record not
+  -- cached.
+  local function handItem(a, slot)
+    local worn = a.worn[slot]
+    if not worn or worn[1] == 0 then return end
+    local display, _, class, subclass = host.itemLook(worn[1])
+    if display == 'pending' or not display then return end
+    return class, subclass
+  end
+
+  -- CGUnit_C::PlayAnimation (0x005FE2F0) for a one-shot request. A dead unit takes only a death; a
+  -- swing over a swing doubles the playing one and waits for its end; a state kit's pin takes the
+  -- request's place, and an aura's speed plays it at speed 0. A seated actor sends a full-body
+  -- request to its mount and plays another upper-body one itself; an actor on foot plays the
+  -- request as its kit animation unless its body already plays it.
+  local function playUnitAnimation(owner, request)
+    local a = S[owner]
+    if not (a.model and a.loaded) then return end
+    if isDeath(current(a)) and not isDeath(request) then return end
+    local bodyID = a.sequence and a.playing or -1
+    if SWING[bodyID] and SWING[request] then
+      a.playSpeed = 2
+      a.queuedSwing = request
+      return
+    end
+    a.queuedSwing = -1
+    local pinned, frozen = 0, false
+    if not isDeath(request) then pinned, frozen = Fx.effect(owner, pinMoving(a)) end
+    if pinned > 0 then
+      if bodyID ~= pinned then playAnimation(owner) end
+      return
+    end
+    if a.seat then
+      local mount = mountOf(a)
+      if FULL_BODY[request] then
+        if mount then
+          mount.playing, mount.playingVariation = request, -1
+          mount.sequence = resolveSequence(mount.facts, request, -1)
+          mount.playMs, mount.eventMs, mount.playSpeed = 0, -1, frozen and 0 or 1
+          mount.animFinished, mount.playedStep = false, Fx.step
+        end
+        return
+      elseif not UPPER_BODY[request] then
+        return
+      end
+    end
+    if bodyID ~= request then playKitAnimation(owner, request, false) end
+  end
+  Fx.playUnitAnimation = playUnitAnimation
+
+  -- The pick's attacking leg at a body track's end (ResolveReadyAnimation 0x005FD360): an
+  -- attacker on foot that stands still and plays no spell's animation plays the swing that waited.
+  function Fx.playQueuedSwing(owner, queued)
+    local a = S[owner]
+    if queued < 0 or not a.attacking or a.seat or moving(a) or a.kitAnimation >= 0 then return false end
+    playUnitAnimation(owner, queued)
+    return true
+  end
+
+  -- CGUnit_C::PlayWoundAnimation (0x0060EA70): CombatCritical for a critical hit, CombatWound for
+  -- an attacker, else StandWound; nothing on a model without the sequence or under an aura's speed
+  -- hold.
+  function Fx.wound(owner, critical)
+    local a = S[owner]
+    if not canReact(a) or setsSpeed(a) then return end
+    local anim = critical and 10 or (a.attacking and 9 or 8)
+    if not hasAnimation(a.facts, anim) then return end
+    playKitAnimation(owner, anim, false)
+  end
+
+  -- PlayParryAnimation's subclass switch (0x0060EC48); a main hand that is no weapon, or a bow,
+  -- gun, thrown weapon, crossbow, wand or fishing pole, parries nothing.
+  local PARRY = { [0] = 21, [4] = 21, [7] = 21, [11] = 21, [14] = 21, [15] = 21, [1] = 22, [5] = 22,
+    [8] = 22, [12] = 22, [6] = 23, [10] = 23, [17] = 23, [13] = 20 }
+  function Fx.parry(owner)
+    local a = S[owner]
+    local class, subclass = handItem(a, 16)
+    if not canReact(a) or class ~= ITEM_CLASS_WEAPON then return end
+    local anim = PARRY[subclass]
+    if anim then playUnitAnimation(owner, anim) end
+  end
+
+  -- PlaySwingAnimation's pick (0x006246A0): the off hand by its item, else the main hand's weapon
+  -- subclass (the byte table at 0x006247AC).
+  local MAIN_SWING = { [0] = 17, [4] = 17, [7] = 17, [11] = 17, [14] = 17, [1] = 18, [5] = 18,
+    [8] = 18, [12] = 18, [6] = 19, [10] = 19, [17] = 19, [20] = 19, [15] = 85 }
+  local function swingAnimation(a, offHand)
+    if offHand then
+      local class, subclass = handItem(a, 17)
+      if class ~= ITEM_CLASS_WEAPON then return 117 end
+      return subclass == 15 and 88 or 87
+    end
+    local class, subclass = handItem(a, 16)
+    if class ~= ITEM_CLASS_WEAPON then return 16 end
+    return MAIN_SWING[subclass] or 16
+  end
+
+  function A:PlayWoundAnimation(critical)
+    if state(self) then Fx.wound(self, critical and true or false) end
+  end
+  function A:PlayParryAnimation()
+    if state(self) then Fx.parry(self) end
+  end
+
+  local USAGE_SWING = 'Usage: self:PlaySwing(victim, result [, critical, offHand])'
+  local SWING_RESULTS = idSet({ 'HIT', 'MISS', 'DODGE', 'PARRY', 'BLOCK', 'EVADE', 'IMMUNE', 'DEFLECT' })
+  -- A melee swing: the result is the combat log's word, HIT or a missType, each the victim state
+  -- the swing's events read; a word not listed reads as none of them. A victim of another scene
+  -- is no victim.
+  function A:PlaySwing(victim, result, critical, offHand)
+    local a = state(self)
+    if not a then return end
+    if victim ~= nil then
+      if not isActor(victim) then fail(2, 'PlaySwing', USAGE_SWING) end
+      if sceneOf(victim) ~= sceneOf(self) then victim = nil end
+    end
+    if not isString(result) then fail(3, 'PlaySwing', USAGE_SWING) end
+    result = tostring(result)
+    a.pendingSwing = { victim = victim, result = SWING_RESULTS[result] and result or 'OTHER',
+      critical = critical and true or false }
+    if not (a.model and a.loaded) or isDeath(current(a)) then return end
+    playUnitAnimation(self, swingAnimation(a, offHand and true or false))
+  end
+
+  -- OnCombatModelEvent (0x006247D0). `$CPP` presents the victim's pose for a parried, dodged,
+  -- deflected or blocked swing, which stays pending; `$CAH` and `$AH0`..`$AH3` end the swing: a
+  -- missed, dodged or evaded one slows the attacker to half speed for its follow-through, and a
+  -- hit wounds the victim.
+  -- Deviation: the model's sound events (`SetPlayAnimationSounds`) are not played.
+  local HIT_EVENTS = idSet({ '$CAH', '$AH0', '$AH1', '$AH2', '$AH3' })
+  function Fx.onModelEvent(owner, tag, data)
+    if Fx.castEvent(owner, tag, data) then return end
+    local a = S[owner]
+    local swing = a.pendingSwing
+    if not swing then return end
+    local victim = swing.victim
+    if victim and not S[victim] then victim = nil end
+    if tag == '$CPP' then
+      if not victim then return end
+      if swing.result == 'PARRY' then
+        Fx.parry(victim)
+      elseif swing.result == 'DODGE' or swing.result == 'DEFLECT' then
+        playUnitAnimation(victim, 30)
+      elseif swing.result == 'BLOCK' then
+        playUnitAnimation(victim, 24)
+      end
+    elseif HIT_EVENTS[tag] then
+      a.pendingSwing = nil
+      if (swing.result == 'MISS' or swing.result == 'DODGE' or swing.result == 'EVADE') and a.model then
+        a.playSpeed = 0.5
+      end
+      if victim and swing.result == 'HIT' then Fx.wound(victim, swing.critical) end
+    end
+  end
+
+  Fx.isDeath, Fx.current, Fx.pinMoving = isDeath, current, pinMoving
+  Fx.applyEffects, Fx.newProp, Fx.dropProp, Fx.plant = applyEffects, newProp, dropProp, plant
+  Fx.playSound, Fx.stopSound = playSound, stopSound
+  Fx.hasAnimation, Fx.hasAttachment, Fx.originOf = hasAnimation, hasAttachment, originOf
+end
+
+-- Spell casts at actors and spell areas (`model/SceneSpell.cpp`, `model/SceneArea.cpp`): a cast's
+-- precast loop, its cast kit, a missile in flight or an C.impact at once, then a channel; a spell
+-- area's model sized to its radius, with its kit's sound.
+-- Deviation: a cast's chains (SpellChainEffects beams) and its kits' camera shakes are not built.
+-- Deviation: the ranged pose is not built: no ammo in hand or on the string, no bow pull, no
+-- ranged weapon animations and no missile stuck in its target. An ammo missile (an item's model)
+-- is timed and lands, but is not drawn.
+-- Deviation: a missile's flight sound and an area's sound play through `C_Sound.PlaySound`: a
+-- sound kit that is no loop plays once where the DLL loops it.
+-- Deviation: an area's shard emitter (the kit's procedure 9) is not built.
+do
+  local C = {}
+  local applyEffects, newProp, dropProp = Fx.applyEffects, Fx.newProp, Fx.dropProp
+  local playSound, stopSound = Fx.playSound, Fx.stopSound
+  local hasAnimation, hasAttachment, originOf = Fx.hasAnimation, Fx.hasAttachment, Fx.originOf
+  local idSet = Mover.idSet
+  local atan2 = math.atan2
+  local ANIM_IN_FLIGHT, ANIM_HOLD = 144, 158
+  local RELEASE_TIMEOUT_MS, MAX_SPEED, AIM_HEIGHT = 2000, 100, 0.75
+  local STOP_FADE_MS, AREA_STOP_FADE_MS = 150, 3000
+  local ERROR_CUBE = 'Spells\\ErrorCube.mdx'
+  local RELEASE_EVENTS = { '$CSL', '$CSR', '$CST' }
+  -- IsMissileReleaseAnimation (0x005FCCB0), IsBowAnimation (0x005FCFB0), IsRifleAnimation
+  -- (0x005FCFD0), IsWoundAnimation.
+  local MISSILE_RELEASE = idSet({ 2, 32, 33, 46, 49, 53, 54, 107 })
+  local BOW, RIFLE = idSet({ 46, 105, 109 }), idSet({ 49, 106, 110 })
+  local WOUND = idSet({ 8, 9, 10 })
+  local ATTACH_HAND_RIGHT, ATTACH_HAND_LEFT = 1, 2
+  local ATTACH_BOW_RELEASE, ATTACH_RIFLE_RELEASE = 35, 36
+  local INVTYPE_THROWN = 25
+  local SUBCLASS_BOW, SUBCLASS_GUN, SUBCLASS_CROSSBOW = 2, 3, 18
+  local NPC_ARROW_DISPLAY, NPC_BULLET_DISPLAY = 5996, 5998
+  local AREA_SPELL, FARSIGHT_FOCUS, MIN_SPHERE = 1, 2, 0.001
+  local castSerial = 0
+
+  function C.u32(n)
+    if n < 0 then return n + 4294967296 end
+    return n
+  end
+
+  -- A model and every model it hangs on loaded (`ChainLoaded`).
+  function C.ready(actor)
+    local m = actor
+    while m do
+      local s = S[m]
+      if not (s and s.model and s.loaded) then return false end
+      m = s.seat and s.seat.actor
+    end
+    return true
+  end
+
+  -- The ranged weapon held: its display, inventory type, item class and subclass (the last two
+  -- off its record, nil for a piece given by display alone).
+  function C.rangedHeld(a)
+    local l = a.looks[18]
+    if not l or l.display == 0 then return 0 end
+    local class, subclass
+    if l.item and l.item ~= 0 then
+      local display, _, c, s = host.itemLook(l.item)
+      if display ~= 'pending' then class, subclass = c, s end
+    end
+    return l.display, l.invType, class, subclass
+  end
+
+  -- `ShotAmmo`: a thrown weapon is its own ammo; a bow or crossbow shoots the NPC arrow, a gun
+  -- the NPC bullet (no ammo is tried on here).
+  function C.shotAmmo(a, visual)
+    if not visual.ranged then return 0 end
+    local display, invType, _, subclass = C.rangedHeld(a)
+    if display == 0 then return 0 end
+    if invType == INVTYPE_THROWN then return display end
+    if subclass == SUBCLASS_BOW or subclass == SUBCLASS_CROSSBOW then return NPC_ARROW_DISPLAY end
+    if subclass == SUBCLASS_GUN then return NPC_BULLET_DISPLAY end
+    return 0
+  end
+
+  function C.newLoop() return { effects = {}, animation = -1 } end
+
+  -- `PlayKit`: the kit's effects (one-shot unless the kit lasts), its animation (a wound plays as
+  -- the unit's wound), its sound once, or looped by a lasting kit whose sound loops.
+  function C.playKit(owner, kitID, loop)
+    local a = S[owner]
+    local kit = kitID ~= 0 and host.kit(kitID)
+    if not kit or not a.model then return end
+    local lasting = loop ~= nil
+    applyEffects(owner, kit, not lasting, loop and loop.effects)
+    local anim = kit.animation
+    if WOUND[anim] then
+      Fx.wound(owner, false)
+    elseif anim >= 0 then
+      Fx.playKitAnimation(owner, anim, lasting)
+      if lasting then loop.animation = anim end
+    end
+    if lasting then loop.tinted = kit.alpha ~= nil or kit.tints end
+    if lasting and host.soundLoops(kit.sound) then
+      loop.soundID = kit.sound
+      local _, handle = playSound(kit.sound)
+      loop.sound = handle
+    else
+      playSound(kit.sound)
+    end
+  end
+
+  -- `EndKitLoop`: the loop's sound fades, its effects go, the actor's alpha is its own again, and
+  -- the precast's looping animation it still owns ends.
+  function C.endKitLoop(owner, loop)
+    local a = S[owner]
+    stopSound(loop.sound, STOP_FADE_MS)
+    loop.sound, loop.soundID = nil, nil
+    local owned = loop.animation
+    loop.animation = -1
+    for _, prop in ipairs(loop.effects) do dropProp(prop) end
+    loop.effects = {}
+    if loop.tinted and a.model then a.kitAlpha = nil end
+    loop.tinted = false
+    if owned < 0 or a.kitLoopAnimation ~= owned then return end
+    a.kitLoopAnimation = -1
+    if a.kitAnimationLoops then
+      a.kitAnimation, a.kitAnimationLoops = -1, false
+      playAnimation(owner)
+    end
+  end
+
+  -- `TargetAttachment`: the visual's attachment, else 15, else 19, else none.
+  function C.targetAttachment(cast)
+    local t = cast.target and S[cast.target]
+    if not (t and t.model) then return -1 end
+    for _, id in ipairs({ cast.visual.missileAttachment, 15, 19 }) do
+      if hasAttachment(t, id) then return id end
+    end
+    return -1
+  end
+
+  -- `Aim`: the target's attachment point, else its origin raised by 0.75 of its box's top;
+  -- unchanged while the target's model loads.
+  -- Deviation: an attachment the scene has not drawn yet aims as one the model lacks.
+  function C.aim(cast)
+    local target = cast.target
+    if not (target and C.ready(target)) then return end
+    local t = S[target]
+    local id = C.targetAttachment(cast)
+    if id >= 0 then
+      local x, y, z = host.attachmentPoint(sceneOf(target), t.id, id)
+      if x then
+        cast.destination = { x, y, z }
+        return
+      end
+    end
+    local o = originOf(t)
+    cast.destination = { o[1], o[2], o[3] + t.facts.box[6] * t.scale * AIM_HEIGHT }
+  end
+
+  -- The point a release event stands for.
+  -- Deviation: the model's events carry no point here: `$CSR` releases from the right hand
+  -- (attachment 1), `$CSL` from the left (2), `$CST` from between them.
+  function C.attachmentAt(owner, id)
+    local a = S[owner]
+    if hasAttachment(a, id) then return host.attachmentPoint(sceneOf(owner), a.id, id) end
+  end
+  function C.eventPoint(owner, tag)
+    local x, y, z
+    if tag == '$CSL' then
+      x, y, z = C.attachmentAt(owner, ATTACH_HAND_LEFT)
+    elseif tag == '$CST' then
+      local x1, y1, z1 = C.attachmentAt(owner, ATTACH_HAND_RIGHT)
+      local x2, y2, z2 = C.attachmentAt(owner, ATTACH_HAND_LEFT)
+      if x1 and x2 then
+        x, y, z = (x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5
+      else
+        x, y, z = x1 or x2, y1 or y2, z1 or z2
+      end
+    else
+      x, y, z = C.attachmentAt(owner, ATTACH_HAND_RIGHT)
+    end
+    if x then return { x, y, z } end
+  end
+
+  -- `$BWR`'s point (0x00600159): a bow animation releases from attachment 35, a rifle animation
+  -- from 36, any other from the event's point.
+  function C.bowReleasePoint(owner)
+    local a = S[owner]
+    local anim = Fx.current(a)
+    local id = BOW[anim] and ATTACH_BOW_RELEASE or RIFLE[anim] and ATTACH_RIFLE_RELEASE
+    local x, y, z
+    if id then x, y, z = C.attachmentAt(owner, id) end
+    if x then return { x, y, z } end
+    return C.eventPoint(owner, '$CSR')
+  end
+
+  function C.hasEvent(a, tag)
+    for _, row in ipairs(a.facts.sequences) do
+      for _, e in ipairs(row.events or {}) do
+        if e.tag == tag then return true end
+      end
+    end
+    return false
+  end
+
+  -- `HandPoint`: the first release event the model has, else the caster's origin.
+  function C.handPoint(owner)
+    local a = S[owner]
+    if C.ready(owner) then
+      for _, tag in ipairs(RELEASE_EVENTS) do
+        if C.hasEvent(a, tag) then
+          local p = C.eventPoint(owner, tag)
+          if p then return p end
+          break
+        end
+      end
+    end
+    return originOf(a)
+  end
+
+  -- `MakeMissile`: the visual's missile model, else the ammo's, else the error cube; drawn at
+  -- alpha 0 during a rifle animation. Hidden until it flies.
+  function C.makeMissile(owner, cast)
+    local v = cast.visual
+    local path
+    if v.missileEffect >= 1 then
+      path = v.missileFile or ERROR_CUBE
+    elseif cast.ammoDisplay == 0 then
+      path = ERROR_CUBE
+    end
+    if not path then return { ammo = true } end
+    local prop = newProp(owner, path, false)
+    prop.hidden, prop.loops = true, true
+    if RIFLE[Fx.current(S[owner])] then prop.alpha = 0 end
+    return { prop = prop }
+  end
+
+  function C.stopMissileSound(cast)
+    stopSound(cast.missileSound, STOP_FADE_MS)
+    cast.missileSound = nil
+  end
+
+  function C.releaseMissile(cast)
+    C.stopMissileSound(cast)
+    if cast.missile then dropProp(cast.missile.prop) end
+    cast.missile = nil
+  end
+
+  -- `Launch`: aims, fits the speed to the time spent waiting for the release, plays InFlight (Stand
+  -- for no time left) and starts the flight sound; false while the missile's model loads.
+  function C.launch(owner, cast, from)
+    local prop = cast.missile.prop
+    if prop and not prop.facts then return false end
+    cast.position = { from[1], from[2], from[3] }
+    C.aim(cast)
+    local d = cast.destination
+    local dx, dy, dz = d[1] - from[1], d[2] - from[2], d[3] - from[3]
+    local distance = sqrt(dx * dx + dy * dy + dz * dz)
+    local flightSec = distance / cast.speed - cast.queuedMs * 0.001
+    if flightSec > 0 then
+      cast.speed = distance / flightSec
+      if cast.speed > MAX_SPEED then cast.speed = MAX_SPEED end
+    else
+      cast.speed = MAX_SPEED
+    end
+    if prop then
+      prop.sequence = resolveSequence(prop.facts, flightSec > 0 and ANIM_IN_FLIGHT or 0, -1)
+      prop.playMs, prop.eventMs = 0, -1
+    end
+    cast.missileSoundID = cast.visual.missileSound > 0 and cast.visual.missileSound or nil
+    if cast.missileSoundID then
+      local _, handle = playSound(cast.missileSoundID)
+      cast.missileSound = handle
+    end
+    cast.phase = 'flight'
+    return true
+  end
+
+  -- `LeaveImpactModel`: the C.impact model at the arrival point, unturned, at scale 1, once.
+  -- Deviation: it goes at its sequence's end, not once its particles are gone.
+  function C.leaveImpactModel(owner, cast)
+    local path = cast.visual.impactFile
+    if not path then return end
+    local prop = newProp(owner, path, true)
+    prop.position, prop.yaw, prop.scale = { cast.destination[1], cast.destination[2],
+      cast.destination[3] }, 0, 1
+  end
+
+  -- `PlantEffect`: the C.impact model at the cast's point, turned by the caster's facing and scaled
+  -- by its scale, once; its `$SND` plays and its `$HIT` wounds the caster.
+  function C.plantEffect(owner, cast)
+    local path = cast.visual.impactFile
+    if not path then return end
+    local prop = Fx.plant(owner, path, true)
+    prop.position = { cast.destination[1], cast.destination[2], cast.destination[3] }
+    prop.onEvent = function(tag, data)
+      if tag == '$SND' then
+        playSound(data)
+      elseif tag == '$HIT' then
+        Fx.wound(owner, false)
+      end
+    end
+  end
+
+  -- `Impact`: the caster's OnSpellVisualImpact queued, then the target's side: a missile's arrival
+  -- wounds, then plays the C.impact kit; an instant C.impact plays the kit, then wounds for a harmful
+  -- spell, and does neither without a kit.
+  function C.impact(owner, cast, missileHit)
+    tinsert(S[owner].impacts, { cast.id, cast.spell, cast.target })
+    local target = cast.target
+    local t = target and S[target]
+    if not (t and t.model) then return end
+    local kit = cast.visual.impact
+    if missileHit then
+      Fx.wound(target, false)
+      C.playKit(target, kit)
+    elseif kit ~= 0 and host.kit(kit) then
+      C.playKit(target, kit)
+      if cast.visual.harmful then Fx.wound(target, false) end
+    end
+  end
+
+  -- `StartChannel`: the channel kit as a lasting kit.
+  function C.startChannel(owner, cast, channelMs)
+    cast.phase = 'channel'
+    cast.endless = channelMs < 0
+    cast.channelLeftMs = channelMs
+    if cast.visual.channel ~= 0 then C.playKit(owner, cast.visual.channel, cast.channelLoop) end
+  end
+
+  function C.newCast(id, spell, visual, ammoDisplay)
+    return { id = id, spell = spell, visual = visual, ammoDisplay = ammoDisplay, phase = 'cast',
+      queuedMs = 0, speed = 0, channelMs = 0, others = {}, precastLoop = C.newLoop(),
+      channelLoop = C.newLoop() }
+  end
+
+  -- `StartCast`: the precast ends, the cast kit plays once; a missile when the visual or the ammo
+  -- has one, the spell has a speed and the target is not the caster; a point without a missile
+  -- plants the C.impact model there; each other target its own missile or impact; without a
+  -- missile the C.impact at once, then the channel.
+  function C.startCast(owner, cast)
+    C.endKitLoop(owner, cast.precastLoop)
+    cast.phase = 'cast'
+    local v = cast.visual
+    C.playKit(owner, v.cast)
+    cast.speed = v.speed
+    if (v.missile or cast.ammoDisplay ~= 0) and cast.speed > 0 and cast.target ~= owner then
+      cast.missile = C.makeMissile(owner, cast)
+    end
+    if cast.atPoint and not v.missile then C.plantEffect(owner, cast) end
+    for _, other in ipairs(cast.others) do
+      local hit = C.newCast(cast.id, cast.spell, v, cast.ammoDisplay)
+      hit.target, hit.speed = other, cast.speed
+      if not cast.missile then
+        C.impact(owner, hit, false)
+      else
+        hit.missile = C.makeMissile(owner, hit)
+        C.aim(hit)
+        tinsert(S[owner].castsMade, hit)
+      end
+    end
+    cast.others = {}
+    if cast.missile then
+      C.aim(cast)
+      return
+    end
+    C.impact(owner, cast, false)
+    if cast.channelMs ~= 0 then C.startChannel(owner, cast, cast.channelMs) end
+  end
+
+  -- `Step`: moves the cast on; true once it is over. A cast waiting for its release goes from the
+  -- release event's point, or from the hand once the cast kit has no animation, the cast
+  -- animation has ended or 2 s have passed.
+  function C.step(owner, cast, ms)
+    local a = S[owner]
+    if cast.phase == 'precast' then
+      cast.precastLeftMs = cast.precastLeftMs - ms
+      if cast.precastLeftMs > 0 then return false end
+      C.startCast(owner, cast)
+      return cast.missile == nil and cast.phase ~= 'channel'
+    elseif cast.phase == 'channel' then
+      if cast.endless then return false end
+      cast.channelLeftMs = cast.channelLeftMs - ms
+      if cast.channelLeftMs > 0 then return false end
+      C.endKitLoop(owner, cast.channelLoop)
+      return true
+    elseif cast.phase == 'cast' then
+      cast.queuedMs = cast.queuedMs + ms
+      local from
+      if a.releaseEvent then
+        from = a.releasePoint
+      else
+        local kit = cast.visual.cast ~= 0 and host.kit(cast.visual.cast)
+        if not kit or kit.animation <= 0 or a.castAnimationEnded
+          or cast.queuedMs >= RELEASE_TIMEOUT_MS then
+          from = C.handPoint(owner)
+        else
+          return false
+        end
+      end
+      C.launch(owner, cast, from)
+      return false
+    end
+    C.aim(cast)
+    local d, p = cast.destination, cast.position
+    local dx, dy, dz = d[1] - p[1], d[2] - p[2], d[3] - p[3]
+    local lengthSq = dx * dx + dy * dy + dz * dz
+    local stride = ms * 0.001 * cast.speed
+    if stride * stride > lengthSq then
+      cast.position = { d[1], d[2], d[3] }
+      C.stopMissileSound(cast)
+      C.leaveImpactModel(owner, cast)
+      C.impact(owner, cast, true)
+      C.releaseMissile(cast)
+      return true
+    end
+    local scale = stride / sqrt(lengthSq)
+    p[1], p[2], p[3] = p[1] + dx * scale, p[2] + dy * scale, p[3] + dz * scale
+    return false
+  end
+
+  function C.dropCast(owner, cast)
+    if cast.phase == 'precast' then
+      C.endKitLoop(owner, cast.precastLoop)
+    elseif cast.phase == 'channel' then
+      C.endKitLoop(owner, cast.channelLoop)
+    end
+    C.releaseMissile(cast)
+  end
+
+  -- `Stop`: the casts still preparing end, and the channels with `channels`; 0 names every cast.
+  function C.stop(owner, channels, castID)
+    local casts = S[owner].casts
+    local i = 1
+    while casts[i] do
+      local cast = casts[i]
+      if (castID ~= 0 and cast.id ~= castID)
+        or (cast.phase ~= 'precast' and not (channels and cast.phase == 'channel')) then
+        i = i + 1
+      else
+        C.dropCast(owner, cast)
+        tremove(casts, i)
+      end
+    end
+  end
+
+  function C.addCastsMade(a)
+    for _, made in ipairs(a.castsMade) do tinsert(a.casts, made) end
+    a.castsMade = {}
+  end
+
+  -- `Begin`: the cast at the target and the others, else at the point, else on the caster. A new
+  -- cast ends a precast still preparing; a ranged spell draws the ranged weapon; a channeled
+  -- spell channels for the time given, else its duration (endless for −1, a frame for 0).
+  function C.begin(owner, spellID, target, point, castMs, channelMs, others)
+    local a = S[owner]
+    if not a.model then return 0 end
+    local visual = host.spellVisual(spellID, (C.rangedHeld(a)))
+    if not visual then return 0 end
+    C.stop(owner, false, 0)
+    if castMs < 0 then castMs = visual.castMs end
+    castSerial = castSerial + 1
+    if castSerial > 4294967295 then castSerial = 1 end
+    local cast = C.newCast(castSerial, spellID, visual, C.shotAmmo(a, visual))
+    if visual.ranged or visual.autoRepeat then
+      a.sheathed, a.rangedDrawn = false, true
+      if a.body and a.worn[18] then a.dressed = true end
+    end
+    if point then
+      cast.atPoint, cast.destination = true, point
+    else
+      cast.target, cast.others = target or owner, others
+    end
+    if visual.channeled then
+      cast.channelMs = channelMs >= 0 and channelMs or visual.durationMs
+      if cast.channelMs == 0 then cast.channelMs = 1 end
+    end
+    tinsert(a.casts, cast)
+    if castMs > 0 and visual.precast ~= 0 and host.kit(visual.precast) then
+      cast.phase, cast.precastLeftMs = 'precast', castMs
+      C.playKit(owner, visual.precast, cast.precastLoop)
+      return cast.id
+    end
+    C.startCast(owner, cast)
+    if not cast.missile and cast.phase ~= 'channel' then tremove(a.casts) end
+    C.addCastsMade(a)
+    return cast.id
+  end
+
+  -- The missile faces its travel: yaw about the up axis, then pitch (`Casts::Place`).
+  function C.placeMissile(cast)
+    local prop = cast.missile and cast.missile.prop
+    if not prop then return end
+    local d, p = cast.destination, cast.position
+    local dx, dy, dz = d[1] - p[1], d[2] - p[2], d[3] - p[3]
+    prop.position = { p[1], p[2], p[3] }
+    prop.yaw, prop.pitch = atan2(dy, dx), -atan2(dz, sqrt(dx * dx + dy * dy))
+    prop.hidden = false
+  end
+
+  -- `Casts::Update`: a paused caster's casts hold still with their sounds silenced, which start
+  -- again when the pause ends; the release flags last one update.
+  function Fx.updateCasts(owner, ms)
+    local a = S[owner]
+    if not a.casts[1] then
+      a.releaseEvent, a.castAnimationEnded = false, false
+      return
+    end
+    local held = a.paused or a.globalPaused
+    if held then ms = 0 end
+    local i = 1
+    while a.casts[i] do
+      local cast = a.casts[i]
+      if C.step(owner, cast, ms) then
+        C.dropCast(owner, cast)
+        tremove(a.casts, i)
+      else
+        i = i + 1
+      end
+    end
+    C.addCastsMade(a)
+    a.releaseEvent, a.castAnimationEnded = false, false
+    for _, cast in ipairs(a.casts) do
+      for _, loop in ipairs({ cast.precastLoop, cast.channelLoop }) do
+        if loop.soundID then
+          if held and loop.sound then
+            stopSound(loop.sound, 0)
+            loop.sound = nil
+          elseif not held and not loop.sound then
+            local _, handle = playSound(loop.soundID)
+            loop.sound = handle
+          end
+        end
+      end
+      if cast.phase == 'flight' then
+        if held and cast.missileSound then
+          stopSound(cast.missileSound, 0)
+          cast.missileSound = nil
+        elseif not held and not cast.missileSound and cast.missileSoundID then
+          local _, handle = playSound(cast.missileSoundID)
+          cast.missileSound = handle
+        end
+        C.placeMissile(cast)
+      end
+    end
+  end
+
+  -- The casts that reached their target, with (spellID, target, castID): taken first, as a script
+  -- may cast again.
+  function Fx.runImpacts(owner)
+    local a = S[owner]
+    if not a.impacts[1] then return end
+    local impacts = a.impacts
+    a.impacts = {}
+    for _, hit in ipairs(impacts) do
+      if not SO.hasScript(owner, 'onspellvisualimpact') then break end
+      SO.run(owner, 'onspellvisualimpact', 3, hit[2], hit[3], hit[1])
+    end
+  end
+
+  -- The sequence-end handler's ranged cases (0x005FC3F0): a load goes on to its hold; a hold plays
+  -- again while a ranged weapon is drawn and a spell still prepares.
+  local LOADS = { [105] = 109, [106] = 110 }
+  local HOLDS = idSet({ 109, 110, 111, 112 })
+  function Fx.rangedAfter(owner, ended)
+    if LOADS[ended] then return LOADS[ended] end
+    if not HOLDS[ended] then return -1 end
+    local a = S[owner]
+    local preparing = false
+    for _, cast in ipairs(a.casts) do
+      if cast.phase == 'precast' then preparing = true end
+    end
+    if not (preparing and a.rangedDrawn and C.rangedHeld(a) ~= 0) then return -1 end
+    return ended == 112 and 111 or ended
+  end
+
+  -- A body sequence's end: a missile release animation's lets a waiting missile go.
+  function Fx.animEnded(a)
+    if a.playing and MISSILE_RELEASE[a.playing] then a.castAnimationEnded = true end
+  end
+
+  -- The caster's release events (`$CSL`, `$CSR`, `$CST`, `$BWR`) and an area's `$SND`; true for an
+  -- event taken here.
+  -- Deviation: an area's `$SHK` shakes nothing, and `$BWP` (the bow pull) does nothing.
+  function Fx.castEvent(owner, tag, data)
+    local a = S[owner]
+    if a.area then
+      if tag == '$SND' then playSound(data) end
+      return true
+    end
+    if tag == '$CSL' or tag == '$CSR' or tag == '$CST' or tag == '$BWR' then
+      local p = tag == '$BWR' and C.bowReleasePoint(owner) or C.eventPoint(owner, tag)
+      if p then a.releaseEvent, a.releasePoint = true, p end
+      return true
+    end
+    return tag == '$BWP'
+  end
+
+  -- `Casts::Silence` and `Areas::Silence`: a hidden scene's loops C.stop at once.
+  function Fx.silenceCasts(a)
+    for _, cast in ipairs(a.casts) do
+      stopSound(cast.missileSound, 0)
+      cast.missileSound = nil
+      for _, loop in ipairs({ cast.precastLoop, cast.channelLoop }) do
+        stopSound(loop.sound, 0)
+        loop.sound = nil
+      end
+    end
+    stopSound(a.areaSound, 0)
+    a.areaSound = nil
+  end
+
+  -- `Casts::Drop` and `Areas::Drop`, as the model goes.
+  function Fx.dropCasts(owner)
+    local a = S[owner]
+    for _, cast in ipairs(a.casts) do C.dropCast(owner, cast) end
+    a.casts, a.castsMade, a.releaseEvent = {}, {}, false
+    stopSound(a.areaSound, AREA_STOP_FADE_MS)
+    a.area, a.areaScale, a.areaRunning, a.areaSound, a.areaSoundID = nil, nil, false, nil, nil
+  end
+
+  ---- Spell areas (model/SceneArea.cpp) ----
+
+  -- The dynamic object's loaded hook (0x005D52F0): the model scaled to the area's radius over its
+  -- bounding sphere's, or over the effect's area size when it has no sphere; an area typed 1 or
+  -- 2 keeps its size. A model with Hold and no Stand holds.
+  function Fx.sizeArea(owner)
+    local a = S[owner]
+    local area = a.area
+    if not area then return end
+    if area.resize then
+      local sphere = a.facts.sphere or 0
+      if sphere > MIN_SPHERE then
+        a.areaScale = area.radius / sphere
+      elseif area.size > 0 then
+        a.areaScale = area.radius / area.size
+      end
+    end
+    if hasAnimation(a.facts, ANIM_HOLD) and not hasAnimation(a.facts, 0) then
+      a.animation = ANIM_HOLD
+      playAnimation(owner)
+    end
+  end
+
+  -- `Areas::Update`: a shown area plays its kit's sound, silenced while paused; a hidden one stops
+  -- it over 3 s.
+  function Fx.updateArea(owner)
+    local a = S[owner]
+    if not (a.area or a.areaRunning) then return end
+    local wanted = a.area ~= nil and a.shown
+    if wanted and not a.areaRunning then
+      a.areaRunning = true
+      local kit = a.area.kit ~= 0 and host.kit(a.area.kit)
+      a.areaSoundID = kit and kit.sound > 0 and kit.sound or nil
+    elseif not wanted and a.areaRunning then
+      stopSound(a.areaSound, AREA_STOP_FADE_MS)
+      a.areaRunning, a.areaSound, a.areaSoundID = false, nil, nil
+    end
+    if not a.areaRunning then return end
+    if a.paused or a.globalPaused then
+      stopSound(a.areaSound, 0)
+      a.areaSound = nil
+    elseif a.areaSoundID and not a.areaSound then
+      local _, handle = playSound(a.areaSoundID)
+      a.areaSound = handle
+    end
+  end
+
+  local USAGE_PLAY = 'Usage: self:PlaySpellVisual(spellID [, target [, castTimeMs [, channelTimeMs]]])'
+  function C.isObject(v) return isActor(v) or SO.isOurs(v) or rawget(v, 0) ~= nil end
+  -- The cast at the target, a list of actors (the first the target, the rest its other hits; one
+  -- of another scene left out), or the caster; its cast ID, or nothing.
+  function A:PlaySpellVisual(spellID, target, castTime, channelTime)
+    local a = state(self)
+    if not a then return end
+    numbers('PlaySpellVisual', USAGE_PLAY, 2, spellID)
+    local others = {}
+    if type(target) == 'table' and not C.isObject(target) then
+      local first
+      local i = 1
+      while true do
+        local v = rawget(target, i)
+        if v == nil then break end
+        if not isActor(v) then fail(3, 'PlaySpellVisual', USAGE_PLAY) end
+        if sceneOf(v) == sceneOf(self) then
+          if not first then first = v else tinsert(others, v) end
+        end
+        i = i + 1
+      end
+      if not first then return end
+      target = first
+    elseif target ~= nil and not isActor(target) then
+      fail(3, 'PlaySpellVisual', USAGE_PLAY)
+    end
+    if castTime ~= nil then numbers('PlaySpellVisual', USAGE_PLAY, 4, castTime) end
+    if channelTime ~= nil then numbers('PlaySpellVisual', USAGE_PLAY, 5, channelTime) end
+    local castMs = isNumber(castTime) and truncate(tonumber(castTime)) or -1
+    local channelMs = isNumber(channelTime) and truncate(tonumber(channelTime)) or -1
+    if target and sceneOf(target) ~= sceneOf(self) then return end
+    local id = C.begin(self, C.u32(truncate(tonumber(spellID))), target, nil, castMs, channelMs, others)
+    if id ~= 0 then return id end
+  end
+
+  local USAGE_POINT =
+    'Usage: self:PlaySpellVisualAtPoint(spellID, x, y, z [, castTimeMs [, channelTimeMs]])'
+  -- The cast from the actor at a point of the scene; its cast ID, or nothing.
+  function A:PlaySpellVisualAtPoint(spellID, x, y, z, castTime, channelTime)
+    if not state(self) then return end
+    numbers('PlaySpellVisualAtPoint', USAGE_POINT, 2, spellID, x, y, z)
+    if castTime ~= nil then numbers('PlaySpellVisualAtPoint', USAGE_POINT, 6, castTime) end
+    if channelTime ~= nil then numbers('PlaySpellVisualAtPoint', USAGE_POINT, 7, channelTime) end
+    local castMs = isNumber(castTime) and truncate(tonumber(castTime)) or -1
+    local channelMs = isNumber(channelTime) and truncate(tonumber(channelTime)) or -1
+    local id = C.begin(self, C.u32(truncate(tonumber(spellID))),
+      nil, { tonumber(x), tonumber(y), tonumber(z) }, castMs, channelMs, {})
+    if id ~= 0 then return id end
+  end
+
+  -- The precasts and channels end: the cast's, or every one.
+  function A:StopSpellVisual(castID)
+    if not state(self) then return end
+    C.stop(self, true, isNumber(castID) and C.u32(truncate(tonumber(castID))) or 0)
+  end
+
+  local USAGE_AREA = 'Usage: local success = self:SetModelBySpellArea(spellID, radius [, areaType])'
+  -- The spell's area model (its visual's C.impact model, when the visual has an area) as the actor's
+  -- model, sized to the radius once loaded; false for a spell without one.
+  function A:SetModelBySpellArea(spellID, radius, areaType)
+    if not state(self) then return end
+    if not isNumber(spellID) or not isNumber(radius) or not (tonumber(radius) > 0) then
+      fail(isNumber(spellID) and 3 or 2, 'SetModelBySpellArea', USAGE_AREA)
+    end
+    local typed = areaType ~= nil
+    if typed and not isNumber(areaType) then fail(4, 'SetModelBySpellArea', USAGE_AREA) end
+    local kind = typed and mod(C.u32(truncate(tonumber(areaType))), 256) or 0
+    local id = truncate(tonumber(spellID))
+    local visual = id >= 0 and host.spellVisual(id)
+    local path = visual and visual.area and visual.impactFile
+    if not path then return false end
+    local area = { radius = tonumber(radius), size = visual.areaSize, kit = visual.areaKit,
+      resize = not typed or (kind ~= AREA_SPELL and kind ~= FARSIGHT_FOCUS) }
+    setModel(self, { kind = 'path', path = path, facts = path }, 1, function(s) s.area = area end)
+    return true
+  end
+end
 
 local USAGE_DISPLAY = 'Usage: local success = self:SetModelByCreatureDisplayID(creatureDisplayID [, '
   .. 'useActivePlayerCustomizations])'
@@ -867,6 +2338,7 @@ function A:SetAlpha(alpha)
   local a = state(self)
   if not a then return end
   a.alpha = unit(number(alpha, 2, 'SetAlpha', 'Usage: self:SetAlpha(alpha)'))
+  a.kitAlpha = nil
 end
 -- Deviation: the strength is kept and published; the renderer draws the model in full colour.
 function A:SetDesaturation(strength)
@@ -1237,17 +2709,17 @@ function A:GetPaused()
   return a.model ~= nil and a.paused, a.model ~= nil and a.globalPaused
 end
 
--- Deviation: the kit's ID is kept; its effects are not drawn on the actor (model/VisualKit.cpp is
--- FINAL.md's D11).
+-- The actor's one kit: the old kit's effects go first, the new one's show once the model has
+-- loaded.
 function A:SetSpellVisualKit(kit, oneShot)
   local a = state(self)
   if not a then return end
+  local id = 0
   if kit ~= nil then
-    a.spellVisualKit = integer(kit, 2, 'SetSpellVisualKit',
-      'Usage: self:SetSpellVisualKit([spellVisualKitID, oneShot])')
-  else
-    a.spellVisualKit = 0
+    id = integer(kit, 2, 'SetSpellVisualKit', 'Usage: self:SetSpellVisualKit([spellVisualKitID, oneShot])')
   end
+  if id < 0 then id = id + 4294967296 end
+  Fx.setKit(self, id, oneShot and true or false)
 end
 function A:GetSpellVisualKit()
   local a = state(self)
@@ -1627,7 +3099,6 @@ end
 
 -- 3.80.2's: the animation a number below 1866, 0 standing for Mount; the kit always set, 0
 -- clearing the rider's. 1.12 seats only a rider of the same scene whose model the mount can hold.
--- Deviation: the kit is kept as the rider's, not drawn yet (FINAL.md D10, part 3).
 local USAGE_MOUNT = 'Usage: local success = self:AttachToMount(rider, animation [, spellKitVisualID])'
 function A:AttachToMount(rider, animation, kit)
   if not state(self) then return end
@@ -1643,7 +3114,8 @@ function A:AttachToMount(rider, animation, kit)
     seat(rider, self, 0)
     r.animation = anim ~= 0 and anim or ANIM_MOUNT
     playAnimation(rider)
-    r.spellVisualKit = kitID
+    if kitID < 0 then kitID = kitID + 4294967296 end
+    Fx.setKit(rider, kitID, false)
   end
   return seated
 end
