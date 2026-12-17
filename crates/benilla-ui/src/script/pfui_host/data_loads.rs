@@ -72,6 +72,8 @@ pub struct CreatureRecord {
     /// The template's rank as stored: 0 normal, 1 elite, 2 rare elite, 3 world boss, 4 rare.
     pub rank: u32,
     pub display_id: u32,
+    /// The template's type flags (`OFF_CREATURE_TYPE_FLAGS`); bit 0x8 keeps wound animations off.
+    pub type_flags: u32,
 }
 
 /// The creature cache's record for an entry at the call, read only: `None` while it is not cached.
