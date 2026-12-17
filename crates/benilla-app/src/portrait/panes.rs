@@ -135,6 +135,9 @@ pub(crate) struct PaneBooths {
     kept: HashMap<FrameHandle, (UVec2, Handle<Image>)>,
     /// The panes composited this frame, in the engine's registry order.
     drawn: Vec<FrameHandle>,
+    /// Copies ever built, so the kit pass sees a copy replaced under its effects.
+    #[cfg(feature = "pfui")]
+    next_copy: u64,
 }
 
 /// One pane's booth: its camera and target, and the copy it holds.
@@ -170,6 +173,15 @@ struct Built {
     /// The light scene its twins bind.
     scene: Option<PaneScene>,
     anchors: PortraitAnchors,
+    /// Which copy of the booth this is ([`PaneBooths::next_copy`]).
+    #[cfg(feature = "pfui")]
+    copy: u64,
+    /// The copy's attachment points, where a kit's effects hang.
+    #[cfg(feature = "pfui")]
+    points: Vec<benilla_assets::ModelAttachment>,
+    /// The alpha byte the pane's kits set on it ([`kits::kit_procs`]).
+    #[cfg(feature = "pfui")]
+    alpha: u8,
 }
 
 /// A copy's subject: a unit's GUID or a creature display.
@@ -544,6 +556,9 @@ pub(super) struct PaneRender<'w> {
     /// An item pane's record, its model cache and the asset loads they start.
     #[cfg(feature = "pfui")]
     items: PaneItems<'w>,
+    /// The kit rows a pane's `ApplySpellVisualKit` names.
+    #[cfg(feature = "pfui")]
+    visuals: Option<Res<'w, crate::creature_anim::SpellVisuals>>,
 }
 
 /// What an item pane (ClassicAPI's `SetItem`) builds its model from.
@@ -754,11 +769,24 @@ pub(super) fn sync_panes(
             }
             let source = resolve(&world, subject, pane.kind, me, booth_pane);
             let current = source.as_ref().map(|s| look_key(&world, s));
+            // The alpha a kit's procedure sets on the model (`M2::SetAlpha`), drawn as a scene
+            // actor's.
+            #[cfg(feature = "pfui")]
+            let alpha = render
+                .visuals
+                .as_deref()
+                .and_then(|v| kits::kit_procs(&v.0, &pane.kits).1)
+                .map_or(255, |a| (a.clamp(0.0, 1.0) * 255.0).round() as u8);
+            #[cfg(feature = "pfui")]
+            let new_alpha = |b: &Built| b.alpha != alpha;
+            #[cfg(not(feature = "pfui"))]
+            let new_alpha = |_: &Built| false;
             let stale = match (&booth_pane.built, &current) {
                 // The copy stands for this request: a re-dress (benilla's stand-in for the stock
-                // windows' `UNIT_MODEL_CHANGED` → `SetUnit`) or a new light rebuilds it.
+                // windows' `UNIT_MODEL_CHANGED` → `SetUnit`), a new light or a kit's alpha
+                // rebuilds it.
                 (Some(b), Some(look)) if b.build == pane.builds => {
-                    b.look != *look || b.scene != scene
+                    b.look != *look || b.scene != scene || new_alpha(b)
                 }
                 // A copy the engine kept through a hide (ClassicAPI's `SetKeepModelOnHide`)
                 // whose booth went with it: drawn again, with no answer, as a re-dress.
@@ -770,6 +798,12 @@ pub(super) fn sync_panes(
                 _ => fresh_request,
             };
             if let (true, Some(source), Some(look)) = (stale, source, current) {
+                #[cfg(feature = "pfui")]
+                let instance = BoothInstance {
+                    alpha: f32::from(alpha) / 255.0,
+                };
+                #[cfg(not(feature = "pfui"))]
+                let instance = BoothInstance::default();
                 if let Some(anchors) = build(
                     &mut commands,
                     &mut render,
@@ -778,14 +812,26 @@ pub(super) fn sync_panes(
                     &world,
                     &source,
                     scene,
+                    instance,
                 ) {
                     booth_pane.view = None;
                     place(&mut commands, booth_pane, booth, view_of(&anchors));
+                    #[cfg(feature = "pfui")]
+                    let copy = {
+                        state.next_copy += 1;
+                        state.next_copy
+                    };
                     booth_pane.built = Some(Built {
                         build: pane.builds,
                         look,
                         scene,
                         anchors,
+                        #[cfg(feature = "pfui")]
+                        copy,
+                        #[cfg(feature = "pfui")]
+                        points: copy_points(&world, &source),
+                        #[cfg(feature = "pfui")]
+                        alpha,
                     });
                     spawned = true;
                     // The copy goes to `+0x318` with Stand armed (`0x5059a0`). A re-dress or a
@@ -1165,6 +1211,7 @@ fn build(
     world: &PaneWorld,
     source: &Source,
     scene: Option<PaneScene>,
+    instance: BoothInstance,
 ) -> Option<PortraitAnchors> {
     let mut kit = CopyKit {
         palettes: &mut render.palettes,
@@ -1183,19 +1230,29 @@ fn build(
     #[cfg(not(feature = "pfui"))]
     let framing = None;
     let (anchors, turn) = build_into(
-        commands,
-        &mut kit,
-        booth,
-        root,
-        &pane.key,
-        world,
-        source,
-        scene,
-        BoothInstance::default(),
-        framing,
+        commands, &mut kit, booth, root, &pane.key, world, source, scene, instance, framing,
     )?;
     pane.turn = turn;
     Some(anchors)
+}
+
+/// The attachment points of `source`'s model: its display's, or none for a copy with no display
+/// (an item's).
+#[cfg(feature = "pfui")]
+fn copy_points(world: &PaneWorld, source: &Source) -> Vec<benilla_assets::ModelAttachment> {
+    let display = match source {
+        Source::Mirror(unit) => world
+            .nets
+            .get(*unit)
+            .ok()
+            .and_then(|n| n.display_id)
+            .or_else(|| world.look.stand_in_display(*unit)),
+        Source::Assembled(bake) => (bake.display_id != 0).then_some(bake.display_id),
+    };
+    display
+        .zip(world.creatures.as_deref())
+        .map(|(d, c)| c.display_attachments(d).to_vec())
+        .unwrap_or_default()
 }
 
 /// What a copy's build spends: the palette slots, the light pool, the material store and the
@@ -1247,25 +1304,33 @@ fn build_into(
                 .or_else(|| world.look.stand_in_display(*unit));
             let grip = hand_grip(&riders, &billboards, &effects);
             log_bake(key, "pane", &parts, &riders, &billboards, &effects);
+            // A translucent copy draws each batch through its world part's blend twin, as a
+            // stealthed unit does; an opaque one needs none.
+            let (part_fades, rider_fades) = match instance.feathering() {
+                true => world.look.collect_fades(*unit),
+                false => (Vec::new(), Vec::new()),
+            };
             let booth_parts: Vec<BoothPart> = parts
                 .iter()
-                .map(|p| BoothPart {
+                .enumerate()
+                .map(|(i, p)| BoothPart {
                     skinned: p.skinned_mesh.clone(),
                     static_mesh: p.static_mesh.clone(),
                     material: relight(&p.material, &mut ok),
                     alpha_anim: None,
-                    twins: BoothTwins::default(),
+                    twins: fade_twins(part_fades.get(i).copied().flatten(), &mut relight, &mut ok),
                     mat_anim: false,
                 })
                 .collect();
             let booth_riders: Vec<BoothRider> = riders
                 .iter()
-                .map(|r| BoothRider {
+                .enumerate()
+                .map(|(i, r)| BoothRider {
                     mesh: r.static_mesh.clone(),
                     material: relight(&r.material, &mut ok),
                     bone: r.bone,
                     offset: r.offset,
-                    twins: BoothTwins::default(),
+                    twins: fade_twins(rider_fades.get(i).copied().flatten(), &mut relight, &mut ok),
                     mat_anim: false,
                 })
                 .collect();
@@ -1427,6 +1492,19 @@ fn build_into(
     Some((anchors, turn))
 }
 
+/// A mirrored batch's twins from its world part's material record: the blend twin under the
+/// booth's light, and the depth prime as the world built it.
+fn fade_twins(
+    fade: Option<&benilla_world::model_fade::FadeMaterials>,
+    relight: &mut impl FnMut(&Handle<WowModelMaterial>, &mut bool) -> Handle<WowModelMaterial>,
+    ok: &mut bool,
+) -> BoothTwins {
+    fade.map_or_else(BoothTwins::default, |f| BoothTwins {
+        blend: Some(relight(&f.blend, ok)),
+        zfill: f.zfill.clone(),
+    })
+}
+
 /// Pose a pane's root and aim its camera at `view`, unless they hold it. The aim goes in as a
 /// command, so a camera spawned through `Commands` this pass takes it with its spawn and the pane's
 /// first frame composites an aimed view; `try_insert` leaves a camera already despawned alone.
@@ -1496,6 +1574,10 @@ impl PaneBooths {
 #[cfg(feature = "pfui")]
 #[path = "scenes.rs"]
 pub(super) mod scenes;
+
+#[cfg(feature = "pfui")]
+#[path = "pane_kits.rs"]
+pub(super) mod kits;
 
 #[cfg(test)]
 #[path = "panes_tests.rs"]
