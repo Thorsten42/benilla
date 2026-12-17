@@ -793,6 +793,40 @@ pub(crate) fn invoke_handler(
     outcome
 }
 
+/// [`invoke_handler`] for the walk's every-frame `OnUpdate`: `this` and `arg1` set around the call,
+/// `self, elapsed` as its arguments, timed by the profiler; with no list built per call.
+pub(crate) fn invoke_update(
+    lua: &Lua,
+    wrapper: Table,
+    handler: &Function,
+    arg1: Value,
+) -> mlua::Result<()> {
+    let g = lua.globals();
+    let saved = (g.get::<Value>("this")?, g.get::<Value>("arg1")?);
+    let modern = frame_extras::modern_args(lua);
+    g.set("this", wrapper.clone())?;
+    g.set("arg1", arg1.clone())?;
+    let error_function = super::stdlib::error_function(lua);
+    let run = profile::Run::begin(lua, false);
+    let outcome = super::origin::within(super::origin::Origin::Script, || {
+        super::stdlib::with_capture(|| {
+            // `SetModernScriptArgs(false)` leaves the globals alone (`frame/ScriptArgs.cpp`).
+            let args = match modern {
+                true => MultiValue::from_vec(vec![Value::Table(wrapper), arg1]),
+                false => MultiValue::new(),
+            };
+            match &error_function {
+                Some(h) => handler.call_under::<()>(h, args),
+                None => handler.call::<()>(args),
+            }
+        })
+    });
+    drop(run);
+    g.set("this", saved.0)?;
+    g.set("arg1", saved.1)?;
+    outcome
+}
+
 /// Publish the GUID resolved by the stock unit resolver. Its case folding and target hops are
 /// reused, while the extension separately owns additional unit-token kinds.
 pub fn install(lua: &Lua) -> mlua::Result<()> {
