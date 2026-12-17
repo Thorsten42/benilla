@@ -84,6 +84,7 @@ pub(crate) mod override_bindings;
 pub mod player_info;
 pub mod player_stats;
 pub mod player_status;
+pub mod portrait_subjects;
 pub mod professions;
 pub mod profile;
 mod pvp_flag;
@@ -897,6 +898,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     model_display::install(lua)?;
     model_keep::install(lua)?;
     model_animation::install(lua)?;
+    portrait_subjects::install(lua)?;
     model_camera::install(lua)?;
     talent_preview::install(lua)?;
     unit_position::install(lua)?;

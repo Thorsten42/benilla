@@ -4489,6 +4489,55 @@ fn a_pane_reads_its_display_and_checks_its_unit_and_glow_arguments() {
         .unwrap();
 }
 
+/// ClassicAPI's `PlayerModel:SetItem` (`model/ItemDisplay.cpp`): the item is the pane's subject in
+/// place of a unit or a display, built at once on a visible pane, and storing either clears it.
+#[test]
+fn a_pane_shows_an_item_until_a_unit_or_display_replaces_it() {
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script
+        .run(
+            r#"M = CreateFrame("PlayerModel", "Shown", UIParent)
+        M:SetWidth(100); M:SetHeight(100); M:SetPoint("CENTER", 0, 0)
+        local ok, err = pcall(M.SetItem, M, "sword")
+        assert(not ok and string.find(err, "Usage: SetItem(itemID [, appearanceModID, itemVisualID])", 1, true), err)
+        M:SetItem(19019, 0, 26)
+        assert(M:GetDisplayInfo() == 0, "an item record has no display")"#,
+        )
+        .unwrap();
+    let pane = |script: &UiScript| {
+        script
+            .character_panes()
+            .into_iter()
+            .find(|p| p.name.as_deref() == Some("Shown"))
+            .expect("the pane")
+    };
+    let shown = pane(&script);
+    assert_eq!(
+        (shown.item, shown.guid, shown.display, shown.builds),
+        (
+            Some(benilla_ui::widget::PaneItem {
+                entry: 19019,
+                visual: 26
+            }),
+            0,
+            0,
+            1
+        )
+    );
+    script.run("M:SetItem(2000)").unwrap();
+    assert_eq!(
+        (
+            pane(&script).item.map(|i| (i.entry, i.visual)),
+            pane(&script).builds
+        ),
+        (Some((2000, 0)), 2)
+    );
+    script.run("M:SetDisplayInfo(15990)").unwrap();
+    let shown = pane(&script);
+    assert_eq!((shown.item, shown.display, shown.builds), (None, 15990, 3));
+}
+
 /// ClassicAPI's DressUpModel methods (`model/DressUp.cpp`): auto-dress off undresses each build,
 /// `SetSheathed` hands the room its placement, the slot gates read the pane's model, and
 /// OnDressModel runs once per slot step.

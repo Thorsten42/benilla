@@ -102,6 +102,8 @@ pub(crate) use equipment::ItemDisplays;
 pub(crate) use equipment::{attach_id, DressKey, HeldAttached, HeldItems};
 pub(crate) use equipment::{BoneAttach, Equipment, WornPins};
 // Only the tests that build a `DressKey` name this type.
+#[cfg(feature = "pfui")]
+pub(crate) use equipment::item_mirror;
 #[cfg(test)]
 pub(crate) use equipment::ItemModelKind;
 
