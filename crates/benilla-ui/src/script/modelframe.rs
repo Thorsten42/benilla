@@ -670,6 +670,27 @@ impl Model {
         self.set_pane_subject(h, 0, display);
     }
 
+    /// ClassicAPI's `SetItem` on the pane `h`: the item is the pane's record, in place of a GUID
+    /// or a display, built at once on a visible pane (`Pane::SetDisplay`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn set_pane_item(&mut self, h: FrameHandle, item: crate::widget::PaneItem) {
+        self.set_pane_subject(h, 0, 0);
+        let visible = self.arena.frame(h).is_some_and(|f| f.effective_visible);
+        let Some(f) = self.arena.frame_mut(h) else {
+            return;
+        };
+        let KindState::Model(m) = &mut f.kind_state else {
+            return;
+        };
+        let Some(c) = &mut m.character else {
+            return;
+        };
+        c.item = Some(item);
+        if visible {
+            c.request_build();
+        }
+    }
+
     fn set_pane_subject(&mut self, h: FrameHandle, guid: u64, display: u32) {
         let Some(f) = self.arena.frame_mut(h) else {
             return;
@@ -688,6 +709,10 @@ impl Model {
         };
         c.guid = guid;
         c.display = display;
+        #[cfg(feature = "pfui")]
+        {
+            c.item = None;
+        }
         if visible {
             c.request_build();
         }
@@ -718,6 +743,7 @@ impl crate::script::UiScript {
                     name: f.name.clone(),
                     guid: c.guid,
                     display: c.display,
+                    item: c.pane_item(),
                     builds: c.builds,
                     pending: c.pending(),
                     copy: c.copy,
@@ -925,6 +951,8 @@ pub struct CharacterPaneFrame {
     /// The stored subject: a unit's GUID, else a creature display (0 for none of either).
     pub guid: u64,
     pub display: u32,
+    /// ClassicAPI's `SetItem`: an item shown in place of either.
+    pub item: Option<crate::widget::PaneItem>,
     /// Builds asked so far; a host whose copy answers an older one builds again.
     pub builds: u64,
     /// The latest build is unanswered, and no file or clear has overtaken it.

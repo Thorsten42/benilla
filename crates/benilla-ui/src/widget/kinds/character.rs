@@ -58,6 +58,10 @@ pub struct CharacterPane {
     /// them once the copy's model loaded; ClassicAPI's `HasAnimation` reads them.
     #[cfg(feature = "pfui")]
     pub owned: Option<(u64, Vec<u16>)>,
+    /// ClassicAPI's `SetItem` (`model/ItemDisplay.cpp`): the pane shows one item's own model in
+    /// place of a unit or a display; storing either clears it.
+    #[cfg(feature = "pfui")]
+    pub item: Option<PaneItem>,
 }
 
 /// A pane's resting animation ([`CharacterPane::rest`]): 4.3.4's `m_sequence` and
@@ -75,6 +79,14 @@ pub struct PaneRest {
     pub pending: bool,
     /// The serial of the arm that played it last ([`PaneArm::serial`]), 0 for none.
     pub serial: u64,
+}
+
+/// An item a pane shows (ClassicAPI's `SetItem`): its entry, and the `ItemVisuals` id its model
+/// glows with when the display names none of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneItem {
+    pub entry: u32,
+    pub visual: u32,
 }
 
 /// How the host plays one arm of a pane's copy beyond [`PaneArm`]: the rest's variation and
@@ -164,7 +176,23 @@ impl CharacterPane {
     /// The subject a build reads: a stored GUID, else a stored display; `None` builds nothing
     /// (`0x505d1d`, `0x505d51`).
     pub fn has_subject(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.item.is_some() {
+            return true;
+        }
         self.guid != 0 || self.display != 0
+    }
+
+    /// The item the pane shows in place of a unit or a display (ClassicAPI's `SetItem`).
+    pub fn pane_item(&self) -> Option<PaneItem> {
+        #[cfg(feature = "pfui")]
+        {
+            self.item
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            None
+        }
     }
 
     /// Ask the host for a fresh copy of the subject, as a builder call on a visible pane does. A
