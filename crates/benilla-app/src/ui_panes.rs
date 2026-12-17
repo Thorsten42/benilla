@@ -31,6 +31,10 @@ pub(crate) struct PaneAnswers {
     pub(crate) missed: Vec<(FrameHandle, u64)>,
     /// `(pane, build, serial)`: that arm on that copy ran to its natural end.
     pub(crate) finished: Vec<(FrameHandle, u64, u64)>,
+    /// `(pane, build, ids)`: that copy's model loaded, owning those animation ids (ClassicAPI's
+    /// `HasAnimation`).
+    #[cfg(feature = "pfui")]
+    pub(crate) owned: Vec<(FrameHandle, u64, Vec<u16>)>,
 }
 
 /// Hand the VM the booths' answers, then list its panes.
@@ -46,6 +50,8 @@ pub(crate) fn feed_character_panes(
             answers.built.clear();
             answers.missed.clear();
             answers.finished.clear();
+            #[cfg(feature = "pfui")]
+            answers.owned.clear();
             return;
         };
         let session = script.session();
@@ -65,6 +71,12 @@ pub(crate) fn feed_character_panes(
         for (h, build, serial) in answers.finished.drain(..) {
             if current {
                 script.character_arm_finished(h, build, serial);
+            }
+        }
+        #[cfg(feature = "pfui")]
+        for (h, build, owned) in answers.owned.drain(..) {
+            if current {
+                script.character_copy_owns(h, build, owned);
             }
         }
         panes.session = session;
