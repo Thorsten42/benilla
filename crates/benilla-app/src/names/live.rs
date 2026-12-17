@@ -93,6 +93,7 @@ impl NameLive<'_, '_> {
                 family: r.pet_family,
                 rank: r.rank,
                 display_id: r.display_id,
+                type_flags: r.type_flags,
             }))
         }) || ask.answer(|q: &GameObjectRecordQuery| {
             let templates = self.go_templates.as_deref()?;

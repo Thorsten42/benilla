@@ -69,6 +69,13 @@ impl LiveQuery for SoundHandleQuery {
     type Answer = HandleState;
 }
 
+/// Whether `SoundEntries` row `.0` loops (flag 0x200); false for an id with no row.
+pub struct SoundKitLoopsQuery(pub u32);
+
+impl LiveQuery for SoundKitLoopsQuery {
+    type Answer = bool;
+}
+
 /// `SoundForError`: the `VocalUISounds` kit for error `.0` in the player's race and sex.
 pub struct VocalErrorKitQuery(pub i32);
 

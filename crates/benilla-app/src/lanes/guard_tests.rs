@@ -602,6 +602,9 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     "::sound::script_sounds::ScriptSounds",
     #[cfg(feature = "pfui")]
     "::sound::vocal::VocalUiSounds",
+    // The looping sound kits a scene's lasting kit asks about, filled once as the kits load.
+    #[cfg(feature = "pfui")]
+    "::sound::kit::LoopingSoundKits",
     // The create screen's race bodies, which a scene actor's `SetModelByCharacterAppearance`
     // reads through the host; only the glue's create stage writes them.
     #[cfg(feature = "pfui")]

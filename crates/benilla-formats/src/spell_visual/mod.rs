@@ -301,6 +301,9 @@ pub struct SpellVisualCatalog {
     kits: HashMap<u32, VisualKit>,
     /// `SpellVisualEffectName` id → model path (field 2).
     effect_paths: HashMap<u32, String>,
+    /// `SpellVisualEffectName` id → area size (field 4, `+0x10`), the size a dynamic object's model
+    /// is scaled over when its bounding sphere is too small (`0x5d52f0`); rows with 0 left out.
+    effect_area_sizes: HashMap<u32, f32>,
     /// The `"HARDCODED *"` rows, name → (id, path): the effects the engine spawns itself, which the
     /// client resolves by name at boot against 14 baked strings (`0x61f5b0`).
     hardcoded: HashMap<String, (u32, String)>,
@@ -322,6 +325,7 @@ impl SpellVisualCatalog {
             visuals,
             kits,
             effect_paths,
+            effect_area_sizes: HashMap::new(),
             hardcoded: HashMap::new(),
             chain_effects: HashMap::new(),
         }
@@ -383,6 +387,18 @@ impl SpellVisualCatalog {
             .get(&effect_id)
             .map(String::as_str)
             .filter(|p| !p.is_empty())
+    }
+
+    /// A `SpellVisualEffectName` row's area size (field 4); `None` for 0 or no row.
+    pub fn effect_area_size(&self, effect_id: u32) -> Option<f32> {
+        self.effect_area_sizes.get(&effect_id).copied()
+    }
+
+    /// Seed one effect's area size, for tests.
+    #[must_use]
+    pub fn with_effect_area_size(mut self, id: u32, size: f32) -> Self {
+        self.effect_area_sizes.insert(id, size);
+        self
     }
 
     /// An engine-spawned effect's `(id, model path)` by its baked name, compared without case as
@@ -559,8 +575,13 @@ pub fn load_spell_visual_catalog(chain: &mut Chain) -> Result<SpellVisualCatalog
     )?;
     let mut effect_paths = HashMap::with_capacity(sven_set.records().len());
     let mut hardcoded = HashMap::new();
+    let mut effect_area_sizes = HashMap::new();
     for r in sven_set.records() {
         let Some(id) = u32_at(r, 0) else { continue };
+        // Field 4 is a float the schema reads as its bits.
+        if let Some(size) = u32_at(r, 4).map(f32::from_bits).filter(|s| *s != 0.0) {
+            effect_area_sizes.insert(id, size);
+        }
         if let Some(path) = str_at(&sven_set, r, 2) {
             // Only the rows the client's boot resolve can hit, those named "HARDCODED …".
             if let Some(name) = str_at(&sven_set, r, 1).filter(|n| n.starts_with("HARDCODED ")) {
@@ -576,6 +597,7 @@ pub fn load_spell_visual_catalog(chain: &mut Chain) -> Result<SpellVisualCatalog
         visuals,
         kits,
         effect_paths,
+        effect_area_sizes,
         hardcoded,
         chain_effects,
     })
