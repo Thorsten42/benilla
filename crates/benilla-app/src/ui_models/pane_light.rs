@@ -72,6 +72,15 @@ impl PaneLights<'_> {
         Some(rig.lights.get(scene?.slot)?.buffer.clone())
     }
 
+    /// The scene's light buffer with its pool key, for a mirror list a pane joins only when it
+    /// needs it (a visual kit's tint, [`crate::portrait`]'s pane kits).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn keyed_buffer(&self, scene: Option<PaneScene>) -> Option<(&'static str, Buffer)> {
+        let slot = scene?.slot;
+        let key = *super::LIGHT_MIRROR_KEYS.get(slot)?;
+        Some((key, self.rig.as_deref()?.lights.get(slot)?.buffer.clone()))
+    }
+
     /// The twin of a world-built material under `scene`'s light, cached per slot. `None` while
     /// the source is not resident: the caller retries rather than draw a world-lit pane. With no
     /// pool, the world material itself.
