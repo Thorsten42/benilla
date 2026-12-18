@@ -1071,8 +1071,8 @@ pub(super) fn sync_stand_in(
 /// Keep a booth's item stand-in on the item its subject names: the record is asked once while it
 /// is not cached (`Item::Data::WarmCache`), and the stand-in stays empty until the record and its
 /// model have loaded, so the pane shows nothing until then.
-/// Deviation: the item's glow (its display's `ItemVisuals`, else the `itemVisualID` given) is not
-/// drawn on the pane.
+/// Deviation: the item's glow (its display's `ItemVisuals`, else the `itemVisualID` given), which
+/// the DLL draws, is not drawn on the pane.
 #[cfg(feature = "pfui")]
 fn sync_item_stand_in(
     commands: &mut Commands,
