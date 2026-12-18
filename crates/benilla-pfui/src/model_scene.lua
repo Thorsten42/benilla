@@ -1056,7 +1056,8 @@ do
     if not a then return end
     numbers('ApplySpellVisualKit', USAGE_APPLY_KIT, 2, kitID)
     local id = truncate(tonumber(kitID))
-    local kit = id >= 0 and host.kit(id)
+    -- A number past the ID's 32 bits (an infinity too) names no record.
+    local kit = id >= 0 and id <= 4294967295 and host.kit(id)
     if not kit or not a.model then return end
     oneShot = oneShot and true or false
     if a.loaded then
@@ -1184,7 +1185,7 @@ do
     for _, aura in ipairs(a.auras) do
       if aura.spell == id then return true end
     end
-    local visual = id >= 0 and host.spellVisual(id)
+    local visual = id >= 0 and id <= 4294967295 and host.spellVisual(id)
     local kit = visual and visual.state ~= 0 and host.kit(visual.state)
     if not kit then return false end
     local aura = { spell = id, kit = kit, follows = visual.roots, effects = {}, shown = false }
@@ -2198,7 +2199,7 @@ do
     if typed and not isNumber(areaType) then fail(4, 'SetModelBySpellArea', USAGE_AREA) end
     local kind = typed and mod(C.u32(truncate(tonumber(areaType))), 256) or 0
     local id = truncate(tonumber(spellID))
-    local visual = id >= 0 and host.spellVisual(id)
+    local visual = id >= 0 and id <= 4294967295 and host.spellVisual(id)
     local path = visual and visual.area and visual.impactFile
     if not path then return false end
     local area = { radius = tonumber(radius), size = visual.areaSize, kit = visual.areaKit,
@@ -2828,7 +2829,7 @@ function A:SetModelByGameObjectDisplayID(display)
     'Usage: self:SetModelByGameObjectDisplayID(gameObjectDisplayID)', 2, display)
   local id = truncate(tonumber(display))
   if id < 0 then id = id + 4294967296 end
-  local path = id ~= 0 and host.gameObjectModel(id)
+  local path = id > 0 and id <= 4294967295 and host.gameObjectModel(id)
   if not path or path == '' or isWmo(path) then return false end
   setModel(self, { kind = 'path', path = path, facts = path })
   return true
@@ -3350,6 +3351,7 @@ local function tryOnItem(actor, item, enchant, hand, quiet)
     if not quiet then notEquippable() end
     return TRY_ON_NOT_EQUIPPABLE
   end
+  if not (item >= 0 and item <= 4294967295) then item = 0 end
   local display, invType = host.itemLook(item)
   if display == 'pending' then
     tinsert(a.pendingTryOns, { item = item, enchant = enchant, hand = hand, quiet = quiet })
@@ -3638,7 +3640,7 @@ function A:SetHeldItem(slot, display, _, _, invType)
   numbers('SetHeldItem', 'Usage: self:SetHeldItem(inventorySlot [, itemDisplayID, itemClass, '
     .. 'itemSubclass, inventoryType, sheatheType])', 2, slot)
   slot = truncate(tonumber(slot))
-  if slot < 16 or slot > 18 then return end
+  if not (slot >= 16 and slot <= 18) then return end
   display = isNumber(display) and truncate(tonumber(display)) or 0
   clearSlot(a, slot)
   if display > 0 then
