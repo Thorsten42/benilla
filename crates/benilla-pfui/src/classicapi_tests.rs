@@ -92,6 +92,40 @@ fn an_anchored_unscaled_size_reads_in_the_units_of_its_edges_at_any_scale() {
         .unwrap();
 }
 
+/// `frame/Modern.cpp`: a texture and a font string answer `GetScale` with 1 and
+/// `GetEffectiveScale` with their frame's, which `IsMouseOver` and `GetScaledRect` read; a line
+/// and a mask are textures.
+#[test]
+fn a_region_reads_its_frames_effective_scale() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        local near = function(a, b) return math.abs(a - b) < 1e-6 end
+        local f = CreateFrame("Frame")
+        f:SetScale(0.5)
+        f:SetWidth(100); f:SetHeight(100); f:SetPoint("CENTER", 0, 0)
+        local t = f:CreateTexture(); t:SetAllPoints()
+        local s = f:CreateFontString(); s:SetPoint("CENTER", 0, 0)
+        for name, region in pairs({ texture = t, fontstring = s, line = f:CreateLine(),
+            mask = f:CreateMaskTexture() }) do
+          assert(region:GetScale() == 1, name)
+          assert(near(region:GetEffectiveScale(), f:GetEffectiveScale()), name)
+          assert(type(region:IsMouseOver()) == "boolean", name)
+          assert(type(region:IsMouseOver(1, -1, -1, 1)) == "boolean", name)
+        end
+        local left, bottom, width, height = t:GetScaledRect()
+        local l, b, w, h = t:GetRect()
+        local scale = f:GetEffectiveScale()
+        assert(near(left, l * scale) and near(bottom, b * scale))
+        assert(near(width, w * scale) and near(height, h * scale))
+        -- A frame keeps the engine's own pair.
+        assert(near(f:GetScale(), 0.5))
+    "#,
+        )
+        .unwrap();
+}
+
 #[test]
 fn strsplit_splits_on_any_separator_character_and_caps_the_pieces() {
     let script = extended();
