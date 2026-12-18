@@ -77,6 +77,35 @@ fn bind(
 
 /// The global, registered in the world state.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    // SetPortraitTexture(texture, unit) with one of the layer's unit tokens, which the DLL's
+    // resolver reads for the stock binding (`unit/TokenExtensions.cpp`): the unit's face, by the
+    // stock token that names it too, else as a subject of its own; nobody blanks the texture.
+    if let Value::Function(original) = lua.globals().get::<Value>("SetPortraitTexture")? {
+        lua.globals().set(
+            "SetPortraitTexture",
+            lua.create_function(move |lua, (texture, unit): (Value, Value)| {
+                let custom = match &unit {
+                    Value::String(token) => {
+                        super::units::custom_guid(lua, &token.to_string_lossy())
+                    }
+                    _ => None,
+                };
+                let Some(guid) = custom else {
+                    return original.call::<()>((texture, unit));
+                };
+                if let Some(stock) = guid.and_then(|guid| super::units::stock_token(lua, guid)) {
+                    return original.call::<()>((texture, stock));
+                }
+                bind(
+                    lua,
+                    &texture,
+                    guid.map(|guid| PortraitSubject::Unit(guid).token()),
+                    None,
+                )
+                .map(|_| ())
+            })?,
+        )?;
+    }
     // SetPortraitTextureFromCreatureDisplayID(texture, displayID): the texture first, then a
     // non-number display raises the usage line; a display with no model row (`Acquire`'s null)
     // leaves the texture as it was.
