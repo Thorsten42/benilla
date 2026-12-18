@@ -132,3 +132,116 @@ fn the_focus_drops_by_classicapis_rules() {
     let changes: i64 = script.eval("return changes").unwrap();
     assert_eq!(changes, 7, "four focuses, three drops");
 }
+
+/// `unit/TokenExtensions.cpp` extends the engine's resolver, so every stock binding that reads a
+/// unit token takes the layer's: none raises `Unknown unit name`, an alias reads the focused
+/// unit, `SetPortraitTexture` binds its face, and the verbs the host runs after the call are
+/// handed the unit itself.
+#[test]
+fn the_stock_bindings_take_the_layer_tokens() {
+    use benilla_ui::script::{QuadContent, ScriptCall, SelectionRequest};
+    let memory = units::FocusMemory::default();
+    let mut script = vm(&memory);
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        held: std::collections::HashMap::from([(3, 0), (5, 0), (6, 0)]),
+        ..Default::default()
+    });
+    units::set_unit_states(
+        script.lua(),
+        [
+            (5, creature(5, false, 0, 4), 6),
+            (6, creature(6, false, 0, 2), 0),
+        ],
+    );
+    crate::tests::load_tooltip_template(&script);
+    script.set_screen_size(1024.0, 768.0);
+    script
+        .run(
+            r#"
+        FocusUnit('0x0000000000000005')
+        assert(UnitGUID('focus')=='0x0000000000000005')
+        if not UIParent then CreateFrame('Frame','UIParent') end
+        local tip=CreateFrame('GameTooltip','TokenTip',UIParent,'TestTooltipTemplate')
+        tip:SetOwner(UIParent,'ANCHOR_NONE')
+        local model=CreateFrame('PlayerModel',nil,UIParent)
+        local globals={'UnitXP','UnitXPMax','UnitStat','UnitArmor','UnitDefense','UnitDamage',
+          'UnitAttackSpeed','UnitAttackPower','UnitAttackBothHands','UnitRangedAttack',
+          'UnitRangedDamage','UnitRangedAttackPower','UnitResistance','UnitCharacterPoints',
+          'UnitCreatureFamily','UnitIsTrivial','UnitOnTaxi','UnitPlayerOrPetInParty',
+          'UnitPlayerOrPetInRaid','CheckInteractDistance','CanInspect','NotifyInspect',
+          'GetInventoryItemTexture','GetInventoryItemLink','GetInventoryItemCount',
+          'GetInventoryItemQuality','GetInventoryItemBroken','GetInventoryItemCooldown',
+          'GetPlayerMapPosition','SpellCanTargetUnit','InitiateTrade','InviteToParty',
+          'UninviteFromParty','PromoteToPartyLeader','StartDuelUnit','SetRaidTarget','AssistUnit',
+          'SpellTargetUnit','FollowUnit','DropItemOnUnit'}
+        local tokens={'focus','focustarget','boss1','totem1','nameplate1','mark1','softenemy',
+          '0x0000000000000006'}
+        local function clean(what, ok, err)
+          assert(ok or not string.find(tostring(err),'Unknown unit name'), what..': '..tostring(err))
+        end
+        for _,name in ipairs(globals) do
+          local f=getfenv(0)[name]
+          assert(type(f)=='function', name)
+          for _,token in ipairs(tokens) do
+            clean(name..'('..token..')', pcall(f, token, 1))
+          end
+          -- A token of neither grammar still raises.
+          local ok,err=pcall(f,'bogus',1)
+          if name~='SpellTargetUnit' and name~='FollowUnit' and name~='DropItemOnUnit' then
+            assert(not ok and string.find(err,'Unknown unit name: bogus'), name)
+          end
+        end
+        for _,token in ipairs(tokens) do
+          clean('SetUnit', pcall(model.SetUnit, model, token))
+          clean('SetUnitBuff', pcall(tip.SetUnitBuff, tip, token, 1))
+          clean('SetUnitDebuff', pcall(tip.SetUnitDebuff, tip, token, 1))
+          clean('SetInventoryItem', pcall(tip.SetInventoryItem, tip, token, 1))
+        end
+        assert(not pcall(model.SetUnit, model, 'bogus'))
+        -- No alias is left behind.
+        assert(UnitGUID('mouseover')==nil and UnitGUID('npc')==nil)
+        local F=CreateFrame('Frame','PortraitHost')
+        F:SetWidth(200) F:SetHeight(64) F:SetPoint('TOPLEFT',0,0)
+        A=F:CreateTexture(nil,'ARTWORK') A:SetWidth(10) A:SetHeight(10) A:SetPoint('TOPLEFT',0,0)
+        B=F:CreateTexture(nil,'ARTWORK') B:SetWidth(10) B:SetHeight(10) B:SetPoint('TOPLEFT',20,0)
+        C=F:CreateTexture(nil,'ARTWORK') C:SetWidth(10) C:SetHeight(10) C:SetPoint('TOPLEFT',40,0)
+        SetPortraitTexture(A,'focus')
+        SetPortraitTexture(B,'boss1')
+        FocusUnit('player') SetPortraitTexture(C,'focus') FocusUnit('0x0000000000000005')
+        assert(not pcall(SetPortraitTexture,A,'bogus'))
+        SetPortraitTexture(A,'focus')
+    "#,
+        )
+        .unwrap();
+    script.tick(0.05);
+    let mut portraits: Vec<(f32, String)> = script
+        .extract()
+        .into_iter()
+        .filter_map(|q| match q.content {
+            QuadContent::Texture {
+                portrait_unit: Some(u),
+                circular: true,
+                ..
+            } => Some((q.rect?.left, u)),
+            _ => None,
+        })
+        .collect();
+    portraits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let portraits: Vec<&str> = portraits.iter().map(|(_, u)| u.as_str()).collect();
+    assert_eq!(portraits, ["GUID:0000000000000005", "player"]);
+    // `AssistUnit` selected the focus unit's target, once per token that names a unit with one.
+    let selected: Vec<u64> = script
+        .take_script_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ScriptCall::Select {
+                request: SelectionRequest::PfuiGuid(guid),
+                ..
+            } => Some(guid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(selected, [6], "AssistUnit('focus')");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}

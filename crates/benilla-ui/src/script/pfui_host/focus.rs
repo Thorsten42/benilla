@@ -360,28 +360,8 @@ impl Aliases<'_> {
         let Some(guid) = guid else {
             return String::new();
         };
-        {
-            let model = self.lua.app_data_ref::<Model>().expect("model");
-            for token in ["player", "pet", "target", "npc", "mouseover"] {
-                if crate::script::unit::guid_of(self.lua, &model, token)
-                    .ok()
-                    .flatten()
-                    == Some(guid)
-                    && crate::script::unit::view(self.lua, &model, token).is_some()
-                {
-                    return token.into();
-                }
-            }
-            for (i, party) in model.unit_guids.party.iter().enumerate() {
-                if *party == guid {
-                    return format!("party{}", i + 1);
-                }
-            }
-            for (i, raid) in model.unit_guids.raid.iter().enumerate() {
-                if *raid == guid {
-                    return format!("raid{}", i + 1);
-                }
-            }
+        if let Some(token) = stock_token(self.lua, guid) {
+            return token;
         }
         // `mouseover` reads the VM's own global (`LiveGlobals::mouseover`); `npc` reads the
         // client's interaction global whenever a host is lent, so it serves only as the second.
@@ -413,6 +393,46 @@ impl Aliases<'_> {
         });
         token.into()
     }
+}
+
+/// A stock token that names the unit `guid` now, if one does.
+pub(super) fn stock_token(lua: &Lua, guid: u64) -> Option<String> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    for token in ["player", "pet", "target", "npc", "mouseover"] {
+        if crate::script::unit::guid_of(lua, &model, token)
+            .ok()
+            .flatten()
+            == Some(guid)
+            && crate::script::unit::view(lua, &model, token).is_some()
+        {
+            return Some(token.into());
+        }
+    }
+    for (i, party) in model.unit_guids.party.iter().enumerate() {
+        if *party == guid {
+            return Some(format!("party{}", i + 1));
+        }
+    }
+    for (i, raid) in model.unit_guids.raid.iter().enumerate() {
+        if *raid == guid {
+            return Some(format!("raid{}", i + 1));
+        }
+    }
+    None
+}
+
+/// The stock token to queue for the host in place of the layer token `token`: one that names the
+/// same unit, else the empty token, which names nobody. `None` for a token the stock resolver
+/// reads itself.
+fn queued_token(lua: &Lua, token: &Value) -> Option<String> {
+    let Value::String(token) = token else {
+        return None;
+    };
+    let guid = resolve(lua, &token.to_string_lossy())?;
+    Some(
+        guid.and_then(|guid| stock_token(lua, guid))
+            .unwrap_or_default(),
+    )
 }
 
 pub(super) fn call(lua: &Lua, original: &Function, args: MultiValue) -> mlua::Result<MultiValue> {
@@ -510,6 +530,45 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetComboPoints",
         "GetGuildInfo",
         "GetRaidTargetIndex",
+        // The rest of the bindings that read a unit token: the DLL extends the resolver itself
+        // (`unit/TokenExtensions.cpp`), so each of them takes the new tokens.
+        "UnitXP",
+        "UnitXPMax",
+        "UnitStat",
+        "UnitArmor",
+        "UnitDefense",
+        "UnitDamage",
+        "UnitAttackSpeed",
+        "UnitAttackPower",
+        "UnitAttackBothHands",
+        "UnitRangedAttack",
+        "UnitRangedDamage",
+        "UnitRangedAttackPower",
+        "UnitResistance",
+        "UnitCharacterPoints",
+        "UnitCreatureFamily",
+        "UnitIsTrivial",
+        "UnitOnTaxi",
+        "UnitPlayerOrPetInParty",
+        "UnitPlayerOrPetInRaid",
+        "CheckInteractDistance",
+        "CanInspect",
+        "NotifyInspect",
+        "GetInventoryItemTexture",
+        "GetInventoryItemLink",
+        "GetInventoryItemCount",
+        "GetInventoryItemQuality",
+        "GetInventoryItemBroken",
+        "GetInventoryItemCooldown",
+        "GetPlayerMapPosition",
+        "SpellCanTargetUnit",
+        // The verbs that resolve their unit inside the call.
+        "InitiateTrade",
+        "InviteToParty",
+        "UninviteFromParty",
+        "PromoteToPartyLeader",
+        "StartDuelUnit",
+        "SetRaidTarget",
     ] {
         let original: Function = globals.get(name)?;
         if name == "UnitName" {
@@ -547,6 +606,104 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, args: MultiValue| call(lua, &original, args))?,
         )?;
+    }
+    // The verbs whose token the host reads after the call, when an alias is gone.
+    let original: Function = globals.get("AssistUnit")?;
+    globals.set(
+        "AssistUnit",
+        lua.create_function(move |lua, token: Value| {
+            let custom = match &token {
+                Value::String(token) => {
+                    let token = token.to_string_lossy();
+                    resolve(lua, &token).map(|_| resolve(lua, &format!("{token}target")).flatten())
+                }
+                _ => None,
+            };
+            let Some(assisted) = custom else {
+                return original.call::<()>(token);
+            };
+            // Deviation: a layer token naming no unit shows no "You have no target." line, which
+            // the host writes for a stock token.
+            if let Some(guid) = assisted {
+                let may_cast =
+                    crate::script::protected::gate(lua, crate::script::protected::Tag::CAST);
+                crate::script::calls::submit(
+                    lua,
+                    ScriptCall::Select {
+                        request: SelectionRequest::PfuiGuid(guid),
+                        may_cast,
+                    },
+                )?;
+            }
+            Ok(())
+        })?,
+    )?;
+    let original: Function = globals.get("SpellTargetUnit")?;
+    globals.set(
+        "SpellTargetUnit",
+        lua.create_function(move |lua, token: Value| {
+            let custom = match &token {
+                Value::String(token) => resolve(lua, &token.to_string_lossy()),
+                _ => None,
+            };
+            match custom {
+                None => original.call::<()>(token),
+                // The stock checks, in their order, then the selection's bind: with the cursor
+                // up it hands the unit to the waiting spell and the selection stays.
+                Some(Some(guid))
+                    if crate::script::protected::gate(lua, crate::script::protected::Tag::CAST)
+                        && crate::script::action::spell_targeting(lua) =>
+                {
+                    crate::script::calls::submit(
+                        lua,
+                        ScriptCall::Select {
+                            request: SelectionRequest::PfuiGuid(guid),
+                            may_cast: true,
+                        },
+                    )
+                }
+                Some(Some(_)) => Ok(()),
+                // Nobody: the stock verb ends the cast with "Out of range.".
+                Some(None) => original.call::<()>(""),
+            }
+        })?,
+    )?;
+    // Deviation: `FollowUnit` and `DropItemOnUnit` reach a layer token's unit only while a stock
+    // token names it too (the target, a group member, the mouseover); the host takes these two by
+    // token after the call, and another unit reads as nobody.
+    for name in ["FollowUnit", "DropItemOnUnit"] {
+        let original: Function = globals.get(name)?;
+        globals.set(
+            name,
+            lua.create_function(move |lua, token: Value| match queued_token(lua, &token) {
+                Some(stock) => original.call::<()>(stock),
+                None => original.call::<()>(token),
+            })?,
+        )?;
+    }
+    // The widget methods that read a unit token.
+    let tooltip: mlua::Table =
+        lua.named_registry_value(crate::script::tooltip::REG_TOOLTIP_METHODS)?;
+    for name in ["SetUnitBuff", "SetUnitDebuff", "SetInventoryItem"] {
+        let original: Function = tooltip.get(name)?;
+        tooltip.set(
+            name,
+            lua.create_function(move |lua, args: MultiValue| call(lua, &original, args))?,
+        )?;
+    }
+    for table in [
+        crate::script::modelframe::REG_PLAYERMODEL_METHODS,
+        crate::script::dressup::REG_DRESSUPMODEL_METHODS,
+    ] {
+        let Some(methods) = lua.named_registry_value::<Option<mlua::Table>>(table)? else {
+            continue;
+        };
+        if let Value::Function(original) = methods.raw_get::<Value>("SetUnit")? {
+            methods.set(
+                "SetUnit",
+                lua.create_function(move |lua, args: MultiValue| call(lua, &original, args))?,
+            )?;
+        }
     }
     globals.set(
         "FocusUnit",
