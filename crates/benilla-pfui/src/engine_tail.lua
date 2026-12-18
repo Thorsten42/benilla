@@ -317,6 +317,8 @@ function C_Container.GetContainerItemInfo(bag, slot)
     error("Usage: C_Container.GetContainerItemInfo(containerIndex, slotIndex)", 0)
   end
   bag, slot = trunc(tonumber(bag)), trunc(tonumber(slot))
+  -- NaN, an infinity or a number past 32 bits names no slot.
+  if not (math.abs(bag) <= 4294967295 and math.abs(slot) <= 4294967295) then return nil end
   local itemID, bound, name = itemSearch.slot(bag, slot)
   if not itemID then return nil end
   local _, count, locked, _, readable = GetContainerItemInfo(bag, slot)

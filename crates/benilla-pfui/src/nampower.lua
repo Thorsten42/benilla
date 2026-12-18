@@ -39,7 +39,8 @@ end
 -- lua_isnumber, then the C cast's truncation toward zero.
 local function int(value)
   local n = tonumber(value)
-  if not n then return nil end
+  -- NaN, an infinity or a number past a double's whole range is no integer.
+  if not n or not (math.abs(n) <= 9007199254740992) then return nil end
   return n < 0 and -floor(-n) or floor(n)
 end
 
@@ -91,6 +92,7 @@ function CancelPlayerAuraSpellId(spellId, ignoreMissing)
   local id = int(spellId)
   if not id then error("Usage: CancelPlayerAuraSpellId(spellId, [ignoreMissing])", 0) end
   if id == 0 then return 0 end
+  if id < 0 or id > 4294967295 then return 0 end
   if int(ignoreMissing) ~= 1 and not bridge.playerAuraIn32(id) then return 0 end
   C_Spell.CancelSpellByID(id)
   return 1
