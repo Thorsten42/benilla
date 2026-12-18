@@ -374,6 +374,8 @@ impl VideoKnobs<'_> {
                 }
                 info!("video: full-screen effects {:?}", **ffx);
             }
+            // tortoise: the combine's deband dither, read every frame like the three above.
+            "skydither" => ffx.dither = ev.flag(),
             // The registry refuses a value outside the callback's range (`0x688d40`); the clamp only
             // keeps the knob in it.
             "farclip" => view.farclip = v.clamp(*FARCLIP_RANGE.start(), *FARCLIP_RANGE.end()),
