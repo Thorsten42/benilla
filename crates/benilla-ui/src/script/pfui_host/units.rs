@@ -241,6 +241,11 @@ pub fn custom_guid(lua: &Lua, token: &str) -> Option<Option<u64>> {
     focus::resolve(lua, token)
 }
 
+/// A stock token that names the unit `guid` now, if one does.
+pub(super) fn stock_token(lua: &Lua, guid: u64) -> Option<String> {
+    focus::stock_token(lua, guid)
+}
+
 /// The complete token resolver, including the stock error for an unknown token.
 pub fn guid(lua: &Lua, token: &str) -> mlua::Result<Option<u64>> {
     if let Some(guid) = custom_guid(lua, token) {
