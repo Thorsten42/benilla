@@ -500,10 +500,16 @@ local function lookup(index)
   return lookupEntries(index)
 end
 local function lookupPassive(index) return index and lookupEntries(index) end
+-- The macro in an action slot. A number past the slot's 32 bits (a negative one, NaN, an
+-- infinity) names no slot, where the DLL's cast reads one that holds nothing.
+local function actionMacro(slot)
+  slot = math.floor(slot)
+  if slot >= 0 and slot <= 4294967295 then return bridge.action_macro(slot) end
+end
 local function forSlot(slot)
   slot = tonumber(slot)
   if not slot then return nil end
-  local index = bridge.action_macro(math.floor(slot))
+  local index = actionMacro(slot)
   return lookup(index), index
 end
 
@@ -599,7 +605,7 @@ end
 function GetMacroSpell(slot)
   if tonumber(slot) == nil then error("Usage: GetMacroSpell(macroSlot)", 0) end
   slot = math.floor(tonumber(slot))
-  if slot < 1 or slot > MAX_MACROS then return end
+  if not (slot >= 1 and slot <= MAX_MACROS) then return end
   local id, spell = bridge.binding(slot)
   if not id or not spell or spell <= 0 then return end
   local name, rank = GetSpellInfo(spell)
@@ -727,7 +733,7 @@ function C_ActionBar.IsMacroActionWithShowTooltip(slot)
   if tonumber(slot) == nil then
     error("Usage: C_ActionBar.IsMacroActionWithShowTooltip(actionID)", 0)
   end
-  local index = bridge.action_macro(math.floor(tonumber(slot)))
+  local index = actionMacro(tonumber(slot))
   return index ~= nil and hasShowTooltipDirective(index)
 end
 
