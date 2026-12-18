@@ -123,15 +123,19 @@ pub struct FfxSwitches {
     pub glow: bool,
     /// `ffxDeath`: the ghost's death pass.
     pub death: bool,
+    /// tortoise: `skyDither`, not one of the reference's three and under none of them: the
+    /// combine's deband dither ([`dither_lane`]).
+    pub dither: bool,
 }
 
 impl Default for FfxSwitches {
-    /// Each registers "1".
+    /// Each of the reference's registers "1", and so does the dither.
     fn default() -> Self {
         Self {
             master: true,
             glow: true,
             death: true,
+            dither: true,
         }
     }
 }
@@ -719,21 +723,26 @@ fn prepare_textures(
     }
 }
 
-/// `WOW_DITHER=1` arms the combine's deband dither (`ffx.lane.w`). Deviation, opt-in, off by
-/// default: the reference's 8-bit framebuffer is undithered, but a smooth gradient under slow
-/// motion steps visibly at 1/255. Bevy's own dither never runs under `Tonemapping::None`.
-fn dither_armed() -> f32 {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    match *ON.get_or_init(|| std::env::var_os("WOW_DITHER").is_some()) {
+/// The combine's deband dither arm (`ffx.lane.w`): the `skyDither` CVar
+/// ([`FfxSwitches::dither`]), or `$WOW_DITHER` for the session. Deviation, on by default
+/// (tortoise): the reference's 8-bit framebuffer is undithered, so a smooth dark gradient (a
+/// night sky) steps visibly at 1/255; the scene here is a float target, and the dither breaks
+/// the steps up where the combine's output is rounded to bytes. Bevy's own dither never runs
+/// under `Tonemapping::None`. The combine runs whatever the three FFX switches say (it is the
+/// frame's decode), so the dither is under none of them.
+fn dither_lane(switches: FfxSwitches) -> f32 {
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let forced = *FORCED.get_or_init(|| std::env::var_os("WOW_DITHER").is_some());
+    match switches.dither || forced {
         true => 1.0,
         false => 0.0,
     }
 }
 
 /// One view's combine uniform: the zone glow × [`FfxGlow::gain_scale`], the death gate and haze of
-/// its pass pair, the dither arm, then the wave phases, written every frame so the clock runs free.
-/// A pair whose pass is switched off ([`FfxSwitches`]) leaves the scene as it was drawn: no glow,
-/// no haze, no death combine, only the decode.
+/// its pass pair, the dither arm ([`live_combine`] fills it), then the wave phases, written every
+/// frame so the clock runs free. A pair whose pass is switched off ([`FfxSwitches`]) leaves the
+/// scene as it was drawn: no glow, no haze, no death combine, only the decode.
 fn combine_uniform(
     zone_gain: f32,
     world: FfxPassState,
@@ -755,7 +764,7 @@ fn combine_uniform(
         gain,
         feed.death,
         feed.haze,
-        dither_armed(),
+        0.0,
         wave.phase1,
         wave.phase2,
         0.0,
@@ -971,13 +980,14 @@ fn live_combine(world: &World, glow: &FfxGlow) -> ([f32; 8], bool) {
         world.resource::<FfxHazeMix>().0,
     )
     .switched(switches);
-    let uniform = combine_uniform(
+    let mut uniform = combine_uniform(
         world.resource::<FfxGlowGain>().0,
         player,
         FfxPassState::glue(world.resource::<GlueFfx>().death()).switched(switches),
         glow,
         wave,
     );
+    uniform[3] = dither_lane(switches);
     (uniform, wave_armed(glow.state, wave, player))
 }
 
@@ -1407,6 +1417,29 @@ mod tests {
             phase2: 0.0,
             active: true,
         }
+    }
+
+    /// tortoise: the dither is under none of the reference's three switches, as the combine it
+    /// rides is the frame's decode and runs with every pass off; the uniform's own builder
+    /// leaves the lane to [`live_combine`].
+    #[test]
+    fn the_dither_arms_with_every_ffx_pass_off() {
+        let all_off = FfxSwitches {
+            master: false,
+            glow: false,
+            death: false,
+            dither: true,
+        };
+        assert_eq!(dither_lane(all_off), 1.0);
+        let u = combine_uniform(
+            0.5,
+            FfxPassState::world(0.0, 1.0).switched(all_off),
+            living_glue().switched(all_off),
+            &FfxGlow::WORLD,
+            wet(),
+        );
+        assert_eq!(u[..4], [0.0; 4], "the scene alone, the dither lane unset");
+        assert!(!blur_read(&u), "the dither needs no filter pass");
     }
 
     /// `ffxGlow` 0: `CFFXGlow`'s enable (`0x6cc5a8`) fails, so the begin/end pair runs no pass. The
