@@ -604,6 +604,8 @@ local knowsSpell = bridge.knows_spell
 function IsPlayerSpell(spellID)
   spellID = tonumber(spellID)
   if not spellID then error("Usage: IsPlayerSpell(spellID)", 0) end
+  -- NaN, an infinity or a number past the ID's 32 bits names no spell.
+  if not (math.abs(spellID) <= 4294967295) then return false end
   return knowsSpell(spellID < 0 and -floor(-spellID) or floor(spellID))
 end
 
