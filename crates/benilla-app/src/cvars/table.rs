@@ -910,6 +910,18 @@ pub(crate) const REGISTERED: &[Registered] = &[
          every one of them out, so the install looks as the server ships it; applies at the next \
          start",
     ),
+    // tortoise: the frame's deband dither, live and on by default. The world is drawn into a
+    // float target and rounded to bytes once, at the FFX combine; on 1 that rounding is dithered
+    // by half a byte step, which breaks up the one-level stripes of a dark gradient (the HD night
+    // sky). Named for what it was made for; it dithers the whole world frame, under none of the
+    // three FFX switches. The knob is [`benilla_world::ffx_glow::FfxSwitches::dither`];
+    // `$WOW_DITHER` arms it for the session whatever the row says.
+    ours(
+        "skyDither",
+        "1",
+        "tortoise: 1 dithers the world frame where it is rounded to 8 bits, against the \
+         one-level stripes of a dark sky gradient; 0 is the reference's undithered framebuffer",
+    ),
     // tortoise: the restart `hdPatches` needs, one write away: `SetCVar("restartClient", "1")`
     // quits and starts the client again ([`crate::hd_patches`]). A CVar and not a Lua function,
     // as the engine adds no global past 1.12. Owned by the session, or a saved 1 would restart

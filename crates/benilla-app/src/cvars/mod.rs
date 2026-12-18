@@ -1653,6 +1653,19 @@ mod tests {
                 ..on
             }
         );
+        // tortoise: `skyDither` is the combine's dither, on whatever the three say.
+        assert!(res::<FfxSwitches>(&app).dither);
+        apply(&mut app, "skyDither", "0");
+        assert_eq!(
+            *res::<FfxSwitches>(&app),
+            FfxSwitches {
+                master: false,
+                dither: false,
+                ..on
+            }
+        );
+        apply(&mut app, "skydither", "1");
+        assert!(res::<FfxSwitches>(&app).dither);
     }
 
     /// `gxMaximize` registers latched (flags 3): a write is staged and moves nothing until the
