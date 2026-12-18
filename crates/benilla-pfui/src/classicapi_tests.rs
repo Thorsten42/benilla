@@ -126,6 +126,54 @@ fn a_region_reads_its_frames_effective_scale() {
         .unwrap();
 }
 
+/// A number no record ID or slot can hold (NaN, an infinity, a negative one, one past 32 bits)
+/// names nothing, as the DLL's cast of `lua_tonumber` reads a value that finds nothing: no call
+/// raises the host's conversion error or indexes a table by NaN.
+#[test]
+fn a_number_past_an_ids_range_names_nothing() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        local scene = CreateFrame("ModelScene", "OddScene")
+        local actor = scene:CreateActor()
+        local host = CreateFrame("Frame")
+        local text = host:CreateFontString()
+        local dress = CreateFrame("DressUpModel")
+        local calls = {
+          GetActionCooldown = function(n) return GetActionCooldown(n) end,
+          GetActionCount = function(n) return GetActionCount(n) end,
+          IsConsumableAction = function(n) return IsConsumableAction(n) end,
+          IsStackableAction = function(n) return IsStackableAction(n) end,
+          ShowTooltip = function(n) return C_ActionBar.IsMacroActionWithShowTooltip(n) end,
+          GetMacroSpell = function(n) return GetMacroSpell(n) end,
+          ContainerItem = function(n) return C_Container.GetContainerItemInfo(n, n) end,
+          IsPlayerSpell = function(n) return IsPlayerSpell(n) end,
+          AuraInstance = function(n) return C_UnitAuras.GetAuraDataByAuraInstanceID("player", n) end,
+          SetMaxLines = function(n) return text:SetMaxLines(n) end,
+          UndressSlot = function(n) return dress:UndressSlot(n) end,
+          ApplySpellVisualKit = function(n) return actor:ApplySpellVisualKit(n) end,
+          AddAuraVisual = function(n) return actor:AddAuraVisual(n) end,
+          GameObjectModel = function(n) return actor:SetModelByGameObjectDisplayID(n) end,
+          SetHeldItem = function(n) return actor:SetHeldItem(n, n) end,
+        }
+        if CancelPlayerAuraSpellId then
+          calls.CancelPlayerAuraSpellId = function(n) return CancelPlayerAuraSpellId(n) end
+          calls.GetPlayerAuraDuration = function(n) return GetPlayerAuraDuration(n) end
+        end
+        for name, call in pairs(calls) do
+          for _, n in ipairs({ 0/0, 1/0, -1/0, -1, 4294967297, 1e300 }) do
+            local ok, err = pcall(call, n)
+            err = tostring(err)
+            assert(ok or not (string.find(err, "error converting", 1, true)
+              or string.find(err, "index is NaN", 1, true)), name .. "(" .. tostring(n) .. "): " .. err)
+          end
+        end
+    "#,
+        )
+        .unwrap();
+}
+
 #[test]
 fn strsplit_splits_on_any_separator_character_and_caps_the_pieces() {
     let script = extended();

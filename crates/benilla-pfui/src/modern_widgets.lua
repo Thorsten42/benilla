@@ -746,7 +746,7 @@ end
 -- ellipsis fit reads; a non-number or one not above 0 is none, any other truncated.
 function fontstring:SetMaxLines(n)
   n = tonumber(n)
-  textEngine.setMaxLines(self, n and n > 0 and math.floor(n) or 0)
+  textEngine.setMaxLines(self, n and n > 0 and math.floor(math.min(n, 4294967295)) or 0)
 end
 function fontstring:GetMaxLines() return textEngine.maxLines(self) end
 -- `GetNumLines()`: 0 for no text, else the laid-out rows, cut at the line cap.
@@ -1570,6 +1570,7 @@ do
       local has, _, armor = host.pane_model(self)
       local r1 = nativeUndressSlot(self, slot)
       slot = tonumber(slot) and math.floor(tonumber(slot))
+      if slot ~= slot then slot = nil end
       if slot then slotsOf(self)[slot] = nil end
       if has and armor and (slot == 16 or slot == 17 or ARMOR[slot]) then steps(self, 1) end
       return r1
