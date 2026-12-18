@@ -3104,20 +3104,28 @@ fn every_lua_file_names_the_file_it_follows() {
 
 /// `COMPATIBILITY.md` lists every written deviation of the layer: each file that carries a
 /// `Deviation:` comment is named there (regenerate it with the plan's `tools/deviations.py`).
+/// In the layer's own folders every such comment counts; in the rest of the workspace, where the
+/// base's deviations from 1.12.1 live too, one that names the DLL, ClassicAPI or Nampower.
 #[test]
 fn compatibility_notes_name_every_deviation() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let notes = std::fs::read_to_string(crates.join("benilla-pfui/COMPATIBILITY.md")).unwrap();
     let mut missing = Vec::new();
-    let mut stack = vec![
+    let layer_dirs = [
         crates.join("benilla-pfui/src"),
         crates.join("benilla-ui/src/script/pfui_host"),
         crates.join("benilla-app/src/pfui"),
     ];
-    let mut files = vec![
+    let layer_files = [
         crates.join("benilla-ui/src/script/pfui_host.rs"),
         crates.join("benilla-app/src/pfui.rs"),
     ];
+    let mut stack: Vec<_> = std::fs::read_dir(&crates)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("src"))
+        .filter(|src| src.is_dir())
+        .collect();
+    let mut files = Vec::new();
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -3131,22 +3139,40 @@ fn compatibility_notes_name_every_deviation() {
             }
         }
     }
+    const MARKS: [&str; 4] = [
+        "// Deviation",
+        "//! Deviation",
+        "/// Deviation",
+        "-- Deviation",
+    ];
     for path in files {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if name.contains("test") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let deviates = text.lines().any(|line| {
-            let line = line.trim_start();
-            [
-                "// Deviation",
-                "//! Deviation",
-                "/// Deviation",
-                "-- Deviation",
-            ]
-            .iter()
-            .any(|p| line.starts_with(p))
+        let in_layer =
+            layer_files.contains(&path) || layer_dirs.iter().any(|dir| path.starts_with(dir));
+        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+        let deviates = lines.iter().enumerate().any(|(i, line)| {
+            let Some(mark) = MARKS.iter().find(|m| line.starts_with(**m)) else {
+                return false;
+            };
+            // The comment's paragraph: its line and the comment lines under it.
+            let prefix = mark.split(' ').next().unwrap();
+            let paragraph = lines[i..]
+                .iter()
+                .enumerate()
+                .take_while(|(k, l)| {
+                    *k == 0 || (l.starts_with(prefix) && !MARKS.iter().any(|m| l.starts_with(m)))
+                })
+                .map(|(_, l)| *l)
+                .collect::<Vec<_>>()
+                .join(" ");
+            in_layer
+                || ["DLL", "ClassicAPI", "Nampower"]
+                    .iter()
+                    .any(|n| paragraph.contains(n))
         });
         let rel = path
             .strip_prefix(&crates)
