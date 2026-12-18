@@ -63,9 +63,9 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
-// Deviation, opt-in (`WOW_DITHER=1`): a dither against banding, which the reference's 8-bit
-// framebuffer lacks. The hash is Bevy's `screen_space_dither`, copied here because Bevy applies
-// it only in the tonemapping pass that `Tonemapping::None` skips.
+// Deviation (the `skyDither` CVar, on by default): a dither against banding, which the
+// reference's 8-bit framebuffer lacks. The hash is Bevy's `screen_space_dither`, copied here
+// because Bevy applies it only in the tonemapping pass that `Tonemapping::None` skips.
 fn screen_space_dither(frag_coord: vec2<f32>) -> vec3<f32> {
     var dither = vec3<f32>(dot(vec2<f32>(171.0, 231.0), frag_coord)).xxx;
     dither = fract(dither.rgb / vec3<f32>(103.0, 71.0, 97.0));
