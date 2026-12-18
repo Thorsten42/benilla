@@ -970,8 +970,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "GetAuraDataByAuraInstanceID",
         lua.create_function(
-            |lua, (unit, id, buf): (String, Option<u32>, Option<Table>)| {
-                let aura = id.and_then(|id| by_instance(lua, &unit, id));
+            |lua, (unit, id, buf): (String, Option<f64>, Option<Table>)| {
+                // A number past the ID's 32 bits names no aura.
+                let aura = id
+                    .filter(|id| (0.0..=f64::from(u32::MAX)).contains(id))
+                    .and_then(|id| by_instance(lua, &unit, id as u32));
                 let Some(table) = data(lua, &unit, aura)? else {
                     return Ok(Value::Nil);
                 };
