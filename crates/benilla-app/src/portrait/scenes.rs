@@ -882,8 +882,8 @@ fn build_actor(
 /// A file actor: the file's batches, rig and emitters under the scene's light, as a glue scene's
 /// backdrop is built.
 ///
-/// Deviation: a file actor's texture transforms, colour tracks and global sequences stand still;
-/// its bones, batch alpha and emitters run.
+/// Deviation: a file actor's texture transforms, colour tracks and global sequences stand still,
+/// where the DLL's model runs them; its bones, batch alpha and emitters run.
 #[allow(clippy::too_many_arguments)]
 fn build_file(
     commands: &mut Commands,
