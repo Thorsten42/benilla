@@ -343,6 +343,20 @@ end
 for _, methods in ipairs(regions) do
   for name, func in pairs(region) do methods[name] = func end
 end
+-- `texture:GetScale()` / `GetEffectiveScale()` and the font string pair: a region carries no
+-- scale of its own, so 1, and its layout scale is its frame's effective scale. IsMouseOver and
+-- GetScaledRect read it.
+for _, methods in ipairs({texture, fontstring}) do
+  function methods:GetScale()
+    if type(self) ~= 'table' then return end
+    return 1
+  end
+  function methods:GetEffectiveScale()
+    if type(self) ~= 'table' then return end
+    local parent = self:GetParent()
+    return parent and parent.GetEffectiveScale and parent:GetEffectiveScale() or 1
+  end
+end
 
 -- Frames.
 -- The engine's loose flag reader (`0x6F1C10`, ClassicAPI's `ToFlag`): no argument is `default`,
