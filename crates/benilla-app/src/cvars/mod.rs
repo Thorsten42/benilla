@@ -916,6 +916,19 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         out.push(("WorldDetail", v.map(|c| (c.density - 1.0).to_string())));
         out.push(("frillDensity", v.map(|c| c.frill_density().to_string())));
     }
+    // tortoise: the environment distance's and the ground cover count's levers.
+    if set("WOW_ENV_DISTANCE") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("environmentDistance", v.map(|s| s.environment.to_string())));
+    }
+    if set("WOW_FOG_DISTANCE") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("fogDistance", v.map(|s| s.fog.to_string())));
+    }
+    if set("WOW_CLUTTER_BOOST") {
+        let v = world.get_resource::<benilla_world::clutter::ClutterConfig>();
+        out.push(("groundCoverDensity", v.map(|c| c.boost.to_string())));
+    }
     if crate::video::novsync_env() {
         let v = world.get_resource::<crate::video::VideoConfig>();
         out.push(("gxVSync", v.map(|c| flag(c.vsync))));
@@ -1619,6 +1632,14 @@ mod tests {
             d["frillDensity"],
             (d["WorldDetail"] + 1.0) * benilla_formats::FRILL_DENSITY as f32
         );
+        // tortoise: `ViewDistance::default()` reads `$WOW_ENV_DISTANCE`; the row is its env-less
+        // default.
+        assert_eq!(
+            d["environmentDistance"],
+            benilla_world::view::ViewDistance::ENVIRONMENT_DEFAULT
+        );
+        assert_eq!(d["groundCoverDensity"], 1.0);
+        assert_eq!(d["fogDistance"], 1.0);
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -1749,15 +1770,15 @@ mod tests {
             "elsewhere.example.org",
             "a known key with a bad value is consumed, and the resource keeps its truth",
         );
-        // Volume clamps at the knob to [0,1]; `farclip` refuses outside [177, 777] (`0x688d40`)
-        // and the old value stands.
+        // Volume clamps at the knob to [0,1]; `farclip` refuses outside its range (`0x688d40`;
+        // tortoise: the top is 1277) and the old value stands.
         apply(&mut app, "mastervolume", "7");
         assert_eq!(res::<SoundConfig>(&app).master, 1.0);
         apply(&mut app, "farclip", "400");
         assert_eq!(apply(&mut app, "farclip", "50"), SetOutcome::Vetoed);
         assert_eq!(res::<ViewDistance>(&app).farclip, 400.0);
         assert_eq!(res::<Cvars>(&app).get("farclip"), Some("400"));
-        assert_eq!(apply(&mut app, "farclip", "1000"), SetOutcome::Vetoed);
+        assert_eq!(apply(&mut app, "farclip", "1300"), SetOutcome::Vetoed);
         assert_eq!(res::<ViewDistance>(&app).farclip, 400.0);
         assert!(FARCLIP_RANGE.contains(&res::<ViewDistance>(&app).farclip));
         // `nearclip` clamps to the callback's `[0.01, 0.33]` (`0x688d90`).
@@ -1963,6 +1984,28 @@ mod tests {
         assert_eq!(res::<ClutterConfig>(&app).density, 1.0);
         apply(&mut app, "worlddetail", "7");
         assert_eq!(res::<ClutterConfig>(&app).density, 3.0);
+        // tortoise: the environment distance's multiplier, held to its range.
+        apply(&mut app, "environmentDistance", "3");
+        assert_eq!(res::<ViewDistance>(&app).environment, 3.0);
+        apply(&mut app, "environmentdistance", "0.2");
+        assert_eq!(res::<ViewDistance>(&app).environment, 1.0);
+        apply(&mut app, "environmentDistance", "9000");
+        assert_eq!(res::<ViewDistance>(&app).environment, 4.0);
+        // tortoise: the fog distance's multiplier, held to its range.
+        apply(&mut app, "fogDistance", "2.5");
+        assert_eq!(res::<ViewDistance>(&app).fog, 2.5);
+        apply(&mut app, "fogdistance", "0");
+        assert_eq!(res::<ViewDistance>(&app).fog, 1.0);
+        apply(&mut app, "fogDistance", "40");
+        assert_eq!(res::<ViewDistance>(&app).fog, 4.0);
+        // tortoise: the ground cover count's multiplier, held to its range, beside the level.
+        apply(&mut app, "groundCoverDensity", "2.5");
+        assert_eq!(res::<ClutterConfig>(&app).boost, 2.5);
+        assert_eq!(res::<ClutterConfig>(&app).scatter_scale(), 7.5);
+        apply(&mut app, "groundcoverdensity", "9");
+        assert_eq!(res::<ClutterConfig>(&app).boost, 4.0);
+        apply(&mut app, "groundCoverDensity", "0");
+        assert_eq!(res::<ClutterConfig>(&app).boost, 1.0);
         // `frillDensity` is the same field in cells per chunk, refused outside `[1, 256]`
         // (`0x688de0`); the stops round-trip through both spellings.
         apply(&mut app, "frillDensity", "48");
@@ -2197,8 +2240,8 @@ mod tests {
             ),
             ("baseMip 5", "BaseMip must be 0 or 1", "baseMip", "0"),
             (
-                "farclip 1000",
-                "FarClip must be in range 177.0 - 777.0.",
+                "farclip 1300",
+                "FarClip must be in range 177.0 - 1277.0.",
                 "farclip",
                 "350",
             ),
@@ -2909,6 +2952,8 @@ mod tests {
             .insert_resource(ViewDistance {
                 farclip: 350.0,
                 nearclip: benilla_world::view::NEARCLIP_DEFAULT,
+                environment: benilla_world::view::ViewDistance::ENVIRONMENT_DEFAULT,
+                fog: 1.0,
             })
             .insert_resource(MsaaSetting { samples: 1 })
             // Literal: `TexFilterSetting::default()` reads `$WOW_TRILINEAR`/`$WOW_ANISO`.
