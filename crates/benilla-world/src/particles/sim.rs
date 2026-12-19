@@ -241,6 +241,12 @@ impl SceneGates<'_, '_> {
                 .is_some_and(|h| fade.behind_horizon(h, camera_instance))
     }
 
+    /// tortoise: the environment multiplier on the fade bands, for
+    /// [`EmitterFade::in_draw_set`] and [`EmitterFade::distance_alpha`].
+    pub(crate) fn environment(&self) -> f32 {
+        self.view.environment
+    }
+
     /// The room term: does the emitter's live placement admit its room?
     pub(crate) fn room_admits(&self, fade: &EmitterFade) -> bool {
         fade.room_admitted(
@@ -471,6 +477,7 @@ pub(super) fn simulate_particles(
     let cam_fwd = Vec3::from(cam_tf.forward());
     // Built once per walk, the same values the model visibility gate uses.
     let (farclip, exterior_gate, camera_instance) = gates.scene(Some((&*cam_tf, &*projection)));
+    let env = gates.environment();
     let dump_frame = dumps.depth_frame(time.elapsed_secs());
     let emit_dump = dumps.emit.due(time.elapsed_secs());
 
@@ -532,6 +539,7 @@ pub(super) fn simulate_particles(
                 cam_pos,
                 cam_fwd,
                 farclip,
+                gates.environment(),
                 // Lateral planes only: the depth bound is the farclip term.
                 frustum.intersects_sphere(
                     &CullSphere {
@@ -710,7 +718,8 @@ pub(super) fn simulate_particles(
         *alpha = cloud_alpha(
             *alpha,
             alpha_src.map(|e| owner_mul.alpha(e)),
-            fade.as_ref().map_or(1.0, |f| f.distance_alpha(cam_pos)),
+            fade.as_ref()
+                .map_or(1.0, |f| f.distance_alpha(cam_pos, env)),
         );
         // The model's live translation, or the last known while the pool drains.
         match *anchor {

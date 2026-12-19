@@ -580,6 +580,7 @@ fn gate_doodad_anim(
                     cam_tf.translation(),
                     Vec3::from(cam_tf.forward()),
                     farclip,
+                    scene.environment(),
                     in_frustum(frustum, fade),
                     scene.exterior_admits(fade, &exterior_gate, camera_instance),
                     scene.room_admits(fade),
