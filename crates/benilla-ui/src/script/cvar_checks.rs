@@ -243,10 +243,12 @@ pub fn check_refresh(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVe
 /// (`0x869a94`). As in `texLodBias`'s, the lower test reads the parse as is and the upper one the
 /// float it was stored to (`0x688d4c`, `0x688d5c`), and a NaN passes both, unordered
 /// (`0x688d57`, `0x688d67`). Neither bound clamps.
+///
+/// Deviation (tortoise): the upper bound is 1277, the 3.3.5 client's, and the message names it.
 pub fn check_farclip(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVerdict {
     let v = s_str_to_float(value);
-    if v < 177.0 || v as f32 > 777.0 {
-        CvarVerdict::refuse("FarClip must be in range 177.0 - 777.0.")
+    if v < 177.0 || v as f32 > 1277.0 {
+        CvarVerdict::refuse("FarClip must be in range 177.0 - 1277.0.")
     } else {
         CvarVerdict::accept()
     }
@@ -825,17 +827,17 @@ mod tests {
 
     #[test]
     fn farclip_and_frill_density_refuse_without_clamping() {
-        for ok in ["177", "350", "777", "777.00001", "abc177"] {
+        for ok in ["177", "350", "777", "1277", "1277.00001", "abc177"] {
             let v = check_farclip(ok, "350", &no_rows);
             assert_eq!(v.accept, ok != "abc177", "{ok}");
         }
         // `SStrToFloat`'s 0 * inf is NaN, which neither of the callback's compares refuses.
         assert!(s_str_to_float("0e5000").is_nan());
         assert!(check_farclip("0e5000", "350", &no_rows).accept);
-        for bad in ["176.9", "1000", "-5", "0"] {
+        for bad in ["176.9", "1300", "-5", "0"] {
             assert_eq!(
                 check_farclip(bad, "350", &no_rows),
-                CvarVerdict::refuse("FarClip must be in range 177.0 - 777.0."),
+                CvarVerdict::refuse("FarClip must be in range 177.0 - 1277.0."),
                 "{bad}"
             );
         }
