@@ -128,6 +128,10 @@ pub(crate) struct Model {
     /// inclusive range ([`super::cvars::clamp_extension_cvar`]).
     #[cfg(feature = "pfui")]
     pub(crate) cvar_clamps: HashMap<String, (i64, i64)>,
+    /// The extension CVars whose change callback writes their value into others, by lower-cased
+    /// name ([`super::cvars::cascade_extension_cvar`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_cascades: HashMap<String, Vec<String>>,
     /// The frames whose turn in the update walk steps animation groups
     /// ([`super::pfui_host::anim_steps`]).
     #[cfg(feature = "pfui")]
@@ -1415,6 +1419,8 @@ impl Model {
             event_signals: 0,
             #[cfg(feature = "pfui")]
             cvar_clamps: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cvar_cascades: HashMap::new(),
             #[cfg(feature = "pfui")]
             anim_frames: HashSet::new(),
             #[cfg(feature = "pfui")]

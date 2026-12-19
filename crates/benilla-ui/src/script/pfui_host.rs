@@ -107,6 +107,7 @@ pub mod spell_description;
 pub mod spell_effective;
 pub mod spell_icons;
 pub mod spell_state;
+pub mod tab;
 mod talent_preview;
 pub mod target_item;
 pub mod text_metrics;
@@ -944,6 +945,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     unit_readers::install(lua)?;
     pvp_flag::install(lua)?;
     nearest::install(lua)?;
+    // Over the stock `TargetNearest*` and the three `nearest` adds.
+    tab::install(lua)?;
     sounds::install(lua)?;
     player_status::install(lua)?;
     self_resurrect::install(lua)?;

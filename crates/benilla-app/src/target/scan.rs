@@ -1557,6 +1557,16 @@ pub(super) fn owed_select(
 ) {
     let select = match owed {
         OwedSelect::Acquire(unit, why) => {
+            // ClassicAPI's `TargetEnemyAttacker` takes both acquires over (`AutoTarget.cpp`).
+            #[cfg(feature = "pfui")]
+            if let Some(guid) = vm.own().layer_acquire(unit, why) {
+                use benilla_ui::script::pfui_host::soft_targets;
+                let taken = vm
+                    .run(|script| script.and_then(|s| soft_targets::enemy_attacker(s.lua(), guid)));
+                if taken.is_some() {
+                    return;
+                }
+            }
             let mut c = vm.own();
             let Some(my_guid) = c.self_player.single().ok().map(|(_, g)| g.0) else {
                 return;
@@ -1598,6 +1608,28 @@ pub(super) struct AcquireSelect<'w, 's> {
 }
 
 impl AcquireSelect<'_, '_> {
+    /// The unit ClassicAPI's `AutoTarget.cpp` would hand `Reason::Set`, before any selection test:
+    /// any attacker, and a caster that is alive and cannot assist the player.
+    #[cfg(feature = "pfui")]
+    fn layer_acquire(&self, unit: Entity, why: Acquire) -> Option<u64> {
+        let guid = self.guids.get(unit).ok()?.0;
+        if matches!(why, Acquire::Caster) {
+            let alive = self
+                .stores
+                .get(unit)
+                .is_ok_and(|s| s.0.unit_health().is_some_and(|h| h >= 1));
+            let rel = self.relations.get();
+            let assists = match (self.relations.unit(guid), self.relations.me()) {
+                (Some(caster), Some(player)) => rel.can_assist(&caster, &player),
+                _ => return None,
+            };
+            if !alive || assists {
+                return None;
+            }
+        }
+        Some(guid)
+    }
+
     /// One ask's select of `unit`, owing what follows its signals, or `None` when it selects
     /// nothing.
     fn select(
