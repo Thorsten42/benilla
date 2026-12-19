@@ -52,6 +52,35 @@ pub fn doodad_fade_alpha(radius: f32, horiz_dist: f32) -> f32 {
     (1.0 - (d - start) / range).clamp(0.0, 1.0)
 }
 
+/// tortoise: [`doodad_fade_alpha`] under `scale`, the `environmentDistance` multiplier
+/// ([`crate::view::ViewDistance::environment`]): a band's far end moves out by `scale` and the
+/// band keeps the reference's width, so `[start, start + range]` becomes
+/// `[(start + range) · scale − range, (start + range) · scale]`. At 1 it is the reference's curve.
+///
+/// The width is kept because a doodad inside its band draws blended and leaves the retained
+/// static pass ([`crate::static_gx`]): a band `scale` times as wide holds `scale` times as many of
+/// them, for a ramp nobody sees at that distance. Below 1 a band cannot keep its width inside its
+/// own far end, so there the curve is the reference's read at `d / scale`.
+pub fn scaled_fade_alpha(scale: f32, radius: f32, horiz_dist: f32) -> f32 {
+    if scale == 1.0 {
+        return doodad_fade_alpha(radius, horiz_dist);
+    }
+    if scale < 1.0 {
+        return doodad_fade_alpha(radius, radius + (horiz_dist - radius) / scale);
+    }
+    if radius > NEVER_FADE_RADIUS {
+        return 1.0;
+    }
+    let (_, start, range) = BUCKETS
+        .iter()
+        .copied()
+        .find(|(max_r, _, _)| radius <= *max_r)
+        // Unreached: the last row's bound is `NEVER_FADE_RADIUS`.
+        .unwrap_or((NEVER_FADE_RADIUS, 150.0, 50.0));
+    let end = (start + range) * scale;
+    ((end - (horiz_dist - radius)) / range).clamp(0.0, 1.0)
+}
+
 /// The `(near, far)` centre distances between which [`doodad_fade_alpha`] feathers, from the same
 /// `BUCKETS` rows, so the retained static pass that rings its cells on them cannot disagree.
 pub fn fade_band(radius: f32) -> Option<(f32, f32)> {
@@ -939,6 +968,43 @@ mod chain_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// tortoise: the environment multiplier moves a band's far end out and keeps its width.
+    #[test]
+    fn the_scaled_fade_moves_each_band_out_at_its_own_width() {
+        // At 1 it is the reference's curve.
+        for d in [30.0, 45.4, 49.0, 60.0] {
+            assert_eq!(scaled_fade_alpha(1.0, 0.4, d), doodad_fade_alpha(0.4, d));
+        }
+        // A candle (radius 0.4): 40 to 50 yd past its radius, 90 to 100 at twice the distance.
+        assert_eq!(scaled_fade_alpha(2.0, 0.4, 80.4), 1.0);
+        assert_eq!(scaled_fade_alpha(2.0, 0.4, 90.4), 1.0);
+        assert!((scaled_fade_alpha(2.0, 0.4, 95.4) - 0.5).abs() < 1e-5);
+        assert_eq!(scaled_fade_alpha(2.0, 0.4, 100.4), 0.0);
+        // A fence (radius 5): 150 to 200 yd, 750 to 800 at four times the distance.
+        assert_eq!(scaled_fade_alpha(4.0, 5.0, 755.0), 1.0);
+        assert!((scaled_fade_alpha(4.0, 5.0, 780.0) - 0.5).abs() < 1e-5);
+        assert_eq!(scaled_fade_alpha(4.0, 5.0, 805.0), 0.0);
+        // A tree never fades at any multiplier.
+        assert_eq!(scaled_fade_alpha(4.0, NEVER_FADE_RADIUS + 1.0, 5000.0), 1.0);
+    }
+
+    /// The retained static pass bounds a cell's bands from the safe side with the band
+    /// `[start · scale, (start + range) · scale]` ([`crate::static_gx`]'s ring test): no doodad
+    /// fades nearer than that band's start, and none is drawn past its end.
+    #[test]
+    fn the_scaled_band_lies_inside_the_stretched_one() {
+        for &(max_r, start, range) in &BUCKETS {
+            let r = max_r;
+            for scale in [1.25, 2.0, 3.0, 4.0] {
+                assert_eq!(scaled_fade_alpha(scale, r, r + start * scale), 1.0);
+                let past = r + (start + range) * scale + 0.01;
+                assert_eq!(scaled_fade_alpha(scale, r, past), 0.0);
+                let inside = r + (start + range) * scale - range * 0.5;
+                assert!((scaled_fade_alpha(scale, r, inside) - 0.5).abs() < 1e-4);
+            }
+        }
+    }
 
     /// A weapon glow is two links from its wearer: glow, item, wearer.
     #[test]
