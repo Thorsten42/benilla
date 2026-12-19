@@ -2042,9 +2042,16 @@ pub(crate) fn drive_glue_mgr(
         let in_world = state.is_some_and(|s| *s.get() == crate::client_state::ClientState::InWorld);
         let glue_up = script.is_some() && !in_world;
 
-        // A refused character login, ahead of the glue build it comes back to (`0x5aad70`).
+        // A refused character login, ahead of the glue build it comes back to (`0x5aad70`); suppressed
+        // when the first fast-path refusal is queued for its automatic retry.
         for msg in news.login_refusals.read() {
-            shared.get_mut().on_char_login_failed(msg.result);
+            if !asks
+                .roster
+                .as_deref()
+                .is_some_and(crate::glue_session::roster::Roster::retry_pending)
+            {
+                shared.get_mut().on_char_login_failed(msg.result);
+            }
         }
 
         // A glue VM the glue build did not seat ([`seat_glue_build`]) is seated here.
