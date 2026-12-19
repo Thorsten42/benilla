@@ -898,6 +898,11 @@ pub(super) fn commit_owing(
         return Default::default();
     }
     if selection.guid == Some(guid) {
+        // ClassicAPI raises a loose target's reason at a select of the target itself.
+        #[cfg(feature = "pfui")]
+        if let Some(reselects) = &seam.reselects {
+            reselects.count();
+        }
         return Default::default(); // the setter's dedup
     }
     let old = selection.guid;

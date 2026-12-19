@@ -927,7 +927,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     override_bindings::install(lua)?;
     binding_commands::install(lua)?;
     area_loot::install(lua)?;
-    soft_targets::install(lua);
+    soft_targets::install(lua)?;
     line_of_sight::install(lua)?;
     dressup_slots::install(lua)?;
     model_display::install(lua)?;

@@ -73,6 +73,11 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
         "Nampower's queue releases its casts at frame time, on the client's tick, not inside \
          a packet"),
     #[cfg(feature = "pfui")]
+    ("::pfui::soft_target::feed", &["pfui::soft_target::Reselects"],
+        "ClassicAPI's soft-target driver (`target/SoftUnit.cpp`) runs in its world tick, in the \
+         frame pass after the packets; the count is the setter's own, which the driver only \
+         compares with the frame before's"),
+    #[cfg(feature = "pfui")]
     ("::pfui::area_loot::feed", &["ui_loot::LootLatch"],
         "ClassicAPI's loot requests and corpse walk (`loot/Request.cpp`, `Scan.cpp`) send and \
          hold the loot target in its world tick, drained at the UI render root's tail \
