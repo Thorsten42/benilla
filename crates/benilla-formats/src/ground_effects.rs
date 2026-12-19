@@ -166,6 +166,10 @@ pub const FRILL_DENSITY: u32 = 16;
 /// `0x2000` instances). The scatter's clamp and `benilla-world`'s `set_frill_density` share it.
 pub const FRILL_DENSITY_MAX: u32 = 256;
 
+/// tortoise: the top of the `groundCoverDensity` multiplier, which scales the cells visited past the
+/// reference's range; the scatter's clamp is [`FRILL_DENSITY_MAX`] times this.
+pub const GROUND_COVER_DENSITY_MAX: u32 = 4;
+
 /// Scatter ground clutter over one terrain chunk, a port of the reference's
 /// `CMapChunk::CreateDetailDoodads` (`0x6bfc10`): one RNG stream per chunk, seeded by the global
 /// chunk coords `(globalChunkY << 16) | globalChunkX`; pass 1 picks `frillDensity` cells
@@ -183,7 +187,7 @@ pub fn scatter_ground_doodads(
         return Vec::new();
     }
     let frill = ((FRILL_DENSITY as f32 * density_scale).round() as i64)
-        .clamp(0, i64::from(FRILL_DENSITY_MAX)) as u32;
+        .clamp(0, i64::from(FRILL_DENSITY_MAX * GROUND_COVER_DENSITY_MAX)) as u32;
     if frill == 0 {
         return Vec::new();
     }

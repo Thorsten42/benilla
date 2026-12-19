@@ -71,12 +71,35 @@ pub struct ViewDistance {
     pub farclip: f32,
     /// The camera near plane in yards, the `nearclip` CVar ([`stamp_near_clip`]).
     pub nearclip: f32,
+    /// tortoise: the `environmentDistance` CVar, a multiplier in [`ENVIRONMENT_DISTANCE_RANGE`] on
+    /// the distances the reference hardcodes for small things: the ground clutter's 70 yd horizon
+    /// (`crate::clutter`) and the size-banded doodad fade (`crate::model_fade`). 1 is the
+    /// reference; `farclip` still bounds everything.
+    pub environment: f32,
+    /// tortoise: the `fogDistance` CVar, a multiplier in [`FOG_DISTANCE_RANGE`] on the zone's fog
+    /// end before the far clip caps it (`crate::lighting`); 1 is the reference.
+    pub fog: f32,
 }
+
+/// tortoise: the settable range of [`ViewDistance::environment`], from the reference's distances
+/// to four times them.
+const ENVIRONMENT_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=4.0;
 
 /// The settable range of [`ViewDistance::farclip`]: the range the reference's `farclip` callback
 /// `0x688d40` accepts, `[0x81021c]` = 177 to `[0x80fed8]` = 777, refusing anything else; shared by
 /// the CVar apply, the options row and `$WOW_FARCLIP`, which clamps to it.
-pub const FARCLIP_RANGE: std::ops::RangeInclusive<f32> = 177.0..=777.0;
+///
+/// Deviation (tortoise): the top is 1277, the 3.3.5 client's, where the reference refuses
+/// anything above [`FARCLIP_CLASSIC_MAX`]; the residency window and the wall follow it as they
+/// follow any `farclip`.
+pub const FARCLIP_RANGE: std::ops::RangeInclusive<f32> = 177.0..=1277.0;
+
+/// The top of the reference's own `farclip` range, `[0x80fed8]` = 777.
+pub const FARCLIP_CLASSIC_MAX: f32 = 777.0;
+
+/// tortoise: the settable range of [`ViewDistance::fog`], from the zone's own fog distance to
+/// four times it.
+const FOG_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=4.0;
 
 /// The settable range of [`ViewDistance::nearclip`]: the bounds in the reference's `nearclip`
 /// change callback `0x688d90`, `[0x8029d0]` = 0.01 and `[0x808300]` = 0.33.
@@ -246,6 +269,23 @@ impl Plugin for MsaaSupportPlugin {
 pub const CAM_FAR: f32 = 3000.0;
 
 impl ViewDistance {
+    /// tortoise: the `environmentDistance` multiplier a fresh install starts at.
+    pub const ENVIRONMENT_DEFAULT: f32 = 2.0;
+
+    /// tortoise: set the environment multiplier from an `environmentDistance` write, clamped to
+    /// its range.
+    pub fn set_environment(&mut self, v: f32) {
+        self.environment = v.clamp(
+            *ENVIRONMENT_DISTANCE_RANGE.start(),
+            *ENVIRONMENT_DISTANCE_RANGE.end(),
+        );
+    }
+
+    /// tortoise: set the fog multiplier from a `fogDistance` write, clamped to its range.
+    pub fn set_fog(&mut self, v: f32) {
+        self.fog = v.clamp(*FOG_DISTANCE_RANGE.start(), *FOG_DISTANCE_RANGE.end());
+    }
+
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -262,9 +302,29 @@ impl Default for ViewDistance {
             .map_or(350.0, |v| {
                 v.clamp(*FARCLIP_RANGE.start(), *FARCLIP_RANGE.end())
             });
+        // Deviation (tortoise, the `environmentDistance` CVar): 2 where the reference's
+        // distances are 1, so ground cover and small doodads end twice as far from the camera.
+        // `$WOW_ENV_DISTANCE` overrides it for the session.
+        let environment = std::env::var("WOW_ENV_DISTANCE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map_or(Self::ENVIRONMENT_DEFAULT, |v| {
+                v.clamp(
+                    *ENVIRONMENT_DISTANCE_RANGE.start(),
+                    *ENVIRONMENT_DISTANCE_RANGE.end(),
+                )
+            });
         Self {
             farclip,
             nearclip: NEARCLIP_DEFAULT,
+            environment,
+            // `$WOW_FOG_DISTANCE` overrides the reference's 1 for the session.
+            fog: std::env::var("WOW_FOG_DISTANCE")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(1.0, |v| {
+                    v.clamp(*FOG_DISTANCE_RANGE.start(), *FOG_DISTANCE_RANGE.end())
+                }),
         }
     }
 }
@@ -491,6 +551,8 @@ mod tests {
         app.insert_resource(ViewDistance {
             farclip: 350.0,
             nearclip: 0.3,
+            environment: 1.0,
+            fog: 1.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
