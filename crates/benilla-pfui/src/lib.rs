@@ -1012,6 +1012,20 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     let cursor_pass: mlua::Function = lua
         .named_registry_value::<mlua::Table>(baselib::SHARED)?
         .get("cursor_pass")?;
+    // ClassicAPI's soft-target icons, on the places the host left for this pass.
+    let icon_pass: mlua::Function = lua
+        .load(include_str!("soft_target_icons.lua"))
+        .set_name("@benilla-pfui/soft_target_icons.lua")
+        .call(lua.create_function(|lua, role: usize| {
+            benilla_ui::script::pfui_host::soft_targets::icon_place(lua, role)
+        })?)?;
+    // ClassicAPI's soft-target tooltip, on the sources the host keeps.
+    let tooltip_pass: mlua::Function = lua
+        .load(include_str!("soft_target_tooltip.lua"))
+        .set_name("@benilla-pfui/soft_target_tooltip.lua")
+        .call(benilla_ui::script::pfui_host::soft_targets::tooltip_bridge(
+            lua,
+        )?)?;
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::TIMER_PASS,
         lua.create_function(move |lua, ()| {
@@ -1031,7 +1045,15 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::input_events::frame(lua);
             // The sounds an addon started that ended, `SOUNDKIT_FINISHED`.
             benilla_ui::script::pfui_host::sounds::frame(lua);
-            cursor.and(tiles).and(durations).and(timers)
+            // The soft-target icons, last, as the DLL's frame tick runs at the render's tail.
+            let icons = icon_pass.call::<()>(());
+            let tooltip = tooltip_pass.call::<()>(());
+            cursor
+                .and(tiles)
+                .and(durations)
+                .and(timers)
+                .and(icons)
+                .and(tooltip)
         })?,
     )?;
     swing_range::install(lua)?;

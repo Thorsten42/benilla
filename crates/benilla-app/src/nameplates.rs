@@ -279,6 +279,11 @@ impl NamePaint {
     }
 }
 
+/// Units besides the selection that take the target's leg of the show gate: ClassicAPI's soft
+/// targets (`target/SoftTargetName.cpp`), written by its layer; empty in a plain build.
+#[derive(Resource, Default)]
+pub(crate) struct SoftNamed(pub(crate) Vec<Entity>);
+
 /// Materials per colour, meshes per line stack and the live plate per unit. The meshes bake glyph
 /// UVs, so they die when the glyph sheet resets; the sheet's texture handle never changes.
 #[derive(Resource, Default)]
@@ -486,6 +491,7 @@ pub(crate) fn drive_nameplates(
         Res<NameLineStrings>,
         // The active player, whose own flagged creations stay selectable (`IsSelectable`).
         Res<crate::net::SelfGuid>,
+        Res<SoftNamed>,
     ),
     names: Res<NameCache>,
     // The guild cache, the a5 line's text; a miss sends `CMSG_GUILD_QUERY` through a shared read.
@@ -507,8 +513,18 @@ pub(crate) fn drive_nameplates(
         Query<(), With<crate::entities::mount::MountChild>>,
     ),
 ) {
-    let (unit_font, selection, flash, rig, vplates, bubbles, name_cfg, pvp_strings, self_guid) =
-        gates;
+    let (
+        unit_font,
+        selection,
+        flash,
+        rig,
+        vplates,
+        bubbles,
+        name_cfg,
+        pvp_strings,
+        self_guid,
+        soft_named,
+    ) = gates;
     let (Ok(cam_tf), Some(atlas)) = (camera.single(), atlas.as_mut()) else {
         return;
     };
@@ -578,7 +594,7 @@ pub(crate) fn drive_nameplates(
                     .as_deref()
                     .map_or(1.0, crate::player::CameraControl::self_fade)
                     <= 0.0,
-                targeted: selection.target == Some(entity),
+                targeted: selection.target == Some(entity) || soft_named.0.contains(&entity),
                 dead_creature: net.kind == EntityKind::Unit
                     && store.is_some_and(|s| s.0.unit_is_dead()),
                 kind: net.kind,
@@ -832,6 +848,7 @@ impl Plugin for NameplatesPlugin {
         ))
         .init_resource::<Nameplates>()
         .init_resource::<NameConfig>()
+        .init_resource::<SoftNamed>()
         .init_resource::<NameLineStrings>()
         .init_resource::<UnitNameFont>()
         // After targeting, V-key plates and chat bubbles: the gate reads their verdicts. After the
