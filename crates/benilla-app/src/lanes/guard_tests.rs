@@ -57,6 +57,10 @@ pub(super) const HOST_HELD_UNREAD: &[&str] = &[
     // reader runs on its own lane at the settling's stamp, inside the packet that settled it
     // (`0x5afaca`, `0x5afd19`), the bindings', the layout's, the macros' and the chat setup's.
     "::account_data::AccountData",
+    // Quiet: ClassicAPI's count of selects the setter's dedup dropped; the soft-target driver
+    // compares it with the frame before's and raises the target's reason, and no getter reads it.
+    #[cfg(feature = "pfui")]
+    "::pfui::soft_target::Reselects",
     // Quiet: StartAttack reads the stop word in its call (`0x5eccda`), the attack stop's handler
     // clears it (`0x624e6b`), and no feed reads it.
     "::creature_anim::AttackStopInFlight",
@@ -517,6 +521,10 @@ pub(super) const FILLED_THROUGH_A_READ: &[(&str, Fill)] = &[
     // turn-in handlers fill through `&self` (`quest/Completed.cpp`).
     #[cfg(feature = "pfui")]
     ("::pfui::SessionState", Fill::State),
+    // ClassicAPI's count of selects the setter's dedup dropped, which every selection writer
+    // counts through `&self` and the soft-target feed reads (`target/Reason.cpp`).
+    #[cfg(feature = "pfui")]
+    ("::pfui::soft_target::Reselects", Fill::State),
     // The account-data sections, which the download's handler stores through `&self`.
     ("::account_data::AccountData", Fill::State),
     // The far-sight machine the update handler starts and ends (`0x5de0d0`, `0x5fbb1a`,
