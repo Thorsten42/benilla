@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use super::roster::{apply_roster_policy, Roster};
+use super::roster::{apply_roster_policy, Roster, ENV_RETRY_AFTER};
 use crate::client_state::ClientState;
 use crate::net::{CharacterLoginFailedMessage, EnteredWorldMessage, LoggedOutMessage};
 
@@ -40,6 +40,7 @@ fn back_on_logout(
 ) {
     if msgs.read().next().is_some() {
         roster.pending_pick = None;
+        roster.spend_env_retry();
         next.set(ClientState::CharSelect);
     }
 }
@@ -96,11 +97,21 @@ fn back_on_login_refused(
     mut roster: ResMut<Roster>,
     mut next: ResMut<NextState<ClientState>>,
 ) {
-    if msgs.read().last().is_none() {
+    let Some(msg) = msgs.read().last().copied() else {
         return;
-    }
-    roster.pending_pick = None;
+    };
+    let refused = roster.pending_pick.take();
     next.set(ClientState::CharSelect);
+    if roster
+        .retry_refused(refused, std::time::Instant::now())
+        .is_some()
+    {
+        warn!(
+            "char select: login refused (result {:#04x}) — the WOW_CHAR pick is entered again once, in {} s",
+            msg.result,
+            ENV_RETRY_AFTER.as_secs()
+        );
+    }
 }
 
 #[cfg(test)]
