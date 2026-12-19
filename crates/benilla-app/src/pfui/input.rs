@@ -67,11 +67,18 @@ fn cursor_point(
     script: Option<NonSend<UiScript>>,
 ) {
     let Some(script) = script else { return };
-    let point = pick
+    let pick = pick.as_deref();
+    let hit = pick
         .and_then(|pick| pick.point)
-        .filter(|point| point.is_finite())
-        .map(benilla_assets::coords::bevy_to_wow);
-    benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(script.lua(), point);
+        .filter(|point| point.is_finite());
+    // The ray's origin: the trace puts the hit at `origin + ray·distance`.
+    let near = pick.and_then(|pick| Some(hit? - *pick.ray? * pick.distance));
+    benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(
+        script.lua(),
+        hit.map(benilla_assets::coords::bevy_to_wow),
+        near.filter(|near| near.is_finite())
+            .map(benilla_assets::coords::bevy_to_wow),
+    );
 }
 
 /// A press or release, named as the UI's handlers get it, before the frame under the cursor gets
