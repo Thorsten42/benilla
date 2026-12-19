@@ -1590,6 +1590,103 @@ fn the_ui_scale_slider_defers_to_the_apply_button() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// tortoise: Environment Distance, our own row: a percentage of the reference's distances,
+/// deferred to Apply because a write rebuilds the built ground cover.
+#[test]
+fn the_environment_distance_row_reads_a_percentage_and_defers_to_apply() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = audio_harness();
+    s.set_cvar_host("environmentDistance", "2");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
+        .unwrap();
+    let row = "BenillaOptionsFrameContainerBodyGraphicsRowEnvironmentDistance";
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}Label:GetText()"))
+            .unwrap(),
+        "Environment Distance"
+    );
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}ControlValue:GetText()"))
+            .unwrap(),
+        "200%"
+    );
+    assert!(s
+        .eval::<bool>(&format!(
+            "local lo, hi = {row}ControlSlider:GetMinMaxValues() return lo == 1 and hi == 4"
+        ))
+        .unwrap());
+    let _ = s.take_cvar_changes();
+    s.run(&format!("{row}ControlSlider:SetValue(3)")).unwrap();
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}ControlValue:GetText()"))
+            .unwrap(),
+        "300%"
+    );
+    assert!(
+        s.take_cvar_changes().is_empty(),
+        "a deferred row must not write the CVar on the move"
+    );
+    s.run("BenillaOptionsFrameApplyButton:Click()").unwrap();
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("environmentDistance".to_string(), "3".to_string())]
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// tortoise: Terrain Distance runs past 1.12's 777 to 1277 and names 777 as the original's top;
+/// Fog Distance and the two environment rows name their 100% as the original's value.
+#[test]
+fn the_extended_rows_name_the_original_values() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = audio_harness();
+    s.set_cvar_host("farclip", "777");
+    s.set_cvar_host("fogDistance", "1");
+    s.set_cvar_host("environmentDistance", "1");
+    s.set_cvar_host("groundCoverDensity", "2");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
+        .unwrap();
+    let body = "BenillaOptionsFrameContainerBodyGraphics";
+    let text = |s: &UiScript, row: &str| {
+        s.eval::<String>(&format!("return {body}{row}ControlValue:GetText()"))
+            .unwrap()
+    };
+    assert_eq!(text(&s, "RowFarclip"), "777 (Classic max)");
+    assert_eq!(text(&s, "RowFogDistance"), "100% (Classic)");
+    assert_eq!(text(&s, "RowEnvironmentDistance"), "100% (Classic)");
+    assert_eq!(text(&s, "RowGroundCoverDensity"), "200%");
+    assert!(s
+        .eval::<bool>(&format!(
+            "local lo, hi = {body}RowFarclipControlSlider:GetMinMaxValues() \
+             return lo == 177 and hi == 1277"
+        ))
+        .unwrap());
+    let _ = s.take_cvar_changes();
+    // Terrain Distance is a live row; the top of the groove is the 3.3.5 client's.
+    s.run(&format!("{body}RowFarclipControlSlider:SetValue(1277)"))
+        .unwrap();
+    assert_eq!(text(&s, "RowFarclip"), "1277");
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("farclip".to_string(), "1277".to_string())]
+    );
+    // Fog Distance is deferred, as a move re-fogs the whole view.
+    s.run(&format!("{body}RowFogDistanceControlSlider:SetValue(2.5)"))
+        .unwrap();
+    assert_eq!(text(&s, "RowFogDistance"), "250%");
+    assert!(s.take_cvar_changes().is_empty());
+    s.run("BenillaOptionsFrameApplyButton:Click()").unwrap();
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("fogDistance".to_string(), "2.5".to_string())]
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// Render Scale, benilla's own row: a percentage readout, deferred to Apply because a live write
 /// would rebuild the world render target on every drag tick.
 #[test]
@@ -2459,10 +2556,10 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             untipped.push(row.to_string());
             continue;
         }
-        // Eight rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
-        // Render Scale, the upscaler's two, Frame Generation, HD Patches and Enable Sound in
-        // Background have no 1.12 setting, Display Mode's string describes a checkbox, and
-        // `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
+        // Eleven rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
+        // Render Scale, the upscaler's two, Frame Generation, HD Patches, the three distance
+        // rows and Enable Sound in Background have no 1.12 setting, Display Mode's string
+        // describes a checkbox, and `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
         const BENILLA_OWNED: &[(&str, &str)] = &[
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             ("BENILLA_TOOLTIP_UPSCALER", "GraphicsRowUpscaler"),
@@ -2472,6 +2569,15 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "GraphicsRowFrameGeneration",
             ),
             ("BENILLA_TOOLTIP_HD_PATCHES", "GraphicsRowHdPatches"),
+            ("BENILLA_TOOLTIP_FOG_DISTANCE", "GraphicsRowFogDistance"),
+            (
+                "BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE",
+                "GraphicsRowEnvironmentDistance",
+            ),
+            (
+                "BENILLA_TOOLTIP_GROUND_COVER_DENSITY",
+                "GraphicsRowGroundCoverDensity",
+            ),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             (
                 "BENILLA_TOOLTIP_BACKGROUND_SOUND",
@@ -2501,9 +2607,10 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 87 rows less the three untipped below; seven of the 84 carry a `BENILLA_` key, and a dropdown
-    // row is checked on the key it wears at rest.
-    assert_eq!(checked, 84, "every tipped row carries a live key");
+    // 91 rows less the three untipped below; eleven of the 88 carry a `BENILLA_` key (four of them
+    // tortoise's: HD Patches, Fog Distance, Environment Distance, Ground Cover Density), and a
+    // dropdown row is checked on the key it wears at rest.
+    assert_eq!(checked, 88, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2599,8 +2706,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 84 the key census counts.
-    assert_eq!(raised, 84, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 88 the key census counts.
+    assert_eq!(raised, 88, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
