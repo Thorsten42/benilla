@@ -329,7 +329,10 @@ pub use cvar_checks::{
 };
 pub use cvars::small_cull_text;
 #[cfg(feature = "pfui")]
-pub use cvars::{clamp_extension_cvar, cvar_read_only, cvar_text, register_extension_cvar};
+pub use cvars::{
+    cascade_extension_cvar, clamp_extension_cvar, cvar_read_only, cvar_text,
+    register_extension_cvar,
+};
 pub use cvars::{
     CvarWrite, MultisampleFormat, MultisampleFormatsQuery, ScreenModes, ScreenModesQuery,
     ScreenResolution, SeededCvar, VideoCaps, CVAR_FRILL_DENSITY, CVAR_GAMMA, CVAR_SMALL_CULL,

@@ -144,9 +144,12 @@ pub(crate) struct Candidate {
     /// `UNIT_FIELD_BOUNDINGRADIUS`, 0 for a game object.
     pub(crate) reach: f32,
     /// An enemy unit casting or channeling (the tab score's term).
-    // Deviation: the tab order is not built (Tab runs stock 1.12's cycling, phase E1), so nothing
-    // sets this and the tab score goes unread.
     pub(crate) casting: bool,
+    /// `CombatLockedWith`: the player and the unit are locked in combat, by
+    /// `TargetPriorityCombatLock`.
+    pub(crate) combat_locked: bool,
+    /// `PvpLockedWith`: a PvP context, `TargetPriorityPvp` 2, and a PvP or flagged unit.
+    pub(crate) pvp_locked: bool,
     /// An enemy whose target is the player, inside its own melee reach of the player.
     pub(crate) hits_me: bool,
     // Filled by [`geometry`] and [`score`].
@@ -365,7 +368,11 @@ pub(crate) struct List {
     pub(crate) entries: Vec<Candidate>,
     /// Indices into `entries`, best soft score first.
     order: Vec<usize>,
+    /// Indices into `entries`, best tab score first (`g_tabOrder`).
+    tab: Vec<usize>,
     all_flags: u32,
+    /// A combat-locked enemy stands in the camera cone (`g_lockedInCone`).
+    pub(crate) locked_in_cone: bool,
 }
 
 impl List {
@@ -394,11 +401,31 @@ impl List {
         }
         let mut order: Vec<usize> = (0..entries.len()).collect();
         order.sort_by(|&a, &b| entries[b].score.total_cmp(&entries[a].score));
+        let mut tab: Vec<usize> = (0..entries.len()).collect();
+        tab.sort_by(|&a, &b| entries[b].tab_score.total_cmp(&entries[a].tab_score));
         Self {
             entries,
             order,
+            tab,
             all_flags,
+            locked_in_cone,
         }
+    }
+
+    /// The tab order as Tab's chooser reads it (`TabGuid`, `TabFlags`, and each unit's locks).
+    pub(crate) fn tab_order(&self) -> Vec<benilla_ui::script::pfui_host::tab::TabEntry> {
+        self.tab
+            .iter()
+            .map(|&i| {
+                let e = &self.entries[i];
+                benilla_ui::script::pfui_host::tab::TabEntry {
+                    guid: e.guid,
+                    flags: e.flags,
+                    combat_locked: e.combat_locked,
+                    pvp_locked: e.pvp_locked,
+                }
+            })
+            .collect()
     }
 
     /// `FlagsOf`: a candidate's flags, 0 for none.

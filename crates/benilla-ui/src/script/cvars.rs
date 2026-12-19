@@ -522,11 +522,15 @@ fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> 
         }
         slot.value = value.clone();
         let registered = slot.name.clone();
+        #[cfg(feature = "pfui")]
+        let cascade = value.clone();
         model.cvar_changes.push(CvarWrite::Set {
             name: registered.clone(),
             value,
         });
         model.cvar_changes.extend(fill);
+        #[cfg(feature = "pfui")]
+        cascaded(model, key, cascade);
         return Some(registered);
     }
     let registered = slot.name.clone();
@@ -736,6 +740,30 @@ pub fn clamp_extension_cvar(lua: &Lua, name: &str, lo: i64, hi: i64) {
         model
             .cvar_clamps
             .insert(name.to_ascii_lowercase(), (lo, hi));
+    }
+}
+
+/// Give the extension CVar `name` ClassicAPI's cascade callback (`nameplate/Filter.cpp`'s
+/// `OnMinionsChanged`): a write that changes its value writes the same text into each of
+/// `children`.
+#[cfg(feature = "pfui")]
+pub fn cascade_extension_cvar(lua: &Lua, name: &str, children: &[&str]) {
+    if let Some(mut model) = lua.app_data_mut::<Model>() {
+        model.cvar_cascades.insert(
+            name.to_ascii_lowercase(),
+            children.iter().map(|c| c.to_ascii_lowercase()).collect(),
+        );
+    }
+}
+
+/// The row's cascade after a write moved its value: each child takes the text.
+#[cfg(feature = "pfui")]
+fn cascaded(model: &mut Model, key: &str, value: String) {
+    let Some(children) = model.cvar_cascades.get(key).cloned() else {
+        return;
+    };
+    for child in children {
+        store(model, &child, value.clone());
     }
 }
 

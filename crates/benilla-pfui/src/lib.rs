@@ -1089,6 +1089,15 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     ] {
         benilla_ui::script::clamp_extension_cvar(lua, name, lo, hi);
     }
+    // `nameplate/Filter.cpp`'s minions: a change sets the three kinds under it.
+    for (name, side) in [
+        ("nameplateShowEnemyMinions", "Enemy"),
+        ("nameplateShowFriendlyPlayerMinions", "FriendlyPlayer"),
+    ] {
+        let kinds = ["Pets", "Guardians", "Totems"].map(|k| format!("nameplateShow{side}{k}"));
+        let kinds = kinds.each_ref().map(String::as_str);
+        benilla_ui::script::cascade_extension_cvar(lua, name, &kinds);
+    }
     // `scriptProfile` is read here, once per VM, as the DLL reads it when the state starts.
     {
         let bridge = lua.create_table()?;
