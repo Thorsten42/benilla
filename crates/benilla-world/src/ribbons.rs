@@ -289,6 +289,7 @@ pub(crate) fn simulate_ribbons(
                 cam_pos,
                 cam_fwd,
                 farclip,
+                gates.environment(),
                 // Lateral planes only: the depth bound is `in_draw_set`'s far-clip term.
                 frustum.intersects_sphere(
                     &CullSphere {

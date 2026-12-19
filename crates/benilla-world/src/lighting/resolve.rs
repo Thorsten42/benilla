@@ -17,8 +17,15 @@ use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLi
 /// The scene-fog stage (`0x6cee30`): the pushed pair `end = min(zone end, farclip)` and
 /// `start = frac × end`, unclamped. The storm's negative fraction (Elwynn −0.5) floors the near
 /// field at `1 − 1/(1−frac)`, about 33% fog at the eye: the constant storm veil.
-fn scene_fog(fog_end_raw: f32, fog_start_frac: f32, farclip: f32) -> (f32, f32) {
-    let end = fog_end_raw.min(farclip);
+///
+/// Deviation (tortoise, the `fogDistance` CVar): the zone end is first multiplied by
+/// `view.fog`, 1 by default, which is the reference's pair.
+fn scene_fog(
+    fog_end_raw: f32,
+    fog_start_frac: f32,
+    view: &crate::view::ViewDistance,
+) -> (f32, f32) {
+    let end = (fog_end_raw * view.fog).min(view.farclip);
     (fog_start_frac * end, end)
 }
 
@@ -184,7 +191,7 @@ pub(super) fn setup_lighting(
         "Elwynn noon lighting from Light.dbc: sun diffuse {:?}, ambient {:?}",
         atmo.sun_diffuse, atmo.ambient
     );
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, view.farclip);
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view);
     commands.insert_resource(WowLighting {
         ambient: atmo.ambient,
         diffuse: atmo.sun_diffuse,
@@ -327,7 +334,7 @@ pub(super) fn update_time_lighting(
 
     // Elwynn commits 125/500 clear and −139/278 at full storm (`0x6cee30`): the negative start is
     // the near veil, and the short storm end whites out the middle distance.
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, view.farclip);
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view);
     // The interior crossfade is its own triple; the scene fog stays untouched. Submerged, the
     // underwater param owns the fog and the ramp is bypassed, as the reference snaps it for magma
     // and slime inside an MFOG interior (`0x6cef6f`); the reference's MFOG underwater block
