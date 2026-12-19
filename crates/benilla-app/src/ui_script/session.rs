@@ -220,6 +220,9 @@ mod tests {
         // The glue booth's stage numbers, which must outlive the VM: a scene parked under the old
         // VM keeps its number until the booth drops it, so a new VM's scenes take fresh ones.
         ("ui_script/glue_scene.rs", "top"),
+        // The frame cap's pacing clock, a fact about the frames shown; the cap itself is read
+        // from the VM's CVars every frame.
+        ("pfui/frame_cap.rs", "pace"),
     ];
 
     use crate::test_support::{fn_parameter_lists, rust_files};

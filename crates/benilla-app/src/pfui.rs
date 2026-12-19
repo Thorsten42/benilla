@@ -16,6 +16,7 @@ mod combat_log;
 mod data_loads;
 #[cfg(feature = "nampower")]
 mod disenchant;
+mod frame_cap;
 mod icons;
 pub(crate) mod input;
 pub(crate) mod input_events;
@@ -42,12 +43,13 @@ pub(crate) mod spell_text;
 pub(crate) mod spells;
 mod stat_accum;
 mod swing;
+pub(crate) mod switches;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod toc;
 mod totems;
 pub(crate) mod unit_position;
-mod units;
+pub(crate) mod units;
 mod weapon_events;
 
 pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
@@ -259,6 +261,8 @@ impl Plugin for PfuiPlugin {
                 .after(crate::lanes::fire_in_order),
         );
         casts::register(app);
+        frame_cap::register(app);
+        switches::register(app);
         input::register(app);
         combat_log::register(app);
         resurrect::register(app);
