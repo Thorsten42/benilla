@@ -114,6 +114,17 @@ impl FloodTrace for TraceLog {
             seeds.in_group, seeds.across
         ));
     }
+    fn loose_seed(&mut self, seeds: DownRaySeeds, top: f32) {
+        self.text.push_str(&format!(
+            "  loose seed: in {:?} across {:?} ends at z={top:.2}, below the eye: roots, no claim\n",
+            seeds.in_group, seeds.across
+        ));
+    }
+    fn player_root(&mut self, group: usize) {
+        self.text.push_str(&format!(
+            "  player root: g{group:02}, unreached by the camera's flood\n"
+        ));
+    }
     fn side_fail(&mut self, from: usize, portal: u16, to: usize, d: f32) {
         self.text.push_str(&format!(
             "  g{from:02} -x-> g{to:02} p{portal} SIDE d={d:+.3}\n"
