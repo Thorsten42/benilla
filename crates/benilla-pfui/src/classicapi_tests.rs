@@ -2757,6 +2757,132 @@ fn soft_target_tokens_and_events_follow_the_hosts_picks() {
         .unwrap();
 }
 
+/// ClassicAPI's target reasons (`target/Reason.cpp`): a `SoftTargetForce` select is queued once
+/// and labels the target it lands on, which `target` then hides (no unit, no
+/// `PLAYER_TARGET_CHANGED`, no combo points) and `ClearTarget` does not count as cleared; a
+/// choice of the same unit raises the reason with the event; a loose select never replaces a
+/// chosen target; and a select that never landed labels nothing.
+#[test]
+fn a_forced_soft_target_is_loose_and_hidden_until_it_is_chosen() {
+    use benilla_ui::script::pfui_host::soft_targets::{self, Why};
+    use benilla_ui::script::pfui_host::units;
+    use benilla_ui::script::{ScriptCall, SelectionRequest, UnitGuids, UnitState};
+    let mut script = extended();
+    let unit = |guid| UnitState {
+        guid,
+        exists: true,
+        has_object: true,
+        ..Default::default()
+    };
+    units::set_unit_states(script.lua(), [(9, unit(9), 0), (11, unit(11), 0)]);
+    let guids = |target| UnitGuids {
+        player: 3,
+        target,
+        held: std::collections::HashMap::from([(3, 0), (9, 0), (11, 0)]),
+        ..Default::default()
+    };
+    script.set_unit_guids(&guids(0));
+    script
+        .run(
+            r#"CHANGES = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_TARGET_CHANGED")
+        f:RegisterEvent("UNIT_HEALTH")
+        HEALTH = ""
+        f:SetScript("OnEvent", function()
+            if event == "UNIT_HEALTH" then HEALTH = HEALTH .. arg1 else CHANGES = CHANGES + 1 end
+        end)
+        assert(IsTargetLoose() == false and ClearTarget() == nil)"#,
+        )
+        .unwrap();
+    script.take_script_calls();
+    // Asked twice before it lands: one select.
+    assert!(soft_targets::request(script.lua(), Some(9), Why::Force));
+    assert!(soft_targets::request(script.lua(), Some(9), Why::Force));
+    assert_eq!(
+        script.take_script_calls(),
+        vec![ScriptCall::Select {
+            request: SelectionRequest::PfuiGuid(9),
+            may_cast: false
+        }]
+    );
+    // It lands: a loose target the `target` tokens do not show.
+    script.set_unit_guids(&guids(9));
+    soft_targets::set(
+        script.lua(),
+        soft_targets::SoftPicks {
+            enemy: Some(9),
+            target: Some(9),
+            any_enemy: Some(9),
+            ..Default::default()
+        },
+    );
+    script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+    script.fire_event("UNIT_HEALTH", vec![ScriptValue::Str("target".into())]);
+    script.fire_event("UNIT_HEALTH", vec![ScriptValue::Str("softenemy".into())]);
+    assert_eq!(soft_targets::current(script.lua()), Why::Force);
+    script
+        .run(
+            r#"assert(CHANGES == 0, CHANGES)
+        assert(HEALTH == "softenemy", HEALTH)
+        assert(IsTargetLoose() == true)
+        assert(UnitGUID("target") == nil and UnitGUID("targettarget") == nil)
+        assert(UnitGUID("softenemy") == "0x0000000000000009" and UnitGUID("anyenemy") == "0x0000000000000009")
+        assert(GetComboPoints() == 0)
+        assert(ClearTarget() == nil)"#,
+        )
+        .unwrap();
+    assert_eq!(script.take_script_calls(), vec![ScriptCall::ClearTarget]);
+    // A second Force select of it changes nothing; a choice makes it the visible target.
+    assert!(soft_targets::request(script.lua(), Some(9), Why::Force));
+    assert_eq!(soft_targets::current(script.lua()), Why::Force);
+    soft_targets::raise(script.lua(), 9, Why::Chosen);
+    script
+        .run(
+            r#"assert(CHANGES == 1, CHANGES)
+        assert(IsTargetLoose() == false)
+        assert(UnitGUID("target") == "0x0000000000000009" and UnitGUID("anyenemy") == "0x0000000000000009")
+        assert(ClearTarget() == 1)"#,
+        )
+        .unwrap();
+    script.take_script_calls();
+    // A loose select never replaces a chosen target.
+    assert!(!soft_targets::request(script.lua(), Some(11), Why::Force));
+    assert!(script.take_script_calls().is_empty());
+    // While the player attacks, `ClearTarget` answers for a loose soft target too.
+    soft_targets::promote(script.lua(), Why::Force);
+    soft_targets::set(
+        script.lua(),
+        soft_targets::SoftPicks {
+            enemy: Some(9),
+            target: Some(9),
+            attacking: true,
+            ..Default::default()
+        },
+    );
+    script.run("assert(ClearTarget() == 1)").unwrap();
+    script.take_script_calls();
+    // A cast on another unit puts the target back with its reason; a Force target is cleared.
+    assert_eq!(soft_targets::restore(script.lua()), None);
+    soft_targets::promote(script.lua(), Why::AutoSpell);
+    assert_eq!(soft_targets::restore(script.lua()), Some(Why::AutoSpell));
+    script.set_unit_guids(&guids(11));
+    assert_eq!(soft_targets::current(script.lua()), Why::Chosen);
+    script.set_unit_guids(&guids(9));
+    assert_eq!(soft_targets::current(script.lua()), Why::AutoSpell);
+    // A select that never landed labels nothing: the unit selected later is a choice.
+    script.set_unit_guids(&guids(0));
+    assert!(soft_targets::request(script.lua(), Some(11), Why::Force));
+    for _ in 0..4 {
+        soft_targets::set(script.lua(), soft_targets::SoftPicks::default());
+    }
+    script.set_unit_guids(&guids(11));
+    assert_eq!(soft_targets::current(script.lua()), Why::Chosen);
+    script
+        .run(r#"assert(IsTargetLoose() == false and UnitGUID("target") == "0x000000000000000B")"#)
+        .unwrap();
+}
+
 #[test]
 fn unit_in_line_of_sight_reads_the_hosts_trace() {
     use benilla_ui::script::pfui_host::line_of_sight;

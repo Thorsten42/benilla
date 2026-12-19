@@ -29,7 +29,13 @@ pub(super) fn apply_highlight(
     children: Query<&Children>,
     mut tags: Query<&mut MeshTag>,
     mut was_lit: Local<Vec<Entity>>,
+    #[cfg(feature = "pfui")] loose: Option<Res<crate::pfui::soft_target::LooseTarget>>,
 ) {
+    // ClassicAPI's loose target is not lit (`target/Reason.cpp`'s `SyncLight`).
+    #[cfg(feature = "pfui")]
+    let lit = selection.lit.filter(|_| !loose.is_some_and(|l| l.get()));
+    #[cfg(not(feature = "pfui"))]
+    let lit = selection.lit;
     // `any`, not `target`: a hovered corpse also holds the brighten off a farther GameObject.
     let go = hovered_go
         .target
@@ -45,10 +51,7 @@ pub(super) fn apply_highlight(
     let mut want: Vec<Entity> = Vec::new();
     // The target reason is the object `SetSelection` lit (`0x493701`), not one that streamed in
     // under the selected guid since.
-    for root in [unit_hover, corpse_hover, go, selection.lit]
-        .into_iter()
-        .flatten()
-    {
+    for root in [unit_hover, corpse_hover, go, lit].into_iter().flatten() {
         if !want.contains(&root) {
             want.push(root);
         }
