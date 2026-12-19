@@ -29,6 +29,7 @@ pub(crate) mod model_scene;
 pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
+pub(crate) mod plate_rules;
 pub(crate) mod quests;
 mod resurrect;
 pub(crate) mod session_events;

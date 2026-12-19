@@ -39,7 +39,7 @@ use benilla_world::view::WorldCamera;
 /// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
 pub(crate) mod border;
 /// The gate's tests of a unit and the bind's reads, shared by the frame and the packets.
-mod gate;
+pub(crate) mod gate;
 /// The host's reads for the plates' callbacks and the gate inside a packet.
 mod live;
 pub(crate) use live::NamePlateLive;
@@ -130,7 +130,7 @@ const PLATE_LIFT: f32 = 2.0 / 3.0;
 /// 20 yd squared, `[0xc4d988]` (set from `0x5fa130`).
 const MAX_DIST_SQ: f32 = 20.0 * 20.0;
 /// `CreatureType.dbc` id 11, Totem: a friendly one gets no plate (`0x60f757` `cmp eax,0xb`).
-const CREATURE_TYPE_TOTEM: u32 = 11;
+pub(crate) const CREATURE_TYPE_TOTEM: u32 = 11;
 /// Deviation: the reference dims non-target plates to `0x7F`; raised because that fades them too
 /// far to read.
 const DIM_ALPHA: u8 = 178;
@@ -483,6 +483,8 @@ fn drive_vplates(
             my_drunk,
             group: Some(&group),
             mode,
+            #[cfg(feature = "pfui")]
+            rules: world.soft.as_deref().and_then(|s| s.plate_rules()),
         };
         // `GetUnitName`'s miss (`0x609324`): the `UNKNOWNOBJECT` text, read once a frame.
         let unknown = script.unknown_object_text();
@@ -498,6 +500,9 @@ fn drive_vplates(
         #[cfg(not(feature = "pfui"))]
         let (seat_w, seat_h) = (pw, ph);
         let mut states: Vec<PlateState> = Vec::new();
+        // ClassicAPI's resting name colours (`nameplate/NameColor.cpp`), by unit.
+        #[cfg(feature = "pfui")]
+        let mut rest: Vec<(u64, [u8; 4])> = Vec::new();
 
         // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
         // reference's Y-up space (`0x608870`, `0x6089a0`, walked by `0x608ce0`); each later plate
@@ -575,6 +580,17 @@ fn drive_vplates(
             } else {
                 alpha
             };
+            // `nameplateSelectedAlpha` / `nameplateNotSelectedAlpha` (`frame/Alpha.cpp`).
+            #[cfg(feature = "pfui")]
+            let alpha = judge.rules.map_or(alpha, |r| r.alpha(alpha));
+            #[cfg(feature = "pfui")]
+            if let Some(c) = judge
+                .rules
+                .zip(store)
+                .and_then(|(r, s)| r.resting_name(&judge, guid.0, s))
+            {
+                rest.push((guid.0, c));
+            }
             // `WOW_VPLATE_TRACE=1` prints each plate rect in logical px.
             static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let trace =
@@ -666,6 +682,8 @@ fn drive_vplates(
             });
         }
         world.spots.0 = spots;
+        #[cfg(feature = "pfui")]
+        script.set_plate_rest_colours(&rest);
 
         // The widget layer rewrites the static anchors only when this moves, so an addon's own
         // re-anchoring survives between resizes.
