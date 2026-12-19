@@ -97,6 +97,9 @@ disjoint::disjoint_set! {
         pvp: crate::ui_unit::PvpSteps<'static>,
         /// The cast ladder and the targeting it reads.
         cast: crate::spell::ScriptCast<'static, 'static>,
+        /// ClassicAPI's spell clamp for a ground spell placed at the cursor.
+        #[cfg(feature = "pfui")]
+        ground_clamp: crate::pfui::clamp::GroundClamp<'static, 'static>,
         /// The action bar's presses, the chat's sends and emotes, and the social windows'.
         action: crate::ui_action::ActionPress<'static, 'static>,
         chat: crate::ui_chat::ChatSender<'static, 'static>,
@@ -1645,6 +1648,16 @@ impl CallHost for ScriptCallHost<'_, '_> {
             }
             #[cfg(feature = "pfui")]
             ScriptCall::PfuiClick(action) => {
+                let action = match action {
+                    benilla_ui::script::pfui_host::attributes::ClickAction::GroundSpell {
+                        spell_id,
+                        point,
+                    } => benilla_ui::script::pfui_host::attributes::ClickAction::GroundSpell {
+                        spell_id,
+                        point: appliers.ground_clamp().clamp(script, spell_id, point),
+                    },
+                    action => action,
+                };
                 crate::pfui::clicks::apply(script, action, &mut appliers.cast());
             }
             // Cargo may unify the UI extension into a client that did not enable its plugin.
