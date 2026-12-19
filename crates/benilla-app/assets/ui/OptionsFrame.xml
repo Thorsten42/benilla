@@ -443,6 +443,25 @@
             timeout = 0,
             whileDead = 1,
         }
+        -- tortoise: 1.12 fixes these distances in code.
+        BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE =
+            "How far from the camera small things are drawn: grass and other ground cover, "
+            .. "and small objects such as candles, crates and fences. 100% is the original "
+            .. "game's distance; large objects and terrain follow Terrain Distance.\n\n"
+            .. "A longer distance draws more and costs frame rate. "
+            .. "Applies when you click Apply."
+        -- tortoise: past 1.12's densest setting.
+        BENILLA_TOOLTIP_GROUND_COVER_DENSITY =
+            "Multiplies the amount of grass and other ground cover that Environment Detail "
+            .. "gives. 100% is the original game's amount.\n\n"
+            .. "More ground cover costs frame rate, most of all with a long Environment "
+            .. "Distance. Applies when you click Apply."
+        -- tortoise: 1.12 takes the zone's fog distance as the game data gives it.
+        BENILLA_TOOLTIP_FOG_DISTANCE =
+            "Moves the distance fog farther away. 100% is the original game's fog for each "
+            .. "zone; the fog never reaches past Terrain Distance.\n\n"
+            .. "With the fog farther out more of the world is drawn, which costs frame rate. "
+            .. "Applies when you click Apply."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -487,7 +506,10 @@
                 "RowBackgroundSound",
             },
             Graphics = {
-                "RowUiScale", "RowFarclip", "RowWorldDetail", "RowSpellDetail", "RowBrightness",
+                "RowUiScale", "RowFarclip", "RowFogDistance", "RowWorldDetail",
+                "RowEnvironmentDistance",
+                "RowGroundCoverDensity",
+                "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
                 "RowHdPatches",
@@ -658,6 +680,11 @@
         end
         BenillaOptionsFrameSliders_Fallback()
 
+        -- tortoise: Terrain Distance's top, the 3.3.5 client's, on a step that keeps 1.12's grid
+        -- (177 + n * 60) and reaches both 777 and 1277.
+        BENILLA_FARCLIP_MAX = 1277
+        BENILLA_FARCLIP_STEP = 20
+
         -- Holes at 4, 5 and 7, so the OnShow loop uses the pairs form: ipairs would stop at 3.
         BENILLA_GRAPHICS_SLIDER_ROWS = {
             "RowUiScale", "RowFarclip", "RowWorldDetail",
@@ -742,7 +769,17 @@
             end
         end
 
+        -- tortoise: a row whose value is the original client's reads so (`row.classic`, with
+        -- `row.classicNote` where the plain word would mislead).
         function BenillaOptionsRow_FormatValue(row, value)
+            local text = BenillaOptionsRow_FormatValueBase(row, value)
+            if row.classic and math.abs(value - row.classic) < 0.0001 then
+                return text .. " (" .. (row.classicNote or "Classic") .. ")"
+            end
+            return text
+        end
+
+        function BenillaOptionsRow_FormatValueBase(row, value)
             if row.fmt == "raw" then
                 return string.format("%d", math.floor(value + 0.5))
             end
@@ -1940,15 +1977,35 @@
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "farclip", "Terrain Distance",
                                                     "OPTION_TOOLTIP_FARCLIP")
+                                                -- tortoise: the row runs past the table's 777 to
+                                                -- the 3.3.5 client's 1277, on a finer step that
+                                                -- keeps 1.12's stops.
+                                                this.classic = 777
+                                                this.classicNote = "Classic max"
                                                 BenillaOptionsSliderRow_Setup(this, OptionsFrameSliders[2].minValue,
-                                                    OptionsFrameSliders[2].maxValue,
-                                                    OptionsFrameSliders[2].valueStep, "raw")
+                                                    math.max(OptionsFrameSliders[2].maxValue, BENILLA_FARCLIP_MAX),
+                                                    BENILLA_FARCLIP_STEP, "raw")
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- tortoise: our own row; 1.12 has no fog setting.
+                                             Deferred like its neighbours below. -->
+                                        <Frame name="$parentRowFogDistance" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "fogDistance", "Fog Distance",
+                                                    "BENILLA_TOOLTIP_FOG_DISTANCE")
+                                                this.classic = 1
+                                                BenillaOptionsSliderRow_Setup(this, 1, 4, 0.25)
+                                                this.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
                                         <Frame name="$parentRowWorldDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFogDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFogDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "WorldDetail", "Environment Detail",
@@ -1960,12 +2017,42 @@
                                                     { "Low", "Medium", "High" })
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own rows; 1.12 fixes these
+                                             distances and tops its ground cover at
+                                             frillDensity 256. Deferred: a write rebuilds the
+                                             ground cover. -->
+                                        <Frame name="$parentRowEnvironmentDistance" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWorldDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWorldDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "environmentDistance", "Environment Distance",
+                                                    "BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE")
+                                                this.classic = 1
+                                                BenillaOptionsSliderRow_Setup(this, 1, 4, 0.25)
+                                                this.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowGroundCoverDensity" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowEnvironmentDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowEnvironmentDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "groundCoverDensity", "Ground Cover Density",
+                                                    "BENILLA_TOOLTIP_GROUND_COVER_DENSITY")
+                                                this.classic = 1
+                                                BenillaOptionsSliderRow_Setup(this, 1, 4, 0.25)
+                                                this.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWorldDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWorldDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,
@@ -2088,8 +2175,15 @@
                                                 local info = OptionsFrameSliders[i]
                                                 local row = getglobal(this:GetName() .. name)
                                                 if ( info and row ) then
-                                                    BenillaOptionsSliderRow_Setup(row, info.minValue, info.maxValue,
-                                                        info.valueStep, row.fmt, row.stops)
+                                                    local hi, step = info.maxValue, info.valueStep
+                                                    -- tortoise: Terrain Distance keeps its longer
+                                                    -- groove whatever the table says.
+                                                    if ( name == "RowFarclip" ) then
+                                                        hi = math.max(hi, BENILLA_FARCLIP_MAX)
+                                                        step = BENILLA_FARCLIP_STEP
+                                                    end
+                                                    BenillaOptionsSliderRow_Setup(row, info.minValue, hi,
+                                                        step, row.fmt, row.stops)
                                                 end
                                             end
                                         </OnShow>
