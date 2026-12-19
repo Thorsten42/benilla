@@ -514,6 +514,9 @@ pub(crate) struct AttackSeam<'w, 's> {
     /// ClassicAPI's count of selects the setter's dedup dropped (`target/Reason.cpp`).
     #[cfg(feature = "pfui")]
     pub(crate) reselects: Option<Res<'w, crate::pfui::soft_target::Reselects>>,
+    /// The layer's switches the setter reads (`stopAutoAttackOnTargetChange`).
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
     /// The record fetches the close's teardown cancels; absent in a harness without the cache.
     items: Option<Res<'w, crate::items::Items>>,
     /// Our stop in flight (`[+0xc54]`), which StopAttack's send sets and StartAttack reads.
@@ -532,6 +535,16 @@ impl AttackSeam<'_, '_> {
     /// `[0xb4b3e4]` clear: our player has lost control ([`crate::player::OwnControlLost`]).
     pub(crate) fn own_control_lost(&self) -> bool {
         self.own_control.as_deref().is_some_and(|c| c.0)
+    }
+
+    /// ClassicAPI's `stopAutoAttackOnTargetChange` (`combat/TargetChange.cpp`); off without the
+    /// layer.
+    pub(crate) fn stops_on_target_change(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if let Some(switches) = &self.switches {
+            return switches.has(crate::pfui::switches::STOP_ON_TARGET_CHANGE);
+        }
+        false
     }
 
     /// `SelectTarget`'s first return (`0x493589`-`0x49359c`): the active player is charmed
