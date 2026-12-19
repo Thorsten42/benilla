@@ -1077,7 +1077,8 @@ impl Dispatch<'_, '_> {
     /// Unavailable Quest Givers trigger (`0x5f0268`-`0x5f0278`), whose listeners a caller runs
     /// before [`Self::talk_ladder`]. Whether the ladder goes on.
     fn talk_head(&mut self, entity: Entity, guid: u64, walk: bool) -> bool {
-        if self.shapeshifted_from_npcs() {
+        let barred = self.shapeshifted_from_npcs();
+        if self.seam.talk_refused_by_form(barred) {
             debug!("right-click interact: {guid:#x} — refused, shapeshifted");
             self.feedback.errors.push(crate::ui_action::UiError::key(
                 "ERR_CANT_INTERACT_SHAPESHIFTED",
@@ -1462,6 +1463,7 @@ fn interact_legs(
             if dispatch
                 .self_store()
                 .is_some_and(|s| s.0.unit_stand_state() != 0)
+                && !dispatch.seam.stands_for_loot()
             {
                 debug!("right-click corpse loot: refused, not standing ({guid:#x})");
                 dispatch
@@ -1579,6 +1581,7 @@ fn interact_legs(
             if dispatch
                 .self_store()
                 .is_some_and(|s| s.0.unit_stand_state() != 0)
+                && !dispatch.seam.stands_for_loot()
             {
                 debug!("right-click loot: refused, not standing ({guid:#x})");
                 dispatch
