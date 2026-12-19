@@ -264,7 +264,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // `ContainerFrame.lua:483` and `UIDropDownMenu.lua:525` branch on it and `OptionsFrame.lua:13`
     // gives it a checkbox.
     same("useUiScale", "0"),
-    // `farclip` (`0x688654`, "350", callback `0x688d40`), which refuses outside [177, 777].
+    // `farclip` (`0x688654`, "350", callback `0x688d40`), which refuses outside [177, 777];
+    // tortoise: ours accepts up to 1277, the 3.3.5 client's top (`check_farclip`).
     same("farclip", "350").checked(benilla_ui::script::check_farclip),
     // `nearclip` (`0x68867a`: name `0x84ffb0`, default `0x84fb48` "0.1", flags 1, callback
     // `0x688d90`, record `[0xc7f348]`). The camera re-reads the record every frame: `0x511bc0`
@@ -921,6 +922,35 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "tortoise: 1 dithers the world frame where it is rounded to 8 bits, against the \
          one-level stripes of a dark sky gradient; 0 is the reference's undithered framebuffer",
+    ),
+    // tortoise: a multiplier on the distances the reference hardcodes for small things: the
+    // ground clutter's 70 yd horizon and the size-banded doodad fade. The knob is
+    // [`benilla_world::view::ViewDistance::environment`], clamped to
+    // 1 to 4 (`ViewDistance::set_environment`); `$WOW_ENV_DISTANCE` overrides it for the session.
+    ours(
+        "environmentDistance",
+        "2",
+        "tortoise: the reference draws its detail doodads to a hardcoded 70 yd (`[0x867958]`) \
+         and fades small doodads over fixed bands (`0x683f80`), with no setting for either; \
+         this multiplies both by 1 to 4, and 2 is our default",
+    ),
+    // tortoise: a multiplier on the zone's fog distance before the far clip caps it. The knob is
+    // [`benilla_world::view::ViewDistance::fog`], clamped to 1 to 4 (`ViewDistance::set_fog`);
+    // `$WOW_FOG_DISTANCE` overrides it for the session.
+    ours(
+        "fogDistance",
+        "1",
+        "tortoise: the reference pushes the zone's fog end as `Light.dbc` gives it \
+         (`0x6cee30`); this multiplies it by 1 to 4 first, and 1 is the reference's fog",
+    ),
+    // tortoise: a multiplier on the ground clutter's count, past `frillDensity`'s own range. The
+    // knob is [`benilla_world::clutter::ClutterConfig::boost`], clamped to
+    // 1 to 4 (`ClutterConfig::set_boost`); `$WOW_CLUTTER_BOOST` overrides it for the session.
+    ours(
+        "groundCoverDensity",
+        "1",
+        "tortoise: the reference's densest ground cover is `frillDensity` 256; this multiplies \
+         the cells the scatter visits by 1 to 4, and 1 is the reference's count",
     ),
     // tortoise: the restart `hdPatches` needs, one write away: `SetCVar("restartClient", "1")`
     // quits and starts the client again ([`crate::hd_patches`]). A CVar and not a Lua function,
