@@ -1971,8 +1971,8 @@ cvar	SoftTargetWorldtextFarDist	target/SoftTargetIcon.cpp	E2:stored
 cvar	SoftTargetWorldtextNearDist	target/SoftTargetIcon.cpp	E2:stored
 cvar	SoftTargetWorldtextNearScale	target/SoftTargetIcon.cpp	E2:stored
 cvar	SoftTargetWorldtextSize	target/SoftTargetIcon.cpp	E2:stored
-cvar	TargetAutoEnemy	target/SoftCast.cpp	E2:stored
-cvar	TargetAutoFriend	target/SoftCast.cpp	E2:stored
+cvar	TargetAutoEnemy	target/SoftCast.cpp	built
+cvar	TargetAutoFriend	target/SoftCast.cpp	built
 cvar	TargetAutoLock	target/Reason.cpp	E2:stored
 cvar	TargetEnemyAttacker	target/AutoTarget.cpp	E2:stored
 cvar	TargetNearestUseNew	target/Tab.cpp	E2:stored

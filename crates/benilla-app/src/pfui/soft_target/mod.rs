@@ -18,15 +18,22 @@
 //! The target's reason (`target/Reason.cpp`) is the VM's record
 //! ([`benilla_ui::script::pfui_host::soft_targets::Why`]): each frame a loose target whose object
 //! is gone is cleared, `SoftTargetForce` sets the soft unit as the hidden target after the picks,
-//! and on a rebuild a loose target that left its soft role or its view expires.
-// Deviation: a select the driver makes (`SoftTargetForce`, the expiry's clear) is queued for the
-// host's call stream and lands on the next pass, where the DLL's setter runs inside the driver,
-// because the selection's writers hold the attack seam; so a Force target follows its soft unit
-// one frame late, and the frame-head re-force after a clear is this same pass. A GameObject's box
-// is 1 x 2 yd, where ClassicAPI reads its model's bounds; the icons, circles, names, tooltip and
-// nameplate dim, the soft cast and soft attack, and the interact key's reasons
-// (`unit/Interact.cpp`), are not drawn or built. With every soft side
-// off only the target is gathered, which is all such a frame's picks read (the locked match).
+//! and on a rebuild a loose target that left its soft role or its view expires. The picks also
+//! give the engine its action targets: a spell press with no unit goes to the default spell
+//! target ([`SoftView::cast_unit`], `SoftCast.cpp`), an attack with no unit to the action enemy
+//! without selecting it ([`SoftView::action_enemy`], `SoftAttack.cpp`), and the player's spell
+//! landing on the soft unit of its side sets it as the target for `AutoSpell`.
+// Deviation: a select the driver makes (`SoftTargetForce`, the expiry's clear, `AutoSpell`) is
+// queued for the host's call stream and lands on the next pass, where the DLL's setter runs
+// inside the driver, because the selection's writers hold the attack seam; so a Force target
+// follows its soft unit one frame late, and the frame-head re-force after a clear is this same
+// pass. A GameObject's box is 1 x 2 yd, where ClassicAPI reads its model's bounds. The icons,
+// circles, names, tooltip and nameplate dim, and the interact key's reasons
+// (`unit/Interact.cpp`), are not drawn or built. SoftCast takes the default spell target for the
+// spell presses only, not for an item's use (`UseContainerItem`, `UseInventoryItem`, an item on
+// the action bar), and the attack validator's nearest-enemy cycle labels its pick `Chosen`
+// where the DLL stores `Attack` (both locked). With every soft side off only the target is
+// gathered, which is all such a frame's picks read (the locked match).
 
 pub(crate) mod priority;
 
@@ -57,16 +64,136 @@ const CREATURE_TYPE_FLAG_BOSS: u32 = 0x4;
 /// `Map.dbc`'s battleground instance type.
 const MAP_INSTANCE_TYPE_BATTLEGROUND: u32 = 3;
 
-/// The target is a loose one, for the highlight: a loose target's model is not lit
-/// (`Reason.cpp`'s `SyncLight`). Written by the feed and read a schedule later, both through
-/// `Res`.
+/// What the feed leaves for the engine's readers, written by the feed and read later, all
+/// through `Res`: whether the target is a loose one, for the highlight (a loose target's model is
+/// not lit, `Reason.cpp`'s `SyncLight`), and the frame's picks, for the spell press's default
+/// target (`SoftCast.cpp`).
 #[derive(Resource, Default)]
-pub(crate) struct LooseTarget(std::sync::atomic::AtomicBool);
+pub(crate) struct SoftView {
+    loose: std::sync::atomic::AtomicBool,
+    picks: std::sync::Mutex<Option<SoftPicks>>,
+}
 
-impl LooseTarget {
+impl SoftView {
     pub(crate) fn get(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        self.loose.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    fn publish(&self, loose: bool, picks: Option<SoftPicks>) {
+        self.loose
+            .store(loose, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut held) = self.picks.lock() {
+            *held = picks;
+        }
+    }
+
+    /// `GetAny(Enemy)` against the selection at the call: the action enemy an attack with no unit
+    /// goes to (`SoftAttack.cpp`).
+    pub(crate) fn action_enemy(&self, selection: Option<u64>) -> Option<u64> {
+        let picks = (*self.picks.lock().ok()?)?;
+        if selection == picks.target {
+            picks.any_enemy
+        } else {
+            picks.enemy.or(selection)
+        }
+    }
+
+    /// `SoftCast.cpp`'s `Pick`, 3.80.2's default spell target for a cast of `def` with no unit
+    /// given: the side's any-unit, and when that is empty, or for a spell of neither side,
+    /// `AnyTarget`; `None` when it is the selection, which the attempt takes itself. Judged
+    /// against the selection at the call, as `GetAny` and `AnyTarget` are.
+    pub(crate) fn cast_unit(
+        &self,
+        def: &benilla_formats::SpellDisplay,
+        selection: Option<u64>,
+    ) -> Option<u64> {
+        let picks = (*self.picks.lock().ok()?)?;
+        let loose = self.get();
+        let any = |soft: Option<u64>, pick: Option<u64>| {
+            if selection == picks.target {
+                pick
+            } else {
+                soft.or(selection)
+            }
+        };
+        let side = match hostility(def) {
+            HARMFUL => any(picks.enemy, picks.any_enemy),
+            HELPFUL => any(picks.friend, picks.any_friend),
+            _ => None,
+        };
+        let any_target = || match selection {
+            Some(t) if !loose => Some(t),
+            t => picks
+                .enemy
+                .or(picks.friend)
+                .or(if t.is_none() { picks.interact } else { t }),
+        };
+        side.or_else(any_target).filter(|u| Some(*u) != selection)
+    }
+}
+
+/// The player's spells that went since the feed last ran, each with its first hit unit
+/// (`SoftCast.cpp`'s `OnCastGo` reads `hits[0]`).
+#[derive(Resource, Default)]
+pub(crate) struct CastGoes(Vec<(u32, u64)>);
+
+fn receive_go(
+    In(event): In<benilla_protocol::SessionEvent>,
+    me: Res<crate::net::SelfGuid>,
+    mut goes: ResMut<CastGoes>,
+) {
+    if let benilla_protocol::SessionEvent::SpellGo {
+        caster,
+        spell_id,
+        hits,
+        ..
+    } = event
+    {
+        if let (Some(&hit), true) = (hits.first(), me.0 == Some(caster) && caster != 0) {
+            goes.0.push((spell_id, hit));
+        }
+    }
+}
+
+/// `GetSpellHostility`'s answers.
+const HELPFUL: u8 = 1;
+const HARMFUL: u8 = 2;
+
+/// `GetSpellHostility 0x6ea280`, which SoftCast sides a spell by: the ally flag `0x100` is
+/// helpful, the enemy flag `0x80` harmful, then an enemy implicit target in any effect's A or B
+/// harmful (tables `0x6ea338`/`0x6ea378`), then an ally one helpful (tables `0x6ea3bc`/`0x6ea408`,
+/// the same bytes; their first entry, the caster, only for an aura other than the dummy, 4);
+/// else neither (0).
+pub(crate) fn hostility(def: &benilla_formats::SpellDisplay) -> u8 {
+    /// The ally table for implicit targets 1-62: 0 the caster's aura test, 1 helpful, 2 neither.
+    const ALLY: [u8; 62] = [
+        0, 2, 1, 1, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 1, 2, 1, 1,
+        1, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 2,
+        1, 1,
+    ];
+    /// `SPELL_AURA_DUMMY`.
+    const DUMMY: u32 = 4;
+    if def.targets & 0x100 != 0 {
+        return HELPFUL;
+    }
+    if def.is_harmful() {
+        return HARMFUL;
+    }
+    for i in 0..3 {
+        for target in [
+            def.effect_implicit_target_a[i],
+            def.effect_implicit_target_b[i],
+        ] {
+            let arm = target
+                .checked_sub(1)
+                .and_then(|t| ALLY.get(t as usize).copied())
+                .unwrap_or(2);
+            if arm == 1 || (arm == 0 && def.effect_apply_aura[i] != DUMMY) {
+                return HELPFUL;
+            }
+        }
+    }
+    0
 }
 
 /// How often `SetSelection` was asked for the guid it already holds (its dedup, `0x493617`):
@@ -90,7 +217,12 @@ impl Reselects {
 pub(crate) struct SoftTargetFeed;
 
 pub(super) fn register(app: &mut App) {
-    app.init_resource::<LooseTarget>();
+    app.init_resource::<SoftView>();
+    app.init_resource::<CastGoes>();
+    {
+        use crate::net::NetHandlerApp;
+        app.net_handler(benilla_protocol::SessionEventKind::SpellGo, receive_go);
+    }
     app.init_resource::<Reselects>();
     app.add_systems(
         Update,
@@ -297,7 +429,9 @@ fn feed(
     mut state: Local<State>,
     player: Option<Res<crate::player::Player>>,
     selection: Res<crate::target::Selection>,
-    loose_target: Res<LooseTarget>,
+    view: Res<SoftView>,
+    mut goes: ResMut<CastGoes>,
+    spells: Option<Res<crate::ui_action::Spells>>,
     reselects: Res<Reselects>,
     me: Query<
         (
@@ -336,6 +470,8 @@ fn feed(
             };
         }
         soft_targets::clear(script.lua());
+        view.publish(false, None);
+        goes.0.clear();
         return;
     };
     let settings = Settings::read(&script);
@@ -355,12 +491,32 @@ fn feed(
             soft_targets::raise(script.lua(), t, Why::Chosen);
         }
     }
+    // `SoftCast.cpp`'s `OnCastGo`: the player's spell whose first hit is the soft unit of its
+    // side (a harmful spell with `TargetAutoEnemy`, a helpful one with `TargetAutoFriend`) sets
+    // it as the target for `AutoSpell`, by the frame's picks the packet arrived under.
+    for (spell, hit) in goes.0.drain(..) {
+        let Some(def) = spells.as_deref().and_then(|s| s.catalog.get(spell)) else {
+            continue;
+        };
+        let auto = |name: &str, default: i32| {
+            script
+                .cvar(name)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .map_or(default, |v| v as i32)
+                != 0
+        };
+        let side = match hostility(def) {
+            HARMFUL => auto("TargetAutoEnemy", 1) && Some(hit) == state.enemy,
+            HELPFUL => auto("TargetAutoFriend", 0) && Some(hit) == state.friend,
+            _ => false,
+        };
+        if side {
+            soft_targets::request(script.lua(), Some(hit), Why::AutoSpell);
+        }
+    }
     // The target's reason (`Target::Reason`), as the VM records it.
     let why = soft_targets::current(script.lua());
     let loose = why.loose();
-    loose_target
-        .0
-        .store(loose, std::sync::atomic::Ordering::Relaxed);
     // `Reason::DropVanished`: a loose target whose object is gone is cleared.
     if loose && target.is_some_and(|t| !objects.iter().any(|(_, g, ..)| g.0 == t)) {
         soft_targets::request(script.lua(), None, Why::Chosen);
@@ -751,29 +907,28 @@ fn feed(
         (None, t) => t,
         (Some(s), _) => Some(s),
     };
-    soft_targets::set(
-        script.lua(),
-        SoftPicks {
-            enemy,
-            friend,
-            interact,
-            interact_now,
-            target,
-            any_enemy: any(enemy, flag::ENEMY),
-            any_friend: any(friend, flag::FRIEND),
-            any_interact,
-            // `AnyTarget`: while the target is empty or loose, the soft enemy, else the soft
-            // friend, else, with no target only, the soft interact; otherwise the target.
-            any_target: if target.is_none() || loose {
-                enemy
-                    .or(friend)
-                    .or(if target.is_none() { interact } else { target })
-            } else {
-                target
-            },
-            attacking: me_attacking,
+    let picks = SoftPicks {
+        enemy,
+        friend,
+        interact,
+        interact_now,
+        target,
+        any_enemy: any(enemy, flag::ENEMY),
+        any_friend: any(friend, flag::FRIEND),
+        any_interact,
+        // `AnyTarget`: while the target is empty or loose, the soft enemy, else the soft
+        // friend, else, with no target only, the soft interact; otherwise the target.
+        any_target: if target.is_none() || loose {
+            enemy
+                .or(friend)
+                .or(if target.is_none() { interact } else { target })
+        } else {
+            target
         },
-    );
+        attacking: me_attacking,
+    };
+    view.publish(loose, Some(picks));
+    soft_targets::set(script.lua(), picks);
 }
 
 #[cfg(test)]
@@ -826,5 +981,85 @@ mod tests {
         let m = crate::entities::ModelBox([[-0.5, -0.25, 0.25], [0.5, 0.25, 2.25]]);
         assert_eq!(model_box(Some(&m), 2.0), (1.0, 0.5, 4.0));
         assert_eq!(model_box(None, 1.0), (0.0, 0.0, 0.0));
+    }
+
+    /// `GetSpellHostility 0x6ea280`: the flags first, then an enemy implicit target, then an ally
+    /// one, the caster's only with a real aura.
+    #[test]
+    fn spell_hostility_follows_the_client_classifier() {
+        use benilla_formats::SpellDisplay;
+        let spell = |targets: u32, a: u32, aura: u32| SpellDisplay {
+            targets,
+            effect_implicit_target_a: [a, 0, 0],
+            effect_apply_aura: [aura, 0, 0],
+            ..Default::default()
+        };
+        // The ally flag beats the enemy flag and an enemy target.
+        assert_eq!(hostility(&spell(0x180, 6, 0)), HELPFUL);
+        assert_eq!(hostility(&spell(0x80, 0, 0)), HARMFUL);
+        // TARGET_CHAIN_DAMAGE (6) is an enemy, TARGET_SINGLE_FRIEND (21) an ally.
+        assert_eq!(hostility(&spell(0, 6, 0)), HARMFUL);
+        assert_eq!(hostility(&spell(0, 21, 0)), HELPFUL);
+        // The caster: helpful with an aura, neither with the dummy or none of the tables.
+        assert_eq!(hostility(&spell(0, 1, 8)), HELPFUL);
+        assert_eq!(hostility(&spell(0, 1, 4)), 0);
+        assert_eq!(hostility(&spell(0, 0, 0)), 0);
+        assert_eq!(hostility(&spell(0, 99, 0)), 0);
+        // An ally B target counts too.
+        let mut b = spell(0, 0, 0);
+        b.effect_implicit_target_b[2] = 21;
+        assert_eq!(hostility(&b), HELPFUL);
+    }
+
+    /// `SoftCast.cpp`'s `Pick` and `GetAny(Enemy)` at the call: the side's any-unit while the
+    /// selection is the one the picks were judged against, else the soft unit before the
+    /// selection; `AnyTarget` for a spell of neither side; never the selection itself.
+    #[test]
+    fn the_default_spell_target_is_judged_at_the_call() {
+        use benilla_formats::SpellDisplay;
+        let harmful = SpellDisplay {
+            targets: 0x80,
+            ..Default::default()
+        };
+        let helpful = SpellDisplay {
+            targets: 0x100,
+            ..Default::default()
+        };
+        let neither = SpellDisplay::default();
+        let view = SoftView::default();
+        assert_eq!(view.cast_unit(&harmful, None), None);
+        view.publish(
+            false,
+            Some(SoftPicks {
+                enemy: Some(9),
+                friend: Some(11),
+                target: Some(5),
+                any_enemy: Some(5),
+                any_friend: Some(11),
+                ..Default::default()
+            }),
+        );
+        // Judged against 5: the any-unit stands, and 5 is the selection, so the attempt takes it.
+        assert_eq!(view.cast_unit(&harmful, Some(5)), None);
+        assert_eq!(view.cast_unit(&helpful, Some(5)), Some(11));
+        assert_eq!(view.action_enemy(Some(5)), Some(5));
+        // The selection changed since: the soft unit, else the selection.
+        assert_eq!(view.cast_unit(&harmful, Some(7)), Some(9));
+        assert_eq!(view.cast_unit(&harmful, None), Some(9));
+        assert_eq!(view.action_enemy(None), Some(9));
+        // Neither side: `AnyTarget`, the locked target, else the soft enemy.
+        assert_eq!(view.cast_unit(&neither, Some(5)), None);
+        assert_eq!(view.cast_unit(&neither, None), Some(9));
+        // A loose target gives way to the soft enemy.
+        view.publish(
+            true,
+            Some(SoftPicks {
+                enemy: Some(9),
+                target: Some(5),
+                any_enemy: Some(9),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(view.cast_unit(&neither, Some(5)), Some(9));
     }
 }
