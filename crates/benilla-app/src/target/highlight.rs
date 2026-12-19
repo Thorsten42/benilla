@@ -30,10 +30,13 @@ pub(super) fn apply_highlight(
     mut tags: Query<&mut MeshTag>,
     mut was_lit: Local<Vec<Entity>>,
     #[cfg(feature = "pfui")] loose: Option<Res<crate::pfui::soft_target::SoftView>>,
+    #[cfg(feature = "pfui")] index: Option<Res<crate::net::GuidIndex>>,
 ) {
     // ClassicAPI's loose target is not lit (`target/Reason.cpp`'s `SyncLight`).
     #[cfg(feature = "pfui")]
-    let lit = selection.lit.filter(|_| !loose.is_some_and(|l| l.get()));
+    let lit = selection
+        .lit
+        .filter(|_| !loose.as_deref().is_some_and(|l| l.get()));
     #[cfg(not(feature = "pfui"))]
     let lit = selection.lit;
     // `any`, not `target`: a hovered corpse also holds the brighten off a farther GameObject.
@@ -51,7 +54,21 @@ pub(super) fn apply_highlight(
     let mut want: Vec<Entity> = Vec::new();
     // The target reason is the object `SetSelection` lit (`0x493701`), not one that streamed in
     // under the selected guid since.
-    for root in [unit_hover, corpse_hover, go, lit].into_iter().flatten() {
+    // ClassicAPI's soft interact glows as the mouseover does while it is usable from here
+    // (`target/SoftInteractHighlight.cpp`).
+    #[cfg(feature = "pfui")]
+    let soft = loose
+        .as_deref()
+        .and_then(|v| v.picks())
+        .filter(|p| p.interact_now)
+        .and_then(|p| p.interact)
+        .and_then(|guid| index.as_deref()?.0.get(&guid).copied());
+    #[cfg(not(feature = "pfui"))]
+    let soft = None;
+    for root in [unit_hover, corpse_hover, go, lit, soft]
+        .into_iter()
+        .flatten()
+    {
         if !want.contains(&root) {
             want.push(root);
         }
