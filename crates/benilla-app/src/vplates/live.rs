@@ -28,6 +28,8 @@ pub(crate) struct NamePlateLive<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     mode: Option<Res<'w, super::VPlateMode>>,
     spots: Option<Res<'w, super::PlateSpots>>,
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 impl NamePlateLive<'_, '_> {
@@ -76,6 +78,8 @@ impl NamePlateLive<'_, '_> {
             my_drunk,
             group: self.group.as_deref(),
             mode: self.mode.as_deref().copied().unwrap_or_default(),
+            #[cfg(feature = "pfui")]
+            rules: self.soft.as_deref().and_then(|s| s.plate_rules()),
         };
         f(&judge)
     }
