@@ -2595,6 +2595,121 @@ fn interact_unit_clicks_the_unit_it_names() {
     assert_eq!(clicked(&mut script), vec![7, 7, 7]);
 }
 
+/// The interact key's reasons (`unit/Interact.cpp`'s loose call, `target/Reason.cpp`'s `Admit`):
+/// a soft token's click selects for `InteractKey` (loose), a plain token's for `Auto`, stored as
+/// Locked under `TargetAutoLock`; a chosen target stays (the click interacts without selecting),
+/// and `Auto` never replaces a loose `InteractKey` target.
+#[test]
+fn interact_unit_selects_for_the_interact_keys_reasons() {
+    use benilla_ui::script::nameplate::{PlateAction, PlateClick};
+    use benilla_ui::script::pfui_host::{soft_targets, units};
+    use benilla_ui::script::{ScriptCall, UnitGuids, UnitReach, UnitState};
+    use std::collections::HashMap;
+    let mut script = extended();
+    let guids = |target: u64| UnitGuids {
+        player: 3,
+        target,
+        held: HashMap::from([(3, 0), (target, 0)]),
+        ..Default::default()
+    };
+    script.set_unit_guids(&guids(0));
+    let unit = |guid, name: &str| UnitState {
+        guid,
+        exists: true,
+        has_object: true,
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    units::set_unit_states(
+        script.lua(),
+        [
+            (7, unit(7, "Bob"), 0),
+            (9, unit(9, "Caylais Moonfeather"), 0),
+            (11, unit(11, "Innkeeper Allison"), 0),
+        ],
+    );
+    script.set_unit_reach(HashMap::from([(
+        11,
+        UnitReach {
+            dist_sq: 25.0,
+            inspectable: false,
+        },
+    )]));
+    soft_targets::set(
+        script.lua(),
+        soft_targets::SoftPicks {
+            interact: Some(9),
+            interact_now: true,
+            any_interact: Some(9),
+            ..Default::default()
+        },
+    );
+    let clicks = |script: &mut UiScript| -> Vec<(u64, bool)> {
+        script
+            .take_script_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                ScriptCall::PlateClick(PlateClick {
+                    guid,
+                    action: PlateAction::Interact,
+                    keeps_target,
+                    ..
+                }) => Some((guid, keeps_target)),
+                _ => None,
+            })
+            .collect()
+    };
+    // No target: the soft interact unit is selected for the interact key, a loose reason.
+    script
+        .run(r#"assert(C_PlayerInteractionManager.InteractUnit("softinteract") == true)"#)
+        .unwrap();
+    assert_eq!(clicks(&mut script), vec![(9, false)]);
+    script.set_unit_guids(&guids(9));
+    assert_eq!(
+        soft_targets::current(script.lua()),
+        soft_targets::Why::InteractKey
+    );
+    // The interact key on the target itself is the setter's early-out: no second select.
+    script
+        .run(r#"assert(C_PlayerInteractionManager.InteractUnit("softinteract") == true)"#)
+        .unwrap();
+    assert_eq!(clicks(&mut script), vec![(9, true)]);
+    assert_eq!(
+        soft_targets::current(script.lua()),
+        soft_targets::Why::InteractKey
+    );
+    // Auto never replaces an InteractKey target: the click interacts and the target stays.
+    script
+        .run(
+            r#"assert(C_PlayerInteractionManager.InteractUnit("Innkeeper Allison", true) == true)"#,
+        )
+        .unwrap();
+    assert_eq!(clicks(&mut script), vec![(11, true)]);
+    // A chosen target stays under the interact key too.
+    script.set_unit_guids(&guids(7));
+    assert_eq!(
+        soft_targets::current(script.lua()),
+        soft_targets::Why::Chosen
+    );
+    script
+        .run(r#"assert(C_PlayerInteractionManager.InteractUnit("softinteract") == true)"#)
+        .unwrap();
+    assert_eq!(clicks(&mut script), vec![(9, true)]);
+    // A plain token's click from no target selects for Auto, which `TargetAutoLock` locks.
+    script.set_unit_guids(&guids(0));
+    script
+        .run(
+            r#"assert(C_PlayerInteractionManager.InteractUnit("Innkeeper Allison", true) == true)"#,
+        )
+        .unwrap();
+    assert_eq!(clicks(&mut script), vec![(11, false)]);
+    script.set_unit_guids(&guids(11));
+    assert_eq!(
+        soft_targets::current(script.lua()),
+        soft_targets::Why::Locked
+    );
+}
+
 /// ClassicAPI's `C_Loot` calls (`loot/`): a walk queues once and reads in progress until the host
 /// ends it, mounted refuses it, the results read as ClassicAPI's tables, `LootUnit` and
 /// `LootUnitItem` queue the host's loot request (one item request at a time), and a bad GUID is

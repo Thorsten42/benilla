@@ -320,6 +320,9 @@ pub struct PlateClick {
     /// The gate's tag 2 (`0x6e5ba5`), asked where the click ran, for the select's bind to a
     /// standing targeting cursor and for the casts the interact tries.
     pub may_cast: bool,
+    /// The click runs the unit's interaction without selecting it: a ClassicAPI client's loose
+    /// `InteractUnit` over a target the player chose. The engine's own clicks always select.
+    pub keeps_target: bool,
 }
 
 /// The two button bits `0x4949f0` acts on (`0x494a15`, `0x494a2c`); any other does nothing
@@ -887,6 +890,7 @@ pub(super) fn click(lua: &mlua::Lua, frame: FrameHandle, button: &str, scripted:
             action,
             scripted,
             may_cast,
+            keeps_target: false,
         },
     );
 }
