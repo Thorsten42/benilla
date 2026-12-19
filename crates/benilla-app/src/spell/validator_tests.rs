@@ -72,6 +72,9 @@ struct Me {
     known: Vec<u32>,
     /// What the pet learn rung finds of the pet, `None` for a pet not streamed.
     pet: Option<PetLearn>,
+    /// ClassicAPI's auto-prepare switches.
+    #[cfg(feature = "pfui")]
+    auto: AutoPrepare,
 }
 
 impl Default for Me {
@@ -88,6 +91,8 @@ impl Default for Me {
             outdoors: true,
             standing: 0,
             cast_ms: 0,
+            #[cfg(feature = "pfui")]
+            auto: AutoPrepare::default(),
         }
     }
 }
@@ -129,6 +134,8 @@ impl Me {
             standing: &standing,
             knows: &knows,
             pet_learn: &pet_learn,
+            #[cfg(feature = "pfui")]
+            auto: self.auto,
         };
         caster_refusal(d, &caster, &inputs, scan)
     }
@@ -861,4 +868,80 @@ fn the_tame_rung_refuses_a_second_pet_after_its_line() {
         ..tame
     };
     assert_eq!(indoors.refuse(&outdoor_tame), Some(0x55));
+}
+
+/// ClassicAPI's auto-prepare (`spell/AutoPrepare.cpp`): each switch passes its own rung only, and
+/// the form rung only for `NOT_SHAPESHIFT`; what passed is what the cast takes off.
+#[cfg(feature = "pfui")]
+#[test]
+fn auto_prepare_passes_the_stand_mount_and_form_rungs_by_their_switches() {
+    let all = AutoPrepare {
+        stand: true,
+        dismount: true,
+        unshift: true,
+    };
+    let plain = SpellDisplay::default();
+    let sitting = Me {
+        stand: 1,
+        ..Me::default()
+    };
+    assert_eq!(sitting.refuse(&plain), Some(0x3e));
+    let stands = Me {
+        auto: AutoPrepare {
+            stand: true,
+            ..AutoPrepare::default()
+        },
+        ..sitting.clone()
+    };
+    assert_eq!(stands.refuse(&plain), None);
+    let mounted = stands.clone().with(MOUNT_DISPLAY, 0x100);
+    assert_eq!(
+        mounted.refuse(&plain),
+        Some(0x39),
+        "the mount needs its own switch"
+    );
+    let both = Me {
+        auto: all,
+        ..mounted
+    };
+    assert_eq!(both.refuse(&plain), None);
+    // Bear Form (5): a NOT_SHAPESHIFT spell passes, a cat-only one never does.
+    let bear = Me {
+        auto: all,
+        ..Me::default()
+    }
+    .with(BYTES_1, 5 << 16);
+    let not_shifted = SpellDisplay {
+        attributes: 0x1_0000,
+        ..Default::default()
+    };
+    let cat_only = SpellDisplay {
+        stances: 1,
+        ..Default::default()
+    };
+    assert_eq!(bear.refuse(&not_shifted), None);
+    assert_eq!(bear.refuse(&cat_only), Some(0x56));
+    let fields = ObjectFields::from_pairs(&bear.pairs);
+    let caster = CasterState {
+        fields: &fields,
+        guid: Some(ME),
+        active: true,
+        stand_state: 1,
+        sheathe_state: 0,
+        move_flags: 0,
+        daytime: true,
+        outdoors: true,
+    };
+    assert_eq!(
+        all.needed(Some(&not_shifted), &caster, false),
+        AutoPrepare {
+            stand: true,
+            dismount: false,
+            unshift: true,
+        }
+    );
+    assert_eq!(
+        AutoPrepare::default().needed(Some(&not_shifted), &caster, false),
+        AutoPrepare::default()
+    );
 }

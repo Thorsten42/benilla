@@ -83,6 +83,38 @@ pub(crate) fn resume(lua: &Lua, handle: FrameHandle, epoch: u64) {
     }
 }
 
+/// ClassicAPI's line after an item build (`equipmentset/Tooltip.cpp`'s `AfterItemBuild`): the
+/// equipment sets that saved the item, in white after `EQUIPMENT_SETS`, unless
+/// `dontShowEquipmentSetsOnItems`.
+fn set_line(
+    lua: &Lua,
+    this: &Table,
+    verb: &str,
+    (a, b): (Option<Value>, Option<Value>),
+) -> mlua::Result<()> {
+    let hidden = crate::script::cvars::cvar_text(lua, "dontShowEquipmentSetsOnItems")
+        .is_some_and(|v| v.trim().parse::<f64>().unwrap_or(0.0) != 0.0);
+    if hidden {
+        return Ok(());
+    }
+    let Ok(bridge) = lua.named_registry_value::<Table>("benilla.pfui.equipment_bridge") else {
+        return Ok(());
+    };
+    let Ok(list) = bridge.get::<Function>("setListFor") else {
+        return Ok(());
+    };
+    let Some(list) = list.call::<Option<String>>((verb, a, b))? else {
+        return Ok(());
+    };
+    let format = lua
+        .globals()
+        .get::<Option<String>>("EQUIPMENT_SETS")?
+        .unwrap_or_else(|| "Equipment Sets: |cFFFFFFFF%s|r".to_owned());
+    let line = format.replacen("%s", &list, 1);
+    this.get::<Function>("AddLine")?
+        .call::<()>((this.clone(), line, 1.0, 0.82, 0.0, true))
+}
+
 fn shown_item(lua: &Lua, handle: FrameHandle) -> Option<Item> {
     let model = lua.app_data_ref::<Model>().expect("model");
     if !matches!(model.arena.frame(handle).map(|f| &f.kind_state), Some(KindState::Tooltip(t)) if t.num_lines > 0)
@@ -374,11 +406,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .expect("subjects")
                     .pending
                     .push((handle, item));
+                let place = (args.get(1).cloned(), args.get(2).cloned());
                 let result = original.call::<MultiValue>(args);
                 lua.app_data_mut::<Subjects>()
                     .expect("subjects")
                     .pending
                     .pop();
+                if result.is_ok() && shown_item(lua, handle).is_some() {
+                    set_line(lua, &this, verb, place)?;
+                }
                 // ClassicAPI's `OnTooltipSetItem`, once the setter drew an item.
                 if result.is_ok() && shown_item(lua, handle).is_some() {
                     fire_set(lua, handle, "OnTooltipSetItem");

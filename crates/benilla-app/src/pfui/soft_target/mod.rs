@@ -526,7 +526,11 @@ fn feed(
     view: Res<SoftView>,
     mut goes: ResMut<CastGoes>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    (reselects, auto_repeat): (Res<Reselects>, Option<Res<crate::spell::AutoRepeatActive>>),
+    (reselects, auto_repeat, switches): (
+        Res<Reselects>,
+        Option<Res<crate::spell::AutoRepeatActive>>,
+        Res<crate::pfui::switches::LayerSwitches>,
+    ),
     me: Query<
         (
             Entity,
@@ -596,6 +600,13 @@ fn feed(
         return;
     };
     let settings = Settings::read(&script);
+    // The layer's switches the engine's own paths read, for the frames until the next one.
+    switches.store(crate::pfui::switches::read(|name| {
+        script
+            .cvar(name)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .is_some_and(|v| v != 0.0)
+    }));
     if state.interact_key != Some(settings.interact_key()) {
         state.interact_key = Some(settings.interact_key());
         state.invalidate();
@@ -605,7 +616,7 @@ fn feed(
     // A select of the target itself since the last frame raises its reason (`Select_h`): the
     // engine's selects are choices. Deviation: a world click raises to `Chosen`, not `Click`,
     // because the setter's dedup does not tell its callers apart; the two differ only for Tab's
-    // cycle seed (phase E2).
+    // cycle seed.
     if state.reselects != reselects.get() {
         state.reselects = reselects.get();
         if let Some(t) = target {
