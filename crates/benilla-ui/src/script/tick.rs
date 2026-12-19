@@ -322,6 +322,12 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
 #[track_caller]
 pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, guid_handover: bool) {
     super::origin::check(event, Some(lua));
+    // ClassicAPI fires no `PLAYER_TARGET_CHANGED` and no `target` unit event for a
+    // `SoftTargetForce` target.
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::soft_targets::drops_event(lua, event, &args) {
+        return;
+    }
     // ClassicAPI's arg12 on a chat line, named where it is raised.
     #[cfg(feature = "pfui")]
     let args = {
