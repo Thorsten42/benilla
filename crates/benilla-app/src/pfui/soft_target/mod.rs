@@ -14,18 +14,26 @@
 //! side on when its CVar is 2 or 3 and its range above 0; with `SoftTargetMatchLocked` the target
 //! stands in for its side, even with the side off; each frame a pick that left its class or its
 //! range is dropped. The `any…` units are ClassicAPI's `GetAny`.
-// Deviation: 1.12 has no loose targets, so every target counts as one the player chose (locked),
-// and `SoftTargetForce` with the target reasons is phase E1's; a GameObject's box is 1 x 2 yd,
-// where ClassicAPI reads its model's bounds; the icons, circles, names, tooltip and nameplate dim,
-// and the soft cast and soft attack, are not drawn or built. With every soft side off only the
-// target is gathered, which is all such a frame's picks read (the locked match).
+//!
+//! The target's reason (`target/Reason.cpp`) is the VM's record
+//! ([`benilla_ui::script::pfui_host::soft_targets::Why`]): each frame a loose target whose object
+//! is gone is cleared, `SoftTargetForce` sets the soft unit as the hidden target after the picks,
+//! and on a rebuild a loose target that left its soft role or its view expires.
+// Deviation: a select the driver makes (`SoftTargetForce`, the expiry's clear) is queued for the
+// host's call stream and lands on the next pass, where the DLL's setter runs inside the driver,
+// because the selection's writers hold the attack seam; so a Force target follows its soft unit
+// one frame late, and the frame-head re-force after a clear is this same pass. A GameObject's box
+// is 1 x 2 yd, where ClassicAPI reads its model's bounds; the icons, circles, names, tooltip and
+// nameplate dim, the soft cast and soft attack, and the interact key's reasons
+// (`unit/Interact.cpp`), are not drawn or built. With every soft side
+// off only the target is gathered, which is all such a frame's picks read (the locked match).
 
 pub(crate) mod priority;
 
 use std::time::{Duration, Instant};
 
 use benilla_protocol::messages::ObjectType;
-use benilla_ui::script::pfui_host::soft_targets::{self, SoftPicks};
+use benilla_ui::script::pfui_host::soft_targets::{self, SoftPicks, Why};
 use benilla_ui::script::UiScript;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -49,11 +57,41 @@ const CREATURE_TYPE_FLAG_BOSS: u32 = 0x4;
 /// `Map.dbc`'s battleground instance type.
 const MAP_INSTANCE_TYPE_BATTLEGROUND: u32 = 3;
 
+/// The target is a loose one, for the highlight: a loose target's model is not lit
+/// (`Reason.cpp`'s `SyncLight`). Written by the feed and read a schedule later, both through
+/// `Res`.
+#[derive(Resource, Default)]
+pub(crate) struct LooseTarget(std::sync::atomic::AtomicBool);
+
+impl LooseTarget {
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// How often `SetSelection` was asked for the guid it already holds (its dedup, `0x493617`):
+/// ClassicAPI raises a loose target's reason there (`Reason.cpp`'s `Select_h`). Counted by the
+/// setter and read by the feed, both through `Res`.
+#[derive(Resource, Default)]
+pub(crate) struct Reselects(std::sync::atomic::AtomicU32);
+
+impl Reselects {
+    pub(crate) fn count(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn get(&self) -> u32 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// The feed's set, for a reader of the same poses to order behind.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SoftTargetFeed;
 
 pub(super) fn register(app: &mut App) {
+    app.init_resource::<LooseTarget>();
+    app.init_resource::<Reselects>();
     app.add_systems(
         Update,
         feed.in_set(super::InputSnapshots)
@@ -77,6 +115,7 @@ struct Settings {
     interact_range_hard: bool,
     match_locked: i32,
     with_locked: i32,
+    force: i32,
     relaxation: bool,
     combat_lock: i32,
     pvp: i32,
@@ -104,6 +143,7 @@ impl Settings {
             interact_range_hard: get("SoftTargetInteractRangeIsHard", 0.0) != 0.0,
             match_locked: get("SoftTargetMatchLocked", 1.0) as i32,
             with_locked: get("SoftTargetWithLocked", 1.0) as i32,
+            force: get("SoftTargetForce", 1.0) as i32,
             relaxation: get("TargetPriorityCombatLockContextualRelaxation", 1.0) != 0.0,
             combat_lock: get("TargetPriorityCombatLock", 1.0) as i32,
             pvp: get("TargetPriorityPvp", 1.0) as i32,
@@ -137,6 +177,8 @@ struct State {
     /// The soft interact object is usable now (in reach), not only out of reach.
     interact_now: bool,
     interact_key: Option<(bool, i32, u32, bool)>,
+    /// [`Reselects`] as the feed last saw it.
+    reselects: u32,
 }
 
 impl State {
@@ -255,6 +297,8 @@ fn feed(
     mut state: Local<State>,
     player: Option<Res<crate::player::Player>>,
     selection: Res<crate::target::Selection>,
+    loose_target: Res<LooseTarget>,
+    reselects: Res<Reselects>,
     me: Query<
         (
             Entity,
@@ -286,7 +330,10 @@ fn feed(
     let Ok((me_entity, me_guid, me_store, me_place, me_box)) = me.single() else {
         // `Object::RegistryReady` false: no picks and no list.
         if state.built.is_some() || state.enemy.is_some() || state.friend.is_some() {
-            *state = State::default();
+            *state = State {
+                reselects: reselects.get(),
+                ..Default::default()
+            };
         }
         soft_targets::clear(script.lua());
         return;
@@ -298,6 +345,26 @@ fn feed(
     }
     let target = selection.guid;
     let now = Instant::now();
+    // A select of the target itself since the last frame raises its reason (`Select_h`): the
+    // engine's selects are choices. Deviation: a world click raises to `Chosen`, not `Click`,
+    // because the setter's dedup does not tell its callers apart; the two differ only for Tab's
+    // cycle seed (phase E2).
+    if state.reselects != reselects.get() {
+        state.reselects = reselects.get();
+        if let Some(t) = target {
+            soft_targets::raise(script.lua(), t, Why::Chosen);
+        }
+    }
+    // The target's reason (`Target::Reason`), as the VM records it.
+    let why = soft_targets::current(script.lua());
+    let loose = why.loose();
+    loose_target
+        .0
+        .store(loose, std::sync::atomic::Ordering::Relaxed);
+    // `Reason::DropVanished`: a loose target whose object is gone is cleared.
+    if loose && target.is_some_and(|t| !objects.iter().any(|(_, g, ..)| g.0 == t)) {
+        soft_targets::request(script.lua(), None, Why::Chosen);
+    }
     // `Attacking`: the unit's attack target (`[+0xc48]`) is set, read as the pass's queued edits
     // leave it.
     let attacking = |entity: Entity| {
@@ -539,8 +606,15 @@ fn feed(
         state.interact = None;
         state.invalidate();
     } else if due {
+        // `LockedFlags`: with `SoftTargetMatchLocked` 1 a locked target, with 2 also one the
+        // player's spell set.
+        let matches = match settings.match_locked {
+            1 => !loose,
+            2 => !loose || why == Why::AutoSpell,
+            _ => false,
+        };
         let locked = match target {
-            Some(t) if matches!(settings.match_locked, 1 | 2) => state.list.flags_of(t),
+            Some(t) if matches => state.list.flags_of(t),
             _ => 0,
         };
         let pick = |on: bool, range: f32, kind: u32, arc: i32| {
@@ -570,7 +644,7 @@ fn feed(
             None
         } else {
             target
-                .filter(|t| locked & flag::INTERACT != 0 && reach_of(*t) == Reach::Now)
+                .filter(|t| locked & flag::INTERACT != 0 && !loose && reach_of(*t) == Reach::Now)
                 .or_else(|| state.list.first(flag::INTERACT | flag::OWN_OBJECT, 2))
                 .or_else(|| state.list.first(flag::INTERACT, settings.interact_arc))
         };
@@ -599,7 +673,7 @@ fn feed(
         })
     };
     let mut enemy = keep_side(state.enemy, flag::ENEMY, settings.enemy_range);
-    if enemy.is_some() && enemy == target && settings.with_locked != 2 && me_attacking {
+    if enemy.is_some() && enemy == target && !loose && settings.with_locked != 2 && me_attacking {
         enemy = None;
     }
     let friend = keep_side(state.friend, flag::FRIEND, settings.friend_range);
@@ -609,6 +683,55 @@ fn feed(
         state.interact,
         state.interact_now,
     ) = (enemy, friend, interact, interact_now);
+    // `Reason::ApplyForce`: `SoftTargetForce` (1 enemies, 2 friends) makes the soft unit the
+    // target while there is none or a loose one; with no soft unit and that side's arc 0 it
+    // clears the loose target instead. The friend side runs whenever the enemy side set nothing.
+    let mut forced = false;
+    if allowed && (target.is_none() || loose) {
+        let side = |soft: Option<u64>, arc: i32| {
+            if soft == target {
+                return false;
+            }
+            if soft.is_some() {
+                soft_targets::request(script.lua(), soft, Why::Force);
+                return true;
+            }
+            if arc != 0 {
+                return false;
+            }
+            if target.is_some() {
+                soft_targets::request(script.lua(), None, Why::Force);
+            }
+            true
+        };
+        forced = settings.force & 1 != 0 && side(enemy, settings.enemy_arc);
+        if !forced && settings.force & 2 != 0 {
+            forced = side(friend, settings.friend_arc);
+        }
+    }
+    // `Reason::Expire`, on a frame that rebuilt the list: a Force target that is no longer a soft
+    // target is cleared; any other loose target is kept while it is a candidate in view and
+    // range (in combat lock: in melee, or in the frustum too). A select `ApplyForce` asked for
+    // this frame has not landed yet, so the target it replaces is not judged.
+    if due && loose && !forced {
+        if let Some(t) = target {
+            let keep = if why == Why::Force {
+                [enemy, friend, interact].contains(&Some(t))
+            } else {
+                let flags = state.list.flags_of(t);
+                let need = if flags & flag::COMBAT_LOCK != 0 {
+                    flag::IN_FRUSTUM | flag::VISIBLE | flag::IN_RANGE
+                } else {
+                    flag::VISIBLE | flag::IN_RANGE
+                };
+                flags & (flag::COMBAT_LOCK | flag::IN_MELEE) == flag::COMBAT_LOCK | flag::IN_MELEE
+                    || flags & need == need
+            };
+            if !keep {
+                soft_targets::request(script.lua(), None, Why::Chosen);
+            }
+        }
+    }
     // `GetAny`: with no soft unit the target; the soft unit while there is no target or it is the
     // target; the target when it is a candidate of the side (`Priority::Has`, where the friend
     // side counts the player too); else the soft unit.
@@ -618,11 +741,11 @@ fn feed(
     let any = |soft: Option<u64>, kind: u32| match (soft, target) {
         (None, t) => t,
         (Some(s), None) => Some(s),
-        (Some(s), Some(t)) if s == t => Some(s),
+        (Some(s), Some(t)) if s == t || loose => Some(s),
         (Some(s), Some(t)) => Some(if has(t, kind) { t } else { s }),
     };
     let any_interact = match (interact, target) {
-        (Some(s), Some(t)) if s != t && has(t, flag::INTERACT) => {
+        (Some(s), Some(t)) if s != t && !loose && has(t, flag::INTERACT) => {
             Some(if reach_of(t) == Reach::Now { t } else { s })
         }
         (None, t) => t,
@@ -639,6 +762,16 @@ fn feed(
             any_enemy: any(enemy, flag::ENEMY),
             any_friend: any(friend, flag::FRIEND),
             any_interact,
+            // `AnyTarget`: while the target is empty or loose, the soft enemy, else the soft
+            // friend, else, with no target only, the soft interact; otherwise the target.
+            any_target: if target.is_none() || loose {
+                enemy
+                    .or(friend)
+                    .or(if target.is_none() { interact } else { target })
+            } else {
+                target
+            },
+            attacking: me_attacking,
         },
     );
 }
