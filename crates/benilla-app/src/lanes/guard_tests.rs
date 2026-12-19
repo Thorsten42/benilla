@@ -613,6 +613,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The looping sound kits a scene's lasting kit asks about, filled once as the kits load.
     #[cfg(feature = "pfui")]
     "::sound::kit::LoopingSoundKits",
+    // The soft-target feed's picks, which the spell press and the attack validator read for
+    // ClassicAPI's action targets (`SoftCast.cpp`, `SoftAttack.cpp`); only the feed writes them.
+    #[cfg(feature = "pfui")]
+    "::pfui::soft_target::SoftView",
     // The create screen's race bodies, which a scene actor's `SetModelByCharacterAppearance`
     // reads through the host; only the glue's create stage writes them.
     #[cfg(feature = "pfui")]
