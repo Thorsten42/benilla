@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use super::{blend_index, kind_index, ModelKind, ModelPart};
 use crate::dev_state::DebugState;
-use crate::model_fade::{doodad_fade_alpha, DoodadFade};
+use crate::model_fade::{scaled_fade_alpha, DoodadFade};
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance};
@@ -165,7 +165,7 @@ pub(super) fn apply_model_visibility(
                 (Some(f), Some(c)) => {
                     let center = xf.transform_point(f.local_center);
                     let (dx, dz) = (center.x - c.x, center.z - c.z);
-                    doodad_fade_alpha(f.radius, (dx * dx + dz * dz).sqrt())
+                    scaled_fade_alpha(view.environment, f.radius, (dx * dx + dz * dz).sqrt())
                 }
                 _ => 1.0,
             };
