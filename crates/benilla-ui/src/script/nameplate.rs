@@ -169,6 +169,9 @@ struct Shown {
     alpha: Option<u8>,
     lit: Option<bool>,
     hovered: Option<bool>,
+    /// The resting name colour last written while at rest (`nameplate/NameColor.cpp`).
+    #[cfg(feature = "pfui")]
+    rest: Option<crate::color::Rgba8>,
 }
 
 /// One pooled plate's widgets, in the reference's creation order.
@@ -237,6 +240,10 @@ pub(crate) struct NamePlates {
     /// Bit `0x4` of `[0xc4da34]` (`0x605550`): the next sync refreshes the level and skull of each
     /// plate it keeps (`0x60875f` → `0x7cbb40`), then the latch clears (`0x48362e`).
     levels_due: bool,
+    /// ClassicAPI's resting name colours by unit (`nameplate/NameColor.cpp`): a friendly player's
+    /// class colour where the layer gives one, white for the rest.
+    #[cfg(feature = "pfui")]
+    rest: std::collections::HashMap<u64, crate::color::Rgba8>,
 }
 
 impl NamePlates {
@@ -270,6 +277,16 @@ const FLASH_MS: i32 = 5000;
 const FLASH_RED: crate::color::Rgba8 = crate::color::Rgba8::rgba(255, 0, 0, 255);
 const NAME_YELLOW: crate::color::Rgba8 = crate::color::Rgba8::rgba(255, 255, 0, 255);
 
+/// The name's resting colour for unit `key`: white, or the layer's class colour.
+fn resting(model: &Model, key: u64) -> crate::color::Rgba8 {
+    #[cfg(feature = "pfui")]
+    if let Some(&c) = model.nameplates.rest.get(&key) {
+        return c;
+    }
+    let _ = (model, key);
+    crate::color::Rgba8::WHITE
+}
+
 /// The plate's `OnUpdate` override (`0x7cb950`), the flash half: a timer at or above 0 loses
 /// `ftol(elapsed * 1000)` (`0x7cb962`-`0x7cb976`), and once it is 0 or less the name takes its
 /// resting colour, by whether the glow shows (`0x7cb97e`-`0x7cb9ac`). A negative timer does
@@ -287,16 +304,16 @@ pub(super) fn update(model: &mut Model, frame: FrameHandle, elapsed: f32) {
     if plate.flash_ms > 0 {
         return;
     }
-    let colour = if plate
+    let (key, name) = (plate.guid, plate.name);
+    let hovered = plate
         .shown
         .as_ref()
-        .is_some_and(|s| s.hovered == Some(true))
-    {
+        .is_some_and(|s| s.hovered == Some(true));
+    let colour = if hovered {
         NAME_YELLOW
     } else {
-        crate::color::Rgba8::WHITE
+        resting(model, key)
     };
-    let name = plate.name;
     model
         .region_data
         .entry(name)
@@ -474,6 +491,18 @@ impl UiScript {
     /// has its plate retired (hidden, never destroyed). What a bound plate shows of its unit
     /// moves inside the packets, at its callbacks ([`Self::nameplate_health`] and the rest). An
     /// unchanged `geometry` costs nothing.
+    /// ClassicAPI's resting name colours by unit (`nameplate/NameColor.cpp`), as `[r, g, b, a]`:
+    /// read by the next bind, hover end, flash end and sync.
+    #[cfg(feature = "pfui")]
+    pub fn set_plate_rest_colours(&mut self, rest: &[(u64, [u8; 4])]) {
+        if let Some(mut model) = self.lua().app_data_mut::<Model>() {
+            model.nameplates.rest = rest
+                .iter()
+                .map(|&(key, [r, g, b, a])| (key, crate::color::Rgba8::rgba(r, g, b, a)))
+                .collect();
+        }
+    }
+
     pub fn sync_nameplates(&mut self, geometry: PlateGeometry, states: &[PlateState]) {
         let lua = self.lua();
         #[cfg(feature = "pfui")]
@@ -1219,14 +1248,17 @@ impl Plate {
             alpha: None,
             lit: None,
             hovered: None,
+            #[cfg(feature = "pfui")]
+            rest: None,
         });
         let (frame, bar, name_rh, fill) = (p.frame, p.bar, p.name, p.fill);
 
+        let white = resting(model, key);
         model
             .region_data
             .entry(name_rh)
             .or_default()
-            .set_vertex_color(Some(crate::color::Rgba8::WHITE));
+            .set_vertex_color(Some(white));
         // The name goes through `SetText` with its expand flag: `GetUnitName` takes the one stack
         // argument and leaves the `push 1` ahead of it for the call (`0x7cb706`-`0x7cb718`).
         let text = model.localized_text(name);
@@ -1297,7 +1329,7 @@ impl Plate {
                 let c = if state.hovered {
                     NAME_YELLOW
                 } else {
-                    crate::color::Rgba8::WHITE
+                    resting(model, shown.key)
                 };
                 model
                     .region_data
@@ -1308,11 +1340,30 @@ impl Plate {
             // The glow really shows, as addons read mouseover from it; it only paints nothing.
             model.set_region_hidden(glow, !state.hovered);
         }
+        // ClassicAPI's resting colour moved (its CVar, the class colours, the unit's side): a
+        // resting name takes it, as the DLL's recolour of every resting plate.
+        #[cfg(feature = "pfui")]
+        let rest = {
+            let rest = resting(model, shown.key);
+            if !state.hovered
+                && model.nameplates.plates[i].flash_ms <= 0
+                && shown.rest.is_some_and(|r| r != rest)
+            {
+                model
+                    .region_data
+                    .entry(name)
+                    .or_default()
+                    .set_vertex_color(Some(rest));
+            }
+            Some(rest)
+        };
         model.nameplates.plates[i].shown = Some(Shown {
             seat: Some(state.top_centre),
             alpha: Some(state.alpha),
             lit: Some(state.lit),
             hovered: Some(state.hovered),
+            #[cfg(feature = "pfui")]
+            rest,
             ..shown
         });
     }
