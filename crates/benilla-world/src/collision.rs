@@ -123,8 +123,8 @@ pub struct GroundDecalSurface;
 pub struct PickOccluder;
 
 /// Colliders the local mover's trace skips this frame (the game's half of the reference's
-/// per-trace mask), applied by [`WorldCollision::query_facets_gated`]; empty on an ordinary
-/// frame.
+/// per-trace mask), applied by [`WorldCollision::query_facets_gated`] under a class word with
+/// [`WorldCollision::GHOST_CLASS`]; empty on an ordinary frame.
 #[derive(Resource, Default)]
 pub struct MoverTraceExclusions(pub bevy::ecs::entity::EntityHashSet);
 
@@ -175,13 +175,26 @@ impl WorldCollision<'_, '_> {
     /// The class-word bits under which a query takes game objects ([`ObjectHull`]): the entity
     /// leg's gate (`0x6abe7b`) and the doodad leg's for a def with an owner pair (`0x6abcc7`).
     pub const OBJECT_CLASSES: u32 = 0xf00000;
+    /// The bit a ghost player's mover word carries (`0x631658`), under which the game object
+    /// class's candidacy `0x5f85f0` drops every door ([`MoverTraceExclusions`]); no other mover's
+    /// word has it.
+    pub const GHOST_CLASS: u32 = 0x8000;
     /// The class word of the carrier push `0x6343b0` (`0x6344d5`-`0x63450c`): 0x2111 when
     /// `0x5fa550` says no player drives the unit and 0x111 when one does, which gather alike, as
     /// [`Self::UNIT_MOVER_CLASS`]'s two do. It is the mover's word without 0x100000, so its list
     /// holds no game object: not the transport that pushes, not a door, not another transport.
-    /// 0x8000 joins it for a ghost player and has no reader here: the entity leg alone asks a game
-    /// object with it (`0x48337b` → `0x5f85f0`), and this word skips that leg.
     pub const CARRIER_PUSH_CLASS: u32 = 0x2111;
+
+    /// [`Self::GHOST_CLASS`] while the game has published a ghost's door list
+    /// ([`MoverTraceExclusions`], filled for the local player's body alone), else 0: what the
+    /// local player's mover word gains at `0x631658`.
+    pub fn local_ghost_class(&self) -> u32 {
+        if self.exclusions.0.is_empty() {
+            0
+        } else {
+            Self::GHOST_CLASS
+        }
+    }
 
     /// Whether the world query `0x6721b0` over the WoW-space box `min..max` with the class word
     /// `mask` would complete ([`crate::terrain_stream::TerrainResidency::gather_ready`]). An app
