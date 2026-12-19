@@ -355,6 +355,12 @@ pub(crate) struct Player {
     pub(crate) settle_deadline: f32,
     /// When the current settle hold began (`Time::elapsed_secs`), which the `sett` trace reports.
     pub(crate) settle_since: f32,
+    /// The first free frame after a settle hold seats the body on a floor slightly above its feet.
+    /// Set by [`Self::end_settle`], spent by the mover's first step after the release whether it
+    /// lifted or not: a server spawn Z a few hundredths under the floor is common, the one-sided
+    /// sweep ignores a floor more than `1/36` yd above the feet, and the reference's walk resolver
+    /// `0x6367b0` settles from at least `H + 1/36` above the body.
+    pub(crate) arrival_seat: bool,
     /// The colliders under us may still be the map we left: the snap runs a whole `WorldStage`
     /// before the streamer swaps maps. Set at every snap, cleared once the destination is resident;
     /// while set, the streamer judges no release and pushes [`Player::settle_deadline`] on.
@@ -608,6 +614,7 @@ impl Player {
     pub(crate) fn end_settle(&mut self, resident: bool, now: f32) {
         self.settling = false;
         self.world_reload = false;
+        self.arrival_seat = true;
         let waited = now - self.settle_since;
         super::move_trace::settle(resident, waited, self.pos);
     }

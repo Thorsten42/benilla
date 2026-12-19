@@ -7,8 +7,8 @@ use benilla_assets::coords::wow_to_bevy;
 use bevy::prelude::*;
 
 use super::{
-    move_trace, Player, CAPSULE_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY, GROUND_PROBE,
-    HOVER_CLIMB_RATE, HOVER_HEIGHT, JUMP_SPEED, LAND_PROBE, TERMINAL_VELOCITY,
+    move_trace, Player, CAPSULE_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY, GROUND_COS,
+    GROUND_PROBE, HOVER_CLIMB_RATE, HOVER_HEIGHT, JUMP_SPEED, LAND_PROBE, TERMINAL_VELOCITY,
     WATER_WALK_PITCH_FLOOR,
 };
 
@@ -31,6 +31,40 @@ pub(super) fn water_floor(
     (water_walking && !swimming && mover_pitch > WATER_WALK_PITCH_FLOOR)
         .then_some(surface_y)
         .flatten()
+}
+
+/// The highest walkable floor over the feet the arrival seat stands a body on (yd). A server spawn
+/// can sit over a quarter yard under the client's floor, and a floor inside the body is never a
+/// storey the server meant.
+const ARRIVAL_LIFT: f32 = 0.5;
+
+/// Below this the floor is where the feet are, and the seat does not lift (yd).
+const ARRIVAL_FLUSH: f32 = 1.0e-3;
+
+/// The arrival seat's lift: how far the walkable floor stands over the feet of the body, when it
+/// is above them by more than [`ARRIVAL_FLUSH`] and at most [`ARRIVAL_LIFT`].
+///
+/// The probe starts the body [`ARRIVAL_LIFT`] up and sweeps down. A floor below that start is met
+/// at a distance, which measures it; a floor at or above the start is overlapped at the start, a
+/// contact at distance 0 that says nothing of its height, and is refused: past the cap. The
+/// one-sided band keeps a facet the body overlaps, so the ordinary classify meets the floor over
+/// the feet as a contact too, and cannot be the gate.
+fn arrival_lift(
+    player: &mut Player,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+) -> Option<f32> {
+    let reach = ARRIVAL_LIFT;
+    player.pos.y += reach;
+    let hit = probe_down(player, world, reach + GROUND_PROBE);
+    player.pos.y -= reach;
+    let (travel, Some(normal)) = hit? else {
+        return None;
+    };
+    if normal[2] < GROUND_COS || travel <= 0.0 {
+        return None;
+    }
+    let lift = reach - travel;
+    (lift > ARRIVAL_FLUSH && lift <= ARRIVAL_LIFT).then_some(lift)
 }
 
 /// What [`step`] decided, for the move flags and the wire that follow it in `control`.
@@ -78,6 +112,23 @@ pub(super) fn step(
     };
     let half_h = Vec3::Y * (CAPSULE_HEIGHT * 0.5);
     let mut center = player.pos + half_h;
+    // Arrival seat: the first free frame after a settle hold lifts a body whose feet are under the
+    // floor onto it (a server spawn Z a little under the client's floor), once per arrival and
+    // capped at [`ARRIVAL_LIFT`]; the flag is spent whether it lifted or not.
+    // Deviation: the reference has no arrival lift; benilla lifts because a spawn a little under
+    // the floor would fall through it, which a server's spawn heights make common on Turtle's
+    // realms.
+    if player.arrival_seat && !player.settling {
+        player.arrival_seat = false;
+        if let Some(lift) = arrival_lift(player, world) {
+            center.y += lift;
+            player.pos.y += lift;
+            info!(
+                "settle: arrival seated +{lift:.3} yd onto the floor at y {:.3}",
+                center.y - half_h.y
+            );
+        }
+    }
     let terminal = if player.modes.feather_fall {
         FEATHER_TERMINAL_VELOCITY
     } else {
@@ -2943,5 +2994,122 @@ mod reference_state {
             landed.abs() < 1e-3,
             "released, it falls back to the floor: {landed}"
         );
+    }
+}
+
+#[cfg(test)]
+mod arrival_seat_tests {
+    //! The arrival seat: a body that comes out of a settle hold slightly below the floor stands on it.
+    use super::tests::world_for_tests;
+    use super::*;
+    use crate::player::AIR_NUDGE_SPEED;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// Run `frames` idle steps of a body whose feet start at `feet_y` over a flat floor at y = 0.
+    /// `arriving` = the body has just come out of a settle hold (one held frame, then the release
+    /// through [`Player::end_settle`]). Returns the final feet height, whether the last frame was
+    /// grounded, and the `arrival_seat` flag the run left behind.
+    fn idle_over_flat_floor(feet_y: f32, arriving: bool, frames: usize) -> (f32, bool, bool) {
+        const FLAT: [(f32, f32); 2] = [(-3.0, 0.0), (3.0, 0.0)];
+        world_for_tests(&FLAT)
+            .world_mut()
+            .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                let mut time = Time::default();
+                time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                let mut player = Player {
+                    pos: Vec3::new(0.0, feet_y, 0.0),
+                    settling: arriving,
+                    ..Default::default()
+                };
+                let mut grounded = false;
+                for frame in 0..frames {
+                    if arriving && frame == 1 {
+                        player.end_settle(true, 0.0);
+                    }
+                    grounded = step(
+                        &mut player,
+                        &time,
+                        &world,
+                        false,
+                        Vec3::ZERO,
+                        7.0,
+                        false,
+                        false,
+                        None,
+                        None,
+                        AIR_NUDGE_SPEED,
+                    )
+                    .grounded;
+                }
+                (player.pos.y, grounded, player.arrival_seat)
+            })
+            .unwrap()
+    }
+
+    /// **The arrival seat**: a worldport spawn slightly below the floor stands on it rather than
+    /// falling through the world.
+    #[test]
+    fn an_arrival_a_hair_under_the_floor_is_seated_onto_it() {
+        let (y, grounded, seat) = idle_over_flat_floor(-0.09, true, 60);
+        assert!(
+            y >= -0.001,
+            "the body must stand on the floor, not fall: y = {y}"
+        );
+        assert!(grounded, "and be grounded on it: y = {y}");
+        assert!(!seat, "the seat is spent once it has run");
+    }
+
+    /// Over a quarter yard under the floor, still inside the cap: seated.
+    #[test]
+    fn an_arrival_over_a_quarter_yard_under_the_floor_is_seated_onto_it() {
+        for depth in [0.28, 0.45] {
+            let (y, grounded, seat) = idle_over_flat_floor(-depth, true, 60);
+            assert!(y >= -0.001, "{depth} yd under is inside the cap: y = {y}");
+            assert!(y <= 0.03, "and stands on the floor, not over it: y = {y}");
+            assert!(grounded, "and grounded on it: y = {y}");
+            assert!(!seat, "the seat is spent once it has run");
+        }
+    }
+
+    /// A body that arrives standing on the floor is left where it is.
+    #[test]
+    fn an_arrival_on_the_floor_is_not_lifted() {
+        let (y, grounded, _) = idle_over_flat_floor(0.0, true, 2);
+        assert!(y.abs() < 1.0e-3, "the body stays on the floor: y = {y}");
+        assert!(grounded, "and grounded on it: y = {y}");
+    }
+
+    /// A fifth of a yard under the floor: seated.
+    #[test]
+    fn an_arrival_just_inside_the_cap_is_seated_onto_the_floor() {
+        let (y, grounded, _) = idle_over_flat_floor(-0.2, true, 60);
+        assert!(y >= -0.001, "0.2 yd under is inside the cap: y = {y}");
+        assert!(grounded, "and grounded on the floor: y = {y}");
+    }
+
+    /// Near the old reach (~1.03 yd) but past the cap: not lifted onto a floor far above.
+    #[test]
+    fn an_arrival_most_of_a_yard_under_the_floor_is_not_seated() {
+        let (y, _, seat) = idle_over_flat_floor(-0.9, true, 60);
+        assert!(y < -0.9, "0.9 yd under is past the cap: y = {y}");
+        assert!(!seat, "the flag is spent whether it lifted or not");
+    }
+
+    /// The seat is not a general depenetrator: a body well below the lift's reach still falls.
+    #[test]
+    fn an_arrival_far_under_the_floor_still_falls() {
+        let (y, _, seat) = idle_over_flat_floor(-1.5, true, 60);
+        assert!(
+            y < -1.5,
+            "a body 1.5 yd under the floor is not lifted: y = {y}"
+        );
+        assert!(!seat, "the flag is spent whether it lifted or not");
+    }
+
+    /// Only an arrival is seated: a body that is merely below a floor without arriving is not lifted.
+    #[test]
+    fn a_floor_above_a_body_that_is_not_arriving_is_not_a_lift() {
+        let (y, _, _) = idle_over_flat_floor(-0.5, false, 1);
+        assert!(y < -0.4, "no arrival, no seat: y = {y}");
     }
 }
