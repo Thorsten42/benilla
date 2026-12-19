@@ -379,7 +379,8 @@ impl ScriptCallHost<'_, '_> {
         entity: bevy::prelude::Entity,
         click: PlateClick,
     ) {
-        // A GameObject or a corpse (a ClassicAPI client's `InteractUnit`) is used, never selected.
+        // A GameObject or a corpse (a ClassicAPI client's `InteractUnit`) is used, never selected,
+        // and so is a unit whose click keeps the target.
         let game_object = self
             .appliers
             .click()
@@ -389,7 +390,7 @@ impl ScriptCallHost<'_, '_> {
             .appliers
             .click()
             .plate()
-            .filter(|_| !game_object)
+            .filter(|_| !game_object && !click.keeps_target)
             .and_then(|mut plate| plate.select(entity, click.guid));
         if let Some(owed) = owed {
             self.settle_selection(script, at, owed);
@@ -483,6 +484,7 @@ pub(crate) fn click_plate(
             action,
             scripted,
             may_cast: true,
+            keeps_target: false,
         });
     });
 }

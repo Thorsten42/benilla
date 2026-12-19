@@ -23,24 +23,34 @@
 //! target ([`SoftView::cast_unit`], `SoftCast.cpp`), an attack with no unit to the action enemy
 //! without selecting it ([`SoftView::action_enemy`], `SoftAttack.cpp`), and the player's spell
 //! landing on the soft unit of its side sets it as the target for `AutoSpell`.
+//!
+//! The soft targets are drawn as ClassicAPI draws them: the icons ([`icon`] places them, the
+//! layer's `soft_target_icons.lua` draws them), the soft circles ([`circle`],
+//! `SoftTargetCircle.cpp`), the soft units' names (`SoftTargetName.cpp`, through the plate pass's
+//! target rule), their nameplates undimmed (`NameplateDim.cpp`), the soft interact object's glow
+//! while it is in reach (`SoftInteractHighlight.cpp`), and the tooltip
+//! (`soft_target_tooltip.lua`, `SoftTargetTooltip.cpp`).
 // Deviation: a select the driver makes (`SoftTargetForce`, the expiry's clear, `AutoSpell`) is
 // queued for the host's call stream and lands on the next pass, where the DLL's setter runs
 // inside the driver, because the selection's writers hold the attack seam; so a Force target
 // follows its soft unit one frame late, and the frame-head re-force after a clear is this same
-// pass. A GameObject's box is 1 x 2 yd, where ClassicAPI reads its model's bounds. The icons,
-// circles, names, tooltip and nameplate dim, and the interact key's reasons
-// (`unit/Interact.cpp`), are not drawn or built. SoftCast takes the default spell target for the
+// pass. SoftCast takes the default spell target for the
 // spell presses only, not for an item's use (`UseContainerItem`, `UseInventoryItem`, an item on
 // the action bar), and the attack validator's nearest-enemy cycle labels its pick `Chosen`
 // where the DLL stores `Attack` (both locked). With every soft side off only the target is
 // gathered, which is all such a frame's picks read (the locked match).
 
+mod circle;
+mod icon;
 pub(crate) mod priority;
 
 use std::time::{Duration, Instant};
 
 use benilla_protocol::messages::ObjectType;
-use benilla_ui::script::pfui_host::soft_targets::{self, SoftPicks, Why};
+use benilla_ui::script::pfui_host::soft_targets::{self, IconPlace, SoftPicks, Why};
+
+/// The icon places and the floating-tooltip flag, from [`icon::place_icons`] to the next feed.
+type IconHandoff = ([Option<IconPlace>; 3], bool);
 use benilla_ui::script::UiScript;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -66,11 +76,16 @@ const MAP_INSTANCE_TYPE_BATTLEGROUND: u32 = 3;
 
 /// What the feed leaves for the engine's readers, written by the feed and read later, all
 /// through `Res`: whether the target is a loose one, for the highlight (a loose target's model is
-/// not lit, `Reason.cpp`'s `SyncLight`), and the frame's picks, for the spell press's default
-/// target (`SoftCast.cpp`).
+/// not lit, `Reason.cpp`'s `SyncLight`), the frame's picks, for the spell press's default
+/// target (`SoftCast.cpp`), and `ObjectSelectionCircle` for the circles. The icon places go the
+/// other way: [`icon::place_icons`] leaves them here and the next feed hands them to the VM.
 #[derive(Resource, Default)]
 pub(crate) struct SoftView {
     loose: std::sync::atomic::AtomicBool,
+    /// The circles' switches: bit 0 `ObjectSelectionCircle` off (the default is on), bits 1 and
+    /// 2 `SoftTargetEnemy` and `SoftTargetFriend` on.
+    circles: std::sync::atomic::AtomicU8,
+    icons: std::sync::Mutex<Option<IconHandoff>>,
     picks: std::sync::Mutex<Option<SoftPicks>>,
 }
 
@@ -85,6 +100,39 @@ impl SoftView {
         if let Ok(mut held) = self.picks.lock() {
             *held = picks;
         }
+    }
+
+    /// `NameplateDim.cpp`'s answer for a plate: no dimming under a loose target or on a soft
+    /// unit's own plate, as 3.80.2 dims only under a locked target and counts the soft units as
+    /// selected.
+    pub(crate) fn undims(&self, guid: u64) -> bool {
+        self.get()
+            || self
+                .picks()
+                .is_some_and(|p| [p.enemy, p.friend, p.interact].contains(&Some(guid)))
+    }
+
+    /// Whether the soft circles draw (`ObjectSelectionCircle`), and for which sides:
+    /// `(any, enemy, friend)`.
+    pub(crate) fn circle_switches(&self) -> (bool, bool, bool) {
+        let bits = self.circles.load(std::sync::atomic::Ordering::Relaxed);
+        (bits & 1 == 0, bits & 2 != 0, bits & 4 != 0)
+    }
+
+    /// The icon places and the interact object's floating tooltip, for the next feed.
+    pub(crate) fn set_icons(&self, places: [Option<IconPlace>; 3], floats: bool) {
+        if let Ok(mut held) = self.icons.lock() {
+            *held = Some((places, floats));
+        }
+    }
+
+    fn take_icons(&self) -> Option<IconHandoff> {
+        self.icons.lock().ok()?.take()
+    }
+
+    /// The frame's picks, as the feed published them.
+    pub(crate) fn picks(&self) -> Option<SoftPicks> {
+        *self.picks.lock().ok()?
     }
 
     /// `GetAny(Enemy)` against the selection at the call: the action enemy an attack with no unit
@@ -228,6 +276,28 @@ pub(super) fn register(app: &mut App) {
         Update,
         feed.in_set(super::InputSnapshots)
             .in_set(SoftTargetFeed)
+            .run_if(crate::ui_script::ingame_ui_up),
+    );
+    // The soft circles, off the frame's final selection, and their push after the stream clear.
+    app.init_resource::<circle::SoftCircles>();
+    app.add_systems(
+        Update,
+        circle::update_circles
+            .after(SoftTargetFeed)
+            .after(crate::target::TargetUpdate)
+            .run_if(crate::ui_script::ingame_ui_up),
+    );
+    app.add_systems(
+        PostUpdate,
+        circle::push_circles.after(benilla_world::particles::buffer::begin_effect_frame),
+    );
+    // The icons' places, once this frame's nameplates are seated and the names laid out.
+    app.add_systems(
+        Update,
+        icon::place_icons
+            .after(SoftTargetFeed)
+            .after(crate::vplates::VPlateSet)
+            .after(crate::nameplates::drive_nameplates)
             .run_if(crate::ui_script::ingame_ui_up),
     );
 }
@@ -413,6 +483,20 @@ fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
 }
 
+/// [`model_box`] for a game object; one whose model has not loaded (an empty box) stands as
+/// 1 x 2 yd.
+// Deviation: the DLL leaves a game object with no model out of the list; a GameObject's model
+// loads after its entity here, so until then it is a candidate with that box.
+pub(super) fn game_object_box(
+    model: Option<&crate::entities::ModelBox>,
+    scale: f32,
+) -> (f32, f32, f32) {
+    match model_box(model, scale) {
+        (radius, base, height) if height > 0.0 => (radius, base, height),
+        _ => (1.0, 0.0, 2.0),
+    }
+}
+
 /// `ReadBox`: the half width about the position, the bottom and the height, times the scale.
 fn model_box(model: Option<&crate::entities::ModelBox>, scale: f32) -> (f32, f32, f32) {
     let [min, max] = model.map_or([[0.0; 3]; 2], |m| m.0);
@@ -432,7 +516,7 @@ fn feed(
     view: Res<SoftView>,
     mut goes: ResMut<CastGoes>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    reselects: Res<Reselects>,
+    (reselects, auto_repeat): (Res<Reselects>, Option<Res<crate::spell::AutoRepeatActive>>),
     me: Query<
         (
             Entity,
@@ -461,6 +545,24 @@ fn feed(
     collision: benilla_world::collision::WorldCollision,
 ) {
     let Some(script) = script else { return };
+    if let Some((places, floats)) = view.take_icons() {
+        soft_targets::set_icon_places(script.lua(), places);
+        soft_targets::set_interact_floats(script.lua(), floats);
+    }
+    {
+        let int = |name: &str, default: f32| {
+            script
+                .cvar(name)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(default)
+                != 0.0
+        };
+        let bits = u8::from(!int("ObjectSelectionCircle", 1.0))
+            | u8::from(int("SoftTargetEnemy", 0.0)) << 1
+            | u8::from(int("SoftTargetFriend", 0.0)) << 2;
+        view.circles
+            .store(bits, std::sync::atomic::Ordering::Relaxed);
+    }
     let Ok((me_entity, me_guid, me_store, me_place, me_box)) = me.single() else {
         // `Object::RegistryReady` false: no picks and no list.
         if state.built.is_some() || state.enemy.is_some() || state.friend.is_some() {
@@ -593,7 +695,7 @@ fn feed(
                         if guid.0 == channel {
                             e.flags |= flag::OWN_OBJECT;
                         }
-                        (e.radius, e.height) = (1.0, 2.0);
+                        (e.radius, e.base, e.height) = game_object_box(model, scale);
                     }
                     Some(ObjectType::Unit | ObjectType::Player) => {
                         let unit_flags = store.0.unit_flags();
@@ -926,6 +1028,10 @@ fn feed(
             target
         },
         attacking: me_attacking,
+        engaged: me_attacking || auto_repeat.is_some_and(|a| a.0.is_some()),
+        target_left_view: target.is_some_and(|t| {
+            state.list.flags_of(t) & (flag::IN_FRUSTUM | flag::EXCLUDED) != flag::IN_FRUSTUM
+        }),
     };
     view.publish(loose, Some(picks));
     soft_targets::set(script.lua(), picks);
