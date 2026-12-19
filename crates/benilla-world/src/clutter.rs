@@ -44,19 +44,22 @@ impl Plugin for ClutterPlugin {
     }
 }
 
-/// Drop the built meshes when the cutout value moves (a density write must not re-mesh): the ref is
-/// baked into the material. The reference's `detailDoodadAlpha` is a console command (`0x6739a0`,
-/// registered at `0x63f9e0`), not a CVar, so it never persists.
+/// Drop the built meshes when the cutout value or the draw distance moves (a density write must
+/// not re-mesh): both are baked into the material. The reference's `detailDoodadAlpha` is a
+/// console command (`0x6739a0`, registered at `0x63f9e0`), not a CVar, so it never persists.
 fn remesh_on_cutout_change(
     mut commands: Commands,
     cfg: Res<ClutterConfig>,
+    view: Res<crate::view::ViewDistance>,
     mut chunks: Query<&mut ClutterChunk>,
-    mut last: Local<Option<f32>>,
+    mut last: Local<Option<(f32, f32)>>,
 ) {
-    let Some(prev) = last.replace(cfg.alpha_ref) else {
+    let fade_far = cfg.fade_far * view.environment;
+    let now = (cfg.alpha_ref, fade_far);
+    let Some(prev) = last.replace(now) else {
         return;
     };
-    if prev == cfg.alpha_ref {
+    if prev == now {
         return;
     }
     let mut n = 0;
@@ -67,8 +70,10 @@ fn remesh_on_cutout_change(
         }
     }
     info!(
-        "clutter: detailDoodadAlpha {} — dropped {n} built mesh(es) to re-cut",
-        (cfg.alpha_ref * 255.0).round() as u32
+        "clutter: detailDoodadAlpha {}, draw distance {:.0} yd — dropped {n} built mesh(es) to \
+         rebuild",
+        (cfg.alpha_ref * 255.0).round() as u32,
+        fade_far
     );
 }
 
@@ -126,17 +131,43 @@ pub(crate) const DETAIL_DOODAD_ALPHA_REF: f32 = 128.0 / 255.0;
 /// over its last quarter.
 pub(crate) const DETAIL_DOODAD_FADE_FAR: f32 = 70.0;
 
+/// tortoise: the settable range of [`ClutterConfig::boost`], the `groundCoverDensity` CVar: from
+/// the reference's count to four times it.
+const GROUND_COVER_DENSITY_RANGE: std::ops::RangeInclusive<f32> =
+    1.0..=benilla_formats::GROUND_COVER_DENSITY_MAX as f32;
+
 /// Ground-clutter tunables. `density` scales the reference's 16 cells per chunk (`frillDensity`),
 /// and a change re-scatters loaded tiles, as the 1.12 setter rebuilds its chunks. Seeded from
 /// `$WOW_CLUTTER_DENSITY`, `$WOW_CLUTTER_ALPHA` and `$WOW_CLUTTER_FADE`; density 0 is no clutter.
+/// `fade_far` is the reference's draw distance in yards; the frame's own is that times the
+/// environment multiplier ([`crate::view::ViewDistance::environment`]), and a change of either
+/// rebuilds the built chunks, whose material carries it.
 #[derive(Resource, Clone, Copy)]
 pub struct ClutterConfig {
     pub density: f32,
+    /// tortoise: the `groundCoverDensity` CVar, a multiplier on `density` held to
+    /// [`GROUND_COVER_DENSITY_RANGE`]; 1 is the reference's count. Seeded from
+    /// `$WOW_CLUTTER_BOOST`.
+    pub boost: f32,
     pub alpha_ref: f32,
     pub fade_far: f32,
 }
 
 impl ClutterConfig {
+    /// tortoise: set the count multiplier from a `groundCoverDensity` write, clamped to its range.
+    pub fn set_boost(&mut self, v: f32) {
+        self.boost = v.clamp(
+            *GROUND_COVER_DENSITY_RANGE.start(),
+            *GROUND_COVER_DENSITY_RANGE.end(),
+        );
+    }
+
+    /// What the scatter multiplies the reference's 16 cells by: the `frillDensity` level times
+    /// the `groundCoverDensity` multiplier. A change re-scatters the loaded tiles.
+    pub fn scatter_scale(&self) -> f32 {
+        self.density * self.boost
+    }
+
     /// The ground cover as the reference's `frillDensity`, cells visited per chunk; the
     /// `WorldDetail` slider stops are 16/32/48 (`SetWorldDetail`, `0x488dd0`).
     pub fn frill_density(&self) -> f32 {
@@ -159,6 +190,10 @@ impl Default for ClutterConfig {
             // `hwDetect` value (24 from `VideoHardware.dbc`, 8 on the weakest parts) is on no panel
             // stop, and Medium is the nearest stop no sparser.
             density: env("WOW_CLUTTER_DENSITY").unwrap_or(2.0).max(0.0),
+            boost: env("WOW_CLUTTER_BOOST").unwrap_or(1.0).clamp(
+                *GROUND_COVER_DENSITY_RANGE.start(),
+                *GROUND_COVER_DENSITY_RANGE.end(),
+            ),
             alpha_ref: env("WOW_CLUTTER_ALPHA")
                 .unwrap_or(DETAIL_DOODAD_ALPHA_REF)
                 .clamp(0.0, 1.0),
@@ -430,6 +465,7 @@ pub(crate) fn stream_chunk_clutter(
     cam: Query<(&GlobalTransform, Option<&Projection>), With<WorldCamera>>,
     mut chunks: Query<(Entity, &mut ClutterChunk)>,
     cfg: Res<ClutterConfig>,
+    view: Res<crate::view::ViewDistance>,
     geometry: Option<ResMut<ClutterGeometry>>,
     assets: Option<ResMut<WorldAssets>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -466,7 +502,9 @@ pub(crate) fn stream_chunk_clutter(
     let cam_pos = cam_tf.translation();
     // Without a perspective projection, Bevy's default stands in: the one `view.rs` keeps, about
     // the reference's 44.1° vertical, at 16:9.
-    let reach = cfg.fade_far
+    // tortoise: the reference's 70 yd horizon times the environment multiplier.
+    let fade_far = cfg.fade_far * view.environment;
+    let reach = fade_far
         * match projection {
             Some(Projection::Perspective(p)) => frustum_corner_reach(p.fov, p.aspect_ratio),
             _ => {
@@ -477,7 +515,7 @@ pub(crate) fn stream_chunk_clutter(
     let build_d2 = (reach + CLUTTER_BUILD_MARGIN).powi(2);
     let drop_d2 = (reach + CLUTTER_BUILD_MARGIN + CLUTTER_TEARDOWN_HYSTERESIS).powi(2);
     // The late-build tripwire: a chunk built already inside the horizon pops in where it is seen.
-    let visible_d2 = cfg.fade_far.powi(2);
+    let visible_d2 = fade_far.powi(2);
 
     // Pass 1: tear down what has left; collect the rest nearest first, for the per-frame cap.
     let mut wanted: Vec<(f32, Entity)> = Vec::new();
@@ -510,7 +548,7 @@ pub(crate) fn stream_chunk_clutter(
             ent,
             &cc.models,
             cfg.alpha_ref,
-            cfg.fade_far,
+            fade_far,
             &mut geometry,
             &mut assets,
             &mut meshes,
@@ -528,14 +566,14 @@ pub(crate) fn stream_chunk_clutter(
                 "clutter: {late} chunk(s) built inside the {:.0} yd horizon (nearest \
                  {late_nearest:.1} yd) — {backlog} more queued behind the \
                  {CLUTTER_BUILDS_PER_FRAME}/frame cap (the expected login/teleport burst)",
-                cfg.fade_far,
+                fade_far,
             );
         } else {
             warn!(
                 "clutter: {late} chunk(s) built INSIDE the {:.0} yd horizon (nearest \
                  {late_nearest:.1} yd) — grass appeared where it could already be seen, and with \
                  no build backlog, so the DISTANCE GATE let it through late",
-                cfg.fade_far,
+                fade_far,
             );
         }
     }
@@ -586,6 +624,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<ClutterConfig>();
+        world.init_resource::<crate::view::ViewDistance>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<Assets<Image>>();
         world.init_resource::<Assets<WowModelMaterial>>();

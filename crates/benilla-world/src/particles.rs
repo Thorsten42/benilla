@@ -415,14 +415,16 @@ impl EmitterFade {
 
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches
     /// (`0x683f80` → `+0x180` → `+0x19c` → `emitter+0x1a8`); the draw set ends at its zero.
-    pub fn distance_alpha(&self, cam_pos: Vec3) -> f32 {
+    /// `env` is the environment multiplier ([`crate::view::ViewDistance::environment`]).
+    pub fn distance_alpha(&self, cam_pos: Vec3, env: f32) -> f32 {
         let (dx, dz) = (self.center.x - cam_pos.x, self.center.z - cam_pos.z);
-        crate::model_fade::doodad_fade_alpha(self.radius, (dx * dx + dz * dz).sqrt())
+        crate::model_fade::scaled_fade_alpha(env, self.radius, (dx * dx + dz * dz).sqrt())
     }
 
     /// Whether the owner is in the frame's scene worklist, so its emitters tick and draw. The
     /// first four terms test the owner's fade sphere (`[rec+0x68]`):
-    /// 1. the size-banded distance fade is above zero (`0x683f80`),
+    /// 1. the size-banded distance fade is above zero (`0x683f80`), stretched by `env`, the
+    ///    environment multiplier,
     /// 2. the sphere is inside the far-clip wall ([`crate::view::within_farclip`]), since term 1
     ///    admits a never-fading owner (a brazier) at any distance,
     /// 3. `lateral_in_frustum`, the side and near planes,
@@ -434,13 +436,14 @@ impl EmitterFade {
         cam_pos: Vec3,
         cam_fwd: Vec3,
         farclip: f32,
+        env: f32,
         lateral_in_frustum: bool,
         exterior_admitted: bool,
         room_admitted: bool,
     ) -> bool {
         let (dx, dz) = (self.center.x - cam_pos.x, self.center.z - cam_pos.z);
         let horiz = (dx * dx + dz * dz).sqrt();
-        crate::model_fade::doodad_fade_alpha(self.radius, horiz) > 0.0
+        crate::model_fade::scaled_fade_alpha(env, self.radius, horiz) > 0.0
             && crate::view::within_farclip(farclip, cam_pos, cam_fwd, self.center, self.radius)
             && lateral_in_frustum
             && exterior_admitted
@@ -823,7 +826,7 @@ pub(crate) mod tests {
             instance: None,
             room: None,
         }
-        .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, true, true, true)
+        .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, 1.0, true, true, true)
     }
 
     /// The rung must clear the reach strictly, or a batch at the model's edge ties with the effect;
@@ -868,12 +871,12 @@ pub(crate) mod tests {
             instance: None,
             room: None,
         };
-        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, true));
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, false, true, true));
+        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, 1.0, true, true, true));
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, 1.0, false, true, true));
         // So is the exterior-window term.
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, false, true));
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, 1.0, true, false, true));
         // And the room term: the window admits the building, the PVS the room.
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, false));
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, 1.0, true, true, false));
     }
 
     /// A building's props are not exterior to a camera inside it; an ADT doodad belongs to none.
@@ -969,7 +972,7 @@ pub(crate) mod tests {
                         instance: None,
                         room: None,
                     }
-                    .in_draw_set(cam, fwd, farclip, true, true, true);
+                    .in_draw_set(cam, fwd, farclip, 1.0, true, true, true);
                     assert_eq!(
                         mesh_drawn, emitter_drawn,
                         "wall disagreement at farclip {farclip} depth {depth} radius {radius}"
