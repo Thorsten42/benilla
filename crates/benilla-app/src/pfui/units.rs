@@ -184,3 +184,9 @@ fn feed(
 #[cfg(test)]
 #[path = "token_alias_tests.rs"]
 mod token_alias_tests;
+
+/// ClassicAPI's `COMBO_TARGET_CHANGED` (`target/ComboPoints.cpp`): the player's combo target
+/// field changed, as the field watch saw it (`crate::field_watch`).
+pub(crate) fn combo_target_changed(lua: &benilla_ui::mlua::Lua) {
+    benilla_ui::script::pfui_host::fire_pfui_event(lua, "COMBO_TARGET_CHANGED", Vec::new());
+}
