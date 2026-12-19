@@ -607,7 +607,8 @@ pub(super) fn resolve_swim(
     let disp = [v[0] * secs, v[1] * secs, v[2] * secs];
     let mut q = ReferenceWorld {
         world,
-        mask: benilla_world::collision::WorldCollision::UNIT_MOVER_CLASS,
+        mask: benilla_world::collision::WorldCollision::UNIT_MOVER_CLASS
+            | world.local_ghost_class(),
         facets: Default::default(),
         water: None,
     };
@@ -775,7 +776,8 @@ pub(super) fn probe_down(
     shape_reference_body(player);
     let mut q = ReferenceWorld {
         world,
-        mask: benilla_world::collision::WorldCollision::UNIT_MOVER_CLASS,
+        mask: benilla_world::collision::WorldCollision::UNIT_MOVER_CLASS
+            | world.local_ghost_class(),
         facets: Default::default(),
         water: None,
     };
@@ -848,6 +850,7 @@ pub(super) fn resolve_reference(
     let mut q = ReferenceWorld {
         world,
         mask: benilla_world::collision::WorldCollision::UNIT_MOVER_CLASS
+            | world.local_ghost_class()
             | if water_floor.is_some() {
                 benilla_world::collision::WorldCollision::WATER_WALK_CLASS
             } else {
