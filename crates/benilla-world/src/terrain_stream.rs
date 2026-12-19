@@ -1226,7 +1226,7 @@ fn spawn_streamed_tiles(
                 tx as u32,
                 ty as u32,
                 &clutter.catalog,
-                clutter_cfg.density,
+                clutter_cfg.scatter_scale(),
                 &mut clutter_ents,
             );
             tile.clutter = clutter_ents;
@@ -1639,7 +1639,7 @@ fn despawn_tile_owned(commands: &mut Commands, t: &TileState) {
     }
 }
 
-/// Re-scatter the loaded tiles when `WorldDetail` changes, as the reference's setter tail-calls
+/// Re-scatter the loaded tiles when `WorldDetail` (or tortoise's `grassDensity`) changes, as the reference's setter tail-calls
 /// the chunk rebuild (`0x6725a0` → `0x6b1d20`). It watches the density value, since
 /// `ClutterConfig` also holds the detail-doodad cutout; the first sight only arms.
 fn rescatter_clutter(
@@ -1650,11 +1650,11 @@ fn rescatter_clutter(
     cfg: Res<ClutterConfig>,
     mut last: Local<Option<f32>>,
 ) {
-    let prev = last.replace(cfg.density);
+    let prev = last.replace(cfg.scatter_scale());
     let (Some(prev), Some(clutter)) = (prev, clutter) else {
         return;
     };
-    if prev == cfg.density {
+    if prev == cfg.scatter_scale() {
         return;
     }
     let mut n = 0;
@@ -1674,7 +1674,7 @@ fn rescatter_clutter(
             tx as u32,
             ty as u32,
             &clutter.catalog,
-            cfg.density,
+            cfg.scatter_scale(),
             &mut tile.clutter,
         );
         n += 1;
@@ -1682,7 +1682,7 @@ fn rescatter_clutter(
     if n > 0 {
         info!(
             "clutter: world detail x{} — re-scattered {n} tiles",
-            cfg.density
+            cfg.scatter_scale()
         );
     }
 }
