@@ -234,7 +234,7 @@ global	IsSpellOverlayed	spell/ActivationOverlay.cpp	built
 global	IsStackableAction	action/SlotItem.cpp	built
 global	IsStealthed	unit/State.cpp	built
 global	IsSwimming	unit/State.cpp	built
-global	IsTargetLoose	target/Reason.cpp	E1
+global	IsTargetLoose	target/Reason.cpp	built
 global	IsTradeSkillLinked	tradeskill/Window.cpp	built
 global	IsUnitToken	unit/TokenResolve.cpp	built
 global	IsUnitUntargetable	unit/Targetable.cpp	built
@@ -1944,7 +1944,7 @@ cvar	ShakeStrengthUI	ui/ShakeStrength.cpp	E3:stored
 cvar	SoftTargetEnemy	target/SoftUnit.cpp	built
 cvar	SoftTargetEnemyArc	target/SoftUnit.cpp	built
 cvar	SoftTargetEnemyRange	target/SoftUnit.cpp	built
-cvar	SoftTargetForce	target/Reason.cpp	E1:stored
+cvar	SoftTargetForce	target/Reason.cpp	built
 cvar	SoftTargetFriend	target/SoftUnit.cpp	built
 cvar	SoftTargetFriendArc	target/SoftUnit.cpp	built
 cvar	SoftTargetFriendRange	target/SoftUnit.cpp	built
