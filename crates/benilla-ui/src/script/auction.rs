@@ -822,6 +822,15 @@ fn sell_item_info(lua: &Lua, model: &Model) -> SellSlot {
     ))
 }
 
+/// The sell slot's `(maxStack, link)`, the two values pushed after the stock six (`0x4ce715`):
+/// the template's `Stackable` and the item's link. `None` for an empty slot or an uncached record,
+/// both of which take the empty path (`0, nil`).
+fn sell_item_extension(model: &Model) -> Option<(u32, Option<String>)> {
+    let it = model.auction_sell_item.as_ref()?;
+    let template = model.item_templates.get(&it.item_id)?;
+    Some((template.stackable, it.link.clone()))
+}
+
 /// [`sell_item_info`] with the borrow of the model ended and the record asked for when the slot's
 /// item lacks it, inside the call.
 fn sell_slot(lua: &Lua) -> mlua::Result<Option<SellInfo>> {
@@ -1468,29 +1477,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetAuctionSellItemInfo() → name, texture, count, quality, canUse, price: six values always.
-    // An empty slot, a gone object and a missing record (`0x4ce726`) answer count 1 and quality -1:
-    // the stock Lua reads `count > 1` unguarded.
+    // GetAuctionSellItemInfo() → name, texture, count, quality, canUse, price, maxStack, link:
+    // eight values always (`0x4ce715` with an item, `0x4ce75d` empty: appends `0, nil`).
+    // An empty slot, a gone object and a missing record (`0x4ce726`) answer `nil, nil, 1, -1, nil, 0, 0, nil`:
+    // the stock Lua reads `count > 1` and patched deposit code reads `maxStack` unguarded.
     g.set(
         "GetAuctionSellItemInfo",
         lua.create_function(|lua, ()| {
-            // tortoise: Turtle's patched `Blizzard_AuctionUI.lua` reads two more values, the
-            // item's stack size and its link (its deposit does `maxStack - stackSize` unguarded),
-            // so both follow the stock six: 1 and nil for an empty slot.
-            let (max_stack, link) = {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                model.auction_sell_item.as_ref().map_or((1, None), |it| {
-                    let stack = model
-                        .item_templates
-                        .get(&it.item_id)
-                        .map_or(1, |v| v.stackable.max(1));
-                    (stack, it.link.clone())
-                })
-            };
-            let link = match link {
-                Some(l) => Value::String(lua.create_string(&l)?),
-                None => Value::Nil,
-            };
             let Some((name, texture, count, quality, can_use, price)) = sell_slot(lua)? else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
@@ -1499,9 +1492,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(-1),
                     Value::Nil,
                     Value::Integer(0),
-                    Value::Integer(i64::from(max_stack)),
-                    link,
+                    Value::Integer(0),
+                    Value::Nil,
                 ]));
+            };
+            let (max_stack, link) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let guid = model.auction_sell_item.as_ref().map(|it| it.guid);
+                drop(model);
+                read_live(lua, guid.map(ItemKey::Object), |item| {
+                    Some((item.info()?.stackable, item.link()))
+                })
+                .flatten()
+                .unwrap_or_else(|| {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    sell_item_extension(&model).unwrap_or((0, None))
+                })
+            };
+            let link = match link {
+                Some(l) => Value::String(lua.create_string(&l)?),
+                None => Value::Nil,
             };
             Ok(MultiValue::from_vec(vec![
                 if name.is_empty() {
@@ -2806,5 +2816,114 @@ mod tests {
         );
         assert_eq!(seen, "ERR_AUCTION_BOUND_ITEM");
         assert!(s.take_ui_errors().is_empty(), "nothing waits for the feed");
+    }
+
+    fn attach_linen(s: &mut UiScript, cached: bool) {
+        use crate::script::cursor::CursorItem;
+        if cached {
+            s.set_item_template(
+                2589,
+                crate::script::ItemTemplateView {
+                    name: "Linen Cloth".into(),
+                    quality: 1,
+                    stackable: 20,
+                    sell_price: 13,
+                    ..Default::default()
+                },
+            );
+        }
+        s.model_mut().auction_sell_item = Some(CursorItem {
+            item_class: None,
+            guid: 0x108,
+            bag: 0,
+            slot: 1,
+            item_id: 2589,
+            texture: Some("Interface/Icons/INV_Fabric_Linen_01".into()),
+            link: Some("|cffffffff|Hitem:2589:0:0:0|h[Linen Cloth]|h|r".into()),
+            count: Some(5),
+            quality: Some(1),
+            equip_slots: Vec::new(),
+            bar_placeable: false,
+            consumable: false,
+        });
+    }
+
+    #[test]
+    fn the_sell_slot_answers_eight_values_empty() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(s.arity("GetAuctionSellItemInfo()").unwrap(), 8);
+        let shape: String = s
+            .eval(
+                r#"local t = {GetAuctionSellItemInfo()}
+                   local out = {}
+                   for i = 1, 8 do out[i] = tostring(t[i]) end
+                   return table.concat(out, ",")"#,
+            )
+            .unwrap();
+        assert_eq!(shape, "nil,nil,1,-1,nil,0,0,nil");
+    }
+
+    #[test]
+    fn the_sell_slot_answers_the_templates_stack_limit_and_the_link() {
+        let mut s = UiScript::new().unwrap();
+        attach_linen(&mut s, true);
+        assert_eq!(s.arity("GetAuctionSellItemInfo()").unwrap(), 8);
+        let (name, count, price, max_stack, link): (String, i64, i64, i64, String) = s
+            .eval(
+                r#"local n, _, c, _, _, p, m, l = GetAuctionSellItemInfo()
+                   return n, c, p, m, l"#,
+            )
+            .unwrap();
+        assert_eq!(name, "Linen Cloth");
+        assert_eq!(count, 5);
+        assert_eq!(price, 5 * 13);
+        assert_eq!(max_stack, 20);
+        assert_eq!(link, "|cffffffff|Hitem:2589:0:0:0|h[Linen Cloth]|h|r");
+    }
+
+    #[test]
+    fn an_uncached_sell_item_answers_the_empty_shape_and_asks() {
+        let mut s = UiScript::new().unwrap();
+        s.keep_calls();
+        attach_linen(&mut s, false);
+        let shape: String = s
+            .eval(
+                r#"local t = {GetAuctionSellItemInfo()}
+                   local out = {}
+                   for i = 1, 8 do out[i] = tostring(t[i]) end
+                   return table.concat(out, ",")"#,
+            )
+            .unwrap();
+        assert_eq!(shape, "nil,nil,1,-1,nil,0,0,nil");
+        assert!(
+            !s.take_record_asks().is_empty(),
+            "asks for the uncached sell item record"
+        );
+    }
+
+    #[test]
+    fn a_lua_deposit_that_reads_max_stack_runs_empty_and_with_an_item() {
+        const DEPOSIT: &str = r#"
+function CalculateAuctionDeposit(duration)
+	if duration <= 0 then
+		return 0
+	end
+	local name, texture, stackSize, quality, canUse, price, maxStack, link = GetAuctionSellItemInfo()
+	return floor(price * (duration / 120) * (1 + (maxStack - stackSize) * 0.05) * 0.025)
+end
+"#;
+        let mut s = UiScript::new().unwrap();
+        s.run(DEPOSIT).unwrap();
+        assert_eq!(
+            s.eval::<i64>("return CalculateAuctionDeposit(480)")
+                .unwrap(),
+            0
+        );
+        attach_linen(&mut s, true);
+        assert_eq!(
+            s.eval::<i64>("return CalculateAuctionDeposit(480)")
+                .unwrap(),
+            (65.0_f64 * 4.0 * 1.75 * 0.025).floor() as i64
+        );
     }
 }
