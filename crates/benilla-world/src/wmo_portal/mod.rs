@@ -268,6 +268,42 @@ impl Plugin for WmoPortalPlugin {
 /// is not the room you are in.
 const MAX_FLOOR_DROP: f32 = 1760.0;
 
+/// How far (yd) above its seed group's bounding box the eye may stand and still be in that room
+/// ([`SeedFixes::eye_must_be_inside`]).
+const EYE_ABOVE_ROOM_SLACK: f32 = 1.0;
+
+/// How far (yd) from the eye a room is still drawn unasked when the camera stands outside every
+/// room and the player in one ([`SeedFixes::player`]): the camera's 50 yd reach and a street's
+/// width past the player. Stormwind's SI:7 yard is ringed by wall and stair pieces, some with no
+/// doorway chain to the yard.
+const NEAR_CAMERA_REACH: f32 = 80.0;
+
+/// Corrections to the flood's seed, for a third-person camera that has left the
+/// room its player stands in. The default is the reference's flood, which the audits and the
+/// reference tests run.
+///
+/// Deviation: the seed also takes the player's room and the eye's true room, because the
+/// reference seeds from the eye's down-ray alone (`0x6821f0`), which names the room under the
+/// eye however far below it lies, and nothing when the eye hangs past a city's outer wall. Zoomed out over Stormwind's SI:7 courtyard that blanks the whole city (no
+/// seed, and no `0x8` group's portal in view) or the whole world (a sealed room seeded from above
+/// its roof), in 1.12.1 itself. An open yard's box also reaches as high as the tower in it, so
+/// an eye over the yard's walls still counted as inside (no terrain past the wall), and from
+/// outside a room's neighbours show only through doorways that face the eye (wall pieces and
+/// the gatehouse missing). `$WOW_CULL_REFERENCE=1` restores the reference's seed.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SeedFixes {
+    /// The group of this placement the player stands in ([`PlayerWmoRoom`]): it floods as a root
+    /// of its own when the camera's flood did not reach it. With the camera outside every room,
+    /// the rooms within [`NEAR_CAMERA_REACH`] of the eye are drawn when they are in view,
+    /// whichever way their doorways face.
+    pub(crate) player: Option<usize>,
+    /// A seed group that ends more than [`EYE_ABOVE_ROOM_SLACK`] below the eye still roots the
+    /// flood but is not the camera's room: the frame takes the outside leg, so the claim, the
+    /// interior fog and the exterior windows stay off. An open-sky room ([`EXTERIOR_LIT`]) ends
+    /// at the top of its highest doorway ([`room_ceiling`]).
+    pub(crate) eye_must_be_inside: bool,
+}
+
 /// Recompute each resident WMO's per-group visible set from the camera; a portal-less prop stays
 /// all-visible.
 pub(crate) fn compute_wmo_pvs(
@@ -276,6 +312,8 @@ pub(crate) fn compute_wmo_pvs(
     mut instances: Query<(Entity, &mut WmoPortalInstance)>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
+    // Optional: a bare world that runs the flood alone has no tracker to publish it.
+    player_room: Option<Res<PlayerWmoRoom>>,
     mut probe: ResMut<WmoCullProbe>,
     mut camera_fog: ResMut<CameraWmoFog>,
     mut camera_claim: ResMut<CameraInteriorClaim>,
@@ -290,6 +328,14 @@ pub(crate) fn compute_wmo_pvs(
     probe.eye = eye_world;
     // The seed's terrain leg, sampled once for the camera's column (`0x6821f0`).
     let terrain = terrain_height_under(&streamer, &adt_tiles, eye_world);
+    // The player's room for [`SeedFixes`], as the interior tracker of this set last
+    // published it; a claim one frame old names the same room.
+    static REFERENCE_SEED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let reference_seed =
+        *REFERENCE_SEED.get_or_init(|| std::env::var("WOW_CULL_REFERENCE").is_ok_and(|v| v == "1"));
+    let player_room = player_room
+        .and_then(|room| room.0)
+        .filter(|_| !reference_seed);
     // `WOW_CULLDUMP=<path>` re-requests the dump every frame, last writer wins: a headless run has
     // no panel button, and a one-shot request at startup would catch an empty world.
     static ENV_DUMP: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
@@ -350,10 +396,17 @@ pub(crate) fn compute_wmo_pvs(
             .then(|| TraceLog::new(model, eye_local, terrain_local));
         // Compare, then write: a parked camera's flood repeats its answer, and a blind write would
         // mark every instance changed.
-        let mut fresh = compute_pvs_traced(
+        let fixes = SeedFixes {
+            player: player_room
+                .filter(|room| room.instance == entity)
+                .map(|room| usize::from(room.group)),
+            eye_must_be_inside: !reference_seed,
+        };
+        let mut fresh = compute_pvs_fixed(
             model,
             eye_local,
             terrain_local,
+            fixes,
             &clip_from_world,
             &world_from_local,
             &mut (&mut tap, &mut log),
@@ -480,6 +533,13 @@ fn opens_a_window(nav: &[WmoGroupNav], to: usize) -> bool {
 /// the audit harness pass a recorder, so there is one flood and no traced copy.
 pub(crate) trait FloodTrace {
     fn seed(&mut self, _seeds: DownRaySeeds) {}
+    /// A seed whose group ends below the eye, at `top`: it roots the flood and claims
+    /// nothing ([`SeedFixes::eye_must_be_inside`]).
+    fn loose_seed(&mut self, _seeds: DownRaySeeds, _top: f32) {}
+    /// The player's room, flooded as its own root ([`SeedFixes::player`]).
+    fn player_root(&mut self, _group: usize) {}
+    /// A room near the eye, drawn with the camera outside every room.
+    fn near_player(&mut self, _group: usize) {}
     fn side_fail(&mut self, _from: usize, _portal: u16, _to: usize, _d: f32) {}
     fn rect_none(&mut self, _from: usize, _portal: u16, _to: usize) {}
     fn rect_collapse(&mut self, _from: usize, _portal: u16, _to: usize) {}
@@ -499,6 +559,18 @@ impl<A: FloodTrace, B: FloodTrace> FloodTrace for (&mut A, &mut B) {
     fn seed(&mut self, seeds: DownRaySeeds) {
         self.0.seed(seeds);
         self.1.seed(seeds);
+    }
+    fn loose_seed(&mut self, seeds: DownRaySeeds, top: f32) {
+        self.0.loose_seed(seeds, top);
+        self.1.loose_seed(seeds, top);
+    }
+    fn player_root(&mut self, group: usize) {
+        self.0.player_root(group);
+        self.1.player_root(group);
+    }
+    fn near_player(&mut self, group: usize) {
+        self.0.near_player(group);
+        self.1.near_player(group);
     }
     fn side_fail(&mut self, from: usize, portal: u16, to: usize, d: f32) {
         self.0.side_fail(from, portal, to, d);
@@ -535,6 +607,21 @@ impl<T: FloodTrace> FloodTrace for Option<T> {
     fn seed(&mut self, seeds: DownRaySeeds) {
         if let Some(t) = self {
             t.seed(seeds);
+        }
+    }
+    fn loose_seed(&mut self, seeds: DownRaySeeds, top: f32) {
+        if let Some(t) = self {
+            t.loose_seed(seeds, top);
+        }
+    }
+    fn player_root(&mut self, group: usize) {
+        if let Some(t) = self {
+            t.player_root(group);
+        }
+    }
+    fn near_player(&mut self, group: usize) {
+        if let Some(t) = self {
+            t.near_player(group);
         }
     }
     fn side_fail(&mut self, from: usize, portal: u16, to: usize, d: f32) {
@@ -735,11 +822,58 @@ impl Flood<'_> {
     }
 }
 
-/// The portal flood with a [`FloodTrace`] tap on every decision, the flood the frame runs.
+/// Where a seed room ends above, for [`SeedFixes::eye_must_be_inside`]: its box's top, or for an
+/// open-sky room ([`EXTERIOR_LIT`] without `0x8`) the top of its highest doorway when that is
+/// lower. Such a yard has walls and no roof, and its box rises with whatever stands in it.
+fn room_ceiling(model: &WmoModel, group: usize) -> f32 {
+    let n = &model.group_nav[group];
+    let top = n.bbox_max[2];
+    if n.flags & (EXTERIOR | EXTERIOR_LIT) != EXTERIOR_LIT {
+        return top;
+    }
+    let start = n.ref_start as usize;
+    let end = (start + n.ref_count as usize).min(model.portal_refs.len());
+    let doors = model.portal_refs[start..end]
+        .iter()
+        .filter_map(|r| model.portal_infos.get(r.portal as usize))
+        .filter_map(|info| portal_poly(&model.portal_vertices, info))
+        .flat_map(|verts| verts.iter().map(|v| v[2]))
+        .fold(f32::NEG_INFINITY, f32::max);
+    if doors.is_finite() {
+        top.min(doors)
+    } else {
+        top
+    }
+}
+
+/// The reference's portal flood with a [`FloodTrace`] tap on every decision: [`compute_pvs_fixed`]
+/// with no [`SeedFixes`], for the audits and the reference tests.
+#[cfg_attr(not(test), allow(dead_code))]
 fn compute_pvs_traced<T: FloodTrace>(
     model: &WmoModel,
     eye_local: [f32; 3],
     terrain_z: Option<f32>,
+    clip_from_world: &Mat4,
+    world_from_local: &Affine3A,
+    trace: &mut T,
+) -> GroupPvs {
+    compute_pvs_fixed(
+        model,
+        eye_local,
+        terrain_z,
+        SeedFixes::default(),
+        clip_from_world,
+        world_from_local,
+        trace,
+    )
+}
+
+/// The portal flood the frame runs: the reference's, with the [`SeedFixes`] on its seed.
+fn compute_pvs_fixed<T: FloodTrace>(
+    model: &WmoModel,
+    eye_local: [f32; 3],
+    terrain_z: Option<f32>,
+    fixes: SeedFixes,
     clip_from_world: &Mat4,
     world_from_local: &Affine3A,
     trace: &mut T,
@@ -761,7 +895,21 @@ fn compute_pvs_traced<T: FloodTrace>(
     // the containing-group set `0xc7cd88` and visits each, `0x6b3bd4`–`0x6b3c10`). Over no surface
     // or an exterior one, the outside leg seeds every EXTERIOR group full-screen.
     let mut stack: Vec<Step> = Vec::new();
-    let seeds = down_ray_seeds(model, eye_local, terrain_z);
+    let found = down_ray_seeds(model, eye_local, terrain_z);
+    // [`SeedFixes::eye_must_be_inside`]: a room that ends below the eye is not the
+    // camera's. Its groups stay roots, pushed with the outside leg below.
+    let top = found
+        .in_group
+        .filter(|gi| *gi < nav.len())
+        .map(|gi| room_ceiling(model, gi));
+    let loose = fixes.eye_must_be_inside
+        && top.is_some_and(|top| eye_local[2] > top + EYE_ABOVE_ROOM_SLACK);
+    let seeds = if loose {
+        trace.loose_seed(found, top.unwrap_or(f32::NAN));
+        DownRaySeeds::default()
+    } else {
+        found
+    };
     trace.seed(seeds);
     // The inside-leg flag `[0xcde5ac]`: Pass 1 of `0x6b3b20` alone records windows, and
     // `0x6b3b20` runs only with a containing map object, `[0xc7b748]`, whose writer rejects an
@@ -786,10 +934,48 @@ fn compute_pvs_traced<T: FloodTrace>(
                     stack.push((gi, usize::MAX, FULL_SCREEN, 0, false));
                 }
             }
+            if loose {
+                for g in [found.in_group, found.across].into_iter().flatten() {
+                    stack.push((g, usize::MAX, FULL_SCREEN, 0, false));
+                }
+            }
         }
     }
     // Pass 1, the interior flood (`0x6b3bd4..0x6b3c10`), the only run that records windows.
     flood.walk(&mut stack, inside_leg, trace);
+    // [`SeedFixes::player`]: the player's room, when the walk above did not reach it,
+    // floods as a root of its own, before Pass 2 so its doorways defer their windows too.
+    if let Some(g) = fixes.player {
+        if flood.visible.get(g) == Some(&false) {
+            trace.player_root(g);
+            let mut roots: Vec<Step> = vec![(g, usize::MAX, FULL_SCREEN, 0, false)];
+            flood.walk(&mut roots, inside_leg, trace);
+        }
+        // The rooms around the camera, when it is in no room and the player in one: no doorway
+        // test, drawn when the frustum holds their box.
+        if seeds.in_group.is_none() {
+            let frustum = Frustum::from_clip_from_world(clip_from_world);
+            for (to, n) in nav.iter().enumerate() {
+                if flood.visible[to] {
+                    continue;
+                }
+                let gap: f32 = (0..3)
+                    .map(|i| {
+                        (n.bbox_min[i] - eye_local[i])
+                            .max(eye_local[i] - n.bbox_max[i])
+                            .max(0.0)
+                            .powi(2)
+                    })
+                    .sum();
+                if gap <= NEAR_CAMERA_REACH * NEAR_CAMERA_REACH
+                    && frustum.intersects_obb(&group_aabb(n), world_from_local, true, true)
+                {
+                    trace.near_player(to);
+                    flood.visible[to] = true;
+                }
+            }
+        }
+    }
 
     // Pass 2, the deferred-window replay (`0x6b3c73..0x6b3d6f`): skipped with an empty worklist
     // (`0x6b3c87`), so a sealed room draws no exterior shell. Per window, each `0x8` group inside a
@@ -1339,6 +1525,233 @@ mod tests {
             "the callback arm belongs to BOTH legs — gating it on the inside leg left 20 of the 24 \
              real groups undrawable from anywhere"
         );
+    }
+
+    /// Counts the two [`SeedFixes`] verdicts beside the published seed.
+    #[derive(Default)]
+    struct FixTap {
+        seed: DownRaySeeds,
+        loose: u32,
+        player_roots: Vec<usize>,
+        near: Vec<usize>,
+    }
+    impl FloodTrace for FixTap {
+        fn seed(&mut self, seeds: DownRaySeeds) {
+            self.seed = seeds;
+        }
+        fn loose_seed(&mut self, _seeds: DownRaySeeds, _top: f32) {
+            self.loose += 1;
+        }
+        fn player_root(&mut self, group: usize) {
+            self.player_roots.push(group);
+        }
+        fn near_player(&mut self, group: usize) {
+            self.near.push(group);
+        }
+    }
+
+    /// An open yard's box rises with the tower standing in it, so the eye over the
+    /// yard's walls is still inside the box. The yard ends at its highest doorway instead; a
+    /// roofed room keeps its box.
+    #[test]
+    fn an_open_yard_ends_at_its_highest_doorway() {
+        let fixes = SeedFixes {
+            player: None,
+            eye_must_be_inside: true,
+        };
+        let run = |flags: u32| {
+            let mut model = doorway_model();
+            model.group_nav[0].flags = flags;
+            model.group_nav[0].bbox_max[2] = 40.0;
+            let mut tap = FixTap::default();
+            compute_pvs_fixed(
+                &model,
+                [-3.0, 0.0, 10.0],
+                None,
+                fixes,
+                &clip_from_above(-3.0, 10.0),
+                &Affine3A::IDENTITY,
+                &mut tap,
+            );
+            tap
+        };
+        // The doorway's top is at z = 2: an eye at 10 is over the yard's walls.
+        let yard = run(0x2000 | EXTERIOR_LIT);
+        assert_eq!(yard.loose, 1);
+        assert_eq!(yard.seed, DownRaySeeds::default());
+        // The same box with a roof holds the eye.
+        let hall = run(0x2000);
+        assert_eq!(hall.loose, 0);
+        assert_eq!(hall.seed.in_group, Some(0));
+    }
+
+    /// With the camera outside every room and the player in one, a room near the eye
+    /// is drawn though its doorway faces away from the eye.
+    #[test]
+    fn the_rooms_around_the_player_are_drawn_from_outside() {
+        let mut model = doorway_model();
+        // g1 becomes a room behind g0's doorway; the player stands in it.
+        model.group_nav[1].flags = 0x2000;
+        let eye = [-30.0, 0.0, 1.0];
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 30.0),
+            bevy::math::Vec3::new(0.0, 1.0, 0.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let mut tap = FixTap::default();
+        let fixes = SeedFixes {
+            player: Some(1),
+            eye_must_be_inside: true,
+        };
+        let pvs = compute_pvs_fixed(
+            &model,
+            eye,
+            None,
+            fixes,
+            &clip,
+            &Affine3A::IDENTITY,
+            &mut tap,
+        );
+        assert_eq!(tap.player_roots, vec![1]);
+        assert_eq!(tap.near, vec![0], "g0 fails the side test and is in view");
+        assert!(pvs.visible[0] && pvs.visible[1]);
+    }
+
+    /// A camera straight above the doorway model's room, looking down from `z`.
+    fn clip_from_above(x: f32, z: f32) -> Mat4 {
+        // WoW (x, 0, z) is Bevy (0, z, -x).
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, z, -x),
+            bevy::math::Vec3::new(0.0, 0.0, -x),
+            bevy::math::Vec3::NEG_Z,
+        );
+        Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view
+    }
+
+    /// An eye far above a room's roof is not in that room. The reference seeds it there
+    /// and draws the open world only through that room's doorways; the fix takes the outside leg
+    /// and keeps the room as a root.
+    #[test]
+    fn a_room_that_ends_below_the_eye_roots_the_flood_and_claims_nothing() {
+        let model = doorway_model();
+        let fixes = SeedFixes {
+            player: None,
+            eye_must_be_inside: true,
+        };
+        let run = |z: f32, fixes: SeedFixes| {
+            let mut tap = FixTap::default();
+            let pvs = compute_pvs_fixed(
+                &model,
+                [-3.0, 0.0, z],
+                None,
+                fixes,
+                &clip_from_above(-3.0, z),
+                &Affine3A::IDENTITY,
+                &mut tap,
+            );
+            (pvs, tap)
+        };
+
+        // The reference, 27 yd above the roof (the room's box ends at z = 3): seeded inside, and
+        // the shell 30 yd aside, outside every window, stays dark.
+        let (reference, tap) = run(30.0, SeedFixes::default());
+        assert_eq!(tap.seed.in_group, Some(0));
+        assert_eq!(tap.loose, 0);
+        assert!(reference.visible[0] && !reference.visible[3]);
+
+        // The fix from the same eye: no seed is published, so there is no claim and no window
+        // list; every exterior group roots the flood, and so does the room under the eye.
+        let (fixed, tap) = run(30.0, fixes);
+        assert_eq!(tap.seed, DownRaySeeds::default());
+        assert_eq!(tap.loose, 1);
+        assert!(fixed.windows.is_empty());
+        assert!(
+            fixed.visible[0],
+            "the room under the eye still roots the flood"
+        );
+        assert!(fixed.visible[1] && fixed.visible[2] && fixed.visible[3]);
+
+        // Inside the room, and within the slack above its box, the seed is the reference's.
+        for z in [1.0, 3.0 + EYE_ABOVE_ROOM_SLACK] {
+            let (_, tap) = run(z, fixes);
+            assert_eq!(tap.seed.in_group, Some(0), "eye at z = {z}");
+            assert_eq!(tap.loose, 0, "eye at z = {z}");
+        }
+    }
+
+    /// The room the player stands in is drawn whatever the camera's own seed says. An
+    /// eye past the building's footprint seeds nothing, and the doorway's side test fails from
+    /// there, so the reference leaves the player's room dark.
+    #[test]
+    fn the_players_room_floods_as_a_root_when_the_camera_misses_it() {
+        let model = doorway_model();
+        // 20 yd behind the room's back wall, at head height, looking at the room.
+        let eye = [-30.0, 0.0, 1.0];
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 30.0),
+            bevy::math::Vec3::new(0.0, 1.0, 0.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let run = |player: Option<usize>| {
+            let mut tap = FixTap::default();
+            let fixes = SeedFixes {
+                player,
+                eye_must_be_inside: true,
+            };
+            let pvs = compute_pvs_fixed(
+                &model,
+                eye,
+                None,
+                fixes,
+                &clip,
+                &Affine3A::IDENTITY,
+                &mut tap,
+            );
+            (pvs, tap)
+        };
+
+        let (reference, tap) = run(None);
+        assert_eq!(
+            tap.seed,
+            DownRaySeeds::default(),
+            "no surface under the eye"
+        );
+        assert!(
+            !reference.visible[0],
+            "the outside leg cannot enter the room: its doorway faces away from the eye"
+        );
+
+        let (fixed, tap) = run(Some(0));
+        assert_eq!(tap.player_roots, vec![0]);
+        assert!(fixed.visible[0], "the player's room is a root of its own");
+        assert!(
+            fixed.windows.is_empty(),
+            "the outside leg records no windows: the open world stays unrestricted"
+        );
+
+        // A camera in the player's own room reaches it by its seed: no second root.
+        let mut tap = FixTap::default();
+        let fixes = SeedFixes {
+            player: Some(0),
+            eye_must_be_inside: true,
+        };
+        compute_pvs_fixed(
+            &model,
+            [-3.0, 0.0, 1.0],
+            None,
+            fixes,
+            &clip,
+            &Affine3A::IDENTITY,
+            &mut tap,
+        );
+        assert_eq!(tap.seed.in_group, Some(0));
+        assert!(tap.player_roots.is_empty());
+
+        // A group index past the model's is no room.
+        let (_, tap) = run(Some(99));
+        assert!(tap.player_roots.is_empty());
     }
 
     /// An interior room `g0` (floor at z=0, the seed) whose doorway `p0` (WoW x=0, y ∈ [-0.5,0.5],

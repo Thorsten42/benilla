@@ -38,7 +38,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - [benilla-protocol](#benilla-protocol): 29
 - [benilla-srp](#benilla-srp): 2
 - [benilla-ui](#benilla-ui): 135
-- [benilla-world](#benilla-world): 47
+- [benilla-world](#benilla-world): 48
 
 ### benilla-app
 
@@ -979,6 +979,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 
 #### wmo_portal
 
+- The seed also takes the player's room and the eye's true room, because the reference seeds from the eye's down-ray alone (`0x6821f0`), which names the room under the eye however far below it lies, and nothing when the eye hangs past a city's outer wall. Zoomed out over Stormwind's SI:7 courtyard that blanks the whole city (no seed, and no `0x8` group's portal in view) or the whole world (a sealed room seeded from above its roof), in 1.12.1 itself. An open yard's box also reaches as high as the tower in it, so an eye over the yard's walls still counted as inside (no terrain past the wall), and from outside a room's neighbours show only through doorways that face the eye (wall pieces and the gatehouse missing). `$WOW_CULL_REFERENCE=1` restores the reference's seed. ([`src/wmo_portal/mod.rs:285`](../crates/benilla-world/src/wmo_portal/mod.rs#L285))
 - When legs A and B both miss and no terrain lies at or below the eye, Leg C runs the same race over the camera-only faces (DETAIL without NOCAMCOLLIDE), because the 1.12 client blanks the whole building from a pocket floored only with DETAIL faces, as at the Deadmines entrance. ([`src/wmo_portal/seed.rs:21`](../crates/benilla-world/src/wmo_portal/seed.rs#L21))
 
 #### zfill
