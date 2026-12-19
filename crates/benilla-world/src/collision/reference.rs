@@ -11,10 +11,10 @@
 //! (`0x637480`). Bevy's axes map to WoW's by a signed swap ([`benilla_assets::coords`]), exact in
 //! floats and of determinant +1, so a facet keeps its authored winding and its coordinates.
 //!
-//! Deviation: the list's order is the colliders' and their trees', not the reference's terrain,
-//! map object, doodad order, because the facets come from avian's colliders, which keep no such
-//! order; the sweep takes the later record on an exact distance tie (`0x6327e2`), so only such
-//! ties can tell the two apart. A placed collider's vertices are its
+//! Deviation: the list's order is the colliders' and their trees', not the reference's map objects
+//! (with their doodads and game objects) then terrain (`0x6aa8b0`), because the facets come from
+//! avian's colliders, which keep no such order; the sweep takes the later record on an exact
+//! distance tie (`0x6327e2`), so only such ties can tell the two apart. A placed collider's vertices are its
 //! local ones moved by its pose in f32, where the reference reads world-space vertices.
 
 use avian3d::prelude::*;
@@ -104,7 +104,13 @@ impl WorldCollision<'_, '_> {
             min: a.min(b) - pad,
             max: a.max(b) + pad,
         };
-        let filter = Self::body_filter().with_excluded_entities(self.exclusions.0.iter().copied());
+        // A ghost's word alone drops the doors (`0x631658` → `0x5f85f0`): every other mover's
+        // query keeps them.
+        let filter = if mask & Self::GHOST_CLASS != 0 {
+            Self::body_filter().with_excluded_entities(self.exclusions.0.iter().copied())
+        } else {
+            Self::body_filter()
+        };
         for entity in self.ms.spatial_query.aabb_intersections_with_aabb(bevy_box) {
             let Ok((collider, pos, rot, layers)) = self.ms.colliders.get(entity) else {
                 continue;
@@ -226,6 +232,40 @@ mod tests {
                 (ok, out)
             })
             .unwrap()
+    }
+
+    /// The ghost's door list ([`super::super::MoverTraceExclusions`]) drops a collider only from a
+    /// query whose word carries [`WorldCollision::GHOST_CLASS`] (`0x631658` → `0x5f85f0`): a
+    /// creature or another player beside a ghost still meets the door.
+    #[test]
+    fn only_a_ghosts_word_walks_through_the_excluded_doors() {
+        let mut app = world_with(&floor(2.0));
+        let door = app
+            .world_mut()
+            .query_filtered::<Entity, With<Collider>>()
+            .iter(app.world())
+            .next()
+            .expect("the floor");
+        app.world_mut()
+            .resource_mut::<super::super::MoverTraceExclusions>()
+            .0
+            .insert(door);
+        let count = |app: &mut App, mask: u32| {
+            app.world_mut()
+                .run_system_once(move |world: WorldCollision| {
+                    let mut out = Facets::default();
+                    world.query_facets([-1.0, -1.0, 1.5], [1.0, 1.0, 4.0], mask, &mut out);
+                    out.len()
+                })
+                .unwrap()
+        };
+        let unit = WorldCollision::UNIT_MOVER_CLASS;
+        assert_eq!(count(&mut app, unit), 2, "an ordinary mover meets it");
+        assert_eq!(
+            count(&mut app, unit | WorldCollision::GHOST_CLASS),
+            0,
+            "a ghost does not"
+        );
     }
 
     #[test]
