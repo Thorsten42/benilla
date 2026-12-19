@@ -922,7 +922,13 @@ pub(crate) mod schedule_tests {
 
     /// `PostUpdate`'s undeclared-order pairs on the declared graph; `GlobalTransform` and the
     /// particle `EffectQuads` are most of it.
+    #[cfg(not(feature = "pfui"))]
     const POST_UPDATE_CEILING: usize = 370;
+    /// The pfUI build's: ClassicAPI's soft circles (`pfui::soft_target::circle::push_circles`)
+    /// add twelve, a push into the effect stream after its clear, as the target's ring and every
+    /// other effect writer push, each its own quads, and an image the first push adds.
+    #[cfg(feature = "pfui")]
+    const POST_UPDATE_CEILING: usize = 382;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
@@ -998,8 +1004,13 @@ pub(crate) mod schedule_tests {
     // quest markers, the parked-rig reaper) meet on world units' rigs only. The actors' names
     // add three: `sync_scene_marks` lays its name out in the glyph atlas the world's names, the
     // combat text and the text engine's init also lay glyphs into; a layout only adds glyphs.
+    // The soft targets' circles and icons add fifty-six: the circles read the units' poses, the
+    // selection and the reputations their colour comes from where the target's ring reads them,
+    // after the frame's targeting, so a mover's pose or a script's select that lands later is
+    // drawn next frame, as the ring's is; the icons read the poses, rigs, the world camera and the
+    // name layout where the nameplates do, after the plates are seated.
     #[cfg(feature = "pfui")]
-    const UPDATE_ACTIONABLE_CEILING: usize = 1_506;
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_562;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
