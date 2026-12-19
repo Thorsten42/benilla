@@ -52,6 +52,16 @@ pub fn doodad_fade_alpha(radius: f32, horiz_dist: f32) -> f32 {
     (1.0 - (d - start) / range).clamp(0.0, 1.0)
 }
 
+/// tortoise: [`doodad_fade_alpha`] with every band's start and range stretched by `scale`, the
+/// `environmentDistance` multiplier ([`crate::view::ViewDistance::environment`]); at 1 it is the
+/// reference's curve. The stretch is the same curve read at `d / scale`.
+pub fn scaled_fade_alpha(scale: f32, radius: f32, horiz_dist: f32) -> f32 {
+    if scale == 1.0 {
+        return doodad_fade_alpha(radius, horiz_dist);
+    }
+    doodad_fade_alpha(radius, radius + (horiz_dist - radius) / scale)
+}
+
 /// The `(near, far)` centre distances between which [`doodad_fade_alpha`] feathers, from the same
 /// `BUCKETS` rows, so the retained static pass that rings its cells on them cannot disagree.
 pub fn fade_band(radius: f32) -> Option<(f32, f32)> {
@@ -923,6 +933,21 @@ mod chain_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// tortoise: the environment multiplier stretches a band's start and range alike.
+    #[test]
+    fn the_scaled_fade_stretches_each_band() {
+        // A candle (radius 0.4): 40 to 50 yd past its radius, 80 to 100 at twice the distance.
+        assert_eq!(
+            scaled_fade_alpha(1.0, 0.4, 45.4),
+            doodad_fade_alpha(0.4, 45.4)
+        );
+        assert_eq!(scaled_fade_alpha(2.0, 0.4, 80.4), 1.0);
+        assert!((scaled_fade_alpha(2.0, 0.4, 90.4) - 0.5).abs() < 1e-5);
+        assert_eq!(scaled_fade_alpha(2.0, 0.4, 100.4), 0.0);
+        // A tree never fades at any multiplier.
+        assert_eq!(scaled_fade_alpha(4.0, NEVER_FADE_RADIUS + 1.0, 5000.0), 1.0);
+    }
 
     /// A weapon glow is two links from its wearer: glow, item, wearer.
     #[test]
