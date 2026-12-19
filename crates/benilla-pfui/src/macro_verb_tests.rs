@@ -136,7 +136,7 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
     );
 
     // With ground under the cursor, the `AtCursor` verbs place there.
-    macro_verbs::set_cursor_point(script.lua(), Some([1.0, 2.0, 3.0]));
+    macro_verbs::set_cursor_point(script.lua(), Some([1.0, 2.0, 3.0]), None);
     script
         .run("assert(C_Spell.CastAtCursor(133) and C_Item.UseAtCursor(12345))")
         .unwrap();

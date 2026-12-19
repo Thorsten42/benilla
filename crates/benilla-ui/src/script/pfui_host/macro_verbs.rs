@@ -10,15 +10,22 @@ use mlua::{Lua, Table, Value};
 
 /// The world point under the cursor in wire coordinates, as the client's pick last left it: where
 /// `C_Spell.CastAtCursor` and `C_Item.UseAtCursor` place a ground-target effect.
-struct CursorPoint(Option<[f32; 3]>);
+struct CursorPoint(Option<[f32; 3]>, Option<[f32; 3]>);
 
-/// Publish the world point under the cursor (wire coordinates), `None` over no ground.
-pub fn set_cursor_point(lua: &Lua, point: Option<[f32; 3]>) {
-    lua.set_app_data(CursorPoint(point));
+/// Publish the world point under the cursor and the cursor ray's near point (wire coordinates),
+/// `None` over no ground.
+pub fn set_cursor_point(lua: &Lua, point: Option<[f32; 3]>, near: Option<[f32; 3]>) {
+    lua.set_app_data(CursorPoint(point, near));
 }
 
 pub(super) fn cursor_point(lua: &Lua) -> Option<[f32; 3]> {
     lua.app_data_ref::<CursorPoint>().and_then(|point| point.0)
+}
+
+/// The cursor ray's near point as last published, for the spell clamp (`ClampToRange`'s
+/// `rayNear`).
+pub fn cursor_ray_near(lua: &Lua) -> Option<[f32; 3]> {
+    lua.app_data_ref::<CursorPoint>().and_then(|point| point.1)
 }
 
 /// The extension's own token families ([`super::units::custom_guid`]), each with a run of
