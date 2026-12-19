@@ -86,6 +86,8 @@ pub(crate) struct SoftView {
     /// 2 `SoftTargetEnemy` and `SoftTargetFriend` on.
     circles: std::sync::atomic::AtomicU8,
     icons: std::sync::Mutex<Option<IconHandoff>>,
+    /// The plate CVars, read by the feed for the plates' gates.
+    rules: std::sync::Mutex<Option<crate::pfui::plate_rules::PlateRules>>,
     picks: std::sync::Mutex<Option<SoftPicks>>,
 }
 
@@ -128,6 +130,11 @@ impl SoftView {
 
     fn take_icons(&self) -> Option<IconHandoff> {
         self.icons.lock().ok()?.take()
+    }
+
+    /// The plate CVars as the feed last read them; `None` before the first feed.
+    pub(crate) fn plate_rules(&self) -> Option<crate::pfui::plate_rules::PlateRules> {
+        *self.rules.lock().ok()?
     }
 
     /// The frame's picks, as the feed published them.
@@ -321,6 +328,8 @@ struct Settings {
     relaxation: bool,
     combat_lock: i32,
     pvp: i32,
+    /// `TargetNearestUseNew`: Tab walks the list, so it holds every candidate.
+    use_new: bool,
 }
 
 impl Settings {
@@ -349,6 +358,7 @@ impl Settings {
             relaxation: get("TargetPriorityCombatLockContextualRelaxation", 1.0) != 0.0,
             combat_lock: get("TargetPriorityCombatLock", 1.0) as i32,
             pvp: get("TargetPriorityPvp", 1.0) as i32,
+            use_new: get("TargetNearestUseNew", 0.0) != 0.0,
         }
     }
 
@@ -549,6 +559,15 @@ fn feed(
         soft_targets::set_icon_places(script.lua(), places);
         soft_targets::set_interact_floats(script.lua(), floats);
     }
+    // The plate CVars, with last frame's soft friend and interact unit for their exemption.
+    if let Ok(mut rules) = view.rules.lock() {
+        let picks = view.picks();
+        *rules = Some(crate::pfui::plate_rules::PlateRules::read(
+            &script,
+            picks.and_then(|p| p.friend),
+            picks.and_then(|p| p.interact),
+        ));
+    }
     {
         let int = |name: &str, default: f32| {
             script
@@ -659,7 +678,11 @@ fn feed(
         state.built = Some(now);
         state.list = List::default();
         if let Ok((camera_place, camera)) = camera.single() {
-            let only_target = !settings.any_side();
+            let only_target = !settings.any_side() && !settings.use_new;
+            let castings: Vec<Entity> = edits
+                .as_deref()
+                .map(|e| e.castings().into_iter().map(|(entity, _)| entity).collect())
+                .unwrap_or_default();
             let rel = relations.get();
             let me_rel = relations.unit_of(me_guid.0, me_store);
             let my_reach = me_store.0.unit_combat_reach();
@@ -732,6 +755,21 @@ fn feed(
                         let unit = relations.unit_of(guid.0, store);
                         // `FUN_1405e6cf0`: in a PvP context, by `TargetPriorityPvp`.
                         let pvp = pvp_unit(&me_rel, &unit);
+                        e.pvp_locked = context
+                            && settings.pvp == 2
+                            && (pvp || unit_flags & UNIT_FLAG_PVP != 0);
+                        // `CombatLocked`: the player engaged, the unit by the lock's mode.
+                        let engaged =
+                            unit_flags & UNIT_FLAG_PET_IN_COMBAT != 0 || attacking(entity);
+                        let in_combat = unit_flags & UNIT_FLAG_IN_COMBAT != 0;
+                        e.combat_locked = me_engaged
+                            && if settings.combat_lock == 1 {
+                                engaged || in_combat
+                            } else {
+                                engaged && in_combat
+                            };
+                        // `Casting`: a cast in progress, or a channel.
+                        e.casting = castings.contains(&entity) || store.0.unit_channel_spell() != 0;
                         if context {
                             if settings.pvp == 2 && (pvp || unit_flags & UNIT_FLAG_PVP != 0) {
                                 e.flags |= flag::PVP_PRIORITY;
@@ -751,15 +789,7 @@ fn feed(
                                 && rel.can_attack(&me_rel, &unit)
                             {
                                 e.flags |= flag::ENEMY;
-                                let engaged =
-                                    unit_flags & UNIT_FLAG_PET_IN_COMBAT != 0 || attacking(entity);
-                                let in_combat = unit_flags & UNIT_FLAG_IN_COMBAT != 0;
-                                let locked = if settings.combat_lock == 1 {
-                                    engaged || in_combat
-                                } else {
-                                    engaged && in_combat
-                                };
-                                if me_engaged && locked {
+                                if e.combat_locked {
                                     e.flags |= flag::COMBAT_LOCK;
                                 }
                             }
@@ -854,6 +884,16 @@ fn feed(
             };
             let target_pos = target.and_then(pos_of);
             state.list = List::build(&view, target_pos, settings.relaxation, entries);
+            // Tab's view of the list (`TabGuid`, `LockedInCone`, `CameraYaw`, the player's place).
+            benilla_ui::script::pfui_host::tab::set_view(
+                script.lua(),
+                benilla_ui::script::pfui_host::tab::TabView {
+                    order: state.list.tab_order(),
+                    locked_in_cone: state.list.locked_in_cone,
+                    yaw: Some(cam.yaw),
+                    pos: me_pos,
+                },
+            );
         }
     }
     // ── The picks (SoftUnit::OnFrameTick) ──
