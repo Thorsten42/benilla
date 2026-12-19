@@ -745,6 +745,16 @@ impl OwedSend {
             seam.stop_send(stop);
             seam.stop_save();
         }
+        // ClassicAPI's `stopAutoAttackOnTargetChange` at the setter's signal: auto-repeat stops.
+        if seam.stops_on_target_change() {
+            let me = seam.me.single().ok();
+            crate::creature_anim::cancel_auto_repeat_local(
+                me,
+                &mut seam.auto_repeat,
+                &seam.edits,
+                &mut seam.slots.core(&seam.net),
+            );
+        }
         self.run_pet_leg(seam);
         match self.to {
             OwedTo::Select { entity, guid } => {
@@ -950,7 +960,9 @@ pub(super) fn commit_owing(
     // The latch `[ebp-1]` was read before the store (`0x4936ac`); the rest of the test reads the
     // selection after the signal (`0x4938ae`).
     // `CanAttack` refuses the player itself (`0x4936a3`), whatever the writer knows of the rest.
-    let latched = stop_and_repoint && old_latches && old != self_guid;
+    // ClassicAPI's `stopAutoAttackOnTargetChange` skips the swing at the new target.
+    let latched =
+        stop_and_repoint && old_latches && old != self_guid && !seam.stops_on_target_change();
     let swung = latched && new_attackable && self_guid != Some(guid);
     let swing = latched.then_some(OwedSwing {
         guid,
