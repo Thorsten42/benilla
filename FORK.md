@@ -1,0 +1,207 @@
+# This fork
+
+`Thorsten42/benilla` is a fork of [benilla-dev/benilla](https://github.com/benilla-dev/benilla),
+the from-scratch World of Warcraft 1.12.1 client. The fork's goal is a client that plays
+**Turtle WoW 1.18.1** well, with HD art packs and with the addons that need the ClassicAPI and
+Nampower client mods (pfUI above all).
+
+Everything of ours is on the branch `tortoise_version`. `main` mirrors upstream. The branch is
+rebased onto upstream `main` at every sync, so commit hashes change; the commit subjects below
+stay.
+
+This file lists what the fork adds, by commit prefix. State: 2026-12-24, 85 commits on top of
+upstream.
+
+## The prefixes
+
+| Prefix | What it marks | Commits | Goes upstream? |
+| --- | --- | --- | --- |
+| `[benilla issue #N]` | benilla differs from the real 1.12.1 client; reported upstream as that issue | 16 | Yes, dropped here once upstream fixes it |
+| `[benilla PR #N]` | The same, open upstream as that pull request | 5 | Yes, dropped here once it is merged |
+| `[benilla fix]` | The same, not reported upstream yet | 1 | Yes, once reported |
+| `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 47 | No |
+| `hd:` | Fixes for HD art packs (larger textures, HD skins) | 4 | No |
+| `[1.12.1 bug]` | A bug the original 1.12.1 client has too, fixed here. Upstream follows the original, so this stays a fork difference unless upstream wants it | 3 | Only if upstream asks |
+| `tests:`, `probe:` | Test and probe helpers, and the fork's workflow on GitHub | 6 | No |
+| `classicapi:` | The ClassicAPI layer: the Lua API and CVars of the ClassicAPI client mod, rebuilt in Rust | 2 | No |
+| `nampower:` | The Nampower layer: the spell queue, its events, records and Lua functions | 1 | No |
+
+## The order on the branch, and how to take a part of it
+
+The commits sit in the table's order, one block after the other:
+
+1. the fixes on their way upstream (`[benilla issue #N]`, `[benilla PR #N]`, `[benilla fix]`),
+2. `tortoise:`,
+3. `hd:`,
+4. `[1.12.1 bug]`,
+5. the test and probe helpers,
+6. the addon layer: one `classicapi:` commit, then one `nampower:` commit.
+
+Blocks 1 to 5 are the **base**: a Turtle client with no addon layer. A new base commit goes into
+its block, never after the layer. Experimental work lives in a branch of its own on top of
+`tortoise_version` and is not part of it (the far view: `tortoise_far_view`).
+
+To build on a part, branch at the end of a block. The base without the layer:
+
+```bash
+git switch -c my-turtle-client \
+  "$(git log -1 --format=%H --fixed-strings --grep='classicapi: the ClassicAPI layer' tortoise_version)^"
+```
+
+The same works for an earlier block with the subject of the first commit after it.
+
+What is built and tested: the branch tip before every push, on the maintainer's machine, in the
+plain build and with `--features pfui-turtle,nampower`, with a live interface check. After a
+push the workflow `Fork stages` (`.github/workflows/fork-stages.yml`) builds the stages on
+GitHub: the end of the base alone (fmt, clippy, tests), the `classicapi:` commit with
+`pfui-turtle`, and the tip in both builds. A cut inside the base is not tested as such.
+
+To list one group yourself:
+
+```bash
+git log --oneline --reverse $(git merge-base tortoise_version upstream/main)..tortoise_version \
+  --fixed-strings --grep='[1.12.1 bug]'
+```
+
+(`upstream` is the remote for benilla-dev/benilla; swap the prefix in `--grep`.)
+
+## Building
+
+- Plain build, no layer: `cargo build --release -p benilla`
+- With the ClassicAPI and Nampower layers, the build that runs pfUI:
+  `cargo build --release -p benilla --features pfui-turtle,nampower`
+
+All `classicapi:` and `nampower:` code sits behind those two features. The plain build contains
+only the base.
+
+## `tortoise:` (47)
+
+- tortoise: log in to Turtle-derived realms by negotiating the realmd build
+- tortoise: options window: seat OptionsFrameSliders when the chain has none
+- tortoise: see a proof-stage version refusal; send Turtle's challengeMask on create
+- tortoise: create the ships a Turtle core sends without a pose
+- tortoise: a script warning reaches the terminal once
+- tortoise: the game menu adapter survives Turtle's menu
+- tortoise: the creatable races are the data's, so Goblin and High Elf get dials
+- tortoise: a Turtle-derived FrameXML keeps its own game menu
+- tortoise: GetAuctionSellItemInfo also returns maxStack and the link
+- tortoise: macros: an icon named by file, for the Capybara macro UI
+- tortoise: a High Elf is Humanoid, so Polymorph and Sap take one
+- tortoise: chat goes out in the race's ChrRaces.BaseLanguage, so a Goblin is heard
+- tortoise: placements key by what they are, so Turtle's reused uniqueIds both draw
+- tortoise: a map with no Map.dbc row does not hold the loading cover
+- tortoise: an unknown sound kit id is reported once, not every loop
+- tortoise: Turtle_General and Turtle_GroupUI load off the archives, always on
+- tortoise: a zero-scale creature display and a junk creature-skin name still draw
+- tortoise: read Turtle's encrypted MPQ files, so its listfiles name its icons
+- tortoise: the Goblin's booth and preview batches follow their Stand alpha
+- tortoise: the in-game GetBuildInfo answers 1.18.1, 7272, as Turtle's client does
+- tortoise: Turtle's challenge modes reach the character create
+- tortoise: an unranked player's Turtle title shows under the name
+- tortoise: Turtle's arena leftovers get the names its FrameXML indexes
+- tortoise: an inn's rest is re-claimed when a Turtle core drops it at once
+- tortoise: a player body waits at most 3 s for its equipment
+- tortoise: a border thinner than a device pixel is drawn, as the Turtle client does
+- tortoise: a gossip menu of more than 15 options reads whole, as Turtle's client does
+- tortoise: Turtle's flagged skin rows are the extra player skin colours
+- tortoise: a model's SetUnit takes a display id, as Turtle's shop calls it
+- tortoise: the stable window has Turtle's four slots, not 1.12.1's two
+- tortoise: Turtle's Ogg Vorbis spell sounds decode
+- tortoise: the create probes read a race's file string from ChrRaces.dbc
+- tortoise: Keep one placement for duplicate Turtle map overlays
+- tortoise: Restore the lower tiles of two Turtle world map overlays
+- tortoise: register Turtle's ShowVKeyCastbar CVar
+- tortoise: an HD Patches option switches the lettered patch archives off and on
+- tortoise: Dirk of the Beast's area models draw flat, not draped on the terrain
+- tortoise: the frame's deband dither is on, under a skyDither CVar
+- tortoise: view, fog and environment distance past the original's, each with a slider
+- tortoise: FORK.md lists what the fork adds, by commit prefix
+- tortoise: align GetAuctionSellItemInfo empty and uncached maxStack/link with 1.18.1
+- tortoise: seat arriving spawns slightly below walkable floor after settle hold
+- tortoise: Turtle's options window takes benilla's settings as rows
+- tortoise: a re-saved tile's copy of a doubled placement joins it
+- tortoise: an indoor map tile padded to a square is cut back to its room's size
+- tortoise: overhead names stay sharp near the camera
+- tortoise: a damage shield's number floats in spell gold
+
+## `hd:` (4)
+
+- hd: the body composite scales its tiles to an HD skin and resamples layers of another scale
+- hd: a stage past the texture-unit table reads its own UV set, as the Turtle client does
+- hd: a BLP interface texture of 1024 and more draws, as the Turtle client does
+- hd: the body composite's deviation names its reason
+
+## `[benilla issue #N]` (16)
+
+- [benilla issue #2258] Body skin: a colour with no CharSections row composites on colour 0
+- [benilla issue #1401] An exterior WMO group draws without its vertex colours
+- [benilla issue #3104] Re-measure UI text under the text engine's DPI after a DPI change
+- [benilla issue #1982] Pose bowstring tips from their bone-relative offsets
+- [benilla issue #3105] Read the roll window's hover through the lent host
+- [benilla issue #3114] Send trade enchants before clearing the local cast
+- [benilla issue #3107] An EditBox's selection quads and caret answer "Solid Texture"
+- [benilla issue #3106] Keep item links sendable when shift-clicked in chat
+- [benilla issue #3109] Fire a model event key only in the sequence its range names
+- [benilla issue #3110] A spell effect model's events fire only $SND at its host unit
+- [benilla issue #3111] Resolve stable pet icons from the pet unit token
+- [benilla issue #3110] A spell effect model's $HIT flinches its host unit
+- [benilla issue #3112] Drop the active player tag from fading objects
+- [benilla issue #3113] Restore random suffix bonuses in Inspect tooltips
+- [benilla issue #3108] Name by-name candidates by their descriptor entry
+- [benilla issue #3115] Log other units' cast starts in the combat log
+
+## `[benilla PR #N]` (5)
+
+- [benilla PR #3191] The interior minimap places a room by its own header's box, not the root's
+- [benilla PR #3192] A pinned Knockdown releases its lock when its window ends
+- [benilla PR #3193] An archive's single-unit file is read as one span
+- [benilla PR #3195] Terrain hides what lies behind it (0x686000, 0x686180), ported from
+  tripleslash/benilla-bourbon
+- [benilla PR #3196] A corpse closed with nothing left in it stops sparkling
+
+The reference mover (#3087, the port of 1.12.1's own collision body) is in
+upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
+
+## `[benilla fix]` (1)
+
+- [benilla fix] Lava ground glows and flows
+
+## `[1.12.1 bug]` (3)
+
+- [1.12.1 bug] The player's room is drawn when the camera has left it
+- [1.12.1 bug] A doodad listed ahead of its ground tile waits for it before it takes its shade
+- [1.12.1 bug] The light follows the player and fades between two zones
+
+## Test and probe helpers (6)
+
+- tests: a whole client in a unit test saves no settings to disk
+- probe: WOW_HOVER_PROBE aims the unit pick too
+- probe: Insert, PITCHUP's default, for the swim probes
+- probe: the taxi probe flies any route: WOW_PROBE_TAXI_ROUTE
+- probe: retry auto-picked character entry once after a server refusal
+- tests: the fork's stages are built on GitHub after a push
+
+## `classicapi:` (2) and `nampower:` (1)
+
+One commit each: the layer was written in 284 commits and squashed on 2026-12-23, so that a
+rebase onto upstream resolves a conflict once and not once per commit that touched the file.
+The full series, with each commit's own account of what was checked, is kept at the tag
+`archive/tortoise-20261223`. New layer work is appended as small `classicapi:` or `nampower:`
+commits after the two and folded into them at a later sync.
+
+What the layer covers is recorded in the tree:
+
+- `crates/benilla-pfui/SURFACE.tsv`: every ClassicAPI and Nampower name with its state (built,
+  out on purpose, open).
+- `crates/benilla-pfui/COMPATIBILITY.md`: every place where the layer knowingly differs from the
+  ClassicAPI DLL, with the reason.
+
+The layer follows ClassicAPI v1.25.5 and Nampower v4.6.1. The mods' own source is GPL and is not
+copied into this repository.
+
+## Credits
+
+Commits picked from other forks keep their authors. The `[benilla issue #3104]` to `#3115`
+commits and the two world-map overlay commits come from Alexandr Dubinin's KeldurnPlus.
+The auction sell-slot, arrival-seat and character-entry retry commits are kalistoking's
+(Thorsten42/benilla#1 to #3).
