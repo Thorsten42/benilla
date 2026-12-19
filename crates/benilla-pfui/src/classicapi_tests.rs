@@ -2599,6 +2599,70 @@ fn interact_unit_clicks_the_unit_it_names() {
 /// a soft token's click selects for `InteractKey` (loose), a plain token's for `Auto`, stored as
 /// Locked under `TargetAutoLock`; a chosen target stays (the click interacts without selecting),
 /// and `Auto` never replaces a loose `InteractKey` target.
+/// `Tab.cpp` with `TargetNearestUseNew`: the verb walks the host's tab order from the target,
+/// skipping what the cycle visited, and Shift-Tab walks back through the history; with the CVar
+/// off the stock cycling runs.
+#[test]
+fn tab_walks_the_priority_lists_tab_order() {
+    use benilla_ui::script::pfui_host::tab;
+    use benilla_ui::script::{ScriptCall, SelectionRequest, UnitGuids};
+    let mut script = extended();
+    let guids = |target: u64| UnitGuids {
+        player: 3,
+        target,
+        ..Default::default()
+    };
+    script.set_unit_guids(&guids(0));
+    const SEEN: u32 = tab::flag::UNIT
+        | tab::flag::ENEMY
+        | tab::flag::IN_FRUSTUM
+        | tab::flag::VISIBLE
+        | tab::flag::IN_RANGE;
+    let entry = |guid| tab::TabEntry {
+        guid,
+        flags: SEEN,
+        ..Default::default()
+    };
+    tab::set_view(
+        script.lua(),
+        tab::TabView {
+            order: vec![entry(21), entry(22), entry(23)],
+            locked_in_cone: false,
+            yaw: Some(0.0),
+            pos: [0.0; 3],
+        },
+    );
+    let selects = |script: &mut UiScript| -> Vec<u64> {
+        script
+            .take_script_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                ScriptCall::Select {
+                    request: SelectionRequest::PfuiGuid(guid),
+                    ..
+                } => Some(guid),
+                _ => None,
+            })
+            .collect()
+    };
+    // Off (the default): the stock verb's call, no layer select.
+    script.run("TargetNearestEnemy()").unwrap();
+    assert_eq!(selects(&mut script), Vec::<u64>::new());
+    script
+        .run(r#"SetCVar("TargetNearestUseNew", "1")"#)
+        .unwrap();
+    let press = |script: &mut UiScript, lua: &str, now: u64| {
+        script.run(lua).unwrap();
+        let picked = selects(script);
+        script.set_unit_guids(&guids(now));
+        picked
+    };
+    assert_eq!(press(&mut script, "TargetNearestEnemy()", 21), [21]);
+    assert_eq!(press(&mut script, "TargetNearestEnemy()", 22), [22]);
+    assert_eq!(press(&mut script, "TargetNearestEnemy()", 23), [23]);
+    assert_eq!(press(&mut script, "TargetNearestEnemy(1)", 22), [22]);
+}
+
 #[test]
 fn interact_unit_selects_for_the_interact_keys_reasons() {
     use benilla_ui::script::nameplate::{PlateAction, PlateClick};
