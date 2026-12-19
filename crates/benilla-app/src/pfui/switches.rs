@@ -21,13 +21,23 @@ pub(crate) const EXPANDED_CURSORS: u32 = 0x2;
 
 /// `autoStand`, `autoDismount`, `autoUnshift`: a cast stands, dismounts or leaves the form
 /// first (`crate::spell::validator::AutoPrepare`).
-// Deviation: only the cast path takes them, as the DLL's caster check and send do; its other
-// sites (an NPC's right-click and the hover cursor in a form, loot, an item's use, the attack
-// leg, a game object's use and the taxi map's open) keep 1.12's refusals, and an action button
-// the form refuses still greys though a press would leave the form.
+/// The cast path, an NPC's right-click (`autoUnshift`) and the two loot steps (`autoStand`)
+/// take them (`crate::creature_anim::AttackSeam::talk_refused_by_form`,
+/// `crate::creature_anim::AttackSeam::stands_for_loot`).
+// Deviation: the DLL's other sites (a unit loot's dismount, an item's use, the attack leg, a game
+// object's use and the taxi map's open) keep 1.12's refusals, and an action button the form
+// refuses still greys though a press would leave the form.
 pub(crate) const AUTO_STAND: u32 = 0x4;
 pub(crate) const AUTO_DISMOUNT: u32 = 0x8;
 pub(crate) const AUTO_UNSHIFT: u32 = 0x10;
+
+/// The forms the later clients' `SpellShapeshiftForm.dbc` flags `CAN_INTERACT` and 1.12's rows do
+/// not (Cat 1, Travel 3, Aquatic 4, Bear 5, Dire Bear 8, Turtle's Swift Travel 11, Ghost Wolf
+/// 16): with `autoUnshift` on they talk without leaving the form, as in 4.3.4.
+pub(crate) const LATER_CAN_INTERACT: [u8; 7] = [1, 3, 4, 5, 8, 11, 16];
+
+/// Spirit of Redemption, the one 1.12 form the later clients flag `NO_AUTO_UNSHIFT`.
+pub(crate) const NO_AUTO_UNSHIFT_FORM: u8 = 32;
 
 /// The switches as the feed last read them.
 #[derive(Resource, Default)]

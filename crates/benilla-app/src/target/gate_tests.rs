@@ -314,6 +314,42 @@ fn a_shapeshifted_player_cannot_talk_to_an_npc() {
     }
 }
 
+/// ClassicAPI's `autoUnshift` at the NPC right-click (`spell/AutoPrepare.cpp`,
+/// `IsShapeShiftedForTalk`): a form the later clients let interact talks in the form, another is
+/// left and talks, and Spirit of Redemption (form 32) is refused as in 1.12.
+#[cfg(feature = "pfui")]
+#[test]
+fn auto_unshift_talks_in_a_form_or_leaves_it() {
+    use crate::pfui::switches::{LayerSwitches, AUTO_UNSHIFT};
+    // (form byte, refused with the switch on)
+    for (form, refused) in [(1u32, false), (2, false), (32, true)] {
+        for on in [false, true] {
+            let mut f = fix(false);
+            f.app.world_mut().init_resource::<crate::player::Player>();
+            let switches = LayerSwitches::default();
+            switches.store(if on { AUTO_UNSHIFT } else { 0 });
+            f.app.world_mut().insert_resource(switches);
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells
+                .forms
+                .insert(form, benilla_formats::ShapeshiftForm::default());
+            f.app.world_mut().insert_resource(spells);
+            f.merge_mine(&[(FIELD_UNIT_BYTES_1, form << 16)]);
+            let npc = f.unit_with(NPC, 3.0, &[(FIELD_UNIT_NPC_FLAGS, GOSSIP)]);
+            f.press_on(npc, NPC, false);
+            f.right_click();
+            let what = format!("form {form}, autoUnshift {on}");
+            if refused || !on {
+                assert_eq!(f.errors(), ["ERR_CANT_INTERACT_SHAPESHIFTED"], "{what}");
+                assert!(!greeted(&f.sent(), NPC), "{what}");
+            } else {
+                assert!(f.errors().is_empty(), "{what}: {:?}", f.errors());
+                assert!(greeted(&f.sent(), NPC), "{what}");
+            }
+        }
+    }
+}
+
 /// `StartAttack` (`0x5ecb70`) returns before anything when the unit flags carry `0x20000`
 /// (`0x5ecbaa`) or `[0xb4b3e4]` is clear (`0x5ecbc0`): no stand, no swing, no sheath. Its set is
 /// those two and its own dead and mounted returns; the stunned, fleeing, confused and charmed
