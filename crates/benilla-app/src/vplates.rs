@@ -362,6 +362,9 @@ struct PlateWorld<'w, 's> {
     mode: Res<'w, VPlateMode>,
     /// The spatial verdicts this gate leaves for the packets'.
     spots: ResMut<'w, PlateSpots>,
+    /// ClassicAPI's soft targets, which leave the plates undimmed (`target/NameplateDim.cpp`).
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 /// Every frame, the units' gate (`0x60f600` from each unit's update, `0x607ef9`), the seat pass
@@ -566,6 +569,12 @@ fn drive_vplates(
             plates.0.insert(entity);
 
             let alpha = plate_alpha(&world.selection, guid.0);
+            #[cfg(feature = "pfui")]
+            let alpha = if world.soft.as_deref().is_some_and(|s| s.undims(guid.0)) {
+                255
+            } else {
+                alpha
+            };
             // `WOW_VPLATE_TRACE=1` prints each plate rect in logical px.
             static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let trace =

@@ -678,6 +678,7 @@ fn a_completed_click_on_a_plate_calls_its_units_select() {
             action: PlateAction::Select,
             scripted: false,
             may_cast: true,
+            keeps_target: false,
         }]
     );
 }

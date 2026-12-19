@@ -81,6 +81,10 @@ pub struct SoftPicks {
     pub any_target: Option<u64>,
     /// The player's attack target is set, for `ClearTarget`'s answer.
     pub attacking: bool,
+    /// `Engaged`: the player attacks or an auto-repeat spell runs.
+    pub engaged: bool,
+    /// The target is no candidate in the frustum, or an excluded one (`Admit`'s view test).
+    pub target_left_view: bool,
 }
 
 #[derive(Default)]
@@ -252,28 +256,77 @@ pub(crate) fn drops_event(lua: &Lua, event: &str, args: &[ScriptValue]) -> bool 
     (event == "PLAYER_TARGET_CHANGED" || told_for_target()) && hidden(lua)
 }
 
-/// `Reason::Set` for a select the layer makes: the gate, the stored reason, and the select
-/// queued for the host.
-///
-/// Deviation: `Admit`'s `Auto` leg (an `Auto` target gives way only to another `Auto` unit once
-/// it has left the view) is not judged here, because no caller selects for `Auto` until the
-/// interact key's reasons are built; an `Auto` request passes as any loose reason does. A select of
-/// the target itself only raises its reason, with `PLAYER_TARGET_CHANGED`. Whether it was
-/// admitted.
+/// `Admit`, 3.80.2's loose-reason gate: a loose reason takes an empty target, never a locked one;
+/// over a loose target Force, InteractKey and AutoSpell always take it, and Auto only replaces
+/// another Auto target, with another unit, while the player is not engaged and the old target has
+/// left the view.
+pub fn admit(lua: &Lua, why: Why, guid: u64) -> bool {
+    let target = selection(lua);
+    if !why.loose() || target == 0 {
+        return true;
+    }
+    let now = current(lua);
+    if !now.loose() {
+        return false;
+    }
+    if why != Why::Auto {
+        return true;
+    }
+    let picks = lua
+        .app_data_ref::<SoftTargets>()
+        .and_then(|s| s.picks)
+        .unwrap_or_default();
+    // A target the picks were not judged against has not been seen in view since.
+    let left_view = picks.target != Some(target) || picks.target_left_view;
+    why >= now && guid != target && !picks.engaged && left_view
+}
+
+/// The reason `Select_h` stores for `why`: Force over a target keeps the target's, Attack is
+/// stored as Locked, and so is Auto with `TargetAutoLock` on (its default).
+fn stored(lua: &Lua, why: Why) -> Why {
+    let target = selection(lua);
+    match why {
+        Why::Force if target != 0 => current(lua),
+        Why::Attack => Why::Locked,
+        Why::Auto
+            if crate::script::cvars::cvar_text(lua, "TargetAutoLock")
+                .is_none_or(|v| v.trim().parse::<f64>().unwrap_or(0.0) as i64 != 0) =>
+        {
+            Why::Locked
+        }
+        why => why,
+    }
+}
+
+/// `Reason::SelectFor` around a click the host makes: the click's select of `guid` lands with
+/// `why`'s stored reason; a select of the target itself is the setter's early-out, which raises
+/// the reason here; a select the gate refuses (`Admit`) is dropped. Whether the click still has a
+/// select to make.
+pub fn select_for(lua: &Lua, guid: u64, why: Why) -> bool {
+    if !admit(lua, why, guid) {
+        return false;
+    }
+    let why = stored(lua, why);
+    if guid == selection(lua) {
+        raise(lua, guid, why);
+        return false;
+    }
+    if let Some(mut reasons) = lua.app_data_mut::<Reasons>() {
+        reasons.pending = Some((guid, why, PENDING_FRAMES));
+    }
+    true
+}
+
+/// `Reason::Set` for a select the layer makes: the gate ([`admit`]), the stored reason, and the
+/// select queued for the host. A select of the target itself only raises its reason, with
+/// `PLAYER_TARGET_CHANGED`. Whether it was admitted.
 pub fn request(lua: &Lua, guid: Option<u64>, why: Why) -> bool {
     let target = selection(lua);
-    let now = current(lua);
-    if why.loose() && target != 0 && !now.loose() {
+    if !admit(lua, why, guid.unwrap_or(0)) {
         return false;
     }
     let guid = guid.unwrap_or(0);
-    let why = if why == Why::Force && target != 0 {
-        now
-    } else if why == Why::Attack {
-        Why::Locked
-    } else {
-        why
-    };
+    let why = stored(lua, why);
     if guid == target {
         if guid != 0 {
             raise(lua, guid, why);
@@ -380,6 +433,183 @@ fn clear_answers(lua: &Lua) -> bool {
     (target != 0 && !(is_loose(lua) && is_soft_target(lua, target))) || attacking
 }
 
+/// Where one soft unit's icon stands this frame (`SoftTargetIcon.cpp`'s `Show`): `x` and `y` are
+/// fractions of the screen from its bottom-left corner. On a unit with a nameplate it is the
+/// plate's seat point (`plate`); otherwise the world point above the name, `distance` yards from
+/// the camera, on a screen `pixels` render pixels high.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IconPlace {
+    pub guid: u64,
+    pub x: f32,
+    pub y: f32,
+    pub plate: bool,
+    pub distance: f32,
+    pub pixels: f32,
+}
+
+/// The icons' places by role: enemy, friend, interact. `None` hides the role's icon.
+#[derive(Default)]
+struct IconPlaces([Option<IconPlace>; 3]);
+
+/// The host's icon places for the next draw pass, by role: enemy, friend, interact.
+pub fn set_icon_places(lua: &Lua, places: [Option<IconPlace>; 3]) {
+    match lua.app_data_mut::<IconPlaces>() {
+        Some(mut held) => held.0 = places,
+        None => {
+            lua.set_app_data(IconPlaces(places));
+        }
+    }
+}
+
+/// The place of role `role` (1 enemy, 2 friend, 3 interact) for the icon chunk: the GUID, the
+/// screen fractions, whether it is a plate's, the camera distance and the screen's pixel height;
+/// nothing when the role has no place.
+pub fn icon_place(lua: &Lua, role: usize) -> mlua::Result<mlua::MultiValue> {
+    let place = lua.app_data_ref::<IconPlaces>().and_then(|p| {
+        role.checked_sub(1)
+            .and_then(|i| p.0.get(i).copied().flatten())
+    });
+    match place {
+        Some(p) => (
+            super::guid_events::guid_string(p.guid),
+            f64::from(p.x),
+            f64::from(p.y),
+            p.plate,
+            f64::from(p.distance),
+            f64::from(p.pixels),
+        )
+            .into_lua_multi(lua),
+        None => Ok(mlua::MultiValue::new()),
+    }
+}
+
+/// Whether the soft interact object's tooltip follows the cursor, as the host last told: a
+/// GENERIC game object whose template sets its floating-tooltip field (`[vtbl+0x5c]`).
+#[derive(Default)]
+struct InteractFloats(bool);
+
+/// The host's word on the soft interact object's tooltip seat, for [`tooltip_show`].
+pub fn set_interact_floats(lua: &Lua, floats: bool) {
+    match lua.app_data_mut::<InteractFloats>() {
+        Some(mut held) => held.0 = floats,
+        None => {
+            lua.set_app_data(InteractFloats(floats));
+        }
+    }
+}
+
+/// The soft-target tooltip's sources (`SoftTargetTooltip.cpp`), in its order: the soft interact
+/// object, the selection, the soft enemy, the soft friend; nil for one that is not set.
+fn tooltip_sources(lua: &Lua) -> mlua::Result<mlua::MultiValue> {
+    let picks = lua
+        .app_data_ref::<SoftTargets>()
+        .and_then(|s| s.picks)
+        .unwrap_or_default();
+    let target = Some(selection(lua)).filter(|g| *g != 0);
+    let arg = |g: Option<u64>| g.map(super::guid_events::guid_string);
+    (
+        arg(picks.interact),
+        arg(target),
+        arg(picks.enemy),
+        arg(picks.friend),
+    )
+        .into_lua_multi(lua)
+}
+
+/// `Hovered`: a mouseover owns the tooltip, unless it names the object the soft tooltip shows and
+/// the world frame did not publish it (an addon took it from this tooltip).
+fn tooltip_hovered(lua: &Lua, shown: Option<u64>) -> bool {
+    let Some(model) = lua.app_data_ref::<crate::script::Model>() else {
+        return false;
+    };
+    let mouseover = model.world_mouseover.unwrap_or(model.unit_guids.mouseover);
+    if mouseover == 0 {
+        return false;
+    }
+    if Some(mouseover) != shown {
+        return true;
+    }
+    model.world_mouseover == Some(mouseover)
+}
+
+/// `StillOurs`: `GameTooltip` still shows the unit or game object the soft tooltip set.
+fn tooltip_ours(lua: &Lua, shown: u64) -> bool {
+    let Some(model) = lua.app_data_ref::<crate::script::Model>() else {
+        return false;
+    };
+    let Some(h) = model.arena.lookup("GameTooltip") else {
+        return false;
+    };
+    match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(crate::script::KindState::Tooltip(t)) => {
+            t.unit_guid == Some(shown) || t.object_guid == Some(shown)
+        }
+        _ => false,
+    }
+}
+
+/// `Unit::Identity::TokenFromGUID`'s order for the tooltip's binding: `target`, then the soft
+/// enemy, friend and interact tokens.
+fn token_of(lua: &Lua, guid: u64) -> Option<&'static str> {
+    if selection(lua) == guid && !hidden(lua) {
+        return Some("target");
+    }
+    ["softenemy", "softfriend", "softinteract"]
+        .into_iter()
+        .find(|token| base(lua, token).flatten() == Some(guid))
+}
+
+/// `Show`: a unit's tooltip bound to its token, else a game object's, seated at the cursor when
+/// it floats. The unit's token, for the name's colour; nothing for a game object or nothing found.
+fn tooltip_show(lua: &Lua, guid: u64) -> Option<&'static str> {
+    let unit = lua
+        .app_data_ref::<crate::script::Model>()
+        .is_some_and(|m| crate::script::unit::view_of_guid(lua, &m, guid).exists);
+    if !unit {
+        let floats = lua.app_data_ref::<InteractFloats>().is_some_and(|f| f.0)
+            && lua
+                .app_data_ref::<SoftTargets>()
+                .and_then(|s| s.picks)
+                .and_then(|p| p.interact)
+                == Some(guid);
+        crate::script::tooltip_unit::object_tooltip(lua, guid, floats);
+        return None;
+    }
+    let token = token_of(lua, guid)?;
+    crate::script::tooltip_unit::unit_tooltip(lua, token).then_some(token)
+}
+
+/// The soft-target tooltip's bridge for `soft_target_icons.lua`'s pass.
+pub fn tooltip_bridge(lua: &Lua) -> mlua::Result<mlua::Table> {
+    let bridge = lua.create_table()?;
+    bridge.set(
+        "sources",
+        lua.create_function(|lua, ()| tooltip_sources(lua))?,
+    )?;
+    bridge.set(
+        "hovered",
+        lua.create_function(|lua, shown: Option<String>| {
+            Ok(tooltip_hovered(
+                lua,
+                shown.as_deref().and_then(super::guid_events::parse_guid),
+            ))
+        })?,
+    )?;
+    bridge.set(
+        "ours",
+        lua.create_function(|lua, shown: String| {
+            Ok(super::guid_events::parse_guid(&shown).is_some_and(|g| tooltip_ours(lua, g)))
+        })?,
+    )?;
+    bridge.set(
+        "show",
+        lua.create_function(|lua, guid: String| {
+            Ok(super::guid_events::parse_guid(&guid).and_then(|g| tooltip_show(lua, g)))
+        })?,
+    )?;
+    Ok(bridge)
+}
+
 /// Whether `token` is `target` followed only by `target`s (`IsTargetChain` on the whole token).
 pub(crate) fn target_chain(token: &str) -> bool {
     let bytes = token.as_bytes();
@@ -391,6 +621,8 @@ pub(crate) fn target_chain(token: &str) -> bool {
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(SoftTargets::default());
     lua.set_app_data(Reasons::default());
+    lua.set_app_data(IconPlaces::default());
+    lua.set_app_data(InteractFloats::default());
     let globals = lua.globals();
     // `IsTargetLoose()`.
     globals.set(
