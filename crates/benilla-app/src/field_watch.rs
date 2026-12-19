@@ -258,6 +258,10 @@ pub(crate) enum FieldNotice {
     /// ([`crate::ui_party::record_notices`]).
     #[cfg(feature = "pfui")]
     AreaChanged { guid: u64 },
+    /// ClassicAPI's `COMBO_TARGET_CHANGED`, no payload, as the active player's combo target
+    /// changes (`target/ComboPoints.cpp`, 3.80.2's field handler).
+    #[cfg(feature = "pfui")]
+    ComboTarget,
 }
 
 /// The notice lane: each notice stamped as a handler writes it ([`crate::lanes::stamp`]), fired
@@ -658,6 +662,11 @@ const PLAYER_AURAS: (u16, u16) = (0xa4, 0x138);
 /// byte 1, the player section's `+0x1029` (`0x5dd9d0`-`0x5dd9d9`), one byte each.
 const SHAPESHIFT_FORM: (u16, u16) = (0x212, 1);
 const COMBO_POINTS: (u16, u16) = (0x1029, 1);
+
+/// ClassicAPI's combo-target watch: `PLAYER_FIELD_COMBO_TARGET`, the guid at the player section's
+/// `+0x838`, 8 bytes.
+#[cfg(feature = "pfui")]
+const COMBO_TARGET: (u16, u16) = (0x838, 8);
 
 /// The active player's far-sight watch `0x5de0d0`, registered in `0x5dd8a0` (`0x5dda45`):
 /// `PLAYER_FARSIGHT`, the guid at the player section's `+0x830`, 8 bytes.
@@ -1252,6 +1261,10 @@ pub(crate) fn placed_values(
         if let Some(at) = at(PLAYER_SECTION, COMBO_POINTS, List::Object) {
             pass.push(at, FieldNotice::UsableRefresh);
             pass.push(at, FieldNotice::ComboPoints);
+        }
+        #[cfg(feature = "pfui")]
+        if let Some(at) = at(PLAYER_SECTION, COMBO_TARGET, List::Object) {
+            pass.push(at, FieldNotice::ComboTarget);
         }
         // `0x5de0d0`: the far-sight start or end, then `PLAYER_FARSIGHT_FOCUS_CHANGED` bare on
         // every change, whether or not the new guid resolves (`0x5de14e`, `0x5de167`).
@@ -2958,6 +2971,33 @@ mod tests {
             &[(bytes_1, 1 << 16), (bytes, 1 << 8)],
         );
         assert!(ours(theirs).is_empty());
+    }
+
+    /// ClassicAPI's combo-target watch is the active player's `PLAYER_FIELD_COMBO_TARGET`, both
+    /// words (fields 714 and 715, the player section's `+0x838`); another player's runs nothing.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn the_combo_target_watch_runs_on_either_word_of_the_active_players_guid() {
+        let (low, high) = (pf(0x838), pf(0x83c));
+        assert_eq!((low, high), (714, 715));
+        let ours = |notices: Vec<FieldNotice>| -> usize {
+            notices
+                .iter()
+                .filter(|n| matches!(n, FieldNotice::ComboTarget))
+                .count()
+        };
+        let mut me = player();
+        let mut other = player();
+        assert_eq!(ours(block(&mut me, Some(ME), ME, &[(low, 0x10)])), 1);
+        assert_eq!(
+            ours(block(&mut me, Some(ME), ME, &[(high, 0xF000_0000)])),
+            1
+        );
+        assert_eq!(
+            ours(block(&mut me, Some(ME), ME, &[(high, 0xF000_0000)])),
+            0
+        );
+        assert_eq!(ours(block(&mut other, Some(ME), 0x08, &[(low, 0x10)])), 0);
     }
 
     /// The applications watcher `0x604ea0` is registered once per byte of fields 113-124, each a
