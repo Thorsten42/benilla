@@ -429,6 +429,14 @@ impl VideoKnobs<'_> {
                     &(clutter.density - 1.0).to_string(),
                 );
             }
+            // tortoise: the multiplier on the ground clutter's horizon and the doodad fade bands;
+            // the built clutter rebuilds off the change, the fades read it every frame.
+            "environmentdistance" => view.set_environment(v),
+            // tortoise: the multiplier on the zone's fog distance, read by the next light resolve.
+            "fogdistance" => view.set_fog(v),
+            // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the
+            // change.
+            "groundcoverdensity" => clutter.set_boost(v),
             // Weather Intensity 0..3: the reference's callback `0x67b870` jumps (`0x67b8e8`) to the
             // quality cells {0.1, 0.33, 0.66, 1.0} at `[0x8680ec]`, and refuses a value outside 0..=3
             // before it applies (`check_weather_density`); the clamp covers a saved value.
