@@ -1179,6 +1179,13 @@ impl AttackPick<'_, '_> {
                 return Owed::default();
             }
         }
+        // The selection itself is the setter's dedup, which ClassicAPI's attack path stores for
+        // `Attack` (`SoftAttack.cpp`'s `Select_h`): it raises no reason, so a forced target stays
+        // hidden while it is attacked. `commit_owing` would count it as a choice.
+        #[cfg(feature = "pfui")]
+        if selection.guid == Some(guid) {
+            return Owed::default();
+        }
         let store = entity.and_then(|e| self.scan.store_at(e));
         // The re-swing's gate is `StartAttack`'s on the new target (`0x5ecc16`).
         let attackable = store.is_some_and(|store| {
@@ -1214,7 +1221,17 @@ impl AttackPick<'_, '_> {
         selection: &Selection,
         errors: &crate::ui_action::UiErrorKeys,
     ) -> Option<u64> {
-        let Some(guid) = selection.guid else {
+        self.settle_at(selection.guid, errors)
+    }
+
+    /// [`Self::settle`] at `guid` in the selection's place: ClassicAPI's SoftAttack stands the
+    /// soft enemy in the selection slot for the re-read alone (`target/SoftAttack.cpp`).
+    pub(crate) fn settle_at(
+        &self,
+        guid: Option<u64>,
+        errors: &crate::ui_action::UiErrorKeys,
+    ) -> Option<u64> {
+        let Some(guid) = guid else {
             debug!("attack: nothing to attack (ERR_NO_ATTACK_TARGET)");
             errors.push(crate::ui_action::UiError::key("ERR_NO_ATTACK_TARGET"));
             return None;

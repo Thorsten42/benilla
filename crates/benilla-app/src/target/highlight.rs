@@ -29,7 +29,7 @@ pub(super) fn apply_highlight(
     children: Query<&Children>,
     mut tags: Query<&mut MeshTag>,
     mut was_lit: Local<Vec<Entity>>,
-    #[cfg(feature = "pfui")] loose: Option<Res<crate::pfui::soft_target::LooseTarget>>,
+    #[cfg(feature = "pfui")] loose: Option<Res<crate::pfui::soft_target::SoftView>>,
 ) {
     // ClassicAPI's loose target is not lit (`target/Reason.cpp`'s `SyncLight`).
     #[cfg(feature = "pfui")]
