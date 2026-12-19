@@ -203,6 +203,11 @@ fn selection(lua: &Lua) -> u64 {
         .map_or(0, |m| m.unit_guids.target)
 }
 
+/// `Reason::Selection`: the selected guid, 0 for none.
+pub(crate) fn selection_guid(lua: &Lua) -> u64 {
+    selection(lua)
+}
+
 /// Bring the recorded reason up to the selection: a target the record does not name was set by
 /// a select the layer asked for (its pending reason) or by the engine, which is a choice
 /// (`EngineWhy`'s `Chosen`; a world click is told through [`raise`]).
@@ -223,8 +228,16 @@ fn observe(lua: &Lua) {
         }
         _ => Why::Chosen,
     };
+    let (old, why) = (reasons.guid, reasons.why);
     reasons.guid = selection;
     reasons.pending = None;
+    drop(reasons);
+    // The setter's tail: Tab's cycle marks the new target or forgets on a clear.
+    if selection == 0 {
+        super::tab::on_clear(lua, old);
+    } else {
+        super::tab::on_set(lua, old, selection, why);
+    }
 }
 
 /// `Reason::Current`: the target's reason, `None` with no target.
@@ -317,6 +330,21 @@ pub fn select_for(lua: &Lua, guid: u64, why: Why) -> bool {
     true
 }
 
+/// `Target::AutoTarget` (`AutoTarget.cpp`): an attacker's swing at the player, or a cast at the
+/// player by a living unit that cannot assist it, sets it as the target for the reason Auto, which
+/// [`admit`] judges, while `TargetEnemyAttacker` is on (its default). The layer stands in for 1.12's
+/// own two acquires, so with the CVar off a struck character takes no target. `None` while the
+/// layer is not installed, for the stock acquire to run.
+pub fn enemy_attacker(lua: &Lua, guid: u64) -> Option<()> {
+    lua.app_data_ref::<Reasons>()?;
+    let on = crate::script::cvars::cvar_text(lua, "TargetEnemyAttacker")
+        .is_none_or(|v| v.trim().parse::<f64>().unwrap_or(0.0) as i64 != 0);
+    if on && guid != 0 {
+        request(lua, Some(guid), Why::Auto);
+    }
+    Some(())
+}
+
 /// `Reason::Set` for a select the layer makes: the gate ([`admit`]), the stored reason, and the
 /// select queued for the host. A select of the target itself only raises its reason, with
 /// `PLAYER_TARGET_CHANGED`. Whether it was admitted.
@@ -349,14 +377,17 @@ pub fn request(lua: &Lua, guid: Option<u64>, why: Why) -> bool {
             may_cast: false,
         }
     };
-    {
+    if crate::script::host::open(lua) {
+        // Inside a verb (Tab, the interact key) the select applies before the verb returns.
+        let _ = crate::script::calls::submit(lua, call);
+    } else {
         let Some(mut model) = lua.app_data_mut::<crate::script::Model>() else {
             return false;
         };
         // The host takes it at its next pass; a harness with no host keeps it at once.
         match model.kept_calls.as_mut() {
-            Some(kept) if !crate::script::host::open(lua) => kept.push(call),
-            _ => {
+            Some(kept) => kept.push(call),
+            None => {
                 model.queue_call(call);
             }
         }
