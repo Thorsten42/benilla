@@ -151,6 +151,7 @@ fn a_unit_naming_nobody_is_no_target_and_cursor_places_at_the_cursor() {
     benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(
         script.lua(),
         Some([1.0, 2.0, 3.0]),
+        None,
     );
     script.run("C_Item.UseItemByName(12345,'cursor')").unwrap();
     assert_eq!(

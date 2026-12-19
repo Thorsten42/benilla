@@ -2025,8 +2025,8 @@ cvar	nameplateShowFriendlyPlayers	nameplate/Filter.cpp	built
 cvar	nameplateUseClassColorForFriendlyPlayerUnitNames	nameplate/NameColor.cpp	built
 cvar	scriptProfile	profile/Cpu.cpp	built
 cvar	sortBagsRightToLeft	container/SortBags.cpp	built
-cvar	spellClampingEnable	spell/Placement.cpp	E3:stored
-cvar	spellClampingMinRange	spell/Placement.cpp	E3:stored
+cvar	spellClampingEnable	spell/Placement.cpp	built
+cvar	spellClampingMinRange	spell/Placement.cpp	built
 cvar	stopAutoAttackOnTargetChange	combat/TargetChange.cpp	built
 cvar	test_cameraDynamicPitch	camera/Settings.cpp	E4:stored
 cvar	test_cameraDynamicPitchBaseFovPad	camera/Settings.cpp	E4:stored
