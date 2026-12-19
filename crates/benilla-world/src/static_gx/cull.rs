@@ -30,8 +30,8 @@ impl GxFader {
 
 /// Where a fader at horizontal distance `d` moves from `current`, by the entity path's own
 /// [`crate::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`].
-fn fade_step(radius: f32, d: f32, current: FadeClass) -> FadeClass {
-    use crate::model_fade::doodad_fade_alpha as alpha;
+fn fade_step(scale: f32, radius: f32, d: f32, current: FadeClass) -> FadeClass {
+    let alpha = |radius: f32, d: f32| crate::model_fade::scaled_fade_alpha(scale, radius, d);
     match current {
         FadeClass::Steady => {
             let a = alpha(radius, d);
@@ -219,7 +219,13 @@ pub(super) fn cull_cells(
             },
         );
         let dmax = cam_xz.distance(corner);
+        // tortoise: the ring holds the reference's bands; under the environment multiplier `s` a
+        // band `[start + r, start + range + r]` becomes `[start·s + r, (start + range)·s + r]`,
+        // bounded here from the safe side with `r` at most `NEVER_FADE_RADIUS`.
+        let s = view.environment;
         let (near_min, far_max) = cell.ring;
+        let near_min = near_min * s - crate::model_fade::NEVER_FADE_RADIUS * (s - 1.0);
+        let far_max = far_max * s;
         let verdict = if dmax < near_min - FADE_HYST {
             Some(true) // every placement steady, with margin
         } else if dmin > far_max + FADE_HYST {
@@ -247,7 +253,7 @@ pub(super) fn cull_cells(
             }
             let d = Vec2::new(f.center.x, f.center.z).distance(cam_xz);
             let old = f.class();
-            let new = fade_step(f.radius, d, old);
+            let new = fade_step(view.environment, f.radius, d, old);
             if new == old {
                 continue;
             }
@@ -273,7 +279,7 @@ pub(super) fn cull_cells(
                 }
                 FadeClass::Feather => {
                     fade_events[0] += 1;
-                    let alpha = crate::model_fade::doodad_fade_alpha(f.radius, d);
+                    let alpha = crate::model_fade::scaled_fade_alpha(view.environment, f.radius, d);
                     // Unarmed until the entities draw, unless it was Gone and is already killed.
                     let armed = old == FadeClass::Gone;
                     unarmed_left |= !armed;
@@ -589,19 +595,37 @@ mod tests {
     fn the_exile_step_enters_exact_and_exits_sticky() {
         // Radius 0 is the 40..50 yd band, `model_fade`'s small-prop bucket.
         let r = 0.0;
-        assert_eq!(fade_step(r, 39.0, FadeClass::Steady), FadeClass::Steady);
-        assert_eq!(fade_step(r, 40.0, FadeClass::Steady), FadeClass::Steady);
-        assert_eq!(fade_step(r, 40.5, FadeClass::Steady), FadeClass::Feather);
+        assert_eq!(
+            fade_step(1.0, r, 39.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(1.0, r, 40.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(1.0, r, 40.5, FadeClass::Steady),
+            FadeClass::Feather
+        );
         // A teleport past the band end goes straight to Gone.
-        assert_eq!(fade_step(r, 60.0, FadeClass::Steady), FadeClass::Gone);
+        assert_eq!(fade_step(1.0, r, 60.0, FadeClass::Steady), FadeClass::Gone);
         // Exits need the 1 yd margin: at 40.5 the probe at 41.5 still feathers.
-        assert_eq!(fade_step(r, 40.5, FadeClass::Feather), FadeClass::Feather);
-        assert_eq!(fade_step(r, 39.0, FadeClass::Feather), FadeClass::Steady);
-        assert_eq!(fade_step(r, 50.5, FadeClass::Feather), FadeClass::Feather);
-        assert_eq!(fade_step(r, 51.5, FadeClass::Feather), FadeClass::Gone);
+        assert_eq!(
+            fade_step(1.0, r, 40.5, FadeClass::Feather),
+            FadeClass::Feather
+        );
+        assert_eq!(
+            fade_step(1.0, r, 39.0, FadeClass::Feather),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(1.0, r, 50.5, FadeClass::Feather),
+            FadeClass::Feather
+        );
+        assert_eq!(fade_step(1.0, r, 51.5, FadeClass::Feather), FadeClass::Gone);
         // Gone feathers again as soon as alpha is nonzero, and needs the margin for Steady.
-        assert_eq!(fade_step(r, 49.9, FadeClass::Gone), FadeClass::Feather);
-        assert_eq!(fade_step(r, 50.0, FadeClass::Gone), FadeClass::Gone);
-        assert_eq!(fade_step(r, 38.9, FadeClass::Gone), FadeClass::Steady);
+        assert_eq!(fade_step(1.0, r, 49.9, FadeClass::Gone), FadeClass::Feather);
+        assert_eq!(fade_step(1.0, r, 50.0, FadeClass::Gone), FadeClass::Gone);
+        assert_eq!(fade_step(1.0, r, 38.9, FadeClass::Gone), FadeClass::Steady);
     }
 }
