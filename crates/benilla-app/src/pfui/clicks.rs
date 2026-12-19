@@ -57,14 +57,11 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
                     may_cast: true,
                 })
             };
-            crate::pfui::requeue(
-                script,
-                vec![
-                    select(selection),
-                    *call,
-                    select(cast.targeting.selection.guid),
-                ],
-            );
+            // `Reason::Restore`: the target's reason goes back on with it, and a
+            // `SoftTargetForce` target is cleared (the next frame forces it again).
+            let back = benilla_ui::script::pfui_host::soft_targets::restore(script.lua())
+                .and(cast.targeting.selection.guid);
+            crate::pfui::requeue(script, vec![select(selection), *call, select(back)]);
         }
         ClickAction::Cast { .. }
         | ClickAction::Item { .. }

@@ -41,6 +41,15 @@ pub(super) fn retained(lua: &Lua) -> Option<u64> {
 }
 
 pub(super) fn resolve(lua: &Lua, token: &str) -> Option<Option<u64>> {
+    // A Force target is hidden from `target` and every chain built on it
+    // (`unit/TokenExtensions.cpp`, ahead of every other family).
+    if token
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("target"))
+    {
+        use crate::script::pfui_host::soft_targets;
+        return (soft_targets::target_chain(token) && soft_targets::hidden(lua)).then_some(None);
+    }
     if !token
         .get(..2)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x"))
@@ -85,6 +94,7 @@ pub(super) fn resolve(lua: &Lua, token: &str) -> Option<Option<u64>> {
         "anyenemy",
         "anyfriend",
         "anyinteract",
+        "anytarget",
     ]
     .into_iter()
     .chain(["anyleftinteract"])

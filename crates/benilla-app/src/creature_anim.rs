@@ -511,6 +511,9 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) loot: ResMut<'w, crate::ui_loot::LootState>,
     /// The loot latch: the teardown's close drops it, and the right-click loot legs arm it.
     pub(crate) loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
+    /// ClassicAPI's count of selects the setter's dedup dropped (`target/Reason.cpp`).
+    #[cfg(feature = "pfui")]
+    pub(crate) reselects: Option<Res<'w, crate::pfui::soft_target::Reselects>>,
     /// The record fetches the close's teardown cancels; absent in a harness without the cache.
     items: Option<Res<'w, crate::items::Items>>,
     /// Our stop in flight (`[+0xc54]`), which StopAttack's send sets and StartAttack reads.
