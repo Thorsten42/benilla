@@ -505,7 +505,11 @@ pub(crate) fn cast_spell(cast: &mut crate::spell::ScriptCast, spell_id: u32, on_
         targeting.selection.guid,
         if on_self { ", on self" } else { "" }
     );
-    ladder.send_spell(spell_id, &targeting.context().self_bound(on_self), on_self);
+    ladder.send_spell(
+        spell_id,
+        &targeting.press_context(spell_id, on_self),
+        on_self,
+    );
 }
 
 #[cfg(test)]

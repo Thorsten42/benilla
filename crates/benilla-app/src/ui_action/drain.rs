@@ -98,9 +98,32 @@ pub(crate) struct AttackPress<'w, 's> {
     selection: ResMut<'w, crate::target::Selection>,
     seam: crate::creature_anim::AttackSeam<'w, 's>,
     ui_errors: Res<'w, UiErrorKeys>,
+    /// The soft-target feed's picks, for ClassicAPI's SoftAttack.
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 impl AttackPress<'_, '_> {
+    /// ClassicAPI's SoftAttack (`target/SoftAttack.cpp`'s `ResolveMelee`): an attack at `passed`,
+    /// else at no unit, goes to the action enemy (`GetAny(Enemy)`) when that is the unit and not
+    /// the selection, and attacking it leaves the target as it is: the validator runs its actor
+    /// checks and settles at that unit with no select (the swing's start selects nothing in
+    /// benilla's port). `Some(settled)` when it applies, the guid the swing goes at or `None`
+    /// once refused; `None` for the engine's own validator.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn soft_attack(&mut self, passed: Option<u64>) -> Option<Option<u64>> {
+        let action = self.soft.as_deref()?.action_enemy(self.selection.guid)?;
+        let soft = passed.unwrap_or(action);
+        if soft != action || Some(soft) == self.selection.guid || !self.pick.keeps(soft) {
+            return None;
+        }
+        let (me, my_guid) = self.pick.player();
+        if attack_actor_refusal(me, my_guid, &self.ui_errors) {
+            return Some(None);
+        }
+        Some(self.pick.settle_at(Some(soft), &self.ui_errors))
+    }
+
     /// `0x6131a0`'s second half, past the attack validator `0x612df0` (`0x6131aa`): the toggle at
     /// the validated target. Attacking (`0x60ecb0`) stops (`0x5ecac0`), else it starts there
     /// (`0x5ecb70`). Only the start cancels auto-repeat (`0x5ecd8c`), so stopping melee leaves
@@ -204,6 +227,7 @@ impl AttackPress<'_, '_> {
             selection,
             seam,
             ui_errors,
+            ..
         } = self;
         let (me, my_guid) = pick.player();
         if attack_actor_refusal(me, my_guid, ui_errors) {
@@ -471,7 +495,7 @@ fn press_slot(
             );
             ladder.send_spell(
                 b.action,
-                &targeting.context().self_bound(press.on_self),
+                &targeting.press_context(b.action, press.on_self),
                 press.on_self,
             );
         }

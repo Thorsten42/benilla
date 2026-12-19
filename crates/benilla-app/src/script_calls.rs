@@ -936,13 +936,22 @@ impl ScriptCallHost<'_, '_> {
         passed: Option<u64>,
         may_pick: bool,
     ) {
-        let Some(owed) = self.appliers.attack().pick_attack_at(passed, may_pick) else {
-            return;
+        #[cfg(feature = "pfui")]
+        let soft = self.appliers.attack().soft_attack(passed);
+        #[cfg(not(feature = "pfui"))]
+        let soft: Option<Option<u64>> = None;
+        let target = match soft {
+            Some(settled) => settled,
+            None => {
+                let Some(owed) = self.appliers.attack().pick_attack_at(passed, may_pick) else {
+                    return;
+                };
+                self.appliers.cursor().bind_parked();
+                self.run_casts(script, at);
+                self.settle_selection(script, at, owed.into());
+                self.appliers.attack().settle_attack()
+            }
         };
-        self.appliers.cursor().bind_parked();
-        self.run_casts(script, at);
-        self.settle_selection(script, at, owed.into());
-        let target = self.appliers.attack().settle_attack();
         if let Some(guid) = target {
             // The toggle (`0x6131ce`): attacking, the stop signals in place; else the start.
             if self.appliers.attack().toggles_off() {
@@ -967,12 +976,18 @@ impl ScriptCallHost<'_, '_> {
         if self.appliers.attack().toggles_off() {
             return;
         }
-        let Some(owed) = self.appliers.attack().pick_attack_at(target, may_pick) else {
-            return;
+        let settled = match self.appliers.attack().soft_attack(target) {
+            Some(settled) => settled,
+            None => {
+                let Some(owed) = self.appliers.attack().pick_attack_at(target, may_pick) else {
+                    return;
+                };
+                self.appliers.cursor().bind_parked();
+                self.settle_selection(script, at, owed.into());
+                self.appliers.attack().settle_attack()
+            }
         };
-        self.appliers.cursor().bind_parked();
-        self.settle_selection(script, at, owed.into());
-        if let Some(guid) = self.appliers.attack().settle_attack() {
+        if let Some(guid) = settled {
             self.appliers.attack().start_attack(guid);
         }
     }
@@ -1661,7 +1676,22 @@ impl CallHost for ScriptCallHost<'_, '_> {
             // A held press passed tag 2 to be held, so the pick's tag 4 passes as well.
             match held.unit {
                 None => {
-                    if let Some(owed) = self.appliers.attack().pick_for_cast(held) {
+                    // ClassicAPI's `CastPick_h`: a swing spell with no unit takes the action
+                    // enemy from the melee resolve, which selects nothing.
+                    #[cfg(feature = "pfui")]
+                    let soft = (!held.on_self)
+                        .then(|| self.appliers.attack().soft_attack(None))
+                        .flatten();
+                    #[cfg(not(feature = "pfui"))]
+                    let soft: Option<Option<u64>> = None;
+                    if let Some(settled) = soft {
+                        if let Some(guid) = settled {
+                            let mut cast = self.appliers.cast();
+                            let ctx = cast.targeting.context_at_guid(guid);
+                            cast.ladder.resume_after_pick(held, &ctx);
+                            self.run_casts(script, &mut at);
+                        }
+                    } else if let Some(owed) = self.appliers.attack().pick_for_cast(held) {
                         self.settle_selection(script, &mut at, owed.into());
                         if self.appliers.attack().settle_attack().is_some() {
                             let mut cast = self.appliers.cast();
