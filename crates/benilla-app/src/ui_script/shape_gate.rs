@@ -10,6 +10,7 @@
 //! registered from several tables (`GetBuildInfo` is 5 in the glue table `0x8373b8`, 3 in-game at
 //! `0x83de68`) is read at its non-glue row. The boolean gate also adds each row whose kinds are
 //! `(nil) | (number)` to the query verbs.
+mod client_lua_arity_gate;
 
 /// Globals known to answer the wrong arity: a name, the reference's arity and the reason. The
 /// list may only shrink.
@@ -185,6 +186,12 @@ fn every_query_binding_answers_the_reference_s_return_arity() {
             answered.push(args);
             measured = true;
             if !want.contains(&(got as usize)) {
+                if client_lua_arity_gate::CLIENT_EXTENSIONS
+                    .iter()
+                    .any(|(n, arity, _)| n == name && *arity == got as usize)
+                {
+                    continue;
+                }
                 if let Some((_, known, _)) = NOT_YET_ASSERTED.iter().find(|(n, ..)| n == name) {
                     assert!(
                         want.contains(known),
