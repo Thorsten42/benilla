@@ -48,8 +48,31 @@ pub(crate) struct Roster {
     /// The realm-list entry this session connected to, refreshed with each roster.
     pub(crate) realm: Option<benilla_protocol::RealmInfo>,
     env_read: bool,
+    /// The fast path's one second try at a refused pick ([`EnvRetry`]).
+    env_retry: EnvRetry,
     /// The last race whose intro eye was looked up for a new character's entry, with what it found.
     entry_eye: Option<(u8, Option<[f32; 3]>)>,
+}
+
+/// How long the fast path waits before it enters a refused pick again: past one tick of a
+/// server's auto-pdump worker (5 s), the lock that may refuse an initial fast-path pick.
+pub(crate) const ENV_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// One automatic second try for a refused `WOW_CHAR` pick: the first roster after login can race
+/// a server-side character backup lock (`AutoPDump.MinCharLevel`, ~5 s) and be refused once. On
+/// that first refusal of the `WOW_CHAR` pick, retry once after [`ENV_RETRY_AFTER`]; a second
+/// refusal or any manually chosen pick is final and shows the error dialog.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum EnvRetry {
+    /// No fast-path pick in flight.
+    #[default]
+    Unarmed,
+    /// The fast path picked this guid: a refusal of it is retried once.
+    Armed(u64),
+    /// Refused once: enter it again at this instant.
+    Due(u64, std::time::Instant),
+    /// The one retry went out, or the fast path's pick is in the past.
+    Spent,
 }
 
 impl Roster {
@@ -60,6 +83,59 @@ impl Roster {
         if let Some(c) = self.chars.iter_mut().find(|c| c.guid == guid) {
             c.name = name.to_string();
             c.flags &= !benilla_protocol::CHARACTER_FLAG_RENAME;
+        }
+    }
+
+    /// Arm the one-shot retry for a `WOW_CHAR` fast-path pick.
+    pub(crate) fn arm_env_retry(&mut self, guid: u64) {
+        self.env_retry = EnvRetry::Armed(guid);
+    }
+
+    /// Whether a refused `WOW_CHAR` pick is currently queued for its automatic retry.
+    pub(crate) fn retry_pending(&self) -> bool {
+        matches!(self.env_retry, EnvRetry::Due(..))
+    }
+
+    /// Mark any active fast-path retry as spent (for instance after leaving the world).
+    pub(crate) fn spend_env_retry(&mut self) {
+        if self.env_retry != EnvRetry::Unarmed {
+            self.env_retry = EnvRetry::Spent;
+        }
+    }
+
+    /// The server refused `refused`, the pick in flight: when the fast path enters it again
+    /// ([`EnvRetry`]), or `None` when this refusal is final.
+    pub(crate) fn retry_refused(
+        &mut self,
+        refused: Option<u64>,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        match self.env_retry {
+            EnvRetry::Armed(guid) if refused == Some(guid) => {
+                let at = now + ENV_RETRY_AFTER;
+                self.env_retry = EnvRetry::Due(guid, at);
+                Some(at)
+            }
+            EnvRetry::Unarmed => None,
+            _ => {
+                self.env_retry = EnvRetry::Spent;
+                None
+            }
+        }
+    }
+
+    /// The refused pick to enter again now: its wait is over, nothing else is being entered, and
+    /// the relisted roster still has it.
+    pub(crate) fn retry_due(&self, now: std::time::Instant) -> Option<u64> {
+        match self.env_retry {
+            EnvRetry::Due(guid, at)
+                if now >= at
+                    && self.pending_pick.is_none()
+                    && self.chars.iter().any(|c| c.guid == guid) =>
+            {
+                Some(guid)
+            }
+            _ => None,
         }
     }
 
@@ -238,8 +314,10 @@ pub(super) fn apply_roster_policy(
                 .find(|c| c.name.eq_ignore_ascii_case(&name))
             {
                 Some(c) => {
+                    let guid = c.guid;
                     info!("char select: WOW_CHAR={name} — fast path, by Enter World");
-                    run_pick.0 = Some((c.guid, PickAct::Enter));
+                    roster.arm_env_retry(guid);
+                    run_pick.0 = Some((guid, PickAct::Enter));
                 }
                 None => {
                     warn!("char select: WOW_CHAR={name} not on this account — showing roster");
@@ -261,6 +339,7 @@ pub(super) fn apply_roster_policy(
     {
         exit.write(AppExit::error());
     }
+    retry_refused_pick(&mut roster, &pick, &eyes);
 }
 
 /// Enter the world as `row` (0-based) on the select screen, the way a player does: the row
@@ -308,6 +387,16 @@ pub(crate) fn enter_run_pick(
         PickAct::Select => press_select(vm, row),
         PickAct::Enter => press_enter_world(vm, row),
     }
+}
+
+/// Enters the fast path's refused pick again, once, when its wait is over ([`EnvRetry`]).
+fn retry_refused_pick(roster: &mut Roster, pick: &CharPick, eyes: &IntroEyes) {
+    let Some(guid) = roster.retry_due(std::time::Instant::now()) else {
+        return;
+    };
+    roster.spend_env_retry();
+    warn!("char select: login retried once — entering guid {guid} again");
+    send_pick(roster, pick, guid, eyes);
 }
 
 /// A `Character` with only its identity filled in.
@@ -508,5 +597,56 @@ mod tests {
         app.world_mut().resource_mut::<Roster>().pending_pick = Some(7);
         app.update();
         assert_eq!(app.should_exit(), None);
+    }
+
+    /// The fast path's refused pick is entered again once, 6 s later, and only it: the server's
+    /// initial backup lock holds until the next 5 s tick. A second refusal is final; a refusal of
+    /// any other pick is never retried; nothing goes out before the wait is over, while another
+    /// pick is in flight, or for a guid the relisted roster no longer has.
+    #[test]
+    fn the_fast_paths_refused_pick_is_entered_again_once() {
+        let t0 = std::time::Instant::now();
+        let mut roster = Roster::with_pending_pick(vec![test_character(11, "One")], 11);
+        roster.arm_env_retry(11);
+
+        let at = roster.retry_refused(roster.pending_pick, t0);
+        assert_eq!(at, Some(t0 + ENV_RETRY_AFTER));
+        assert!(roster.retry_pending());
+        roster.pending_pick = None;
+        assert_eq!(
+            roster.retry_due(t0 + std::time::Duration::from_secs(5)),
+            None,
+            "too early"
+        );
+        roster.pending_pick = Some(12);
+        assert_eq!(
+            roster.retry_due(t0 + ENV_RETRY_AFTER),
+            None,
+            "another pick in flight"
+        );
+        roster.pending_pick = None;
+        assert_eq!(roster.retry_due(t0 + ENV_RETRY_AFTER), Some(11));
+
+        // The retry went out and was refused too: that refusal is final.
+        roster.spend_env_retry();
+        assert_eq!(roster.retry_refused(Some(11), t0), None);
+        assert!(!roster.retry_pending());
+        assert_eq!(roster.retry_due(t0 + 2 * ENV_RETRY_AFTER), None);
+
+        // A pick that was not the fast path's is never retried.
+        let mut clicked = Roster::with_pending_pick(vec![test_character(11, "One")], 11);
+        assert_eq!(clicked.retry_refused(Some(11), t0), None);
+        let mut other = Roster::with_pending_pick(vec![test_character(12, "Two")], 12);
+        other.arm_env_retry(11);
+        assert_eq!(other.retry_refused(Some(12), t0), None);
+        assert_eq!(other.env_retry, EnvRetry::Spent);
+
+        // A roster that no longer has the character is not entered again.
+        let mut gone = Roster::with_pending_pick(vec![test_character(11, "One")], 11);
+        gone.arm_env_retry(11);
+        gone.retry_refused(Some(11), t0);
+        gone.pending_pick = None;
+        gone.chars.clear();
+        assert_eq!(gone.retry_due(t0 + ENV_RETRY_AFTER), None);
     }
 }
