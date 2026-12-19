@@ -235,6 +235,10 @@ impl SpriteProbe {
         let hits: Vec<Option<LooseFile>> = candidates.iter().map(|c| loose.find(c, open)).collect();
         candidates.iter().zip(hits).any(|(candidate, hit)| {
             let opens = hit.is_some() || chain.lock_recover().contains(candidate);
+            // ClassicAPI serves its built-in textures to every texture load, `SetTexture`'s
+            // included, for a path no file answers.
+            #[cfg(feature = "classicapi")]
+            let opens = opens || loose.classicapi_builtin_found(candidate);
             if !opens || !is_tga_name(candidate) {
                 return opens;
             }
@@ -477,6 +481,21 @@ impl LooseFiles {
         let root = self.addons.as_deref()?;
         let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
         std::fs::read(loose_addon_file(root, &candidate)?).ok()
+    }
+
+    /// Whether ClassicAPI's built-in texture at `path` is there ([`Self::classicapi_builtin`]),
+    /// without reading it.
+    #[cfg(feature = "classicapi")]
+    pub fn classicapi_builtin_found(&self, path: &str) -> bool {
+        let norm = normalize_path(path);
+        if norm.starts_with(ADDONS_PREFIX) || path.contains('/') {
+            return false;
+        }
+        let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
+        self.addons
+            .as_deref()
+            .and_then(|root| loose_addon_file(root, &candidate))
+            .is_some_and(|file| file.is_file())
     }
 
     /// The loose file that answers an open of `path` with `open`, or `None` for the archives:
@@ -1194,6 +1213,17 @@ mod tests {
         assert!(LooseFiles::default()
             .classicapi_builtin("Interface\\Buttons\\MinimalScrollbarProportional.blp")
             .is_none());
+        // `SetTexture`'s probe finds it too, by either spelling of the name's case.
+        assert!(
+            folder.classicapi_builtin_found("Interface\\Buttons\\MinimalScrollbarProportional.blp")
+        );
+        assert!(
+            folder.classicapi_builtin_found("INTERFACE\\BUTTONS\\minimalscrollbarproportional.BLP")
+        );
+        assert!(!folder.classicapi_builtin_found("Interface\\Buttons\\Missing.blp"));
+        assert!(
+            !folder.classicapi_builtin_found("Interface/Buttons/MinimalScrollbarProportional.blp")
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
