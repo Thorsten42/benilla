@@ -547,6 +547,71 @@ impl AttackSeam<'_, '_> {
         false
     }
 
+    /// The NPC right-click's form test (`0x5f0150`) under ClassicAPI's `autoUnshift`
+    /// (`spell/AutoPrepare.cpp`, `IsShapeShiftedForTalk`): `barred` is 1.12's verdict. With the
+    /// switch on, a form the later clients let interact talks in the form, and another form is
+    /// left (`CMSG_CANCEL_AURA` for its aura) and the talk goes on, as 4.3.4's
+    /// `HandleOnRightClick` does; never on a taxi or in Spirit of Redemption. Whether the talk is
+    /// still refused.
+    pub(crate) fn talk_refused_by_form(&self, barred: bool) -> bool {
+        #[cfg(feature = "pfui")]
+        if barred {
+            use crate::pfui::switches::{AUTO_UNSHIFT, LATER_CAN_INTERACT, NO_AUTO_UNSHIFT_FORM};
+            let on = self
+                .switches
+                .as_deref()
+                .is_some_and(|s| s.has(AUTO_UNSHIFT));
+            let Some(me) = self.self_store.iter().next().filter(|_| on) else {
+                return true;
+            };
+            let form = me.0.unit_shapeshift_form();
+            if LATER_CAN_INTERACT.contains(&form) {
+                return false;
+            }
+            if form == NO_AUTO_UNSHIFT_FORM
+                || me.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0
+            {
+                return true;
+            }
+            let aura = me.0.unit_aura_ids().filter(|&id| id != 0).find(|&id| {
+                self.spells
+                    .as_deref()
+                    .and_then(|s| s.catalog.get(id))
+                    .is_some_and(|d| d.effect_apply_aura.contains(&36))
+            });
+            if let Some(spell_id) = aura {
+                let _ = self
+                    .net
+                    .0
+                    .send(crate::net::ClientCommand::CancelAura { spell_id });
+            }
+            return false;
+        }
+        barred
+    }
+
+    /// A loot step's stand test (`0x5d6c3b`, `0x60bfb7`) under ClassicAPI's `autoStand`
+    /// (`spell/AutoPrepare.cpp`, `StandStateForLoot`): a seated player stands up through the
+    /// engine's setter and the loot goes on, in place of `ERR_LOOT_NOTSTANDING`, as 4.3.4's
+    /// right-click does. Whether it stood; false without the switch.
+    pub(crate) fn stands_for_loot(&mut self) -> bool {
+        #[cfg(feature = "pfui")]
+        if self
+            .switches
+            .as_deref()
+            .is_some_and(|s| s.has(crate::pfui::switches::AUTO_STAND))
+        {
+            let refused = self
+                .self_store
+                .iter()
+                .next()
+                .is_some_and(|s| crate::player::stand_up_refused(&s.0));
+            crate::player::stand_up_for_attack(refused, &self.net, &mut self.stand);
+            return true;
+        }
+        false
+    }
+
     /// `SelectTarget`'s first return (`0x493589`-`0x49359c`): the active player is charmed
     /// (`UNIT_FIELD_CHARMEDBY`), and whatever the guid, a select and a deselect alike return before
     /// they touch anything.
