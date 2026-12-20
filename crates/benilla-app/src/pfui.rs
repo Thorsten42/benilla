@@ -3,6 +3,7 @@
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
+pub(crate) mod action_cam;
 pub(crate) mod alpha_fade;
 pub(crate) mod area_loot;
 mod attention;
@@ -264,6 +265,7 @@ impl Plugin for PfuiPlugin {
         casts::register(app);
         frame_cap::register(app);
         switches::register(app);
+        action_cam::register(app);
         input::register(app);
         combat_log::register(app);
         resurrect::register(app);

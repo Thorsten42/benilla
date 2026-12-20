@@ -5,6 +5,7 @@ the source and this list is generated from it (`benilla-pfui-plan/tools/deviatio
 `compatibility_notes_name_every_deviation` fails when a file with a deviation is missing here.
 Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 
+- **app / action_cam** (`crates/benilla-app/src/pfui/action_cam.rs`): a saved view's pitch check (`check_camera_pitch`, `0x50b380`) keeps ±89°, where the DLL's rewritten globals move it too; every camera clamp follows the new bounds.
 - **app / alpha_fade** (`crates/benilla-app/src/pfui/alpha_fade.rs`): the fade is per-corner colour, drawn as the quad's two triangles, so a cell where both a horizontal and a vertical ramp run (a corner of the frame) is interpolated across the diagonal instead of bilinearly; a turned quad (explicit corners, rotation, a circular or masked draw) takes the fade at its four corners only.
 - **app / area_loot** (`crates/benilla-app/src/pfui/area_loot.rs`): a loot walk takes only the rows the server marked ours (ALLOW_LOOT, OWNER), where ClassicAPI asks for every row and the server refuses a roll's, a master looter's and a locked one with an error each (`CLASSICAPI-FINDINGS.md`). The next corpse is opened on the frame after a response, where ClassicAPI sends from inside it.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL times it by the spell's duration at the player's own level (`GetSpellDuration` with the player as caster); this takes the caster's.
@@ -31,6 +32,7 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **app / spells** (`crates/benilla-app/src/pfui/spells.rs`): a cost the cost SpellMod drives below 0 reads 0 (no cost); the DLL casts it to unsigned and shows billions.
 - **app / stat_accum** (`crates/benilla-app/src/pfui/stat_accum.rs`): `RandomPropertyCatalog` holds only the rows with a suffix name (the name formatter's), so a nameless row's enchants are not summed; the DLL reads every row.
 - **app / switches** (`crates/benilla-app/src/pfui/switches.rs`): the DLL also skips the swing at a new target set with the `Auto` reason, whatever the CVar says; the target's reason lives in the script VM, which the setter does not hold, so an `Auto` select (`TargetAutoEnemy`) still swings when the player was attacking.
+- **app / camera** (`crates/benilla-app/src/player/camera.rs`): the lift raises the pivot after the water corridor's clamp, where the DLL raises it before 1.12's solve clamps it, and the sweep still starts at the head.
 - **app / pane_kits** (`crates/benilla-app/src/portrait/pane_kits.rs`): a lasting effect dropped with its model drains the particles already out; the DLL's model destructor frees them at once.
 - **app / panes** (`crates/benilla-app/src/portrait/panes.rs`): the item's glow (its display's `ItemVisuals`, else the `itemVisualID` given), which the DLL draws, is not drawn on the pane.
 - **app / scenes** (`crates/benilla-app/src/portrait/scenes.rs`): a file actor's texture transforms, colour tracks and global sequences stand still, where the DLL's model runs them; its bones, batch alpha and emitters run.

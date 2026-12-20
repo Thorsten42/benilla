@@ -132,6 +132,11 @@ pub(crate) struct Model {
     /// name ([`super::cvars::cascade_extension_cvar`]).
     #[cfg(feature = "pfui")]
     pub(crate) cvar_cascades: HashMap<String, Vec<String>>,
+    /// The extension CVars whose change callback may refuse a write, by lower-cased name
+    /// ([`super::cvars::check_extension_cvar`]); kept apart from the rows, which the host's
+    /// re-seed rewrites.
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_checks: HashMap<String, super::cvar_checks::CvarCheck>,
     /// The frames whose turn in the update walk steps animation groups
     /// ([`super::pfui_host::anim_steps`]).
     #[cfg(feature = "pfui")]
@@ -1421,6 +1426,8 @@ impl Model {
             cvar_clamps: HashMap::new(),
             #[cfg(feature = "pfui")]
             cvar_cascades: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cvar_checks: HashMap::new(),
             #[cfg(feature = "pfui")]
             anim_frames: HashSet::new(),
             #[cfg(feature = "pfui")]
