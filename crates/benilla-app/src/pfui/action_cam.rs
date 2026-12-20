@@ -11,8 +11,10 @@
 //! Follows ClassicAPI's `camera/Settings.cpp`, `camera/Stabilizer.cpp`,
 //! `camera/HeadMovement.cpp`, `camera/ActionCam.cpp` and `camera/PitchLimit.cpp`.
 
+mod collision;
 mod view;
 
+pub(crate) use collision::{indirect_visibility, sweep_eye_offset, Around};
 pub(crate) use view::{FocusFeed, ViewIn, ViewState, AIM_HEIGHT, FADE_HIDDEN};
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -56,6 +58,8 @@ pub(crate) struct Settings {
     focus_interact: bool,
     interact_pitch: f32,
     interact_yaw: f32,
+    indirect_visibility: bool,
+    indirect_offset: f32,
 }
 
 impl Default for Settings {
@@ -84,6 +88,8 @@ impl Default for Settings {
             focus_interact: false,
             interact_pitch: 0.75,
             interact_yaw: 1.0,
+            indirect_visibility: false,
+            indirect_offset: 6.0,
         }
     }
 }
@@ -131,6 +137,8 @@ impl Settings {
                 d.interact_pitch,
             ),
             interact_yaw: f("test_cameraTargetFocusInteractStrengthYaw", d.interact_yaw),
+            indirect_visibility: i("cameraIndirectVisibility", 0) != 0,
+            indirect_offset: f("cameraIndirectOffset", d.indirect_offset),
         }
     }
 }
