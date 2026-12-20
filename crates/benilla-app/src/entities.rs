@@ -182,6 +182,15 @@ impl AttachPoints<'_, '_> {
                 fallback + Vec3::Y * ATTACH_Z_BIAS.get(attach as usize).copied().unwrap_or(0.0)
             })
     }
+
+    /// The posed world point, `None` when the model has no such attachment or no pose yet: the
+    /// ClassicAPI layer's head movement, which waits for the model as `HasAttachment` does.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn posed(&self, entity: Entity, attach: u16) -> Option<Vec3> {
+        let &(bone, offset) = self.anchors.get(entity).ok()?.points.get(&attach)?;
+        let pose = self.poses.get(entity).ok()?;
+        pose.posed_point(self.globals.get(pose.joints_root).ok()?, bone, offset)
+    }
 }
 
 /// The unit's overhead anchor in world space (`0x608640`): the posed PlayerName attachment (29

@@ -327,10 +327,12 @@ pub use cvar_checks::{
     check_camera_yaw, check_farclip, check_frill_density, check_refresh, check_shadow_level,
     check_small_cull, check_tex_lod_bias, check_triple_buffer, CvarCheck, CvarRows, CvarVerdict,
 };
+#[cfg(feature = "pfui")]
+pub use cvar_checks::{check_range_0_to_1, check_range_0_to_50, check_range_tick_to_50};
 pub use cvars::small_cull_text;
 #[cfg(feature = "pfui")]
 pub use cvars::{
-    cascade_extension_cvar, clamp_extension_cvar, cvar_read_only, cvar_text,
+    cascade_extension_cvar, check_extension_cvar, clamp_extension_cvar, cvar_read_only, cvar_text,
     register_extension_cvar,
 };
 pub use cvars::{
