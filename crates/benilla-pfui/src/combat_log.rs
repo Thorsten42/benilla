@@ -219,6 +219,13 @@ pub fn record(lua: &Lua, mut event: Event) {
             .values
             .extend([ScriptValue::Int(recap), ScriptValue::Int(0)]);
     }
+    // The Classic combat log file's copy, while its writer holds the file open.
+    if let Some(mut feed) = lua.app_data_mut::<crate::combat_file::Feed>() {
+        if feed.open {
+            feed.events
+                .push((std::time::SystemTime::now(), event.clone()));
+        }
+    }
     let at = now(lua);
     let args = args_of(unix_time(), &event);
     let ends = |u: &Option<Unit>| u.as_ref().map(|u| (u.guid, u.flags));
@@ -261,6 +268,16 @@ pub fn record(lua: &Lua, mut event: Event) {
             log.dispatching.pop();
         }
     });
+}
+
+/// The file writer's turn: the feed stays open while `open` (closed, it keeps nothing), and the
+/// events recorded since the last turn.
+pub fn take_file_feed(lua: &Lua, open: bool) -> Vec<(std::time::SystemTime, Event)> {
+    let Some(mut feed) = lua.app_data_mut::<crate::combat_file::Feed>() else {
+        return Vec::new();
+    };
+    feed.open = open;
+    std::mem::take(&mut feed.events)
 }
 
 /// Forget the entries and filters: a logout.
@@ -311,6 +328,7 @@ fn who(lua: &Lua, v: Value, which: &str) -> mlua::Result<Option<Who>> {
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Log::default());
+    lua.set_app_data(crate::combat_file::Feed::default());
     death_recap::install(lua)?;
     let g = lua.globals();
     g.set(

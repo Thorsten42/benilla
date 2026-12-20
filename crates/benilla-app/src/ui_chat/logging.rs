@@ -124,6 +124,12 @@ impl ChatLogFiles {
         }
     }
 
+    /// Whether `LoggingCombat`'s flag is on: the Classic combat log file follows it.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn combat_on(&self) -> bool {
+        self.files().combat.on
+    }
+
     /// The chat teardown (`0x498700`): close both files and clear both flags.
     pub(crate) fn close_all(&self) {
         let mut files = self.files();
