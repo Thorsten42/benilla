@@ -6,6 +6,7 @@ the source and this list is generated from it (`benilla-pfui-plan/tools/deviatio
 Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 
 - **app / action_cam** (`crates/benilla-app/src/pfui/action_cam.rs`): a saved view's pitch check (`check_camera_pitch`, `0x50b380`) keeps ±89°, where the DLL's rewritten globals move it too; every camera clamp follows the new bounds.
+- **app / view** (`crates/benilla-app/src/pfui/action_cam/view.rs`): the field of view is 1.12's π/2 (`[cam+0x40]`); a spyglass's zoom, which scales it, is not read.
 - **app / alpha_fade** (`crates/benilla-app/src/pfui/alpha_fade.rs`): the fade is per-corner colour, drawn as the quad's two triangles, so a cell where both a horizontal and a vertical ramp run (a corner of the frame) is interpolated across the diagonal instead of bilinearly; a turned quad (explicit corners, rotation, a circular or masked draw) takes the fade at its four corners only.
 - **app / area_loot** (`crates/benilla-app/src/pfui/area_loot.rs`): a loot walk takes only the rows the server marked ours (ALLOW_LOOT, OWNER), where ClassicAPI asks for every row and the server refuses a roll's, a master looter's and a locked one with an error each (`CLASSICAPI-FINDINGS.md`). The next corpse is opened on the frame after a response, where ClassicAPI sends from inside it.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL times it by the spell's duration at the player's own level (`GetSpellDuration` with the player as caster); this takes the caster's.

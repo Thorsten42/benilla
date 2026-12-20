@@ -526,11 +526,12 @@ fn feed(
     view: Res<SoftView>,
     mut goes: ResMut<CastGoes>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    (reselects, auto_repeat, switches, action_cam): (
+    (reselects, auto_repeat, switches, action_cam, latch): (
         Res<Reselects>,
         Option<Res<crate::spell::AutoRepeatActive>>,
         Res<crate::pfui::switches::LayerSwitches>,
         Res<crate::pfui::action_cam::Feed>,
+        Option<Res<crate::ui_session::InteractLatch>>,
     ),
     me: Query<
         (
@@ -598,6 +599,7 @@ fn feed(
         soft_targets::clear(script.lua());
         view.publish(false, None);
         goes.0.clear();
+        action_cam.store_focus(Default::default());
         return;
     };
     let settings = Settings::read(&script);
@@ -616,6 +618,43 @@ fn feed(
         state.invalidate();
     }
     let target = selection.guid;
+    // ActionCam's target focus candidates (`camera/TargetFocus.cpp`'s `Focus`): the open window's
+    // object (the interaction latch), and the selection with its aim only when the player can
+    // attack it. The aim is 0.6 of the model box's height above the position.
+    {
+        let found = |guid: u64| objects.iter().find(|(_, g, ..)| g.0 == guid);
+        let aim_of = |store: &crate::net::ObjectStore,
+                      place: &Transform,
+                      model: Option<&crate::entities::ModelBox>| {
+            let scale = store.0.object_scale_x().unwrap_or(1.0).max(0.0);
+            place.translation
+                + Vec3::Y * model_box(model, scale).2 * crate::pfui::action_cam::AIM_HEIGHT
+        };
+        let interaction = latch.as_deref().and_then(|l| l.guid()).map(|guid| {
+            let aim = found(guid).map(|(_, _, store, place, model)| aim_of(store, place, model));
+            (guid, aim)
+        });
+        let focus_target = target.filter(|t| *t != me_guid.0).map(|guid| {
+            let aim = found(guid).and_then(|(_, _, store, place, model)| {
+                let unit = matches!(
+                    store.0.object_type(),
+                    Some(ObjectType::Unit | ObjectType::Player)
+                );
+                (unit
+                    && relations.get().can_attack(
+                        &relations.unit_of(me_guid.0, me_store),
+                        &relations.unit_of(guid, store),
+                    ))
+                .then(|| aim_of(store, place, model))
+            });
+            (guid, aim)
+        });
+        action_cam.store_focus(crate::pfui::action_cam::FocusFeed {
+            interaction,
+            target: focus_target,
+            self_selected: target == Some(me_guid.0),
+        });
+    }
     let now = Instant::now();
     // A select of the target itself since the last frame raises its reason (`Select_h`): the
     // engine's selects are choices. Deviation: a world click raises to `Chosen`, not `Click`,
