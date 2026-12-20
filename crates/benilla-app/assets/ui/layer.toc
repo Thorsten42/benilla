@@ -11,7 +11,8 @@ ScrollTemplates.xml
 KeyBindingsPage.xml
 # `BenillaOptionsFrame`; its rows read the option globals the stock options windows set.
 OptionsFrame.xml
-# The ESC menu's era look on the stock `GameMenuFrame`, whose Options rung opens ours.
+# The ESC menu's era look on the stock `GameMenuFrame`, whose Options rung opens ours; on Turtle's
+# interface, our settings as rows of its own options window.
 GameMenuAdapters.xml
 # `OpenBackpack` and `CloseBackpack` over every equipped bag, for the vendor and the mailbox.
 ContainerFrameAdapters.xml
