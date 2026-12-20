@@ -1,5 +1,5 @@
-//! ActionCam, first part: the `ActionCam` and `pitchLimit` console commands, the vertical
-//! stabilizer and head movement. The camera's seat calls [`Rig::seat`] each frame; with the
+//! ActionCam: the `ActionCam` and `pitchLimit` console commands, the vertical stabilizer and
+//! head movement here, dynamic pitch, over-shoulder and target focus in [`view`]. The camera's seat calls [`Rig::seat`] each frame; with the
 //! defaults (`CameraKeepCharacterCentered` 1, `test_cameraHeadMovementStrength` 0) the pivot lift
 //! and the eye offset stay exactly 0, so the camera is the stock one. The settings' range checks
 //! are installed with the CVars (`benilla-pfui`'s `lib.rs`).
@@ -10,6 +10,10 @@
 //!
 //! Follows ClassicAPI's `camera/Settings.cpp`, `camera/Stabilizer.cpp`,
 //! `camera/HeadMovement.cpp`, `camera/ActionCam.cpp` and `camera/PitchLimit.cpp`.
+
+mod view;
+
+pub(crate) use view::{FocusFeed, ViewIn, ViewState, AIM_HEIGHT, FADE_HIDDEN};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -41,6 +45,17 @@ pub(crate) struct Settings {
     head_first_person_damp: f32,
     head_moving_damp: f32,
     head_standing_damp: f32,
+    dynamic_pitch: f32,
+    fov_pad: f32,
+    fov_pad_down: f32,
+    pitch_cutoff: f32,
+    over_shoulder: f32,
+    focus_enemy: bool,
+    enemy_pitch: f32,
+    enemy_yaw: f32,
+    focus_interact: bool,
+    interact_pitch: f32,
+    interact_yaw: f32,
 }
 
 impl Default for Settings {
@@ -58,6 +73,17 @@ impl Default for Settings {
             head_first_person_damp: 20.0,
             head_moving_damp: 10.0,
             head_standing_damp: 10.0,
+            dynamic_pitch: 0.0,
+            fov_pad: 0.4,
+            fov_pad_down: 0.25,
+            pitch_cutoff: 10.0,
+            over_shoulder: 0.0,
+            focus_enemy: false,
+            enemy_pitch: 0.4,
+            enemy_yaw: 0.5,
+            focus_interact: false,
+            interact_pitch: 0.75,
+            interact_yaw: 1.0,
         }
     }
 }
@@ -88,6 +114,23 @@ impl Settings {
                 "test_cameraHeadMovementStandingDampRate",
                 d.head_standing_damp,
             ),
+            dynamic_pitch: f("test_cameraDynamicPitch", d.dynamic_pitch),
+            fov_pad: f("test_cameraDynamicPitchBaseFovPad", d.fov_pad),
+            fov_pad_down: f("test_cameraDynamicPitchBaseFovPadDownScale", d.fov_pad_down),
+            pitch_cutoff: f(
+                "test_cameraDynamicPitchSmartPivotCutoffDist",
+                d.pitch_cutoff,
+            ),
+            over_shoulder: f("test_cameraOverShoulder", d.over_shoulder),
+            focus_enemy: i("test_cameraTargetFocusEnemyEnable", 0) != 0,
+            enemy_pitch: f("test_cameraTargetFocusEnemyStrengthPitch", d.enemy_pitch),
+            enemy_yaw: f("test_cameraTargetFocusEnemyStrengthYaw", d.enemy_yaw),
+            focus_interact: i("test_cameraTargetFocusInteractEnable", 0) != 0,
+            interact_pitch: f(
+                "test_cameraTargetFocusInteractStrengthPitch",
+                d.interact_pitch,
+            ),
+            interact_yaw: f("test_cameraTargetFocusInteractStrengthYaw", d.interact_yaw),
         }
     }
 }
@@ -102,12 +145,20 @@ pub(crate) struct Feed(Mutex<Fed>);
 struct Fed {
     settings: Settings,
     head: Option<Vec3>,
+    focus: FocusFeed,
 }
 
 impl Feed {
     pub(crate) fn store_settings(&self, settings: Settings) {
         if let Ok(mut fed) = self.0.lock() {
             fed.settings = settings;
+        }
+    }
+
+    /// The objects target focus can aim at, by the soft-target feed.
+    pub(crate) fn store_focus(&self, focus: FocusFeed) {
+        if let Ok(mut fed) = self.0.lock() {
+            fed.focus = focus;
         }
     }
 
@@ -127,6 +178,7 @@ impl Feed {
 pub(crate) struct Frame {
     settings: Settings,
     head: Option<Vec3>,
+    focus: FocusFeed,
     /// `OBJECT_FIELD_SCALE_X`, 0 with no fields.
     scale: f32,
     /// `CMovement::GetCurrentFallSpeed`, positive downward.
@@ -152,6 +204,7 @@ impl Frame {
         Self {
             settings: fed.settings,
             head: fed.head,
+            focus: fed.focus,
             scale: scale.unwrap_or(0.0),
             fall_speed: -vel_y,
             jump: move_flags & FALLING != 0 && launch_vz != 0.0,
@@ -172,6 +225,8 @@ pub(crate) struct Inputs<'a> {
     pub(crate) target_distance: f32,
     /// The pivot height channel's live value `[cam+0xfc]`.
     pub(crate) height: f32,
+    /// The pivot height 1.12's solve gives, before the stabilizer's lift (dynamic pitch's).
+    pub(crate) solved_height: f32,
     /// The camera's movement-command session bit `[cam+0x90] & 0x200`.
     pub(crate) moving: bool,
     pub(crate) far_sight: bool,
@@ -186,12 +241,18 @@ pub(crate) struct Inputs<'a> {
 pub(crate) struct Rig {
     stabilizer: Stabilizer,
     head: Head,
+    view: ViewState,
+    /// This frame's far sight and solved height, from [`Rig::seat`], for the view steps.
+    far_sight: bool,
+    solved_height: f32,
 }
 
 impl Rig {
     /// `SolveLimits_h`'s order: head movement with last frame's stabilizer offset, then the
     /// stabilizer told whether the head tracked. Returns the pivot's lift.
     pub(crate) fn seat(&mut self, i: &Inputs) -> f32 {
+        self.far_sight = i.far_sight;
+        self.solved_height = i.solved_height;
         let tracked = self.head.apply(i, self.stabilizer.offset);
         self.stabilizer.update(i, tracked)
     }
@@ -199,6 +260,35 @@ impl Rig {
     /// Head movement's eye offset, added beside the head bob.
     pub(crate) fn eye(&self) -> Vec3 {
         self.head.offset
+    }
+
+    /// The view steps' inputs for this frame.
+    pub(crate) fn view_in<'a>(
+        &self,
+        frame: &'a Frame,
+        dt: f32,
+        target_distance: f32,
+        mounted: bool,
+    ) -> ViewIn<'a> {
+        ViewIn {
+            settings: &frame.settings,
+            focus: &frame.focus,
+            dt,
+            target_distance,
+            far_sight: self.far_sight,
+            mounted,
+            scale: frame.scale,
+        }
+    }
+
+    /// The view steps' state.
+    pub(crate) fn view(&mut self) -> &mut ViewState {
+        &mut self.view
+    }
+
+    /// The solved pivot height [`Rig::seat`] was given.
+    pub(crate) fn solved_height(&self) -> f32 {
+        self.solved_height
     }
 }
 
@@ -636,6 +726,7 @@ mod tests {
             live,
             target_distance: live,
             height: 1.8,
+            solved_height: 1.8,
             moving: false,
             far_sight: false,
             taxi: false,
