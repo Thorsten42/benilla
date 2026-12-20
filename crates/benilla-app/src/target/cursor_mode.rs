@@ -174,10 +174,15 @@ pub(crate) struct AttackFork(pub(crate) bool);
 
 /// The player's legs of the classifier's attack leg (`0x482648`–`0x4826a2`), in its order: not
 /// dead or a ghost (`0x48264a`), not mounted (`0x482661`), not pacified (`0x48268f`) and in
-/// control (`[0xb4b3e4]`, `0x48269b`). Any failure clears to Point (`0x4826cb`).
-pub(crate) fn player_attack_legs(own: &ObjectStore, own_control_lost: bool) -> bool {
+/// control (`[0xb4b3e4]`, `0x48269b`). Any failure clears to Point (`0x4826cb`). `mount_ok`
+/// passes the mount leg, as ClassicAPI's `autoDismount` does (`spell/AutoPrepare.cpp`).
+pub(crate) fn player_attack_legs(
+    own: &ObjectStore,
+    own_control_lost: bool,
+    mount_ok: bool,
+) -> bool {
     !own.0.is_dead_or_ghost()
-        && own.0.unit_mount_display_id() == 0
+        && (own.0.unit_mount_display_id() == 0 || mount_ok)
         && own.0.unit_flags() & UNIT_FLAG_PACIFIED == 0
         && !own_control_lost
 }
@@ -383,6 +388,39 @@ pub(super) struct GoUse<'a> {
     pub(super) template: Option<&'a crate::go_templates::GoTemplate>,
     /// The object's `Lock.dbc` row exists (`0x5f8180`).
     pub(super) has_lock_row: bool,
+    /// What ClassicAPI's switches let through ([`AutoPass::of`]).
+    pub(super) auto: AutoPass,
+}
+
+/// The mount and form arms ClassicAPI's switches pass (`spell/AutoPrepare.cpp`,
+/// `MountDisplayForAction`, `IsShapeShiftedForQuery`): the use then dismounts or leaves the form
+/// at its send. Both false in a plain build.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct AutoPass {
+    pub(crate) dismount: bool,
+    pub(crate) unshift: bool,
+}
+
+impl AutoPass {
+    /// For our player under the layer's switches.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn of(sw: Option<&crate::pfui::switches::LayerSwitches>, me: &ObjectStore) -> Self {
+        sw.map_or_else(Self::default, |sw| Self {
+            dismount: sw.auto_dismounts(&me.0),
+            unshift: sw.form_talks(&me.0) || sw.can_auto_unshift(&me.0),
+        })
+    }
+}
+
+/// [`AutoPass`] for our player at an object.
+pub(super) fn go_auto_pass(inputs: &super::lock::GoLockInputs, me: &ObjectStore) -> AutoPass {
+    #[cfg(feature = "pfui")]
+    return AutoPass::of(inputs.switches.as_deref(), me);
+    #[cfg(not(feature = "pfui"))]
+    {
+        let _ = (inputs, me);
+        AutoPass::default()
+    }
 }
 
 /// [`PlayerRefusal`] for our player at an object, in the reference's order.
@@ -411,13 +449,13 @@ pub(super) fn go_player_refusal(u: &GoUse) -> Option<PlayerRefusal> {
     }
     // A lock row skips the mount and form arms (`0x5f319c`).
     if !u.has_lock_row {
-        if me.unit_mount_display_id() != 0 && go_type != GO_TYPE_MAILBOX {
+        if me.unit_mount_display_id() != 0 && go_type != GO_TYPE_MAILBOX && !u.auto.dismount {
             return Some(PlayerRefusal::Mounted);
         }
         let barred = u.forms.is_some_and(|forms| {
             crate::ui_session::form_bars_interaction(forms, me.unit_shapeshift_form())
         });
-        if barred {
+        if barred && !u.auto.unshift {
             return Some(PlayerRefusal::Shapeshifted);
         }
     }
@@ -1085,6 +1123,7 @@ pub(super) fn classify(
             anim,
             template: tmpl,
             has_lock_row: overrides.lock_row,
+            auto: go_auto_pass(go_inputs, self_store),
         })
         .is_some();
         // `usable 0x5f3130`'s player arms, lock arm (`0x5f32a6`), then range arm (`0x5f330c`).
@@ -1174,8 +1213,12 @@ pub(super) fn classify(
             return None;
         }
         attack_fork.set(true);
-        player_attack_legs(self_store, own_control.0)
-            .then_some((CursorKind::Attack, dist_sq > ATTACK_RANGE_SQ))
+        player_attack_legs(
+            self_store,
+            own_control.0,
+            go_auto_pass(go_inputs, self_store).dismount,
+        )
+        .then_some((CursorKind::Attack, dist_sq > ATTACK_RANGE_SQ))
     };
     // The corpse classifier `0x482740`.
     let resolve_corpse = || {
@@ -1934,18 +1977,22 @@ mod tests {
             all.extend_from_slice(pairs);
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&all))
         };
-        assert!(player_attack_legs(&own(&[]), false));
-        assert!(!player_attack_legs(&own(&[(22, 0)]), false), "dead");
+        let player_attack_legs_plain = |o: &ObjectStore, lost| player_attack_legs(o, lost, false);
+        assert!(player_attack_legs_plain(&own(&[]), false));
+        assert!(!player_attack_legs_plain(&own(&[(22, 0)]), false), "dead");
         assert!(
-            !player_attack_legs(&own(&[(22, 1), (190, 0x10)]), false),
+            !player_attack_legs_plain(&own(&[(22, 1), (190, 0x10)]), false),
             "a ghost"
         );
-        assert!(!player_attack_legs(&own(&[(133, 1147)]), false), "mounted");
         assert!(
-            !player_attack_legs(&own(&[(46, UNIT_FLAG_PACIFIED)]), false),
+            !player_attack_legs_plain(&own(&[(133, 1147)]), false),
+            "mounted"
+        );
+        assert!(
+            !player_attack_legs_plain(&own(&[(46, UNIT_FLAG_PACIFIED)]), false),
             "pacified"
         );
-        assert!(!player_attack_legs(&own(&[]), true), "no control");
+        assert!(!player_attack_legs_plain(&own(&[]), true), "no control");
     }
 
     /// `UNIT_NPC_FLAGS` REPAIR, the service bit the ladder never tests.

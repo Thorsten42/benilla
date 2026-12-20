@@ -150,13 +150,7 @@ impl AutoSends {
         fields: &benilla_protocol::ObjectFields,
         spells: Option<&Spells>,
     ) -> AutoSends {
-        let aura = |kind: u32| {
-            fields.unit_aura_ids().filter(|&id| id != 0).find(|&id| {
-                spells
-                    .and_then(|s| s.catalog.get(id))
-                    .is_some_and(|d| d.effect_apply_aura.contains(&kind))
-            })
-        };
+        let aura = |kind| crate::pfui::switches::aura_of(fields, spells, kind);
         AutoSends {
             stand: needed.stand,
             mount_aura: needed.dismount.then(|| aura(78)).flatten(),
@@ -432,6 +426,18 @@ impl KnownReads<'_> {
             dismount: !taxi && switches.has(AUTO_DISMOUNT),
             unshift: !taxi && switches.has(AUTO_UNSHIFT) && fields.unit_shapeshift_form() != 32,
         }
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl CastLadder<'_, '_> {
+    /// `CanAutoUnshift` for our player ([`crate::pfui::switches::LayerSwitches::can_auto_unshift`]),
+    /// for the item use's form refusal.
+    pub(crate) fn can_auto_unshift(&self, me: &benilla_protocol::ObjectFields) -> bool {
+        self.known
+            .switches
+            .as_deref()
+            .is_some_and(|sw| sw.can_auto_unshift(me))
     }
 }
 

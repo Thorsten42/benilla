@@ -149,7 +149,12 @@ impl PetPress<'_, '_> {
         press: crate::spell::UnitPress,
     ) -> Option<crate::target::Owed> {
         let actor = self.pet.store(press.caster);
-        if crate::ui_action::attack_actor_refusal(actor, self.pet.self_guid.0, &self.ui_errors) {
+        if crate::ui_action::attack_actor_refusal(
+            actor,
+            self.pet.self_guid.0,
+            false,
+            &self.ui_errors,
+        ) {
             return None;
         }
         Some(
@@ -182,7 +187,12 @@ impl PetPress<'_, '_> {
     /// which jumps past the send (`0x4bd414`).
     pub(crate) fn pick_attack(&mut self, attack: &PetAttack) -> Option<crate::target::Owed> {
         let actor = self.pet.store(attack.pet_guid);
-        if crate::ui_action::attack_actor_refusal(actor, self.pet.self_guid.0, &self.ui_errors) {
+        if crate::ui_action::attack_actor_refusal(
+            actor,
+            self.pet.self_guid.0,
+            false,
+            &self.ui_errors,
+        ) {
             debug!(
                 "ui_pet: slot {} refused by the attack validator — no packet",
                 attack.slot

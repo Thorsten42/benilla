@@ -77,6 +77,7 @@ impl StanceLive<'_, '_> {
                 control_lost: self.own_control.as_deref().is_some_and(|c| c.0),
                 skill_lines: self.skill_lines.as_deref().map(|s| &s.catalog),
                 sub_classes: self.sub_classes.as_deref().map(|s| &s.0),
+                auto_unshift: false,
             };
             usable::spell_usable(id, d, spells, &ctx, &self.objects, items).0
         };

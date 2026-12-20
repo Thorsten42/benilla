@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use benilla_protocol::ObjectFields;
 use bevy::prelude::*;
 
 /// `stopAutoAttackOnTargetChange`: a change of target stops auto-repeat and does not swing at the
@@ -20,13 +21,11 @@ pub(crate) const STOP_ON_TARGET_CHANGE: u32 = 0x1;
 pub(crate) const EXPANDED_CURSORS: u32 = 0x2;
 
 /// `autoStand`, `autoDismount`, `autoUnshift`: a cast stands, dismounts or leaves the form
-/// first (`crate::spell::validator::AutoPrepare`).
-/// The cast path, an NPC's right-click (`autoUnshift`) and the two loot steps (`autoStand`)
-/// take them (`crate::creature_anim::AttackSeam::talk_refused_by_form`,
-/// `crate::creature_anim::AttackSeam::stands_for_loot`).
-// Deviation: the DLL's other sites (a unit loot's dismount, an item's use, the attack leg, a game
-// object's use and the taxi map's open) keep 1.12's refusals, and an action button the form
-// refuses still greys though a press would leave the form.
+/// first (`crate::spell::validator::AutoPrepare`). The DLL's other sites take them too: an NPC's
+/// right-click, both loot steps and a unit loot's dismount, an item's use, the attack (Attack
+/// action, right-click and the hover sword), a game object's use, the flight map's open, and an
+/// action button the form alone refuses stays lit (`crate::creature_anim::AttackSeam`,
+/// `crate::ui_items`, `crate::ui_taxi`, `crate::spell::usable`).
 pub(crate) const AUTO_STAND: u32 = 0x4;
 pub(crate) const AUTO_DISMOUNT: u32 = 0x8;
 pub(crate) const AUTO_UNSHIFT: u32 = 0x10;
@@ -51,6 +50,77 @@ impl LayerSwitches {
     pub(crate) fn store(&self, bits: u32) {
         self.0.store(bits, Ordering::Relaxed);
     }
+
+    /// `AutoStands`: seated, with `autoStand` on.
+    pub(crate) fn auto_stands(&self, me: &ObjectFields) -> bool {
+        self.has(AUTO_STAND) && me.unit_stand_state() != 0
+    }
+
+    /// `AutoDismounts`: mounted, not on a taxi, with `autoDismount` on.
+    pub(crate) fn auto_dismounts(&self, me: &ObjectFields) -> bool {
+        self.has(AUTO_DISMOUNT) && !on_taxi(me) && me.unit_mount_display_id() > 0
+    }
+
+    /// `CanAutoUnshift`: not on a taxi, not in Spirit of Redemption, with `autoUnshift` on.
+    pub(crate) fn can_auto_unshift(&self, me: &ObjectFields) -> bool {
+        self.has(AUTO_UNSHIFT) && !on_taxi(me) && me.unit_shapeshift_form() != NO_AUTO_UNSHIFT_FORM
+    }
+
+    /// `FormCanInteract`'s later flag: a form [`LATER_CAN_INTERACT`] names, with `autoUnshift` on.
+    pub(crate) fn form_talks(&self, me: &ObjectFields) -> bool {
+        self.has(AUTO_UNSHIFT) && LATER_CAN_INTERACT.contains(&me.unit_shapeshift_form())
+    }
+
+    /// `UnshiftsForInteraction`: a form 1.12 bars from interaction (`barred`), not one the later
+    /// clients let interact, and one the switch may leave.
+    pub(crate) fn unshifts_for_interaction(&self, me: &ObjectFields, barred: bool) -> bool {
+        barred && !self.form_talks(me) && self.can_auto_unshift(me)
+    }
+}
+
+/// On a taxi (`UNIT_FLAG_TAXI_FLIGHT`), where no auto-prepare runs.
+fn on_taxi(me: &ObjectFields) -> bool {
+    me.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0
+}
+
+/// The first aura on `me` whose spell applies aura `kind` (`SPELL_AURA_MOUNTED` 78,
+/// `SPELL_AURA_MOD_SHAPESHIFT` 36), as `Spell::Cancel::CancelPlayerAura` looks it up.
+pub(crate) fn aura_of(
+    me: &ObjectFields,
+    spells: Option<&crate::ui_action::Spells>,
+    kind: u32,
+) -> Option<u32> {
+    me.unit_aura_ids().filter(|&id| id != 0).find(|&id| {
+        spells
+            .and_then(|s| s.catalog.get(id))
+            .is_some_and(|d| d.effect_apply_aura.contains(&kind))
+    })
+}
+
+/// `Dismount`: `CMSG_CANCEL_AURA` for the mount aura (1.12 has no `CMSG_CANCEL_MOUNT_AURA`).
+pub(crate) fn dismount(
+    me: &ObjectFields,
+    spells: Option<&crate::ui_action::Spells>,
+    net: &crate::net::NetCommands,
+) {
+    if let Some(spell_id) = aura_of(me, spells, 78) {
+        let _ = net
+            .0
+            .send(crate::net::ClientCommand::CancelAura { spell_id });
+    }
+}
+
+/// `CancelForm`: `CMSG_CANCEL_AURA` for the form's aura.
+pub(crate) fn cancel_form(
+    me: &ObjectFields,
+    spells: Option<&crate::ui_action::Spells>,
+    net: &crate::net::NetCommands,
+) {
+    if let Some(spell_id) = aura_of(me, spells, 36) {
+        let _ = net
+            .0
+            .send(crate::net::ClientCommand::CancelAura { spell_id });
+    }
 }
 
 /// The bits the CVars set, as `cvar` reads them.
@@ -69,4 +139,48 @@ pub(crate) fn read(cvar: impl Fn(&str) -> bool) -> u32 {
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<LayerSwitches>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_FLAGS, FIELD_UNIT_MOUNTDISPLAYID,
+    };
+
+    fn me(pairs: &[(u16, u32)]) -> ObjectFields {
+        ObjectFields::from_pairs(pairs)
+    }
+
+    /// `AutoDismounts`, `CanAutoUnshift` and `FormCanInteract` as `spell/AutoPrepare.cpp` has
+    /// them: each needs its switch, a taxi stops both, and Spirit of Redemption is never left.
+    #[test]
+    fn the_auto_prepare_tests_follow_the_dll() {
+        let sw = LayerSwitches::default();
+        let mounted = me(&[(FIELD_UNIT_MOUNTDISPLAYID, 2402)]);
+        let taxi = me(&[
+            (FIELD_UNIT_MOUNTDISPLAYID, 2402),
+            (FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_TAXI_FLIGHT),
+        ]);
+        let bear = me(&[(FIELD_UNIT_BYTES_1, 5 << 16)]);
+        let moonkin = me(&[(FIELD_UNIT_BYTES_1, 31 << 16)]);
+        let redemption = me(&[(FIELD_UNIT_BYTES_1, 32 << 16)]);
+        assert!(!sw.auto_dismounts(&mounted));
+        assert!(!sw.can_auto_unshift(&moonkin));
+        sw.store(AUTO_DISMOUNT | AUTO_UNSHIFT);
+        assert!(sw.auto_dismounts(&mounted));
+        assert!(!sw.auto_dismounts(&taxi), "on a taxi");
+        assert!(!sw.auto_dismounts(&me(&[])), "on foot");
+        assert!(sw.form_talks(&bear) && !sw.form_talks(&moonkin));
+        assert!(sw.unshifts_for_interaction(&moonkin, true));
+        assert!(
+            !sw.unshifts_for_interaction(&bear, true),
+            "bear interacts in form"
+        );
+        assert!(
+            !sw.unshifts_for_interaction(&moonkin, false),
+            "1.12 lets it interact"
+        );
+        assert!(!sw.unshifts_for_interaction(&redemption, true));
+    }
 }

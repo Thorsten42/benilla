@@ -118,7 +118,7 @@ impl AttackPress<'_, '_> {
             return None;
         }
         let (me, my_guid) = self.pick.player();
-        if attack_actor_refusal(me, my_guid, &self.ui_errors) {
+        if attack_actor_refusal(me, my_guid, self.seam.auto_dismounts(), &self.ui_errors) {
             return Some(None);
         }
         Some(self.pick.settle_at(Some(soft), &self.ui_errors))
@@ -141,6 +141,12 @@ impl AttackPress<'_, '_> {
                 "swing"
             }
         );
+        // ClassicAPI's `autoDismount` at the start (`spell/AutoPrepare.cpp`, `PrepareAttack`):
+        // dismount in melee reach, else "Out of range" and no attack.
+        if !seam.engaged() && !seam.prepares_attack(guid) {
+            self.ui_errors.push(super::UiError::key("ERR_OUT_OF_RANGE"));
+            return;
+        }
         seam.toggle(guid);
     }
 
@@ -230,7 +236,7 @@ impl AttackPress<'_, '_> {
             ..
         } = self;
         let (me, my_guid) = pick.player();
-        if attack_actor_refusal(me, my_guid, ui_errors) {
+        if attack_actor_refusal(me, my_guid, seam.auto_dismounts(), ui_errors) {
             return None;
         }
         Some(pick.pick(passed, may_pick, selection, seam))

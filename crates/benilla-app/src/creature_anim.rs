@@ -529,6 +529,10 @@ pub(crate) struct AttackSeam<'w, 's> {
     index: Option<Res<'w, crate::net::GuidIndex>>,
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    /// Where we and the target stand, for ClassicAPI's melee reach at a mounted attack
+    /// ([`Self::prepares_attack`]).
+    #[cfg(feature = "pfui")]
+    places: Query<'w, 's, &'static GlobalTransform>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -556,35 +560,17 @@ impl AttackSeam<'_, '_> {
     pub(crate) fn talk_refused_by_form(&self, barred: bool) -> bool {
         #[cfg(feature = "pfui")]
         if barred {
-            use crate::pfui::switches::{AUTO_UNSHIFT, LATER_CAN_INTERACT, NO_AUTO_UNSHIFT_FORM};
-            let on = self
-                .switches
-                .as_deref()
-                .is_some_and(|s| s.has(AUTO_UNSHIFT));
-            let Some(me) = self.self_store.iter().next().filter(|_| on) else {
+            let (Some(sw), Some(me)) = (self.switches.as_deref(), self.self_store.iter().next())
+            else {
                 return true;
             };
-            let form = me.0.unit_shapeshift_form();
-            if LATER_CAN_INTERACT.contains(&form) {
+            if sw.form_talks(&me.0) {
                 return false;
             }
-            if form == NO_AUTO_UNSHIFT_FORM
-                || me.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0
-            {
+            if !sw.can_auto_unshift(&me.0) {
                 return true;
             }
-            let aura = me.0.unit_aura_ids().filter(|&id| id != 0).find(|&id| {
-                self.spells
-                    .as_deref()
-                    .and_then(|s| s.catalog.get(id))
-                    .is_some_and(|d| d.effect_apply_aura.contains(&36))
-            });
-            if let Some(spell_id) = aura {
-                let _ = self
-                    .net
-                    .0
-                    .send(crate::net::ClientCommand::CancelAura { spell_id });
-            }
+            crate::pfui::switches::cancel_form(&me.0, self.spells.as_deref(), &self.net);
             return false;
         }
         barred
@@ -609,6 +595,82 @@ impl AttackSeam<'_, '_> {
             crate::player::stand_up_for_attack(refused, &self.net, &mut self.stand);
             return true;
         }
+        false
+    }
+
+    /// ClassicAPI's `AutoDismounts` for our own player (`spell/AutoPrepare.cpp`): mounted, not on a
+    /// taxi, with `autoDismount` on. False in a plain build.
+    pub(crate) fn auto_dismounts(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if let (Some(sw), Some(me)) = (self.switches.as_deref(), self.self_store.iter().next()) {
+            return sw.auto_dismounts(&me.0);
+        }
+        false
+    }
+
+    /// `Dismount` under `autoDismount`: cancels the mount aura when [`Self::auto_dismounts`]
+    /// holds. Whether it did.
+    pub(crate) fn dismounts(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.auto_dismounts() {
+            if let Some(me) = self.self_store.iter().next() {
+                crate::pfui::switches::dismount(&me.0, self.spells.as_deref(), &self.net);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// ClassicAPI's step at StartAttack past its tests (`spell/AutoPrepare.cpp`, `PrepareAttack`,
+    /// 4.3.4's `CombatModeEnter`): under `autoDismount` a mounted player dismounts when `target`
+    /// is in melee reach (`Combat::Swing::InMeleeRange`); out of reach the attack does not start.
+    /// Whether it goes on; the caller shows `ERR_OUT_OF_RANGE` for a refusal unless click-to-move
+    /// walks the player there. Always true in a plain build.
+    pub(crate) fn prepares_attack(&self, target: u64) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.auto_dismounts() {
+            if !self.in_melee_reach(target) {
+                return false;
+            }
+            self.dismounts();
+        }
+        let _ = target;
+        true
+    }
+
+    /// `Combat::Swing::InMeleeRange`: centre to centre within
+    /// [`crate::target::cursor_mode::melee_reach`].
+    #[cfg(feature = "pfui")]
+    fn in_melee_reach(&self, target: u64) -> bool {
+        let entity = |g: u64| self.index.as_ref()?.0.get(&g).copied();
+        let me = self.me.single().ok();
+        let them = entity(target);
+        let (Some(me), Some(them)) = (me, them) else {
+            return false;
+        };
+        let (Ok(a), Ok(b)) = (self.places.get(me), self.places.get(them)) else {
+            return false;
+        };
+        let (Ok(my_store), Ok(their_store)) = (self.stores.get(me), self.stores.get(them)) else {
+            return false;
+        };
+        let reach = crate::target::cursor_mode::melee_reach(their_store, my_store);
+        a.translation().distance_squared(b.translation()) <= reach * reach
+    }
+
+    /// `UnshiftsForInteraction` (`spell/AutoPrepare.cpp`): `barred` is 1.12's verdict that the
+    /// form cannot interact. Whether the switch lets the use go on, leaving the form when `leave`.
+    pub(crate) fn unshifts_for_interaction(&self, barred: bool, leave: bool) -> bool {
+        #[cfg(feature = "pfui")]
+        if let (Some(sw), Some(me)) = (self.switches.as_deref(), self.self_store.iter().next()) {
+            if sw.unshifts_for_interaction(&me.0, barred) {
+                if leave {
+                    crate::pfui::switches::cancel_form(&me.0, self.spells.as_deref(), &self.net);
+                }
+                return true;
+            }
+        }
+        let _ = (barred, leave);
         false
     }
 
