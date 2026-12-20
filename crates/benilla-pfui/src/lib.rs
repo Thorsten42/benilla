@@ -1081,6 +1081,33 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::register_extension_cvar(lua, &name, &default)
             })?,
         )?;
+    // `camera/Settings.cpp`'s validators: a value outside the range is refused with
+    // "Value out of range (min - max)".
+    {
+        use benilla_ui::script::{
+            check_extension_cvar, check_range_0_to_1, check_range_0_to_50, check_range_tick_to_50,
+        };
+        for name in [
+            "test_cameraDynamicPitchBaseFovPad",
+            "test_cameraDynamicPitchBaseFovPadDownScale",
+        ] {
+            check_extension_cvar(lua, name, check_range_0_to_1);
+        }
+        for name in [
+            "test_cameraDynamicPitchSmartPivotCutoffDist",
+            "test_cameraHeadMovementRangeScale",
+            "test_cameraHeadMovementDeadZone",
+        ] {
+            check_extension_cvar(lua, name, check_range_0_to_50);
+        }
+        for name in [
+            "test_cameraHeadMovementStandingDampRate",
+            "test_cameraHeadMovementMovingDampRate",
+            "test_cameraHeadMovementFirstPersonDampRate",
+        ] {
+            check_extension_cvar(lua, name, check_range_tick_to_50);
+        }
+    }
     // `voicechat/Tts.cpp`'s change callbacks; with no voices installed the voice clamps to 0.
     for (name, lo, hi) in [
         ("ttsSpeed", -10, 10),

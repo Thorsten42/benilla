@@ -526,10 +526,11 @@ fn feed(
     view: Res<SoftView>,
     mut goes: ResMut<CastGoes>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    (reselects, auto_repeat, switches): (
+    (reselects, auto_repeat, switches, action_cam): (
         Res<Reselects>,
         Option<Res<crate::spell::AutoRepeatActive>>,
         Res<crate::pfui::switches::LayerSwitches>,
+        Res<crate::pfui::action_cam::Feed>,
     ),
     me: Query<
         (
@@ -606,6 +607,9 @@ fn feed(
             .cvar(name)
             .and_then(|v| v.trim().parse::<f64>().ok())
             .is_some_and(|v| v != 0.0)
+    }));
+    action_cam.store_settings(crate::pfui::action_cam::Settings::read(|name| {
+        script.cvar(name)
     }));
     if state.interact_key != Some(settings.interact_key()) {
         state.interact_key = Some(settings.interact_key());

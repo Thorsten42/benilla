@@ -56,7 +56,7 @@ local cvars = {
   -- gx/MaxFps.cpp, MaxFpsLoading.cpp; profile/Cpu.cpp
   maxFPS = "120", maxFPSBk = "30", maxFPSLoading = "10", useMaxFPS = "0", useMaxFPSBk = "0",
   scriptProfile = "0",
-  -- camera/Settings.cpp (ActionCam; this client's camera does not follow them)
+  -- camera/Settings.cpp (ActionCam; the camera follows the stabilizer's and head movement's)
   CameraKeepCharacterCentered = "1", CameraReduceUnexpectedMovement = "0",
   cameraIndirectOffset = "6.000000", cameraIndirectVisibility = "0", cameraZSmooth = "1",
   test_cameraDynamicPitch = "0.000000", test_cameraDynamicPitchBaseFovPad = "0.400000",
