@@ -1998,7 +1998,7 @@ cvar	breakUpLargeNumbers	localization/Numbers.cpp	built
 cvar	cameraIndirectOffset	camera/Settings.cpp	built
 cvar	cameraIndirectVisibility	camera/Settings.cpp	built
 cvar	cameraZSmooth	camera/Settings.cpp	built
-cvar	classicCombatLogging	combatlog/File.cpp	E5:stored
+cvar	classicCombatLogging	combatlog/File.cpp	built
 cvar	combatLogRetentionTime	combatlog/History.cpp	E5:stored
 cvar	countdownForCooldowns	frame/Cooldown.cpp	built
 cvar	damageMeterEnabled	damagemeter/Live.cpp	E6:stored
