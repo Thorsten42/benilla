@@ -1556,6 +1556,27 @@ fn tts_settings_and_macro_icon_follow_classicapi() {
         .unwrap();
 }
 
+/// ClassicAPI's camera validators (`camera/Settings.cpp`): a value outside the range is refused
+/// and the old one stays; the bounds themselves are taken.
+#[test]
+fn the_camera_settings_refuse_values_out_of_range() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        SetCVar("test_cameraHeadMovementDeadZone", "99")
+        assert(GetCVar("test_cameraHeadMovementDeadZone") == "0.015000")
+        SetCVar("test_cameraHeadMovementDeadZone", "50") assert(GetCVar("test_cameraHeadMovementDeadZone") == "50")
+        SetCVar("test_cameraDynamicPitchBaseFovPad", "1.5")
+        assert(GetCVar("test_cameraDynamicPitchBaseFovPad") == "0.400000")
+        SetCVar("test_cameraHeadMovementMovingDampRate", "0")
+        assert(GetCVar("test_cameraHeadMovementMovingDampRate") == "10.000000")
+        SetCVar("test_cameraHeadMovementStrength", "7") assert(GetCVar("test_cameraHeadMovementStrength") == "7")
+        "#,
+        )
+        .unwrap();
+}
+
 /// ClassicAPI's `SetBagPortraitTexture` names (`container/Portrait.cpp`): the engine's
 /// `SetBagPortaitTexture`.
 #[test]
