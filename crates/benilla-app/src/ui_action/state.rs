@@ -286,6 +286,9 @@ pub(crate) struct ActionWalk<'w, 's> {
     commands: Res<'w, NetCommands>,
     // `ItemSubClass.dbc`, whose flags the walk's ammo leg reads.
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    /// The layer's switches, for ClassicAPI's lit button in a form ([`usable::auto_unshift`]).
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
     /// `ItemDisplayInfo.dbc`, which an item slot's icon and the attack faces read.
     icons: Option<Res<'w, crate::entities::ItemDisplays>>,
 }
@@ -673,6 +676,17 @@ fn push(
 }
 
 impl ActionWalk<'_, '_> {
+    /// [`usable::UsableCtx::auto_unshift`] for `store`, our player.
+    fn auto_unshift_for(&self, store: &crate::net::ObjectStore) -> bool {
+        #[cfg(feature = "pfui")]
+        return usable::auto_unshift(self.switches.as_deref(), store);
+        #[cfg(not(feature = "pfui"))]
+        {
+            let _ = store;
+            false
+        }
+    }
+
     /// The word the bar holds at the 1-based `action`.
     fn button(&self, action: u32) -> Option<&benilla_protocol::messages::ActionButton> {
         let slot = u8::try_from(action.checked_sub(1)?).ok()?;
@@ -1021,6 +1035,7 @@ impl ActionWalk<'_, '_> {
                             control_lost,
                             skill_lines: skill_catalog,
                             sub_classes,
+                            auto_unshift: self.auto_unshift_for(store),
                         };
                         let (u, oom) =
                             usable::spell_usable(button.action, d, sp, &ctx, objects, items);
@@ -1078,6 +1093,7 @@ impl ActionWalk<'_, '_> {
                             control_lost,
                             skill_lines: skill_catalog,
                             sub_classes,
+                            auto_unshift: self.auto_unshift_for(store),
                         };
                         let (u, oom) = usable::item_usable(
                             button.action,
@@ -1124,6 +1140,7 @@ impl ActionWalk<'_, '_> {
                     control_lost,
                     skill_lines: skill_catalog,
                     sub_classes,
+                    auto_unshift: self.auto_unshift_for(store),
                 };
                 reactive.refresh(|id| {
                     sp.catalog
@@ -1230,6 +1247,7 @@ impl ActionWalk<'_, '_> {
             control_lost: own_control.as_ref().is_some_and(|c| c.0),
             skill_lines: skill_lines.as_deref().map(|s| &s.catalog),
             sub_classes: sub_classes.as_deref().map(|s| &s.0),
+            auto_unshift: self.auto_unshift_for(store),
         };
         usable::item_usable(
             entry,
