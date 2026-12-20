@@ -585,6 +585,32 @@ impl FollowRig {
 /// Camera pitch clamp, ±89° (`0x8089d8`/`0x8089dc`, 1.5533430576 rad, applied in `0x510120`), the
 /// same at every zoom: the reference has no separate first-person limit.
 pub(super) const CAM_PITCH_LIMIT: f32 = 89.0 * std::f32::consts::PI / 180.0;
+
+/// A pitch held within the camera's bounds, ±[`CAM_PITCH_LIMIT`] unless the ClassicAPI layer's
+/// `pitchLimit` rewrote them, as the DLL rewrites the pair every clamp reads. `f32::clamp` for
+/// ordered bounds; a negative limit, which `pitchLimit` takes unchecked, does not panic.
+pub(super) fn clamp_pitch(pitch: f32) -> f32 {
+    let (low, high) = pitch_bounds();
+    if pitch < low {
+        low
+    } else if pitch > high {
+        high
+    } else {
+        pitch
+    }
+}
+
+/// The camera's pitch bounds, `[0x8089dc]` and `[0x8089d8]`.
+pub(super) fn pitch_bounds() -> (f32, f32) {
+    #[cfg(feature = "pfui")]
+    {
+        crate::pfui::action_cam::pitch_bounds(CAM_PITCH_LIMIT)
+    }
+    #[cfg(not(feature = "pfui"))]
+    {
+        (-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT)
+    }
+}
 /// Rate (1/s) at which the arm eases back out once clear; pulling in is instant.
 const CAM_RETURN_RATE: f32 = 6.0;
 /// Floor on the world pivot height, 5/6 yd (`0x50ca90`'s clamp, `0x50e570`'s corridor bound).
@@ -716,6 +742,9 @@ pub(crate) struct CameraControl {
     pub(super) terrain_tilt: TerrainTilt,
     /// `cameraBobbing`'s session latch and eye offset ([`HeadBob`]).
     pub(super) head_bob: HeadBob,
+    /// The ClassicAPI layer's stabilizer and head movement (`crate::pfui::action_cam`).
+    #[cfg(feature = "pfui")]
+    pub(super) action_cam: crate::pfui::action_cam::Rig,
     /// The sweep clipped the camera on the frame just seated: the reference's
     /// `[cam+0x90] & 0x30000`, written only by the solver `0x50e570`, [`SmartPivot`]'s sixth
     /// conjunct; the look session reads it a frame later, as `0x50fee0` (from `0x514446`) does.
@@ -740,6 +769,10 @@ impl CameraControl {
         self.smart_pivot = Default::default();
         self.terrain_tilt = Default::default();
         self.head_bob = Default::default();
+        #[cfg(feature = "pfui")]
+        {
+            self.action_cam = Default::default();
+        }
     }
 
     /// Whether the camera is new or has moved since, for a test of what builds one.
@@ -1481,7 +1514,7 @@ pub(super) fn run_look_session(
             rig.clipped,
             &dynamics.options,
         ) {
-            cam.pitch = (cam.pitch + d_pitch).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+            cam.pitch = clamp_pitch(cam.pitch + d_pitch);
         }
         // The hand-off to the body behind the TurnOrAction bit (`0x5145fa`), which a both-button
         // run holds too.
@@ -1577,7 +1610,7 @@ impl CameraControl {
     pub(super) fn hand_off_ground_pitch(&mut self, cam: &mut FlyCam) {
         let handed = self.terrain_tilt.hand_off(self.look.is_some());
         if handed != 0.0 {
-            cam.pitch = (cam.pitch + handed).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+            cam.pitch = clamp_pitch(cam.pitch + handed);
         }
     }
 }
@@ -1679,6 +1712,31 @@ pub(super) fn seat_on_subject(
     // camera squeezed against a wall is not in first person.
     rig.head_bob
         .advance(rig.distance, &dynamics.subject, &dynamics.options, dt);
+    // The ClassicAPI layer's head movement and vertical stabilizer, at the head of the solve as
+    // the DLL hooks it (`camera/Follow.cpp`).
+    // Deviation: the lift raises the pivot after the water corridor's clamp, where the DLL raises
+    // it before 1.12's solve clamps it, and the sweep still starts at the head.
+    #[cfg(feature = "pfui")]
+    let orbit_pivot = {
+        let lift = rig.action_cam.seat(&crate::pfui::action_cam::Inputs {
+            frame: &dynamics.action_cam,
+            dt,
+            feet: orbit_pos,
+            live: rig.distance,
+            target_distance: rig.target_distance,
+            height: live_pivot,
+            moving: rig.head_bob.armed(),
+            far_sight: view.remote.is_some(),
+            taxi: dynamics.subject.taxi,
+            mounted: dynamics.subject.mounted,
+            move_flags: dynamics.subject.move_flags,
+        });
+        if lift == 0.0 {
+            orbit_pivot
+        } else {
+            orbit_pivot + lift
+        }
+    };
 
     seat_camera(
         dt,
@@ -1735,7 +1793,7 @@ pub(super) fn seat_camera(
     let bias = rig.smart_pivot.bias();
     // The ground tilt is part of the arm's pitch, unlike the bias: `0x50f710` clamps
     // `[cam+0xf4] + [cam+0x108]` to ±89° before the basis is built.
-    let arm_pitch = (cam.pitch + rig.terrain_tilt.pitch()).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+    let arm_pitch = clamp_pitch(cam.pitch + rig.terrain_tilt.pitch());
     // The view's yaw is the offset and facing in `cam.yaw` plus the flip (`0x50f7de`-`0x50f7f2`).
     let view_yaw = cam.yaw + rig.flip_yaw;
     let arm_rotation = Quat::from_euler(EulerRot::YXZ, view_yaw, arm_pitch, 0.0);
@@ -1781,7 +1839,13 @@ pub(super) fn seat_camera(
     // The head bob is a world-space translation of the eye, added last into the slot
     // [`crate::camera_shake`] writes, as the reference folds the bob into the shake's accumulator
     // (`0x50eb0f`) and applies the pair once (`0x50de00`). Zero when nothing bobs.
-    let translation = seated + rig.head_bob.offset();
+    #[allow(unused_mut)]
+    let mut translation = seated + rig.head_bob.offset();
+    // The ClassicAPI layer's head movement joins the eye offset with the bob.
+    #[cfg(feature = "pfui")]
+    if rig.action_cam.eye() != Vec3::ZERO {
+        translation += rig.action_cam.eye();
+    }
     // Written only on a change, so a settled camera does not mark its transform changed every
     // frame; bit equality, so a sub-epsilon drift still lands.
     {
