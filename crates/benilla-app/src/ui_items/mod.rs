@@ -848,7 +848,25 @@ pub(crate) fn send_item_use(
             .as_ref()
             .is_some_and(|s| form_refuses_item(&s.forms, form, equippable))
     };
-    match item_use_route(it, aura_cancels, disarmed_hand, form_refuses) {
+    // ClassicAPI's `autoUnshift` (`spell/AutoPrepare.cpp`, `UnshiftForItem`): the form refusal
+    // passes, and the form is left past the toggle test, ahead of the bind ask and the cast, where
+    // 4.3.4's `CGItem_C::Use` has it; an item whose aura is up only turns it off.
+    #[cfg(feature = "pfui")]
+    let unshift = form_refuses
+        && ctx
+            .rel
+            .self_store
+            .is_some_and(|s| ladder.can_auto_unshift(&s.0));
+    #[cfg(not(feature = "pfui"))]
+    let unshift = false;
+    let leave_form = |ladder: &crate::spell::CastLadder| {
+        #[cfg(feature = "pfui")]
+        if let Some(me) = ctx.rel.self_store.filter(|_| unshift) {
+            crate::pfui::switches::cancel_form(&me.0, ladder.spells.as_deref(), &ladder.commands);
+        }
+        let _ = ladder;
+    };
+    match item_use_route(it, aura_cancels, disarmed_hand, form_refuses && !unshift) {
         ItemUseRoute::NoItemsShapeshifted => {
             debug!("ui_items: item use refused — shapeshifted");
             ui_errors.push(crate::ui_action::UiError::key(
@@ -897,6 +915,7 @@ pub(crate) fn send_item_use(
                     .guid
                     .is_some_and(|g| gate.use_binds(&ladder.objects, &ladder.items, g)) =>
         {
+            leave_form(ladder);
             gate.defer_use(script, it);
             false
         }
@@ -908,6 +927,7 @@ pub(crate) fn send_item_use(
             false
         }
         ItemUseRoute::Cast(spell) => {
+            leave_form(ladder);
             ladder.send(
                 spell,
                 ctx,

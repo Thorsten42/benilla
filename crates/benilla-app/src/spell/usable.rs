@@ -55,6 +55,19 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// `ItemSubClass.dbc`, whose `Flags` leg 4's ammo leg reads; absent when it did not load.
     pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    /// ClassicAPI's `CanAutoUnshift` for the caster ([`auto_unshift`]): leg 6 passes a spell the
+    /// form alone refuses (`spell/AutoPrepare.cpp`, `CheckFormForUsable`), as a press leaves the
+    /// form first.
+    pub(crate) auto_unshift: bool,
+}
+
+/// [`UsableCtx::auto_unshift`] for our player under the layer's switches; false in a plain build.
+#[cfg(feature = "pfui")]
+pub(crate) fn auto_unshift(
+    switches: Option<&crate::pfui::switches::LayerSwitches>,
+    me: &ObjectStore,
+) -> bool {
+    switches.is_some_and(|sw| sw.can_auto_unshift(&me.0))
 }
 
 /// The search covers equipment indices `0..=22` (`0x5f0c50`'s `cmp ebx,0x17; jl`): the 19 worn
@@ -391,8 +404,11 @@ pub(crate) fn spell_usable(
         .forms
         .get(&u32::from(form))
         .is_some_and(|f| f.is_stance());
-    if !d.usable_in_form(form, form_is_stance) {
-        return (false, false);
+    match d.form_refusal(form, form_is_stance) {
+        None => {}
+        // `CheckFormForUsable`: `SPELL_FAILED_NOT_SHAPESHIFT` passes under `autoUnshift`.
+        Some(benilla_formats::FormRefusal::NotShapeshift) if ctx.auto_unshift => {}
+        Some(_) => return (false, false),
     }
     // Leg 7: only-stealthed spells need the CREEP vis flag.
     if d.attributes & ATTR_ONLY_STEALTHED != 0 && !ctx.store.0.unit_is_stealthed() {
@@ -1038,6 +1054,7 @@ mod tests {
             control_lost: false,
             skill_lines: None,
             sub_classes: None,
+            auto_unshift: false,
         }
     }
 
@@ -1058,6 +1075,45 @@ mod tests {
             &objects,
             &items,
         )
+    }
+
+    /// ClassicAPI's `CheckFormForUsable` (`spell/AutoPrepare.cpp`): under `autoUnshift` a spell
+    /// the form alone refuses (`SPELL_FAILED_NOT_SHAPESHIFT`) stays lit, as a press leaves the
+    /// form first; one that needs a form stays grey.
+    #[test]
+    fn auto_unshift_keeps_a_button_the_form_alone_refuses_lit() {
+        let bear = player(&[(benilla_protocol::field::FIELD_UNIT_BYTES_1, 5 << 16)]);
+        let rejuvenation = SpellDisplay {
+            attributes: 0x1_0000,
+            ..Default::default()
+        };
+        let maul = SpellDisplay {
+            stances: 1 << 4,
+            ..Default::default()
+        };
+        let unshifted = player(&[]);
+        let lit = |d: &SpellDisplay, store: &ObjectStore, auto_unshift: bool| {
+            let cooldowns = Cooldowns::default();
+            let reputations = Reputations::default();
+            let spells = Spells::empty_for_tests();
+            let items = Items::default();
+            let mut objs = crate::ui_items::TestObjects::new();
+            let objects = objs.get();
+            let stacks = crate::ui_items::stack_counts(&store.0, &objects);
+            let spell_mods = SpellModifiers::default();
+            let ctx = UsableCtx {
+                auto_unshift,
+                ..ctx(store, &cooldowns, &reputations, &stacks, &spell_mods)
+            };
+            spell_usable(1, d, &spells, &ctx, &objects, &items).0
+        };
+        assert!(!lit(&rejuvenation, &bear, false));
+        assert!(lit(&rejuvenation, &bear, true));
+        assert!(lit(&maul, &bear, true));
+        assert!(
+            !lit(&maul, &unshifted, true),
+            "a form-only spell stays grey"
+        );
     }
 
     /// Bloodrage (2687) takes 20% of base health, even when gear raises max health.
@@ -1378,6 +1434,7 @@ mod tests {
                 control_lost: false,
                 skill_lines: None,
                 sub_classes: None,
+                auto_unshift: false,
             };
             assert_eq!(
                 spell_usable(1, &friend_spell, &spells, &ctx, &objects, &items).0,
@@ -1426,6 +1483,7 @@ mod tests {
                 control_lost: false,
                 skill_lines: None,
                 sub_classes: None,
+                auto_unshift: false,
             };
             assert_eq!(
                 spell_usable(5308, &execute, &spells, &ctx, &objects, &items),
