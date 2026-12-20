@@ -188,12 +188,17 @@ use crate::creature_anim::move_flags as mf;
 pub(super) struct SmartPivot {
     /// The bias channel `[cam+0x104]`; its armed bit is the reference's `[cam+0x90] & 0x8000000`.
     bias: SmoothChannel,
+    /// The ClassicAPI layer's dynamic pitch has turned the gate off (`PivotBiasAllowed_h`).
+    #[cfg(feature = "pfui")]
+    suppressed: bool,
 }
 
 impl Default for SmartPivot {
     fn default() -> Self {
         Self {
             bias: SmoothChannel::angular(),
+            #[cfg(feature = "pfui")]
+            suppressed: false,
         }
     }
 }
@@ -221,7 +226,7 @@ impl SmartPivot {
         cfg: &CameraOptions,
     ) -> Option<f32> {
         // `0x510690`'s conjuncts 3-6; 1 and 2, a UNIT or PLAYER subject, always hold here.
-        let verdict = cfg.pivot && !subject.translating() && pitch >= 0.0 && clipped;
+        let verdict = self.allowed(cfg) && !subject.translating() && pitch >= 0.0 && clipped;
         // A displaced bias with no ease armed keeps routing; a gated vertical drag starts it.
         let displaced = !self.bias.in_flight() && self.bias().abs() >= CHANNEL_EPS;
         let vertical_drag =
@@ -255,7 +260,7 @@ impl SmartPivot {
         cfg: &CameraOptions,
         dt: f32,
     ) {
-        let verdict = cfg.pivot && !subject.translating() && pitch >= 0.0 && clipped;
+        let verdict = self.allowed(cfg) && !subject.translating() && pitch >= 0.0 && clipped;
         // `0x511010`'s first disjunct: tracking at Never holds the bias as the gate does.
         let tracking_hold = subject.track && tracking_style == super::camera::FollowStyle::Never;
         let holding = verdict || tracking_hold;
@@ -267,6 +272,22 @@ impl SmartPivot {
             self.bias.snap(live);
         }
         self.bias.advance(dt);
+    }
+
+    /// `0x510690`'s `cameraPivot` conjunct, which the ClassicAPI layer's dynamic pitch can turn
+    /// off.
+    fn allowed(&self, cfg: &CameraOptions) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.suppressed {
+            return false;
+        }
+        cfg.pivot
+    }
+
+    /// The ClassicAPI layer's verdict for the next gate tests.
+    #[cfg(feature = "pfui")]
+    pub(super) fn set_suppressed(&mut self, suppressed: bool) {
+        self.suppressed = suppressed;
     }
 
     /// Arms the bias home at `cameraTargetSmoothSpeed` (`0x512a50(cam, 0, 0, 1.0f, now)`).

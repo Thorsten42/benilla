@@ -1725,6 +1725,7 @@ pub(super) fn seat_on_subject(
             live: rig.distance,
             target_distance: rig.target_distance,
             height: live_pivot,
+            solved_height: orbit_pivot,
             moving: rig.head_bob.armed(),
             far_sight: view.remote.is_some(),
             taxi: dynamics.subject.taxi,
@@ -1804,9 +1805,36 @@ pub(super) fn seat_camera(
     } else {
         Quat::from_euler(EulerRot::YXZ, view_yaw, arm_pitch + bias, 0.0)
     };
+    // The ClassicAPI layer's dynamic-pitch blend (whose look-up zoom writes the live distance)
+    // and over-shoulder offset, before the sweep, as the DLL runs them ahead of 1.12's solve
+    // (`camera/Follow.cpp`). The offset moves the pivot sideways; the one boom sweep below then
+    // shortens boom and offset alike, as 3.80.2's first sweep does.
+    #[cfg(feature = "pfui")]
+    let shoulder = {
+        let frame = &dynamics.action_cam;
+        let view_in =
+            rig.action_cam
+                .view_in(frame, dt, rig.target_distance, dynamics.subject.mounted);
+        let mut live = rig.distance;
+        let shoulder = rig
+            .action_cam
+            .view()
+            .before_solve(&view_in, view_yaw, -arm_pitch, -bias, &mut live);
+        rig.smart_pivot
+            .set_suppressed(crate::pfui::action_cam::ViewState::disables_smart_pivot(
+                &view_in,
+            ));
+        rig.distance = live;
+        shoulder
+    };
     // `Transform::forward()` is exactly `rotation * -Z`; computed here so the write can be gated.
     let cam_fwd = arm_rotation * Vec3::NEG_Z;
-    let pivot = player_pos + Vec3::Y * cam_pivot_height;
+    #[allow(unused_mut)]
+    let mut pivot = player_pos + Vec3::Y * cam_pivot_height;
+    #[cfg(feature = "pfui")]
+    {
+        pivot += shoulder;
+    }
     // Under a scope the eye takes distance 0 whatever the zoom holds (`0x50edb7`-`0x50edc0`).
     let orbit = if dynamics.subject.scoped {
         0.0
@@ -1846,6 +1874,31 @@ pub(super) fn seat_camera(
     if rig.action_cam.eye() != Vec3::ZERO {
         translation += rig.action_cam.eye();
     }
+    // The ClassicAPI layer's dynamic-pitch turn and target focus, after the eye: they turn the
+    // view only (`camera/Follow.cpp`'s `Update_h`).
+    #[cfg(feature = "pfui")]
+    let rotation = {
+        let frame = &dynamics.action_cam;
+        let view_in =
+            rig.action_cam
+                .view_in(frame, dt, rig.target_distance, dynamics.subject.mounted);
+        let solved = rig.action_cam.solved_height();
+        let view_down = -(arm_pitch + bias);
+        match rig.action_cam.view().after_solve(
+            &view_in,
+            view_yaw,
+            view_down,
+            -bias,
+            solved,
+            rig.distance,
+            translation,
+            player_pos,
+            pivot,
+        ) {
+            Some((yaw, down)) => Quat::from_euler(EulerRot::YXZ, yaw, -down, 0.0),
+            None => rotation,
+        }
+    };
     // Written only on a change, so a settled camera does not mark its transform changed every
     // frame; bit equality, so a sub-epsilon drift still lands.
     {
@@ -1865,9 +1918,11 @@ pub(super) fn seat_camera(
         // `follow`: the offset, classified state, input word and `elapsed/dur+delay` (`-1`
         // unarmed); `off` moving while unarmed means something else moved the camera.
         let (elapsed, delay, dur) = rig.follow.probe().unwrap_or((-1.0, -1.0, -1.0));
+        // The view as written, which a layer turn can move off the arm's yaw and pitch.
+        let (view_y, view_p, _) = rotation.to_euler(EulerRot::YXZ);
         eprintln!(
-            "[cam] yaw {:.6} pitch {:.6} dist {:.6} open {:.6} coll {:.6} frac {:.6} \
-             pos [{:.6},{:.6},{:.6}] bits [{:08x},{:08x},{:08x}] \
+            "[cam] yaw {:.6} pitch {:.6} view [{view_y:.6},{view_p:.6}] dist {:.6} open {:.6} \
+             coll {:.6} frac {:.6} pos [{:.6},{:.6},{:.6}] bits [{:08x},{:08x},{:08x}] \
              follow off {:.6} state {:?} word {:06x} arm {:.3}/{:.3}+{:.3}",
             cam.yaw,
             cam.pitch,
@@ -1908,6 +1963,27 @@ pub(super) fn seat_camera(
         dynamics.nearclip,
         SELF_FADE_WINDOW,
     );
+    // The ClassicAPI layer's over-shoulder fade replaces it while over-shoulder is on.
+    #[cfg(feature = "pfui")]
+    {
+        let view_in = rig.action_cam.view_in(
+            &dynamics.action_cam,
+            dt,
+            rig.target_distance,
+            dynamics.subject.mounted,
+        );
+        if let Some(alpha) = crate::pfui::action_cam::ViewState::fade(
+            &view_in,
+            translation,
+            player_pos,
+            dynamics.nearclip,
+            -cam.pitch,
+            SELF_FADE_WINDOW,
+            crate::pfui::action_cam::FADE_HIDDEN,
+        ) {
+            rig.self_fade_alpha = alpha;
+        }
+    }
     // The fade's byte, truncated (`0x50efc0`), sets the own-model flag (`0x482c3a`-`0x482c41`).
     rig.own_model_hidden = (rig.self_fade_alpha * 255.0) as u8 == 0;
 }
