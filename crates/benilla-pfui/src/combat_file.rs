@@ -456,6 +456,499 @@ pub fn stamp(local: [u32; 6], millis: u32, offset_minutes: i32) -> String {
     format!("{mo}/{d}/{y} {h:02}:{mi:02}:{s:02}.{millis:03}{offset}  ")
 }
 
+/// One of Era's world maps (`combatlog/MapChange.cpp`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiMap {
+    pub map: u32,
+    pub zone: u32,
+    pub id: i64,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+/// Era's world maps (`UiMap` and `UiMapAssignment` of 1.15.9): each continent, zone, city and
+/// battleground map with its 1.12 map, zone (0 for the continent) and world box.
+#[allow(clippy::excessive_precision)] // Era's values as its data holds them
+pub const UI_MAPS: [UiMap; 51] = [
+    UiMap {
+        map: 0,
+        zone: 0,
+        id: 1415,
+        min_x: -16000.0,
+        min_y: -19199.900390625,
+        max_x: 7466.6000976562,
+        max_y: 16000.0,
+    }, // Eastern Kingdoms
+    UiMap {
+        map: 0,
+        zone: 1,
+        id: 1426,
+        min_x: -7160.4165039062,
+        min_y: -3122.9165039062,
+        max_x: -3877.0832519531,
+        max_y: 1802.0832519531,
+    }, // Dun Morogh
+    UiMap {
+        map: 0,
+        zone: 3,
+        id: 1418,
+        min_x: -7547.9165039062,
+        min_y: -4566.6665039062,
+        max_x: -5889.5830078125,
+        max_y: -2079.1665039062,
+    }, // Badlands
+    UiMap {
+        map: 0,
+        zone: 4,
+        id: 1419,
+        min_x: -12800.0,
+        min_y: -4591.6665039062,
+        max_x: -10566.666015625,
+        max_y: -1241.6666259766,
+    }, // Blasted Lands
+    UiMap {
+        map: 0,
+        zone: 8,
+        id: 1435,
+        min_x: -11150.0,
+        min_y: -4516.6665039062,
+        max_x: -9620.8330078125,
+        max_y: -2222.9165039062,
+    }, // Swamp of Sorrows
+    UiMap {
+        map: 0,
+        zone: 10,
+        id: 1431,
+        min_x: -11516.666015625,
+        min_y: -1866.6666259766,
+        max_x: -9716.666015625,
+        max_y: 833.33331298828,
+    }, // Duskwood
+    UiMap {
+        map: 0,
+        zone: 11,
+        id: 1437,
+        min_x: -4904.1665039062,
+        min_y: -4525.0,
+        max_x: -2147.9165039062,
+        max_y: -389.58331298828,
+    }, // Wetlands
+    UiMap {
+        map: 0,
+        zone: 12,
+        id: 1429,
+        min_x: -10254.166015625,
+        min_y: -1935.4166259766,
+        max_x: -7939.5830078125,
+        max_y: 1535.4166259766,
+    }, // Elwynn Forest
+    UiMap {
+        map: 0,
+        zone: 28,
+        id: 1422,
+        min_x: 499.99996948242,
+        min_y: -3883.3332519531,
+        max_x: 3366.6665039062,
+        max_y: 416.66665649414,
+    }, // Western Plaguelands
+    UiMap {
+        map: 0,
+        zone: 33,
+        id: 1434,
+        min_x: -15422.916015625,
+        min_y: -4160.4165039062,
+        max_x: -11168.75,
+        max_y: 2220.8332519531,
+    }, // Stranglethorn Vale
+    UiMap {
+        map: 0,
+        zone: 36,
+        id: 1416,
+        min_x: -366.66665649414,
+        min_y: -2016.6666259766,
+        max_x: 1500.0,
+        max_y: 783.33331298828,
+    }, // Alterac Mountains
+    UiMap {
+        map: 0,
+        zone: 38,
+        id: 1432,
+        min_x: -6327.0830078125,
+        min_y: -4752.0830078125,
+        max_x: -4487.5,
+        max_y: -1993.7498779297,
+    }, // Loch Modan
+    UiMap {
+        map: 0,
+        zone: 40,
+        id: 1436,
+        min_x: -11733.333007812,
+        min_y: -483.33331298828,
+        max_x: -9400.0,
+        max_y: 3016.6665039062,
+    }, // Westfall
+    UiMap {
+        map: 0,
+        zone: 41,
+        id: 1430,
+        min_x: -11533.333007812,
+        min_y: -3333.3332519531,
+        max_x: -9866.666015625,
+        max_y: -833.33331298828,
+    }, // Deadwind Pass
+    UiMap {
+        map: 0,
+        zone: 44,
+        id: 1433,
+        min_x: -10022.916015625,
+        min_y: -3741.6665039062,
+        max_x: -8575.0,
+        max_y: -1570.8332519531,
+    }, // Redridge Mountains
+    UiMap {
+        map: 0,
+        zone: 45,
+        id: 1417,
+        min_x: -2533.3332519531,
+        min_y: -4466.6665039062,
+        max_x: -133.33332824707,
+        max_y: -866.66662597656,
+    }, // Arathi Highlands
+    UiMap {
+        map: 0,
+        zone: 46,
+        id: 1428,
+        min_x: -8983.3330078125,
+        min_y: -3195.8332519531,
+        max_x: -7031.2495117188,
+        max_y: -266.66665649414,
+    }, // Burning Steppes
+    UiMap {
+        map: 0,
+        zone: 47,
+        id: 1425,
+        min_x: -1100.0,
+        min_y: -5425.0,
+        max_x: 1466.6666259766,
+        max_y: -1575.0,
+    }, // The Hinterlands
+    UiMap {
+        map: 0,
+        zone: 51,
+        id: 1427,
+        min_x: -7587.4995117188,
+        min_y: -2554.1665039062,
+        max_x: -6100.0,
+        max_y: -322.91665649414,
+    }, // Searing Gorge
+    UiMap {
+        map: 0,
+        zone: 85,
+        id: 1420,
+        min_x: 824.99993896484,
+        min_y: -1485.4166259766,
+        max_x: 3837.4997558594,
+        max_y: 3033.3332519531,
+    }, // Tirisfal Glades
+    UiMap {
+        map: 0,
+        zone: 130,
+        id: 1421,
+        min_x: -1133.3332519531,
+        min_y: -750.0,
+        max_x: 1666.6666259766,
+        max_y: 3449.9997558594,
+    }, // Silverpine Forest
+    UiMap {
+        map: 0,
+        zone: 139,
+        id: 1423,
+        min_x: 1218.75,
+        min_y: -6056.25,
+        max_x: 3799.9997558594,
+        max_y: -2185.4165039062,
+    }, // Eastern Plaguelands
+    UiMap {
+        map: 0,
+        zone: 267,
+        id: 1424,
+        min_x: -1733.3332519531,
+        min_y: -2133.3332519531,
+        max_x: 400.0,
+        max_y: 1066.6666259766,
+    }, // Hillsbrad Foothills
+    UiMap {
+        map: 0,
+        zone: 1497,
+        id: 1458,
+        min_x: 1237.8411865234,
+        min_y: -86.18240356445,
+        max_x: 1877.9453125,
+        max_y: 873.19262695313,
+    }, // Undercity
+    UiMap {
+        map: 0,
+        zone: 1519,
+        id: 1453,
+        min_x: -9175.205078125,
+        min_y: 36.70063018799,
+        max_x: -8278.8505859375,
+        max_y: 1380.9714355469,
+    }, // Stormwind City
+    UiMap {
+        map: 0,
+        zone: 1537,
+        id: 1455,
+        min_x: -5096.845703125,
+        min_y: -1504.2164306641,
+        max_x: -4569.2412109375,
+        max_y: -713.59136962891,
+    }, // Ironforge
+    UiMap {
+        map: 1,
+        zone: 0,
+        id: 1414,
+        min_x: -11733.299804688,
+        min_y: -19733.2109375,
+        max_x: 12799.900390625,
+        max_y: 17066.599609375,
+    }, // Kalimdor
+    UiMap {
+        map: 1,
+        zone: 14,
+        id: 1411,
+        min_x: -1716.6666259766,
+        min_y: -7249.9995117188,
+        max_x: 1808.3332519531,
+        max_y: -1962.4998779297,
+    }, // Durotar
+    UiMap {
+        map: 1,
+        zone: 15,
+        id: 1445,
+        min_x: -5533.3330078125,
+        min_y: -6225.0,
+        max_x: -2033.3332519531,
+        max_y: -974.99993896484,
+    }, // Dustwallow Marsh
+    UiMap {
+        map: 1,
+        zone: 16,
+        id: 1447,
+        min_x: 1960.4166259766,
+        min_y: -8347.916015625,
+        max_x: 5341.6665039062,
+        max_y: -3277.0832519531,
+    }, // Azshara
+    UiMap {
+        map: 1,
+        zone: 17,
+        id: 1413,
+        min_x: -5143.75,
+        min_y: -7510.4165039062,
+        max_x: 1612.4998779297,
+        max_y: 2622.9165039062,
+    }, // The Barrens
+    UiMap {
+        map: 1,
+        zone: 141,
+        id: 1438,
+        min_x: 8437.5,
+        min_y: -1277.0832519531,
+        max_x: 11831.25,
+        max_y: 3814.5832519531,
+    }, // Teldrassil
+    UiMap {
+        map: 1,
+        zone: 148,
+        id: 1439,
+        min_x: 3966.6665039062,
+        min_y: -3608.3332519531,
+        max_x: 8333.3330078125,
+        max_y: 2941.6665039062,
+    }, // Darkshore
+    UiMap {
+        map: 1,
+        zone: 215,
+        id: 1412,
+        min_x: -3697.9165039062,
+        min_y: -3089.5832519531,
+        max_x: -272.91665649414,
+        max_y: 2047.9166259766,
+    }, // Mulgore
+    UiMap {
+        map: 1,
+        zone: 331,
+        id: 1440,
+        min_x: 829.16662597656,
+        min_y: -4066.6665039062,
+        max_x: 4672.9165039062,
+        max_y: 1699.9998779297,
+    }, // Ashenvale
+    UiMap {
+        map: 1,
+        zone: 357,
+        id: 1444,
+        min_x: -6999.9995117188,
+        min_y: -1508.3332519531,
+        max_x: -2366.6665039062,
+        max_y: 5441.6665039062,
+    }, // Feralas
+    UiMap {
+        map: 1,
+        zone: 361,
+        id: 1448,
+        min_x: 3299.9997558594,
+        min_y: -4108.3330078125,
+        max_x: 7133.3330078125,
+        max_y: 1641.6666259766,
+    }, // Felwood
+    UiMap {
+        map: 1,
+        zone: 400,
+        id: 1441,
+        min_x: -6899.9995117188,
+        min_y: -4833.3330078125,
+        max_x: -3966.6665039062,
+        max_y: -433.33331298828,
+    }, // Thousand Needles
+    UiMap {
+        map: 1,
+        zone: 405,
+        id: 1443,
+        min_x: -2545.8332519531,
+        min_y: -262.5,
+        max_x: 452.08331298828,
+        max_y: 4233.3330078125,
+    }, // Desolace
+    UiMap {
+        map: 1,
+        zone: 406,
+        id: 1442,
+        min_x: -339.58331298828,
+        min_y: -1637.4998779297,
+        max_x: 2916.6665039062,
+        max_y: 3245.8332519531,
+    }, // Stonetalon Mountains
+    UiMap {
+        map: 1,
+        zone: 440,
+        id: 1446,
+        min_x: -10475.0,
+        min_y: -7118.7495117188,
+        max_x: -5875.0,
+        max_y: -218.74998474121,
+    }, // Tanaris
+    UiMap {
+        map: 1,
+        zone: 490,
+        id: 1449,
+        min_x: -8433.3330078125,
+        min_y: -3166.6665039062,
+        max_x: -5966.6665039062,
+        max_y: 533.33331298828,
+    }, // Un'Goro Crater
+    UiMap {
+        map: 1,
+        zone: 493,
+        id: 1450,
+        min_x: 6952.0830078125,
+        min_y: -3689.5832519531,
+        max_x: 8491.666015625,
+        max_y: -1381.25,
+    }, // Moonglade
+    UiMap {
+        map: 1,
+        zone: 618,
+        id: 1452,
+        min_x: 3799.9997558594,
+        min_y: -7416.6665039062,
+        max_x: 8533.3330078125,
+        max_y: -316.66665649414,
+    }, // Winterspring
+    UiMap {
+        map: 1,
+        zone: 1377,
+        id: 1451,
+        min_x: -8281.25,
+        min_y: -945.833984375,
+        max_x: -5958.333984375,
+        max_y: 2537.5,
+    }, // Silithus
+    UiMap {
+        map: 1,
+        zone: 1637,
+        id: 1454,
+        min_x: 1338.4605712891,
+        min_y: -5083.2055664062,
+        max_x: 2273.8771972656,
+        max_y: -3680.6010742188,
+    }, // Orgrimmar
+    UiMap {
+        map: 1,
+        zone: 1638,
+        id: 1456,
+        min_x: -1545.8332519531,
+        min_y: -527.08331298828,
+        max_x: -849.99993896484,
+        max_y: 516.66662597656,
+    }, // Thunder Bluff
+    UiMap {
+        map: 1,
+        zone: 1657,
+        id: 1457,
+        min_x: 9532.5869140625,
+        min_y: 1880.0295410156,
+        max_x: 10238.31640625,
+        max_y: 2938.3627929688,
+    }, // Darnassus
+    UiMap {
+        map: 30,
+        zone: 2597,
+        id: 1459,
+        min_x: -1739.5832519531,
+        min_y: -2456.25,
+        max_x: 1085.4166259766,
+        max_y: 1781.2498779297,
+    }, // Alterac Valley
+    UiMap {
+        map: 489,
+        zone: 3277,
+        id: 1460,
+        min_x: 862.49993896484,
+        min_y: 895.83331298828,
+        max_x: 1627.0832519531,
+        max_y: 2041.6666259766,
+    }, // Warsong Gulch
+    UiMap {
+        map: 529,
+        zone: 3358,
+        id: 1461,
+        min_x: 337.5,
+        min_y: 102.08332824707,
+        max_x: 1508.3332519531,
+        max_y: 1858.3332519531,
+    }, // Arathi Basin
+];
+
+/// The world map of a zone on `map`: the zone's own, else the continent's, else none.
+pub fn ui_map(map: u32, zone: u32) -> Option<&'static UiMap> {
+    let find = |zone: u32| UI_MAPS.iter().find(|m| m.map == map && m.zone == zone);
+    find(zone).or_else(|| find(0))
+}
+
+/// `MAP_CHANGE,uiMapID,"name",maxX,minX,maxY,minY`.
+pub fn map_change(m: &UiMap, name: Option<&str>) -> String {
+    let mut line = format!("MAP_CHANGE,{}", m.id);
+    quoted(&mut line, name);
+    for v in [m.max_x, m.min_x, m.max_y, m.min_y] {
+        line.push_str(&format!(",{v:.6}"));
+    }
+    line
+}
+
 /// What the global function `name` answers as text, empty for nothing (`GetRealZoneText`,
 /// `GetRealmName`).
 pub fn global_text(lua: &mlua::Lua, name: &str) -> String {
@@ -635,5 +1128,18 @@ mod tests {
             ",Creature-0-0-1-0-2233-000000002A,0000000000000000,40,71,0,0,0,0,0,-1,0,0,0,\
              6501.26,461.50,0,1.5000,3,12,12,-1,1,"
         ));
+    }
+
+    #[test]
+    fn a_zone_names_its_world_map_and_a_raid_none() {
+        let darkshore = ui_map(1, 148).expect("Darkshore");
+        assert_eq!(darkshore.id, 1439);
+        // A zone with no map of its own takes its continent's.
+        assert_eq!(ui_map(0, 25).map(|m| m.id), Some(1415));
+        assert_eq!(ui_map(409, 2717), None);
+        assert_eq!(
+            map_change(ui_map(1, 1638).unwrap(), Some("Thunder Bluff")),
+            "MAP_CHANGE,1456,\"Thunder Bluff\",-849.999939,-1545.833252,516.666626,-527.083313"
+        );
     }
 }
