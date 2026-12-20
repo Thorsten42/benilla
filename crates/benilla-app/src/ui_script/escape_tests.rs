@@ -562,3 +562,79 @@ fn an_addon_frame_registered_in_uispecialframes_closes_on_escape() {
         .unwrap();
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
+
+/// Turtle's combined options window builds its pages from `GameOptions` (`Options.lua`) and the
+/// game menu opens it in place of ours, so our settings it lacks become rows of its pages, and
+/// Terrain Distance runs to 1277. The table here is a stand-in with Turtle's page names.
+#[test]
+fn turtles_options_window_takes_benillas_settings_as_rows() {
+    let s = UiScript::new().unwrap();
+    s.run(
+        r#"
+        VIDEO, DISPLAY, WORLD_APPEARANCE, MISCELLANEOUS = "Video", "Display", "World", "Misc"
+        INTERFACE, CHAT_LABEL, CONTROLS_LABEL = "Interface", "Chat", "Controls"
+        OptionsFrameCategoryList = CreateFrame("Frame", "OptionsFrameCategoryList")
+        BENILLA_FARCLIP_MAX, BENILLA_FARCLIP_STEP = 1277, 20
+        BENILLA_TOOLTIP_FOG_DISTANCE = "Fog. Applies when you click Apply."
+        GameOptions = {
+            { name = VIDEO },
+            { name = DISPLAY, options = { { name = "RESOLUTION", type = "dropdown" } } },
+            { name = WORLD_APPEARANCE, options = {
+                { name = "FARCLIP", type = "slider", cvar = "farclip", minval = 177,
+                  maxval = 777, step = 60 },
+                { name = "ENVIRONMENT_DETAIL", type = "slider", cvar = "smallCull" },
+                { name = "TEXTURE_DETAIL", type = "slider", cvar = "baseMip" },
+            } },
+            { name = MISCELLANEOUS, options = {} },
+            { name = INTERFACE },
+            { name = CHAT_LABEL, options = {} },
+            { name = CONTROLS_LABEL, options = {} },
+            { name = DISPLAY, options = {} },
+        }
+        function Names(page)
+            local out = {}
+            for _, option in ipairs(GameOptions[page].options) do
+                table.insert(out, option.name)
+            end
+            return table.concat(out, ",")
+        end
+        "#,
+    )
+    .unwrap();
+    load_xml(&s, "GameMenuAdapters.xml");
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+
+    let names = |page: u32| s.eval::<String>(&format!("return Names({page})")).unwrap();
+    assert_eq!(
+        names(3),
+        "FARCLIP,BENILLA_OPTION_FOG_DISTANCE,ENVIRONMENT_DETAIL,\
+         BENILLA_OPTION_ENVIRONMENT_DISTANCE,BENILLA_OPTION_GROUND_COVER_DENSITY,TEXTURE_DETAIL"
+    );
+    assert_eq!(names(2), "RESOLUTION,BENILLA_OPTION_RENDER_SCALE");
+    assert_eq!(names(4), "BENILLA_OPTION_HD_PATCHES");
+    assert_eq!(names(6), "BENILLA_OPTION_DISABLE_SPAM_FILTER");
+    assert_eq!(names(7), "BENILLA_OPTION_AUTO_LOOT");
+    assert_eq!(names(8), "", "the Interface page's Display keeps its rows");
+    assert_eq!(
+        s.eval::<String>("local o = GameOptions[3].options[1] return o.maxval .. ',' .. o.step")
+            .unwrap(),
+        "1277,20"
+    );
+    assert_eq!(
+        s.eval::<String>("return GameOptions[3].options[2].desc")
+            .unwrap(),
+        "Fog.\n\nClassic: 100%",
+        "Turtle's rows write at once, so our window's Apply line goes"
+    );
+
+    assert_eq!(
+        s.eval::<String>("return GameOptions[3].options[2].cvar")
+            .unwrap(),
+        "fogDistance",
+        "its sliders write on release, so ours write their CVar as its own rows do"
+    );
+
+    // Loaded twice (a script rerun), the rows are not added again.
+    load_xml(&s, "GameMenuAdapters.xml");
+    assert_eq!(names(4), "BENILLA_OPTION_HD_PATCHES");
+}
