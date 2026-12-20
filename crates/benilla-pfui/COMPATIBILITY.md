@@ -14,8 +14,9 @@ Deliberately unbuilt features and open hand checks live in the plan's `OPEN.md`.
 - **app / casts** (`crates/benilla-app/src/pfui/casts.rs`): the DLL leaves that cast's end unexplained and so reports it INTERRUPTED (`PollPlayer`); this ends it with its STOP.
 - **app / character_order** (`crates/benilla-app/src/pfui/character_order.rs`): the file lives in `benilla-config/`, one for every account, as the account-wide files here do; the DLL keeps it in the account's `WTF` folder.
 - **app / combat_file** (`crates/benilla-app/src/pfui/combat_file.rs`): the file lives in `benilla-config/Logs/`, as 1.12's log does here, because the install is read-only.
-- **app / combat_file** (`crates/benilla-app/src/pfui/combat_file.rs`): the advanced block (`AdvancedBlock`) is not written yet, so the header always says ADVANCED_LOG_ENABLED,0 and the lines carry no block, whatever advancedCombatLogging holds.
 - **app / combat_file** (`crates/benilla-app/src/pfui/combat_file.rs`): Era writes the header after every loading screen; here after one that changes the map.
+- **app / combat_file** (`crates/benilla-app/src/pfui/combat_file.rs`): the world map (`MapChange::UiMapID`) is not resolved yet, so the block's uiMapID is 0, Era's value for none.
+- **app / combat_file** (`crates/benilla-app/src/pfui/combat_file.rs`): a player's average item level is not computed; 0 stands, which the DLL also writes while an item's record is missing.
 - **app / sources** (`crates/benilla-app/src/pfui/combat_log/sources.rs`): `EvictAbsent` runs here for every unit in view, where the DLL runs it for a unit whose auras a script asks for, because the combat log names casters on units no script asks about.
 - **app / disenchant** (`crates/benilla-app/src/pfui/disenchant.rs`): only the bags are searched. Nampower's `FindPlayerItem` looks at the worn slots first (an ID or name run would cast at worn gear), then the bags, the open bank and the keyring.
 - **app / disenchant** (`crates/benilla-app/src/pfui/disenchant.rs`): a backpack item's line names its link. Nampower passes the inventory slot (24-39) to `GetContainerItemLink(0, …)`, which answers nil, so it prints no line for one.

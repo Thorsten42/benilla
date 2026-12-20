@@ -86,6 +86,7 @@ fn write_log(
     map: Option<Res<benilla_world::world_map::CurrentMap>>,
     units: Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
     spells: Option<Res<crate::ui_action::Spells>>,
+    positions: crate::pfui::unit_position::UnitPositionLive,
     mut log: ResMut<ClassicLog>,
 ) {
     let Some(script) = script else { return };
@@ -114,10 +115,7 @@ fn write_log(
     };
     let map_id = map.as_ref().map_or(0, |m| i64::from(m.0));
     let difficulty = 0;
-    // Deviation: the advanced block (`AdvancedBlock`) is not written yet, so the header always
-    // says ADVANCED_LOG_ENABLED,0 and the lines carry no block, whatever advancedCombatLogging
-    // holds.
-    let advanced = false;
+    let advanced = cvar_on("advancedCombatLogging", false);
     if log.file.is_none() {
         let Some(file) = open_file() else {
             cf_feed(lua, false);
@@ -134,6 +132,8 @@ fn write_log(
         log.zone_change(map_id, &zone, difficulty);
     }
     let realm = call("GetRealmName");
+    // The lines follow the last header's ADVANCED_LOG_ENABLED.
+    let log_advanced = log.advanced;
     let events = cf_feed(lua, true);
     if !events.is_empty() {
         let ClassicLog { templates, .. } = &mut *log;
@@ -170,6 +170,7 @@ fn write_log(
                 .and_then(|(_, store)| store.0.unit_max_power(slot))
                 .map_or(0, i64::from)
         };
+        let facts = |guid: u64| advanced_facts(&units, &positions, guid);
         let mut lines = Vec::with_capacity(events.len());
         {
             let mut cx = cf::Context {
@@ -178,9 +179,12 @@ fn write_log(
                 template: &mut template,
                 aoe: &aoe,
                 max_power: &max_power,
+                advanced: log_advanced.then_some(&facts as &dyn Fn(u64) -> Option<cf::Advanced>),
             };
             for (at, event) in &events {
-                lines.push((*at, cf::pack(event, &mut cx)));
+                for line in cf::pack(event, &mut cx) {
+                    lines.push((*at, line));
+                }
             }
         }
         for (at, line) in lines {
@@ -194,6 +198,55 @@ fn write_log(
             let _ = file.flush();
         }
     }
+}
+
+/// The advanced block's facts for a unit in view (`AdvancedBlock`).
+fn advanced_facts(
+    units: &Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
+    positions: &crate::pfui::unit_position::UnitPositionLive,
+    guid: u64,
+) -> Option<cf::Advanced> {
+    let (_, store) = units.iter().find(|(g, _)| g.0 == guid)?;
+    let fields = &store.0;
+    let (at, _) = positions.in_view(guid)?;
+    let player = cf::kind(guid) == Kind::Player;
+    let owner = [
+        fields.unit_charmed_by(),
+        fields.unit_created_by(),
+        fields.unit_summoned_by(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|&g| g != 0)
+    .unwrap_or(0);
+    let slot = fields.unit_power_type();
+    let power = (player && slot < 5).then(|| {
+        (
+            if slot == 4 { 27 } else { i64::from(slot) },
+            i64::from(fields.unit_power(slot).unwrap_or(0)),
+            i64::from(fields.unit_max_power(slot).unwrap_or(0)),
+        )
+    });
+    Some(cf::Advanced {
+        owner,
+        player,
+        health: fields.unit_health().unwrap_or(0),
+        max_health: fields.unit_max_health().unwrap_or(0),
+        power,
+        x: at[0],
+        y: at[1],
+        // Deviation: the world map (`MapChange::UiMapID`) is not resolved yet, so the block's
+        // uiMapID is 0, Era's value for none.
+        ui_map: 0,
+        facing: positions.facing(guid).unwrap_or(0.0),
+        // Deviation: a player's average item level is not computed; 0 stands, which the DLL also
+        // writes while an item's record is missing.
+        level: if player {
+            0
+        } else {
+            i64::from(fields.unit_level().unwrap_or(0))
+        },
+    })
 }
 
 /// Era's `AOE` tag: a damage effect with a radius that aims at no single unit.
