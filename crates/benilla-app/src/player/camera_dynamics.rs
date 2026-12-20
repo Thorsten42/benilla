@@ -133,7 +133,16 @@ pub(super) struct DynamicsInput {
     /// The liquid surface over our own feet (Bevy Y), cached by the last movement tick. Unused
     /// under far sight: the reference reads the watched unit's liquid (`0x511ad0`), absent here.
     pub(super) surface_y: Option<f32>,
+    /// The ClassicAPI layer's ActionCam inputs from our body.
+    #[cfg(feature = "pfui")]
+    pub(super) action_cam: crate::pfui::action_cam::Frame,
 }
+
+/// The ClassicAPI layer's ActionCam feed, as the controller reads it.
+#[cfg(feature = "pfui")]
+pub(super) type ActionCamFeed<'w> = Option<Res<'w, crate::pfui::action_cam::Feed>>;
+#[cfg(not(feature = "pfui"))]
+pub(super) type ActionCamFeed<'w> = ();
 
 /// The followed unit's side of the gates. The movement word is last frame's, as the reference's
 /// input handler reads it (`0x50fee0`'s caller `0x514446` runs before the mover lookup).
@@ -221,7 +230,7 @@ impl SmartPivot {
             let mut bias = self.bias() + d_pitch;
             // One-sided: only while looking up, and only toward the pitch limit.
             if pitch > 0.0 {
-                bias = bias.min(super::camera::CAM_PITCH_LIMIT - pitch);
+                bias = bias.min(super::camera::pitch_bounds().1 - pitch);
             }
             self.bias.snap(bias);
             if bias >= 0.0 && pitch > 0.0 {
@@ -510,6 +519,14 @@ pub(super) struct HeadBob {
     /// The disarm's snapshot (`[cam+0x240..0x248]`) and ramp duration (`[cam+0x23c]`).
     ramp_from: Vec3,
     ramp_duration: f32,
+}
+
+impl HeadBob {
+    /// The session bit `[cam+0x90] & 0x200`, the ClassicAPI layer's "moving".
+    #[cfg(feature = "pfui")]
+    pub(super) fn armed(&self) -> bool {
+        self.armed
+    }
 }
 
 impl Default for HeadBob {
