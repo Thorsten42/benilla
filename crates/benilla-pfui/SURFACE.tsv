@@ -1995,8 +1995,8 @@ cvar	autoUnshift	spell/AutoPrepare.cpp	built
 cvar	backpackAutosortDisabled	container/SortBags.cpp	built
 cvar	bankAutosortDisabled	container/SortBags.cpp	built
 cvar	breakUpLargeNumbers	localization/Numbers.cpp	built
-cvar	cameraIndirectOffset	camera/Settings.cpp	E4:stored
-cvar	cameraIndirectVisibility	camera/Settings.cpp	E4:stored
+cvar	cameraIndirectOffset	camera/Settings.cpp	built
+cvar	cameraIndirectVisibility	camera/Settings.cpp	built
 cvar	cameraZSmooth	camera/Settings.cpp	built
 cvar	classicCombatLogging	combatlog/File.cpp	E5:stored
 cvar	combatLogRetentionTime	combatlog/History.cpp	E5:stored

@@ -1854,7 +1854,37 @@ pub(super) fn seat_camera(
     // The solver's clip verdict (`0x50e570`'s `0x30000`, OR'd into `[cam+0x90]` by the driver):
     // [`SmartPivot`]'s sixth conjunct, so an unobstructed camera never pivots.
     rig.clipped = hit.is_some();
-    let open = hit.unwrap_or(boom_len);
+    #[allow(unused_mut)]
+    let mut open = hit.unwrap_or(boom_len);
+    // The ClassicAPI layer's further camera sweeps, 3.80.2's steps after its boom
+    // (`camera/Collision.cpp`), with the same sweep as the boom.
+    #[cfg(feature = "pfui")]
+    let sweep = |from: Vec3, movement: Vec3| {
+        collide.cast_camera(from, movement, dynamics.options.water_collision)
+    };
+    // `cameraIndirectVisibility`: after a boom hit, probes around the subject may find the
+    // camera a way round the obstacle, which keeps the live distance and clears the clip bit.
+    #[cfg(feature = "pfui")]
+    if hit.is_some() {
+        let around = crate::pfui::action_cam::Around {
+            feet: player_pos,
+            height: cam_pivot_height,
+            eye: seat,
+            left: arm_rotation * Vec3::NEG_X,
+            up: arm_rotation * Vec3::Y,
+            live: orbit,
+            solved: orbit * open / boom_len,
+        };
+        // Deviation: the DLL takes the probe's own eye distance (the live one with the shoulder
+        // in it) as the solved distance; here the eye stays at the live seat, as the boom is
+        // swept from the head and not the pivot.
+        if crate::pfui::action_cam::indirect_visibility(&dynamics.action_cam, &sweep, &around)
+            .is_some()
+        {
+            open = boom_len;
+            rig.clipped = false;
+        }
+    }
     // Snap in when geometry intrudes; ease back out once it clears.
     rig.collision_distance = if open < rig.collision_distance {
         open
@@ -1869,10 +1899,14 @@ pub(super) fn seat_camera(
     // (`0x50eb0f`) and applies the pair once (`0x50de00`). Zero when nothing bobs.
     #[allow(unused_mut)]
     let mut translation = seated + rig.head_bob.offset();
-    // The ClassicAPI layer's head movement joins the eye offset with the bob.
+    // The ClassicAPI layer's eye offset: the part of the over-shoulder offset the boom took away
+    // and head movement's offset, swept sideways from the eye (3.80.2's step 5).
     #[cfg(feature = "pfui")]
-    if rig.action_cam.eye() != Vec3::ZERO {
-        translation += rig.action_cam.eye();
+    {
+        let offset = shoulder * (1.0 - frac) + rig.action_cam.eye();
+        if offset != Vec3::ZERO {
+            translation += crate::pfui::action_cam::sweep_eye_offset(&sweep, seated, offset);
+        }
     }
     // The ClassicAPI layer's dynamic-pitch turn and target focus, after the eye: they turn the
     // view only (`camera/Follow.cpp`'s `Update_h`).
