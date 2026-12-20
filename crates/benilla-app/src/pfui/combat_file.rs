@@ -38,6 +38,9 @@ struct ClassicLog {
     /// line so a unit's string stays the same after it leaves view.
     templates: HashMap<u64, u32>,
     flushed: Option<Instant>,
+    /// The world map the file named last, and whether a header asks for it again.
+    ui_map: Option<i64>,
+    map_due: bool,
 }
 
 impl ClassicLog {
@@ -61,6 +64,7 @@ impl ClassicLog {
     fn header(&mut self, advanced: bool, map: i64, zone: &str, difficulty: i64) {
         self.advanced = advanced;
         self.templates.clear();
+        self.map_due = true;
         let now = SystemTime::now();
         self.emit(now, &cf::header(advanced, BUILD));
         self.zone_change(map, zone, difficulty);
@@ -87,6 +91,9 @@ fn write_log(
     units: Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
     spells: Option<Res<crate::ui_action::Spells>>,
     positions: crate::pfui::unit_position::UnitPositionLive,
+    committed: Option<Res<crate::area::CommittedZone>>,
+    areas: Option<Res<crate::area::AreaTableRes>>,
+    maps: Option<Res<benilla_assets::MapCatalogRes>>,
     mut log: ResMut<ClassicLog>,
 ) {
     let Some(script) = script else { return };
@@ -131,6 +138,32 @@ fn write_log(
     } else if zone != log.zone {
         log.zone_change(map_id, &zone, difficulty);
     }
+    // `MAP_CHANGE` (`combatlog/MapChange.cpp`): the player's zone on its AreaTable row's map
+    // names Era's world map, written when it changes or a header asks for it.
+    let ui = committed.as_ref().and_then(|z| z.0).and_then(|zone| {
+        let zone = zone & 0xFFFF;
+        let map = areas.as_ref()?.0.get(zone)?.map_id;
+        cf::ui_map(map, zone)
+    });
+    let ui_id = ui.map(|m| m.id);
+    if log.map_due || ui_id != log.ui_map {
+        if let Some(m) = ui {
+            let name = if m.zone != 0 {
+                areas
+                    .as_ref()
+                    .and_then(|a| a.0.name(m.zone))
+                    .map(str::to_string)
+            } else {
+                maps.as_ref()
+                    .and_then(|c| c.0.name(m.map))
+                    .map(str::to_string)
+            };
+            let line = cf::map_change(m, name.as_deref());
+            log.emit(SystemTime::now(), &line);
+        }
+        log.ui_map = ui_id;
+        log.map_due = false;
+    }
     let realm = call("GetRealmName");
     // The lines follow the last header's ADVANCED_LOG_ENABLED.
     let log_advanced = log.advanced;
@@ -170,7 +203,7 @@ fn write_log(
                 .and_then(|(_, store)| store.0.unit_max_power(slot))
                 .map_or(0, i64::from)
         };
-        let facts = |guid: u64| advanced_facts(&units, &positions, guid);
+        let facts = |guid: u64| advanced_facts(&units, &positions, ui_id.unwrap_or(0), guid);
         let mut lines = Vec::with_capacity(events.len());
         {
             let mut cx = cf::Context {
@@ -204,6 +237,7 @@ fn write_log(
 fn advanced_facts(
     units: &Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
     positions: &crate::pfui::unit_position::UnitPositionLive,
+    ui_map: i64,
     guid: u64,
 ) -> Option<cf::Advanced> {
     let (_, store) = units.iter().find(|(g, _)| g.0 == guid)?;
@@ -235,9 +269,8 @@ fn advanced_facts(
         power,
         x: at[0],
         y: at[1],
-        // Deviation: the world map (`MapChange::UiMapID`) is not resolved yet, so the block's
-        // uiMapID is 0, Era's value for none.
-        ui_map: 0,
+        // The player's world map, as 3.80.2's line writer reads it for every unit.
+        ui_map,
         facing: positions.facing(guid).unwrap_or(0.0),
         // Deviation: a player's average item level is not computed; 0 stands, which the DLL also
         // writes while an item's record is missing.
