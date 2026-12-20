@@ -1,0 +1,288 @@
+//! The Classic combat log file, `Logs/WoWCombatLog-<MMDDYY_HHMMSS>.txt`, written beside 1.12's
+//! `WoWCombatLog.txt` while `LoggingCombat` is on and `classicCombatLogging` is 1: a new file each
+//! time logging turns on, named for the local time it started; the header line and a
+//! `ZONE_CHANGE` at its start, again on a new map or a changed `advancedCombatLogging`, and a
+//! `ZONE_CHANGE` for a new zone entered without a loading screen; then a line for each event the
+//! combat log records ([`benilla_pfui::combat_file::pack`]), stamped as Era stamps it, the buffer
+//! flushed once a second.
+//!
+//! Follows ClassicAPI's `combatlog/File.cpp` and `combatlog/LogFile.cpp`.
+//!
+//! Deviation: the file lives in `benilla-config/Logs/`, as 1.12's log does here, because the
+//! install is read-only.
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::time::{Duration, Instant, SystemTime};
+
+use benilla_pfui::combat_file::{self as cf, Kind};
+use benilla_ui::script::UiScript;
+use bevy::prelude::*;
+
+pub(super) fn register(app: &mut App) {
+    app.init_resource::<ClassicLog>()
+        .add_systems(Last, write_log);
+}
+
+const FLUSH: Duration = Duration::from_secs(1);
+
+#[derive(Resource, Default)]
+struct ClassicLog {
+    file: Option<std::io::BufWriter<std::fs::File>>,
+    /// `ADVANCED_LOG_ENABLED` of the last header.
+    advanced: bool,
+    /// The map and zone the last `ZONE_CHANGE` named.
+    map: Option<i64>,
+    zone: String,
+    /// The template id in each GUID string written since the last header, kept from the first
+    /// line so a unit's string stays the same after it leaves view.
+    templates: HashMap<u64, u32>,
+    flushed: Option<Instant>,
+}
+
+impl ClassicLog {
+    fn emit(&mut self, at: SystemTime, body: &str) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        if write!(file, "{}{body}\r\n", era_stamp(at)).is_err() {
+            self.file = None;
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(mut file) = self.file.take() {
+            let _ = file.flush();
+        }
+        self.map = None;
+    }
+
+    /// The header, then the `ZONE_CHANGE` that follows each one.
+    fn header(&mut self, advanced: bool, map: i64, zone: &str, difficulty: i64) {
+        self.advanced = advanced;
+        self.templates.clear();
+        let now = SystemTime::now();
+        self.emit(now, &cf::header(advanced, BUILD));
+        self.zone_change(map, zone, difficulty);
+    }
+
+    fn zone_change(&mut self, map: i64, zone: &str, difficulty: i64) {
+        self.map = Some(map);
+        self.zone = zone.to_string();
+        self.emit(SystemTime::now(), &cf::zone_change(map, zone, difficulty));
+    }
+}
+
+/// The client's `GetBuildInfo` version.
+const BUILD: &str = "1.12.1";
+
+/// Era's `UNKNOWN AREA`, for an empty zone text.
+const UNKNOWN_AREA: &str = "UNKNOWN AREA";
+
+#[allow(clippy::too_many_arguments)]
+fn write_log(
+    script: Option<NonSend<UiScript>>,
+    logs: Option<Res<crate::ui_chat::logging::ChatLogFiles>>,
+    map: Option<Res<benilla_world::world_map::CurrentMap>>,
+    units: Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
+    spells: Option<Res<crate::ui_action::Spells>>,
+    mut log: ResMut<ClassicLog>,
+) {
+    let Some(script) = script else { return };
+    let lua = script.lua();
+    let cvar_on = |name: &str, default: bool| {
+        script
+            .cvar(name)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .map_or(default, |v| v != 0.0)
+    };
+    let logging =
+        logs.as_ref().is_some_and(|l| l.combat_on()) && cvar_on("classicCombatLogging", true);
+    if !logging {
+        cf_feed(lua, false);
+        log.close();
+        return;
+    }
+    let call = |name: &str| cf::global_text(lua, name);
+    let zone = {
+        let z = call("GetRealZoneText");
+        if z.is_empty() {
+            UNKNOWN_AREA.to_string()
+        } else {
+            z
+        }
+    };
+    let map_id = map.as_ref().map_or(0, |m| i64::from(m.0));
+    let difficulty = 0;
+    // Deviation: the advanced block (`AdvancedBlock`) is not written yet, so the header always
+    // says ADVANCED_LOG_ENABLED,0 and the lines carry no block, whatever advancedCombatLogging
+    // holds.
+    let advanced = false;
+    if log.file.is_none() {
+        let Some(file) = open_file() else {
+            cf_feed(lua, false);
+            return;
+        };
+        log.file = Some(file);
+        log.flushed = Some(Instant::now());
+        log.header(advanced, map_id, &zone, difficulty);
+    } else if log.map != Some(map_id) || log.advanced != advanced {
+        // Deviation: Era writes the header after every loading screen; here after one that
+        // changes the map.
+        log.header(advanced, map_id, &zone, difficulty);
+    } else if zone != log.zone {
+        log.zone_change(map_id, &zone, difficulty);
+    }
+    let realm = call("GetRealmName");
+    let events = cf_feed(lua, true);
+    if !events.is_empty() {
+        let ClassicLog { templates, .. } = &mut *log;
+        let mut template = |guid: u64, kind: Kind| -> u32 {
+            if let Some(id) = templates.get(&guid) {
+                return *id;
+            }
+            let live = units
+                .iter()
+                .find(|(g, _)| g.0 == guid)
+                .and_then(|(_, store)| store.0.object_entry())
+                .filter(|&e| e != 0);
+            let id = match (live, kind) {
+                (Some(e), _) => e,
+                (None, Kind::Pet) => 0,
+                (None, _) => cf::packed_template(guid),
+            };
+            if id != 0 {
+                templates.insert(guid, id);
+            }
+            id
+        };
+        let aoe = |id: u32| {
+            spells
+                .as_ref()
+                .and_then(|s| s.catalog.get(id))
+                .is_some_and(aoe_tag)
+        };
+        let max_power = |guid: u64, power: i64| -> i64 {
+            let Some(slot) = slot_of(power) else { return 0 };
+            units
+                .iter()
+                .find(|(g, _)| g.0 == guid)
+                .and_then(|(_, store)| store.0.unit_max_power(slot))
+                .map_or(0, i64::from)
+        };
+        let mut lines = Vec::with_capacity(events.len());
+        {
+            let mut cx = cf::Context {
+                map: map_id,
+                realm: &realm,
+                template: &mut template,
+                aoe: &aoe,
+                max_power: &max_power,
+            };
+            for (at, event) in &events {
+                lines.push((*at, cf::pack(event, &mut cx)));
+            }
+        }
+        for (at, line) in lines {
+            log.emit(at, &line);
+        }
+    }
+    let now = Instant::now();
+    if log.flushed.is_none_or(|t| now.duration_since(t) >= FLUSH) {
+        log.flushed = Some(now);
+        if let Some(file) = log.file.as_mut() {
+            let _ = file.flush();
+        }
+    }
+}
+
+/// Era's `AOE` tag: a damage effect with a radius that aims at no single unit.
+fn aoe_tag(spell: &benilla_formats::SpellDisplay) -> bool {
+    /// The implicit targets that name one unit (`kSingleUnitTargets`).
+    const SINGLE: [u32; 8] = [5, 6, 21, 25, 27, 35, 45, 57];
+    (0..3).any(|i| {
+        spell.effects[i] != 0
+            && spell.effect_radius_index[i] != 0
+            && !SINGLE.contains(&spell.effect_implicit_target_a[i])
+    })
+}
+
+/// The 1.12 power slot of an `Enum.PowerType`: mana, rage, focus, energy, happiness (27).
+fn slot_of(power: i64) -> Option<u8> {
+    match power {
+        0..=3 => Some(power as u8),
+        27 => Some(4),
+        _ => None,
+    }
+}
+
+/// Open the feed while `open` and take what it holds.
+fn cf_feed(
+    lua: &benilla_pfui::Lua,
+    open: bool,
+) -> Vec<(SystemTime, benilla_pfui::combat_log::Event)> {
+    benilla_pfui::combat_log::take_file_feed(lua, open)
+}
+
+/// A new file named for the local time now, in the logs folder.
+fn open_file() -> Option<std::io::BufWriter<std::fs::File>> {
+    let dir = crate::local_state::logs_dir()?;
+    let (c, _, _) = local_now(SystemTime::now());
+    let name = format!(
+        "WoWCombatLog-{:02}{:02}{:02}_{:02}{:02}{:02}.txt",
+        c[1],
+        c[2],
+        c[0] % 100,
+        c[3],
+        c[4],
+        c[5]
+    );
+    let path = dir.join(name);
+    let file = std::fs::create_dir_all(&dir)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+        })
+        .map_err(|e| warn!("combat log: cannot open {}: {e}", path.display()))
+        .ok()?;
+    info!("combat log: Classic log at {}", path.display());
+    Some(std::io::BufWriter::with_capacity(0x10000, file))
+}
+
+/// `[year, month, day, hour, minute, second]` of `at` in the system's zone, its milliseconds and
+/// the zone's offset from UTC in minutes.
+fn local_now(at: SystemTime) -> ([u32; 6], u32, i32) {
+    let since = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = since.as_secs() as i64;
+    let (c, _) = benilla_ui::civil::local(secs);
+    let local_secs = days_from_civil(c.year, c.month, c.day) * 86_400
+        + i64::from(c.hour) * 3600
+        + i64::from(c.min) * 60
+        + i64::from(c.sec);
+    let offset = ((local_secs - secs) / 60) as i32;
+    (
+        [c.year as u32, c.month, c.day, c.hour, c.min, c.sec],
+        since.subsec_millis(),
+        offset,
+    )
+}
+
+/// Days since the epoch of a civil date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = i64::from(if m > 2 { m - 3 } else { m + 9 });
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn era_stamp(at: SystemTime) -> String {
+    let (c, millis, offset) = local_now(at);
+    cf::stamp(c, millis, offset)
+}

@@ -14,6 +14,7 @@ mod catalogs;
 pub(crate) mod character_order;
 pub(crate) mod clamp;
 pub(crate) mod clicks;
+mod combat_file;
 mod combat_log;
 mod data_loads;
 #[cfg(feature = "nampower")]
@@ -267,6 +268,7 @@ impl Plugin for PfuiPlugin {
         switches::register(app);
         action_cam::register(app);
         input::register(app);
+        combat_file::register(app);
         combat_log::register(app);
         resurrect::register(app);
         lockout::register(app);
