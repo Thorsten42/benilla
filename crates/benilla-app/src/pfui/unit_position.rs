@@ -74,7 +74,7 @@ impl UnitPositionLive<'_, '_> {
         Some(([f32::from(x), f32::from(y), 0.0], map))
     }
 
-    fn in_view(&self, guid: u64) -> Option<([f32; 3], Option<u32>)> {
+    pub(crate) fn in_view(&self, guid: u64) -> Option<([f32; 3], Option<u32>)> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;
         if !self.stores.get(entity).is_ok_and(|s| s.is_unit()) {
             return None;
@@ -97,7 +97,7 @@ impl UnitPositionLive<'_, '_> {
 impl UnitPositionLive<'_, '_> {
     /// A held unit's facing: ours while we move it, the relayed one, else where it stands turned
     /// (as the far-sight camera's unit slot reads it), in `[0, 2π)`.
-    fn facing(&self, guid: u64) -> Option<f32> {
+    pub(crate) fn facing(&self, guid: u64) -> Option<f32> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;
         if !self.stores.get(entity).is_ok_and(|s| s.is_unit()) {
             return None;
