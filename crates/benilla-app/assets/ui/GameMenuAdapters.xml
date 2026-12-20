@@ -145,4 +145,145 @@
             end
         end
     ]]></Script>
+
+    <Script><![CDATA[
+        -- tortoise: Turtle's combined options window builds each page from the global table
+        -- `GameOptions` (`Options.lua`) when the page opens, and the game menu opens it in place
+        -- of ours. benilla's settings that window lacks become rows of its own pages, so the one
+        -- window serves both; the stock FrameXML has no such table and keeps our window.
+        if ( GameOptions and OptionsFrameCategoryList and not BENILLA_TURTLE_OPTIONS_ADDED ) then
+            BENILLA_TURTLE_OPTIONS_ADDED = 1
+
+            -- Its rows name their label by global (`_G[option.name]`), its search too.
+            BENILLA_OPTION_FOG_DISTANCE = "Fog Distance"
+            BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
+            BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
+            BENILLA_OPTION_RENDER_SCALE = "Render Scale"
+            BENILLA_OPTION_HD_PATCHES = "HD Patches"
+            BENILLA_OPTION_AUTO_LOOT = "Auto Loot"
+            BENILLA_OPTION_DISABLE_SPAM_FILTER = "Disable Spam Filter"
+
+            -- Its rows write at once and Cancel reverts, so our window's Apply line goes; the
+            -- original game's value closes each tooltip.
+            local function Desc(text, classic)
+                text = string.gsub(text or "", "%s*Applies when you click Apply%.", "")
+                if ( classic ) then
+                    text = text .. "\n\nClassic: " .. classic
+                end
+                return text
+            end
+
+            -- Its sliders write on release (`OnMouseUp`), as our window writes these.
+            local function Slider(name, cvar, desc, minval, maxval, step, classic, labels)
+                return {
+                    name = name, desc = Desc(desc, classic), type = "slider", cvar = cvar,
+                    minval = minval, maxval = maxval, step = step, benillaLabels = labels,
+                }
+            end
+
+            -- A page by name; `section` picks between the two Display pages by their header.
+            local function Page(name, section)
+                local inSection = not section
+                for _, category in ipairs(GameOptions) do
+                    if ( not category.options ) then
+                        inSection = not section or category.name == section
+                    elseif ( inSection and category.name == name ) then
+                        return category
+                    end
+                end
+            end
+
+            local function Insert(page, afterCvar, option)
+                if ( not page ) then
+                    return
+                end
+                local at = table.getn(page.options) + 1
+                for i, existing in ipairs(page.options) do
+                    if ( afterCvar and existing.cvar == afterCvar ) then
+                        at = i + 1
+                    end
+                end
+                table.insert(page.options, at, option)
+            end
+
+            local world = Page(WORLD_APPEARANCE)
+            if ( world ) then
+                -- Terrain Distance runs on to the 3.3.5 client's 1277, on our window's step,
+                -- which keeps 1.12's stops (177 + n * 60).
+                for _, option in ipairs(world.options) do
+                    if ( option.cvar == "farclip" ) then
+                        option.maxval = math.max(option.maxval or 0, BENILLA_FARCLIP_MAX)
+                        option.step = BENILLA_FARCLIP_STEP
+                        option.desc = Desc(option.desc, "777, the original game's farthest")
+                    end
+                end
+            end
+            local classicToMore = { "Classic", "400%" }
+            Insert(world, "farclip", Slider("BENILLA_OPTION_FOG_DISTANCE", "fogDistance",
+                BENILLA_TOOLTIP_FOG_DISTANCE, 1, 4, 0.25, "100%", classicToMore))
+            Insert(world, "smallCull", Slider("BENILLA_OPTION_ENVIRONMENT_DISTANCE",
+                "environmentDistance", BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE, 1, 4, 0.25, "100%",
+                classicToMore))
+            Insert(world, "environmentDistance", Slider("BENILLA_OPTION_GROUND_COVER_DENSITY",
+                "groundCoverDensity", BENILLA_TOOLTIP_GROUND_COVER_DENSITY, 1, 4, 0.25, "100%",
+                classicToMore))
+
+            Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
+                "renderScale", BENILLA_TOOLTIP_RENDER_SCALE, 0.5, 2, 0.05, "100%",
+                { "50%", "200%" }))
+
+            -- The setting is read before the first archive opens, so a change offers the
+            -- restart, and a change undone withdraws the offer.
+            BENILLA_HD_PATCHES_AT_LOAD = GetCVar("hdPatches")
+            function BenillaTurtleOption_HdPatchesChanged(value)
+                if ( tostring(value) ~= BENILLA_HD_PATCHES_AT_LOAD ) then
+                    StaticPopup_Show("BENILLA_CONFIRM_RESTART_HD_PATCHES")
+                else
+                    StaticPopup_Hide("BENILLA_CONFIRM_RESTART_HD_PATCHES")
+                end
+            end
+            Insert(Page(MISCELLANEOUS, VIDEO), nil, {
+                name = "BENILLA_OPTION_HD_PATCHES", desc = Desc(BENILLA_TOOLTIP_HD_PATCHES),
+                type = "checkbutton", cvar = "hdPatches",
+                func = "BenillaTurtleOption_HdPatchesChanged",
+            })
+
+            Insert(Page(CONTROLS_LABEL), nil, {
+                name = "BENILLA_OPTION_AUTO_LOOT",
+                desc = "Takes everything when you loot, without opening the loot window. "
+                    .. "Hold Shift while looting for the opposite.",
+                type = "checkbutton", cvar = "autoLootDefault",
+            })
+            Insert(Page(CHAT_LABEL), nil, {
+                name = "BENILLA_OPTION_DISABLE_SPAM_FILTER",
+                desc = OPTION_TOOLTIP_DISABLE_SPAM_FILTER,
+                type = "checkbutton", cvar = "spamFilter", inverted = 1,
+            })
+
+            -- Its sliders read Low and High, or their bounds as numbers; ours name the
+            -- original game's value. The pages are laid out by these three, by global name.
+            local function Relabel()
+                if ( not OptionsFrameContentScrollFrameChild ) then
+                    return
+                end
+                for _, frame in ipairs({ OptionsFrameContentScrollFrameChild:GetChildren() }) do
+                    local option = frame.option
+                    if ( option and option.benillaLabels and frame.minval and frame:IsShown() ) then
+                        frame.minval:SetText(option.benillaLabels[1])
+                        frame.maxval:SetText(option.benillaLabels[2])
+                    end
+                end
+            end
+            for _, name in ipairs({ "OptionsFrame_OnShow", "OptionsListButton_OnClick",
+                    "OptionsFrame_SetDefaults" }) do
+                local ref = getglobal(name)
+                if ( ref ) then
+                    setglobal(name, function(a1, a2)
+                        ref(a1, a2)
+                        Relabel()
+                    end)
+                end
+            end
+        end
+    ]]></Script>
 </Ui>
