@@ -26,7 +26,9 @@ use benilla_world::view::WorldCamera;
 
 use crate::creature_anim::wrap_pi;
 
-use super::camera::{bound_smooth_time, CameraControl, FlyCam, FollowConfig, CAM_PITCH_LIMIT};
+#[cfg(test)]
+use super::camera::CAM_PITCH_LIMIT;
+use super::camera::{bound_smooth_time, clamp_pitch, CameraControl, FlyCam, FollowConfig};
 use super::camera_channel::{Arm, Armed, SmoothChannel};
 use super::camera_dynamics::CameraOptions;
 use super::camera_saved::{pitch_from_file, pitch_to_file};
@@ -334,8 +336,7 @@ impl ViewBlend {
             return false;
         }
         let (_, target) = self.pitch.probe();
-        self.pitch
-            .retarget((target + step).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT));
+        self.pitch.retarget(clamp_pitch(target + step));
         true
     }
 
@@ -346,7 +347,7 @@ impl ViewBlend {
             return live;
         }
         let (channel, target) = self.pitch.probe();
-        (target + live - channel).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT)
+        clamp_pitch(target + live - channel)
     }
 
     /// A pitch flight, for a test of what ends it.
@@ -371,7 +372,7 @@ pub(super) fn step_pitch(rig: &mut CameraControl, cam: &mut FlyCam, dt: f32) {
     }
     let before = channel.live();
     let after = channel.advance(dt);
-    cam.pitch = (cam.pitch + after - before).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+    cam.pitch = clamp_pitch(cam.pitch + after - before);
 }
 
 /// The camera-view verbs inside their calls ([`benilla_ui::script::ScriptCall::CameraView`]):
@@ -515,7 +516,7 @@ fn set_view(
     rig.view_blend.stop();
     rig.follow.cancel();
     rig.smart_pivot.stop();
-    let pitch = pose.pitch.clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+    let pitch = clamp_pitch(pose.pitch);
     match style {
         STYLE_TIMED => {
             // One arm per channel, delay 0 and factor 1 (`0x513189`-`0x5131cc`), then every armed
@@ -1200,6 +1201,8 @@ mod tests {
                         },
                         nearclip: 0.2,
                         surface_y: None,
+                        #[cfg(feature = "pfui")]
+                        action_cam: Default::default(),
                     };
                     seat_camera(
                         dt,

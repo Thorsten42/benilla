@@ -481,7 +481,11 @@ fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> 
     let verdict = {
         let cvars = &model.cvars;
         let slot = cvars.get(key)?;
-        slot.check.map(|check| {
+        #[cfg(feature = "pfui")]
+        let check = slot.check.or_else(|| model.cvar_checks.get(key).copied());
+        #[cfg(not(feature = "pfui"))]
+        let check = slot.check;
+        check.map(|check| {
             check(&value, &slot.value, &|name| {
                 cvars
                     .get(&name.to_ascii_lowercase())
@@ -729,6 +733,15 @@ pub fn cvar_read_only(lua: &Lua, name: &str) -> Option<bool> {
         .cvars
         .contains_key(&key)
         .then(|| model.cvars_read_only.contains(&key))
+}
+
+/// Give the extension CVar `name` a change callback that may refuse a write, as ClassicAPI
+/// registers its camera settings with a validator (`camera/Settings.cpp`).
+#[cfg(feature = "pfui")]
+pub fn check_extension_cvar(lua: &Lua, name: &str, check: CvarCheck) {
+    if let Some(mut model) = lua.app_data_mut::<Model>() {
+        model.cvar_checks.insert(name.to_ascii_lowercase(), check);
+    }
 }
 
 /// Give the extension CVar `name` ClassicAPI's integer clamp callback (`voicechat/Tts.cpp`'s
