@@ -136,6 +136,47 @@ pub(crate) fn open_map(world: &mut World, flightmaster: u64, nearest_node: u32, 
     if let Some(mut lane) = world.get_resource_mut::<TaxiLane>() {
         lane.push(TaxiEvent::Opened);
     }
+    // ClassicAPI's step after the open's tutorial (`spell/AutoPrepare.cpp`,
+    // `TaxiMapOpenedTutorial`): with more than one node, stand, dismount and leave the form, each
+    // under its switch.
+    #[cfg(feature = "pfui")]
+    if world.resource::<TaxiRouteCache>().slots.len() > 1 {
+        let _ = world.run_system_cached(prepare_flight);
+    }
+}
+
+/// 4.3.4's stand, dismount and form cancel at a flight master's map (`TaxiMapOpenedTutorial`):
+/// `autoStand`, `autoDismount`, `autoUnshift`. A stance is no shapeshift (`IsShapeShifted`).
+#[cfg(feature = "pfui")]
+fn prepare_flight(
+    switches: Option<Res<crate::pfui::switches::LayerSwitches>>,
+    me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    spells: Option<Res<crate::ui_action::Spells>>,
+    net: Res<crate::net::NetCommands>,
+    mut stand: MessageWriter<crate::player::StandStateRequest>,
+) {
+    let (Some(sw), Ok(me)) = (switches.as_deref(), me.single()) else {
+        return;
+    };
+    if sw.auto_stands(&me.0) {
+        crate::player::stand_up_for_attack(
+            crate::player::stand_up_refused(&me.0),
+            &net,
+            &mut stand,
+        );
+    }
+    if sw.auto_dismounts(&me.0) {
+        crate::pfui::switches::dismount(&me.0, spells.as_deref(), &net);
+    }
+    let form = me.0.unit_shapeshift_form();
+    let shifted = form != 0
+        && spells
+            .as_deref()
+            .and_then(|s| s.forms.get(&u32::from(form)))
+            .is_some_and(|f| !f.is_stance());
+    if shifted && sw.can_auto_unshift(&me.0) {
+        crate::pfui::switches::cancel_form(&me.0, spells.as_deref(), &net);
+    }
 }
 
 /// The builder `0x4db710`: the slots of the known nodes on the current node's continent, their
