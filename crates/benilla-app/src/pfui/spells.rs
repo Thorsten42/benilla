@@ -59,6 +59,7 @@ fn feed(
         Option<Res<crate::player::OwnControlLost>>,
         Option<Res<crate::ui_spellbook::SkillLines>>,
         Option<Res<crate::ui_items::ItemSubClasses>>,
+        Option<Res<crate::pfui::switches::LayerSwitches>>,
     ),
     mut memo: Local<crate::ui_script::VmMemo<Memo>>,
     mut ranges: Local<crate::ui_script::VmMemo<Option<Arc<HashMap<u32, RangeSpell>>>>>,
@@ -147,7 +148,7 @@ fn feed(
     let carried = me
         .map(|(store, _)| crate::ui_items::stack_counts(&store.0, &objects))
         .unwrap_or_default();
-    let (items, own_control, skill_lines, sub_classes) = &supplies;
+    let (items, own_control, skill_lines, sub_classes, switches) = &supplies;
     let usable = me
         .map(|(store, _)| {
             let context = crate::spell::usable::UsableCtx {
@@ -166,6 +167,7 @@ fn feed(
                 stacks: &carried,
                 skill_lines: skill_lines.as_deref().map(|s| &s.catalog),
                 sub_classes: sub_classes.as_deref().map(|s| &s.0),
+                auto_unshift: crate::spell::usable::auto_unshift(switches.as_deref(), store),
             };
             actions
                 .spells
