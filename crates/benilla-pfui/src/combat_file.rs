@@ -27,6 +27,94 @@ pub struct Context<'a> {
     pub aoe: &'a dyn Fn(u32) -> bool,
     /// The stored maximum of power type `power` (`Enum.PowerType`) on a unit in view, else 0.
     pub max_power: &'a dyn Fn(u64, i64) -> i64,
+    /// With advanced logging, the unit facts of the block, `None` for a unit not in view.
+    pub advanced: Option<&'a dyn Fn(u64) -> Option<Advanced>>,
+}
+
+/// What Era's advanced block says of one unit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Advanced {
+    /// The charmer, creator or summoner, 0 for none.
+    pub owner: u64,
+    pub player: bool,
+    pub health: u32,
+    pub max_health: u32,
+    /// A player's `Enum.PowerType`, current and max in stored units; `None` for any other unit.
+    pub power: Option<(i64, i64, i64)>,
+    /// World x and y.
+    pub x: f32,
+    pub y: f32,
+    pub ui_map: i64,
+    /// Radians.
+    pub facing: f32,
+    /// A creature's level; for a player, the average item level Era writes there.
+    pub level: i64,
+}
+
+/// The server's percent for a player outside the group: floor(health * 100 / max), at most 100,
+/// at least 1 while alive.
+fn health_percent(health: u32, max: u32) -> i64 {
+    if health == 0 || max == 0 {
+        return 0;
+    }
+    let pct = (health as f32 * 100.0 / max as f32) as i64;
+    pct.clamp(1, 100)
+}
+
+/// Era's advanced block for `guid` (`AdvancedBlock`): zeros for a unit the client cannot resolve.
+fn advanced_block(line: &mut String, guid: u64, cx: &mut Context) {
+    let facts = if guid == 0 {
+        None
+    } else {
+        cx.advanced.and_then(|f| f(guid))
+    };
+    let Some(a) = facts else {
+        line.push_str(
+            ",0000000000000000,0000000000000000,0,0,0,0,0,0,0,-1,0,0,0,0.00,0.00,0,0.0000,0",
+        );
+        return;
+    };
+    guid_part(line, guid, cx);
+    guid_part(line, a.owner, cx);
+    if a.player {
+        number(line, health_percent(a.health, a.max_health));
+        number(line, 100);
+    } else {
+        number(line, i64::from(a.health));
+        number(line, i64::from(a.max_health));
+    }
+    // Attack power, spell power, armor, absorb and the slot after it, 0 as Era writes them.
+    line.push_str(",0,0,0,0,0");
+    match a.power {
+        Some((kind, current, max)) => line.push_str(&format!(",{kind},{current},{max},0")),
+        None => line.push_str(",-1,0,0,0"),
+    }
+    line.push_str(&format!(
+        ",{:.2},{:.2},{},{:.4}",
+        a.x, a.y, a.ui_map, a.facing
+    ));
+    number(line, a.level);
+}
+
+/// Which unit a subevent's advanced block describes (`InfoUnit`): the source, the dest, or none.
+fn info_unit(subevent: &str) -> Option<bool> {
+    match subevent {
+        "SPELL_CAST_SUCCESS" | "SWING_DAMAGE" => Some(true),
+        "SPELL_DAMAGE"
+        | "SPELL_PERIODIC_DAMAGE"
+        | "RANGE_DAMAGE"
+        | "DAMAGE_SHIELD"
+        | "ENVIRONMENTAL_DAMAGE"
+        | "SPELL_HEAL"
+        | "SPELL_PERIODIC_HEAL"
+        | "SPELL_ENERGIZE"
+        | "SPELL_PERIODIC_ENERGIZE"
+        | "SPELL_DRAIN"
+        | "SPELL_PERIODIC_DRAIN"
+        | "SPELL_LEECH"
+        | "SPELL_PERIODIC_LEECH" => Some(false),
+        _ => None,
+    }
 }
 
 /// A 1.12 GUID's kind, from its high word.
@@ -192,10 +280,23 @@ fn tagged(subevent: &str) -> bool {
     )
 }
 
-/// The event's line, without the stamp.
-pub fn pack(event: &Event, cx: &mut Context) -> String {
+/// The event's lines, without the stamp: one, and with advanced logging a `SWING_DAMAGE_LANDED`
+/// twin after a `SWING_DAMAGE`, whose block describes the dest.
+pub fn pack(event: &Event, cx: &mut Context) -> Vec<String> {
+    let mut lines = vec![pack_one(event, cx, false)];
+    if cx.advanced.is_some() && event.subevent == "SWING_DAMAGE" {
+        lines.push(pack_one(event, cx, true));
+    }
+    lines
+}
+
+fn pack_one(event: &Event, cx: &mut Context, landed: bool) -> String {
     let subevent = event.subevent;
-    let mut line = subevent.to_string();
+    let mut line = if landed {
+        "SWING_DAMAGE_LANDED".to_string()
+    } else {
+        subevent.to_string()
+    };
     unit_part(&mut line, event.source.as_ref(), cx);
     unit_part(&mut line, event.dest.as_ref(), cx);
     let values = &event.values;
@@ -219,6 +320,19 @@ pub fn pack(event: &Event, cx: &mut Context) -> String {
             other => plain(&mut line, other),
         },
         _ => {}
+    }
+    let info = if landed {
+        Some(false)
+    } else {
+        info_unit(subevent)
+    };
+    if let (Some(source), true) = (info, cx.advanced.is_some()) {
+        let unit = if source {
+            event.source.as_ref()
+        } else {
+            event.dest.as_ref()
+        };
+        advanced_block(&mut line, unit.map_or(0, |u| u.guid), cx);
     }
     let s = |i: usize| suffix.get(i);
     if subevent.ends_with("_DAMAGE") || subevent == "DAMAGE_SHIELD" || subevent == "DAMAGE_SPLIT" {
@@ -384,8 +498,9 @@ mod tests {
             template: &mut template,
             aoe: &aoe,
             max_power: &max_power,
+            advanced: None,
         };
-        pack(event, &mut cx)
+        pack(event, &mut cx).join("\n")
     }
 
     const ME: u64 = 0x10;
@@ -475,5 +590,50 @@ mod tests {
             stamp([2026, 12, 20, 9, 5, 1], 7, 60),
             "12/20/2026 09:05:01.007+1  "
         );
+    }
+
+    #[test]
+    fn the_advanced_block_follows_era() {
+        let facts = |guid: u64| {
+            (guid == CRAB).then(|| Advanced {
+                health: 40,
+                max_health: 71,
+                x: 6501.256,
+                y: 461.5,
+                facing: 1.5,
+                level: 3,
+                ..Default::default()
+            })
+        };
+        let mut template = |guid: u64, _: Kind| packed_template(guid);
+        let aoe = |_: u32| false;
+        let max_power = |_: u64, _: i64| 0;
+        let mut cx = Context {
+            map: 1,
+            realm: "",
+            template: &mut template,
+            aoe: &aoe,
+            max_power: &max_power,
+            advanced: Some(&facts),
+        };
+        let swing = Event {
+            subevent: "SWING_DAMAGE",
+            source: unit(ME, "Zaphot", 0x511),
+            dest: unit(CRAB, "Pygmy Tide Crawler", 0xa48),
+            spell: None,
+            values: vec![V::Int(12), V::Int(0), V::Int(1)],
+            dest_health: None,
+        };
+        let lines = pack(&swing, &mut cx);
+        assert_eq!(lines.len(), 2);
+        // The source, ourselves, is not in view here: a block of zeros.
+        assert!(lines[0].contains(
+            ",0000000000000000,0000000000000000,0,0,0,0,0,0,0,-1,0,0,0,0.00,0.00,0,0.0000,0,12,12,"
+        ));
+        assert!(lines[1].starts_with("SWING_DAMAGE_LANDED,"));
+        assert!(lines[1].contains(
+            ",Creature-0-0-1-0-2233-000000002A,0000000000000000,40,71,0,0,0,0,0,-1,0,0,0,\
+             6501.26,461.50,0,1.5000,3,12,12,-1,1,"
+        ));
     }
 }
