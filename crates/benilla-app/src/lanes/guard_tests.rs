@@ -630,6 +630,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // feed stores them, once a frame, from the VM's CVars.
     #[cfg(feature = "pfui")]
     "::pfui::switches::LayerSwitches",
+    // Whether the movement combat log file is open, which the cast-start note asks before it
+    // records anything; only the file's writer opens and closes it.
+    #[cfg(feature = "pfui")]
+    "::pfui::combat_file::movement::MovementLog",
     // What a due arrival's catch-up resolves its mover against (`0x618bb0` → `0x616cb0` →
     // `0x634040`): the collision world's trees and scale, the traces it skips, the terrain's
     // residency gate (`0x634154`) and the liquid index a water-walker's plane is read from
