@@ -960,12 +960,121 @@ pub fn global_text(lua: &mlua::Lua, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The events the file writer takes, with when each was recorded. Filled only while the file is
+/// An encounter line (`combatlog/Encounter.cpp`), without the two values the writer knows: the
+/// difficulty and, for the start, the map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Encounter {
+    /// The first boss's creature ID, Era's `encounterID`.
+    pub id: u32,
+    pub name: Option<String>,
+    pub group_size: u32,
+}
+
+/// What the file writer takes: a combat event, or an encounter's start or end.
+#[derive(Clone, Debug)]
+pub enum Fed {
+    Event(Event),
+    Start(Encounter),
+    /// The encounter its start named, and a kill or a wipe.
+    End(Encounter, bool),
+}
+
+/// The entries the file writer takes, with when each was recorded. Filled only while the file is
 /// open, so a client that does not log keeps nothing.
 #[derive(Default)]
 pub struct Feed {
     pub open: bool,
-    pub events: Vec<(SystemTime, Event)>,
+    pub events: Vec<(SystemTime, Fed)>,
+    /// The encounter whose start this file has: an end goes only into the file with its start.
+    pub encounter: Option<Encounter>,
+}
+
+impl Feed {
+    /// Close the feed: what it held is dropped, and so is the start an end would need.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.events.clear();
+        self.encounter = None;
+    }
+
+    /// Queue the encounter tracker's lines. `name` names a boss from the entry that started it;
+    /// `before_last` puts an end before the entry just fed (a kill's end precedes the boss's
+    /// `UNIT_DIED`, as in Era's log).
+    pub fn encounter_lines(
+        &mut self,
+        lines: Vec<benilla_ui::script::pfui_host::units::encounter::FileLine>,
+        name: &dyn Fn(u64) -> Option<String>,
+        before_last: bool,
+    ) {
+        use benilla_ui::script::pfui_host::units::encounter::FileLine;
+        for line in lines {
+            match line {
+                FileLine::Start {
+                    boss,
+                    creature,
+                    group_size,
+                } => {
+                    if !self.open {
+                        self.encounter = None;
+                        continue;
+                    }
+                    let e = Encounter {
+                        id: creature,
+                        name: name(boss),
+                        group_size,
+                    };
+                    self.encounter = Some(e.clone());
+                    self.events.push((SystemTime::now(), Fed::Start(e)));
+                }
+                FileLine::End { success } => {
+                    let Some(e) = self.encounter.take() else {
+                        continue;
+                    };
+                    if !self.open {
+                        continue;
+                    }
+                    let entry = (SystemTime::now(), Fed::End(e, success));
+                    if before_last && !self.events.is_empty() {
+                        let at = self.events.len() - 1;
+                        self.events.insert(at, entry);
+                    } else {
+                        self.events.push(entry);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `ENCOUNTER_START,encounterID,"name",difficultyID,groupSize,instanceID,2`.
+pub fn encounter_start(e: &Encounter, difficulty: u32, map: i64) -> String {
+    let mut line = format!("ENCOUNTER_START,{}", e.id);
+    quoted(&mut line, e.name.as_deref());
+    line.push_str(&format!(",{difficulty},{},{map},2", e.group_size));
+    line
+}
+
+/// `ENCOUNTER_END,encounterID,"name",difficultyID,groupSize,success`.
+pub fn encounter_end(e: &Encounter, difficulty: u32, success: bool) -> String {
+    let mut line = format!("ENCOUNTER_END,{}", e.id);
+    quoted(&mut line, e.name.as_deref());
+    line.push_str(&format!(
+        ",{difficulty},{},{}",
+        e.group_size,
+        u8::from(success)
+    ));
+    line
+}
+
+/// Era's difficulty (`Difficulty`): a dungeon 1, a raid of more than 20 players 9, a smaller one
+/// 148, anywhere else 0. `instance_type` is `Map.dbc`'s (1 party, 2 raid).
+pub fn difficulty(instance_type: u32, group_size: u32) -> u32 {
+    match instance_type {
+        1 => 1,
+        2 if group_size > 20 => 9,
+        2 => 148,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -1141,5 +1250,67 @@ mod tests {
             map_change(ui_map(1, 1638).unwrap(), Some("Thunder Bluff")),
             "MAP_CHANGE,1456,\"Thunder Bluff\",-849.999939,-1545.833252,516.666626,-527.083313"
         );
+    }
+
+    #[test]
+    fn an_encounter_writes_its_lines_into_the_file_with_its_start() {
+        use benilla_ui::script::pfui_host::units::encounter::FileLine;
+        let boss = (0xF130u64 << 48) | (11502u64 << 24) | 7;
+        let start = || FileLine::Start {
+            boss,
+            creature: 11502,
+            group_size: 38,
+        };
+        let name = |g: u64| (g == boss).then(|| "Ragnaros".to_string());
+        let died = Event {
+            subevent: "UNIT_DIED",
+            source: None,
+            dest: unit(boss, "Ragnaros", 0xa48),
+            spell: None,
+            values: Vec::new(),
+            dest_health: None,
+        };
+        let kinds = |f: &Feed| -> Vec<String> {
+            f.events
+                .iter()
+                .map(|(_, e)| match e {
+                    Fed::Event(e) => e.subevent.to_string(),
+                    Fed::Start(e) => encounter_start(e, difficulty(2, e.group_size), 409),
+                    Fed::End(e, s) => encounter_end(e, difficulty(2, e.group_size), *s),
+                })
+                .collect()
+        };
+
+        // A start while the file is closed: no line, and no end for it later.
+        let mut feed = Feed::default();
+        feed.encounter_lines(vec![start()], &name, false);
+        feed.open = true;
+        feed.encounter_lines(vec![FileLine::End { success: false }], &name, false);
+        assert!(feed.events.is_empty());
+
+        // Open: the start, then a kill's end before the boss's death.
+        feed.encounter_lines(vec![start()], &name, false);
+        feed.events.push((SystemTime::now(), Fed::Event(died)));
+        feed.encounter_lines(vec![FileLine::End { success: true }], &name, true);
+        assert_eq!(
+            kinds(&feed),
+            [
+                "ENCOUNTER_START,11502,\"Ragnaros\",9,38,409,2",
+                "ENCOUNTER_END,11502,\"Ragnaros\",9,38,1",
+                "UNIT_DIED",
+            ]
+        );
+
+        // Closing drops the start an end would need.
+        feed.events.clear();
+        feed.encounter_lines(vec![start()], &name, false);
+        feed.close();
+        feed.open = true;
+        feed.encounter_lines(vec![FileLine::End { success: false }], &name, false);
+        assert!(feed.events.is_empty());
+
+        assert_eq!(difficulty(2, 20), 148);
+        assert_eq!(difficulty(1, 5), 1);
+        assert_eq!(difficulty(0, 5), 0);
     }
 }

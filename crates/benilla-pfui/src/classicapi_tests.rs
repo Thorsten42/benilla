@@ -3169,6 +3169,8 @@ fn the_encounter_engages_bosses_from_the_combat_log_and_ends_on_a_wipe_or_a_kill
         )
         .unwrap();
     let log = |e| super::combat_log::record(script.lua(), e);
+    // The Classic combat log file is open, so the encounter's lines go into its feed.
+    super::combat_log::take_file_feed(script.lua(), true);
     log(entry("SWING_DAMAGE", 3, mine, TRASH, hostile));
     script
         .run(r#"assert(ENGAGES == 0 and not UnitExists("boss1"), "trash is no boss")"#)
@@ -3193,6 +3195,23 @@ fn the_encounter_engages_bosses_from_the_combat_log_and_ends_on_a_wipe_or_a_kill
     script
         .run(r#"assert(ENGAGES == 4 and UnitGUID("boss1") == nil, ENGAGES)"#)
         .unwrap();
+    let lines: Vec<String> = super::combat_log::take_file_feed(script.lua(), true)
+        .into_iter()
+        .filter_map(|(_, fed)| match fed {
+            super::combat_file::Fed::Start(e) => {
+                Some(super::combat_file::encounter_start(&e, 0, 1))
+            }
+            super::combat_file::Fed::End(e, s) => Some(super::combat_file::encounter_end(&e, 0, s)),
+            super::combat_file::Fed::Event(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "ENCOUNTER_START,12345,\"x\",0,1,1,2",
+            "ENCOUNTER_END,12345,\"x\",0,1,0"
+        ]
+    );
     // A second pull, ended by the bosses' deaths.
     feed(&script, true, false, false);
     log(entry("SWING_DAMAGE", 3, mine, BOSS, hostile));
