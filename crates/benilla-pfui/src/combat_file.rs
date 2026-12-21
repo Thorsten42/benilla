@@ -1155,6 +1155,33 @@ pub fn encounter_end(e: &Encounter, difficulty: u32, success: bool) -> String {
     line
 }
 
+/// `EMOTE,sourceGUID,"sourceName",targetGUID,"targetName",text` for a raid boss emote
+/// (`CHAT_MSG_RAID_BOSS_EMOTE`), as ClassicAPI's `combatlog/Emote.cpp` writes it: the speaker is the
+/// one creature in view with the message's name (0 for none or several), the target's name `nil`
+/// when unknown, and the text last and unquoted, its first `%s` the speaker's name, as the chat frame
+/// shows it, with line breaks as spaces.
+pub fn emote(
+    speaker: u64,
+    name: &str,
+    target: u64,
+    target_name: Option<&str>,
+    text: &str,
+    cx: &mut Context,
+) -> String {
+    let mut line = String::from("EMOTE");
+    guid_part(&mut line, speaker, cx);
+    quoted(&mut line, Some(name));
+    guid_part(&mut line, target, cx);
+    quoted(&mut line, target_name.filter(|n| !n.is_empty()));
+    line.push(',');
+    let text = text.replacen("%s", name, 1);
+    line.extend(
+        text.chars()
+            .map(|c| if c == '\r' || c == '\n' { ' ' } else { c }),
+    );
+    line
+}
+
 /// Era's difficulty (`Difficulty`): a dungeon 1, a raid of more than 20 players 9, a smaller one
 /// 148, anywhere else 0. `instance_type` is `Map.dbc`'s (1 party, 2 raid).
 pub fn difficulty(instance_type: u32, group_size: u32) -> u32 {
@@ -1338,6 +1365,38 @@ mod tests {
         assert_eq!(
             map_change(ui_map(1, 1638).unwrap(), Some("Thunder Bluff")),
             "MAP_CHANGE,1456,\"Thunder Bluff\",-849.999939,-1545.833252,516.666626,-527.083313"
+        );
+    }
+
+    #[test]
+    fn an_emote_line_names_its_speaker_and_target_and_ends_with_the_text() {
+        let mut template = |guid: u64, _: Kind| packed_template(guid);
+        let aoe = |_: u32| false;
+        let max_power = |_: u64, _: i64| 0;
+        let mut cx = Context {
+            map: 409,
+            realm: "Tortoise",
+            template: &mut template,
+            aoe: &aoe,
+            max_power: &max_power,
+            advanced: None,
+        };
+        let boss = 0xF130_002E_6100_0A1B_u64;
+        assert_eq!(
+            emote(
+                boss,
+                "Ragnaros",
+                7,
+                Some("Zaphot"),
+                "%s looks at %s\r\nwith rage!",
+                &mut cx
+            ),
+            "EMOTE,Creature-0-0-409-0-11873-0000000A1B,\"Ragnaros\",Player-0-00000007,\"Zaphot\",\
+             Ragnaros looks at %s  with rage!"
+        );
+        assert_eq!(
+            emote(0, "Majordomo", 0, None, "Hm, \"quoted\"", &mut cx),
+            "EMOTE,0000000000000000,\"Majordomo\",0000000000000000,nil,Hm, \"quoted\""
         );
     }
 
