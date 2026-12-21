@@ -29,6 +29,7 @@ pub mod movement_file;
 pub mod nampower;
 pub mod object_lines;
 pub mod player_cache;
+mod player_events;
 pub mod replay;
 pub mod resurrect;
 pub mod spell;
@@ -1087,6 +1088,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         Ok(())
     })?)?;
     resurrect::install(lua)?;
+    player_events::install(lua)?;
     lua.load(include_str!("cooldown.lua"))
         .set_name("@benilla-pfui/cooldown.lua")
         .exec()?;

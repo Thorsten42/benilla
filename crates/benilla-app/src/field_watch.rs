@@ -262,6 +262,10 @@ pub(crate) enum FieldNotice {
     /// changes (`target/ComboPoints.cpp`, 3.80.2's field handler).
     #[cfg(feature = "pfui")]
     ComboTarget,
+    /// ClassicAPI's `LEARNED_SPELL_IN_SKILL_LINE(spellID, skillLineIndex, nil)`, right after the
+    /// engine's `LEARNED_SPELL_IN_TAB` for the same learn (`spell/Learn.cpp`).
+    #[cfg(feature = "pfui")]
+    LearnedInSkillLine { spell: u32, tab: i64 },
 }
 
 /// The notice lane: each notice stamped as a handler writes it ([`crate::lanes::stamp`]), fired

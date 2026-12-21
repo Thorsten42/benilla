@@ -1201,13 +1201,13 @@ fn focus_power_events_report_only_the_resource_that_changed() {
     script.run(r#"
       targetEvents={}
       local t=CreateFrame('Frame')
-      for _,event in ipairs({'UNIT_RAGE','UNIT_POWER_UPDATE','UNIT_MAXPOWER'}) do t:RegisterUnitEvent(event,'target') end
+      for _,event in ipairs({'UNIT_RAGE','UNIT_POWER_UPDATE','UNIT_POWER_FREQUENT','UNIT_MAXPOWER'}) do t:RegisterUnitEvent(event,'target') end
       t:SetScript('OnEvent',function(self,event,unit,kind) table.insert(targetEvents,event..':'..tostring(kind)) end)
     "#).unwrap();
     power.current[1] = Some(300);
     power.maximum[1] = Some(1100);
     units::set_powers(script.lua(), [(5, power)]);
-    script.run("assert(table.concat(targetEvents,' ')=='UNIT_POWER_UPDATE:RAGE UNIT_MAXPOWER:RAGE', table.concat(targetEvents,' '))").unwrap();
+    script.run("assert(table.concat(targetEvents,' ')=='UNIT_POWER_UPDATE:RAGE UNIT_POWER_FREQUENT:RAGE UNIT_MAXPOWER:RAGE', table.concat(targetEvents,' '))").unwrap();
     // ClassicAPI's types (unit/Power.cpp): happiness is 27 and shown over 1.12's divisor of 1000;
     // a type other than the display power answers 0 for a unit that is neither player nor pet;
     // type 4 is the player's combo points, 0 for any other unit.
