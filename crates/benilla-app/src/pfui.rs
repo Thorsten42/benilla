@@ -15,6 +15,7 @@ pub(crate) mod character_order;
 pub(crate) mod clamp;
 pub(crate) mod clicks;
 mod combat_file;
+pub(crate) use combat_file::movement as movement_file;
 mod combat_log;
 mod data_loads;
 #[cfg(feature = "nampower")]
