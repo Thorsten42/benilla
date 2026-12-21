@@ -23,7 +23,10 @@ use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
 
+pub(crate) mod movement;
+
 pub(super) fn register(app: &mut App) {
+    movement::register(app);
     app.init_resource::<ClassicLog>()
         .init_resource::<BossEmotes>()
         .init_resource::<GroupTalents>()
@@ -300,6 +303,11 @@ struct ClassicLog {
     /// The world map the file named last, and whether a header asks for it again.
     ui_map: Option<i64>,
     map_due: bool,
+    /// Files opened so far, the one open the last; its name's time; and the loading screens
+    /// ended while it was open, which the movement file follows.
+    session: u32,
+    file_time: String,
+    entries: u32,
     /// After a loading screen onto another map, the last map's zone text, which the zone text
     /// still reads until the new zone commits (`g_mapPending`): the header named `UNKNOWN AREA`,
     /// and the zone's `ZONE_CHANGE` and the `MAP_CHANGE` wait for the new zone.
@@ -343,6 +351,7 @@ impl ClassicLog {
     /// `OnEnterWorld`: the header again; onto another map, Era's `UNKNOWN AREA`, as the zone
     /// text is still the last map's until the new zone commits.
     fn entered(&mut self, advanced: bool, map: i64, zone: &str, difficulty: i64) {
+        self.entries = self.entries.wrapping_add(1);
         if self.map == Some(map) {
             self.header(advanced, map, zone, difficulty);
             return;
@@ -406,11 +415,13 @@ fn write_log(
     let advanced = cvar_on("advancedCombatLogging", false);
     let entered = benilla_pfui::combat_log::take_world_entry(lua);
     if log.file.is_none() {
-        let Some(file) = open_file() else {
+        let Some((file, time)) = open_file("WoWCombatLog", None) else {
             cf_feed(lua, false);
             return;
         };
         log.file = Some(file);
+        log.session = log.session.wrapping_add(1);
+        log.file_time = time;
         log.flushed = Some(Instant::now());
         log.header(advanced, map_id, &zone, difficulty);
     } else if entered {
@@ -743,20 +754,29 @@ fn cf_feed(lua: &benilla_pfui::Lua, open: bool) -> Vec<(SystemTime, cf::Fed)> {
     benilla_pfui::combat_log::take_file_feed(lua, open)
 }
 
-/// A new file named for the local time now, in the logs folder.
-fn open_file() -> Option<std::io::BufWriter<std::fs::File>> {
+/// A new file `<prefix>-<time>.txt` in the logs folder, `time` the local time now unless given, and
+/// that time.
+fn open_file(
+    prefix: &str,
+    time: Option<&str>,
+) -> Option<(std::io::BufWriter<std::fs::File>, String)> {
     let dir = crate::local_state::logs_dir()?;
-    let (c, _, _) = local_now(SystemTime::now());
-    let name = format!(
-        "WoWCombatLog-{:02}{:02}{:02}_{:02}{:02}{:02}.txt",
-        c[1],
-        c[2],
-        c[0] % 100,
-        c[3],
-        c[4],
-        c[5]
+    let time = time.map_or_else(
+        || {
+            let (c, _, _) = local_now(SystemTime::now());
+            format!(
+                "{:02}{:02}{:02}_{:02}{:02}{:02}",
+                c[1],
+                c[2],
+                c[0] % 100,
+                c[3],
+                c[4],
+                c[5]
+            )
+        },
+        str::to_string,
     );
-    let path = dir.join(name);
+    let path = dir.join(format!("{prefix}-{time}.txt"));
     let file = std::fs::create_dir_all(&dir)
         .and_then(|()| {
             std::fs::OpenOptions::new()
@@ -766,8 +786,8 @@ fn open_file() -> Option<std::io::BufWriter<std::fs::File>> {
         })
         .map_err(|e| warn!("combat log: cannot open {}: {e}", path.display()))
         .ok()?;
-    info!("combat log: Classic log at {}", path.display());
-    Some(std::io::BufWriter::with_capacity(0x10000, file))
+    info!("combat log: {prefix} at {}", path.display());
+    Some((std::io::BufWriter::with_capacity(0x10000, file), time))
 }
 
 /// `[year, month, day, hour, minute, second]` of `at` in the system's zone, its milliseconds and
