@@ -23,7 +23,7 @@
 //!
 //! Follows ClassicAPI's `damagemeter/Live.cpp`, `damagemeter/Api.cpp`, `damagemeter/Units.cpp`.
 
-mod tables;
+pub(crate) mod tables;
 pub mod totals;
 
 use std::collections::BTreeMap;
@@ -37,12 +37,12 @@ use crate::combat_log::{Event, Unit};
 use totals::{Actor, EventKind, Meter, MeterEvent, MeterUnit};
 
 /// The meter's melee line: Auto Attack.
-const MELEE_SPELL: u32 = 6603;
+pub(crate) const MELEE_SPELL: u32 = 6603;
 /// The combat log's group affiliations and its hostile and neutral reactions.
-const AFFILIATION_GROUP: u32 = 0x1 | 0x2 | 0x4;
-const REACTION_ENEMY: u32 = 0x20 | 0x40;
-const TYPE_PET: u32 = 0x1000;
-const TYPE_GUARDIAN: u32 = 0x2000;
+pub(crate) const AFFILIATION_GROUP: u32 = 0x1 | 0x2 | 0x4;
+pub(crate) const REACTION_ENEMY: u32 = 0x20 | 0x40;
+pub(crate) const TYPE_PET: u32 = 0x1000;
+pub(crate) const TYPE_GUARDIAN: u32 = 0x2000;
 
 /// The live meter and its session rules, kept in the process's store.
 #[derive(Default)]
@@ -483,14 +483,14 @@ fn session_id_arg(lua: &Lua, v: &Value, usage: &str) -> mlua::Result<u32> {
 }
 
 /// A source's GUID: a string argument, else none.
-fn guid_arg(v: &Value) -> Option<String> {
+pub(crate) fn guid_arg(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.to_string_lossy()),
         _ => None,
     }
 }
 
-fn creature_arg(lua: &Lua, v: &Value) -> u32 {
+pub(crate) fn creature_arg(lua: &Lua, v: &Value) -> u32 {
     match v {
         Value::Integer(i) => *i as u32,
         Value::Number(n) => *n as u32,

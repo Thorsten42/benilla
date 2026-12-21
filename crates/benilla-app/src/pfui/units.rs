@@ -90,6 +90,10 @@ fn feed(
                 &spells.catalog,
             ),
         );
+        // What the combat log replay reads of the spell table, its loader off the main thread.
+        if !spells.catalog.is_empty() && benilla_pfui::replay::wants_spell_facts() {
+            benilla_pfui::replay::set_spell_facts(super::interrupts::replay_facts(spells));
+        }
     }
     if fresh || had_removed || objects.iter().any(|(_, object)| object.is_changed()) {
         // UpdateFields_1_12_1.h: UNIT_MOD_CAST_SPEED follows UNIT_FIELD_BYTES_1 (138).

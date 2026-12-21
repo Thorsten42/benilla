@@ -244,6 +244,10 @@ pub(crate) fn resolve_item_misses(
 impl Plugin for PfuiPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Enabled);
+        // ClassicAPI's combat log replay reads the files the combat log writes.
+        if let Some(dir) = crate::local_state::logs_dir() {
+            benilla_pfui::replay::set_logs_dir(dir);
+        }
         // A start-up system, not here: the locale's chain open logs, and the log is up by then.
         app.add_systems(Startup, catalogs::warm);
         app.init_resource::<SessionFocus>();
