@@ -687,6 +687,12 @@ pub(crate) fn fire(
         FieldNotice::LearnedInSkillLine { spell, tab } => {
             crate::pfui::units::learned_in_skill_line(script.lua(), spell, tab)
         }
+        #[cfg(feature = "pfui")]
+        FieldNotice::SelfResSpell => crate::pfui::units::self_res_spell_changed(script.lua()),
+        #[cfg(feature = "pfui")]
+        FieldNotice::Targetable { guid, gained } => {
+            benilla_ui::script::pfui_host::units::targetable_changed(script.lua(), guid, gained)
+        }
         FieldNotice::PlayerControl { in_control } => {
             script.set_player_control(in_control);
             if in_control {

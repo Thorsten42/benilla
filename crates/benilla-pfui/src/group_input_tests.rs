@@ -262,3 +262,55 @@ fn the_input_events_fire_on_the_world_ticks_edges() {
     );
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
+
+/// ClassicAPI's `UNIT_TARGETABLE_CHANGED` (`unit/Targetable.cpp`): a target that becomes
+/// unselectable is cleared, and each flip fires once per token at the next drain, both ways.
+#[test]
+fn a_flip_of_the_not_selectable_bit_fires_per_token_and_drops_the_target() {
+    let mut script = layered();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 9,
+        ..Default::default()
+    });
+    script.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 9,
+            exists: true,
+            has_object: true,
+            name: Some("Crab".into()),
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+            SEEN = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("UNIT_TARGETABLE_CHANGED")
+            f:SetScript("OnEvent", function() table.insert(SEEN, arg1 .. ":" .. tostring(arg2)) end)
+            "#,
+        )
+        .unwrap();
+    let lua = script.lua();
+    benilla_ui::script::pfui_host::units::targetable_changed(lua, 9, true);
+    benilla_ui::script::pfui_host::units::targetable_changed(lua, 9, false);
+    script
+        .run(r#"assert(table.getn(SEEN) == 0, "fired inside the flip")"#)
+        .unwrap();
+    benilla_ui::script::pfui_host::units::targetable_frame(script.lua());
+    script
+        .run(r#"local got = table.concat(SEEN, " ") assert(got == "target:nil", got)"#)
+        .unwrap();
+    assert_eq!(script.take_calls_like(&ScriptCall::ClearTarget), 1);
+    // Losing the bit forgets nothing.
+    benilla_ui::script::pfui_host::units::targetable_changed(script.lua(), 9, false);
+    assert_eq!(script.take_calls_like(&ScriptCall::ClearTarget), 0);
+    benilla_ui::script::pfui_host::units::targetable_frame(script.lua());
+    benilla_ui::script::pfui_host::units::targetable_frame(script.lua());
+    script
+        .run(r#"local got = table.concat(SEEN, " ") assert(got == "target:nil target:nil", got)"#)
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}

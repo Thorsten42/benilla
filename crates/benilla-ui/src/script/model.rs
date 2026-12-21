@@ -137,6 +137,11 @@ pub(crate) struct Model {
     /// re-seed rewrites.
     #[cfg(feature = "pfui")]
     pub(crate) cvar_checks: HashMap<String, super::cvar_checks::CvarCheck>,
+    /// ClassicAPI's `CVAR_UPDATE` by name: the registered spelling of each CVar whose value moved
+    /// while a frame listened, once, in the order of its first change; drained at the next frame's
+    /// head ([`super::cvars::drain_cvar_updates`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_updates: Vec<String>,
     /// The frames whose turn in the update walk steps animation groups
     /// ([`super::pfui_host::anim_steps`]).
     #[cfg(feature = "pfui")]
@@ -1428,6 +1433,8 @@ impl Model {
             cvar_cascades: HashMap::new(),
             #[cfg(feature = "pfui")]
             cvar_checks: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cvar_updates: Vec::new(),
             #[cfg(feature = "pfui")]
             anim_frames: HashSet::new(),
             #[cfg(feature = "pfui")]
