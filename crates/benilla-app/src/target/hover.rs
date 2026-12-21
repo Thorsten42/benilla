@@ -719,6 +719,8 @@ pub(crate) struct GoGateInputs<'w> {
     pub(crate) factions: Option<Res<'w, super::ring::Factions>>,
     /// Absent in a net-less build, read as the reference's zeroed `[0xb72038]`: not queued.
     pub(crate) stone: Option<Res<'w, crate::ui_dialog_verbs::MeetingStone>>,
+    /// `Lock.dbc`, for a trap's lock row (`0x5f8180`).
+    pub(crate) locks: Option<Res<'w, crate::go_templates::Locks>>,
 }
 
 impl GoGateInputs<'_> {
@@ -882,6 +884,10 @@ impl ObjectPicker<'_, '_> {
                                 .map(|m| m.area),
                             go_gate.queued_area(),
                         ),
+                        trap_lock_row: crate::target::cursor_mode::has_lock_row(
+                            go_gate.templates.of(&s.0),
+                            go_gate.locks.as_deref(),
+                        ),
                     };
                     u32::from(crate::target::cursor_mode::go_highlightable(
                         s, reaction, overrides,
@@ -946,6 +952,10 @@ impl ObjectPicker<'_, '_> {
                     meeting_stone_queued: crate::target::cursor_mode::meeting_stone_queued(
                         tmpl.and_then(|t| t.meeting_stone).map(|m| m.area),
                         go_gate.queued_area(),
+                    ),
+                    trap_lock_row: crate::target::cursor_mode::has_lock_row(
+                        tmpl,
+                        go_gate.locks.as_deref(),
                     ),
                 },
             ) {

@@ -124,6 +124,8 @@ pub(super) struct InspectStores<'w, 's> {
     /// The meeting-stone queue (`[0xb72038]`), part of MEETINGSTONE(23)'s highlightable term, so
     /// the card's `interact` verdict reads the same predicate as the cursor.
     stone: Option<Res<'w, crate::ui_dialog_verbs::MeetingStone>>,
+    /// `Lock.dbc`, for TRAP's lock-row term of the same predicate.
+    locks: Option<Res<'w, crate::go_templates::Locks>>,
     /// The published GameObject mouseover the tooltip reads; the card's own dev pick bypasses the
     /// publish, so this shows when the two differ.
     hovered_go: Res<'w, crate::target::HoveredObject>,
@@ -214,6 +216,7 @@ pub(super) fn inspect_ui(
     );
     let go_templates = &*stores.go_templates;
     let queued_area = stores.stone.as_deref().map_or(0, |s| s.area);
+    let locks = stores.locks.as_deref();
     let hovered_go = &*stores.hovered_go;
     // The picked submesh's shading payload, off the hit entity itself.
     let tag_line = mouseover
@@ -355,6 +358,10 @@ pub(super) fn inspect_ui(
                 meeting_stone_queued: crate::target::cursor_mode::meeting_stone_queued(
                     go_templates.of(&s.0).and_then(|t| Some(t.meeting_stone?.area)),
                     queued_area,
+                ),
+                trap_lock_row: crate::target::cursor_mode::has_lock_row(
+                    go_templates.of(&s.0),
+                    locks,
                 ),
             };
             let interact = if crate::target::cursor_mode::go_highlightable(s, reaction, overrides) {
