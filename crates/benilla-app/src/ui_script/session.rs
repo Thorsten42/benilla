@@ -192,6 +192,9 @@ mod tests {
         // What the packets said about the units' auras and who cast them, facts about the
         // session that a reloaded interface's combat log goes on from.
         ("pfui/combat_log.rs", "auras"),
+        // The units the movement file has lines for, a fact about the file, which a reloaded
+        // interface does not close; the VM only words an owner line.
+        ("pfui/combat_file/units.rs", "walk"),
         // A raster fact; a fresh VM re-seats its measurer on `!has_text_measurer()` anyway.
         ("ui_script/extract/mod.rs", "last_seam"),
         // The plate driver's anti-overlap scratch, cleared at the top of every run.
