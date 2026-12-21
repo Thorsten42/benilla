@@ -34,6 +34,7 @@ pub mod swing;
 pub mod swing_range;
 pub mod taxi;
 pub mod trade_link;
+pub mod unit_lines;
 mod waypoint;
 mod widgets;
 
