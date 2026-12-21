@@ -683,6 +683,10 @@ pub(crate) fn fire(
         FieldNotice::AreaChanged { guid } => crate::pfui::member_events::fire(script.lua(), guid),
         #[cfg(feature = "pfui")]
         FieldNotice::ComboTarget => crate::pfui::units::combo_target_changed(script.lua()),
+        #[cfg(feature = "pfui")]
+        FieldNotice::LearnedInSkillLine { spell, tab } => {
+            crate::pfui::units::learned_in_skill_line(script.lua(), spell, tab)
+        }
         FieldNotice::PlayerControl { in_control } => {
             script.set_player_control(in_control);
             if in_control {
