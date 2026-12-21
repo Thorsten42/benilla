@@ -436,6 +436,19 @@ pub(crate) struct GoOverrides {
     pub(crate) channel_owned: bool,
     /// MEETINGSTONE: this stone's area is the one we are queued at.
     pub(crate) meeting_stone_queued: bool,
+    /// TRAP: the template answered and its lockId names a `Lock.dbc` row (`0x5f8180`, called at
+    /// `0x5f2fb4`); a trap without one, a Bubbly Fissure's lockId 0, is never highlightable.
+    pub(crate) trap_lock_row: bool,
+}
+
+/// Whether a GameObject's template names a `Lock.dbc` row (`0x5f8180`): the template has answered
+/// (`[go+0x214]`), its type's lockId is not 0, and the row exists. `0x5f8180` tests the id
+/// against the table's bounds and returns the slot, so an id past the table has no row.
+pub(crate) fn has_lock_row(
+    tmpl: Option<&crate::go_templates::GoTemplate>,
+    locks: Option<&crate::go_templates::Locks>,
+) -> bool {
+    tmpl.is_some_and(|t| t.lock_id != 0 && locks.is_some_and(|l| l.0.slots(t.lock_id).is_some()))
 }
 
 /// `GAMEOBJECT_TYPE_MEETINGSTONE` (23): its `+0x14` (`0x5f6990`) is only
@@ -467,8 +480,13 @@ fn highlightable_flags(
     // unresolved reaction passes, so a data gap never blanks the world.
     let ordinary_faction_ok = |r: Option<u8>| r.is_none_or(|r| r > 1);
     if type_id == GO_TYPE_TRAP {
-        // TRAP inverts it (`0x5f2fc6`): highlightable only to whoever it is hostile to.
-        if !reaction.is_none_or(|r| r == 1) {
+        // TRAP needs a lock row first (`0x5f2fb4`), then inverts the faction term (`0x5f2fc6`):
+        // highlightable only to whoever it is hostile to.
+        // Deviation: the reference then requires a player creator (`GAMEOBJECT_CREATED_BY` with a
+        // zero high nibble) that is streamed to carry `UNIT_FLAG_PVP` (`0x5f2fcb..0x5f3019`); not
+        // applied, because the gate reads only the object's own descriptor and a player's trap
+        // with a lock row is rare in the world data.
+        if !overrides.trap_lock_row || !reaction.is_none_or(|r| r == 1) {
             return false;
         }
     } else if !ordinary_faction_ok(reaction) {
@@ -800,6 +818,7 @@ pub(super) fn classify(
                 tmpl.and_then(|t| t.meeting_stone).map(|m| m.area),
                 stone.as_deref().map_or(0, |s| s.area),
             ),
+            trap_lock_row: has_lock_row(tmpl, go_inputs.locks.as_deref()),
         };
         if !go_highlightable(store, reaction, overrides) {
             return None;
@@ -814,11 +833,7 @@ pub(super) fn classify(
         let go_type = store.0.gameobject_type_id();
         let kind = go_cursor_kind(go_type, lock_cursor);
         let dist_sq = go_tf.translation.distance_squared(self_tf.translation);
-        let has_lock_row = lock_id != 0
-            && go_inputs
-                .locks
-                .as_deref()
-                .is_some_and(|l| l.0.slots(lock_id).is_some());
+        let has_lock_row = overrides.trap_lock_row;
         let refused = go_player_refusal(&GoUse {
             me: self_store,
             control_lost: own_control.0,
@@ -1179,7 +1194,20 @@ mod tests {
             Some(4),
             GoOverrides::default()
         ));
+        let locked_trap = GoOverrides {
+            trap_lock_row: true,
+            ..GoOverrides::default()
+        };
         assert!(mouseover_eligible(
+            GO_TYPE_TRAP,
+            0,
+            0,
+            None,
+            Some(1),
+            locked_trap
+        ));
+        // A hostile trap with no lock row, a Bubbly Fissure (lockId 0), is neither lit nor hovered.
+        assert!(!mouseover_eligible(
             GO_TYPE_TRAP,
             0,
             0,
@@ -1193,7 +1221,7 @@ mod tests {
             0,
             None,
             Some(3),
-            GoOverrides::default()
+            locked_trap
         ));
         assert!(mouseover_eligible(
             0,
