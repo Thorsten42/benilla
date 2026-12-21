@@ -397,3 +397,89 @@ fn taxi_paths_points_and_routes_read_the_catalog_and_the_slot() {
     });
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
+
+/// `gossip/Poi.cpp`: the marker names its id on any map row of its own map, `GetPoiInfo` only
+/// where the point lands inside the row's rect, and both read nil with no marker, on another map,
+/// for an id other than 1; a non-number raises the DLL's usage line.
+#[test]
+fn the_gossip_poi_reads_on_its_own_maps_and_inside_the_rect_only() {
+    use benilla_ui::script::pfui_host::gossip_info::{GossipPoi, GossipPoiQuery};
+
+    struct Guard(Option<GossipPoi>);
+    impl CallHost for Guard {
+        fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+            None
+        }
+        fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+            ask.answer(|_: &GossipPoiQuery| Some(self.0.clone()))
+        }
+    }
+
+    let mut script = extended();
+    let mut catalog = super::maps::Catalog::default();
+    let zone = |area, map, rect| super::maps::MapArea {
+        area,
+        map,
+        rect,
+        ..Default::default()
+    };
+    let rect = |left, right, top, bottom| super::maps::Rect {
+        left,
+        right,
+        top,
+        bottom,
+    };
+    catalog
+        .rows
+        .insert(1, zone(12, 0, rect(100.0, 0.0, 100.0, 0.0)));
+    catalog
+        .rows
+        .insert(2, zone(40, 0, rect(100.0, 50.0, 100.0, 50.0)));
+    catalog
+        .rows
+        .insert(4, zone(85, 1, rect(100.0, 50.0, 100.0, 50.0)));
+    catalog.install(script.lua()).unwrap();
+    script
+        .run(
+            r#"
+      Vector2DMixin = { GetXY = function(self) return self.x, self.y end }
+      function CreateVector2D(x, y) return { x = x, y = y } end
+      local ok, err = pcall(C_GossipInfo.GetPoiForUiMapID, 'x')
+      assert(not ok and string.find(err, 'GetPoiForUiMapID%(uiMapID%)'), err)
+      ok, err = pcall(C_GossipInfo.GetPoiInfo, 12)
+      assert(not ok and string.find(err, 'GetPoiInfo%(uiMapID, gossipPoiID%)'), err)
+    "#,
+        )
+        .unwrap();
+    let mut guard = Guard(None);
+    script.hosted(&mut guard, |s| {
+        s.run("assert(C_GossipInfo.GetPoiForUiMapID(12) == nil and C_GossipInfo.GetPoiInfo(12, 1) == nil)")
+            .unwrap();
+    });
+    let mut guard = Guard(Some(GossipPoi {
+        x: 20.0,
+        y: 75.0,
+        map: 0,
+        icon: 7,
+        flags: 1 << 9,
+        name: "Stormwind Bank".into(),
+    }));
+    script.hosted(&mut guard, |s| {
+        s.run(
+            r#"
+            assert(C_GossipInfo.GetPoiForUiMapID(12) == 1)
+            assert(C_GossipInfo.GetPoiForUiMapID(40) == 1, 'same map, point off the rect')
+            assert(C_GossipInfo.GetPoiForUiMapID(85) == nil, 'another map')
+            local info = C_GossipInfo.GetPoiInfo(12, 1)
+            assert(info.name == 'Stormwind Bank' and info.textureIndex == 7 and info.inBattleMap)
+            assert(info.position.x == 0.25 and info.position.y == 0.8,
+              info.position.x .. ',' .. info.position.y)
+            assert(C_GossipInfo.GetPoiInfo(40, 1) == nil, 'outside 0..1')
+            assert(C_GossipInfo.GetPoiInfo(12, 2) == nil, 'only id 1')
+            assert(C_GossipInfo.GetPoiInfo(85, 1) == nil)
+            "#,
+        )
+        .unwrap();
+    });
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}

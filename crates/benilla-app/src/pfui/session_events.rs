@@ -10,16 +10,28 @@ use bevy::prelude::*;
 #[derive(Resource, Default)]
 struct Bound(bool);
 
-/// `IsLoggingOut`'s read: the session's pending logout byte (`0x5ab0d0`).
+/// `IsLoggingOut`'s read: the session's pending logout byte (`0x5ab0d0`); and the guard's map
+/// marker for `C_GossipInfo`'s point of interest (`gossip/Poi.cpp`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SessionLive<'w> {
     logout: Option<Res<'w, crate::ui_logout::LogoutState>>,
+    poi: Option<Res<'w, crate::poi_marker::PoiMarker>>,
 }
 
 impl crate::script_calls::live::LiveFamily for SessionLive<'_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|_: &pfui_host::player_status::LoggingOutQuery| {
             Some(self.logout.as_deref().is_some_and(|l| l.pending()))
+        }) || ask.answer(|_: &pfui_host::gossip_info::GossipPoiQuery| {
+            let poi = self.poi.as_deref()?.poi.as_ref();
+            Some(poi.map(|p| pfui_host::gossip_info::GossipPoi {
+                x: p.pos[0],
+                y: p.pos[1],
+                map: p.continent_id,
+                icon: p.icon,
+                flags: p.flags,
+                name: p.name.clone(),
+            }))
         })
     }
 }
@@ -65,10 +77,25 @@ fn forget_group(In(event): In<SessionEvent>, state: Option<Res<super::SessionSta
     }
 }
 
-fn feed(script: Option<NonSend<UiScript>>, mut pending: ResMut<Bound>) {
+fn feed(
+    script: Option<NonSend<UiScript>>,
+    mut pending: ResMut<Bound>,
+    poi: Option<Res<crate::poi_marker::PoiMarker>>,
+    mut last_poi: Local<(u32, u32, u64)>,
+) {
     let Some(script) = script else { return };
     if std::mem::take(&mut pending.0) {
         pfui_host::fire_pfui_event(script.lua(), "HEARTHSTONE_BOUND", Vec::new());
+    }
+    // ClassicAPI's once-a-frame diff of the marker's record (`gossip/Poi.cpp`, `OnTick`): a set or
+    // a clear fires `DYNAMIC_GOSSIP_POI_UPDATED` bare. The last record outlives a `/reload`, so a
+    // marker up across one fires nothing.
+    let now = poi
+        .as_deref()
+        .map_or((0, 0, 0), crate::poi_marker::PoiMarker::snapshot);
+    if now != *last_poi {
+        *last_poi = now;
+        pfui_host::fire_pfui_event(script.lua(), "DYNAMIC_GOSSIP_POI_UPDATED", Vec::new());
     }
 }
 

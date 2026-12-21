@@ -181,6 +181,9 @@ mod tests {
     /// `Local`s in VM-holding systems that are not memory about the VM, keyed
     /// `(path under src/, parameter name)`.
     const EXEMPT: &[(&str, &str)] = &[
+        // The gossip marker as of the last `DYNAMIC_GOSSIP_POI_UPDATED`, a fact about the marker:
+        // `gossip/Poi.cpp` keeps it DLL-lived, so a reload with a marker up fires no change.
+        ("pfui/session_events.rs", "last_poi"),
         // The targeting cancels seen, a count over `SpellTargeting`, host state the VM never
         // holds: a fresh VM starts with nothing armed to disarm.
         ("ui_tradeskill.rs", "seen_aborts"),
