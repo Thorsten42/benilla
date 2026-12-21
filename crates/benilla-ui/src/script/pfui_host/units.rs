@@ -610,6 +610,65 @@ pub fn raw_unit(lua: &Lua, guid: u64) -> Option<RawUnit> {
     lua.app_data_ref::<Metadata>()?.raw.get(&guid).cloned()
 }
 
+/// What the damage meter reads of a unit beside the combat log's own name and flags
+/// (`damagemeter/Live.cpp`'s `UnitOf`, `damagemeter/Units.cpp`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeterFacts {
+    /// A player's class token ("MAGE"), else "".
+    pub class_file: String,
+    /// A player's "Alliance" or "Horde", else "".
+    pub faction_group: String,
+    /// `UnitClassification`'s word for a creature: its rank's.
+    pub classification: &'static str,
+    /// A creature's template (`Unit::CreatureID::ForGuid`), 0 for a player or a pet.
+    pub creature_id: u32,
+    /// The name the client knows, for a unit the meter credits that the entry did not name.
+    pub name: Option<String>,
+}
+
+/// The damage meter's facts of `guid`: a player's class and faction group from its object, else
+/// from the name cache's record ([`unit_state`] reads both); a creature's template and rank.
+// Deviation: a creature's rank is read off its held object, as the getters keep it, where the DLL
+// reads the creature cache by template; a creature out of view reads "normal". The meter takes a
+// unit's facts at the entry that names it, which a unit out of view never is but for a minion's
+// owner, and an owner is a player or a pet.
+pub fn meter_facts(lua: &Lua, guid: u64) -> MeterFacts {
+    let state = unit_state(lua, guid);
+    let high = guid >> 48;
+    let creature_id = if high == 0xf130 {
+        creature_id_of_guid(lua, guid)
+    } else {
+        0
+    };
+    let player = high == 0;
+    MeterFacts {
+        class_file: state
+            .as_ref()
+            .filter(|_| player)
+            .and_then(|s| s.class_file.clone())
+            .unwrap_or_default(),
+        faction_group: state
+            .as_ref()
+            .filter(|_| player)
+            .and_then(|s| s.faction_group.clone())
+            .unwrap_or_default(),
+        classification: crate::script::unit::classification_word(if creature_id != 0 {
+            state.as_ref().map_or(0, |s| s.rank)
+        } else {
+            0
+        }),
+        creature_id,
+        name: state.and_then(|s| s.name),
+    }
+}
+
+/// `UNKNOWNOBJECT`'s text, the name of a unit the client has not named.
+pub fn unknown_name(lua: &Lua) -> String {
+    crate::script::unit::unknownobject(lua)
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_else(|_| "Unknown Being".to_string())
+}
+
 /// The unit `guid`'s owner (`OwnerGuid`: the charmer, else the creator), 0 for none or not held.
 pub fn owner_guid(lua: &Lua, guid: u64) -> u64 {
     lua.app_data_ref::<Metadata>()
