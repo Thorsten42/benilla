@@ -2072,7 +2072,7 @@ event	CURSOR_CHANGED	cursor/Changed.cpp	built
 event	DAMAGE_METER_COMBAT_SESSION_UPDATED	damagemeter/Live.cpp	built
 event	DAMAGE_METER_CURRENT_SESSION_UPDATED	damagemeter/Live.cpp	built
 event	DAMAGE_METER_RESET	damagemeter/Live.cpp	built
-event	DYNAMIC_GOSSIP_POI_UPDATED	gossip/Poi.cpp	E8
+event	DYNAMIC_GOSSIP_POI_UPDATED	gossip/Poi.cpp	built
 event	ENCHANT_SPELL_SELECTED	spell/TargetItem.cpp	built
 event	EQUIPMENT_SETS_CHANGED	equipmentset/Set.h	built
 event	EQUIPMENT_SWAP_FINISHED	equipmentset/Set.h	built
