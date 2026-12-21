@@ -1791,6 +1791,9 @@ pub(crate) mod schedule_tests {
         ("ui_world_enter.rs", "fire_signal", Because::Deliberate,
          "no system: the arrival lane's firing runs it for each of the arrival's signals, inside the drain, which runs only with the interface up"),
         #[cfg(feature = "pfui")]
+        ("pfui/combat_file/movement.rs", "write_movement", Because::Deliberate,
+         "the movement file's writer, in `Last`: its one take is the packet bodies the net thread kept, which it keeps only while the movement file is open, and the file opens only with a combat log file open, which needs the in-game interface"),
+        #[cfg(feature = "pfui")]
         ("pfui/combat_file.rs", "write_log", Because::Deliberate,
          "the Classic combat log file's writer, in `Last`: its one take is the raid boss emotes queued since the last frame, which ClassicAPI writes only while a combat log file is open (`File::Session()`) and drops otherwise; a file opens only once `LoggingCombat` is on, which needs the in-game interface, so an emote taken before the interface is up has no file to reach in the DLL either"),
     ];

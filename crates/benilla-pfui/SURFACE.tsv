@@ -1985,7 +1985,7 @@ cvar	TargetPriorityPvp	target/Priority.cpp	built
 cvar	TargetPriorityPvpLock	target/Tab.cpp	built
 cvar	addonPerformanceMsgWarning	profile/AddOnProfilerApi.cpp	built
 cvar	advancedCombatLogging	combatlog/File.cpp	built
-cvar	advancedCombatLoggingMovement	combatlog/Movement.cpp	E5:stored
+cvar	advancedCombatLoggingMovement	combatlog/Movement.cpp	built
 cvar	autoCompleteResortNamesOnRecency	autocomplete/Names.cpp	built
 cvar	autoCompleteUseContext	autocomplete/Names.cpp	built
 cvar	autoCompleteWhenEditingFromCenter	autocomplete/Names.cpp	built

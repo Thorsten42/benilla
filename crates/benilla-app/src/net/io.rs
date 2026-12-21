@@ -275,8 +275,8 @@ pub(super) struct NetHandles {
 /// Spawns the read thread with its park and cycle loop, and the one long-lived write thread.
 pub(super) fn spawn_net(connect: bool) -> NetHandles {
     // The outbound opcode trace (tag `out`), armed before any thread can send.
-    if benilla_assets::trace::enabled_for("out") {
-        benilla_protocol::observe_sends(wire_trace::trace_out);
+    if benilla_assets::trace::enabled_for("out") || cfg!(feature = "pfui") {
+        benilla_protocol::observe_sends(observe_send);
     }
     let (events_tx, events_rx) = crossbeam_channel::unbounded();
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
@@ -1130,12 +1130,25 @@ enum StreamEnd {
 /// ([`SessionEvent::SavedAnswer`]) ahead of its decoded record, so a store never holds a record
 /// whose bytes are still on the way.
 pub(crate) fn inbound(opcode: u16, events: Vec<SessionEvent>, body: Vec<u8>) -> Vec<SessionEvent> {
+    // The movement file's packets, read off their bodies on the main thread.
+    #[cfg(feature = "pfui")]
+    crate::pfui::movement_file::observe_received(opcode, &body);
     if !crate::wdb::is_saved_answer(opcode) {
         return events;
     }
     std::iter::once(SessionEvent::SavedAnswer { opcode, body })
         .chain(events)
         .collect()
+}
+
+/// Every client packet written to a world socket: the `out` trace's line, and with the layer the
+/// movement file's own moves.
+fn observe_send(opcode: u16, body: &[u8]) {
+    if benilla_assets::trace::enabled_for("out") {
+        wire_trace::trace_out(opcode, body);
+    }
+    #[cfg(feature = "pfui")]
+    crate::pfui::movement_file::observe_sent(opcode, body);
 }
 
 /// The world stream: every packet off the socket into [`SessionEvent`]s until a logout or a refused
