@@ -12,12 +12,13 @@
 //! A quest greeting (`SMSG_QUESTGIVER_QUEST_LIST`) is served too while no gossip window is live
 //! and the questgiver window is open for the greeting's NPC: its quest lists, `GetText` (the
 //! greeting's text) and the quest selectors (the stock greeting selectors); it has no options.
-//! `questInfoID` is the cached quest record's `QuestInfo` id, 0 when not cached. The gossip points
-//! of interest and `DYNAMIC_GOSSIP_POI_UPDATED` (`gossip/Poi.cpp`) are `FINAL.md` E8.
+//! `questInfoID` is the cached quest record's `QuestInfo` id, 0 when not cached. The gossip point
+//! of interest is the guard's marker ([`GossipPoiQuery`]); its getters are the layer crate's,
+//! which holds the map rows.
 //!
-//! Follows ClassicAPI's `gossip/Info.cpp`.
+//! Follows ClassicAPI's `gossip/Info.cpp` and `gossip/Poi.cpp`.
 
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Lua, Table, Value};
 
 use crate::script::live::{ask, LiveQuery};
 
@@ -37,6 +38,31 @@ pub struct GossipInfo {
 
 impl LiveQuery for GossipInfoQuery {
     type Answer = Option<GossipInfo>;
+}
+
+/// The live gossip marker (`SMSG_GOSSIP_POI`'s static blip, `gossip/Poi.cpp`), `None` while none
+/// is set.
+pub struct GossipPoiQuery;
+
+/// The marker's record: world `x`, `y`, the map it was given on, its icon, the wire's flags and
+/// its name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GossipPoi {
+    pub x: f32,
+    pub y: f32,
+    pub map: u32,
+    pub icon: u32,
+    pub flags: u32,
+    pub name: String,
+}
+
+impl LiveQuery for GossipPoiQuery {
+    type Answer = Option<GossipPoi>;
+}
+
+/// The live marker at the call.
+pub fn gossip_poi(lua: &Lua) -> Option<GossipPoi> {
+    ask(lua, &GossipPoiQuery).flatten()
 }
 
 fn live(lua: &Lua) -> Option<GossipInfo> {
@@ -293,15 +319,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .get::<mlua::Function>("CloseGossip")?
                 .call::<()>(())
         })?,
-    )?;
-    // The point of interest is E8's; until then no marker is ever set.
-    ns.set(
-        "GetPoiForUiMapID",
-        lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?,
-    )?;
-    ns.set(
-        "GetPoiInfo",
-        lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?,
     )?;
     Ok(())
 }
