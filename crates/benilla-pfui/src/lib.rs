@@ -14,6 +14,7 @@ pub mod combat_file;
 pub mod combat_log;
 pub mod creature;
 mod cvar_bits;
+pub mod damage_meter;
 pub mod display;
 pub mod duration_mods;
 mod encoding;
@@ -1041,6 +1042,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             let cursor = cursor_pass.call::<()>(());
             // ClassicAPI's encounter checks for a kill or a wipe once a frame.
             benilla_ui::script::pfui_host::units::encounter::frame(lua);
+            // The damage meter's session boundaries and its events, after the encounter's check.
+            damage_meter::frame(lua);
             // The data loads answered since the last frame, and the spell's item-target poll.
             benilla_ui::script::pfui_host::data_loads::frame(lua);
             benilla_ui::script::pfui_host::target_item::frame(lua);
@@ -1072,6 +1075,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     .set_name("@benilla-pfui/encounter")
     .call::<()>(lua.create_function(|lua, ()| {
         benilla_ui::script::pfui_host::units::encounter::entering_world(lua);
+        // A new instance map drops the damage meter's sessions while its reset CVar is on.
+        damage_meter::entering_world(lua);
         // The combat log file's header after every loading screen.
         if let Some(mut feed) = lua.app_data_mut::<combat_file::Feed>() {
             feed.entered = true;
