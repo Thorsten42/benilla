@@ -145,6 +145,8 @@ impl Catalog {
         if !lua.globals().get::<mlua::Value>("C_CreatureInfo")?.is_nil() {
             return Err(mlua::Error::runtime("C_CreatureInfo already installed"));
         }
+        // The replay's damage meter reads a recorded player's class and faction group by ID.
+        lua.set_app_data(self.clone());
         let api = lua.create_table()?;
         let races = self.races.clone();
         api.set(
@@ -258,6 +260,22 @@ impl Catalog {
 }
 
 /// The DBCs' localized string slot for `locale`, in the 1.12 order; enUS for an unknown one.
+/// `DBC::ClassToken`: class `id`'s file string ("MAGE"), `None` for no such row.
+pub(crate) fn class_token(lua: &Lua, id: u32) -> Option<String> {
+    let catalog = lua.app_data_ref::<Catalog>()?;
+    catalog.class_ids.get(&id).map(|(_, file)| file.clone())
+}
+
+/// `Creature::Info::FactionGroupForRace`'s English group ("Alliance"), `None` for none.
+pub(crate) fn faction_group(lua: &Lua, race: u32) -> Option<String> {
+    let catalog = lua.app_data_ref::<Catalog>()?;
+    catalog
+        .races
+        .get(&race)
+        .and_then(|r| r.faction.as_ref())
+        .map(|(tag, _)| tag.clone())
+}
+
 pub(crate) fn locale_slot(locale: &str) -> usize {
     [
         "enUS", "koKR", "frFR", "deDE", "zhCN", "zhTW", "esES", "esMX",

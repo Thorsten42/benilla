@@ -29,6 +29,7 @@ pub mod movement_file;
 pub mod nampower;
 pub mod object_lines;
 pub mod player_cache;
+pub mod replay;
 pub mod resurrect;
 pub mod spell;
 mod strlib;
@@ -1044,6 +1045,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::units::encounter::frame(lua);
             // The damage meter's session boundaries and its events, after the encounter's check.
             damage_meter::frame(lua);
+            // The replay's reads that finished: their encounters handed over, the event sent.
+            replay::frame(lua);
             // The data loads answered since the last frame, and the spell's item-target poll.
             benilla_ui::script::pfui_host::data_loads::frame(lua);
             benilla_ui::script::pfui_host::target_item::frame(lua);
