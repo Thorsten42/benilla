@@ -4197,6 +4197,8 @@ local function sceneIDs(rows, id)
 end
 
 C_ModelInfo = C_ModelInfo or {}
+-- "UI_MODEL_SCENE_INFO_UPDATED" is reserved and never fires: the scene rows never change, as in
+-- ClassicAPI's model/ModelInfo.cpp.
 function C_ModelInfo.GetModelSceneInfoByID(id)
   id = idArg(id, 'Usage: local modelSceneType, modelCameraIDs, modelActorsIDs, flags = '
     .. 'C_ModelInfo.GetModelSceneInfoByID(modelSceneID)')

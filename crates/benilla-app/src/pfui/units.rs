@@ -194,3 +194,19 @@ mod token_alias_tests;
 pub(crate) fn combo_target_changed(lua: &benilla_ui::mlua::Lua) {
     benilla_ui::script::pfui_host::fire_pfui_event(lua, "COMBO_TARGET_CHANGED", Vec::new());
 }
+
+/// ClassicAPI's `LEARNED_SPELL_IN_SKILL_LINE(spellID, skillLineIndex, isGuildPerkSpell)`
+/// (`spell/Learn.cpp`): a notified learn that got a spellbook slot, in tab `tab`; the guild perk
+/// flag is nil (no such spell on this client).
+pub(crate) fn learned_in_skill_line(lua: &benilla_ui::mlua::Lua, spell: u32, tab: i64) {
+    use benilla_ui::script::ScriptValue;
+    benilla_ui::script::pfui_host::fire_pfui_event(
+        lua,
+        "LEARNED_SPELL_IN_SKILL_LINE",
+        vec![
+            ScriptValue::Int(i64::from(spell)),
+            ScriptValue::Int(tab),
+            ScriptValue::Nil,
+        ],
+    );
+}
