@@ -1,8 +1,9 @@
 //! The Classic combat log file, `Logs/WoWCombatLog-<MMDDYY_HHMMSS>.txt`, written beside 1.12's
 //! `WoWCombatLog.txt` while `LoggingCombat` is on and `classicCombatLogging` is 1: a new file each
 //! time logging turns on, named for the local time it started; the header line and a
-//! `ZONE_CHANGE` at its start, again on a new map or a changed `advancedCombatLogging`, and a
-//! `ZONE_CHANGE` for a new zone entered without a loading screen; then a line for each event the
+//! `ZONE_CHANGE` at its start, again after every loading screen and on a changed
+//! `advancedCombatLogging`, and a `ZONE_CHANGE` for a new zone entered without a loading screen;
+//! then a line for each event the
 //! combat log records ([`benilla_pfui::combat_file::pack`]) and an `EMOTE` for each raid boss
 //! emote, stamped as Era stamps it, the buffer flushed once a second.
 //!
@@ -299,6 +300,10 @@ struct ClassicLog {
     /// The world map the file named last, and whether a header asks for it again.
     ui_map: Option<i64>,
     map_due: bool,
+    /// After a loading screen onto another map, the last map's zone text, which the zone text
+    /// still reads until the new zone commits (`g_mapPending`): the header named `UNKNOWN AREA`,
+    /// and the zone's `ZONE_CHANGE` and the `MAP_CHANGE` wait for the new zone.
+    stale_zone: Option<String>,
 }
 
 impl ClassicLog {
@@ -323,6 +328,7 @@ impl ClassicLog {
         self.advanced = advanced;
         self.templates.clear();
         self.map_due = true;
+        self.stale_zone = None;
         let now = SystemTime::now();
         self.emit(now, &cf::header(advanced, BUILD));
         self.zone_change(map, zone, difficulty);
@@ -332,6 +338,19 @@ impl ClassicLog {
         self.map = Some(map);
         self.zone = zone.to_string();
         self.emit(SystemTime::now(), &cf::zone_change(map, zone, difficulty));
+    }
+
+    /// `OnEnterWorld`: the header again; onto another map, Era's `UNKNOWN AREA`, as the zone
+    /// text is still the last map's until the new zone commits.
+    fn entered(&mut self, advanced: bool, map: i64, zone: &str, difficulty: i64) {
+        if self.map == Some(map) {
+            self.header(advanced, map, zone, difficulty);
+            return;
+        }
+        let last = std::mem::take(&mut self.zone);
+        self.header(advanced, map, UNKNOWN_AREA, difficulty);
+        self.stale_zone = Some(last);
+        self.map_due = false;
     }
 }
 
@@ -385,6 +404,7 @@ fn write_log(
     let map_id = map.as_ref().map_or(0, |m| i64::from(m.0));
     let difficulty = 0;
     let advanced = cvar_on("advancedCombatLogging", false);
+    let entered = benilla_pfui::combat_log::take_world_entry(lua);
     if log.file.is_none() {
         let Some(file) = open_file() else {
             cf_feed(lua, false);
@@ -393,11 +413,17 @@ fn write_log(
         log.file = Some(file);
         log.flushed = Some(Instant::now());
         log.header(advanced, map_id, &zone, difficulty);
-    } else if log.map != Some(map_id) || log.advanced != advanced {
-        // Deviation: Era writes the header after every loading screen; here after one that
-        // changes the map.
+    } else if entered {
+        log.entered(advanced, map_id, &zone, difficulty);
+    } else if log.advanced != advanced {
         log.header(advanced, map_id, &zone, difficulty);
+    } else if log.stale_zone.as_deref() == Some(zone.as_str()) {
+        // The last map's zone text, until the new zone commits.
     } else if zone != log.zone {
+        if log.stale_zone.take().is_some() {
+            // The commit's `MAP_CHANGE` follows its `ZONE_CHANGE`.
+            log.map_due = true;
+        }
         log.zone_change(map_id, &zone, difficulty);
     }
     // `MAP_CHANGE` (`combatlog/MapChange.cpp`): the player's zone on its AreaTable row's map
@@ -408,7 +434,7 @@ fn write_log(
         cf::ui_map(map, zone)
     });
     let ui_id = ui.map(|m| m.id);
-    if log.map_due || ui_id != log.ui_map {
+    if log.stale_zone.is_none() && (log.map_due || ui_id != log.ui_map) {
         if let Some(m) = ui {
             let name = if m.zone != 0 {
                 areas
@@ -465,7 +491,8 @@ fn write_log(
                 .and_then(|(_, store)| store.0.unit_max_power(slot))
                 .map_or(0, i64::from)
         };
-        let facts = |guid: u64| advanced_facts(&units, &positions, ui_id.unwrap_or(0), guid);
+        let facts =
+            |guid: u64| advanced_facts(&units, &positions, &combatants, ui_id.unwrap_or(0), guid);
         let mut lines = Vec::with_capacity(events.len());
         {
             let mut cx = cf::Context {
@@ -538,6 +565,49 @@ struct Combatants<'w> {
 }
 
 impl Combatants<'_> {
+    /// An item record's level, `None` while the record is missing, after asking for it
+    /// (`Item::Data::RecordOrRequest`).
+    fn item_level(&self, item: u32) -> Option<u32> {
+        let items = self.items.as_ref()?;
+        let ask = self
+            .net
+            .as_deref()
+            .map_or(crate::query_cache::Ask::Read, crate::query_cache::Ask::New);
+        items.template(item, 0, ask).map(|record| record.item_level)
+    }
+
+    /// The average item level Era writes in a player's advanced block (`File.cpp`'s
+    /// `ItemLevel`): the 16 equipment slots but shirt, tabard and ranged, an empty off hand
+    /// counting the main hand again, rounded down; 0 while an item's record is missing.
+    fn average_item_level(&self, fields: &benilla_protocol::messages::ObjectFields) -> i64 {
+        // Visible item slots, 0-based: shirt 3, main hand 15, off hand 16, ranged 17, tabard 18.
+        const SKIP: [u8; 4] = [3, 16, 17, 18];
+        let mut complete = true;
+        let mut level = |slot: u8| -> u64 {
+            match fields.player_visible_item_entry(slot).filter(|&e| e != 0) {
+                None => 0,
+                Some(item) => self.item_level(item).map_or_else(
+                    || {
+                        complete = false;
+                        0
+                    },
+                    u64::from,
+                ),
+            }
+        };
+        let mut sum: u64 = (0..19u8)
+            .filter(|s| !SKIP.contains(s))
+            .map(&mut level)
+            .sum();
+        let off_hand = fields.player_visible_item_entry(16).is_some_and(|e| e != 0);
+        sum += level(if off_hand { 16 } else { 15 });
+        if complete {
+            (sum / 16) as i64
+        } else {
+            0
+        }
+    }
+
     /// One player's line facts (`Combatant::Write`), `None` for a player not in view. `own` is the
     /// local player, whose stats, armor and talents the client knows.
     fn of(
@@ -572,15 +642,7 @@ impl Combatants<'_> {
             .map(|slot| {
                 let item = fields.player_visible_item_entry(slot)?;
                 // `RecordOrRequest`: an uncached record reads level 0 and is asked for.
-                let level = self.items.as_ref().map_or(0, |items| {
-                    let ask = self
-                        .net
-                        .as_deref()
-                        .map_or(crate::query_cache::Ask::Read, crate::query_cache::Ask::New);
-                    items
-                        .template(item, 0, ask)
-                        .map_or(0, |record| record.item_level)
-                });
+                let level = self.item_level(item).unwrap_or(0);
                 Some(cf::Gear {
                     item,
                     level,
@@ -612,6 +674,7 @@ impl Combatants<'_> {
 fn advanced_facts(
     units: &Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
     positions: &crate::pfui::unit_position::UnitPositionLive,
+    combatants: &Combatants,
     ui_map: i64,
     guid: u64,
 ) -> Option<cf::Advanced> {
@@ -647,10 +710,8 @@ fn advanced_facts(
         // The player's world map, as 3.80.2's line writer reads it for every unit.
         ui_map,
         facing: positions.facing(guid).unwrap_or(0.0),
-        // Deviation: a player's average item level is not computed; 0 stands, which the DLL also
-        // writes while an item's record is missing.
         level: if player {
-            0
+            combatants.average_item_level(fields)
         } else {
             i64::from(fields.unit_level().unwrap_or(0))
         },

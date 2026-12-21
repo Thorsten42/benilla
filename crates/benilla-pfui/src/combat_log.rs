@@ -312,6 +312,13 @@ pub fn take_file_feed(
     std::mem::take(&mut feed.events)
 }
 
+/// Whether a loading screen ended since the last call: the file writes its header again then
+/// (`File.cpp`'s `OnEnterWorld`).
+pub fn take_world_entry(lua: &Lua) -> bool {
+    lua.app_data_mut::<crate::combat_file::Feed>()
+        .is_some_and(|mut feed| std::mem::take(&mut feed.entered))
+}
+
 /// Forget the entries and filters: a logout.
 pub fn clear(lua: &Lua) {
     if let Some(mut log) = lua.app_data_mut::<Log>() {
