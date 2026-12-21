@@ -10,9 +10,10 @@
 //! combat with a boss still standing; and as a wipe at a loading screen. Every boss joining and
 //! every boss leaving at the end fires `INSTANCE_ENCOUNTER_ENGAGE_UNIT`, with no payload.
 //!
+//! The start and the end are also queued as [`FileLine`]s for the Classic combat log file, which
+//! writes `ENCOUNTER_START` and `ENCOUNTER_END` from them.
+//!
 //! Follows ClassicAPI's `combatlog/Encounter.cpp`, `unit/Boss.cpp`.
-// Deviation: ClassicAPI also writes ENCOUNTER_START / ENCOUNTER_END lines to the combat log file,
-// which this client does not write.
 
 use mlua::Lua;
 
@@ -31,6 +32,54 @@ struct Encounter {
     saw_fighting: bool,
     /// The engaged bosses in the order they joined, each with whether it died.
     bosses: Vec<(u64, bool)>,
+}
+
+/// An encounter's start or end, for the Classic combat log file's `ENCOUNTER_START` and
+/// `ENCOUNTER_END` lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileLine {
+    /// The first boss and the group's size at the pull: the raid roster, else the party and the
+    /// player (`GroupSize`).
+    Start {
+        boss: u64,
+        creature: u32,
+        group_size: u32,
+    },
+    /// A kill (`true`) or a wipe.
+    End { success: bool },
+}
+
+/// The queued [`FileLine`]s, taken by the combat log file's feed.
+#[derive(Default)]
+pub struct FileLines(pub Vec<FileLine>);
+
+fn queue(lua: &Lua, line: FileLine) {
+    if lua.app_data_ref::<FileLines>().is_none() {
+        lua.set_app_data(FileLines::default());
+    }
+    if let Some(mut lines) = lua.app_data_mut::<FileLines>() {
+        lines.0.push(line);
+    }
+}
+
+/// Take the queued lines.
+pub fn take_file_lines(lua: &Lua) -> Vec<FileLine> {
+    lua.app_data_mut::<FileLines>()
+        .map(|mut l| std::mem::take(&mut l.0))
+        .unwrap_or_default()
+}
+
+fn group_size(lua: &Lua) -> u32 {
+    let Some(model) = lua.app_data_ref::<crate::script::Model>() else {
+        return 1;
+    };
+    let guids = &model.unit_guids;
+    let raid = guids.raid.iter().filter(|g| **g != 0).count() as u32;
+    if raid != 0 {
+        raid
+    } else {
+        guids.party.iter().filter(|g| **g != 0).count() as u32 + 1
+    }
 }
 
 /// A creature's entry from its 1.12 GUID (high word 0xF130), else `None`.
@@ -108,7 +157,8 @@ fn publish(lua: &Lua, changes: usize) {
     }
 }
 
-fn end(lua: &Lua) {
+fn end(lua: &Lua, success: bool) {
+    queue(lua, FileLine::End { success });
     let gone = lua.app_data_mut::<Encounter>().map_or(0, |mut s| {
         s.active = false;
         std::mem::take(&mut s.bosses).len()
@@ -136,6 +186,15 @@ fn engage(lua: &Lua, guid: u64, flags: u32) {
                 saw_fighting: false,
                 bosses: vec![(guid, false)],
             };
+            drop(state);
+            queue(
+                lua,
+                FileLine::Start {
+                    boss: guid,
+                    creature: creature_id(guid).unwrap_or(0),
+                    group_size: group_size(lua),
+                },
+            );
             true
         } else if state.bosses.iter().all(|b| b.0 != guid) {
             state.bosses.push((guid, false));
@@ -172,7 +231,7 @@ pub fn observe(lua: &Lua, subevent: &str, source: Option<(u64, u32)>, dest: Opti
                     .is_some_and(|s| s.active && beaten(&m, &s, true))
             });
         if over {
-            end(lua);
+            end(lua, true);
         }
         return;
     }
@@ -197,6 +256,7 @@ pub fn observe(lua: &Lua, subevent: &str, source: Option<(u64, u32)>, dest: Opti
 
 /// The per-frame check: a kill once every boss is beaten, a wipe once the group stopped fighting.
 pub fn frame(lua: &Lua) {
+    // `Some(true)` a kill, `Some(false)` a wipe.
     let over = {
         let (Some(metadata), Some(mut state)) = (
             lua.app_data_ref::<Metadata>(),
@@ -208,22 +268,22 @@ pub fn frame(lua: &Lua) {
             return;
         }
         if beaten(&metadata, &state, false) {
-            true
+            Some(true)
         } else if group_fighting(lua, &metadata) {
             state.saw_fighting = true;
-            false
+            None
         } else {
-            state.saw_fighting
+            state.saw_fighting.then_some(false)
         }
     };
-    if over {
-        end(lua);
+    if let Some(success) = over {
+        end(lua, success);
     }
 }
 
 /// A loading screen ends the encounter as a wipe.
 pub fn entering_world(lua: &Lua) {
     if lua.app_data_ref::<Encounter>().is_some_and(|s| s.active) {
-        end(lua);
+        end(lua, false);
     }
 }
