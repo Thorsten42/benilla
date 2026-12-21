@@ -23,6 +23,7 @@ use super::{era_stamp, open_file, ClassicLog, BUILD, FLUSH};
 pub(super) fn register(app: &mut App) {
     app.init_resource::<MovementLog>()
         .add_systems(Last, write_movement.after(super::write_log));
+    super::units::register(app);
 }
 
 /// Whether the file is open: the net thread keeps bodies only then.
@@ -66,7 +67,7 @@ pub(crate) fn observe_sent(opcode: u16, body: &[u8]) {
 }
 
 #[derive(Resource, Default)]
-struct MovementLog {
+pub(super) struct MovementLog {
     file: Option<std::io::BufWriter<std::fs::File>>,
     /// The combat log file this one belongs to, 0 for none.
     session: u32,
@@ -78,10 +79,57 @@ struct MovementLog {
     /// keeps them.
     templates: HashMap<u64, u32>,
     flushed: Option<Instant>,
+    /// Headers written so far: a new one writes every unit's lines again ([`super::units`]).
+    headers: u32,
 }
 
 impl MovementLog {
-    fn emit(&mut self, at: SystemTime, body: &str) {
+    pub(super) fn is_open(&self) -> bool {
+        self.file.is_some()
+    }
+
+    pub(super) fn headers(&self) -> u32 {
+        self.headers
+    }
+
+    /// What `f` formats with the file's GUID context: a unit's template id kept from its
+    /// first line until the next header, read from `live` while it is in view, else the GUID's
+    /// packed one (a pet's none).
+    pub(super) fn format<R>(
+        &mut self,
+        map: i64,
+        live: &dyn Fn(u64) -> Option<u32>,
+        f: impl FnOnce(&mut cf::Context) -> R,
+    ) -> R {
+        let templates = &mut self.templates;
+        let mut template = |guid: u64, kind: Kind| -> u32 {
+            if let Some(id) = templates.get(&guid) {
+                return *id;
+            }
+            let id = match (live(guid).filter(|&e| e != 0), kind) {
+                (Some(e), _) => e,
+                (None, Kind::Pet) => 0,
+                (None, _) => cf::packed_template(guid),
+            };
+            if id != 0 {
+                templates.insert(guid, id);
+            }
+            id
+        };
+        let aoe = |_: u32| false;
+        let max_power = |_: u64, _: i64| 0;
+        let mut cx = cf::Context {
+            map,
+            realm: "",
+            template: &mut template,
+            aoe: &aoe,
+            max_power: &max_power,
+            advanced: None,
+        };
+        f(&mut cx)
+    }
+
+    pub(super) fn emit(&mut self, at: SystemTime, body: &str) {
         let Some(file) = self.file.as_mut() else {
             return;
         };
@@ -92,6 +140,7 @@ impl MovementLog {
 
     fn header(&mut self, map: i64) {
         self.templates.clear();
+        self.headers = self.headers.wrapping_add(1);
         self.emit(SystemTime::now(), &mf::header(BUILD, map));
     }
 
@@ -112,7 +161,7 @@ impl MovementLog {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_movement(
+pub(super) fn write_movement(
     script: Option<NonSend<UiScript>>,
     log: Res<ClassicLog>,
     map: Option<Res<benilla_world::world_map::CurrentMap>>,
@@ -175,50 +224,27 @@ fn write_movement(
     if !raw.is_empty() {
         // The active mover: the player, unless they control another unit.
         let mover = mover.iter().next().map(|g| g.0).or(me.0).unwrap_or(0);
-        let mut lines = Vec::with_capacity(raw.len());
-        {
-            let MovementLog { templates, .. } = &mut *mv;
-            let mut template = |guid: u64, kind: Kind| -> u32 {
-                if let Some(id) = templates.get(&guid) {
-                    return *id;
-                }
-                let live = units
-                    .iter()
-                    .find(|(g, _)| g.0 == guid)
-                    .and_then(|(_, store)| store.0.object_entry())
-                    .filter(|&e| e != 0);
-                let id = match (live, kind) {
-                    (Some(e), _) => e,
-                    (None, Kind::Pet) => 0,
-                    (None, _) => cf::packed_template(guid),
-                };
-                if id != 0 {
-                    templates.insert(guid, id);
-                }
-                id
-            };
-            let aoe = |_: u32| false;
-            let max_power = |_: u64, _: i64| 0;
-            let mut cx = cf::Context {
-                map: map_id,
-                realm: "",
-                template: &mut template,
-                aoe: &aoe,
-                max_power: &max_power,
-                advanced: None,
-            };
+        let live = |guid: u64| {
+            units
+                .iter()
+                .find(|(g, _)| g.0 == guid)
+                .and_then(|(_, store)| store.0.object_entry())
+        };
+        let lines = mv.format(map_id, &live, |cx| {
+            let mut lines = Vec::with_capacity(raw.len());
             for r in &raw {
                 if r.sent {
                     if let Some(line) = mf::sent(r.opcode, &r.body, mover) {
-                        lines.push((r.at, mf::text(&line, &mut cx)));
+                        lines.push((r.at, mf::text(&line, cx)));
                     }
                 } else {
                     for line in mf::received(r.opcode, &r.body) {
-                        lines.push((r.at, mf::text(&line, &mut cx)));
+                        lines.push((r.at, mf::text(&line, cx)));
                     }
                 }
             }
-        }
+            lines
+        });
         for (at, line) in lines {
             mv.emit(at, &line);
         }
