@@ -55,6 +55,29 @@ pub(super) fn capability(
     capability
 }
 
+/// What the combat log replay reads of the spell table: the spells with an interrupt effect
+/// (`Spell::Lookup::HasEffect(spell, SPELL_EFFECT_INTERRUPT_CAST)`), the auras no display shows
+/// (`IsAuraDisplayable 0x519860`), and each spell's duration.
+///
+/// Deviation: the duration is `SpellDuration.dbc`'s base, where the DLL asks the client's
+/// `GetSpellDuration` with the player as caster, which adds the per-level part at the player's
+/// level; a channel's due end on a spell whose duration grows with level reads the level-1 length.
+pub(super) fn replay_facts(spells: &crate::ui_action::Spells) -> benilla_pfui::replay::SpellFacts {
+    let mut facts = benilla_pfui::replay::SpellFacts::default();
+    for (id, spell) in spells.catalog.iter() {
+        if spell.effects.contains(&EFFECT_INTERRUPT_CAST) {
+            facts.interrupts.insert(id);
+        }
+        if spell.hidden_from_aura_bar() || spell.tracking_aura() {
+            facts.hidden.insert(id);
+        }
+        if let Some(duration) = spells.durations.get(spell.duration_index) {
+            facts.durations.insert(id, duration.base_ms);
+        }
+    }
+    facts
+}
+
 /// An aura's immunity effects, over all three effects as the DLL reads the record.
 pub(crate) fn immunities(spell: &SpellDisplay) -> Vec<Immunity> {
     (0..3)

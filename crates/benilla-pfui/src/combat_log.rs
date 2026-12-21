@@ -376,6 +376,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(crate::combat_file::Feed::default());
     death_recap::install(lua)?;
     crate::damage_meter::install(lua)?;
+    crate::replay::install(lua)?;
     let g = lua.globals();
     g.set(
         "CombatLogGetCurrentEventInfo",
