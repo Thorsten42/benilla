@@ -865,10 +865,9 @@ fn classify_part(
 }
 
 /// A batch's current side: the marker for an authority-owned batch, whose owner composes the far
-/// pick, and the handle for the batches [`classify_part`] swaps itself. A swapped batch's marker
-/// can outlive its handle: another writer (a fade or material animation) may set the near handle
-/// back, and trusting the marker then left the batch drawn over the water until the eye's next
-/// crossing re-walked everything (an anchor on Westfall's sea floor drew bright through the sea).
+/// pick, and the handle for the batches [`classify_part`] swaps itself, since a writer that does
+/// not compose the far pick (an interior's part law, or a fade before its pick's twin exists) can
+/// set the near handle back under a standing marker.
 fn side_now(authority_owned: bool, marked: bool, swapped: bool) -> bool {
     if authority_owned {
         marked
