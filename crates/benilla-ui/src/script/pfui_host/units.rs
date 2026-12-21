@@ -542,6 +542,9 @@ pub fn set_powers(lua: &Lua, powers: impl IntoIterator<Item = (u64, Power)>) {
                     if previous.current[index] != power.current[index] {
                         updates.push((*guid, current, None));
                         updates.push((*guid, "UNIT_POWER_UPDATE", Some(kind)));
+                        // `unit/PowerEvents.cpp`: 1.12 predicts no power, so every change is a
+                        // server update and the frequent event comes with it.
+                        updates.push((*guid, "UNIT_POWER_FREQUENT", Some(kind)));
                     }
                     if previous.maximum[index] != power.maximum[index] {
                         updates.push((*guid, maximum, None));
@@ -558,8 +561,11 @@ pub fn set_powers(lua: &Lua, powers: impl IntoIterator<Item = (u64, Power)>) {
             .into_iter()
             .collect();
         // The stock engine raises its own power events for the stock tokens; ClassicAPI's generic
-        // ones (UNIT_POWER_UPDATE, UNIT_MAXPOWER) exist only here, so every token takes those.
-        if matches!(event, "UNIT_POWER_UPDATE" | "UNIT_MAXPOWER") {
+        // ones (UNIT_POWER_UPDATE, UNIT_POWER_FREQUENT, UNIT_MAXPOWER) exist only here, so every token takes those.
+        if matches!(
+            event,
+            "UNIT_POWER_UPDATE" | "UNIT_POWER_FREQUENT" | "UNIT_MAXPOWER"
+        ) {
             crate::script::pfui_host::fire_unit_event(lua, event, guid, rest);
         } else {
             let custom = custom_tokens(lua, guid);

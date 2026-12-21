@@ -2091,7 +2091,7 @@ event	INCOMING_RESURRECT_CHANGED	unit/IncomingResurrection.cpp	built
 event	INSTANCE_ENCOUNTER_ENGAGE_UNIT	unit/Boss.cpp	built
 event	INVENTORY_SEARCH_UPDATE	container/Search.cpp	built
 event	ITEM_DATA_LOAD_RESULT	item/Data.cpp	built
-event	LEARNED_SPELL_IN_SKILL_LINE	spell/Learn.cpp	E8
+event	LEARNED_SPELL_IN_SKILL_LINE	spell/Learn.cpp	built
 event	LOOT_HISTORY_AUTO_SHOW	loot/History.cpp	built
 event	LOOT_HISTORY_FULL_UPDATE	loot/History.cpp	built
 event	LOOT_HISTORY_ROLL_CHANGED	loot/History.cpp	built
@@ -2108,8 +2108,8 @@ event	PLAYER_AVG_ITEM_LEVEL_READY	item/AverageLevel.cpp	built
 event	PLAYER_DATA_LOAD_RESULT	player/Info.cpp	built
 event	PLAYER_EQUIPMENT_CHANGED	player/Equipment.cpp	built
 event	PLAYER_FOCUS_CHANGED	unit/Focus.cpp	built
-event	PLAYER_IN_COMBAT_CHANGED	unit/InCombatChanged.cpp	E8
-event	PLAYER_LEVEL_CHANGED	unit/LevelChanged.cpp	E8
+event	PLAYER_IN_COMBAT_CHANGED	unit/InCombatChanged.cpp	built
+event	PLAYER_LEVEL_CHANGED	unit/LevelChanged.cpp	built
 event	PLAYER_MOUNT_DISPLAY_CHANGED	player/MountDisplay.cpp	built
 event	PLAYER_SOFT_ENEMY_CHANGED	target/SoftUnit.cpp	built
 event	PLAYER_SOFT_FRIEND_CHANGED	target/SoftUnit.cpp	built
@@ -2140,7 +2140,7 @@ event	SPELL_ACTIVATION_OVERLAY_GLOW_SHOW	spell/ActivationOverlay.cpp	built
 event	SPELL_ACTIVATION_OVERLAY_HIDE	spell/ActivationOverlay.cpp	built
 event	SPELL_ACTIVATION_OVERLAY_SHOW	spell/ActivationOverlay.cpp	built
 event	SPELL_DATA_LOAD_RESULT	spell/Data.cpp	built
-event	UI_MODEL_SCENE_INFO_UPDATED	model/ModelInfo.cpp	E8
+event	UI_MODEL_SCENE_INFO_UPDATED	model/ModelInfo.cpp	built
 event	UI_SCALE_CHANGED	ui/Scale.cpp	built
 event	UNIT_AREA_CHANGED	group/MemberEvents.cpp	built
 event	UNIT_AURA_DELTA	aura/Delta.cpp	built
@@ -2148,7 +2148,7 @@ event	UNIT_CONNECTION	group/MemberEvents.cpp	built
 event	UNIT_DISTANCE_CHECK_UPDATE	unit/DistanceCheck.cpp	built
 event	UNIT_IN_RANGE_UPDATE	unit/InRangeEvent.cpp	built
 event	UNIT_MAXPOWER	unit/PowerEvents.cpp	built
-event	UNIT_POWER_FREQUENT	unit/PowerEvents.cpp	E8
+event	UNIT_POWER_FREQUENT	unit/PowerEvents.cpp	built
 event	UNIT_POWER_UPDATE	unit/PowerEvents.cpp	built
 event	UNIT_SPELLCAST_CHANNEL_START	spell/CastEvents.cpp	built
 event	UNIT_SPELLCAST_CHANNEL_STOP	spell/CastEvents.cpp	built
