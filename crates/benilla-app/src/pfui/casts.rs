@@ -641,6 +641,21 @@ fn feed(
     for (guid, kind, record) in state.edges.drain(..) {
         casts::event(script.lua(), guid, kind, &project(&record, &clock));
     }
+    // `PollReticle`: the cursor's targeting word and its pending spell.
+    let pending = stamp
+        .targeting
+        .pending()
+        .filter(|(_, _, word)| *word != 0)
+        .map(|(spell, _, _)| spell);
+    let named = pending.and_then(|spell| {
+        let def = spells.as_deref()?.catalog.get(spell)?;
+        Some((
+            spell,
+            def.name.clone(),
+            def.rank.clone().unwrap_or_default(),
+        ))
+    });
+    casts::reticle(script.lua(), pending.is_some(), named);
 }
 
 /// ClassicAPI's field-only channel (`FindUnitChannel`), asked inside `UnitChannelInfo`: the

@@ -334,6 +334,66 @@ pub fn take_combo_points(lua: &Lua, spell_id: u32, now: f64) -> u8 {
 /// How many taken casts keep their minted GUID.
 const SENT_ALIASES: usize = 16;
 
+/// ClassicAPI's reticle watch (`spell/CastEvents.cpp`, `PollReticle`): the spell whose reticle
+/// was reported, with its name and rank, and whether its send went out since.
+#[derive(Default)]
+struct Reticle {
+    spell: u32,
+    name: String,
+    rank: String,
+    placed: bool,
+}
+
+/// `PollReticle`, once a frame: `pending` is the spell the cursor waits on while the targeting
+/// word stands (`VAR_SPELL_TARGETING_FLAGS`, `VAR_PENDING_CAST_SPELL`), with its name and rank,
+/// `None` when no record names it. A reticle that comes up fires `UNIT_SPELLCAST_RETICLE_TARGET`;
+/// one that goes without its spell's send (a cancel) fires `UNIT_SPELLCAST_RETICLE_CLEAR`, and one
+/// its send cleared (a placement) fires nothing. Each is `("player", "", spellID, name, rank)`.
+pub fn reticle(lua: &Lua, active: bool, pending: Option<(u32, String, String)>) {
+    let fire = super::session::with(lua, |r: &mut Reticle| {
+        if active {
+            if r.spell != 0 {
+                return None;
+            }
+            // The spell read as the reticle comes up; a frame that has none yet tries again.
+            let (spell, name, rank) = pending.filter(|(spell, ..)| *spell != 0)?;
+            *r = Reticle {
+                spell,
+                name: name.clone(),
+                rank: rank.clone(),
+                placed: false,
+            };
+            Some(("UNIT_SPELLCAST_RETICLE_TARGET", spell, name, rank))
+        } else if r.spell != 0 {
+            let gone = std::mem::take(r);
+            (!gone.placed).then_some((
+                "UNIT_SPELLCAST_RETICLE_CLEAR",
+                gone.spell,
+                gone.name,
+                gone.rank,
+            ))
+        } else {
+            None
+        }
+    });
+    let Some((event, spell, name, rank)) = fire else {
+        return;
+    };
+    if super::has_listeners(lua, event) {
+        super::fire_pfui_event(
+            lua,
+            event,
+            vec![
+                ScriptValue::Str("player".into()),
+                ScriptValue::Str(String::new()),
+                ScriptValue::Int(i64::from(spell)),
+                ScriptValue::Str(name),
+                ScriptValue::Str(rank),
+            ],
+        );
+    }
+}
+
 /// ClassicAPI's `UNIT_SPELLCAST_SENT` (`spell/CastEvents.cpp`, `OnSend`): the arguments for the
 /// player's spell send, `unit, target, castGUID, spellID, spellName, rank`, with `target` the first
 /// token naming the cast's unit target ("" for none). The castGUID is minted here and pending: the
@@ -359,6 +419,12 @@ pub fn sent(
         .get::<mlua::Function>("GetTime")
         .and_then(|f| f.call::<f64>(()))
         .unwrap_or(0.0);
+    // The send of the spell whose reticle is up places it: its clear is no cancel (`OnSend`).
+    super::session::with(lua, |r: &mut Reticle| {
+        if r.spell != 0 && r.spell == spell_id {
+            r.placed = true;
+        }
+    });
     let cast_guid = {
         if lua.app_data_ref::<SentCasts>().is_none() {
             lua.set_app_data(SentCasts::default());
