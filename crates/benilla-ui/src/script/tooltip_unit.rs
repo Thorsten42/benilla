@@ -68,7 +68,8 @@ pub enum OwnerTitleKind {
 }
 
 impl OwnerTitleKind {
-    fn key(self) -> &'static str {
+    /// The global string that words the line, `%s` for the owner's name.
+    pub fn key(self) -> &'static str {
         match self {
             OwnerTitleKind::Pet => "UNITNAME_TITLE_PET",
             OwnerTitleKind::Minion => "UNITNAME_TITLE_MINION",
