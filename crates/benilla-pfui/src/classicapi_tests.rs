@@ -3322,7 +3322,7 @@ fn a_death_recap_keeps_the_hits_back_to_the_last_death_the_killing_blow_first() 
         DEATH_RECAP_LINK = "|Hdeath:%i|h[You died.]|h"
         assert(C_DeathRecap.GetRecapLink() == "|Hdeath:2|h[You died.]|h", C_DeathRecap.GetRecapLink())
         local ok, why = C_DamageMeter.IsDamageMeterAvailable()
-        assert(ok == false and type(why) == "string" and why ~= "")"#,
+        assert(ok == true and why == "")"#,
         )
         .unwrap();
 }

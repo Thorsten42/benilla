@@ -29,6 +29,8 @@ const WORLD_BOSS_RANK: u32 = 3;
 #[derive(Default)]
 struct Encounter {
     active: bool,
+    /// Counts the encounters started (`Encounter::Serial`), for the damage meter's session.
+    serial: u32,
     saw_fighting: bool,
     /// The engaged bosses in the order they joined, each with whether it died.
     bosses: Vec<(u64, bool)>,
@@ -136,6 +138,12 @@ fn friendly(metadata: &Metadata, guid: u64) -> bool {
     metadata.states.get(&guid).is_some_and(|s| s.reaction >= 5)
 }
 
+/// `Encounter::GroupFighting`: the player or a group member in view is in combat.
+pub fn group_fighting_now(lua: &Lua) -> bool {
+    lua.app_data_ref::<Metadata>()
+        .is_some_and(|metadata| group_fighting(lua, &metadata))
+}
+
 fn group_fighting(lua: &Lua, metadata: &Metadata) -> bool {
     let Some(model) = lua.app_data_ref::<crate::script::Model>() else {
         return false;
@@ -204,6 +212,7 @@ fn engage(lua: &Lua, guid: u64, flags: u32) {
         if !state.active {
             *state = Encounter {
                 active: true,
+                serial: state.serial.wrapping_add(1),
                 saw_fighting: false,
                 bosses: vec![(guid, false)],
             };
@@ -306,6 +315,14 @@ pub fn frame(lua: &Lua) {
 /// Whether an encounter is on (`Encounter::Active`).
 pub fn active(lua: &Lua) -> bool {
     lua.app_data_ref::<Encounter>().is_some_and(|s| s.active)
+}
+
+/// The encounter's serial (`Encounter::Serial`) and its first boss, the one it is named after
+/// (`Encounter::BossName`); `None` while none is on.
+pub fn current(lua: &Lua) -> Option<(u32, u64)> {
+    lua.app_data_ref::<Encounter>()
+        .filter(|s| s.active)
+        .and_then(|s| s.bosses.first().map(|b| (s.serial, b.0)))
 }
 
 /// A loading screen ends the encounter as a wipe.

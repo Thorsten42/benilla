@@ -238,6 +238,8 @@ pub fn record(lua: &Lua, mut event: Event) {
         .collect();
     let at = now(lua);
     let args = args_of(unix_time(), &event);
+    // The damage meter's copy, while it is on.
+    let meter = crate::damage_meter::enabled(lua).then(|| event.clone());
     let ends = |u: &Option<Unit>| u.as_ref().map(|u| (u.guid, u.flags));
     let (subevent, source, dest) = (event.subevent, ends(&event.source), ends(&event.dest));
     let passes = {
@@ -267,6 +269,10 @@ pub fn record(lua: &Lua, mut event: Event) {
     pfui_host::run_hosted(lua, move |lua| {
         // The encounter sees the entry first: a boss it engages is `boss1` in the entry's handlers.
         pfui_host::units::encounter::observe(lua, subevent, source, dest);
+        // The damage meter after it, so a pull that starts an encounter is the encounter's.
+        if let Some(event) = &meter {
+            crate::damage_meter::observe(lua, event);
+        }
         let lines = pfui_host::units::encounter::take_file_lines(lua);
         if !lines.is_empty() {
             if let Some(mut feed) = lua.app_data_mut::<crate::combat_file::Feed>() {
@@ -369,6 +375,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Log::default());
     lua.set_app_data(crate::combat_file::Feed::default());
     death_recap::install(lua)?;
+    crate::damage_meter::install(lua)?;
     let g = lua.globals();
     g.set(
         "CombatLogGetCurrentEventInfo",
