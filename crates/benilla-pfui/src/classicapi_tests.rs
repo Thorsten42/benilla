@@ -607,6 +607,56 @@ fn template_lists_apply_each_template_and_inherit_prepends_the_handler() {
         .unwrap();
 }
 
+/// ClassicAPI's inheritance warning (`xml/ScriptInherit.cpp`): with
+/// `frameScriptFunctionInheritanceWarningMode` on, a chained handler that is the one it chains
+/// onto warns once, naming the frame and the function; off, nothing.
+#[test]
+fn a_chained_handler_that_repeats_the_inherited_one_warns_while_the_debug_cvar_is_on() {
+    let mut script = extended();
+    script
+        .run("UIParent = CreateFrame('Frame', 'UIParent'); function SharedShow() end")
+        .unwrap();
+    load(
+        &script,
+        r#"<Ui>
+          <Frame name="TestShared" virtual="true">
+            <Scripts><OnShow function="SharedShow"/></Scripts>
+          </Frame>
+          <Frame name="TestTwice" virtual="true">
+            <Scripts><OnShow function="SharedShow" inherit="append"/></Scripts>
+          </Frame>
+        </Ui>"#,
+    );
+    let duplicate = |script: &mut UiScript| {
+        script
+            .take_warnings()
+            .iter()
+            .filter(|w| w.contains("Using inheritance but will result in duplicate calls to"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    script
+        .run(r#"CreateFrame("Frame", "TestQuiet", UIParent, "TestShared, TestTwice")"#)
+        .unwrap();
+    assert!(duplicate(&mut script).is_empty());
+    script
+        .run(
+            r#"
+        SetCVar("frameScriptFunctionInheritanceWarningMode", "1")
+        CreateFrame("Frame", "TestLoud", UIParent, "TestShared, TestTwice")
+    "#,
+        )
+        .unwrap();
+    let warned = duplicate(&mut script);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains(
+            "Frame TestLoud: Using inheritance but will result in duplicate calls to SharedShow"
+        ),
+        "{warned:?}"
+    );
+}
+
 #[test]
 fn a_relative_key_anchors_to_a_sibling_and_an_anchor_gives_its_own_offset() {
     let script = extended();
@@ -1209,6 +1259,102 @@ fn combat_event(
         ],
         dest_health: None,
     }
+}
+
+#[test]
+fn a_cvar_that_moved_fires_cvar_update_by_name_once_at_the_next_frame_with_its_value_then() {
+    let script = extended();
+    let lua = script.lua();
+    script
+        .run(
+            r#"
+        -- Nobody listens yet: a change queues nothing.
+        SetCVar("combatLogRetentionTime", "100")
+        seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("CVAR_UPDATE")
+        f:SetScript("OnEvent", function() table.insert(seen, arg1 .. "=" .. arg2) end)
+        SetCVar("combatLogRetentionTime", "200")
+        SetCVar("combatlogretentiontime", "250")
+        SetCVar("advancedCombatLogging", "0")
+        -- Never inside the write.
+        assert(table.getn(seen) == 0, table.concat(seen, " | "))
+    "#,
+        )
+        .unwrap();
+    benilla_ui::script::drain_cvar_updates(lua);
+    script
+        .run(
+            r#"
+        assert(table.getn(seen) == 1, table.concat(seen, " | "))
+        assert(seen[1] == "combatLogRetentionTime=250", seen[1])
+        -- A token from SetCVar's third argument still fires inside the call, as 1.12 does.
+        SetCVar("combatLogRetentionTime", "300", "TOKEN")
+        assert(seen[2] == "TOKEN=300", tostring(seen[2]))
+    "#,
+        )
+        .unwrap();
+    benilla_ui::script::drain_cvar_updates(lua);
+    benilla_ui::script::drain_cvar_updates(lua);
+    script
+        .run(
+            r#"
+        assert(table.getn(seen) == 3, table.concat(seen, " | "))
+        assert(seen[3] == "combatLogRetentionTime=300", seen[3])
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_combat_log_keeps_its_entries_for_the_retention_cvar_dropping_one_per_new_entry() {
+    let script = extended();
+    let lua = script.lua();
+    script
+        .run(
+            r#"
+        assert(CombatLogGetRetentionTime() == 300)
+        assert(not pcall(CombatLogSetRetentionTime))
+        assert(not pcall(CombatLogSetRetentionTime, {}))
+        CombatLogSetRetentionTime(10.9)
+        assert(GetCVar("combatLogRetentionTime") == "10", GetCVar("combatLogRetentionTime"))
+        assert(CombatLogGetRetentionTime() == 10)
+        CombatLogClearEntries()
+        GetTime = function() return 100 end
+    "#,
+        )
+        .unwrap();
+    let at = |t: f64| {
+        script
+            .run(&format!("GetTime = function() return {t} end"))
+            .unwrap();
+    };
+    for t in [100.0, 101.0, 102.0] {
+        at(t);
+        super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    }
+    // 9 s past the oldest keeps it; 10 s drops it, one per new entry.
+    at(109.0);
+    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    script
+        .run("assert(CombatLogGetNumEntries(true) == 4, CombatLogGetNumEntries(true))")
+        .unwrap();
+    at(130.0);
+    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    script
+        .run(
+            r#"
+        assert(CombatLogGetNumEntries(true) == 4, CombatLogGetNumEntries(true))
+        -- A negative window counts as none: the oldest goes with each new entry.
+        SetCVar("combatLogRetentionTime", "-5")
+        assert(CombatLogGetRetentionTime() == -5)
+    "#,
+        )
+        .unwrap();
+    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    script
+        .run("assert(CombatLogGetNumEntries(true) == 4, CombatLogGetNumEntries(true))")
+        .unwrap();
 }
 
 #[test]
@@ -2483,6 +2629,48 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
     let second = casts::sent(script.lua(), 133, None, String::new(), String::new());
     assert!(matches!(&first[1], ScriptValue::Str(t) if t.is_empty()));
     assert_ne!(format!("{:?}", first[2]), format!("{:?}", second[2]));
+}
+
+/// ClassicAPI's reticle pair (`spell/CastEvents.cpp`, `PollReticle`): TARGET as a spell's reticle
+/// comes up (a frame with no spell yet tries again), CLEAR when it goes without the spell's send,
+/// nothing when its send placed it.
+#[test]
+fn the_reticle_fires_target_as_it_comes_up_and_clear_only_on_a_cancel() {
+    use benilla_ui::script::pfui_host::casts;
+    let script = extended();
+    script
+        .run(
+            r#"
+        SEEN = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("UNIT_SPELLCAST_RETICLE_TARGET")
+        f:RegisterEvent("UNIT_SPELLCAST_RETICLE_CLEAR")
+        f:SetScript("OnEvent", function()
+          table.insert(SEEN, event .. ":" .. arg1 .. ":" .. arg2 .. ":" .. arg3 .. ":" .. arg4 .. ":" .. arg5)
+        end)
+    "#,
+        )
+        .unwrap();
+    let lua = script.lua();
+    let blizzard = || Some((10, "Blizzard".to_string(), "Rank 1".to_string()));
+    casts::reticle(lua, false, None);
+    casts::reticle(lua, true, None);
+    casts::reticle(lua, true, blizzard());
+    casts::reticle(lua, true, blizzard());
+    casts::reticle(lua, false, None);
+    casts::reticle(lua, true, blizzard());
+    casts::sent(lua, 10, None, "Blizzard".into(), "Rank 1".into());
+    casts::reticle(lua, false, None);
+    script
+        .run(
+            r#"
+        local got = table.concat(SEEN, " | ")
+        assert(got == "UNIT_SPELLCAST_RETICLE_TARGET:player::10:Blizzard:Rank 1 | "
+          .. "UNIT_SPELLCAST_RETICLE_CLEAR:player::10:Blizzard:Rank 1 | "
+          .. "UNIT_SPELLCAST_RETICLE_TARGET:player::10:Blizzard:Rank 1", got)
+    "#,
+        )
+        .unwrap();
 }
 
 /// ClassicAPI's local cast failures (`spell/CastEvents.cpp`, `SpellFailed_h`): CHARMED,

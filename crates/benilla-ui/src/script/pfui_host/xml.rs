@@ -690,8 +690,77 @@ pub(crate) fn handler(
     if !active(lua) || handler.attr("inherit").is_none() {
         return Ok(func);
     }
-    let before = frame.call_method("GetScript", handler.tag.as_str())?;
+    let before: Option<Function> = frame.call_method("GetScript", handler.tag.as_str())?;
+    warn_inheritance(lua, handler, frame, before.as_ref(), func.as_ref())?;
     inherit(lua, handler, before, func)
+}
+
+/// ClassicAPI's debug CVar for the two inheritance warnings (`xml/ScriptInherit.cpp`).
+const INHERITANCE_WARNING_CVAR: &str = "frameScriptFunctionInheritanceWarningMode";
+
+/// `ScriptInherit.cpp`'s `WarnHandler` (3.80.2's `0x1405be4f0`), while the CVar is on: a chained
+/// element whose handler is the one it chains onto ("Using inheritance but will result in
+/// duplicate calls to"), and one whose handler is already an intrinsic handler of that script
+/// ("Already has a handler named"); each names the frame and the element's `function=`, else its
+/// `method=`, else "External".
+///
+/// Deviation: only an element with an `inherit` attribute is checked. Reason: the DLL checks
+/// every element of a script that has one chained element; here each element is loaded on its
+/// own, and the plain elements of such a script do not reach this step.
+fn warn_inheritance(
+    lua: &Lua,
+    handler: &Element,
+    frame: &Table,
+    before: Option<&Function>,
+    func: Option<&Function>,
+) -> mlua::Result<()> {
+    let on = crate::script::cvars::cvar_text(lua, INHERITANCE_WARNING_CVAR)
+        .is_some_and(|v| v.trim().parse::<f64>().is_ok_and(|n| n as i64 != 0));
+    let Some(func) = func.filter(|_| on) else {
+        return Ok(());
+    };
+    let named = |key: &str| handler.attr(key).filter(|n| !n.is_empty());
+    let name = named("function")
+        .or_else(|| named("method"))
+        .unwrap_or("External")
+        .to_string();
+    let object = super::message_history::display_name(frame)?;
+    let chains = handler
+        .attr("inherit")
+        .is_some_and(|m| m.eq_ignore_ascii_case("prepend") || m.eq_ignore_ascii_case("append"));
+    if chains && before.is_some_and(|b| b.to_pointer() == func.to_pointer()) {
+        warn(
+            lua,
+            format!(
+                "Frame {object}: Using inheritance but will result in duplicate calls to {name}"
+            ),
+        );
+    }
+    if is_intrinsic(lua, frame, &handler.tag, func)? {
+        warn(
+            lua,
+            format!("Frame {object}: Already has a handler named {name}"),
+        );
+    }
+    Ok(())
+}
+
+/// `ScriptBindings::IsIntrinsicHandler`: `func` is one of the frame's intrinsic handlers for
+/// `script`, still waiting for the frame's levels to load ([`capture_intrinsic`]).
+fn is_intrinsic(lua: &Lua, frame: &Table, script: &str, func: &Function) -> mlua::Result<bool> {
+    let pending: Table = lua.named_registry_value(REG_INTRINSIC)?;
+    let Value::Table(list) = pending.raw_get::<Value>(frame.clone())? else {
+        return Ok(false);
+    };
+    for entry in list.sequence_values::<Table>() {
+        let entry = entry?;
+        let tag: String = entry.raw_get(1)?;
+        let intrinsic: Function = entry.raw_get(2)?;
+        if tag.eq_ignore_ascii_case(script) && intrinsic.to_pointer() == func.to_pointer() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `inherit="prepend"` runs the handler the levels before set, then this one; `"append"` the

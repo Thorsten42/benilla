@@ -266,6 +266,14 @@ pub(crate) enum FieldNotice {
     /// engine's `LEARNED_SPELL_IN_TAB` for the same learn (`spell/Learn.cpp`).
     #[cfg(feature = "pfui")]
     LearnedInSkillLine { spell: u32, tab: i64 },
+    /// ClassicAPI's `SELF_RES_SPELL_CHANGED`, no payload, as the active player's
+    /// `PLAYER_SELF_RES_SPELL` changes (`death/SelfResurrect.cpp`).
+    #[cfg(feature = "pfui")]
+    SelfResSpell,
+    /// ClassicAPI's `UNIT_TARGETABLE_CHANGED` source: `UNIT_FLAG_NOT_SELECTABLE` flipped on
+    /// `guid`, now set when `gained` (`unit/Targetable.cpp`).
+    #[cfg(feature = "pfui")]
+    Targetable { guid: u64, gained: bool },
 }
 
 /// The notice lane: each notice stamped as a handler writes it ([`crate::lanes::stamp`]), fired
@@ -671,6 +679,16 @@ const COMBO_POINTS: (u16, u16) = (0x1029, 1);
 /// `+0x838`, 8 bytes.
 #[cfg(feature = "pfui")]
 const COMBO_TARGET: (u16, u16) = (0x838, 8);
+
+/// `UNIT_FLAG_NOT_SELECTABLE`, `UNIT_FIELD_FLAGS` bit 25: ClassicAPI's `UNIT_TARGETABLE_CHANGED`
+/// rides on its flips (`unit/Targetable.cpp`).
+#[cfg(feature = "pfui")]
+const UNIT_FLAG_NOT_SELECTABLE: u32 = 0x0200_0000;
+
+/// ClassicAPI's self-resurrection watch: `PLAYER_SELF_RES_SPELL`, the player section's `+0x1030`,
+/// 4 bytes, one more of the active player's watchers (`death/SelfResurrect.cpp`).
+#[cfg(feature = "pfui")]
+const SELF_RES_SPELL: (u16, u16) = (0x1030, 4);
 
 /// The active player's far-sight watch `0x5de0d0`, registered in `0x5dd8a0` (`0x5dda45`):
 /// `PLAYER_FARSIGHT`, the guid at the player section's `+0x830`, 8 bytes.
@@ -1082,6 +1100,13 @@ pub(crate) fn placed_values(
         if flipped & 0x0800_0000 != 0 {
             pass.signal(at, guid, id::UNIT_AURA);
         }
+        // ClassicAPI's `Unit::FlagsChanged` subscriber, after the engine's handler: the
+        // not-selectable bit's flip (`unit/Targetable.cpp`).
+        #[cfg(feature = "pfui")]
+        if flipped & UNIT_FLAG_NOT_SELECTABLE != 0 {
+            let gained = flags & UNIT_FLAG_NOT_SELECTABLE != 0;
+            pass.push(at, FieldNotice::Targetable { guid, gained });
+        }
     }
     if let Some(at) = at(UNIT_SECTION, PET_NUMBER, List::Type) {
         // `0x604bf0`: `UNIT_CLASSIFICATION_CHANGED` on any change (`0x604bfb`), then
@@ -1269,6 +1294,10 @@ pub(crate) fn placed_values(
         #[cfg(feature = "pfui")]
         if let Some(at) = at(PLAYER_SECTION, COMBO_TARGET, List::Object) {
             pass.push(at, FieldNotice::ComboTarget);
+        }
+        #[cfg(feature = "pfui")]
+        if let Some(at) = at(PLAYER_SECTION, SELF_RES_SPELL, List::Object) {
+            pass.push(at, FieldNotice::SelfResSpell);
         }
         // `0x5de0d0`: the far-sight start or end, then `PLAYER_FARSIGHT_FOCUS_CHANGED` bare on
         // every change, whether or not the new guid resolves (`0x5de14e`, `0x5de167`).
@@ -3002,6 +3031,27 @@ mod tests {
             0
         );
         assert_eq!(ours(block(&mut other, Some(ME), 0x08, &[(low, 0x10)])), 0);
+    }
+
+    /// ClassicAPI's self-resurrection watch is the active player's `PLAYER_SELF_RES_SPELL`
+    /// (field 1224): a change notifies, the same value again does not, another player's never.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn the_self_res_watch_runs_on_the_active_players_self_res_spell() {
+        let field = pf(SELF_RES_SPELL.0);
+        assert_eq!(field, 1224);
+        let ours = |notices: Vec<FieldNotice>| -> usize {
+            notices
+                .iter()
+                .filter(|n| matches!(n, FieldNotice::SelfResSpell))
+                .count()
+        };
+        let mut me = player();
+        let mut other = player();
+        assert_eq!(ours(block(&mut me, Some(ME), ME, &[(field, 20758)])), 1);
+        assert_eq!(ours(block(&mut me, Some(ME), ME, &[(field, 20758)])), 0);
+        assert_eq!(ours(block(&mut me, Some(ME), ME, &[(field, 0)])), 1);
+        assert_eq!(ours(block(&mut other, Some(ME), 0x08, &[(field, 3026)])), 0);
     }
 
     /// The applications watcher `0x604ea0` is registered once per byte of fields 113-124, each a
