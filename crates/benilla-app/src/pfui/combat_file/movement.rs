@@ -24,6 +24,7 @@ pub(super) fn register(app: &mut App) {
     app.init_resource::<MovementLog>()
         .add_systems(Last, write_movement.after(super::write_log));
     super::units::register(app);
+    super::objects::register(app);
 }
 
 /// Whether the file is open: the net thread keeps bodies only then.

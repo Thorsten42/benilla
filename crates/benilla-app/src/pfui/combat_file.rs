@@ -24,6 +24,7 @@ use bevy::prelude::*;
 use crate::net::NetHandlerApp;
 
 pub(crate) mod movement;
+mod objects;
 mod units;
 
 pub(super) fn register(app: &mut App) {
