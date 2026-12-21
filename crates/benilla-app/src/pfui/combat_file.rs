@@ -214,9 +214,25 @@ fn write_log(
                 max_power: &max_power,
                 advanced: log_advanced.then_some(&facts as &dyn Fn(u64) -> Option<cf::Advanced>),
             };
-            for (at, event) in &events {
-                for line in cf::pack(event, &mut cx) {
-                    lines.push((*at, line));
+            let instance_type = maps
+                .as_ref()
+                .and_then(|c| c.0.instance_type(map_id as u32))
+                .unwrap_or(0);
+            for (at, fed) in &events {
+                match fed {
+                    cf::Fed::Event(event) => {
+                        for line in cf::pack(event, &mut cx) {
+                            lines.push((*at, line));
+                        }
+                    }
+                    cf::Fed::Start(e) => {
+                        let difficulty = cf::difficulty(instance_type, e.group_size);
+                        lines.push((*at, cf::encounter_start(e, difficulty, map_id)));
+                    }
+                    cf::Fed::End(e, success) => {
+                        let difficulty = cf::difficulty(instance_type, e.group_size);
+                        lines.push((*at, cf::encounter_end(e, difficulty, *success)));
+                    }
                 }
             }
         }
@@ -303,10 +319,7 @@ fn slot_of(power: i64) -> Option<u8> {
 }
 
 /// Open the feed while `open` and take what it holds.
-fn cf_feed(
-    lua: &benilla_pfui::Lua,
-    open: bool,
-) -> Vec<(SystemTime, benilla_pfui::combat_log::Event)> {
+fn cf_feed(lua: &benilla_pfui::Lua, open: bool) -> Vec<(SystemTime, cf::Fed)> {
     benilla_pfui::combat_log::take_file_feed(lua, open)
 }
 
