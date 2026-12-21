@@ -23,6 +23,7 @@ pub mod loot;
 mod lua51;
 mod map_info;
 pub mod maps;
+pub mod movement_file;
 #[cfg(feature = "nampower")]
 pub mod nampower;
 pub mod player_cache;

@@ -174,7 +174,7 @@ pub fn quoted(line: &mut String, text: Option<&str>) {
     line.push('"');
 }
 
-fn guid_part(line: &mut String, guid: u64, cx: &mut Context) {
+pub(crate) fn guid_part(line: &mut String, guid: u64, cx: &mut Context) {
     let low = guid as u32;
     let spawn = low & 0xFF_FFFF;
     let map = cx.map;
