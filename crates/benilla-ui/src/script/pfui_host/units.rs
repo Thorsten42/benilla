@@ -662,6 +662,11 @@ pub fn meter_facts(lua: &Lua, guid: u64) -> MeterFacts {
     }
 }
 
+/// `UnitClassification`'s word for a creature template's stored `rank` (0 "normal").
+pub fn classification_of_rank(rank: u32) -> &'static str {
+    crate::script::unit::classification_word(rank)
+}
+
 /// `UNKNOWNOBJECT`'s text, the name of a unit the client has not named.
 pub fn unknown_name(lua: &Lua) -> String {
     crate::script::unit::unknownobject(lua)

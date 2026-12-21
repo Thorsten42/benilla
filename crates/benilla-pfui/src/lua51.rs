@@ -26,7 +26,12 @@ string.gmatch = string.gfind
 const MAX_C_STACK: usize = 2048;
 
 /// `luaL_checknumber`'s read of argument `n` of `function`.
-fn check_number(lua: &Lua, args: &[Value], n: usize, function: &str) -> mlua::Result<f64> {
+pub(crate) fn check_number(
+    lua: &Lua,
+    args: &[Value],
+    n: usize,
+    function: &str,
+) -> mlua::Result<f64> {
     let value = args.get(n - 1);
     let number = match value {
         Some(Value::Integer(i)) => Some(*i as f64),

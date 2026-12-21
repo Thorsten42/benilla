@@ -64,7 +64,7 @@ fn classification_of(u: &MeterUnit) -> String {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct DetailsRow {
+pub(crate) struct DetailsRow {
     unit_name: String,
     unit_class_filename: String,
     classification: String,
@@ -74,7 +74,7 @@ pub(super) struct DetailsRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct LineRow {
+pub(crate) struct LineRow {
     pub spell_id: u32,
     pub amount: f64,
     per_second: f64,
@@ -85,7 +85,7 @@ pub(super) struct LineRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct SourceRow {
+pub(crate) struct SourceRow {
     pub guid: Option<String>,
     pub creature_id: Option<u32>,
     pub name: String,
@@ -101,7 +101,7 @@ pub(super) struct SourceRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct SessionRows {
+pub(crate) struct SessionRows {
     pub sources: Vec<SourceRow>,
     pub max: f64,
     pub total: f64,
@@ -109,7 +109,7 @@ pub(super) struct SessionRows {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct SourceRows {
+pub(crate) struct SourceRows {
     pub lines: Vec<LineRow>,
     pub max: f64,
     pub total: f64,
@@ -320,7 +320,7 @@ fn source_row(source: &Source, view: &View, kind: i64) -> SourceRow {
 }
 
 /// `GetCombatSessionFrom*`'s rows.
-pub(super) fn session(view: &View, kind: i64) -> SessionRows {
+pub(crate) fn session(view: &View, kind: i64) -> SessionRows {
     let sources = ranked(view, kind);
     SessionRows {
         max: sources.first().map_or(0.0, |s| s.total),
@@ -331,7 +331,7 @@ pub(super) fn session(view: &View, kind: i64) -> SessionRows {
 }
 
 /// `GetCombatSessionSourceFrom*`'s rows.
-pub(super) fn source(view: &View, kind: i64, guid: Option<&str>, creature_id: u32) -> SourceRows {
+pub(crate) fn source(view: &View, kind: i64, guid: Option<&str>, creature_id: u32) -> SourceRows {
     let guid = guid.filter(|g| !g.is_empty());
     let by_guid = guid.is_some();
     let lines = find_source(view, kind, by_guid, guid.unwrap_or(""), creature_id)
@@ -436,7 +436,7 @@ fn fill_line(lua: &Lua, t: &Table, line: &LineRow, refill: bool) -> mlua::Result
     d.raw_set("specIconID", 0)
 }
 
-pub(super) fn push_session(lua: &Lua, rows: &SessionRows, buf: Value) -> mlua::Result<Table> {
+pub(crate) fn push_session(lua: &Lua, rows: &SessionRows, buf: Value) -> mlua::Result<Table> {
     let (t, refill) = open_result(lua, buf)?;
     let sources = open_field(lua, &t, "combatSources", refill)?;
     for (i, s) in rows.sources.iter().enumerate() {
@@ -452,7 +452,7 @@ pub(super) fn push_session(lua: &Lua, rows: &SessionRows, buf: Value) -> mlua::R
     Ok(t)
 }
 
-pub(super) fn push_source(lua: &Lua, rows: &SourceRows, buf: Value) -> mlua::Result<Table> {
+pub(crate) fn push_source(lua: &Lua, rows: &SourceRows, buf: Value) -> mlua::Result<Table> {
     let (t, refill) = open_result(lua, buf)?;
     let spells = open_field(lua, &t, "combatSpells", refill)?;
     for (i, line) in rows.lines.iter().enumerate() {
