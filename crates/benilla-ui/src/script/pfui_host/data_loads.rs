@@ -105,7 +105,8 @@ pub fn creature_record(lua: &Lua, entry: u32) -> Option<CreatureRecord> {
     ask(lua, &CreatureRecordQuery(entry)).flatten()
 }
 
-fn object_record(lua: &Lua, entry: u32) -> Option<GameObjectRecord> {
+/// The object cache's record for `entry` now; `None` uncached or with no host to read.
+pub fn object_record(lua: &Lua, entry: u32) -> Option<GameObjectRecord> {
     ask(lua, &GameObjectRecordQuery(entry)).flatten()
 }
 

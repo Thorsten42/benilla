@@ -4,7 +4,7 @@
 //! read them, so a line carries what the wire carried.
 //!
 //! Lines (positions with two decimals, angles and speeds with four):
-//! - `MOVEMENT_LOG_VERSION,1,BUILD_VERSION,<version>,MAP_ID,<map>` on open and after each loading
+//! - `MOVEMENT_LOG_VERSION,6,BUILD_VERSION,<version>,MAP_ID,<map>` on open and after each loading
 //!   screen;
 //! - `GAME_TIME,timeOfDay,scale` after each header and each time the clock leaves the pace the
 //!   last line set;
@@ -21,7 +21,7 @@
 use crate::combat_file::{guid_part, Context};
 
 /// `MOVEMENT_LOG_VERSION`.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 6;
 
 const MSG_MOVE_TELEPORT_ACK: u16 = 0xC7;
 const SMSG_MONSTER_MOVE: u16 = 0xDD;
