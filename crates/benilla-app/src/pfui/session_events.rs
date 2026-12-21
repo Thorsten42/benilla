@@ -60,6 +60,8 @@ fn forget_group(In(event): In<SessionEvent>, state: Option<Res<super::SessionSta
     }
     if let Some(state) = state {
         pfui_host::group_events::logout(&state.0);
+        // The damage meter's sessions are the character's: the next one starts empty.
+        benilla_pfui::damage_meter::logout(&state.0);
     }
 }
 
