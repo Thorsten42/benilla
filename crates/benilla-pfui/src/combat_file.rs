@@ -1005,6 +1005,8 @@ pub struct Feed {
     pub events: Vec<(SystemTime, Fed)>,
     /// The encounter whose start this file has: an end goes only into the file with its start.
     pub encounter: Option<Encounter>,
+    /// A loading screen ended (`PLAYER_ENTERING_WORLD`) since the writer last looked.
+    pub entered: bool,
 }
 
 impl Feed {
