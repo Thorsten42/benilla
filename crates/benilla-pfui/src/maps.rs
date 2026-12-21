@@ -854,7 +854,67 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         "GetExploredAreaIDsAtPosition",
         lua.create_function(Catalog::explored_areas_at)?,
     )?;
+    let gossip = namespace(lua, "C_GossipInfo")?;
+    gossip.set(
+        "GetPoiForUiMapID",
+        lua.create_function(|lua, id: Value| {
+            let Some(id) = number_arg(lua, &id) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: local gossipPoiID = C_GossipInfo.GetPoiForUiMapID(uiMapID)",
+                ));
+            };
+            let catalog = lua.app_data_ref::<Catalog>().expect("map catalog");
+            Ok(marker_row(lua, &catalog, id as i32).map(|_| GOSSIP_POI_ID))
+        })?,
+    )?;
+    gossip.set(
+        "GetPoiInfo",
+        lua.create_function(|lua, (id, poi): (Value, Value)| {
+            let (Some(id), Some(poi)) = (number_arg(lua, &id), number_arg(lua, &poi)) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: local gossipPoiInfo = C_GossipInfo.GetPoiInfo(uiMapID, gossipPoiID)",
+                ));
+            };
+            if poi as i32 != GOSSIP_POI_ID as i32 {
+                return Ok(None);
+            }
+            let placed = {
+                let catalog = lua.app_data_ref::<Catalog>().expect("map catalog");
+                marker_row(lua, &catalog, id as i32).and_then(|(row, marker)| {
+                    let (px, py) = catalog.percent_in_row(row, marker.x, marker.y)?;
+                    ((0.0..=1.0).contains(&px) && (0.0..=1.0).contains(&py))
+                        .then_some((px, py, marker))
+                })
+            };
+            let Some((px, py, marker)) = placed else {
+                return Ok(None);
+            };
+            let info = lua.create_table()?;
+            info.set("name", marker.name)?;
+            info.set("textureIndex", marker.icon)?;
+            info.set("position", vector(lua, px, py)?)?;
+            info.set("inBattleMap", (marker.flags >> 9) & 1 != 0)?;
+            Ok(Some(info))
+        })?,
+    )?;
     Ok(())
+}
+
+/// `Poi.cpp`'s `kGossipPoiID`: the engine's one marker slot.
+const GOSSIP_POI_ID: f64 = 1.0;
+
+/// `Poi.cpp`'s `MarkerRow`: the `WorldMapArea` row of `ui_map` and the live marker when the row
+/// has a rect (`RowRect`) and the marker is on its map, else `None`.
+fn marker_row(
+    lua: &Lua,
+    catalog: &Catalog,
+    ui_map: i32,
+) -> Option<(u32, benilla_ui::script::pfui_host::gossip_info::GossipPoi)> {
+    let marker = benilla_ui::script::pfui_host::gossip_info::gossip_poi(lua)
+        .filter(|m| m.x != 0.0 || m.y != 0.0)?;
+    let row = catalog.row_for_ui_map(i64::from(ui_map))?;
+    let area = catalog.row(row)?;
+    (area.rect.valid() && area.map == marker.map).then_some((row, marker))
 }
 
 #[cfg(test)]
