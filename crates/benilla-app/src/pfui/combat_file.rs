@@ -94,6 +94,7 @@ fn write_log(
     committed: Option<Res<crate::area::CommittedZone>>,
     areas: Option<Res<crate::area::AreaTableRes>>,
     maps: Option<Res<benilla_assets::MapCatalogRes>>,
+    combatants: Combatants,
     mut log: ResMut<ClassicLog>,
 ) {
     let Some(script) = script else { return };
@@ -228,6 +229,12 @@ fn write_log(
                     cf::Fed::Start(e) => {
                         let difficulty = cf::difficulty(instance_type, e.group_size);
                         lines.push((*at, cf::encounter_start(e, difficulty, map_id)));
+                        // `Combatant::WriteGroup` right after the start.
+                        for (i, &guid) in e.group.iter().enumerate() {
+                            if let Some(c) = combatants.of(lua, &units, guid, i == 0) {
+                                lines.push((*at, cf::combatant_info(&c, &mut cx)));
+                            }
+                        }
                     }
                     cf::Fed::End(e, success) => {
                         let difficulty = cf::difficulty(instance_type, e.group_size);
@@ -246,6 +253,86 @@ fn write_log(
         if let Some(file) = log.file.as_mut() {
             let _ = file.flush();
         }
+    }
+}
+
+/// What `COMBATANT_INFO` reads beyond the unit's own fields: the race's side and the item records.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Combatants<'w> {
+    teams: Option<Res<'w, crate::chr_classes::RacePvpTeams>>,
+    items: Option<Res<'w, crate::items::Items>>,
+    net: Option<Res<'w, crate::net::NetCommands>>,
+}
+
+impl Combatants<'_> {
+    /// One player's line facts (`Combatant::Write`), `None` for a player not in view. `own` is the
+    /// local player, whose stats, armor and talents the client knows.
+    fn of(
+        &self,
+        lua: &benilla_pfui::Lua,
+        units: &Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
+        guid: u64,
+        own: bool,
+    ) -> Option<cf::Combatant> {
+        let (_, store) = units.iter().find(|(g, _)| g.0 == guid)?;
+        let fields = &store.0;
+        let faction = fields
+            .unit_race()
+            .zip(self.teams.as_ref())
+            .is_some_and(|(race, teams)| teams.team(race) == 1);
+        let mut stats = [0; 5];
+        let mut armor = 0;
+        if own {
+            for (i, stat) in stats.iter_mut().enumerate() {
+                *stat = i64::from(fields.unit_stat(i as u8).unwrap_or(0));
+            }
+            armor = i64::from(fields.unit_resistance(0).unwrap_or(0));
+        }
+        // Deviation: another member's talent points come from Turtle's inspect answers
+        // (`CombatLog::Talents`), which this client does not ask yet; they read 0, as the DLL
+        // writes them for a member who has not answered.
+        let talents = if own {
+            cf::own_talent_points(lua)
+        } else {
+            [0; 3]
+        };
+        let gear = (0..19u8)
+            .map(|slot| {
+                let item = fields.player_visible_item_entry(slot)?;
+                // `RecordOrRequest`: an uncached record reads level 0 and is asked for.
+                let level = self.items.as_ref().map_or(0, |items| {
+                    let ask = self
+                        .net
+                        .as_deref()
+                        .map_or(crate::query_cache::Ask::Read, crate::query_cache::Ask::New);
+                    items
+                        .template(item, 0, ask)
+                        .map_or(0, |record| record.item_level)
+                });
+                Some(cf::Gear {
+                    item,
+                    level,
+                    permanent: fields.player_visible_item_enchant(slot, 0).unwrap_or(0),
+                    temporary: fields.player_visible_item_enchant(slot, 1).unwrap_or(0),
+                })
+            })
+            .collect();
+        // The helpful slots (0-31), each with the caster `Aura::Source` names.
+        let casters = benilla_ui::script::pfui_host::auras::source_casters(lua, guid);
+        let auras = fields
+            .unit_auras()
+            .filter(|a| a.slot < 32)
+            .map(|a| (casters.get(&a.slot).copied().unwrap_or(0), a.spell_id))
+            .collect();
+        Some(cf::Combatant {
+            guid,
+            faction: u8::from(faction),
+            stats,
+            armor,
+            talents,
+            gear,
+            auras,
+        })
     }
 }
 

@@ -316,6 +316,18 @@ pub fn set_sources(lua: &Lua, guid: u64, sources: HashMap<u8, Source>) {
     }
 }
 
+/// Each of `guid`'s slots' caster as the host last published it from `Aura::Source`, as
+/// `Aura::Source::CastersForSlots` gives the combat log file's `COMBATANT_INFO`.
+pub fn source_casters(lua: &Lua, guid: u64) -> HashMap<u8, u64> {
+    lua.app_data_ref::<Extras>()
+        .and_then(|e| {
+            e.sources
+                .get(&guid)
+                .map(|s| s.iter().map(|(slot, src)| (*slot, src.caster)).collect())
+        })
+        .unwrap_or_default()
+}
+
 /// Feed before UNIT_AURA dispatch. The host supplies raw slots, including out-of-range roster slots.
 pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
     let player = lua
