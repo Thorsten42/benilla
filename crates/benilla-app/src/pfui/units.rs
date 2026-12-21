@@ -195,6 +195,12 @@ pub(crate) fn combo_target_changed(lua: &benilla_ui::mlua::Lua) {
     benilla_ui::script::pfui_host::fire_pfui_event(lua, "COMBO_TARGET_CHANGED", Vec::new());
 }
 
+/// ClassicAPI's `SELF_RES_SPELL_CHANGED` (`death/SelfResurrect.cpp`): the active player's
+/// `PLAYER_SELF_RES_SPELL` changed, no payload.
+pub(crate) fn self_res_spell_changed(lua: &benilla_ui::mlua::Lua) {
+    benilla_ui::script::pfui_host::fire_pfui_event(lua, "SELF_RES_SPELL_CHANGED", Vec::new());
+}
+
 /// ClassicAPI's `LEARNED_SPELL_IN_SKILL_LINE(spellID, skillLineIndex, isGuildPerkSpell)`
 /// (`spell/Learn.cpp`): a notified learn that got a spellbook slot, in tab `tab`; the guild perk
 /// flag is nil (no such spell on this client).

@@ -48,6 +48,48 @@ pub fn clear_focus(lua: &Lua) {
     }
 }
 
+/// ClassicAPI's `UNIT_TARGETABLE_CHANGED` queue (`unit/Targetable.cpp`): each unit whose
+/// `UNIT_FLAG_NOT_SELECTABLE` flipped since the last drain, once, in the order of its first flip.
+#[derive(Default)]
+struct TargetableFlips(Vec<u64>);
+
+/// `Targetable.cpp`'s `OnFlags`: `UNIT_FLAG_NOT_SELECTABLE` flipped on `guid`. A unit that gained
+/// it is forgotten first (3.80.2's `0x1405DEBB0`): no longer the target or the focus. Then, in both
+/// directions, the unit is queued for the next frame's drain ([`targetable_frame`]).
+///
+/// Deviation: the last-target slot is not zeroed and the soft targets are not re-picked at once.
+/// Reason: benilla keeps the last-target pair in the app's target state, out of the layer's reach,
+/// and the soft targets are picked anew every frame from the units in view.
+pub fn targetable_changed(lua: &Lua, guid: u64, gained: bool) {
+    if guid == 0 {
+        return;
+    }
+    if gained {
+        if super::soft_targets::selection_guid(lua) == guid {
+            super::soft_targets::request(lua, None, super::soft_targets::Why::Chosen);
+        }
+        if lua.app_data_ref::<Metadata>().is_some() && focus::retained(lua) == Some(guid) {
+            focus::focus(lua, None);
+        }
+    }
+    super::session::with(lua, |flips: &mut TargetableFlips| {
+        if !flips.0.contains(&guid) {
+            flips.0.push(guid);
+        }
+    });
+}
+
+/// `Targetable.cpp`'s `OnFrameTick`: each queued unit fires `UNIT_TARGETABLE_CHANGED` once per
+/// token naming it now, the token alone as its payload. A handler's flip waits for the next drain.
+pub fn targetable_frame(lua: &Lua) {
+    let fire = super::session::with(lua, |flips: &mut TargetableFlips| {
+        std::mem::take(&mut flips.0)
+    });
+    for guid in fire {
+        super::fire_unit_event(lua, "UNIT_TARGETABLE_CHANGED", guid, Vec::new());
+    }
+}
+
 /// Announce a restored focus after the owning interface and its live snapshot are ready.
 pub fn announce_restored_focus(lua: &Lua) {
     focus::announce_restore(lua);

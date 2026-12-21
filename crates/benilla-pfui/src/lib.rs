@@ -1036,6 +1036,9 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::TIMER_PASS,
         lua.create_function(move |lua, ()| {
+            // ClassicAPI's `CVAR_UPDATE` by name for the CVars that moved since the last frame,
+            // ahead of everything else the frame runs (`cvar/Update.cpp`).
+            benilla_ui::script::drain_cvar_updates(lua);
             let timers = timer_pass.call::<()>(());
             let durations = duration_pass.call::<()>(());
             // Tiled textures follow the sizes the fills above just set.
@@ -1054,6 +1057,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             // The roster's armed `GROUP_ROSTER_UPDATE`, and the player's input edges.
             benilla_ui::script::pfui_host::group_events::frame(lua);
             benilla_ui::script::pfui_host::input_events::frame(lua);
+            // The units whose selectability flipped, `UNIT_TARGETABLE_CHANGED` per token.
+            benilla_ui::script::pfui_host::units::targetable_frame(lua);
             // The sounds an addon started that ended, `SOUNDKIT_FINISHED`.
             benilla_ui::script::pfui_host::sounds::frame(lua);
             // The soft-target icons, last, as the DLL's frame tick runs at the render's tail.

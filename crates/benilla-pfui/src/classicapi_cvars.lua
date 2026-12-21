@@ -38,6 +38,8 @@ local cvars = {
   -- combatlog/File.cpp, Movement.cpp, History.cpp; damagemeter/Live.cpp
   advancedCombatLogging = "0", advancedCombatLoggingMovement = "0", combatLogRetentionTime = "300",
   damageMeterEnabled = "0", damageMeterResetOnNewInstance = "0",
+  -- xml/ScriptInherit.cpp
+  frameScriptFunctionInheritanceWarningMode = "0",
   -- container/SortBags.cpp
   sortBagsRightToLeft = "0", backpackAutosortDisabled = "0", bankAutosortDisabled = "0",
   -- container/SlotFlags.cpp

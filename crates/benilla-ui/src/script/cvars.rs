@@ -282,8 +282,15 @@ impl super::UiScript {
         let key = name.to_ascii_lowercase();
         match model.cvars.get_mut(&key) {
             Some(slot) => {
+                #[cfg(feature = "pfui")]
+                let moved = slot.value != value;
                 slot.value = value.to_string();
                 slot.pending = None;
+                #[cfg(feature = "pfui")]
+                if moved {
+                    let registered = slot.name.clone();
+                    note_update(&mut model, &registered);
+                }
             }
             None => warn_unknown(&mut model, name),
         }
@@ -534,6 +541,8 @@ fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> 
         });
         model.cvar_changes.extend(fill);
         #[cfg(feature = "pfui")]
+        note_update(model, &registered);
+        #[cfg(feature = "pfui")]
         cascaded(model, key, cascade);
         return Some(registered);
     }
@@ -572,10 +581,63 @@ pub(super) fn restore_cvar(model: &mut Model, key: &str, to_default: bool) {
         return;
     }
     slot.value = text.clone();
+    let registered = slot.name.clone();
     model.cvar_changes.push(CvarWrite::Restore {
-        name: slot.name.clone(),
+        name: registered.clone(),
         value: text,
     });
+    #[cfg(feature = "pfui")]
+    note_update(model, &registered);
+}
+
+/// ClassicAPI's `CVAR_UPDATE` hook on `CVar::Set` (`cvar/Update.cpp`): a value that moved while a
+/// frame listens is queued once, in the order of its first change. Every write reaches it, a
+/// script's, the console's and the host's alike; it never fires inside the write.
+#[cfg(feature = "pfui")]
+fn note_update(model: &mut Model, registered: &str) {
+    let listened = model
+        .event_to_frames
+        .get("CVAR_UPDATE")
+        .is_some_and(|frames| !frames.is_empty());
+    if listened
+        && !model
+            .cvar_updates
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(registered))
+    {
+        model.cvar_updates.push(registered.to_string());
+    }
+}
+
+/// The drain at the head of the next UI frame (`Update.cpp`'s `Drain`): each queued CVar fires
+/// `CVAR_UPDATE(name, value)` once, with the value it has now, while a frame still listens. The
+/// value is the one at the fire, so a listener that writes back the value it is given cannot swap
+/// two writes of one frame forever.
+#[cfg(feature = "pfui")]
+pub fn drain_cvar_updates(lua: &Lua) {
+    let changed: Vec<(String, String)> = {
+        let Some(mut model) = lua.app_data_mut::<Model>() else {
+            return;
+        };
+        let names = std::mem::take(&mut model.cvar_updates);
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let value = model.cvars.get(&name.to_ascii_lowercase())?.value.clone();
+                Some((name, value))
+            })
+            .collect()
+    };
+    if changed.is_empty() || !super::pfui_host::has_listeners(lua, "CVAR_UPDATE") {
+        return;
+    }
+    for (name, value) in changed {
+        super::pfui_host::fire_pfui_event(
+            lua,
+            "CVAR_UPDATE",
+            vec![ScriptValue::Str(name), ScriptValue::Str(value)],
+        );
+    }
 }
 
 /// A by-name write from a binding that raises nothing (`ConsoleExec`, `SetGamma`,

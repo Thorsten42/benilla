@@ -77,28 +77,44 @@ struct Filter {
     spell: Option<Spell>,
 }
 
+#[derive(Default)]
 struct Log {
     entries: VecDeque<Entry>,
     filters: Vec<Filter>,
     /// The selected entry, an index into `entries`.
     current: Option<usize>,
-    retention: f64,
     /// The events whose handlers run now, innermost last.
     dispatching: Vec<Vec<ScriptValue>>,
     recaps: death_recap::Recaps,
 }
 
-impl Default for Log {
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-            filters: Vec::new(),
-            current: None,
-            retention: 300.0,
-            dispatching: Vec::new(),
-            recaps: death_recap::Recaps::default(),
-        }
-    }
+/// ClassicAPI's CVar for how long the log keeps its entries, in seconds.
+const RETENTION_CVAR: &str = "combatLogRetentionTime";
+
+/// The window in seconds, as `History.cpp`'s `Record` takes it: the CVar's integer, clamped to
+/// 0 and to the largest that still fits in milliseconds.
+fn retention(lua: &Lua) -> f64 {
+    f64::from(retention_cvar(lua).clamp(0, i32::MAX / 1000))
+}
+
+/// The CVar as `CVar::Factory::GetInt` reads it: `atoi` of its text (leading blanks, a sign, then
+/// digits; 0 when there are none).
+fn retention_cvar(lua: &Lua) -> i32 {
+    let text = benilla_ui::script::cvar_text(lua, RETENTION_CVAR).unwrap_or_default();
+    let text = text.trim_start();
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let value = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |n, d| {
+            (n * 10 + i64::from(d - b'0')).min(i64::from(i32::MAX) + 1)
+        });
+    let value = if negative { -value } else { value };
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 /// Whether `flags` match `mask` (`CombatLog_Object_IsA`): a target, focus or main-tank/assist bit
@@ -242,15 +258,14 @@ pub fn record(lua: &Lua, mut event: Event) {
     let meter = crate::damage_meter::enabled(lua).then(|| event.clone());
     let ends = |u: &Option<Unit>| u.as_ref().map(|u| (u.guid, u.flags));
     let (subevent, source, dest) = (event.subevent, ends(&event.source), ends(&event.dest));
+    let window = retention(lua);
     let passes = {
         let Some(mut log) = lua.app_data_mut::<Log>() else {
             return;
         };
-        while log
-            .entries
-            .front()
-            .is_some_and(|e| at - e.at > log.retention)
-        {
+        // One entry goes per new entry, and only when it is as old as the window or older, as
+        // `History.cpp`'s `Record`: a window made shorter empties the log over the next entries.
+        if log.entries.front().is_some_and(|e| at - e.at >= window) {
             log.entries.pop_front();
             // The selection keeps its entry; when its own goes, it moves to the next one, which
             // takes the front.
@@ -439,17 +454,25 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "CombatLogGetRetentionTime",
-        lua.create_function(|lua, ()| {
-            Ok(lua.app_data_ref::<Log>().map_or(300.0, |log| log.retention))
-        })?,
+        lua.create_function(|lua, ()| Ok(f64::from(retention_cvar(lua))))?,
     )?;
+    // The setter writes the CVar through the stock `SetCVar` as it stood at install, as the DLL's
+    // `Factory::SetInt`: the number cut to an integer, any integer; the window clamps it on use.
+    let set_cvar: mlua::Function = g.get("SetCVar")?;
     g.set(
         "CombatLogSetRetentionTime",
-        lua.create_function(|lua, seconds: f64| {
-            if let Some(mut log) = lua.app_data_mut::<Log>() {
-                log.retention = seconds.max(0.0);
-            }
-            Ok(())
+        lua.create_function(move |lua, seconds: Value| {
+            let Some(seconds) = (match &seconds {
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => {
+                    lua.coerce_number(seconds)?
+                }
+                _ => None,
+            }) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: CombatLogSetRetentionTime(seconds)",
+                ));
+            };
+            set_cvar.call::<()>((RETENTION_CVAR, (seconds as i32).to_string()))
         })?,
     )?;
     g.set(
