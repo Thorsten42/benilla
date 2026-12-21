@@ -1069,6 +1069,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     .set_name("@benilla-pfui/encounter")
     .call::<()>(lua.create_function(|lua, ()| {
         benilla_ui::script::pfui_host::units::encounter::entering_world(lua);
+        // The combat log file's header after every loading screen.
+        if let Some(mut feed) = lua.app_data_mut::<combat_file::Feed>() {
+            feed.entered = true;
+        }
         Ok(())
     })?)?;
     resurrect::install(lua)?;
