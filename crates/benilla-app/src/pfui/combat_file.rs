@@ -3,10 +3,10 @@
 //! time logging turns on, named for the local time it started; the header line and a
 //! `ZONE_CHANGE` at its start, again on a new map or a changed `advancedCombatLogging`, and a
 //! `ZONE_CHANGE` for a new zone entered without a loading screen; then a line for each event the
-//! combat log records ([`benilla_pfui::combat_file::pack`]), stamped as Era stamps it, the buffer
-//! flushed once a second.
+//! combat log records ([`benilla_pfui::combat_file::pack`]) and an `EMOTE` for each raid boss
+//! emote, stamped as Era stamps it, the buffer flushed once a second.
 //!
-//! Follows ClassicAPI's `combatlog/File.cpp` and `combatlog/LogFile.cpp`.
+//! Follows ClassicAPI's `combatlog/File.cpp`, `combatlog/LogFile.cpp` and `combatlog/Emote.cpp`.
 //!
 //! Deviation: the file lives in `benilla-config/Logs/`, as 1.12's log does here, because the
 //! install is read-only.
@@ -16,12 +16,83 @@ use std::io::Write as _;
 use std::time::{Duration, Instant, SystemTime};
 
 use benilla_pfui::combat_file::{self as cf, Kind};
+use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
+use crate::net::NetHandlerApp;
+
 pub(super) fn register(app: &mut App) {
     app.init_resource::<ClassicLog>()
+        .init_resource::<BossEmotes>()
         .add_systems(Last, write_log);
+    app.net_handler(SessionEventKind::Chat, boss_emote);
+}
+
+/// One raid boss emote as it arrived: the speaker, its name, the target and its name, the text.
+struct BossEmote {
+    at: SystemTime,
+    speaker: u64,
+    name: String,
+    target: u64,
+    target_name: Option<String>,
+    text: String,
+}
+
+/// The raid boss emotes since the writer last ran.
+#[derive(Resource, Default)]
+struct BossEmotes(Vec<BossEmote>);
+
+/// `SMSG_MESSAGECHAT` of type `CHAT_MSG_RAID_BOSS_EMOTE` (`combatlog/Emote.cpp`'s `OnPacket`): the
+/// message names its speaker but carries no GUID for it, so the speaker is the one creature in view
+/// with that name, 0 when none or several have it; the target's name is the unit's own in view, else
+/// a player's from the name cache.
+fn boss_emote(
+    In(event): In<SessionEvent>,
+    units: Query<(&crate::net::Guid, &crate::net::ObjectStore)>,
+    names: Option<Res<crate::names::NameCache>>,
+    mut emotes: ResMut<BossEmotes>,
+) {
+    use crate::query_cache::Ask;
+    let SessionEvent::Chat(message) = event else {
+        return;
+    };
+    if message.chat_type != benilla_protocol::messages::CHAT_MSG_RAID_BOSS_EMOTE {
+        return;
+    }
+    let Some(names) = names else { return };
+    let name = message.sender_name.unwrap_or_default();
+    let mut speaker = 0;
+    let mut count = 0;
+    for (guid, store) in &units {
+        if cf::kind(guid.0) != Kind::Creature {
+            continue;
+        }
+        if names.resolve_unit(guid.0, Some(store), Ask::Read) == Some(name.as_str()) {
+            speaker = guid.0;
+            count += 1;
+            if count == 2 {
+                break;
+            }
+        }
+    }
+    let target = message.target_guid;
+    let target_name = (target != 0)
+        .then(|| match units.iter().find(|(g, _)| g.0 == target) {
+            Some((_, store)) => names.resolve_unit(target, Some(store), Ask::Read),
+            None if cf::kind(target) == Kind::Player => names.resolve_player(target, Ask::Read),
+            None => None,
+        })
+        .flatten()
+        .map(str::to_owned);
+    emotes.0.push(BossEmote {
+        at: SystemTime::now(),
+        speaker: if count == 1 { speaker } else { 0 },
+        name,
+        target,
+        target_name,
+        text: message.text,
+    });
 }
 
 const FLUSH: Duration = Duration::from_secs(1);
@@ -95,6 +166,7 @@ fn write_log(
     areas: Option<Res<crate::area::AreaTableRes>>,
     maps: Option<Res<benilla_assets::MapCatalogRes>>,
     combatants: Combatants,
+    mut emotes: ResMut<BossEmotes>,
     mut log: ResMut<ClassicLog>,
 ) {
     let Some(script) = script else { return };
@@ -107,6 +179,8 @@ fn write_log(
     };
     let logging =
         logs.as_ref().is_some_and(|l| l.combat_on()) && cvar_on("classicCombatLogging", true);
+    // `File::Session()`: an emote is written only while a file is open.
+    let emotes = std::mem::take(&mut emotes.0);
     if !logging {
         cf_feed(lua, false);
         log.close();
@@ -169,7 +243,7 @@ fn write_log(
     // The lines follow the last header's ADVANCED_LOG_ENABLED.
     let log_advanced = log.advanced;
     let events = cf_feed(lua, true);
-    if !events.is_empty() {
+    if !events.is_empty() || !emotes.is_empty() {
         let ClassicLog { templates, .. } = &mut *log;
         let mut template = |guid: u64, kind: Kind| -> u32 {
             if let Some(id) = templates.get(&guid) {
@@ -241,6 +315,17 @@ fn write_log(
                         lines.push((*at, cf::encounter_end(e, difficulty, *success)));
                     }
                 }
+            }
+            for e in &emotes {
+                let line = cf::emote(
+                    e.speaker,
+                    &e.name,
+                    e.target,
+                    e.target_name.as_deref(),
+                    &e.text,
+                    &mut cx,
+                );
+                lines.push((e.at, line));
             }
         }
         for (at, line) in lines {
