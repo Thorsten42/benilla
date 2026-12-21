@@ -960,6 +960,22 @@ pub fn global_text(lua: &mlua::Lua, name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The player's points in each talent tree, `GetTalentTabInfo`'s third return (`TabInfo`'s
+/// `pointsSpent`, as `Combatant.cpp` reads its own).
+pub fn own_talent_points(lua: &mlua::Lua) -> [u32; 3] {
+    let mut out = [0; 3];
+    let Ok(f) = lua.globals().get::<mlua::Function>("GetTalentTabInfo") else {
+        return out;
+    };
+    for (i, slot) in out.iter_mut().enumerate() {
+        if let Ok((_, _, points)) = f.call::<(mlua::Value, mlua::Value, Option<u32>)>(i as u32 + 1)
+        {
+            *slot = points.unwrap_or(0);
+        }
+    }
+    out
+}
+
 /// An encounter line (`combatlog/Encounter.cpp`), without the two values the writer knows: the
 /// difficulty and, for the start, the map.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -968,6 +984,8 @@ pub struct Encounter {
     pub id: u32,
     pub name: Option<String>,
     pub group_size: u32,
+    /// The players its `COMBATANT_INFO` lines name, in `Combatant::WriteGroup`'s order.
+    pub group: Vec<u64>,
 }
 
 /// What the file writer takes: a combat event, or an encounter's start or end.
@@ -1013,6 +1031,7 @@ impl Feed {
                     boss,
                     creature,
                     group_size,
+                    group,
                 } => {
                     if !self.open {
                         self.encounter = None;
@@ -1022,6 +1041,7 @@ impl Feed {
                         id: creature,
                         name: name(boss),
                         group_size,
+                        group,
                     };
                     self.encounter = Some(e.clone());
                     self.events.push((SystemTime::now(), Fed::Start(e)));
@@ -1044,6 +1064,75 @@ impl Feed {
             }
         }
     }
+}
+
+/// One player's `COMBATANT_INFO` (`combatlog/Combatant.cpp`), as a 1.12 client knows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Combatant {
+    pub guid: u64,
+    /// 0 Horde, 1 Alliance, by the race's side.
+    pub faction: u8,
+    /// Strength, agility, stamina, intellect and spirit, and the armor: the player's own only,
+    /// as the server sends them to the unit itself; another player's read 0.
+    pub stats: [i64; 5],
+    pub armor: i64,
+    /// The points in each talent tree.
+    pub talents: [u32; 3],
+    /// The 19 equipment slots in order, shirt and tabard included: `None` for an empty slot.
+    pub gear: Vec<Option<Gear>>,
+    /// The helpful auras, each with its caster (0 for none) and spell.
+    pub auras: Vec<(u64, u32)>,
+}
+
+/// One worn item: its ID, the item record's level (0 while the record is not cached), and its
+/// permanent and temporary enchants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gear {
+    pub item: u32,
+    pub level: u32,
+    pub permanent: u32,
+    pub temporary: u32,
+}
+
+/// `COMBATANT_INFO,guid,faction,<5 stats>,<15 zeros>,armor,0,(talents),(),[gear],[auras],0,0,()`,
+/// Era's 32 fields. Field 24 is not known and is written 0, as the DLL writes it.
+pub fn combatant_info(c: &Combatant, cx: &mut Context) -> String {
+    let mut line = String::from("COMBATANT_INFO");
+    guid_part(&mut line, c.guid, cx);
+    line.push_str(&format!(",{}", c.faction));
+    for stat in c.stats {
+        line.push_str(&format!(",{stat}"));
+    }
+    line.push_str(&",0".repeat(15));
+    line.push_str(&format!(
+        ",{},0,({},{},{}),()",
+        c.armor, c.talents[0], c.talents[1], c.talents[2]
+    ));
+    line.push_str(",[");
+    for slot in 0..19 {
+        if slot != 0 {
+            line.push(',');
+        }
+        match c.gear.get(slot).copied().flatten() {
+            None => line.push_str("(0,0,(),(),())"),
+            Some(g) if g.permanent == 0 && g.temporary == 0 => {
+                line.push_str(&format!("({},{},(),(),())", g.item, g.level))
+            }
+            Some(g) => line.push_str(&format!(
+                "({},{},({},{},0),(),())",
+                g.item, g.level, g.permanent, g.temporary
+            )),
+        }
+    }
+    line.push_str("],[");
+    for (i, (caster, spell)) in c.auras.iter().enumerate() {
+        let mut triple = String::new();
+        guid_part(&mut triple, *caster, cx);
+        triple.push_str(&format!(",{spell},1"));
+        line.push_str(if i == 0 { &triple[1..] } else { &triple });
+    }
+    line.push_str("],0,0,()");
+    line
 }
 
 /// `ENCOUNTER_START,encounterID,"name",difficultyID,groupSize,instanceID,2`.
@@ -1253,6 +1342,68 @@ mod tests {
     }
 
     #[test]
+    fn a_combatant_line_has_eras_fields() {
+        let mut template = |guid: u64, _: Kind| packed_template(guid);
+        let aoe = |_: u32| false;
+        let max_power = |_: u64, _: i64| 0;
+        let mut cx = Context {
+            map: 1,
+            realm: "Tortoise",
+            template: &mut template,
+            aoe: &aoe,
+            max_power: &max_power,
+            advanced: None,
+        };
+        let mut gear = vec![None; 19];
+        gear[0] = Some(Gear {
+            item: 16900,
+            level: 76,
+            permanent: 2543,
+            temporary: 0,
+        });
+        gear[3] = Some(Gear {
+            item: 45,
+            level: 0,
+            permanent: 0,
+            temporary: 0,
+        });
+        let c = Combatant {
+            guid: ME,
+            faction: 1,
+            stats: [40, 50, 60, 70, 80],
+            armor: 900,
+            talents: [5, 0, 11],
+            gear,
+            auras: vec![(ME, 1126), (0, 467)],
+        };
+        let line = combatant_info(&c, &mut cx);
+        assert_eq!(
+            line,
+            format!(
+                "COMBATANT_INFO,Player-0-00000010,1,40,50,60,70,80{},900,0,(5,0,11),(),[\
+                 (16900,76,(2543,0,0),(),()),(0,0,(),(),()),(0,0,(),(),()),(45,0,(),(),()),{}\
+                 (0,0,(),(),())],[Player-0-00000010,1126,1,0000000000000000,467,1],0,0,()",
+                ",0".repeat(15),
+                "(0,0,(),(),()),".repeat(14)
+            )
+        );
+        // Era's line has 32 top-level fields.
+        let mut depth = 0;
+        let fields = 1 + line
+            .chars()
+            .filter(|ch| {
+                match ch {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    _ => {}
+                }
+                *ch == ',' && depth == 0
+            })
+            .count();
+        assert_eq!(fields, 32);
+    }
+
+    #[test]
     fn an_encounter_writes_its_lines_into_the_file_with_its_start() {
         use benilla_ui::script::pfui_host::units::encounter::FileLine;
         let boss = (0xF130u64 << 48) | (11502u64 << 24) | 7;
@@ -1260,6 +1411,7 @@ mod tests {
             boss,
             creature: 11502,
             group_size: 38,
+            group: vec![ME],
         };
         let name = |g: u64| (g == boss).then(|| "Ragnaros".to_string());
         let died = Event {
