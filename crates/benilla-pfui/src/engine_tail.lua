@@ -1363,15 +1363,6 @@ do
   end
 end
 
--- ClassicAPI's `C_DamageMeter` (`damagemeter/`) keeps combat sessions for its meter window
--- (`ClassicAPI_DamageMeter`).
--- Deviation: this client keeps no sessions yet (FINAL.md E6), so the meter reads as unavailable,
--- with the reason the options page shows under its checkboxes; the DLL answers `true, ""`.
-C_DamageMeter = C_DamageMeter or {}
-function C_DamageMeter.IsDamageMeterAvailable()
-  return false, "The damage meter is not available in this client yet."
-end
-
 -- ClassicAPI's trailing `buf` (v1.24, lua/PushOutTable): a getter given a table writes its answer
 -- into it and returns it, making no new table; with no answer it returns nil and leaves the table
 -- as it was. A record keeps its other keys, except that an AuraData's optional fields absent from
