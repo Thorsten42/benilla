@@ -220,12 +220,22 @@ pub fn record(lua: &Lua, mut event: Event) {
             .extend([ScriptValue::Int(recap), ScriptValue::Int(0)]);
     }
     // The Classic combat log file's copy, while its writer holds the file open.
-    if let Some(mut feed) = lua.app_data_mut::<crate::combat_file::Feed>() {
-        if feed.open {
-            feed.events
-                .push((std::time::SystemTime::now(), event.clone()));
-        }
-    }
+    let fed = lua
+        .app_data_mut::<crate::combat_file::Feed>()
+        .is_some_and(|mut feed| {
+            if feed.open {
+                feed.events.push((
+                    std::time::SystemTime::now(),
+                    crate::combat_file::Fed::Event(event.clone()),
+                ));
+            }
+            feed.open
+        });
+    let names: Vec<(u64, Option<String>)> = [&event.source, &event.dest]
+        .into_iter()
+        .flatten()
+        .map(|u| (u.guid, u.name.clone()))
+        .collect();
     let at = now(lua);
     let args = args_of(unix_time(), &event);
     let ends = |u: &Option<Unit>| u.as_ref().map(|u| (u.guid, u.flags));
@@ -257,6 +267,18 @@ pub fn record(lua: &Lua, mut event: Event) {
     pfui_host::run_hosted(lua, move |lua| {
         // The encounter sees the entry first: a boss it engages is `boss1` in the entry's handlers.
         pfui_host::units::encounter::observe(lua, subevent, source, dest);
+        let lines = pfui_host::units::encounter::take_file_lines(lua);
+        if !lines.is_empty() {
+            if let Some(mut feed) = lua.app_data_mut::<crate::combat_file::Feed>() {
+                let name = |guid: u64| {
+                    names
+                        .iter()
+                        .find(|(g, _)| *g == guid)
+                        .and_then(|(_, n)| n.clone())
+                };
+                feed.encounter_lines(lines, &name, fed);
+            }
+        }
         if let Some(mut log) = lua.app_data_mut::<Log>() {
             log.dispatching.push(args.clone());
         }
@@ -272,11 +294,21 @@ pub fn record(lua: &Lua, mut event: Event) {
 
 /// The file writer's turn: the feed stays open while `open` (closed, it keeps nothing), and the
 /// events recorded since the last turn.
-pub fn take_file_feed(lua: &Lua, open: bool) -> Vec<(std::time::SystemTime, Event)> {
+pub fn take_file_feed(
+    lua: &Lua,
+    open: bool,
+) -> Vec<(std::time::SystemTime, crate::combat_file::Fed)> {
+    // The lines a frame's check or a loading screen queued since the last entry.
+    let lines = pfui_host::units::encounter::take_file_lines(lua);
     let Some(mut feed) = lua.app_data_mut::<crate::combat_file::Feed>() else {
         return Vec::new();
     };
-    feed.open = open;
+    feed.encounter_lines(lines, &|_| None, false);
+    if !open {
+        feed.close();
+        return Vec::new();
+    }
+    feed.open = true;
     std::mem::take(&mut feed.events)
 }
 
