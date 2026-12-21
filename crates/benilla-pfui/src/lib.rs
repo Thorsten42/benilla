@@ -26,6 +26,7 @@ pub mod maps;
 pub mod movement_file;
 #[cfg(feature = "nampower")]
 pub mod nampower;
+pub mod object_lines;
 pub mod player_cache;
 pub mod resurrect;
 pub mod spell;

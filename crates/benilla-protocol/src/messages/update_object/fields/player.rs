@@ -681,6 +681,31 @@ impl ObjectFields {
         self.get_u32(FIELD_GAMEOBJECT_LEVEL).unwrap_or(0)
     }
 
+    /// `DYNAMICOBJECT_CASTER`: who cast the ground area, 0 when unsent.
+    pub fn dynamic_object_caster(&self) -> u64 {
+        self.get_guid(FIELD_DYNAMICOBJECT_CASTER).unwrap_or(0)
+    }
+    /// `DYNAMICOBJECT_BYTES`.
+    pub fn dynamic_object_bytes(&self) -> u32 {
+        self.get_u32(FIELD_DYNAMICOBJECT_BYTES).unwrap_or(0)
+    }
+    /// `DYNAMICOBJECT_SPELLID`: the spell whose area it is.
+    pub fn dynamic_object_spell(&self) -> u32 {
+        self.get_u32(FIELD_DYNAMICOBJECT_SPELLID).unwrap_or(0)
+    }
+    /// `DYNAMICOBJECT_RADIUS` in yards.
+    pub fn dynamic_object_radius(&self) -> f32 {
+        self.get_f32(FIELD_DYNAMICOBJECT_RADIUS).unwrap_or(0.0)
+    }
+    /// `DYNAMICOBJECT_POS_*` and `DYNAMICOBJECT_FACING`, each 0 when unsent.
+    pub fn dynamic_object_place(&self) -> ([f32; 3], f32) {
+        let at = |i: u16| self.get_f32(FIELD_DYNAMICOBJECT_POS_X + i).unwrap_or(0.0);
+        (
+            [at(0), at(1), at(2)],
+            self.get_f32(FIELD_DYNAMICOBJECT_FACING).unwrap_or(0.0),
+        )
+    }
+
     /// `OBJECT_FIELD_TYPE & TYPEMASK_CONTAINER`: a bag, whose mask carries the item bit too; the
     /// reference's test at `0x4c879d` (`GetInventoryItemCount`) and `0x4c7dbb` (`PutItemInBag`).
     pub fn is_container(&self) -> bool {
