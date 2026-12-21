@@ -14,6 +14,15 @@
 //!   and the selection colour's rung are the unit's toward the player;
 //! - `UNIT_POWER,unitGUID,health,maxHealth,powerType,power,maxPower` when new or changed, the
 //!   power of the unit's own type in stored units (rage in tenths), happiness as type 27;
+//! - `PLAYER_INFO,unitGUID,race,class,sex,skin,face,hairStyle,hairColor,facialHair,flags,
+//!   item1,enchant1,..,item19,enchant19,emblemStyle,emblemColor,borderStyle,borderColor,
+//!   background,guildRank,"guildName","rankName","pvpName"` for a player new to view or whose
+//!   dress changed: the 19 visible items with the enchant each shows, the guild's tabard emblem
+//!   (-1 unknown) and rank (-1 no guild), the rank name masked, the name with its PvP title;
+//! - `UNIT_AURAS,unitGUID,spell,harmful,stacks,...` for each occupied aura slot in slot order: all
+//!   of them when the unit comes into view, then only for a change the combat log leaves out;
+//! - `UNIT_CAST,unitGUID,spell,castMs,channelSpell` when a cast with a cast time or a channel
+//!   starts or stops, all 0 while the unit neither casts nor channels;
 //! - `UNIT_GONE,unitGUID` for a unit no longer in view.
 //!
 //! Follows ClassicAPI's `combatlog/UnitInfo.cpp`.
@@ -92,16 +101,153 @@ pub struct Vitals {
     pub max_power: u32,
 }
 
+/// The visible item in one equipment slot and the enchant it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Worn {
+    pub item: u32,
+    /// The first of its enchants with an item visual, 0 for none.
+    pub enchant: u32,
+}
+
+/// A player's `PLAYER_INFO` fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dress {
+    pub race: u32,
+    pub class: u32,
+    pub sex: u32,
+    pub skin: u32,
+    pub face: u32,
+    pub hair_style: u32,
+    pub hair_color: u32,
+    pub facial_hair: u32,
+    pub flags: u32,
+    pub worn: [Worn; 19],
+    /// Its guild's tabard: emblem style, emblem colour, border style, border colour,
+    /// background; -1 while the guild cache has no record.
+    pub emblem: [i32; 5],
+    /// The guild rank, -1 with no guild.
+    pub guild_rank: i32,
+    /// The guild's and the rank's names from the guild cache, empty until it has the guild. The
+    /// rank name is masked only when written.
+    pub guild_name: String,
+    pub rank_name: String,
+    /// The name with its PvP rank title as the client words it.
+    pub pvp_name: String,
+}
+
+impl Default for Dress {
+    fn default() -> Self {
+        Self {
+            race: 0,
+            class: 0,
+            sex: 0,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            flags: 0,
+            worn: [Worn::default(); 19],
+            emblem: [-1; 5],
+            guild_rank: -1,
+            guild_name: String::new(),
+            rank_name: String::new(),
+            pvp_name: String::new(),
+        }
+    }
+}
+
+/// The aura slots: 32 helpful, 16 harmful.
+pub const AURA_SLOTS: usize = 48;
+
+/// A unit's `UNIT_AURAS`: each slot's spell (0 for an empty one), whether it is harmful, and its
+/// stacks; an empty slot's other two are 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Auras {
+    pub spell: [u32; AURA_SLOTS],
+    pub harmful: [bool; AURA_SLOTS],
+    pub stacks: [u8; AURA_SLOTS],
+}
+
+impl Default for Auras {
+    fn default() -> Self {
+        Self {
+            spell: [0; AURA_SLOTS],
+            harmful: [false; AURA_SLOTS],
+            stacks: [0; AURA_SLOTS],
+        }
+    }
+}
+
+impl Auras {
+    fn empty(&self) -> bool {
+        self.spell.iter().all(|&s| s == 0)
+    }
+}
+
+/// A unit's `UNIT_CAST` fields; all 0 while it neither casts nor channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cast {
+    /// The cast under way, with a cast time.
+    pub spell: u32,
+    /// Its cast time from the `SMSG_SPELL_START` that began it.
+    pub cast_ms: u32,
+    /// `UNIT_FIELD_CHANNEL_SPELL`.
+    pub channel: u32,
+}
+
 /// One unit the walk found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Unit {
     pub guid: u64,
     pub place: Place,
     pub look: Look,
+    /// A player's dress, `None` for a creature or pet.
+    pub dress: Option<Dress>,
     /// The name the client has for it, empty while it has none.
     pub name: String,
     pub state: State,
     pub vitals: Vitals,
+    pub auras: Auras,
+    pub cast: Cast,
+}
+
+/// What the walk asks of the spell table and the text filter.
+pub struct Rules<'a> {
+    /// `LogsAura`: the combat log writes this aura's arrival and loss.
+    pub logs_aura: &'a dyn Fn(u32) -> bool,
+    /// `LogsAuraStacks`: the combat log writes this aura's stack changes.
+    pub logs_aura_stacks: &'a dyn Fn(u32) -> bool,
+    /// The profanity mask over a guild rank name, as `GetGuildInfo` returns it.
+    pub mask: &'a dyn Fn(&str) -> String,
+}
+
+/// Whether the combat log writes every change from `before` to `after`: each slot's arrival and
+/// loss of an aura it logs, or its stack change for one whose stacks it logs, on a live unit (it
+/// writes no loss on a dead one). Then a `UNIT_AURAS` line would only repeat it.
+fn log_writes(before: &Auras, after: &Auras, dead: bool, rules: &Rules) -> bool {
+    for slot in 0..AURA_SLOTS {
+        let (was, now) = (before.spell[slot], after.spell[slot]);
+        if was == now {
+            if now != 0
+                && before.stacks[slot] != after.stacks[slot]
+                && !(rules.logs_aura_stacks)(now)
+            {
+                return false;
+            }
+            continue;
+        }
+        if dead {
+            return false;
+        }
+        if [was, now]
+            .into_iter()
+            .any(|spell| spell != 0 && !(rules.logs_aura)(spell))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// What the player and a unit are to each other, for its selection rung.
@@ -236,6 +382,62 @@ pub fn unit_power(guid: u64, v: &Vitals, cx: &mut Context) -> String {
     line
 }
 
+/// `PLAYER_INFO`, the rank name as given (masked by the caller).
+pub fn player_info(guid: u64, d: &Dress, rank_name: &str, cx: &mut Context) -> String {
+    let mut line = String::from("PLAYER_INFO");
+    guid_part(&mut line, guid, cx);
+    for v in [
+        d.race,
+        d.class,
+        d.sex,
+        d.skin,
+        d.face,
+        d.hair_style,
+        d.hair_color,
+        d.facial_hair,
+    ] {
+        unsigned(&mut line, v);
+    }
+    hex(&mut line, d.flags);
+    for w in &d.worn {
+        unsigned(&mut line, w.item);
+        unsigned(&mut line, w.enchant);
+    }
+    for v in d.emblem {
+        line.push_str(&format!(",{v}"));
+    }
+    line.push_str(&format!(",{}", d.guild_rank));
+    quoted(&mut line, Some(&d.guild_name));
+    quoted(&mut line, Some(rank_name));
+    quoted(&mut line, Some(&d.pvp_name));
+    line
+}
+
+/// `UNIT_AURAS`: the occupied slots in slot order, spell, 1 for harmful else 0, stacks.
+pub fn unit_auras(guid: u64, a: &Auras, cx: &mut Context) -> String {
+    let mut line = String::from("UNIT_AURAS");
+    guid_part(&mut line, guid, cx);
+    for slot in 0..AURA_SLOTS {
+        if a.spell[slot] == 0 {
+            continue;
+        }
+        unsigned(&mut line, a.spell[slot]);
+        unsigned(&mut line, u32::from(a.harmful[slot]));
+        unsigned(&mut line, u32::from(a.stacks[slot]));
+    }
+    line
+}
+
+/// `UNIT_CAST`.
+pub fn unit_cast(guid: u64, c: &Cast, cx: &mut Context) -> String {
+    let mut line = String::from("UNIT_CAST");
+    guid_part(&mut line, guid, cx);
+    for v in [c.spell, c.cast_ms, c.channel] {
+        unsigned(&mut line, v);
+    }
+    line
+}
+
 /// `UNIT_GONE`.
 pub fn unit_gone(guid: u64, cx: &mut Context) -> String {
     let mut line = String::from("UNIT_GONE");
@@ -245,9 +447,12 @@ pub fn unit_gone(guid: u64, cx: &mut Context) -> String {
 
 struct Seen {
     look: Look,
+    dress: Option<Dress>,
     name: String,
     state: State,
     vitals: Vitals,
+    auras: Auras,
+    cast: Cast,
     /// The last walk that found it.
     frame: u32,
 }
@@ -270,7 +475,13 @@ impl Units {
     /// One frame's walk over `units`, the units in view, under the file's header count
     /// `generation`: a new header writes every unit again. The lines in order: each unit's as it
     /// comes, then `UNIT_GONE` for each unit no longer in view.
-    pub fn walk(&mut self, generation: u32, units: &[Unit], cx: &mut Context) -> Vec<String> {
+    pub fn walk(
+        &mut self,
+        generation: u32,
+        units: &[Unit],
+        rules: &Rules,
+        cx: &mut Context,
+    ) -> Vec<String> {
         if generation != self.generation {
             self.generation = generation;
             self.seen.clear();
@@ -282,15 +493,25 @@ impl Units {
             let added = !self.seen.contains_key(&u.guid);
             let seen = self.seen.entry(u.guid).or_insert_with(|| Seen {
                 look: u.look,
+                dress: None,
                 name: String::new(),
                 state: u.state.clone(),
                 vitals: u.vitals,
+                auras: Auras::default(),
+                cast: Cast::default(),
                 frame,
             });
             seen.frame = frame;
             if added || seen.look != u.look {
                 seen.look = u.look;
                 lines.push(unit_info(u.guid, &u.place, &u.look, cx));
+            }
+            if let Some(dress) = &u.dress {
+                if added || seen.dress.as_ref() != Some(dress) {
+                    seen.dress = Some(dress.clone());
+                    let rank = (rules.mask)(&dress.rank_name);
+                    lines.push(player_info(u.guid, dress, &rank, cx));
+                }
             }
             if !u.name.is_empty() && u.name != seen.name {
                 seen.name = u.name.clone();
@@ -303,6 +524,28 @@ impl Units {
             if added || seen.vitals != u.vitals {
                 seen.vitals = u.vitals;
                 lines.push(unit_power(u.guid, &u.vitals, cx));
+            }
+            // All of them when the unit comes into view; then only the changes the combat log
+            // leaves out, such as a mount's aura or a death's losses.
+            let auras_due = if added {
+                !u.auras.empty()
+            } else {
+                seen.auras != u.auras
+            };
+            if auras_due {
+                if added || !log_writes(&seen.auras, &u.auras, u.vitals.health == 0, rules) {
+                    lines.push(unit_auras(u.guid, &u.auras, cx));
+                }
+                seen.auras = u.auras;
+            }
+            let cast_due = if added {
+                u.cast != Cast::default()
+            } else {
+                seen.cast != u.cast
+            };
+            if cast_due {
+                seen.cast = u.cast;
+                lines.push(unit_cast(u.guid, &u.cast, cx));
             }
         }
         let mut gone: Vec<u64> = self
@@ -342,6 +585,17 @@ mod tests {
         f(&mut cx)
     }
 
+    fn rules() -> Rules<'static> {
+        Rules {
+            logs_aura: &|spell| spell != MOUNT,
+            logs_aura_stacks: &|spell| spell == SUNDER,
+            mask: &|text| text.replace("Grunt", "!@#$%"),
+        }
+    }
+
+    const MOUNT: u32 = 458;
+    const SUNDER: u32 = 7386;
+
     fn wolf() -> Unit {
         Unit {
             guid: WOLF,
@@ -373,12 +627,13 @@ mod tests {
                 power_type: 0,
                 ..Vitals::default()
             },
+            ..Unit::default()
         }
     }
 
     #[test]
     fn a_unit_new_to_view_writes_its_look_name_state_and_power() {
-        let lines = with_cx(|cx| Units::default().walk(1, &[wolf()], cx));
+        let lines = with_cx(|cx| Units::default().walk(1, &[wolf()], &rules(), cx));
         assert_eq!(
             lines,
             [
@@ -398,16 +653,16 @@ mod tests {
         with_cx(|cx| {
             let mut units = Units::default();
             let mut w = wolf();
-            units.walk(1, &[w.clone()], cx);
+            units.walk(1, &[w.clone()], &rules(), cx);
             w.place.position[0] += 5.0;
             w.place.facing = 3.0;
-            assert!(units.walk(1, &[w.clone()], cx).is_empty());
+            assert!(units.walk(1, &[w.clone()], &rules(), cx).is_empty());
             w.vitals.health = 150;
-            let lines = units.walk(1, &[w.clone()], cx);
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
             assert_eq!(lines.len(), 1);
             assert!(lines[0].starts_with("UNIT_POWER,") && lines[0].ends_with(",150,220,0,0,0"));
             w.look.mount_display = 2410;
-            let lines = units.walk(1, &[w.clone()], cx);
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
             assert_eq!(lines.len(), 1);
             assert!(lines[0].starts_with("UNIT_INFO,"));
             assert!(lines[0].contains(",6405.50,480.25,9.00,3.0000,"));
@@ -420,16 +675,16 @@ mod tests {
             let mut units = Units::default();
             let mut w = wolf();
             w.name.clear();
-            let lines = units.walk(1, &[w.clone()], cx);
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
             assert!(!lines.iter().any(|l| l.starts_with("UNIT_NAME")));
             w.name = "Rabid \"Thistle\" Bear".into();
-            let lines = units.walk(1, &[w.clone()], cx);
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
             assert_eq!(
                 lines,
                 ["UNIT_NAME,Creature-0-0-1-0-2925-00006D0012,\"Rabid \\\"Thistle\\\" Bear\""]
             );
             w.name.clear();
-            assert!(units.walk(1, &[w], cx).is_empty());
+            assert!(units.walk(1, &[w], &rules(), cx).is_empty());
         });
     }
 
@@ -439,11 +694,11 @@ mod tests {
             let mut units = Units::default();
             let mut me = wolf();
             me.guid = PLAYER;
-            units.walk(1, &[wolf(), me.clone()], cx);
-            let lines = units.walk(1, &[me.clone()], cx);
+            units.walk(1, &[wolf(), me.clone()], &rules(), cx);
+            let lines = units.walk(1, &[me.clone()], &rules(), cx);
             assert_eq!(lines, ["UNIT_GONE,Creature-0-0-1-0-2925-00006D0012"]);
-            assert!(units.walk(1, &[me.clone()], cx).is_empty());
-            let lines = units.walk(2, &[me], cx);
+            assert!(units.walk(1, &[me.clone()], &rules(), cx).is_empty());
+            let lines = units.walk(2, &[me], &rules(), cx);
             assert_eq!(lines.len(), 4);
             assert!(lines[0].starts_with("UNIT_INFO,Player-0-00000010,"));
         });
@@ -482,5 +737,125 @@ mod tests {
         assert_eq!(selection(&player(false, true, false)), 2);
         assert_eq!(selection(&player(false, false, true)), 3);
         assert_eq!(selection(&player(false, false, false)), 4);
+    }
+
+    fn player() -> Unit {
+        let mut me = wolf();
+        me.guid = PLAYER;
+        me.name = "Zaphot".into();
+        let mut dress = Dress {
+            race: 4,
+            class: 11,
+            sex: 1,
+            skin: 2,
+            face: 3,
+            hair_style: 4,
+            hair_color: 5,
+            facial_hair: 1,
+            flags: 0x8,
+            guild_rank: 3,
+            guild_name: "The \"Grove\"".into(),
+            rank_name: "Grunt".into(),
+            pvp_name: "Zaphot".into(),
+            ..Dress::default()
+        };
+        dress.worn[4] = Worn {
+            item: 6123,
+            enchant: 0,
+        };
+        dress.worn[15] = Worn {
+            item: 2489,
+            enchant: 1900,
+        };
+        me.dress = Some(dress);
+        me
+    }
+
+    #[test]
+    fn a_player_writes_its_dress_after_its_look_with_the_rank_name_masked() {
+        with_cx(|cx| {
+            let mut units = Units::default();
+            let mut me = player();
+            let lines = units.walk(1, &[me.clone()], &rules(), cx);
+            assert!(lines[0].starts_with("UNIT_INFO,Player-0-00000010,"));
+            let info = &lines[1];
+            assert!(
+                info.starts_with(
+                    "PLAYER_INFO,Player-0-00000010,4,11,1,2,3,4,5,1,0x8,0,0,0,0,0,0,0,0,6123,0,"
+                ),
+                "{info}"
+            );
+            assert!(info.contains(",2489,1900,"), "{info}");
+            assert!(
+                info.ends_with(",-1,-1,-1,-1,-1,3,\"The \\\"Grove\\\"\",\"!@#$%\",\"Zaphot\""),
+                "{info}"
+            );
+            assert!(lines[2].starts_with("UNIT_NAME,"));
+            me.dress.as_mut().unwrap().emblem = [1, 2, 3, 4, 5];
+            let lines = units.walk(1, &[me.clone()], &rules(), cx);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].contains(",1,2,3,4,5,3,"), "{}", lines[0]);
+            assert!(units.walk(1, &[me], &rules(), cx).is_empty());
+        });
+    }
+
+    #[test]
+    fn auras_are_written_whole_on_arrival_then_only_for_what_the_log_leaves_out() {
+        with_cx(|cx| {
+            let mut units = Units::default();
+            let mut w = wolf();
+            w.auras.spell[0] = 1126;
+            w.auras.stacks[0] = 1;
+            w.auras.spell[33] = SUNDER;
+            w.auras.harmful[33] = true;
+            w.auras.stacks[33] = 1;
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
+            assert_eq!(
+                lines.last().unwrap(),
+                "UNIT_AURAS,Creature-0-0-1-0-2925-00006D0012,1126,0,1,7386,1,1"
+            );
+            // A logged stack change and a logged aura's arrival: the combat log has them.
+            w.auras.stacks[33] = 2;
+            w.auras.spell[1] = 774;
+            w.auras.stacks[1] = 1;
+            assert!(units.walk(1, &[w.clone()], &rules(), cx).is_empty());
+            // A mount's aura the log leaves out.
+            w.auras.spell[2] = MOUNT;
+            w.auras.stacks[2] = 1;
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
+            assert_eq!(
+                lines,
+                ["UNIT_AURAS,Creature-0-0-1-0-2925-00006D0012,1126,0,1,774,0,1,458,0,1,7386,1,2"]
+            );
+            // A death's losses: the log writes none on a dead unit.
+            w.vitals.health = 0;
+            w.auras = Auras::default();
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
+            assert_eq!(lines[1], "UNIT_AURAS,Creature-0-0-1-0-2925-00006D0012");
+        });
+    }
+
+    #[test]
+    fn a_cast_writes_when_it_starts_and_when_it_stops() {
+        with_cx(|cx| {
+            let mut units = Units::default();
+            let mut w = wolf();
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
+            assert!(!lines.iter().any(|l| l.starts_with("UNIT_CAST")));
+            w.cast = Cast {
+                spell: 133,
+                cast_ms: 1500,
+                channel: 0,
+            };
+            let lines = units.walk(1, &[w.clone()], &rules(), cx);
+            assert_eq!(
+                lines,
+                ["UNIT_CAST,Creature-0-0-1-0-2925-00006D0012,133,1500,0"]
+            );
+            assert!(units.walk(1, &[w.clone()], &rules(), cx).is_empty());
+            w.cast = Cast::default();
+            let lines = units.walk(1, &[w], &rules(), cx);
+            assert_eq!(lines, ["UNIT_CAST,Creature-0-0-1-0-2925-00006D0012,0,0,0"]);
+        });
     }
 }
