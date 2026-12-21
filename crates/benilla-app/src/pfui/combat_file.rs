@@ -25,8 +25,195 @@ use crate::net::NetHandlerApp;
 pub(super) fn register(app: &mut App) {
     app.init_resource::<ClassicLog>()
         .init_resource::<BossEmotes>()
+        .init_resource::<GroupTalents>()
         .add_systems(Last, write_log);
     app.net_handler(SessionEventKind::Chat, boss_emote);
+    // `Turtle::Detected()`: elsewhere the request would reach guild chat.
+    if cfg!(feature = "pfui-turtle") {
+        app.add_systems(Last, ask_talents.before(write_log));
+        app.net_handler(SessionEventKind::Chat, talent_answer);
+    }
+}
+
+/// Other group members' talent points per tree, for `COMBATANT_INFO`, as ClassicAPI's
+/// `combatlog/Talents.cpp` collects them: a 1.12 server sends nobody another player's talents, so
+/// each member's own client is asked the way Turtle's inspect talent tab asks,
+/// `SendAddonMessage("TW_CHAT_MSG_WHISPER<name>", "INSTalentShow", "GUILD")`, which the server
+/// passes on to that one player; the stock `Turtle_General` addon answers with one
+/// `INSTalentTabInfo;tree;name;pointsSpent;numTalents` line per tree and `INSTalentEND;`. Every
+/// answer is kept, also one another addon asked for. Each member is asked once while the file is
+/// written and no encounter is on, again after each encounter and each time logging turns on, one
+/// request at a time, the next after the answer's end, the server's `CantFindPlayer`, or
+/// [`TALENT_WAIT`]; offline raid members are not asked. A member who leaves is forgotten.
+#[derive(Resource, Default)]
+struct GroupTalents {
+    members: HashMap<u64, TalentMember>,
+    /// The tree lines of answers whose end has not come yet, by sender.
+    incoming: HashMap<u64, [u32; 3]>,
+    /// The member asked and its name, while a request waits.
+    asking: Option<(u64, String, Instant)>,
+    was_logging: bool,
+    was_encounter: bool,
+}
+
+#[derive(Default)]
+struct TalentMember {
+    points: [u32; 3],
+    /// Has answered.
+    known: bool,
+    /// Asked (or answered) since the last refresh.
+    asked: bool,
+}
+
+/// How long a request waits for its answer (the DLL's `kAnswerWaitMs`).
+const TALENT_WAIT: Duration = Duration::from_secs(10);
+
+const TW_WHISPER: &str = "TW_CHAT_MSG_WHISPER";
+const TAB_INFO: &str = "INSTalentTabInfo;";
+const TALENT_END: &str = "INSTalentEND;";
+const CANT_FIND: &str = "Error:CantFindPlayer:";
+
+impl GroupTalents {
+    /// A member's points, `None` for one who has not answered.
+    fn points(&self, guid: u64) -> Option<[u32; 3]> {
+        self.members
+            .get(&guid)
+            .filter(|m| m.known)
+            .map(|m| m.points)
+    }
+}
+
+/// `OnTabInfo`: `tree;name;pointsSpent;numTalents` after the prefix, the tree 1 to 3.
+fn tab_info(body: &str) -> Option<(usize, u32)> {
+    let mut parts = body.strip_prefix(TAB_INFO)?.split(';');
+    let tree: usize = parts.next()?.parse().ok()?;
+    let _name = parts.next()?;
+    let spent: u32 = parts.next()?.parse().ok()?;
+    (1..=3).contains(&tree).then_some((tree, spent))
+}
+
+/// `OnTick`: refresh after an encounter and when logging turns on, then ask the first member not
+/// asked since.
+fn ask_talents(
+    script: Option<NonSend<UiScript>>,
+    log: Res<ClassicLog>,
+    group: Option<Res<crate::ui_party::GroupState>>,
+    net: Option<Res<crate::net::NetCommands>>,
+    mut talents: ResMut<GroupTalents>,
+) {
+    let (Some(script), Some(group), Some(net)) = (script, group, net) else {
+        return;
+    };
+    let logging = log.file.is_some();
+    let encounter = benilla_ui::script::pfui_host::units::encounter::active(script.lua());
+    if (logging && !talents.was_logging) || (talents.was_encounter && !encounter) {
+        for m in talents.members.values_mut() {
+            m.asked = false;
+        }
+    }
+    talents.was_logging = logging;
+    talents.was_encounter = encounter;
+    if !logging || encounter {
+        return;
+    }
+    if let Some((_, _, since)) = &talents.asking {
+        if since.elapsed() < TALENT_WAIT {
+            return;
+        }
+        talents.asking = None;
+    }
+    let raid: Vec<u64> = group.raid_rows().collect();
+    let party: Vec<u64> = group.party_slots().map(|m| m.guid).collect();
+    talents
+        .members
+        .retain(|guid, _| raid.contains(guid) || party.contains(guid));
+    // The raid's rows, us among them; our own row has no member entry. Outside a raid, the party
+    // slots.
+    let entry = |guid: u64| group.members.iter().find(|m| m.guid == guid && guid != 0);
+    let candidates: Vec<(u64, String)> = if group.raid_held() {
+        raid.iter()
+            .filter_map(|&g| entry(g))
+            .filter(|m| m.listed_online())
+            .map(|m| (m.guid, m.name.clone()))
+            .collect()
+    } else {
+        group
+            .party_slots()
+            .filter(|m| m.guid != 0)
+            .map(|m| (m.guid, m.name.clone()))
+            .collect()
+    };
+    for (guid, name) in candidates {
+        let member = talents.members.entry(guid).or_default();
+        if member.asked {
+            continue;
+        }
+        if name.is_empty() {
+            continue;
+        }
+        member.asked = true;
+        let _ = net.0.send(crate::net::ClientCommand::AddonMessage {
+            distribution: benilla_ui::script::AddonDistribution::Guild,
+            text: format!("{TW_WHISPER}<{name}>\tINSTalentShow"),
+        });
+        talents.asking = Some((guid, name, Instant::now()));
+        return;
+    }
+}
+
+/// `OnChat`: a guild addon line `TW_CHAT_MSG_WHISPER` TAB body, the body after the request's own
+/// tab: a tree's points, an answer's end, or the server's `CantFindPlayer` for the member asked.
+fn talent_answer(
+    In(event): In<SessionEvent>,
+    me: Res<crate::net::SelfGuid>,
+    mut talents: ResMut<GroupTalents>,
+) {
+    let SessionEvent::Chat(message) = event else {
+        return;
+    };
+    if message.chat_type != benilla_protocol::messages::CHAT_MSG_GUILD
+        || message.language != benilla_protocol::messages::LANGUAGE_ADDON
+        || message.sender_guid == 0
+    {
+        return;
+    }
+    let sender = message.sender_guid;
+    let Some(rest) = message.text.strip_prefix(TW_WHISPER) else {
+        return;
+    };
+    if !rest.starts_with('\t') {
+        return;
+    }
+    let body = rest.trim_start_matches(['\t', ' ']);
+    if body.starts_with(TAB_INFO) {
+        let Some((tree, spent)) = tab_info(body) else {
+            return;
+        };
+        let answer = talents.incoming.entry(sender).or_default();
+        if tree == 1 {
+            *answer = [0; 3];
+        }
+        answer[tree - 1] = spent;
+    } else if body.starts_with(TALENT_END) {
+        if let Some(points) = talents.incoming.remove(&sender) {
+            let member = talents.members.entry(sender).or_default();
+            member.points = points;
+            member.known = true;
+            member.asked = true;
+        }
+        if talents.asking.as_ref().is_some_and(|a| a.0 == sender) {
+            talents.asking = None;
+        }
+    } else if let Some(name) = body.strip_prefix(CANT_FIND) {
+        if me.0 == Some(sender)
+            && talents
+                .asking
+                .as_ref()
+                .is_some_and(|a| a.1.eq_ignore_ascii_case(name))
+        {
+            talents.asking = None;
+        }
+    }
 }
 
 /// One raid boss emote as it arrived: the speaker, its name, the target and its name, the text.
@@ -347,6 +534,7 @@ struct Combatants<'w> {
     teams: Option<Res<'w, crate::chr_classes::RacePvpTeams>>,
     items: Option<Res<'w, crate::items::Items>>,
     net: Option<Res<'w, crate::net::NetCommands>>,
+    talents: Res<'w, GroupTalents>,
 }
 
 impl Combatants<'_> {
@@ -373,13 +561,12 @@ impl Combatants<'_> {
             }
             armor = i64::from(fields.unit_resistance(0).unwrap_or(0));
         }
-        // Deviation: another member's talent points come from Turtle's inspect answers
-        // (`CombatLog::Talents`), which this client does not ask yet; they read 0, as the DLL
-        // writes them for a member who has not answered.
+        // Another member's points come from its answer ([`GroupTalents`]), 0 until it answered,
+        // as the DLL writes them.
         let talents = if own {
             cf::own_talent_points(lua)
         } else {
-            [0; 3]
+            self.talents.points(guid).unwrap_or([0; 3])
         };
         let gear = (0..19u8)
             .map(|slot| {
@@ -556,4 +743,20 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 fn era_stamp(at: SystemTime) -> String {
     let (c, millis, offset) = local_now(at);
     cf::stamp(c, millis, offset)
+}
+
+#[cfg(test)]
+mod talent_tests {
+    use super::tab_info;
+
+    #[test]
+    fn a_tree_line_gives_its_tree_and_points() {
+        assert_eq!(
+            tab_info("INSTalentTabInfo;2;Feral Combat;31;18"),
+            Some((2, 31))
+        );
+        assert_eq!(tab_info("INSTalentTabInfo;4;Extra;1;1"), None);
+        assert_eq!(tab_info("INSTalentTabInfo;1;Balance"), None);
+        assert_eq!(tab_info("INSTalentEND;"), None);
+    }
 }

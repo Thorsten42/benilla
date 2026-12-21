@@ -303,6 +303,11 @@ pub fn frame(lua: &Lua) {
     }
 }
 
+/// Whether an encounter is on (`Encounter::Active`).
+pub fn active(lua: &Lua) -> bool {
+    lua.app_data_ref::<Encounter>().is_some_and(|s| s.active)
+}
+
 /// A loading screen ends the encounter as a wipe.
 pub fn entering_world(lua: &Lua) {
     if lua.app_data_ref::<Encounter>().is_some_and(|s| s.active) {
