@@ -39,11 +39,13 @@ struct Encounter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileLine {
     /// The first boss and the group's size at the pull: the raid roster, else the party and the
-    /// player (`GroupSize`).
+    /// player (`GroupSize`); and the players its `COMBATANT_INFO` lines name, the player first,
+    /// then the raid without the player, else the party (`Combatant::WriteGroup`).
     Start {
         boss: u64,
         creature: u32,
         group_size: u32,
+        group: Vec<u64>,
     },
     /// A kill (`true`) or a wipe.
     End { success: bool },
@@ -80,6 +82,25 @@ fn group_size(lua: &Lua) -> u32 {
     } else {
         guids.party.iter().filter(|g| **g != 0).count() as u32 + 1
     }
+}
+
+/// `Combatant::WriteGroup`'s order: the player, then each raid member but the player, else each
+/// party member.
+fn group(lua: &Lua) -> Vec<u64> {
+    let Some(model) = lua.app_data_ref::<crate::script::Model>() else {
+        return Vec::new();
+    };
+    let guids = &model.unit_guids;
+    let player = guids.player;
+    let mut out = vec![player];
+    let raid: Vec<u64> = guids.raid.iter().copied().filter(|g| *g != 0).collect();
+    if raid.is_empty() {
+        out.extend(guids.party.iter().copied().filter(|g| *g != 0));
+    } else {
+        out.extend(raid.into_iter().filter(|g| *g != player));
+    }
+    out.retain(|g| *g != 0);
+    out
 }
 
 /// A creature's entry from its 1.12 GUID (high word 0xF130), else `None`.
@@ -193,6 +214,7 @@ fn engage(lua: &Lua, guid: u64, flags: u32) {
                     boss: guid,
                     creature: creature_id(guid).unwrap_or(0),
                     group_size: group_size(lua),
+                    group: group(lua),
                 },
             );
             true
