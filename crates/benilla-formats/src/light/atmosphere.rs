@@ -146,4 +146,36 @@ impl Atmosphere {
             cloud_colors: std::array::from_fn(|i| c(self.cloud_colors[i], other.cloud_colors[i])),
         }
     }
+
+    /// Whether the two draw the same: every colour, fraction and alpha within half an 8-bit step,
+    /// the fog end within a quarter yard.
+    pub fn looks_like(&self, other: &Atmosphere) -> bool {
+        const STEP: f32 = 0.5 / 255.0;
+        let f = |a: f32, b: f32| (a - b).abs() <= STEP;
+        let all = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| f(*a, *b));
+        (self.fog_end - other.fog_end).abs() <= 0.25
+            && f(self.fog_start_frac, other.fog_start_frac)
+            && all(&self.fog_color, &other.fog_color)
+            && all(&self.sun_diffuse, &other.sun_diffuse)
+            && all(&self.sun_color, &other.sun_color)
+            && all(&self.ambient, &other.ambient)
+            && all(self.sky.as_flattened(), other.sky.as_flattened())
+            && all(
+                self.water_river.as_flattened(),
+                other.water_river.as_flattened(),
+            )
+            && all(
+                self.water_ocean.as_flattened(),
+                other.water_ocean.as_flattened(),
+            )
+            && all(&self.water_river_alpha, &other.water_river_alpha)
+            && all(&self.water_ocean_alpha, &other.water_ocean_alpha)
+            && f(self.glow, other.glow)
+            && f(self.highlight_sky, other.highlight_sky)
+            && f(self.cloud_density, other.cloud_density)
+            && all(
+                self.cloud_colors.as_flattened(),
+                other.cloud_colors.as_flattened(),
+            )
+    }
 }

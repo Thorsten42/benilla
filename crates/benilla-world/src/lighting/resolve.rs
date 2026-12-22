@@ -1,4 +1,4 @@
-//! The per-frame time-of-day resolve: `Light.dbc` sampled at the camera eye for the game clock
+//! The per-frame time-of-day resolve: `Light.dbc` sampled at the player's body for the game clock
 //! (the server's, a debug scrub, or the noon fallback) into [`super::WowLighting`], with the scene
 //! fog, the camera-in-WMO interior-fog crossfade and the startup seed.
 
@@ -79,6 +79,69 @@ impl WmoCrossfade {
             scene_end + (end - scene_end) * k,
         )
     }
+}
+
+/// The time constant of [`ZoneFade`]'s ease, seconds: a jump between two zones is 95 % done after
+/// three of them, about two seconds.
+const ZONE_FADE_SECS: f32 = 0.7;
+/// A sample point that moved further than this in one frame was teleported, yards. A taxi covers
+/// about half a yard a frame, and 16 over a half-second hitch.
+const ZONE_FADE_TELEPORT_YD: f32 = 60.0;
+
+/// `$WOW_LIGHT_REFERENCE=1` restores the reference's light: sampled at the eye, with no ease.
+fn reference_light() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_LIGHT_REFERENCE").is_ok_and(|v| v == "1"))
+}
+
+/// What the ease must not carry across: a change in any of these is a cut.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ZoneCut {
+    map: u32,
+    submerged: benilla_formats::Submersion,
+    ghost: bool,
+}
+
+/// The atmosphere on screen, easing toward the zone blend's.
+///
+/// Deviation: the reference commits its blend as sampled, because its spheres are applied nearest
+/// last (`0x6d2d00`): where two full-strength spheres overlap, the one whose centre is nearer owns
+/// the result, and the colours flip within a yard as the order changes.
+#[derive(Default)]
+pub(super) struct ZoneFade {
+    shown: Option<(Atmosphere, [f32; 3], ZoneCut)>,
+}
+
+impl ZoneFade {
+    /// The atmosphere to show this frame. `covered` is a loading screen, under which it cuts.
+    fn step(
+        &mut self,
+        target: Atmosphere,
+        pos: [f32; 3],
+        cut: ZoneCut,
+        covered: bool,
+        dt: f32,
+    ) -> Atmosphere {
+        let next = match self.shown {
+            Some((shown, from, was)) if !covered && was == cut && !teleported(from, pos) => {
+                let eased = shown.lerp(&target, 1.0 - (-dt / ZONE_FADE_SECS).exp());
+                // Landing on the target keeps `WowLighting` unchanged once the ease is over.
+                if eased.looks_like(&target) {
+                    target
+                } else {
+                    eased
+                }
+            }
+            _ => target,
+        };
+        self.shown = Some((next, pos, cut));
+        next
+    }
+}
+
+fn teleported(from: [f32; 3], to: [f32; 3]) -> bool {
+    let d2: f32 = from.iter().zip(to).map(|(a, b)| (a - b).powi(2)).sum();
+    d2 > ZONE_FADE_TELEPORT_YD * ZONE_FADE_TELEPORT_YD
 }
 
 /// Loads `Light.dbc` into the [`LightSampler`] and seeds [`WowLighting`] with spawn-zone noon for
@@ -181,10 +244,11 @@ pub(super) fn update_time_lighting(
     time: Res<Time>,
     wmo_fog: Res<crate::wmo_portal::CameraWmoFog>,
     mut wmo_ramp: ResMut<WmoCrossfade>,
+    mut zone_fade: Local<ZoneFade>,
     mut clock: ResMut<GameClock>,
     mut lighting: ResMut<WowLighting>,
-    mut last_dump: Local<Option<u32>>,
-    mut last_fog_dump: Local<Option<u32>>,
+    // The last game minute `WOW_LIGHT_DUMP` printed and the last second `WOW_FOG_DUMP` did.
+    mut last_dumps: Local<(Option<u32>, Option<u32>)>,
 ) {
     // `minute` drives the `Light.dbc` sample, the clock and the log; the fractional `minute_f`
     // drives the celestial positions and curves, which would otherwise step once per game minute.
@@ -210,13 +274,15 @@ pub(super) fn update_time_lighting(
     clock.minute = minute;
     clock.source = source;
 
-    // The area-light blend samples the camera eye, not the character, every frame, as the
-    // reference does (`0x6d2d00` reads `DNState+0x18`, stamped from the camera eye at `0x482ea0`).
-    // No temporal smoothing, only the blend's spatial falloff; the spawn point stands in until the
-    // camera exists.
-    let wow_pos = match cam.single() {
-        Ok(t) => bevy_to_wow(t.translation()),
-        Err(_) => [SPAWN_XY.0, SPAWN_XY.1, 83.5],
+    // Deviation: the area-light blend samples the player's body, because the camera's orbit would
+    // otherwise recolour the world at a sphere's border with the player standing still. The
+    // reference samples the eye (`0x6d2d00` reads `DNState+0x18`, stamped from the camera eye at
+    // `0x482ea0`), which still stands in with no body; the spawn point, until a camera exists.
+    let body = viewer.at.filter(|_| !reference_light());
+    let wow_pos = match (body, cam.single()) {
+        (Some(at), _) => bevy_to_wow(at),
+        (None, Ok(t)) => bevy_to_wow(t.translation()),
+        (None, Err(_)) => [SPAWN_XY.0, SPAWN_XY.1, 83.5],
     };
     // The map must be the current continent: `Light.dbc` spheres are filtered by continent, and
     // the wrong map falls back to the other continent's global light.
@@ -245,6 +311,17 @@ pub(super) fn update_time_lighting(
             }
         })
         .unwrap_or(Atmosphere::DEFAULT);
+    let atmo = if reference_light() {
+        atmo
+    } else {
+        let cut = ZoneCut {
+            map,
+            submerged,
+            ghost,
+        };
+        let dt = time.delta_secs();
+        zone_fade.step(atmo, wow_pos, cut, viewer.world_covered, dt)
+    };
     let sun_dir = daynight::sun_direction(minute_f);
     let celestial_dir = daynight::celestial_sun_direction(minute_f);
 
@@ -326,8 +403,8 @@ pub(super) fn update_time_lighting(
     static FOG_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     if let Some(mode) = FOG_DUMP.get_or_init(|| std::env::var_os("WOW_FOG_DUMP")) {
         let sec = (mode.as_os_str() != "frame").then(|| time.elapsed_secs() as u32);
-        if sec.is_none() || *last_fog_dump != sec {
-            *last_fog_dump = sec;
+        if sec.is_none() || last_dumps.1 != sec {
+            last_dumps.1 = sec;
             let b = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as i32);
             eprintln!(
                 "[fog] t {:.2} target {:?} scene {:?} {:.0}/{:.0} interior {:?} {:.0}/{:.0}",
@@ -342,16 +419,16 @@ pub(super) fn update_time_lighting(
             );
         }
     }
-    // `WOW_LIGHT_DUMP=1` prints the resolved light once per game minute, led by the map and eye
+    // `WOW_LIGHT_DUMP=1` prints the resolved light once per game minute, led by the map and
     // position it sampled, which `benilla-extract lightblend <map> <x> <y> <z> <minute>` replays
     // offline; `=frame` prints every frame, for anything positional.
     static LIGHT_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     if let Some(mode) = LIGHT_DUMP.get_or_init(|| std::env::var_os("WOW_LIGHT_DUMP")) {
         let key = (mode.as_os_str() != "frame").then_some(minute);
-        if key.is_some() && *last_dump == key {
+        if key.is_some() && last_dumps.0 == key {
             return;
         }
-        *last_dump = key;
+        last_dumps.0 = key;
         let b = |c: [f32; 3]| [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0].map(|v| v.round() as i32);
         eprintln!(
             // The tail prints the ocean ramp's factors and the eye depth they came from.
@@ -390,6 +467,65 @@ pub(super) fn apply_sky_backdrop(
     // The buffer holds gamma bytes, so the clear writes the DBC value raw (`linear_rgb` converts
     // nothing); the frame's one decode is the FFXGlow combine.
     clear.0 = Color::linear_rgb(l.fog_color[0], l.fog_color[1], l.fog_color[2]);
+}
+
+#[cfg(test)]
+mod zone_fade_tests {
+    use super::{ZoneCut, ZoneFade};
+    use benilla_formats::{Atmosphere, Submersion};
+
+    const DRY: ZoneCut = ZoneCut {
+        map: 0,
+        submerged: Submersion::Dry,
+        ghost: false,
+    };
+    const HERE: [f32; 3] = [-5341.0, -406.0, 483.0];
+    const DT: f32 = 1.0 / 60.0;
+
+    fn fog(r: f32) -> Atmosphere {
+        Atmosphere {
+            fog_color: [r; 3],
+            ..Atmosphere::DEFAULT
+        }
+    }
+
+    /// A fade already showing fog 0.0 at [`HERE`].
+    fn at_zero() -> ZoneFade {
+        let mut fade = ZoneFade::default();
+        assert_eq!(fade.step(fog(0.0), HERE, DRY, false, DT).fog_color[0], 0.0);
+        fade
+    }
+
+    #[test]
+    fn a_zone_flip_eases_and_lands_exactly() {
+        let mut fade = at_zero();
+        let mut last = 0.0;
+        for frame in 0..60 * 20 {
+            let r = fade.step(fog(1.0), HERE, DRY, false, DT).fog_color[0];
+            assert!(r >= last && r - last < 0.03, "frame {frame}: {last} -> {r}");
+            last = r;
+        }
+        assert_eq!(
+            last, 1.0,
+            "the ease lands on the target, so the light rests"
+        );
+    }
+
+    #[test]
+    fn a_cut_shows_the_target_at_once() {
+        let there = [HERE[0] + 500.0, HERE[1], HERE[2]];
+        let ghost = ZoneCut { ghost: true, ..DRY };
+        let map = ZoneCut { map: 1, ..DRY };
+        for (pos, cut, covered) in [
+            (there, DRY, false),
+            (HERE, ghost, false),
+            (HERE, map, false),
+            (HERE, DRY, true),
+        ] {
+            let r = at_zero().step(fog(1.0), pos, cut, covered, DT).fog_color[0];
+            assert_eq!(r, 1.0);
+        }
+    }
 }
 
 #[cfg(test)]
