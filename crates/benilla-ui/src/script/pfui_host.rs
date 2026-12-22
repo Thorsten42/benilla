@@ -129,6 +129,39 @@ pub(crate) fn extension_event(model: &super::Model, name: &str) -> Option<String
         .then(|| name.to_string())
 }
 
+/// When each event was last registered and each CVar last written, on one count.
+#[derive(Clone, Default)]
+pub(crate) struct RegisterOrder {
+    count: u64,
+    events: std::collections::HashMap<String, u64>,
+    cvars: std::collections::HashMap<String, u64>,
+}
+
+impl RegisterOrder {
+    pub(crate) fn registered(&mut self, event: &str) {
+        self.count += 1;
+        self.events.insert(event.to_string(), self.count);
+    }
+
+    pub(crate) fn written(&mut self, cvar: &str) {
+        self.count += 1;
+        self.cvars.insert(cvar.to_ascii_lowercase(), self.count);
+    }
+}
+
+/// Whether a frame registered one of `events` after the last write of `cvar`: Nampower's
+/// `RegisterEvent` hook switches an event's setting on, until a `SetCVar` sets it again.
+pub fn registered_since_write(lua: &Lua, events: &[&str], cvar: &str) -> bool {
+    lua.app_data_ref::<super::Model>().is_some_and(|model| {
+        let order = &model.pfui_order;
+        let written = order.cvars.get(&cvar.to_ascii_lowercase()).copied();
+        events
+            .iter()
+            .filter_map(|event| order.events.get(*event))
+            .any(|at| Some(*at) > written)
+    })
+}
+
 /// `GetNetStats`' latency in ms, 0 with none measured.
 pub fn latency_ms(lua: &Lua) -> u32 {
     lua.app_data_ref::<super::Model>()
@@ -1085,4 +1118,14 @@ pub(crate) fn chunk_args(lua: &Lua) -> Result<MultiValue, (mlua::Error, Vec<u8>)
         }
     };
     args().map_err(|e| (e, Vec::new()))
+}
+
+/// Whether Nampower's `NP_EnableEnhancedTooltips` is on (`atoi`, as it reads its settings).
+pub(crate) fn enhanced_tooltips(lua: &mlua::Lua) -> bool {
+    lua.app_data_ref::<super::model::Model>().is_some_and(|m| {
+        m.cvars
+            .get("np_enableenhancedtooltips")
+            .and_then(|slot| slot.value.trim().parse::<f64>().ok())
+            .is_some_and(|v| v.trunc() != 0.0)
+    })
 }

@@ -4,12 +4,12 @@ local bridge = ...
 local error = error
 local register = bridge.registerCVar
 local originalStopCasting = SpellStopCasting
+local originalSetRaidTarget = SetRaidTarget
 local type, tonumber, tostring, floor = type, tonumber, tostring, math.floor
 
 -- Nampower 4.6.1's settings, registered as engine CVars with its defaults (`main.cpp`), so they
 -- are saved with the others and `GetCVar`/`SetCVar` answer them as any CVar. A value is kept as
--- written; Nampower reads its integer (`atoi`). The ones NampowerSettings' menu sets but nothing
--- here acts on yet are kept as the player sets them.
+-- written; Nampower reads its integer (`atoi`).
 for _, row in ipairs({
   { "NP_QueueCastTimeSpells", "1" }, { "NP_QueueInstantSpells", "1" },
   { "NP_QueueChannelingSpells", "1" }, { "NP_QueueTargetingSpells", "1" },
@@ -31,7 +31,12 @@ for _, row in ipairs({
   { "NP_DoubleCastToEndChannelEarly", "0" }, { "NP_QuickcastOnDoubleCast", "0" },
   { "NP_SpamProtectionEnabled", "1" }, { "NP_ChannelLatencyReductionPercentage", "75" },
   -- `std::to_string` of the game's float, 20.
-  { "NP_NameplateDistance", "20.000000" },
+  { "NP_NameplateDistance", "20.000000" }, { "NP_ChatBubbleDistance", "20.000000" },
+  { "NP_ChatBubblesWhisper", "0" }, { "NP_ChatBubblesRaid", "0" },
+  { "NP_ChatBubblesBattleground", "0" }, { "NP_EnableEnhancedTooltips", "1" },
+  { "NP_EnableLocalSetRaidTarget", "1" }, { "NP_PreserveGreaterDemonAutocast", "1" },
+  { "NP_FelguardAutocastData", "" }, { "NP_DoomguardAutocastData", "" },
+  { "NP_InfernalAutocastData", "" },
 }) do
   register(row[1], row[2])
 end
@@ -78,6 +83,16 @@ local originalStopTargeting = SpellStopTargeting
 function SpellStopTargeting()
   bridge.cancelQueue(true)
   return originalStopTargeting()
+end
+-- The red line of a mount spell held back (`NP_PreventMountingWhenBuffCapped`, `spellcast.cpp`).
+NP_MOUNT_BUFF_CAP = "Preventing mounting due to buff cap (breaks dismount)"
+-- Outside a group the server takes no mark, so the client keeps its own.
+function SetRaidTarget(unit, index)
+  if (int(GetCVar("NP_EnableLocalSetRaidTarget")) or 0) ~= 0
+    and GetNumRaidMembers() == 0 and GetNumPartyMembers() == 0 then
+    return SetLocalRaidTargetIndex(unit, index)
+  end
+  return originalSetRaidTarget(unit, index)
 end
 BenillaNampowerCompatibility = {
   implementation = "Benilla", apiVersion = "3.0.0", emulated = true,

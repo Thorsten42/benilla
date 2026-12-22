@@ -1262,6 +1262,25 @@ impl ClickDispatch<'_, '_> {
         self.dispatch.seam.player_is_charmed()
     }
 
+    /// Whether Nampower's guards drop the right-click on the press pick
+    /// ([`crate::pfui::switches::LayerSwitches::drops_right_click`]).
+    #[cfg(feature = "nampower")]
+    pub(crate) fn right_click_dropped(&self) -> bool {
+        self.press
+            .hovered
+            .target
+            .zip(self.press.hovered.guid)
+            .is_some_and(|(entity, guid)| self.right_click_dropped_on(entity, guid))
+    }
+
+    /// [`Self::right_click_dropped`] for a nameplate's unit.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn right_click_dropped_on(&self, entity: Entity, guid: u64) -> bool {
+        self.dispatch
+            .seam
+            .drops_right_click(self.selection.guid, entity, guid)
+    }
+
     /// The INTERACT leg's select (`0x492870`), whose `SetSelection` the call signals in place,
     /// before the dispatcher: what it owes after its signals, or `None` when it selected nothing.
     pub(crate) fn select(&mut self) -> Option<super::SelectDebt> {

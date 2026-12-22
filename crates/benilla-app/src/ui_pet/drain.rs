@@ -51,6 +51,11 @@ impl PetSend {
     pub(crate) fn signals(&self) -> bool {
         self.signals
     }
+
+    #[cfg(feature = "nampower")]
+    pub(crate) fn word(&self) -> u32 {
+        self.packed
+    }
 }
 
 /// A spell press the bar hands to the attempt with its unit as the caster, sending no
@@ -242,6 +247,16 @@ impl PetPress<'_, '_> {
             signals: false,
         };
         Some((send, possessing))
+    }
+
+    /// A reaction's order kept for the next greater demon, after its send.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn keep_reaction(&self, script: &mut benilla_ui::script::UiScript, word: u32) {
+        if let Some(slot) = crate::pfui::nampower_pet::reaction_slot(word) {
+            let pet = self.pet.store(self.bar.spells.pet_guid);
+            let display = pet.and_then(|pet| pet.0.unit_displayid());
+            crate::pfui::nampower_pet::save(script, display, slot, word);
+        }
     }
 
     /// The second half of a press: its `CMSG_PET_ACTION`.

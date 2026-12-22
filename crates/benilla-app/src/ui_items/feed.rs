@@ -205,6 +205,14 @@ fn open_view(
         .filter(|s| s.spell_id != 0)
         .filter_map(|s| {
             let parts = spell_desc_parts(spells, s.spell_id, caster, home_area, &|| gender, mods)?;
+            #[cfg(feature = "nampower")]
+            let parts = {
+                use crate::pfui::nampower_tooltip::{enhanced, use_cooldown_ms};
+                match spells.and_then(|sp| sp.catalog.get(s.spell_id)) {
+                    Some(d) => enhanced(parts, d, use_cooldown_ms(s)),
+                    None => parts,
+                }
+            };
             let line = benilla_ui::script::ItemSpellLine {
                 trigger: s.trigger,
                 spell_id: s.spell_id,
@@ -460,6 +468,11 @@ pub(super) fn item_set_live(
             .iter()
             .filter_map(|&(n, spell)| {
                 let parts = spell_desc_parts(spells, spell, caster, None, &|| gender, spell_mods)?;
+                #[cfg(feature = "nampower")]
+                let parts = match spells.and_then(|sp| sp.catalog.get(spell)) {
+                    Some(d) => crate::pfui::nampower_tooltip::enhanced(parts, d, 0),
+                    None => parts,
+                };
                 Some((n, crate::ui_tooltip::tooltip_text(parts)))
             })
             .collect(),

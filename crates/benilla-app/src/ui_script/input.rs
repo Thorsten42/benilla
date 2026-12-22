@@ -349,6 +349,9 @@ pub(super) fn feed_ui_input(
                 move_to(script, hover, at);
             }
             let mut verdict = crate::bindings::KeyVerdict::default();
+            // Nampower's key event, raised once the record is through.
+            #[cfg(feature = "nampower")]
+            let mut np_key = None;
             // The world frame's binding leg, unless the record's walk ran it.
             let mut leg = true;
             // Whose the record's press is: a hovered frame's, the interface's when it consumed the
@@ -432,6 +435,13 @@ pub(super) fn feed_ui_input(
                     // and the characters go to `char_input`, a walk of its own. A repeat goes to
                     // the frame that took the press instead (`0x766070`), a release likewise
                     // (`0x765fd0`).
+                    #[cfg(feature = "nampower")]
+                    {
+                        np_key = reaches_ui(ev, egui_keyboard).then(|| {
+                            let down = ev.state == ButtonState::Pressed;
+                            (ev.key_code, down, down && pressed.holds(ev.key_code))
+                        });
+                    }
                     let walk = if reaches_ui(ev, egui_keyboard) {
                         feed_key(
                             script,
@@ -481,6 +491,10 @@ pub(super) fn feed_ui_input(
                     reach(r, over_ui, released_to),
                     &layout,
                 );
+            }
+            #[cfg(feature = "nampower")]
+            if let Some((code, down, repeat)) = np_key {
+                crate::pfui::nampower_input::key(script, code, down, repeat, mods, &layout);
             }
             // The world's steps of a button record, or of one whose binding made a click step,
             // run before the next record: the walk returns to its driver here.

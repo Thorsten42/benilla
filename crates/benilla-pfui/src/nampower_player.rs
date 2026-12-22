@@ -151,7 +151,7 @@ fn install_casts(lua: &Lua) -> mlua::Result<()> {
                 return Ok(-1);
             }
             let unit = text(lua, &unit, "").unwrap_or_else(|_| "target".into());
-            let target = unit_guid(lua, &unit).unwrap_or(0);
+            let target = unit_guid(lua, &unit)?.unwrap_or(0);
             match live::ask(lua, &query::RangeCheck { spell, target }) {
                 Some(passes) => Ok(i32::from(passes)),
                 None => usage("IsSpellInRange: active player not available"),
@@ -200,7 +200,7 @@ fn install_units(lua: &Lua) -> mlua::Result<()> {
                 return usage(USAGE);
             };
             let Some(guid) =
-                unit_guid(lua, &unit).filter(|guid| units::raw_unit(lua, *guid).is_some())
+                unit_guid(lua, &unit)?.filter(|guid| units::raw_unit(lua, *guid).is_some())
             else {
                 return Ok(None);
             };

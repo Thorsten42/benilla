@@ -483,7 +483,10 @@ fn expand(
         global: &|_| None,
         printf: &crate::ui_script::token_printf,
     };
-    tooltip_text(benilla_formats::substitute_parts(text, d, &ctx, at))
+    let parts = benilla_formats::substitute_parts(text, d, &ctx, at);
+    #[cfg(feature = "nampower")]
+    let parts = crate::pfui::nampower_tooltip::enhanced(parts, d, 0);
+    tooltip_text(parts)
 }
 
 /// The token engine's parts as the render reads them: each template it names by key, its stand-in

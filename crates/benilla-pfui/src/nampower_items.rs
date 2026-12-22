@@ -265,7 +265,7 @@ fn guid_arg(lua: &Lua, value: &Value) -> mlua::Result<Option<u64>> {
         return Ok(Some(number as u64).filter(|guid| *guid != 0));
     }
     Ok(match value {
-        Value::String(unit) => unit_guid(lua, &unit.to_string_lossy()),
+        Value::String(unit) => unit_guid(lua, &unit.to_string_lossy())?,
         _ => None,
     })
 }
@@ -503,7 +503,7 @@ fn use_item(lua: &Lua, item: &HeldItem, target: u64) -> mlua::Result<i32> {
 
 fn use_target(lua: &Lua, args: &mlua::MultiValue, wrong: &str) -> mlua::Result<u64> {
     let Some(target) = args.get(1) else {
-        return Ok(unit_guid(lua, "target").unwrap_or_else(|| player(lua)));
+        return Ok(unit_guid(lua, "target")?.unwrap_or_else(|| player(lua)));
     };
     if !matches!(
         target,

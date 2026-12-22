@@ -57,6 +57,16 @@ fn identity_cvars_and_events_are_per_vm_and_settings_survive_reload() {
         vec![ScriptValue::Int(139)],
     );
     script
+        .run("assert(#rows==1);rows={};SetCVar('NP_EnableSpellGoEvents',0)")
+        .unwrap();
+    fire(
+        script.lua(),
+        Some("NP_EnableSpellGoEvents"),
+        "SPELL_GO_SELF",
+        vec![ScriptValue::Int(139)],
+    );
+    // Registering switched the setting on without writing it, and a later SetCVar switched it off.
+    script
         .run("assert(#rows==0);SetCVar('np_enablespellgoevents',1)")
         .unwrap();
     fire(
@@ -657,4 +667,63 @@ fn a_disenchant_failure_waits_once_for_the_sequencer() {
     assert!(disenchant_failed(script.lua()));
     assert!(take_disenchant_failed(script.lua()));
     assert!(!take_disenchant_failed(script.lua()));
+}
+
+/// Which walks of a unit event the `NP_EnableUnitEvents*` settings leave, and the raw GUID's rule.
+#[test]
+fn unit_event_settings_pick_the_walks() {
+    let script = fixture();
+    let all = unit_rules(script.lua());
+    assert!(all.pet && all.party && all.raid && all.mouseover && all.guid && !all.guid_filtering);
+    for (off, combat, silent) in [
+        ("Pet", false, &["partypet2", "raidpet7"][..]),
+        ("Pet", true, &["pet", "partypet2"]),
+        ("Party", false, &["party2", "partypet2"]),
+        ("Party", true, &["party2"]),
+        ("Raid", false, &["raid7", "raidpet7"]),
+        ("Raid", true, &["raid7", "raidpet7"]),
+        ("Mouseover", false, &["mouseover"]),
+    ] {
+        script
+            .run(&format!("SetCVar('NP_EnableUnitEvents{off}', 0)"))
+            .unwrap();
+        let rules = unit_rules(script.lua());
+        for token in [
+            "player",
+            "pet",
+            "target",
+            "npc",
+            "mouseover",
+            "party2",
+            "partypet2",
+            "raid7",
+            "raidpet7",
+        ] {
+            assert_eq!(
+                rules.passes(token, combat),
+                !silent.contains(&token),
+                "{off} off, {token}, combat {combat}"
+            );
+        }
+        script
+            .run(&format!("SetCVar('NP_EnableUnitEvents{off}', 1)"))
+            .unwrap();
+    }
+    assert!(all.raw_guid(16) && all.raw_guid(185));
+    let filtered = UnitRules {
+        guid_filtering: true,
+        ..all
+    };
+    assert!(!filtered.raw_guid(16) && !filtered.raw_guid(345) && filtered.raw_guid(185));
+    let flags = unit_flags(&["target".into(), "party3".into(), "raid12".into()]);
+    assert_eq!(
+        flags,
+        UnitFlags {
+            target: true,
+            party: 3,
+            raid: 12,
+            ..Default::default()
+        }
+    );
+    assert_eq!(unit_flags(&["partypet3".into()]), UnitFlags::default());
 }

@@ -269,7 +269,10 @@ fn craft_description(
 ) -> Option<TooltipText> {
     let expand = |text: &str, d: &benilla_formats::SpellDisplay, at_pet: bool| {
         let ctx = if at_pet { pet } else { player };
-        crate::ui_tooltip::tooltip_text(substitute_parts(text, d, ctx, ExpandAt::default()))
+        let parts = substitute_parts(text, d, ctx, ExpandAt::default());
+        #[cfg(feature = "nampower")]
+        let parts = crate::pfui::nampower_tooltip::enhanced(parts, d, 0);
+        crate::ui_tooltip::tooltip_text(parts)
     };
     if let Some(text) = d.description.as_deref().filter(|t| !t.is_empty()) {
         return Some(expand(text, d, open_type == CRAFT_TYPE_BEAST_TRAINING));

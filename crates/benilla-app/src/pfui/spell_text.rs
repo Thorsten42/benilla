@@ -40,6 +40,8 @@ impl SpellTextLive<'_> {
         };
         let parts =
             benilla_formats::substitute_parts(text, d, &ctx, benilla_formats::ExpandAt::default());
+        #[cfg(feature = "nampower")]
+        let parts = super::nampower_tooltip::enhanced(parts, d, 0);
         Some(crate::ui_tooltip::tooltip_text(parts)).filter(|t| !t.is_empty())
     }
 }

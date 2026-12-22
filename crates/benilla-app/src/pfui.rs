@@ -35,11 +35,17 @@ pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
 #[cfg(feature = "nampower")]
+pub(crate) mod nampower_input;
+#[cfg(feature = "nampower")]
 pub(crate) mod nampower_items;
+#[cfg(feature = "nampower")]
+pub(crate) mod nampower_pet;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower_player;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower_records;
+#[cfg(feature = "nampower")]
+pub(crate) mod nampower_tooltip;
 pub(crate) mod plate_rules;
 pub(crate) mod quests;
 mod resurrect;

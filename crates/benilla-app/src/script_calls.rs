@@ -1038,7 +1038,13 @@ impl ScriptCallHost<'_, '_> {
         };
         let appliers = &mut self.appliers;
         match step {
-            Some(PetStep::Order(send)) => appliers.pet_press().finish_press(send),
+            Some(PetStep::Order(send)) => {
+                #[cfg(feature = "nampower")]
+                let word = send.word();
+                appliers.pet_press().finish_press(send);
+                #[cfg(feature = "nampower")]
+                appliers.pet_press().keep_reaction(script, word);
+            }
             Some(PetStep::Cast(cast)) => {
                 crate::ui_pet::cast_pet_press(&mut appliers.cast(), cast);
                 self.run_casts(script, at);
@@ -5465,6 +5471,8 @@ mod tests {
             flags: "",
             amount: 0,
             school: 0,
+            #[cfg(feature = "nampower")]
+            hit_info: 0,
         };
         {
             let log = f.app.world().resource::<crate::ui_chat::ChatLog>();

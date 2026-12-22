@@ -645,16 +645,20 @@ pub(crate) fn id(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<u32> {
     }
 }
 
-/// `GetUnitGuidFromString`: the token resolver, then any hexadecimal string.
-pub(crate) fn unit_guid(lua: &Lua, unit: &str) -> Option<u64> {
-    pfui_host::auras::unit_guid(lua, unit)
-        .or_else(|| {
-            let hex = unit
-                .strip_prefix("0x")
-                .or_else(|| unit.strip_prefix("0X"))?;
-            u64::from_str_radix(hex, 16).ok()
-        })
-        .filter(|guid| *guid != 0)
+/// `GetUnitGuidFromString`: the token resolver, which raises for a name it does not know, then any
+/// hexadecimal string.
+pub(crate) fn unit_guid(lua: &Lua, unit: &str) -> mlua::Result<Option<u64>> {
+    if unit.is_empty() {
+        return Ok(None);
+    }
+    let hex = unit.strip_prefix("0x").or_else(|| unit.strip_prefix("0X"));
+    let guid = match hex {
+        Some(hex) => {
+            pfui_host::auras::unit_guid(lua, unit).or_else(|| u64::from_str_radix(hex, 16).ok())
+        }
+        None => pfui_host::units::guid(lua, unit)?,
+    };
+    Ok(guid.filter(|guid| *guid != 0))
 }
 
 pub(crate) fn copies(lua: &Lua, value: &Value) -> mlua::Result<bool> {
@@ -887,7 +891,7 @@ fn install_units(lua: &Lua) -> mlua::Result<()> {
         "GetUnitGUID",
         lua.create_function(|lua, unit: Value| {
             let unit = text(lua, &unit, "Usage: GetUnitGUID(unitToken)")?;
-            Ok(unit_guid(lua, &unit).map(guid_text))
+            Ok(unit_guid(lua, &unit)?.map(guid_text))
         })?,
     )?;
     globals.set(
@@ -895,7 +899,7 @@ fn install_units(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (unit, copy): (Value, Value)| {
             let unit = text(lua, &unit, GET_UNIT_DATA)?;
             let copy = copies(lua, &copy)?;
-            let held = unit_guid(lua, &unit).and_then(|guid| live::ask(lua, &query::Unit(guid)));
+            let held = unit_guid(lua, &unit)?.and_then(|guid| live::ask(lua, &query::Unit(guid)));
             match held.flatten() {
                 Some(UnitRecord::InView(record)) => record.table(lua, "unit", UNIT, copy).map(Some),
                 _ => Ok(None),
@@ -911,7 +915,7 @@ fn install_units(lua: &Lua) -> mlua::Result<()> {
             let unit = text(lua, &unit, GET_UNIT_FIELD)?;
             let name = text(lua, &name, GET_UNIT_FIELD)?;
             let copy = copies(lua, &copy)?;
-            let Some(guid) = unit_guid(lua, &unit) else {
+            let Some(guid) = unit_guid(lua, &unit)? else {
                 return Ok(Value::Nil);
             };
             let Some(held) = live::ask(lua, &query::Unit(guid)) else {

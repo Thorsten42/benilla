@@ -142,6 +142,10 @@ pub(crate) struct Model {
     /// head ([`super::cvars::drain_cvar_updates`]).
     #[cfg(feature = "pfui")]
     pub(crate) cvar_updates: Vec<String>,
+    /// The order of `RegisterEvent` calls and CVar writes, each event's and each CVar's last
+    /// ([`super::pfui_host::registered_since_write`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) pfui_order: super::pfui_host::RegisterOrder,
     /// The frames whose turn in the update walk steps animation groups
     /// ([`super::pfui_host::anim_steps`]).
     #[cfg(feature = "pfui")]
@@ -1435,6 +1439,8 @@ impl Model {
             cvar_checks: HashMap::new(),
             #[cfg(feature = "pfui")]
             cvar_updates: Vec::new(),
+            #[cfg(feature = "pfui")]
+            pfui_order: Default::default(),
             #[cfg(feature = "pfui")]
             anim_frames: HashSet::new(),
             #[cfg(feature = "pfui")]

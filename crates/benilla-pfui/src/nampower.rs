@@ -1,7 +1,7 @@
 //! Nampower's aura, death and cast-info events and `DisenchantAll`. No Windows code or DLL is
 //! loaded.
 //!
-//! Follows Nampower's `auras.cpp`, `player_scripts.cpp`.
+//! Follows Nampower's `auras.cpp`, `player_scripts.cpp`, `unit.cpp`.
 
 use benilla_ui::script::{pfui_host, ScriptValue};
 use mlua::{Lua, Value};
@@ -323,8 +323,188 @@ pub fn cvar(lua: &Lua, name: &str) -> f64 {
     sign * digits[..end].parse::<f64>().unwrap_or(0.0)
 }
 
+/// The events whose registration switches a setting on (`EnableEvents`, `main.cpp`).
+const GATED: [(&str, &[&str]); 6] = [
+    (
+        "NP_EnableAuraCastEvents",
+        &["AURA_CAST_ON_SELF", "AURA_CAST_ON_OTHER"],
+    ),
+    (
+        "NP_EnableAutoAttackEvents",
+        &["AUTO_ATTACK_SELF", "AUTO_ATTACK_OTHER"],
+    ),
+    (
+        "NP_EnableSpellStartEvents",
+        &["SPELL_START_SELF", "SPELL_START_OTHER"],
+    ),
+    (
+        "NP_EnableSpellGoEvents",
+        &["SPELL_GO_SELF", "SPELL_GO_OTHER"],
+    ),
+    (
+        "NP_EnableSpellHealEvents",
+        &[
+            "SPELL_HEAL_BY_SELF",
+            "SPELL_HEAL_BY_OTHER",
+            "SPELL_HEAL_ON_SELF",
+        ],
+    ),
+    (
+        "NP_EnableSpellEnergizeEvents",
+        &[
+            "SPELL_ENERGIZE_BY_SELF",
+            "SPELL_ENERGIZE_BY_OTHER",
+            "SPELL_ENERGIZE_ON_SELF",
+        ],
+    ),
+];
+
+/// Whether the event setting `name` is on: its CVar, or one of its events registered since the CVar
+/// was last written.
+fn gate_open(lua: &Lua, name: &str) -> bool {
+    cvar(lua, name) != 0.0
+        || GATED
+            .iter()
+            .find(|(gate, _)| *gate == name)
+            .is_some_and(|(_, events)| pfui_host::registered_since_write(lua, events, name))
+}
+
+/// `NP_EnableUnitEvents*`, which of a unit event's walks Nampower's `SendUnitSignal` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitRules {
+    pub pet: bool,
+    pub party: bool,
+    pub raid: bool,
+    pub mouseover: bool,
+    pub guid: bool,
+    pub guid_filtering: bool,
+}
+
+pub fn unit_rules(lua: &Lua) -> UnitRules {
+    let on = |name| cvar(lua, name) != 0.0;
+    UnitRules {
+        pet: on("NP_EnableUnitEventsPet"),
+        party: on("NP_EnableUnitEventsParty"),
+        raid: on("NP_EnableUnitEventsRaid"),
+        mouseover: on("NP_EnableUnitEventsMouseover"),
+        guid: on("NP_EnableUnitEventsGuid"),
+        guid_filtering: on("NP_EnableUnitEventsGuidFiltering"),
+    }
+}
+
+impl UnitRules {
+    /// Whether `token` hears a unit event; `combat` for `UNIT_COMBAT`, whose hook tests the pets
+    /// differently (`CGGameUI_ShowCombatFeedbackHook`).
+    pub fn passes(&self, token: &str, combat: bool) -> bool {
+        match token.trim_end_matches(|c: char| c.is_ascii_digit()) {
+            "pet" => !combat || self.pet,
+            "mouseover" => self.mouseover,
+            "party" => self.party,
+            "partypet" => self.pet && (combat || self.party),
+            "raid" => self.raid,
+            "raidpet" => self.raid && (combat || self.pet),
+            _ => true,
+        }
+    }
+
+    /// Whether the event with the engine's id `id` also goes out with the raw GUID as its unit.
+    pub fn raw_guid(&self, id: u16) -> bool {
+        self.guid && !(self.guid_filtering && (id < 182 || matches!(id, 183 | 184 | 186 | 345)))
+    }
+}
+
+/// Nampower's walk order (`TriggerUnitEvents`) for the tokens naming a unit.
+pub fn unit_token_rank(token: &str) -> usize {
+    [
+        "player",
+        "pet",
+        "target",
+        "npc",
+        "mouseover",
+        "party",
+        "partypet",
+        "raid",
+        "raidpet",
+    ]
+    .iter()
+    .position(|t| *t == token.trim_end_matches(|c: char| c.is_ascii_digit()))
+    .unwrap_or(usize::MAX)
+}
+
+/// What a `*_GUID` event says of its unit beside the GUID, off the tokens naming it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnitFlags {
+    pub player: bool,
+    pub target: bool,
+    pub mouseover: bool,
+    pub pet: bool,
+    pub party: i64,
+    pub raid: i64,
+}
+
+pub fn unit_flags(tokens: &[String]) -> UnitFlags {
+    let has = |name: &str| tokens.iter().any(|t| t == name);
+    let row = |prefix: &str| {
+        tokens
+            .iter()
+            .find_map(|t| t.strip_prefix(prefix)?.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    UnitFlags {
+        player: has("player"),
+        target: has("target"),
+        mouseover: has("mouseover"),
+        pet: has("pet"),
+        party: row("party"),
+        raid: row("raid"),
+    }
+}
+
+/// Fire the `*_GUID` twin of a unit event, where it has one, for the unit `guid`.
+pub fn fire_guid_twin(lua: &Lua, event: &str, guid: u64, flags: &UnitFlags) {
+    use ScriptValue as V;
+    let Some(twin) = guid_twin(event) else { return };
+    pfui_host::fire_pfui_event(
+        lua,
+        twin,
+        vec![
+            V::Str(crate::nampower_records::guid_text(guid)),
+            V::Int(flags.player.into()),
+            V::Int(flags.target.into()),
+            V::Int(flags.mouseover.into()),
+            V::Int(flags.pet.into()),
+            V::Int(flags.party),
+            V::Int(flags.raid),
+        ],
+    );
+}
+
+/// The unit events Nampower gives a twin, by the twin's name.
+const GUID_TWINS: [&str; 13] = [
+    "UNIT_PET_GUID",
+    "UNIT_HEALTH_GUID",
+    "UNIT_MANA_GUID",
+    "UNIT_RAGE_GUID",
+    "UNIT_ENERGY_GUID",
+    "UNIT_FLAGS_GUID",
+    "UNIT_AURA_GUID",
+    "UNIT_DYNAMIC_FLAGS_GUID",
+    "UNIT_NAME_UPDATE_GUID",
+    "UNIT_PORTRAIT_UPDATE_GUID",
+    "UNIT_MODEL_CHANGED_GUID",
+    "UNIT_INVENTORY_CHANGED_GUID",
+    "PLAYER_GUILD_UPDATE_GUID",
+];
+
+/// The `*_GUID` twin of a unit event, for the ones Nampower gives one.
+fn guid_twin(event: &str) -> Option<&'static str> {
+    GUID_TWINS
+        .into_iter()
+        .find(|twin| twin.strip_suffix("_GUID") == Some(event))
+}
+
 pub fn fire(lua: &Lua, gate: Option<&str>, event: &str, args: Vec<ScriptValue>) {
-    if gate.is_none_or(|name| cvar(lua, name) != 0.0) {
+    if gate.is_none_or(|name| gate_open(lua, name)) {
         pfui_host::fire_pfui_event(lua, event, args);
     }
 }

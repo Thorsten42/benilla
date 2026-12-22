@@ -149,6 +149,7 @@ pub(super) fn remember(script: &UiScript, a: &Attempt, cast: &crate::spell::Scri
 /// Acceptance can race a scheduled retry. Remove only retries, preserving newer user requests.
 pub(crate) fn accept(script: &UiScript, spell: u32) {
     let now = api::now(script.lua());
+    answered(script, spell, true);
     let old = {
         let Some(mut state) = script.lua().app_data_mut::<State>() else {
             return;
@@ -187,6 +188,7 @@ pub(crate) fn accept(script: &UiScript, spell: u32) {
 /// is never retried; the GCD is left out here.
 pub(crate) fn reject(script: &UiScript, spell: u32, reason: u8, cooldown_ms: u32) {
     let lua = script.lua();
+    answered(script, spell, false);
     let Some(mut q) = lua
         .app_data_mut::<State>()
         .and_then(|mut state| state.sent.remove(&spell))
@@ -217,6 +219,10 @@ pub(crate) fn reject(script: &UiScript, spell: u32, reason: u8, cooldown_ms: u32
             return;
         }
         q.retry = Some((left - 1, deadline));
+        let max = api::cvar(lua, "NP_MaxBufferIncreaseMs");
+        if let Some(mut state) = lua.app_data_mut::<State>() {
+            state.buffer.refused(now, max);
+        }
         let blocked = match q.lane {
             Lane::NonGcd => lua.app_data_ref::<State>().is_some_and(|state| {
                 state

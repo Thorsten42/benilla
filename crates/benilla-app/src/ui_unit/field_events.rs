@@ -76,7 +76,10 @@ impl NoticeFiring<'_, '_> {
     /// turn runs before the next notice.
     fn fire(&mut self, script: &mut UiScript, notice: FieldNotice, trainer: Option<u64>) -> bool {
         if let FieldNotice::PetGuidSet { changed, guid } = notice {
-            return self.pet_guid_set(script, changed, guid, trainer);
+            let turned = self.pet_guid_set(script, changed, guid, trainer);
+            #[cfg(feature = "nampower")]
+            let turned = turned | (changed && self.greater_demon(script, guid));
+            return turned;
         }
         if let FieldNotice::PortraitMark { guid } = notice {
             if let Some(marks) = self.marks.as_mut() {
@@ -244,6 +247,34 @@ impl NoticeFiring<'_, '_> {
     /// `PET_UI_CLOSE` (`0x4bc907`); then `PET_BAR_UPDATE`. `trainer` is the open pet trainer
     /// (`0x4bc860`-`0x4bc879`), whose close needs the latch, so with one the rest runs as a world
     /// turn after this notice.
+    /// Nampower's `CGPetInfo_SetPet` hook: a new greater demon gets its kept autocast back, a world
+    /// turn after the notice.
+    #[cfg(feature = "nampower")]
+    fn greater_demon(&mut self, script: &UiScript, guid: u64) -> bool {
+        let display = self
+            .index
+            .as_ref()
+            .and_then(|i| i.0.get(&guid))
+            .and_then(|&e| self.stores.get(e).ok())
+            .and_then(|unit| unit.0.unit_displayid());
+        let kept = crate::pfui::nampower_pet::kept(script, display);
+        if kept.is_empty() {
+            return false;
+        }
+        let at = crate::lanes::firing_now();
+        self.commands.queue(move |world: &mut World| {
+            let restore =
+                |world: &mut World| crate::pfui::nampower_pet::restore(world, guid, &kept);
+            match at {
+                Some(at) => {
+                    crate::lanes::firing(at, || restore(world));
+                }
+                None => restore(world),
+            }
+        });
+        true
+    }
+
     fn pet_guid_set(
         &mut self,
         script: &mut UiScript,
@@ -843,6 +874,10 @@ fn signal_unit(script: &mut UiScript, guid: u64, id: u16) {
     let Some(event) = unit_event(id) else {
         return;
     };
+    #[cfg(feature = "nampower")]
+    if crate::pfui::nampower_input::signal_unit(script, guid, id, event) {
+        return;
+    }
     // A ClassicAPI client's GUID listeners take it with the first token's walk alone.
     for (i, token) in script.unit_tokens_of(guid).into_iter().enumerate() {
         if i == 0 {

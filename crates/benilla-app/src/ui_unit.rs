@@ -57,6 +57,9 @@ pub(crate) struct UnitCombatFeedback {
     pub(crate) amount: u32,
     /// `arg5`, the school (0 physical); stock draws a `type > 0` number spell-yellow.
     pub(crate) school: u32,
+    /// The hit flags `0x494600` is handed, which `flags` is picked from.
+    #[cfg(feature = "nampower")]
+    pub(crate) hit_info: u32,
 }
 
 /// Adds the unit events' lanes and the unit seats no packet makes; the `Unit*` bindings live in
@@ -293,6 +296,10 @@ pub(crate) fn combat_text_args(
 /// row, `"npc"`, `"mouseover"`, so stock `PetFrame.lua:50-53` hears its pet's hits. The chat drain
 /// calls it at the event's place in its queue.
 pub(crate) fn fire_unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) {
+    #[cfg(feature = "nampower")]
+    if crate::pfui::nampower_input::unit_combat(script, ev) {
+        return;
+    }
     // A ClassicAPI client's GUID listeners take it with the first token's walk alone.
     for (i, token) in script.unit_tokens_of(ev.guid).into_iter().enumerate() {
         if i == 0 {
@@ -1480,6 +1487,8 @@ mod tests {
                 flags: "CRITICAL",
                 amount: 40,
                 school: 0,
+                #[cfg(feature = "nampower")]
+                hit_info: 0x80,
             }]
         );
     }
