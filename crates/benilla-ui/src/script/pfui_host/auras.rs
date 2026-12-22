@@ -403,7 +403,8 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
     let _ = fire_delta(lua, guid, &delta);
 }
 
-pub(crate) fn unit_guid(lua: &Lua, token: &str) -> Option<u64> {
+/// The GUID `token` names, itself a GUID string or any unit token; none for no unit.
+pub fn unit_guid(lua: &Lua, token: &str) -> Option<u64> {
     if let Some(guid) = super::units::custom_guid(lua, token) {
         return guid;
     }

@@ -201,6 +201,13 @@ impl SpellModifiers {
         })
     }
 
+    /// `0x6e6b30`'s two results as it writes them: the flat sum and `max(0, 100 + percent)`; none
+    /// on a false exit.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn flat_and_percent(&self, d: &SpellDisplay, op: u8) -> Option<(i32, i32)> {
+        self.modifiers(d, op).map(|m| (m.flat, m.pct))
+    }
+
     /// Apply a spell's modifier for `op` to `value`: the applier with its `test al,al` gate.
     pub(crate) fn apply(&self, d: &SpellDisplay, op: u8, value: i32) -> i32 {
         self.modifiers(d, op).map_or(value, |m| m.apply(value))

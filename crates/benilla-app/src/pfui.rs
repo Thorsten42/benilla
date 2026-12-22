@@ -34,6 +34,8 @@ pub(crate) mod model_scene;
 pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
+#[cfg(feature = "nampower")]
+pub(crate) mod nampower_records;
 pub(crate) mod plate_rules;
 pub(crate) mod quests;
 mod resurrect;
@@ -123,6 +125,8 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     map_names.install(lua).map_err(|e| e.to_string())?;
     taxi.install(lua).map_err(|e| e.to_string())?;
+    #[cfg(feature = "nampower")]
+    benilla_pfui::nampower_records::set_files(lua, crate::ui_script::pfui_read, &locale);
     icons::prepare(script)?;
     item_sets::install(lua).map_err(|e| e.to_string())?;
     // ClassicAPI registers the completed-quest functions on a Turtle client alone.
