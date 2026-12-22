@@ -1008,14 +1008,17 @@ mod tests {
     /// `0x6a8840` keeps one fraction across every map object and group and replaces it only with
     /// a strictly smaller one (`0x6a89a3`/`0x6a89aa`), and the camera's probe `0x6be250` shares one
     /// across instances: the nearest floor under the player names the building, whichever comes
-    /// first in iteration. The far floor's building is placed first.
+    /// first in iteration. The room is that building's placement, which the minimap draws.
     #[test]
     fn the_nearest_building_under_the_player_claims_it() {
-        let (mut world, _) = trackers_world(vec![
-            floor_model(11, -5.0, 0, 101),
-            floor_model(22, -1.0, 0, 202),
-        ]);
-        assert_eq!(track(&mut world), (keys(22, 202), keys(22, 202)));
+        let far = || floor_model(11, -5.0, 0, 101);
+        let near = || floor_model(22, -1.0, 0, 202);
+        for (models, nearest) in [(vec![far(), near()], 1), (vec![near(), far()], 0)] {
+            let (mut world, placed) = trackers_world(models);
+            assert_eq!(track(&mut world), (keys(22, 202), keys(22, 202)));
+            let room = world.resource::<PlayerWmoRoom>().0.expect("a room");
+            assert_eq!((room.instance, room.group), (placed[nearest], 0));
+        }
     }
 
     /// `0x6be250` races each instance's portal leg against the best fraction across every

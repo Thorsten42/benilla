@@ -261,6 +261,12 @@ impl WorldPoint<'_, '_> {
         self.interior.0
     }
 
+    /// The room [`Self::interior`] names, as a placement and a group of it: the nearest floor under
+    /// the character across every placed building.
+    pub fn player_room(&self) -> Option<crate::wmo_portal::WmoRoom> {
+        self.player_room.0
+    }
+
     /// The `WMOAreaTable` row of the player's room (its `AreaTable` id and audio keys), by
     /// exact group row, then the whole-WMO default, then name set 0; `None` in the open world or
     /// without client data.
