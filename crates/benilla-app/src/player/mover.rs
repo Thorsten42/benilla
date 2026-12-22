@@ -843,6 +843,57 @@ pub(crate) fn resolve_body(
     resolve_passes(body, &mut q, disp, ms)
 }
 
+/// A lift's carrier push (`0x6343b0`): the rider's reference body swept from `from` to `to`
+/// (Bevy), where the deck carries it ([`carrier_sweep`]). The travel a facet stops it after, `None`
+/// when it rides on.
+pub(super) fn carrier_push(
+    player: &mut Player,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    from: Vec3,
+    to: Vec3,
+) -> Option<f32> {
+    use benilla_assets::coords::bevy_to_wow;
+    let player_pos = player.pos;
+    player.pos = from;
+    shape_reference_body(player);
+    player.pos = player_pos;
+    carrier_sweep(&player.ref_body, world, bevy_to_wow(from), bevy_to_wow(to))
+}
+
+/// The carrier push's sweep (`0x6343b0`) for any carried body: `body`'s volume from `from` to
+/// `to` (WoW axes) against the world the push's own class word lists
+/// ([`CARRIER_PUSH_CLASS`](benilla_world::collision::WorldCollision::CARRIER_PUSH_CLASS)), which
+/// holds no game object, so neither the transport that carries the body nor a door or another
+/// transport in its way. The travel when a facet stops the body (`0x6345cb`: the sweep's hit is
+/// not the list's count), a contact at the sweep's start included; `None` when it rides on, in the
+/// clear or over a world not loaded under the box (`0x634524`: the push returns after a failed
+/// query).
+pub(crate) fn carrier_sweep(
+    body: &benilla_collision::assemble::Body,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> Option<f32> {
+    let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let dist = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if dist < 1.0e-6 {
+        return None;
+    }
+    let mut swept = *body;
+    swept.st.pos = from;
+    let mut q = ReferenceWorld {
+        world,
+        mask: benilla_world::collision::WorldCollision::CARRIER_PUSH_CLASS,
+        facets: Default::default(),
+        water: None,
+    };
+    let u = [delta[0] / dist, delta[1] / dist, delta[2] / dist];
+    match benilla_collision::assemble::sweep_body(&swept, u, dist, &mut q)? {
+        (t, Some(_)) => Some(t),
+        (_, None) => None,
+    }
+}
+
 /// One sweep `0x632ba0` of the reference body straight down from the feet for `dist`: the travel
 /// and the facet normal (WoW axes, z up) it met, the travel `dist` with nothing met, or `None` when
 /// the world under the box is not loaded.
