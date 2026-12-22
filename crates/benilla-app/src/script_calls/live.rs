@@ -159,6 +159,10 @@ live_reads! {
         /// ClassicAPI's `GetSpellInfo` values for the active player.
         #[cfg(feature = "pfui")]
         spell_info: crate::pfui::spell_text::SpellInfoLive<'static, 'static>,
+        /// Nampower's record getters: the item cache, the unit's descriptor or group record, and
+        /// the player's modifiers.
+        #[cfg(feature = "nampower")]
+        nampower: crate::pfui::nampower_records::NampowerLive<'static, 'static>,
         /// ClassicAPI's `C_Spell.IsSpellInRange`; `Option`: the targeting inputs hold plain
         /// resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]

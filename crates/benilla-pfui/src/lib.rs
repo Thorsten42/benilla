@@ -27,6 +27,8 @@ pub mod maps;
 pub mod movement_file;
 #[cfg(feature = "nampower")]
 pub mod nampower;
+#[cfg(feature = "nampower")]
+pub mod nampower_records;
 pub mod object_lines;
 pub mod player_cache;
 mod player_events;
@@ -132,6 +134,22 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "GetUnitField",
         "GetPlayerGuid",
         "GetNampowerVersion",
+        "GetItemIconTexture",
+        "GetItemLevel",
+        "GetItemStats",
+        "GetItemStatsField",
+        "GetSpellDuration",
+        "GetSpellIconTexture",
+        "GetSpellIdForName",
+        "GetSpellModifiers",
+        "GetSpellNameAndRankForId",
+        "GetSpellPower",
+        "GetSpellRangeData",
+        "GetSpellRec",
+        "GetSpellRecField",
+        "GetSpellSlotTypeIdForName",
+        "GetUnitData",
+        "GetUnitGUID",
         "QueueSpellByName",
         "QueueScript",
         "CastSpellByNameNoQueue",
@@ -1211,7 +1229,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         )?)?;
     attributes::install(lua)?;
     #[cfg(feature = "nampower")]
-    nampower::install(lua)?;
+    {
+        nampower::install(lua)?;
+        nampower_records::install(lua)?;
+    }
     lua.set_named_registry_value("benilla.pfui.addon_privates", lua.create_table()?)?;
     lua.load("function UnitClassBase(unit) local _, token = UnitClass(unit); return token end")
         .set_name("@benilla-pfui/units.lua")
