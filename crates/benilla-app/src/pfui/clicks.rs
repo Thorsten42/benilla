@@ -47,22 +47,6 @@ pub(crate) fn normalize_targets(call: ScriptCall, cast: &ScriptCast) -> Option<S
 
 pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut ScriptCast) {
     match action {
-        ClickAction::RestoreSelectionCast { call, selection } => {
-            if selection.is_some_and(|guid| cast.targeting.pfui_context(guid).is_none()) {
-                return;
-            }
-            let select = |guid: Option<u64>| {
-                guid.map_or(ScriptCall::ClearTarget, |guid| ScriptCall::Select {
-                    request: SelectionRequest::PfuiGuid(guid),
-                    may_cast: true,
-                })
-            };
-            // `Reason::Restore`: the target's reason goes back on with it, and a
-            // `SoftTargetForce` target is cleared (the next frame forces it again).
-            let back = benilla_ui::script::pfui_host::soft_targets::restore(script.lua())
-                .and(cast.targeting.selection.guid);
-            crate::pfui::requeue(script, vec![select(selection), *call, select(back)]);
-        }
         ClickAction::Cast { .. }
         | ClickAction::Item { .. }
         | ClickAction::ItemAtPoint { .. }
@@ -92,7 +76,11 @@ pub(crate) fn apply(script: &mut UiScript, action: ClickAction, cast: &mut Scrip
             if cast.targeting.pfui_context(target).is_none() {
                 return;
             }
-            let restore = match cast.targeting.selection.guid {
+            // `Reason::Restore`: the target's reason goes back on with it, and a
+            // `SoftTargetForce` target is cleared (the next frame forces it again).
+            let back = benilla_ui::script::pfui_host::soft_targets::restore(script.lua())
+                .and(cast.targeting.selection.guid);
+            let restore = match back {
                 Some(guid) => ScriptCall::Select {
                     request: SelectionRequest::PfuiGuid(guid),
                     may_cast: true,
@@ -325,8 +313,13 @@ fn commit_or_follow(script: &UiScript, cast: &mut ScriptCast, spell_id: u32, poi
     {
         commit_ground(cast, spell_id, point);
     } else {
-        script.lua().set_app_data(OwedGround { spell_id, point });
+        owe_ground(script, spell_id, point);
     }
+}
+
+/// Owe `point` to the cursor the running call's cast of `spell_id` brings up.
+pub(crate) fn owe_ground(script: &UiScript, spell_id: u32, point: [f32; 3]) {
+    script.lua().set_app_data(OwedGround { spell_id, point });
 }
 
 /// The owed point committed once its spell's cursor is up, as the call that cast it returns; it

@@ -789,7 +789,9 @@ impl CastLadder<'_, '_> {
                 // pfUI's `UNIT_SPELLCAST_SENT`, on the cast's report lane: the player's spell
                 // sends, not an item's use.
                 #[cfg(feature = "pfui")]
-                if !send.commit.is_item() {
+                if send.commit.is_item() {
+                    self.pending.item_sent();
+                } else {
                     self.reports.sent(send.spell_id, sent_target);
                 }
                 // The send's precast (`0x6e5898`) and own signal (`0x6e589d`), for the active

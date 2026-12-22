@@ -420,7 +420,7 @@ fn a_queue_pop_callback_or_preceding_script_can_cancel_a_released_retry() {
 }
 
 #[test]
-fn released_player_queues_respect_nested_cancellation_and_restore_the_new_selection() {
+fn a_released_queue_respects_a_nested_cancel_and_goes_at_the_selection_it_finds() {
     for cancel in [true, false] {
         let (mut app, rx) = fixture();
         with_unit_targets(&mut app);
@@ -436,7 +436,7 @@ fn released_player_queues_respect_nested_cancellation_and_restore_the_new_select
                 "TargetUnit('player')"
             },
         );
-        assert_eq!(targets(&rx), if cancel { vec![] } else { vec![Some(4)] });
+        assert_eq!(targets(&rx), if cancel { vec![] } else { vec![Some(3)] });
         assert_eq!(
             app.world().resource::<crate::target::Selection>().guid,
             Some(3)

@@ -1746,7 +1746,7 @@ impl CallHost for ScriptCallHost<'_, '_> {
         // Nampower reads the attempt once a press held at the attack pick has gone out, and
         // before the call's reports are signalled.
         #[cfg(feature = "nampower")]
-        crate::pfui::spell_queue::after(script, attempt, &self.appliers.cast());
+        let refused = crate::pfui::spell_queue::after(script, attempt, &self.appliers.cast());
         let appliers = &mut self.appliers;
         // Whatever casts next is the caller's: the engine's own, which asks no gate, or the call
         // whose signal point this call applied at.
@@ -1760,6 +1760,8 @@ impl CallHost for ScriptCallHost<'_, '_> {
         // event, `CURRENT_SPELL_CAST_CHANGED` at each of the attempt's signals, and the item gate's
         // confirm (`0x495d60`), all signalled below as the call returns, under its input events.
         let ready = self.appliers.reports().ready_since(script, at.mark);
+        #[cfg(feature = "nampower")]
+        let ready: Vec<_> = ready.into_iter().chain(refused).collect();
         self.commit_views(script);
         #[cfg(debug_assertions)]
         self.census_done();

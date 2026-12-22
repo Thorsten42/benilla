@@ -40,13 +40,16 @@ fn run(body: String) -> ScriptCall {
 
 /// Nampower's `InSpellQueueWindow(cast, gcd, false)`: a channel against the channel window (never
 /// with channel queueing off), else the cast left if any, else the GCD left, each strictly inside
-/// the spell window; nothing running is outside it. A cast sent and not yet started stands in
-/// for the cast Nampower times from its send.
+/// the spell window; nothing running is outside it. A cast sent and not yet started is timed from
+/// its send, and an instant the server still owes an answer stands for the time after it.
 fn in_window(script: &UiScript, cast: &ScriptCast) -> bool {
     let lua = script.lua();
     let now = api::now(lua) * 1000.0;
     let active = benilla_ui::script::pfui_host::casts::player_cast(lua);
-    let left = active.as_ref().map_or(0.0, |c| (c.end_ms - now).max(0.0));
+    let left = active
+        .as_ref()
+        .map_or(0.0, |c| (c.end_ms - now).max(0.0))
+        .max(super::cast_left(script, &cast.ladder, now / 1000.0));
     if active.as_ref().is_some_and(|c| c.channel) {
         return api::cvar(lua, "NP_QueueChannelingSpells") != 0.0
             && left < api::cvar(lua, "NP_ChannelQueueWindowMs");

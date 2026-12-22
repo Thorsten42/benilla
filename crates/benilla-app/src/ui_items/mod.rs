@@ -866,7 +866,16 @@ pub(crate) fn send_item_use(
         }
         let _ = ladder;
     };
-    match item_use_route(it, aura_cancels, disarmed_hand, form_refuses && !unshift) {
+    let route = item_use_route(it, aura_cancels, disarmed_hand, form_refuses && !unshift);
+    // Nampower's queue releases a use past the gates it passed at its press.
+    #[cfg(feature = "nampower")]
+    let (route, suppress) = match it.use_spell {
+        Some(spell) if crate::pfui::spell_queue::releasing(script) => {
+            (ItemUseRoute::Cast(spell), true)
+        }
+        _ => (route, suppress),
+    };
+    match route {
         ItemUseRoute::NoItemsShapeshifted => {
             debug!("ui_items: item use refused — shapeshifted");
             ui_errors.push(crate::ui_action::UiError::key(
@@ -928,6 +937,10 @@ pub(crate) fn send_item_use(
         }
         ItemUseRoute::Cast(spell) => {
             leave_form(ladder);
+            #[cfg(feature = "nampower")]
+            if crate::pfui::spell_queue::item_press(script, spell, &it, ctx, ladder) {
+                return false;
+            }
             ladder.send(
                 spell,
                 ctx,
