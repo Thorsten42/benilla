@@ -1,0 +1,26 @@
+[package]
+name = "benilla-farview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Far terrain computed from ADT tiles: reduced meshes, colour pictures and shading maps"
+
+[lints]
+workspace = true
+
+[features]
+# Forwards `dev`, as every dependent of `benilla-formats` does (its Cargo.toml says why). The
+# picture tool finds the install through the project folder, so it is a dev build's.
+default = ["dev"]
+dev = ["benilla-formats/dev"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+benilla-formats = { path = "../benilla-formats", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "farview"
+path = "src/bin/farview.rs"
+required-features = ["dev"]
