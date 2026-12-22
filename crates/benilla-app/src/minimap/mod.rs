@@ -36,9 +36,7 @@ use crate::player::Player;
 use crate::ui_pass::{UiQuad, UiQuadAppend, UiQuadMask, UiQuads, UvRect};
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, LockRecover, LooseOpen, WorldAssets};
-use benilla_world::wmo_portal::{
-    down_ray_seeds, terrain_z_local, WmoPortalInstance, INTERIOR_PROBE_HEIGHT,
-};
+use benilla_world::wmo_portal::WmoPortalInstance;
 use benilla_world::world_map::CurrentMap;
 
 /// Yards per ADT tile.
@@ -317,8 +315,9 @@ fn setup_minimap(
 /// The gate is the reference's indoor byte (`0xbc8300`), the CGLight node's down-ray bit
 /// `[node+0x90] & 1` (`0x670547`): the nearest face within 1000 yd straight down, terrain racing
 /// and the WMO winning ties, belongs to a group without MOGP `0x8`. That is the zone-text claim
-/// `CurrentAreaInterior`, read through `world.area_interior()`; [`down_ray_seeds`] only supplies
-/// the flood seed once the gate says indoors.
+/// `CurrentAreaInterior`, read through `world.area_interior()`. The building and its flood seed are
+/// the player's room, the nearest floor under the body across every placement: buildings stack, as
+/// a tunnel does over a cave.
 fn minimap_interior<'a>(
     player: &Player,
     instances: &Query<(Entity, &WmoPortalInstance)>,
@@ -329,23 +328,22 @@ fn minimap_interior<'a>(
     if !player.active || player.detached || world.area_interior().is_none() {
         return None;
     }
-    let eye = player.pos + Vec3::Y * INTERIOR_PROBE_HEIGHT;
-    // The down-ray races the terrain, as the zone tracker does: grass above a mine is not in it.
-    let terrain = world.terrain_height_under(eye);
-    instances.iter().find_map(|(entity, inst)| {
-        let model = wmos.get(&inst.handle)?;
-        if model.wmo_id == 0 {
-            return None;
-        }
-        let local_from_world = inst.world_from_local.inverse();
-        let eye_local = bevy_to_wow(local_from_world.transform_point3(eye));
-        let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, eye, z));
-        let in_group = down_ray_seeds(model, eye_local, terrain_local).in_group?;
-        let stem = asset_server
-            .get_path(inst.handle.id())
-            .and_then(|p| wmo_minimap_stem(&p.path().to_string_lossy()))?;
-        Some((entity, inst.world_from_local, model, stem, in_group))
-    })
+    let room = world.player_room()?;
+    let (entity, inst) = instances.get(room.instance).ok()?;
+    let model = wmos.get(&inst.handle)?;
+    if model.wmo_id == 0 {
+        return None;
+    }
+    let stem = asset_server
+        .get_path(inst.handle.id())
+        .and_then(|p| wmo_minimap_stem(&p.path().to_string_lossy()))?;
+    Some((
+        entity,
+        inst.world_from_local,
+        model,
+        stem,
+        usize::from(room.group),
+    ))
 }
 
 /// Fill the widget hole: the tiles masked to the circle, then the landmark icons and the dots, at
