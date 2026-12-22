@@ -1,0 +1,333 @@
+//! Looks at the far view's data without the game: one tile's pictures and mesh sizes, or a view
+//! drawn from far tiles alone. It reads the install and writes PNGs where it is told to.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use benilla_farview::draw::{sample, Camera, Canvas, Fragment, Vertex};
+use benilla_farview::{lattice, ring, Baker, FarTile, Picture, Want, LEVEL_ERRORS};
+use benilla_formats::{Chain, LiquidKind, MAP_CENTER, TILE_SIZE};
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(about = "Bakes and draws the far view's terrain data")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// One tile: its colour picture, shading map and mesh sizes.
+    Tile {
+        #[arg(long)]
+        map: String,
+        /// Column and row, as in `Map_<column>_<row>.adt`.
+        #[arg(long, value_parser = pair::<u32>)]
+        tile: (u32, u32),
+        /// The folder the pictures go to.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// A view from a point, drawn from far tiles alone.
+    View(View),
+}
+
+#[derive(Args)]
+struct View {
+    #[arg(long)]
+    map: String,
+    /// World x,y as `.gps` prints them.
+    #[arg(long, value_parser = pair::<f32>, allow_hyphen_values = true)]
+    at: (f32, f32),
+    /// The client's far-clip wall, yards: a tile is reduced for no nearer view than from there.
+    #[arg(long, default_value_t = 1277.0)]
+    farclip: f32,
+    /// Degrees clockwise from north.
+    #[arg(long, default_value_t = 0.0)]
+    bearing: f32,
+    #[arg(long, default_value_t = 3.0, allow_negative_numbers = true)]
+    pitch: f32,
+    /// Horizontal field of view in degrees.
+    #[arg(long, default_value_t = 80.0)]
+    fov: f32,
+    #[arg(long, default_value_t = 6000.0)]
+    horizon: f32,
+    /// The zone's authored fog distance in yards; 0 draws no fog.
+    #[arg(long, default_value_t = 0.0)]
+    zone_fog: f32,
+    /// The zone's fog start as a fraction of its end.
+    #[arg(long, default_value_t = 0.1, allow_negative_numbers = true)]
+    fog_start: f32,
+    /// Yards above the ground or the sea.
+    #[arg(long, default_value_t = 8.0)]
+    eye_up: f32,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+/// `a,b` as two numbers.
+fn pair<T: std::str::FromStr>(text: &str) -> Result<(T, T), String> {
+    let numbers = text
+        .split_once(',')
+        .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
+    numbers.ok_or_else(|| format!("'{text}' is not two numbers with a comma between"))
+}
+
+/// The sky and fog colour of a drawn view.
+const SKY: [f32; 3] = [0.67, 0.73, 0.82];
+
+/// A clear morning's light, near Elwynn's.
+const AMBIENT: [f32; 3] = [0.42, 0.46, 0.52];
+const DIFFUSE: [f32; 3] = [0.85, 0.75, 0.58];
+/// Towards the sun, in the shading map's axes: east, up, south.
+const SUN: [f32; 3] = [0.35, 0.82, 0.45];
+
+/// The install's archives, open once for every thread.
+fn archives() -> Result<Arc<Chain>> {
+    let data = benilla_formats::wow_data().context("no WoW install found")?;
+    Ok(Arc::new(Chain::open(&data)?))
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Tile { map, tile, out } => one_tile(&map, tile, &out),
+        Command::View(view) => draw_view(&view),
+    }
+}
+
+fn one_tile(map: &str, id: ring::TileId, out: &Path) -> Result<()> {
+    let mut baker = Baker::new(archives()?);
+    let mut timed = |want| -> Result<FarTile> {
+        let start = Instant::now();
+        let tile = baker.tile(map, id, want)?;
+        println!("{want:?} in {:.0} ms", start.elapsed().as_secs_f32() * 1e3);
+        Ok(tile)
+    };
+    let tile = timed(Want {
+        level: None,
+        picture: Some(512),
+        water: true,
+    })?;
+    let pictures = tile.pictures.context("the pictures were asked for")?;
+    for (level, e) in LEVEL_ERRORS.into_iter().enumerate() {
+        let want = Want {
+            level: Some(level),
+            picture: None,
+            water: false,
+        };
+        let mesh = timed(want)?.mesh.context("the mesh was asked for")?;
+        println!(
+            "level of {e:>5} yd: {} triangles, {} of them skirts",
+            mesh.triangle_count(),
+            (mesh.indices.len() - mesh.surface_indices) / 3
+        );
+    }
+    println!(
+        "heights {:.0} to {:.0}, {} water quads, {} doodads, {} buildings, {} KiB of pictures",
+        tile.height_range.0,
+        tile.height_range.1,
+        tile.water.len(),
+        tile.doodads.len(),
+        tile.wmos.len(),
+        (pictures.colour.bytes() + pictures.shading.bytes()) >> 10
+    );
+    std::fs::create_dir_all(out)?;
+    let name = format!("{map}_{}_{}", id.0, id.1);
+    save(&pictures.colour, &out.join(format!("{name}_colour.png")))?;
+    save(&pictures.shading, &out.join(format!("{name}_shading.png")))
+}
+
+fn save(pic: &Picture, path: &Path) -> Result<()> {
+    let rgb: Vec<u8> = pic.levels[0]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    write_png(path, &rgb, pic.size, pic.size)
+}
+
+fn write_png(path: &Path, rgb: &[u8], width: usize, height: usize) -> Result<()> {
+    image::save_buffer(
+        path,
+        rgb,
+        width as u32,
+        height as u32,
+        image::ExtendedColorType::Rgb8,
+    )
+    .with_context(|| format!("writing {}", path.display()))
+}
+
+fn draw_view(view: &View) -> Result<()> {
+    let chain = archives()?;
+    let at = [view.at.0, view.at.1];
+    let all = ring::tiles_within(at, view.horizon + ring::RING_MARGIN);
+    let home = all.first().context("the point is off the map")?.1;
+    let finest = Want {
+        level: Some(0),
+        picture: None,
+        water: false,
+    };
+    let under = Baker::new(chain.clone()).tile(&view.map, home, finest)?;
+    let ground = height_at(&under, home, at).context("no ground under the point")?;
+    let eye = [at[0], at[1], ground.max(0.0) + view.eye_up];
+    let camera = Camera::new(eye, view.bearing, view.pitch);
+    let mut canvas = Canvas::new(1600, 900, view.fov, SKY);
+    let knee = ring::haze_knee(view.horizon, view.farclip);
+    let ramp = ring::far_fog(view.zone_fog, view.fog_start, 1.0, knee);
+    let fog = |rgb: [f32; 3], depth: f32| {
+        if view.zone_fog <= 0.0 {
+            return rgb;
+        }
+        let clear = ring::far_visibility(depth, ramp, knee, view.horizon);
+        [0, 1, 2].map(|i| SKY[i] + (rgb[i] - SKY[i]) * clear)
+    };
+    let len = SUN.iter().map(|v| v * v).sum::<f32>().sqrt();
+
+    let start = Instant::now();
+    let wants: Vec<Want> = all
+        .iter()
+        .map(|&(d, _)| {
+            let d = ring::drawn_distance(d, view.farclip);
+            Want {
+                level: Some(ring::mesh_level(d, None)),
+                picture: Some(ring::picture_size(d, None)),
+                water: true,
+            }
+        })
+        .collect();
+    let baked = bake_all(&chain, &view.map, &all, &wants)?;
+    let spent = start.elapsed().as_secs_f32();
+    let (mut tiles, mut triangles, mut pictures, mut water) = (0, 0, 0, 0);
+    let mut per_level = [(0usize, 0usize); LEVEL_ERRORS.len()];
+    for (((_, id), want), tile) in all.into_iter().zip(wants).zip(baked) {
+        let Some(FarTile {
+            mesh: Some(mesh),
+            pictures: Some(pics),
+            water: quads,
+            ..
+        }) = tile
+        else {
+            continue;
+        };
+        // The client leaves a tile that lies whole inside its wall to the detailed world.
+        if ring::reaches_wall(at, id, view.farclip) {
+            let level = &mut per_level[want.level.unwrap_or(0)];
+            level.0 += 1;
+            level.1 += mesh.triangle_count();
+            tiles += 1;
+            triangles += mesh.triangle_count();
+            pictures += pics.colour.bytes() + pics.shading.bytes();
+            water += quads.len();
+        }
+        let vertices: Vec<Vertex> = mesh
+            .vertices
+            .iter()
+            .map(|&(r, c, h)| Vertex {
+                at: [
+                    MAP_CENTER - id.1 as f32 * TILE_SIZE - f32::from(r) * lattice::STEP,
+                    MAP_CENTER - id.0 as f32 * TILE_SIZE - f32::from(c) * lattice::STEP,
+                    h,
+                ],
+                uv: [c, r].map(|v| f32::from(v) / (lattice::N - 1) as f32),
+            })
+            .collect();
+        canvas.draw(&camera, &vertices, &mesh.indices, &|f: Fragment| {
+            let c = sample(&pics.colour, f.uv, f.footprint, TILE_SIZE);
+            let s = sample(&pics.shading, f.uv, f.footprint, TILE_SIZE);
+            let sun = (0..3)
+                .map(|i| (s[i] * 2.0 - 1.0) * SUN[i] / len)
+                .sum::<f32>()
+                .max(0.0);
+            let shadow = 0.3 * s[3] + 0.7;
+            let lit = [0, 1, 2].map(|i| c[i] * (AMBIENT[i] + DIFFUSE[i] * sun).min(1.0) * shadow);
+            fog(lit, f.depth)
+        });
+        for quad in &quads {
+            let rgb = match quad.kind {
+                LiquidKind::Magma | LiquidKind::Slime => [0.85, 0.35, 0.08],
+                LiquidKind::Ocean => [0.10, 0.22, 0.33],
+                _ => [0.16, 0.28, 0.32],
+            };
+            let corners = quad.corners.map(|at| Vertex { at, uv: [0.0; 2] });
+            canvas.draw(&camera, &corners, &[0, 1, 2, 0, 2, 3], &|f| {
+                fog(rgb, f.depth)
+            });
+        }
+    }
+    write_png(&view.out, &canvas.bytes(), canvas.width, canvas.height)?;
+    println!(
+        "{}: eye {:.0} yd up on ground at {ground:.0}; {tiles} tiles, {triangles} triangles, \
+         {water} water quads, {} MiB of pictures; read and baked in {spent:.1} s on {THREADS} \
+         threads",
+        view.out.display(),
+        eye[2],
+        pictures >> 20,
+    );
+    for ((tiles, triangles), e) in per_level.iter().zip(LEVEL_ERRORS) {
+        println!("  level of {e:>5} yd: {tiles} tiles, {triangles} triangles");
+    }
+    Ok(())
+}
+
+/// Threads a view is baked on.
+const THREADS: usize = 6;
+
+/// The tiles of a ring in its order, `None` where the map has none.
+fn bake_all(
+    chain: &Arc<Chain>,
+    map: &str,
+    ring: &[(f32, ring::TileId)],
+    wants: &[Want],
+) -> Result<Vec<Option<FarTile>>> {
+    let next = AtomicUsize::new(0);
+    let mut out: Vec<Option<FarTile>> = ring.iter().map(|_| None).collect();
+    std::thread::scope(|scope| -> Result<()> {
+        let workers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| -> Result<Vec<(usize, FarTile)>> {
+                    let mut baker = Baker::new(chain.clone());
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(_, id)) = ring.get(at) else {
+                            return Ok(done);
+                        };
+                        if let Ok(tile) = baker.tile(map, id, wants[at]) {
+                            done.push((at, tile));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            for (at, tile) in worker.join().expect("a bake thread panicked")? {
+                out[at] = Some(tile);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// The finest mesh's nearest vertex height under a point of its tile.
+fn height_at(tile: &FarTile, id: ring::TileId, at: [f32; 2]) -> Option<f32> {
+    let north = MAP_CENTER - id.1 as f32 * TILE_SIZE;
+    let west = MAP_CENTER - id.0 as f32 * TILE_SIZE;
+    let (r, c) = (
+        (north - at[0]) / lattice::STEP,
+        (west - at[1]) / lattice::STEP,
+    );
+    let mesh = tile.mesh.as_ref()?;
+    mesh.vertices[..mesh.surface_vertices]
+        .iter()
+        .min_by(|a, b| {
+            let d = |v: &(u16, u16, f32)| (f32::from(v.0) - r).hypot(f32::from(v.1) - c);
+            d(a).total_cmp(&d(b))
+        })
+        .map(|v| v.2)
+}
