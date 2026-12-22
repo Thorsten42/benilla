@@ -577,7 +577,7 @@ fn an_intrinsic_tag_runs_its_handlers_around_the_frames_own() {
 
 #[test]
 fn template_lists_apply_each_template_and_inherit_prepends_the_handler() {
-    let script = extended();
+    let mut script = extended();
     script
         .run("UIParent = CreateFrame('Frame', 'UIParent'); calls = {}")
         .unwrap();
@@ -602,9 +602,12 @@ fn template_lists_apply_each_template_and_inherit_prepends_the_handler() {
         calls = {}
         f:Hide(); f:Show()
         assert(table.concat(calls, ",") == "A,B", table.concat(calls, ","))
+        CreateFrame("Frame", nil, UIParent, "")
     "#,
         )
         .unwrap();
+    let warned = script.take_warnings();
+    assert!(warned.is_empty(), "{warned:?}");
 }
 
 /// ClassicAPI's inheritance warning (`xml/ScriptInherit.cpp`): with

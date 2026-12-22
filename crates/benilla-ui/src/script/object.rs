@@ -970,7 +970,7 @@ pub(super) fn create_frame(
     // The reference silently ignores a fourth argument that is neither string nor number
     // (`0x7061cb`); the warning is ours and changes nothing.
     if template.is_none() {
-        if let Some(v) = inherits.as_ref().filter(|v| !v.is_nil()) {
+        if let Some(v) = inherits.as_ref().filter(|v| !v.is_nil() && !v.is_string()) {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model.record_warning(format!(
                 "CreateFrame: the 4th argument (inherits) must be a template-name string, got {}; \

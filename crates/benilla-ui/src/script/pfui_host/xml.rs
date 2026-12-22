@@ -161,7 +161,7 @@ fn template_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
 }
 
 /// C's `strtod`: the longest leading decimal number, 0 for none.
-fn strtod(text: &str) -> f64 {
+pub(crate) fn strtod(text: &str) -> f64 {
     let text = text.trim_start();
     let bytes = text.as_bytes();
     let mut end = 0;
@@ -191,7 +191,8 @@ fn helper(lua: &Lua, name: &str) -> mlua::Result<Function> {
     lua.named_registry_value::<Table>(REG_HELPERS)?.get(name)
 }
 
-fn names(list: &str) -> impl Iterator<Item = &str> {
+/// The names of an `inherits` list (`xml/Inherits.h`).
+pub(crate) fn names(list: &str) -> impl Iterator<Item = &str> {
     list.split(',').map(str::trim).filter(|n| !n.is_empty())
 }
 
@@ -215,6 +216,15 @@ pub(crate) fn all_templates_known(lua: &Lua, list: &str) -> bool {
     names(list).all(|name| templates.contains(name))
 }
 
+/// An object's name in a load's warnings: a frame's, a region's or a script object's.
+pub(crate) fn display_name(object: &Table) -> String {
+    object
+        .call_method::<Option<String>>("GetName", ())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "<unnamed>".into())
+}
+
 /// `mixin` of each level, the template's first (`xml/Mixin.cpp`): each named global table's
 /// fields copied onto the object, before anything of the load reads them; a name that is no
 /// global table is skipped with a load warning.
@@ -226,13 +236,7 @@ pub(crate) fn apply_mixins<'a>(
     if !active(lua) {
         return Ok(());
     }
-    let owner = || {
-        object
-            .call_method::<Option<String>>("GetName", ())
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "<unnamed>".into())
-    };
+    let owner = || display_name(object);
     for level in levels {
         let Some(list) = level.attr("mixin") else {
             continue;
@@ -308,13 +312,7 @@ pub(crate) fn apply_key_values(
     key_values: &Element,
     object: &Table,
 ) -> mlua::Result<()> {
-    let owner = || {
-        object
-            .call_method::<Option<String>>("GetName", ())
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "<unnamed>".into())
-    };
+    let owner = || display_name(object);
     for entry in &key_values.children {
         if !entry.tag.eq_ignore_ascii_case("KeyValue") {
             warn(
@@ -504,7 +502,7 @@ pub(crate) fn frame_created(
 }
 
 /// An attribute's value read as the engine's `StringToFlag`.
-fn string_flag(lua: &Lua, value: &str) -> mlua::Result<bool> {
+pub(crate) fn string_flag(lua: &Lua, value: &str) -> mlua::Result<bool> {
     Ok(super::frame_extras::loose_flag(
         Some(&Value::String(lua.create_string(value)?)),
         false,
@@ -894,7 +892,7 @@ pub(crate) fn partial_length(lua: &Lua, el: &Element, keys: &[&str]) -> bool {
     active(lua) && keys.iter().any(|k| el.attr(k).is_some())
 }
 
-fn warn(lua: &Lua, line: String) {
+pub(crate) fn warn(lua: &Lua, line: String) {
     lua.app_data_mut::<crate::script::Model>()
         .expect("model")
         .record_warning(line);
