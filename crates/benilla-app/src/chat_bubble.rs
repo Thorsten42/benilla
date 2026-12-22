@@ -47,6 +47,22 @@ pub(crate) struct BubbleConfig {
     pub(crate) all: bool,
     /// `ChatBubblesParty`: party lines, which the reference gates separately.
     pub(crate) party: bool,
+    /// Nampower's whisper, raid and battleground bubbles ([`BubbleConfig::with_layer`]).
+    #[cfg(feature = "pfui")]
+    layer: [bool; 3],
+}
+
+#[cfg(feature = "pfui")]
+impl BubbleConfig {
+    /// These switches with Nampower's three beside them.
+    pub(crate) fn with_layer(self, sw: Option<&crate::pfui::switches::LayerSwitches>) -> Self {
+        use crate::pfui::switches::{BUBBLES_BATTLEGROUND, BUBBLES_RAID, BUBBLES_WHISPER};
+        let on = |bit| sw.is_some_and(|sw| sw.has(bit));
+        Self {
+            layer: [BUBBLES_WHISPER, BUBBLES_RAID, BUBBLES_BATTLEGROUND].map(on),
+            ..self
+        }
+    }
 }
 
 impl Default for BubbleConfig {
@@ -54,6 +70,8 @@ impl Default for BubbleConfig {
         Self {
             all: true,
             party: false,
+            #[cfg(feature = "pfui")]
+            layer: [false; 3],
         }
     }
 }
@@ -81,6 +99,14 @@ fn bubble_cvar(kind: ChatEventKind, cfg: &BubbleConfig) -> Option<bool> {
     match kind {
         K::Party => Some(cfg.party),
         K::Say | K::Yell | K::MonsterSay | K::MonsterYell => Some(cfg.all),
+        // Nampower's `chat.cpp`: its packet patch gives the bubble a speaker for these alone, so
+        // a whisper sent bubbles over nobody.
+        #[cfg(feature = "pfui")]
+        K::Whisper => cfg.layer[0].then_some(true),
+        #[cfg(feature = "pfui")]
+        K::Raid | K::RaidLeader | K::RaidWarning => cfg.layer[1].then_some(true),
+        #[cfg(feature = "pfui")]
+        K::Battleground | K::BattlegroundLeader => cfg.layer[2].then_some(true),
         _ => None,
     }
 }
@@ -409,7 +435,12 @@ fn drive_bubbles(
     mut feed: ResMut<BubbleFeed>,
     // Whether the last render drew each speaker (`0x6704c0`, read at `0x4b0cab`).
     drawn: crate::entities::SceneDrawn,
+    #[cfg(feature = "pfui")] switches: Option<Res<crate::pfui::switches::LayerSwitches>>,
 ) {
+    let range_sq = MAX_DIST_SQ;
+    // Nampower's `NP_ChatBubbleDistance`.
+    #[cfg(feature = "pfui")]
+    let range_sq = switches.map_or(range_sq, |sw| sw.bubble_range_sq());
     active.0.clear();
     feed.states.clear();
     feed.geometry = None;
@@ -446,7 +477,7 @@ fn drive_bubbles(
             continue;
         };
         let d2 = (tf.translation - self_tf.translation).length_squared();
-        if d2 > MAX_DIST_SQ {
+        if d2 > range_sq {
             refuse(&format!("out-of-range dist={:.1}yd", d2.sqrt()), guid);
             continue;
         }
@@ -487,7 +518,7 @@ fn drive_bubbles(
             return false;
         };
         let in_range =
-            drawn.unit(entity) && (tf.translation - s.translation).length_squared() < MAX_DIST_SQ;
+            drawn.unit(entity) && (tf.translation - s.translation).length_squared() < range_sq;
         b.fade.tick(now, in_range, b.born, b.duration)
     });
 
@@ -859,6 +890,8 @@ mod tests {
         let on = BubbleConfig {
             all: true,
             party: true,
+            #[cfg(feature = "pfui")]
+            layer: [false; 3],
         };
         for k in [K::Say, K::Yell, K::MonsterSay, K::MonsterYell] {
             assert_eq!(bubble_cvar(k, &on), Some(true));
@@ -897,6 +930,8 @@ mod tests {
         let no_say = BubbleConfig {
             all: false,
             party: true,
+            #[cfg(feature = "pfui")]
+            layer: [false; 3],
         };
         assert_eq!(bubble_cvar(K::Say, &no_say), Some(false));
         assert_eq!(
@@ -985,6 +1020,20 @@ mod tests {
     /// `S(16)` (`0x4b09d2`): 16 px at 1024×768, a 64th of the width; at 16:9 under the plate
     /// knee, 1024×576, 12 px, the 16 of 768 units the height spans, where a 64th of the width
     /// would be 16; damped past the knee.
+    #[cfg(feature = "nampower")]
+    #[test]
+    fn nampowers_switches_open_their_own_chat_kinds() {
+        use crate::pfui::switches::{LayerSwitches, BUBBLES_RAID};
+        use ChatEventKind as K;
+        let sw = LayerSwitches::default();
+        sw.store(BUBBLES_RAID);
+        let cfg = BubbleConfig::default().with_layer(Some(&sw));
+        assert_eq!(bubble_cvar(K::RaidWarning, &cfg), Some(true));
+        assert_eq!(bubble_cvar(K::Whisper, &cfg), None);
+        assert_eq!(bubble_cvar(K::WhisperInform, &cfg), None);
+        assert_eq!(bubble_cvar(K::Say, &cfg), Some(true));
+    }
+
     #[test]
     fn border_unit_is_sixteen_script_units() {
         let vp = Vec2::new(1024.0, 768.0);

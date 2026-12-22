@@ -506,6 +506,8 @@ fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> 
             return None;
         }
     }
+    #[cfg(feature = "pfui")]
+    model.pfui_order.written(key);
     let slot = model.cvars.get_mut(key)?;
     if slot.latched {
         let staged = (!value.eq_ignore_ascii_case(&slot.value)).then_some(value.clone());

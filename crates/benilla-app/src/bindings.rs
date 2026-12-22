@@ -155,6 +155,12 @@ impl KeyDownList {
         repeat
     }
 
+    /// Whether the key is down, so that its next press is a repeat.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn holds(&self, key: KeyCode) -> bool {
+        self.0.contains(&chord::normalize_key(key))
+    }
+
     pub(crate) fn release(&mut self, key: KeyCode) {
         let key = chord::normalize_key(key);
         self.0.retain(|&kc| kc != key);

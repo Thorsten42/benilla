@@ -3,7 +3,7 @@
 //! without the VM.
 //!
 //! Follows ClassicAPI's `combat/TargetChange.cpp`, `cursor/Extended.cpp` and
-//! `spell/AutoPrepare.cpp`.
+//! `spell/AutoPrepare.cpp`, and Nampower's `main.cpp`, `spellcast.cpp` and `chat.cpp`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -30,6 +30,18 @@ pub(crate) const AUTO_STAND: u32 = 0x4;
 pub(crate) const AUTO_DISMOUNT: u32 = 0x8;
 pub(crate) const AUTO_UNSHIFT: u32 = 0x10;
 
+/// `NP_PreventRightClickTargetChange`, `NP_PreventRightClickPvPAttack` (Nampower's `main.cpp`):
+/// a right-click in combat on a unit that is not the target, or on a player flagged for PvP, does
+/// nothing.
+pub(crate) const KEEP_TARGET_ON_RIGHT_CLICK: u32 = 0x20;
+pub(crate) const NO_RIGHT_CLICK_AT_PVP: u32 = 0x40;
+/// `NP_PreventMountingWhenBuffCapped`: a mount spell with all 32 buff slots taken is not cast.
+pub(crate) const NO_MOUNT_AT_BUFF_CAP: u32 = 0x80;
+/// `NP_ChatBubblesWhisper`, `NP_ChatBubblesRaid`, `NP_ChatBubblesBattleground`.
+pub(crate) const BUBBLES_WHISPER: u32 = 0x100;
+pub(crate) const BUBBLES_RAID: u32 = 0x200;
+pub(crate) const BUBBLES_BATTLEGROUND: u32 = 0x400;
+
 /// The forms the later clients' `SpellShapeshiftForm.dbc` flags `CAN_INTERACT` and 1.12's rows do
 /// not (Cat 1, Travel 3, Aquatic 4, Bear 5, Dire Bear 8, Turtle's Swift Travel 11, Ghost Wolf
 /// 16): with `autoUnshift` on they talk without leaving the form, as in 4.3.4.
@@ -39,16 +51,94 @@ pub(crate) const LATER_CAN_INTERACT: [u8; 7] = [1, 3, 4, 5, 8, 11, 16];
 pub(crate) const NO_AUTO_UNSHIFT_FORM: u8 = 32;
 
 /// The switches as the feed last read them.
-#[derive(Resource, Default)]
-pub(crate) struct LayerSwitches(AtomicU32);
+#[derive(Resource)]
+pub(crate) struct LayerSwitches {
+    bits: AtomicU32,
+    /// `NP_NameplateDistance` and `NP_ChatBubbleDistance` in yards, as an `f32`'s bits.
+    plates: AtomicU32,
+    bubbles: AtomicU32,
+}
+
+/// The game's own range for both, in yards (`[0xc4d988]`, `[0x806798]`).
+const STOCK_RANGE: f32 = 20.0;
+
+impl Default for LayerSwitches {
+    fn default() -> Self {
+        Self {
+            bits: AtomicU32::new(0),
+            plates: AtomicU32::new(STOCK_RANGE.to_bits()),
+            bubbles: AtomicU32::new(STOCK_RANGE.to_bits()),
+        }
+    }
+}
 
 impl LayerSwitches {
     pub(crate) fn has(&self, bit: u32) -> bool {
-        self.0.load(Ordering::Relaxed) & bit != 0
+        self.bits.load(Ordering::Relaxed) & bit != 0
     }
 
     pub(crate) fn store(&self, bits: u32) {
-        self.0.store(bits, Ordering::Relaxed);
+        self.bits.store(bits, Ordering::Relaxed);
+    }
+
+    /// The nameplates' and the chat bubbles' range, squared.
+    pub(crate) fn plate_range_sq(&self) -> f32 {
+        f32::from_bits(self.plates.load(Ordering::Relaxed)).powi(2)
+    }
+
+    pub(crate) fn bubble_range_sq(&self) -> f32 {
+        f32::from_bits(self.bubbles.load(Ordering::Relaxed)).powi(2)
+    }
+
+    /// Keep both ranges as `cvar` reads them, the bubbles' as the integer Nampower takes it for;
+    /// the game's own where there is no such CVar or it is no number.
+    pub(crate) fn store_ranges(&self, cvar: impl Fn(&str) -> Option<String>) {
+        let yards = |name| {
+            cvar(name)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(STOCK_RANGE)
+        };
+        let plates = yards("NP_NameplateDistance");
+        let bubbles = yards("NP_ChatBubbleDistance").trunc();
+        self.plates.store(plates.to_bits(), Ordering::Relaxed);
+        self.bubbles.store(bubbles.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Whether Nampower's guards drop a right-click on `unit` (`OnSpriteRightClickHook`), the
+    /// player's own fields `me`, `target` the selection.
+    pub(crate) fn drops_right_click(
+        &self,
+        me: Option<&ObjectFields>,
+        target: Option<u64>,
+        guid: u64,
+        unit: &ObjectFields,
+    ) -> bool {
+        use benilla_protocol::messages::ObjectType;
+        /// `UNIT_FLAG_IN_COMBAT` and `UNIT_FLAG_PVP`.
+        const IN_COMBAT: u32 = 0x8_0000;
+        const PVP: u32 = 0x1000;
+        let player = unit.object_type() == Some(ObjectType::Player);
+        if !player && unit.object_type() != Some(ObjectType::Unit) {
+            return false;
+        }
+        (self.has(KEEP_TARGET_ON_RIGHT_CLICK)
+            && target.is_some_and(|t| t != 0 && t != guid)
+            && me.is_some_and(|me| me.unit_flags() & IN_COMBAT != 0))
+            || (self.has(NO_RIGHT_CLICK_AT_PVP) && player && unit.unit_flags() & PVP != 0)
+    }
+
+    /// Whether `spell` is a mount the buff cap keeps the player on foot for: no free slot among
+    /// the 32 buffs, and not mounted already.
+    pub(crate) fn refuses_mount(
+        &self,
+        me: &ObjectFields,
+        spell: &benilla_formats::SpellDisplay,
+    ) -> bool {
+        self.has(NO_MOUNT_AT_BUFF_CAP)
+            && (0..3).any(|i| spell.effects[i] == 6 && spell.effect_apply_aura[i] == 78)
+            && me.unit_mount_display_id() == 0
+            && me.unit_aura_ids().take(32).all(|id| id != 0)
     }
 
     /// `AutoStands`: seated, with `autoStand` on.
@@ -131,6 +221,15 @@ pub(crate) fn read(cvar: impl Fn(&str) -> bool) -> u32 {
         ("autoStand", AUTO_STAND),
         ("autoDismount", AUTO_DISMOUNT),
         ("autoUnshift", AUTO_UNSHIFT),
+        (
+            "NP_PreventRightClickTargetChange",
+            KEEP_TARGET_ON_RIGHT_CLICK,
+        ),
+        ("NP_PreventRightClickPvPAttack", NO_RIGHT_CLICK_AT_PVP),
+        ("NP_PreventMountingWhenBuffCapped", NO_MOUNT_AT_BUFF_CAP),
+        ("NP_ChatBubblesWhisper", BUBBLES_WHISPER),
+        ("NP_ChatBubblesRaid", BUBBLES_RAID),
+        ("NP_ChatBubblesBattleground", BUBBLES_BATTLEGROUND),
     ]
     .into_iter()
     .filter(|(name, _)| cvar(name))

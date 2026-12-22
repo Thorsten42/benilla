@@ -610,6 +610,7 @@ fn feed(
             .and_then(|v| v.trim().parse::<f64>().ok())
             .is_some_and(|v| v != 0.0)
     }));
+    switches.store_ranges(|name| script.cvar(name));
     action_cam.store_settings(crate::pfui::action_cam::Settings::read(|name| {
         script.cvar(name)
     }));

@@ -111,7 +111,10 @@ fn retries_keep_the_bound_guid_and_never_fall_back_from_a_missing_unit() {
 #[test]
 fn retries_stop_after_three_resends_or_half_a_second_after_the_send() {
     let (mut app, rx) = fixture();
-    run(&mut app, "CastSpellByName('Heal2050',1)");
+    run(
+        &mut app,
+        "SetCVar('NP_MaxBufferIncreaseMs',0);CastSpellByName('Heal2050',1)",
+    );
     assert_eq!(cast_packets(&rx), vec![HEAL]);
     for attempt in 1..=5 {
         verdict(&mut app, false, 0x28);
@@ -375,14 +378,14 @@ fn retries_observe_minimum_buffer_and_each_send_opens_its_window() {
     run(&mut app, "");
     verdict(&mut app, false, 0x3c);
     run(&mut app, "");
-    tick(&mut app, 0.06);
+    tick(&mut app, 0.07);
     run(&mut app, "");
     assert_eq!(cast_packets(&rx), vec![HEAL]);
     tick(&mut app, 0.51);
     run(&mut app, "");
     verdict(&mut app, false, 0x3c);
     run(&mut app, "");
-    tick(&mut app, 0.06);
+    tick(&mut app, 0.07);
     run(&mut app, "");
     assert!(
         cast_packets(&rx).is_empty(),

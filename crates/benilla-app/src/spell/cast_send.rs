@@ -1682,6 +1682,20 @@ fn send_spell_cast(
         trade_skill_opens.0.push(spell_id);
         return;
     }
+    // Nampower's mount guard, ahead of the whole attempt for a spell and an item's spell alike.
+    #[cfg(feature = "nampower")]
+    if commit.unit_caster().is_none()
+        && known.switches.as_deref().is_some_and(|sw| {
+            ctx.rel
+                .self_store
+                .zip(def)
+                .is_some_and(|(me, def)| sw.refuses_mount(&me.0, def))
+        })
+    {
+        core.reports
+            .line(crate::ui_action::UiError::key("NP_MOUNT_BUFF_CAP"));
+        return;
+    }
     if caster_dead(spell_id, def, ctx.rel.self_store) {
         refuse_ahead_of_bail!(CastFail::local(spell_id, REASON_DEAD));
     }

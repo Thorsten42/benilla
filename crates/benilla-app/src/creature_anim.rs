@@ -551,6 +551,16 @@ impl AttackSeam<'_, '_> {
         false
     }
 
+    /// Nampower's right-click guards on the unit `entity`.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn drops_right_click(&self, target: Option<u64>, entity: Entity, guid: u64) -> bool {
+        let me = self.self_store.iter().next().map(|s| &s.0);
+        self.switches
+            .as_deref()
+            .zip(self.stores.get(entity).ok())
+            .is_some_and(|(sw, unit)| sw.drops_right_click(me, target, guid, &unit.0))
+    }
+
     /// The NPC right-click's form test (`0x5f0150`) under ClassicAPI's `autoUnshift`
     /// (`spell/AutoPrepare.cpp`, `IsShapeShiftedForTalk`): `barred` is 1.12's verdict. With the
     /// switch on, a form the later clients let interact talks in the form, and another form is

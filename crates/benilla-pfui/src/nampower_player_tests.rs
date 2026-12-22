@@ -105,7 +105,8 @@ fn raid_marks_come_by_mark_with_free_ones_left_out() {
             assert(marks[8] and marks[1] == nil and marks[4] == nil)
             local ok, err = pcall(SetLocalRaidTargetIndex, 'target')
             assert(not ok and string.find(err, 'Usage'))
-            assert(SetLocalRaidTargetIndex('nobody', 3) == nil)
+            assert(not pcall(SetLocalRaidTargetIndex, 'nobody', 3))
+            assert(SetLocalRaidTargetIndex('0x99', 3) == nil)
             "#,
         )
         .unwrap();

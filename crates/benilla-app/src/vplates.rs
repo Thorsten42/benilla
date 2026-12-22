@@ -396,7 +396,12 @@ fn drive_vplates(
     mut bucket: Local<crate::smart_rect::SmartBucket>,
     group: Res<crate::ui_party::GroupState>,
     mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
+    #[cfg(feature = "pfui")] switches: Option<Res<crate::pfui::switches::LayerSwitches>>,
 ) {
+    let range_sq = MAX_DIST_SQ;
+    // Nampower's `NP_NameplateDistance`.
+    #[cfg(feature = "pfui")]
+    let range_sq = switches.map_or(range_sq, |sw| sw.plate_range_sq());
     // The plates' widgets change after the turn, with the host lent: each plate's `OnShow` and
     // `OnHide` run in place as the walk shows or hides it, so a call one makes applies inside its
     // verb.
@@ -523,7 +528,7 @@ fn drive_vplates(
                 continue;
             }
             // Measured from the camera's unit (`0x60f780`-`0x60f7b8`).
-            if (tf.translation - centre_pos).length_squared() > MAX_DIST_SQ {
+            if (tf.translation - centre_pos).length_squared() > range_sq {
                 continue;
             }
             // Behind the camera or outside the viewport there is no plate: `0x60f600` destroys it

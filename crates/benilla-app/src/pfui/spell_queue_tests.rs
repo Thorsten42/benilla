@@ -587,25 +587,72 @@ fn a_channel_told_to_stop_takes_a_press_and_ends_at_its_next_tick() {
 }
 
 #[test]
-fn a_running_channel_far_from_its_end_queues_nothing_by_itself() {
-    let (mut app, rx) = channeling(1300.0);
-    run(&mut app, "CastSpellByName('Heal2050')");
-    assert_eq!(cast_packets(&rx), [HEAL]);
-}
-
-#[test]
-fn the_same_spell_pressed_twice_ends_a_channel_early_when_asked_to() {
-    for (setting, queued) in [(0, false), (1, true)] {
+fn a_running_channel_far_from_its_end_drops_a_press_unless_it_may_interrupt() {
+    for (setting, sent) in [(0, vec![]), (1, vec![HEAL])] {
         let (mut app, rx) = channeling(1300.0);
         run(
             &mut app,
             &format!(
-                "SetCVar('NP_DoubleCastToEndChannelEarly',{setting});CastSpellByName('Heal2050')"
+                "SetCVar('NP_InterruptChannelsOutsideQueueWindow',{setting});\
+                 CastSpellByName('Heal2050')"
             ),
         );
-        cast_packets(&rx);
-        app.insert_resource(crate::spell::PendingCast::default());
-        run(&mut app, "CastSpellByName('Heal2050')");
-        assert_eq!(cast_packets(&rx).is_empty(), queued, "setting {setting}");
+        assert_eq!(cast_packets(&rx), sent, "setting {setting}");
+        advance(&mut app, 100.0);
+        assert!(cast_packets(&rx).is_empty(), "nothing waits");
     }
+}
+
+#[test]
+fn the_same_spell_pressed_twice_ends_a_channel_early_when_asked_to() {
+    for (setting, sent) in [(0, vec![]), (1, vec![HEAL])] {
+        let (mut app, rx) = channeling(1300.0);
+        run(
+            &mut app,
+            &format!(
+                "SetCVar('NP_MinBufferTimeMs',55);\
+                 SetCVar('NP_DoubleCastToEndChannelEarly',{setting});CastSpellByName('Heal2050')"
+            ),
+        );
+        advance(&mut app, 100.0);
+        run(&mut app, "CastSpellByName('Heal2050')");
+        assert!(cast_packets(&rx).is_empty(), "setting {setting}");
+        for ms in [100.0, 470.0, 80.0, 80.0] {
+            advance(&mut app, ms);
+        }
+        assert_eq!(cast_packets(&rx), sent, "setting {setting}");
+    }
+}
+
+#[test]
+fn an_instant_the_server_still_owes_an_answer_is_not_sent_again() {
+    for (setting, sent) in [(1, vec![HEAL]), (0, vec![HEAL, HEAL])] {
+        let (mut app, rx) = fixture();
+        run(
+            &mut app,
+            &format!("SetCVar('NP_SpamProtectionEnabled',{setting})"),
+        );
+        for _ in 0..2 {
+            run(&mut app, "CastSpellByNameNoQueue('Heal2050')");
+            app.insert_resource(crate::spell::PendingCast::default());
+            app.insert_resource(crate::spell::Cooldowns::default());
+        }
+        assert_eq!(cast_packets(&rx), sent, "setting {setting}");
+        advance(&mut app, 600.0);
+        run(&mut app, "CastSpellByNameNoQueue('Heal2050')");
+        assert_eq!(cast_packets(&rx), [HEAL], "half a second on it goes again");
+    }
+}
+
+#[test]
+fn the_buffer_grows_on_refusals_and_keeps_to_its_most() {
+    let mut buffer = Buffer::default();
+    buffer.follow(55.0);
+    assert_eq!(buffer.ms(), 55.0);
+    buffer.refused(100.0, 30.0);
+    assert!(buffer.ms() > 55.0);
+    for n in 1..40 {
+        buffer.refused(100.0 + f64::from(n) * 6.0, 30.0);
+    }
+    assert_eq!(buffer.ms(), 85.0);
 }

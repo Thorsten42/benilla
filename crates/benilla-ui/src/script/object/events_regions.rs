@@ -53,6 +53,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 return Ok(());
             };
             register(&mut model, h, &event);
+            #[cfg(feature = "pfui")]
+            model.pfui_order.registered(&event);
             Ok(())
         })?,
     )?;

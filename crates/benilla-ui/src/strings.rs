@@ -498,9 +498,19 @@ pub enum Strings<'a> {
     Host(&'a dyn Fn(&str) -> Option<String>),
 }
 
+/// The start of a key that is its own template, there while Nampower's `NP_EnableEnhancedTooltips`
+/// is on: a prepared text's additions follow the setting at each read.
+#[cfg(feature = "pfui")]
+pub const ENHANCED_TEXT: &str = "\u{1}NP_EnableEnhancedTooltips:";
+
 impl Strings<'_> {
     /// A key's global as a string, the empty one included; `None` when it is none.
     pub fn lookup(&self, key: &str) -> Option<String> {
+        #[cfg(feature = "pfui")]
+        if let Some(text) = key.strip_prefix(ENHANCED_TEXT) {
+            let Self::Vm(lua) = self else { return None };
+            return crate::script::pfui_host::enhanced_tooltips(lua).then(|| text.to_string());
+        }
         match self {
             Self::Vm(lua) => lua.globals().get::<String>(key).ok(),
             Self::Host(get) => get(key),

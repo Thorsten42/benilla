@@ -1408,6 +1408,8 @@ type SlotsAndHost<'w, 's> = crate::script_calls::disjoint::Pair<
 pub(crate) struct ChatSlots<'w> {
     channels: ResMut<'w, ChannelState>,
     bubbles: Res<'w, crate::chat_bubble::BubbleConfig>,
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
     filters: Res<'w, crate::text_filter::TextFilterSwitches>,
     /// The last init's scope, which the defense flag's flip tests before it signals (`0x49bdc0`).
     world_states: Option<Res<'w, crate::world_state::WorldStates>>,
@@ -1797,7 +1799,10 @@ fn fire_one(
     // The knobs as the line's Lua begins; a write its handlers make moves the next line's.
     let (filters, bubbles) = {
         let slots = set.p0();
-        (*slots.filters, *slots.bubbles)
+        let bubbles = *slots.bubbles;
+        #[cfg(feature = "pfui")]
+        let bubbles = bubbles.with_layer(slots.switches.as_deref());
+        (*slots.filters, bubbles)
     };
     crate::script_calls::lent(script, set.p1_valid().as_mut(), |script| {
         match item {

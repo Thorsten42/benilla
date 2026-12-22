@@ -38,6 +38,14 @@ pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::SpellHealLog, receive);
     app.net_handler(SessionEventKind::PeriodicAuraLog, receive);
     app.net_handler(SessionEventKind::AttackerState, receive);
+    app.net_handler(SessionEventKind::SpellDamageLog, receive);
+    app.net_handler(SessionEventKind::SpellEnergizeLog, receive);
+    app.net_handler(SessionEventKind::SpellLogMiss, receive);
+    app.net_handler(SessionEventKind::ProcResist, receive);
+    app.net_handler(SessionEventKind::SpellOrDamageImmune, receive);
+    app.net_handler(SessionEventKind::SpellDispelLog, receive);
+    app.net_handler(SessionEventKind::DamageShield, receive);
+    app.net_handler(SessionEventKind::EnvironmentalDamageLog, receive);
     app.net_handler(SessionEventKind::Disconnected, receive);
     app.net_handler(SessionEventKind::LoggedOut, receive);
     app.add_systems(
@@ -83,6 +91,14 @@ fn receive(
         | SessionEvent::AuraDuration { .. }
         | SessionEvent::SpellHealLog { .. }
         | SessionEvent::PeriodicAuraLog { .. }
+        | SessionEvent::SpellDamageLog(_)
+        | SessionEvent::SpellEnergizeLog(_)
+        | SessionEvent::SpellLogMiss(_)
+        | SessionEvent::ProcResist(_)
+        | SessionEvent::SpellOrDamageImmune(_)
+        | SessionEvent::SpellDispelLog(_)
+        | SessionEvent::DamageShield(_)
+        | SessionEvent::EnvironmentalDamageLog(_)
         | SessionEvent::AttackerState(_) => events.0.push(event),
         _ => (),
     }
@@ -190,6 +206,9 @@ fn feed(
             } => {
                 if caster == me {
                     super::spell_queue::accept(&script, spell_id);
+                }
+                for m in &misses {
+                    miss(lua, me, caster, m.target, spell_id, m.info);
                 }
                 let item = item_caster
                     .and_then(|g| objects.object(g))
@@ -381,12 +400,120 @@ fn feed(
                 lua, me, h.target, h.healer, h.spell_id, h.amount, h.critical, false,
             ),
             SessionEvent::PeriodicAuraLog(h) => {
+                let def = spells.as_ref().and_then(|s| s.catalog.get(h.spell_id));
                 for tick in h.ticks {
-                    if let PeriodicTick::Heal { amount } = tick {
-                        heal(lua, me, h.target, h.caster, h.spell_id, amount, false, true)
+                    match tick {
+                        PeriodicTick::Heal { amount } => {
+                            heal(lua, me, h.target, h.caster, h.spell_id, amount, false, true)
+                        }
+                        PeriodicTick::Energize { power, amount } => {
+                            energize(lua, me, h.target, h.caster, h.spell_id, power, amount, true)
+                        }
+                        PeriodicTick::Damage {
+                            amount,
+                            school,
+                            absorb,
+                            resist,
+                        } => damage(
+                            lua,
+                            me,
+                            Damage {
+                                target: h.target,
+                                caster: h.caster,
+                                spell: h.spell_id,
+                                amount,
+                                school,
+                                absorb,
+                                blocked: 0,
+                                resist,
+                                hit_info: 0,
+                                effects: def.map_or([0; 3], |d| d.effects),
+                                aura: def
+                                    .and_then(|d| {
+                                        d.effect_apply_aura
+                                            .into_iter()
+                                            .find(|a| matches!(a, 3 | 89))
+                                    })
+                                    .unwrap_or(3),
+                            },
+                        ),
+                        PeriodicTick::ManaLeech { .. } => (),
                     }
                 }
             }
+            SessionEvent::SpellDamageLog(h) => damage(
+                lua,
+                me,
+                Damage {
+                    target: h.target,
+                    caster: h.attacker,
+                    spell: h.spell_id,
+                    amount: h.damage,
+                    school: u32::from(h.school),
+                    absorb: h.absorb,
+                    blocked: h.blocked,
+                    resist: h.resist,
+                    hit_info: h.hit_info,
+                    effects: spells
+                        .as_ref()
+                        .and_then(|s| s.catalog.get(h.spell_id))
+                        .map_or([0; 3], |d| d.effects),
+                    aura: 0,
+                },
+            ),
+            SessionEvent::SpellEnergizeLog(h) => energize(
+                lua, me, h.target, h.caster, h.spell_id, h.power, h.amount, false,
+            ),
+            SessionEvent::SpellLogMiss(h) => {
+                for (target, info) in h.misses {
+                    miss(lua, me, h.caster, target, h.spell_id, info);
+                }
+            }
+            SessionEvent::ProcResist(h) => miss(lua, me, h.caster, h.target, h.spell_id, 2),
+            SessionEvent::SpellOrDamageImmune(h) => {
+                miss(lua, me, h.caster, h.target, h.spell_id, 7)
+            }
+            SessionEvent::SpellDispelLog(h) if h.caster != 0 => {
+                for spell in h.spell_ids {
+                    api::fire(
+                        lua,
+                        None,
+                        side(
+                            h.caster == me,
+                            "SPELL_DISPEL_BY_SELF",
+                            "SPELL_DISPEL_BY_OTHER",
+                        ),
+                        vec![guid(h.caster), guid(h.victim), int(spell)],
+                    );
+                }
+            }
+            SessionEvent::DamageShield(h) if h.victim != 0 => api::fire(
+                lua,
+                None,
+                side(h.victim == me, "DAMAGE_SHIELD_SELF", "DAMAGE_SHIELD_OTHER"),
+                vec![
+                    guid(h.victim),
+                    guid(h.attacker),
+                    int(h.damage),
+                    int(h.school),
+                ],
+            ),
+            SessionEvent::EnvironmentalDamageLog(h) if h.victim != 0 => api::fire(
+                lua,
+                None,
+                side(
+                    h.victim == me,
+                    "ENVIRONMENTAL_DMG_SELF",
+                    "ENVIRONMENTAL_DMG_OTHER",
+                ),
+                vec![
+                    guid(h.victim),
+                    int(h.damage_type),
+                    int(h.damage),
+                    int(h.absorb),
+                    int(h.resist),
+                ],
+            ),
             SessionEvent::AttackerState(a) => {
                 // The stock decoder aggregates damage components; their original count is unknown.
                 api::fire(
@@ -418,6 +545,99 @@ fn feed(
             _ => (),
         }
     }
+}
+
+fn side(own: bool, mine: &'static str, other: &'static str) -> &'static str {
+    if own {
+        mine
+    } else {
+        other
+    }
+}
+
+/// `TriggerSpellMissEvent`.
+fn miss(lua: &benilla_pfui::Lua, me: u64, caster: u64, target: u64, spell: u32, info: u8) {
+    api::fire(
+        lua,
+        None,
+        side(caster == me, "SPELL_MISS_SELF", "SPELL_MISS_OTHER"),
+        vec![guid(caster), guid(target), int(spell), int(info)],
+    );
+}
+
+/// `TriggerSpellEnergizeEvent`.
+#[allow(clippy::too_many_arguments)]
+fn energize(
+    lua: &benilla_pfui::Lua,
+    me: u64,
+    target: u64,
+    caster: u64,
+    spell: u32,
+    power: u32,
+    amount: u32,
+    periodic: bool,
+) {
+    const GATE: Option<&str> = Some("NP_EnableSpellEnergizeEvents");
+    let args = vec![
+        guid(target),
+        guid(caster),
+        int(spell),
+        int(power),
+        int(amount),
+        int(i64::from(periodic)),
+    ];
+    api::fire(
+        lua,
+        GATE,
+        side(
+            caster == me,
+            "SPELL_ENERGIZE_BY_SELF",
+            "SPELL_ENERGIZE_BY_OTHER",
+        ),
+        args.clone(),
+    );
+    if target == me {
+        api::fire(lua, GATE, "SPELL_ENERGIZE_ON_SELF", args);
+    }
+}
+
+struct Damage {
+    target: u64,
+    caster: u64,
+    spell: u32,
+    amount: u32,
+    school: u32,
+    absorb: u32,
+    blocked: u32,
+    resist: i32,
+    hit_info: u32,
+    effects: [u32; 3],
+    aura: u32,
+}
+
+/// `TriggerSpellDamageEvent`: the mitigation as "absorb,blocked,resist", the spell's three effects
+/// and the ticking aura's type as one list.
+fn damage(lua: &benilla_pfui::Lua, me: u64, d: Damage) {
+    let [a, b, c] = d.effects;
+    api::fire(
+        lua,
+        None,
+        side(
+            d.caster == me,
+            "SPELL_DAMAGE_EVENT_SELF",
+            "SPELL_DAMAGE_EVENT_OTHER",
+        ),
+        vec![
+            guid(d.target),
+            guid(d.caster),
+            int(d.spell),
+            int(d.amount),
+            V::Str(format!("{},{},{}", d.absorb, d.blocked, d.resist)),
+            int(d.hit_info),
+            int(d.school),
+            V::Str(format!("{a},{b},{c},{}", d.aura)),
+        ],
+    );
 }
 
 /// The aura effects `doesSpellApplyAura` knows: APPLY_AURA and the area auras (party, pet, friend,
