@@ -2,8 +2,8 @@
 -- `region:CreateAnimationGroup()`: the group's order lists, its loop states and pending finish,
 -- each animation's delays, throttle and smoothing, the alpha a group stores and puts back, and
 -- the frame-wide `SetMaxAnimFramerate`. Follows ClassicAPI's `animation/Group.cpp`,
--- `animation/Anim.cpp`, `animation/Path.cpp`, `animation/Object.cpp`, `animation/Region.cpp`
--- and `animation/Framerate.cpp`.
+-- `animation/Anim.cpp`, `animation/Path.cpp`, `animation/Object.cpp`, `animation/Region.cpp`,
+-- `animation/Framerate.cpp` and, for what an XML attribute sets, `animation/Xml.cpp`.
 local tables, shapeEngine = ...
 local error, type, tostring, tonumber, pairs, ipairs = error, type, tostring, tonumber, pairs, ipairs
 local getn, tinsert, tremove = table.getn, table.insert, table.remove
@@ -1398,10 +1398,15 @@ end
 function Group:GetIgnoreFramerateThrottle() return has(S[self].flags, IGNORE_THROTTLE) end
 function Group:GetAnimations() return unpack(S[self].animations) end
 
--- Deviation: the layer loads no XML <Animations>, so a template name is never found and
--- CreateAnimationGroup, CreateAnimation and CreateControlPoint raise their missing-template
--- error for it.
 local function pending(message) return message .. '\nNo Lua Taint' end
+-- The template a CreateAnimation or CreateControlPoint names, which has to be there before the
+-- object is made.
+local function checkTemplate(self, method, template)
+  if template and not tables.animationXml.exists(template) then
+    error((S[self].name and (S[self].name .. ':') or '') .. method .. '(): ' ..
+      pending('Couldn\'t find inherited node "' .. template .. '"'), 0)
+  end
+end
 
 -- CreateAnimation([animationType, name, templateName]): the type in any case, an unknown one a
 -- plain Animation, at order 0.
@@ -1410,12 +1415,15 @@ function Group:CreateAnimation(typeName, name, template)
   typeName = optStr(typeName, 2, 'CreateAnimation', usage)
   name = optStr(name, 3, 'CreateAnimation', usage)
   template = optStr(template, 4, 'CreateAnimation', usage)
-  if template then
-    error((S[self].name and (S[self].name .. ':') or '') .. 'CreateAnimation(): ' ..
-      pending('Couldn\'t find inherited node "' .. template .. '"'), 0)
-  end
-  local c = kindOf(typeName or 'Animation')
-  local anim = newObject(c, self, name, {
+  checkTemplate(self, 'CreateAnimation', template)
+  local anim = tables.animationXml.make(self, kindOf(typeName or 'Animation'), name)
+  if template then tables.animationXml.load('animation', anim, template) end
+  notifyAnimAdded(self, anim)
+  return anim
+end
+-- A new animation of class `c`, in its group's list and in no order's yet.
+function tables.animationXml.make(group, c, name)
+  local anim = newObject(c, group, name, {
     startDelay = 0, endDelay = 0, duration = 0, frameElapsed = 0, elapsed = 0,
     progressWithDelay = 0, progress = 0, smoothProgress = 0, orderPadding = 0, order = 0,
     playState = 0, loopState = STATE_NONE, hasSmoother = false, smoothIn = 0, smoothOut = 0,
@@ -1426,8 +1434,7 @@ function Group:CreateAnimation(typeName, name, template)
     texOffsetU = 0, texOffsetV = 0, controlPoints = {}, sortedPoints = {}, curve = false,
     flipRows = 0, flipColumns = 0, flipFrames = 0, flipFrameWidth = 0, flipFrameHeight = 0,
   })
-  tinsert(S[self].animations, anim)
-  notifyAnimAdded(self, anim)
+  tinsert(S[group].animations, anim)
   return anim
 end
 
@@ -1606,6 +1613,7 @@ function Anim:GetTarget()
 end
 
 -- Alpha: 0..1, clamped without an error, kept as a byte (truncated): 0.5 reads back as 127/255.
+do
 local Alpha = KINDS.Alpha.own
 local function alphaEnd(field, method)
   local usage = 'Usage: self:' .. method .. '(normalizedAlpha)'
@@ -1630,6 +1638,7 @@ function Alpha:SetChange(change)
   a.alphaRelative = true
 end
 function Alpha:GetChange() return S[self].change / 255 end
+end
 
 -- Translation: UI units; a near-zero offset is zero.
 local Translation = KINDS.Translation.own
@@ -1663,6 +1672,7 @@ end
 -- Scale: each value at least 0.001. SetScale scales from 1 (from / to off); SetScaleFrom and
 -- SetScaleTo turn from / to on. GetScale answers 0, 0 while from / to is on, GetScaleFrom 0, 0
 -- while it is off.
+do
 local Scale = KINDS.Scale.own
 originMethods(Scale)
 local function scaleArgs(method, x, y)
@@ -1699,6 +1709,7 @@ function Scale:GetScaleFrom()
   return a.scaleFromX, a.scaleFromY
 end
 function Scale:GetScaleTo() return S[self].scaleToX, S[self].scaleToY end
+end
 
 local Rotation = KINDS.Rotation.own
 originMethods(Rotation)
@@ -1713,6 +1724,7 @@ function Rotation:GetRadians() return S[self].radians end
 
 -- VertexColor: a colour table with all four of r, g, b and a, each a finite number, clamped to
 -- 0..1 and kept as bytes; the getters build a new ColorMixin from them.
+do
 local VertexColor = KINDS.VertexColor.own
 local function colorArg(color, method)
   local usage = 'Usage: self:' .. method .. '(color)'
@@ -1736,6 +1748,7 @@ function VertexColor:SetStartColor(color) S[self].startColor = colorArg(color, '
 function VertexColor:SetEndColor(color) S[self].endColor = colorArg(color, 'SetEndColor') end
 function VertexColor:GetStartColor() return pushColor(S[self].startColor) end
 function VertexColor:GetEndColor() return pushColor(S[self].endColor) end
+end
 
 -- TextureCoordTranslation: what is added to the texture coordinates.
 do
@@ -1968,6 +1981,13 @@ local function setPointOrder(point, value, notify, wrap)
   if p.parent and notify and old ~= p.order then notifyControlPointOrderChanged(p.parent, point) end
 end
 
+-- A new point, in its path's list and at no order yet.
+function tables.animationXml.newPoint(path, name)
+  local point = newObject(PointClass, path, name,
+    { offsetX = 0, offsetY = 0, position = 0, order = -1 })
+  tinsert(S[path].controlPoints, point)
+  return point
+end
 -- CreateControlPoint([name, templateName, order]): a point made without an order goes one past
 -- the last one.
 function Path:CreateControlPoint(name, template, order)
@@ -1976,12 +1996,9 @@ function Path:CreateControlPoint(name, template, order)
   template = optStr(template, 3, 'CreateControlPoint', usage)
   local value = -1
   if order ~= nil then value = integer(order, 4, 'CreateControlPoint', usage) end
-  if template then
-    error((S[self].name and (S[self].name .. ':') or '') .. 'CreateControlPoint(): ' ..
-      pending('Couldn\'t find inherited node "' .. template .. '"'), 0)
-  end
-  local point = newObject(PointClass, self, name, { offsetX = 0, offsetY = 0, position = 0, order = -1 })
-  tinsert(S[self].controlPoints, point)
+  checkTemplate(self, 'CreateControlPoint', template)
+  local point = tables.animationXml.newPoint(self, name)
+  if template then tables.animationXml.load('point', point, template) end
   if value ~= -1 then setPointOrder(point, value, false, false) end
   if S[point].order == -1 then
     setPointOrder(point, maxControlPointOrder(S[self]) + 1, false, true)
@@ -2053,6 +2070,183 @@ finish(AnimClass)
 for _, c in pairs(KINDS) do finish(c) end
 finish(PointClass)
 
+-- XML --------------------------------------------------------------------------------------------
+--
+-- What a node's attributes set. The loader walks the nodes, their templates, scripts and key
+-- values (`benilla-ui/src/loader/animations.rs`) and calls these with `t`: each attribute that is
+-- given and not empty by its lower-case name, and in `t.numbers` the numbers, by their own names.
+do
+local X = tables.animationXml
+local function warn(t, message) if not t.quiet then X.warn(message) end end
+local function bindKey(parent, object, key)
+  if key and type(parent) == 'table' then parent[key] = object end
+end
+
+function X.group(group, t)
+  local g = S[group]
+  bindKey(g.parent, group, t.parentkey)
+  if t.parentarray then
+    local list = rawget(g.parent, t.parentarray)
+    if type(list) ~= 'table' then list = {}; g.parent[t.parentarray] = list end
+    tinsert(list, group)
+  end
+  if t.looping then
+    local loopType = LOOP_TYPES[strupper(t.looping)]
+    if loopType then g.loopType = loopType
+    else warn(t, 'AnimationGroup ' .. displayName(group) .. ': Invalid looping value: ' .. t.looping) end
+  end
+  if t.finalAlpha ~= nil then g.setToFinalAlpha = t.finalAlpha end
+end
+
+-- An element's animation, by the element names: CreateAnimation knows "TextureCoordTranslation"
+-- as "TextureCoord".
+function X.newAnimation(group, tag, name)
+  local c = kindOf(tag)
+  if strlower(tag) == 'texturecoordtranslation' then c = KINDS.TextureCoordTranslation end
+  return X.make(group, c, name)
+end
+function X.isPath(anim) return kind(anim) == 'Path' end
+
+-- A pair the class reads whole: 0 for the one not given, and a near-zero pair 0.
+local function pair(x, y)
+  x, y = x or 0, y or 0
+  if x * x + y * y <= 0.00000023841858 then return 0, 0 end
+  return x, y
+end
+local function readScale(anim, t, axis)
+  local value = t.numbers['scale' .. axis] or 1
+  if value >= 0.001 then return value end
+  warn(t, displayName(anim) .. ': Invalid scale' .. axis .. ' value: ' ..
+    t['scale' .. strlower(axis)] .. '. Value must be at least 0.001.')
+  return 0.001
+end
+local READ = {}
+function READ.Translation(a, n) a.offsetX, a.offsetY = pair(n.offsetX, n.offsetY) end
+READ.LineTranslation = READ.Translation
+function READ.Rotation(a, n)
+  if n.degrees then a.radians = n.degrees * 0.017453292 end
+  if n.radians then a.radians = n.radians end
+end
+function READ.TextureCoordTranslation(a, n)
+  a.texOffsetU, a.texOffsetV = pair(n.offsetU, n.offsetV)
+end
+-- A grid of no rows or columns is reported and not stored.
+function READ.FlipBook(a, n, anim, t)
+  for _, suffix in ipairs({ 'Rows', 'Columns', 'Frames', 'FrameWidth', 'FrameHeight' }) do
+    local value = n['flipBook' .. suffix]
+    if value == 0 and (suffix == 'Rows' or suffix == 'Columns') then
+      warn(t, displayName(anim) .. ': Invalid flipBook' .. suffix ..
+        ' value: 0. Value must be greater than 0.')
+    elseif value then
+      a['flip' .. suffix] = value
+    end
+  end
+end
+-- scaleX and scaleY, 1 when not given; then any of the from and to scales turns from / to on.
+function READ.Scale(a, n, anim, t)
+  a.scaleToX, a.scaleToY = readScale(anim, t, 'X'), readScale(anim, t, 'Y')
+  for attribute, field in pairs({ fromScaleX = 'scaleFromX', fromScaleY = 'scaleFromY',
+    toScaleX = 'scaleToX', toScaleY = 'scaleToY' }) do
+    if n[attribute] then a[field] = n[attribute]; a.scaleFromTo = true end
+  end
+end
+READ.LineScale = READ.Scale
+function X.classValues(anim, t)
+  local read = READ[kind(anim)]
+  if read then read(S[anim], t.numbers, anim, t) end
+end
+
+function X.animation(anim, t)
+  local a, n = S[anim], t.numbers
+  bindKey(a.parent, anim, t.parentkey)
+  if t.target then
+    local name = createName(t.target, anim)
+    if strlen(name) + 1 > 128 then
+      warn(t, 'target key too long: ' .. name)
+      name = strsub(name, 1, 127)
+    end
+    a.targetName, a.targetKey = name, nil
+  end
+  if t.targetkey then a.targetName, a.targetKey = nil, t.targetkey end
+  if t.childkey then a.targetName, a.targetKey = nil, '$parent.$parent.' .. t.childkey end
+  if n.startDelay then a.startDelay = n.startDelay < 0 and 0 or n.startDelay end
+  if n.endDelay then a.endDelay = n.endDelay < 0 and 0 or n.endDelay end
+  if n.duration then a.duration = n.duration end
+  if t.smoothing then
+    local w = SMOOTHING[strupper(t.smoothing)]
+    if not w then
+      warn(t, displayName(anim) .. ': Invalid smoothing value: ' .. t.smoothing)
+    elseif w[1] > 0 or w[2] > 0 then
+      a.hasSmoother, a.smoothIn, a.smoothOut = true, w[1], w[2]
+    end
+  end
+  -- 0..99; the message names 1 and 100, as the client's does.
+  if n.order then
+    if n.order < 0 or n.order > 99 then
+      warn(t, displayName(anim) .. ': Invalid order value: ' .. n.order ..
+        '. Order must be between 1 and 100.')
+    end
+    a.order = n.order < 0 and 0 or (n.order > 99 and 99 or n.order)
+  end
+end
+
+local ORIGIN = { Scale = true, LineScale = true, Rotation = true }
+function X.classEnds(anim, t)
+  local a, n = S[anim], t.numbers
+  local k = kind(anim)
+  if k == 'Alpha' then
+    for _, field in ipairs({ 'fromAlpha', 'toAlpha' }) do
+      local value = n[field]
+      if value then
+        if value < 0 or value > 1 then
+          warn(t, string.format('%s: Invalid %s value: %f. Value must be between 0 and 1, inclusive.',
+            displayName(anim), field, value))
+          value = value < 0 and 0 or 1
+        end
+        a[field], a.alphaRelative = truncate(value * 255), false
+      end
+    end
+  elseif ORIGIN[k] and t.origin then
+    -- A point that is none leaves the centre and no offset.
+    local point = t.origin.point and strupper(t.origin.point)
+    if point and POINTS[point] then
+      a.originPoint, a.originX, a.originY = point, t.origin.x or 0, t.origin.y or 0
+    else
+      a.originPoint, a.originX, a.originY = 'CENTER', 0, 0
+    end
+  elseif k == 'VertexColor' then
+    a.startColor, a.endColor = t.startColor or a.startColor, t.endColor or a.endColor
+  elseif k == 'Path' and t.curve then
+    local curve = strupper(t.curve)
+    if curve == 'NONE' then a.curve = false
+    elseif curve == 'SMOOTH' then a.curve = true
+    else warn(t, 'Path ' .. displayName(anim) .. ': Invalid curve value: ' .. t.curve) end
+  end
+end
+
+function X.point(point, t)
+  bindKey(S[point].parent, point, t.parentkey)
+  S[point].offsetX, S[point].offsetY = pair(t.numbers.offsetX, t.numbers.offsetY)
+end
+
+-- The end of a load: a path's points get their orders and places, then `OnLoad`. A group's
+-- animations go first, and its order lists and duration before its own.
+function X.loadedAnimation(anim)
+  if kind(anim) == 'Path' then
+    buildSpline(anim)
+    updateControlPointPositions(S[anim])
+  end
+  run(anim, 'onload', 0)
+end
+function X.loadedGroup(group)
+  local g = S[group]
+  for _, anim in ipairs(copy(g.animations)) do X.loadedAnimation(anim) end
+  sortAnimations(group)
+  computeDuration(g)
+  run(group, 'onload', 0)
+end
+end
+
 -- The regions' side ------------------------------------------------------------------------------
 
 -- A watched frame's turn in the update walk, right after its OnUpdate: the groups of every
@@ -2069,13 +2263,8 @@ tables.anim_step(function(id, elapsed)
   flush()
 end)
 
--- CreateAnimationGroup([name, templateName]): a name that is not a string is ignored.
-local function create(self, name, template)
-  if not isString(name) then name = nil else name = tostring(name) end
-  if type(template) == 'string' then
-    error(regionName(self) .. ':CreateAnimationGroup(): Couldn\'t find inherited node "' ..
-      template .. '"', 0)
-  end
+-- A new group on a region.
+function tables.animationXml.newGroup(self, name)
   local group = newObject(GroupClass, self, name, {
     animations = {}, animLists = {}, loopType = LOOP_NONE, duration = 0, speedMultiplier = 1,
     startedReverse = false, loopState = STATE_NONE, flags = 0, currentOrder = -1, elapsed = 0,
@@ -2084,6 +2273,19 @@ local function create(self, name, template)
   local state = regionStates[self]
   if not state then state = { groups = {}, playing = {} }; regionStates[self] = state end
   tinsert(state.groups, group)
+  return group
+end
+-- CreateAnimationGroup([name, templateName]): a name that is not a string is ignored, and so is
+-- a template that is not one.
+local function create(self, name, template)
+  if not isString(name) then name = nil else name = tostring(name) end
+  local X = tables.animationXml
+  if type(template) == 'string' and not X.exists(template) then
+    error(regionName(self) .. ':CreateAnimationGroup(): Couldn\'t find inherited node "' ..
+      template .. '"', 0)
+  end
+  local group = X.newGroup(self, name)
+  if type(template) == 'string' then X.load('group', group, template) end
   return group
 end
 local function groups(self)

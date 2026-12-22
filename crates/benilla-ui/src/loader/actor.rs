@@ -28,6 +28,24 @@ pub enum ActorTemplate {
     },
 }
 
+impl<'a> Loader<'a> {
+    /// A loader of no document, for a template a script names: it reads no file.
+    pub(super) fn bare(lua: &'a Lua) -> Self {
+        fn no_files(_: &str) -> Option<Vec<u8>> {
+            None
+        }
+        Loader {
+            lua,
+            files: &no_files,
+            path: String::new(),
+            status_root: "",
+            report: LoadReport::default(),
+            warned: HashSet::new(),
+            late_relative_keys: Vec::new(),
+        }
+    }
+}
+
 /// The attributes of the named level an actor reads (`Actor::LoadXml`'s node pass).
 const ACTOR_ATTRIBUTES: [&str; 6] = [
     "parentKey",
@@ -68,16 +86,7 @@ pub fn load_actor_template(lua: &Lua, actor: &Table, name: &str) -> mlua::Result
         Err(false) => return Ok(ActorTemplate::Missing),
         Err(true) => return Ok(ActorTemplate::Recursive),
     };
-    let no_files = |_: &str| -> Option<Vec<u8>> { None };
-    let mut loader = Loader {
-        lua,
-        files: &no_files,
-        path: String::new(),
-        status_root: "",
-        report: LoadReport::default(),
-        warned: HashSet::new(),
-        late_relative_keys: Vec::new(),
-    };
+    let mut loader = Loader::bare(lua);
     // The base first: each level's mixins, then its key values.
     for level in levels.iter().rev() {
         crate::script::pfui_host::xml::apply_mixins(lua, [level], actor)?;

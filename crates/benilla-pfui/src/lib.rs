@@ -1037,6 +1037,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::anim_steps::set_step(lua, step)
         })?,
     )?;
+    tables.set("animationXml", benilla_ui::loader::animations::host(lua)?)?;
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
         .call::<()>((
@@ -1597,6 +1598,8 @@ mod map_travel_tests;
 #[cfg(test)]
 mod records_tests;
 
+#[cfg(test)]
+mod animation_xml_tests;
 #[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]

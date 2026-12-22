@@ -134,6 +134,11 @@ impl Loader<'_> {
         ) {
             self.report.fault(format!("{dbg}: {e}"));
         }
+        // ClassicAPI's `<Animations>`, a template's groups before the element's own.
+        #[cfg(feature = "pfui")]
+        for node in &levels {
+            self.apply_animations(node, &region_wrapper, dbg);
+        }
         Some(region_wrapper)
     }
 

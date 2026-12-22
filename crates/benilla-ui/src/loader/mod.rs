@@ -20,6 +20,8 @@ use crate::status;
 
 #[cfg(feature = "pfui")]
 pub mod actor;
+#[cfg(feature = "pfui")]
+pub mod animations;
 mod backdrop;
 mod geometry;
 mod regions;
@@ -172,7 +174,16 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
     {
         let model = loader.model();
         let templates = model.framexml_templates.borrow();
-        for name in [template].into_iter().filter(|s| !s.is_empty()) {
+        // A ClassicAPI list names several.
+        #[cfg(feature = "pfui")]
+        let names: Vec<&str> = if crate::script::pfui_host::xml::active(lua) {
+            crate::script::pfui_host::xml::names(template).collect()
+        } else {
+            vec![template]
+        };
+        #[cfg(not(feature = "pfui"))]
+        let names = [template];
+        for name in names {
             let Some(el) = templates.get(name) else {
                 continue;
             };
@@ -1117,6 +1128,9 @@ impl Loader<'_> {
                 }
             }
         }
+        // ClassicAPI's `<Animations>`, after the node's own load and before its type's.
+        #[cfg(feature = "pfui")]
+        self.apply_animations(level, wrapper, dbg);
         self.typed_level(level, kind, wrapper, self_name, dbg);
     }
 
