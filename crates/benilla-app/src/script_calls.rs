@@ -1855,7 +1855,7 @@ impl<P: SystemParam + 'static> VmWith<'_, '_, P> {
 
     /// Read the VM without running Lua or lending the host: a system's cheap test whether it has
     /// anything to do this frame.
-    #[cfg(feature = "nampower")]
+    #[cfg(feature = "pfui")]
     pub(crate) fn peek<R>(&self, f: impl FnOnce(Option<&UiScript>) -> R) -> R {
         f(self.script.as_deref())
     }

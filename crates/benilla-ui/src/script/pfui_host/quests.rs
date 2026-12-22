@@ -598,6 +598,23 @@ impl LiveQuery for QuestDialogQuery {
     type Answer = Option<QuestDialog>;
 }
 
+/// The quest of the open detail, progress or reward panel (Nampower's `GetQuestDialogQuestId`).
+pub fn dialog_quest(lua: &Lua) -> Option<u32> {
+    let dialog = ask(lua, &QuestDialogQuery).flatten()?;
+    (dialog.giver != 0 && dialog.state.panel != QuestPanel::Greeting && dialog.quest_id != 0)
+        .then_some(dialog.quest_id)
+}
+
+/// The displayed log rows' quests in row order, headers left out (Nampower's
+/// `GetQuestLogQuestIds`).
+pub fn displayed_quests(lua: &Lua) -> Vec<u32> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let rows = model.quest_log.entries.iter();
+    rows.filter(|row| !row.is_header && row.quest_id != 0)
+        .map(|row| row.quest_id)
+        .collect()
+}
+
 /// `C_QuestLog.GetQuestDialogInfo()`: nil without a live session (a zero source) and for a quest
 /// panel with no quest; each panel's own fields alone, as the publishers leave the others stale.
 fn dialog_info(lua: &Lua) -> mlua::Result<Option<Table>> {

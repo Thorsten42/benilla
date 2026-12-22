@@ -2,7 +2,10 @@
 
 use benilla_pfui::nampower as api;
 use benilla_ui::script::{
-    pfui_host::attributes::{ClickAction, QueuePolicy},
+    pfui_host::{
+        attributes::{ClickAction, QueuePolicy},
+        casts::Cast,
+    },
     ScriptCall, ScriptValue as V, UiScript,
 };
 use bevy::platform::time::Instant;
@@ -14,6 +17,9 @@ mod scripts;
 #[path = "spell_retry.rs"]
 mod retries;
 pub(crate) use retries::{accept, reject};
+
+/// The spell modifier on a spell's duration.
+const SPELLMOD_DURATION: u8 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
@@ -67,6 +73,8 @@ struct State {
     on_swing: Option<Queued>,
     on_swing_after: f64,
     sent: std::collections::HashMap<u32, retries::Sent>,
+    /// The last spell pressed during a channel and when, in ms.
+    pressed: Option<(u32, f64)>,
     /// When each spell's cast last succeeded, for the non-GCD retry rule.
     succeeded: std::collections::HashMap<u32, f64>,
     policy: QueuePolicy,
@@ -354,6 +362,9 @@ pub(crate) fn intercept(
         .map_or(0.0, |c| c.end_ms - now * 1000.0)
         .max(0.0);
     let channel = active.as_ref().is_some_and(|c| c.channel);
+    let ends_early = active
+        .as_ref()
+        .is_some_and(|c| channel_ends_early(script, id, c, now * 1000.0));
     if policy != QueuePolicy::Force
         && (channel || def.attributes_ex & 0x44 != 0)
         && api::cvar(script.lua(), "NP_QueueChannelingSpells") == 0.0
@@ -398,7 +409,7 @@ pub(crate) fn intercept(
         window
     };
     if policy != QueuePolicy::Force
-        && ((lane != Lane::OnSwing && remaining > window)
+        && ((lane != Lane::OnSwing && remaining > window && !ends_early)
             || f64::from(cooldown) > cooldown_window
             || (cooldown > 0
                 && cooldown_info.duration_ms > def.start_recovery_ms
@@ -480,6 +491,82 @@ pub(crate) fn intercept(
     None
 }
 
+/// Whether a press during the running channel is queued however long it still runs: the channel
+/// was told to end at its next tick, by `ChannelStopCastingNextTick` or by the same spell pressed
+/// twice within 350 ms, 500 ms or more into it (`NP_DoubleCastToEndChannelEarly`).
+fn channel_ends_early(script: &UiScript, spell: u32, channel: &Cast, now_ms: f64) -> bool {
+    let lua = script.lua();
+    if !channel.channel {
+        return false;
+    }
+    let twice = lua
+        .app_data_mut::<State>()
+        .and_then(|mut state| state.pressed.replace((spell, now_ms)))
+        .is_some_and(|(last, at)| last == spell && now_ms - at < 350.0);
+    if twice
+        && now_ms - channel.start_ms > 500.0
+        && api::cvar(lua, "NP_DoubleCastToEndChannelEarly") != 0.0
+    {
+        benilla_pfui::nampower_player::stop_channel(lua);
+    }
+    benilla_pfui::nampower_player::channel_stopped(lua, channel.start_ms)
+}
+
+/// Whether the running channel is over for the queue (`checkForStopChanneling`): the latency share
+/// of `NP_ChannelLatencyReductionPercentage` before its end, or, for one told to end early, before
+/// its next tick. With no latency known the tick is taken the buffer time ahead.
+fn channel_over(
+    script: &UiScript,
+    channel: &Cast,
+    cast: &crate::spell::ScriptCast,
+    now_ms: f64,
+) -> bool {
+    let lua = script.lua();
+    if !channel.channel || api::cvar(lua, "NP_QueueChannelingSpells") == 0.0 {
+        return false;
+    }
+    let share = api::cvar(lua, "NP_ChannelLatencyReductionPercentage");
+    let latency = f64::from(benilla_ui::script::pfui_host::latency_ms(lua));
+    let ahead = (latency * share / 100.0).floor();
+    if channel.end_ms - now_ms <= ahead {
+        return true;
+    }
+    let since = now_ms - channel.start_ms;
+    if since >= 60_000.0 || !benilla_pfui::nampower_player::channel_stopped(lua, channel.start_ms) {
+        return false;
+    }
+    let buffer = api::cvar(lua, "NP_MinBufferTimeMs");
+    let tick = channel_tick(channel, cast);
+    // The tick that ran within the buffer time is still the next one.
+    let next = ((since - buffer) / tick).ceil().max(0.0) * tick;
+    let ahead = if ahead > 0.0 { ahead } else { buffer };
+    next - since <= ahead
+}
+
+/// The time between the channel's ticks: its first periodic effect's, shortened as haste
+/// shortened the channel; the whole channel for one without ticks.
+fn channel_tick(channel: &Cast, cast: &crate::spell::ScriptCast) -> f64 {
+    let length = (channel.end_ms - channel.start_ms).max(1.0);
+    let tick = || {
+        let spells = cast.ladder.spells.as_ref()?;
+        let def = spells.catalog.get(channel.spell_id)?;
+        let base = spells
+            .durations
+            .get(def.duration_index)
+            .map_or(0, |d| d.base_ms);
+        // A talent that lengthens the channel adds ticks and leaves their time.
+        let full = f64::from(cast.ladder.spell_mods.apply(def, SPELLMOD_DURATION, base));
+        let amplitude = def
+            .effect_amplitude
+            .into_iter()
+            .map(f64::from)
+            .find(|tick| *tick > 0.0 && *tick <= length)?;
+        let shortened = if full > 0.0 { length / full } else { 1.0 };
+        Some(amplitude * shortened).filter(|tick| *tick >= 1.0 && *tick <= length)
+    };
+    tick().unwrap_or(length)
+}
+
 /// The calls the queue releases this frame: a queued script, or the first lane whose spell is
 /// ready. The cancels reach the queue as their calls apply ([`intercept`]).
 fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptCall> {
@@ -492,6 +579,8 @@ fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptC
     }
     let now = api::now(script.lua());
     let buffer = api::cvar(script.lua(), "NP_MinBufferTimeMs") / 1000.0;
+    let casting = benilla_ui::script::pfui_host::casts::player_cast(script.lua())
+        .is_some_and(|c| !channel_over(script, &c, cast, now * 1000.0));
     let queued = (|| {
         let mut state = script.lua().app_data_mut::<State>().expect("queue");
         let buffered = now < state.non_gcd_after;
@@ -522,7 +611,7 @@ fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptC
                     .info(q.spell, 0, def, Instant::now())
                     .remaining_ms
                     == 0
-                && benilla_ui::script::pfui_host::casts::player_cast(script.lua()).is_none();
+                && !casting;
             if !ready {
                 q.ready_after = None;
             }

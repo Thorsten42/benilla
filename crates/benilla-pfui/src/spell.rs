@@ -11,6 +11,8 @@ mod legacy;
 pub mod lines;
 #[path = "spell_runtime.rs"]
 pub mod runtime;
+#[cfg(feature = "nampower")]
+pub(crate) use runtime::usable;
 mod states;
 
 /// Effect columns the catalog keeps for the layer's own reads (IsDressableItem) that ClassicAPI's

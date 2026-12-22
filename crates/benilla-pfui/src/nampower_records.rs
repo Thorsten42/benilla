@@ -374,7 +374,12 @@ pub const MEMBER_PET: &[Field] = &[
 ];
 
 impl Record {
-    fn word(&self, at: usize) -> u32 {
+    /// The record's first string: an item's name.
+    pub(crate) fn name(&self) -> &str {
+        self.strings.first().map_or("", |(_, name)| name)
+    }
+
+    pub(crate) fn word(&self, at: usize) -> u32 {
         self.words.get(at).copied().unwrap_or(0)
     }
 
@@ -441,7 +446,7 @@ impl Record {
     }
 }
 
-fn guid_text(guid: u64) -> String {
+pub(crate) fn guid_text(guid: u64) -> String {
     format!("0x{guid:016X}")
 }
 
@@ -449,7 +454,7 @@ const TABLES: &str = "benilla.pfui.nampower_tables";
 
 /// The table a getter answers with: a new one for `copy`, else the one `what` and `part` always
 /// answer with, so a getter called every frame makes no garbage.
-fn result_table(lua: &Lua, what: &str, part: &str, copy: bool) -> mlua::Result<Table> {
+pub(crate) fn result_table(lua: &Lua, what: &str, part: &str, copy: bool) -> mlua::Result<Table> {
     if copy {
         return lua.create_table();
     }
@@ -592,6 +597,18 @@ fn shown_icon(path: String) -> Option<String> {
     (!path.is_empty() && !path.contains("QuestionMark")).then_some(path)
 }
 
+/// `spell`'s record; none for a spell the client lacks.
+pub(crate) fn spell_record(lua: &Lua, spell: u32) -> Option<Record> {
+    files(lua)?.spell(spell)
+}
+
+/// An item display's inventory icon, the question mark for none.
+pub(crate) fn item_icon_path(lua: &Lua, display: u32) -> String {
+    files(lua)
+        .and_then(|files| files.item_icon(display))
+        .unwrap_or_else(|| "Interface\\Icons\\INV_Misc_QuestionMark".into())
+}
+
 fn files(lua: &Lua) -> Option<Rc<Files>> {
     lua.app_data_ref::<Rc<Files>>().map(|files| files.clone())
 }
@@ -608,12 +625,12 @@ pub fn set_files(lua: &Lua, read: ReadFile, locale: &str) {
     }));
 }
 
-fn usage<T>(text: &str) -> mlua::Result<T> {
+pub(crate) fn usage<T>(text: &str) -> mlua::Result<T> {
     Err(mlua::Error::runtime(text))
 }
 
 /// `lua_isnumber`, then the cast to an integer; a number no integer holds is none.
-fn integer(lua: &Lua, value: &Value) -> mlua::Result<Option<i64>> {
+pub(crate) fn integer(lua: &Lua, value: &Value) -> mlua::Result<Option<i64>> {
     Ok(lua
         .coerce_number(value.clone())?
         .filter(|n| n.abs() <= 9_007_199_254_740_992.0)
@@ -621,7 +638,7 @@ fn integer(lua: &Lua, value: &Value) -> mlua::Result<Option<i64>> {
 }
 
 /// A record's ID; one no record has for a number out of range.
-fn id(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<u32> {
+pub(crate) fn id(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<u32> {
     match integer(lua, value)? {
         Some(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
         None => usage(wrong),
@@ -629,7 +646,7 @@ fn id(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<u32> {
 }
 
 /// `GetUnitGuidFromString`: the token resolver, then any hexadecimal string.
-fn unit_guid(lua: &Lua, unit: &str) -> Option<u64> {
+pub(crate) fn unit_guid(lua: &Lua, unit: &str) -> Option<u64> {
     pfui_host::auras::unit_guid(lua, unit)
         .or_else(|| {
             let hex = unit
@@ -640,12 +657,12 @@ fn unit_guid(lua: &Lua, unit: &str) -> Option<u64> {
         .filter(|guid| *guid != 0)
 }
 
-fn copies(lua: &Lua, value: &Value) -> mlua::Result<bool> {
+pub(crate) fn copies(lua: &Lua, value: &Value) -> mlua::Result<bool> {
     Ok(integer(lua, value)?.is_some_and(|n| n != 0))
 }
 
 /// `lua_isstring`: a string or a number.
-fn text(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<String> {
+pub(crate) fn text(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<String> {
     match value {
         Value::String(_) | Value::Integer(_) | Value::Number(_) => Ok(lua
             .coerce_string(value.clone())?

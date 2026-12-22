@@ -28,6 +28,10 @@ pub mod movement_file;
 #[cfg(feature = "nampower")]
 pub mod nampower;
 #[cfg(feature = "nampower")]
+pub mod nampower_items;
+#[cfg(feature = "nampower")]
+pub mod nampower_player;
+#[cfg(feature = "nampower")]
 pub mod nampower_records;
 pub mod object_lines;
 pub mod player_cache;
@@ -136,6 +140,34 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "GetNampowerVersion",
         "GetItemIconTexture",
         "GetItemLevel",
+        "FindPlayerItemSlot",
+        "GetAmmo",
+        "GetBagItem",
+        "GetBagItems",
+        "GetEquippedItem",
+        "GetEquippedItems",
+        "GetItemIdCooldown",
+        "GetSpellIdCooldown",
+        "GetTrinketCooldown",
+        "GetTrinkets",
+        "UseItemIdOrName",
+        "UseTrinket",
+        "CancelPlayerAuraSlot",
+        "ChannelStopCastingNextTick",
+        "CombatLogFlush",
+        "GetCurrentCastingInfo",
+        "GetQuestDialogQuestId",
+        "GetQuestLogQuestIds",
+        "GetRaidTargets",
+        "IsAuraHidden",
+        "IsSpellInRange",
+        "IsSpellUsable",
+        "LearnTalentRank",
+        "PlayerIsMoving",
+        "PlayerIsRooted",
+        "PlayerIsSwimming",
+        "SetLocalRaidTargetIndex",
+        "SetMouseoverUnit",
         "GetItemStats",
         "GetItemStatsField",
         "GetSpellDuration",
@@ -1232,6 +1264,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     {
         nampower::install(lua)?;
         nampower_records::install(lua)?;
+        nampower_items::install(lua)?;
+        nampower_player::install(lua)?;
     }
     lua.set_named_registry_value("benilla.pfui.addon_privates", lua.create_table()?)?;
     lua.load("function UnitClassBase(unit) local _, token = UnitClass(unit); return token end")

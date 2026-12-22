@@ -163,6 +163,13 @@ live_reads! {
         /// the player's modifiers.
         #[cfg(feature = "nampower")]
         nampower: crate::pfui::nampower_records::NampowerLive<'static, 'static>,
+        /// Nampower's held items, visible items and cooldown legs.
+        #[cfg(feature = "nampower")]
+        nampower_items: crate::pfui::nampower_items::NampowerItemsLive<'static, 'static>,
+        /// Nampower's raid board, range pre-check and pending strike; `Option`: the targeting
+        /// inputs hold plain resources a UI-only harness lacks.
+        #[cfg(feature = "nampower")]
+        nampower_player: Option<crate::pfui::nampower_player::NampowerPlayerLive<'static, 'static>>,
         /// ClassicAPI's `C_Spell.IsSpellInRange`; `Option`: the targeting inputs hold plain
         /// resources a UI-only harness lacks.
         #[cfg(feature = "pfui")]

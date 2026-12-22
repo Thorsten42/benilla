@@ -277,7 +277,7 @@ pub(super) fn focus(lua: &Lua, guid: Option<u64>) {
     }
 }
 
-pub(super) fn state(lua: &Lua, guid: u64) -> Option<UnitState> {
+pub(in crate::script) fn state(lua: &Lua, guid: u64) -> Option<UnitState> {
     if let Some(state) = lua.app_data_ref::<Metadata>()?.states.get(&guid) {
         return Some(state.clone());
     }
@@ -288,6 +288,13 @@ pub(super) fn state(lua: &Lua, guid: u64) -> Option<UnitState> {
         .find(|state| state.guid == guid)
         .cloned()
         .or_else(|| model.units_by_guid.get(&guid).cloned())
+}
+
+/// The unit `guid`'s target, 0 for none or a unit not fed.
+pub(in crate::script) fn target_of(lua: &Lua, guid: u64) -> u64 {
+    lua.app_data_ref::<Metadata>()
+        .and_then(|metadata| metadata.targets.get(&guid).copied())
+        .unwrap_or(0)
 }
 
 pub(super) fn feed_states(lua: &Lua, states: impl IntoIterator<Item = (u64, UnitState, u64)>) {
