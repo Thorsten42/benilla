@@ -960,22 +960,6 @@ pub fn global_text(lua: &mlua::Lua, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The player's points in each talent tree, `GetTalentTabInfo`'s third return (`TabInfo`'s
-/// `pointsSpent`, as `Combatant.cpp` reads its own).
-pub fn own_talent_points(lua: &mlua::Lua) -> [u32; 3] {
-    let mut out = [0; 3];
-    let Ok(f) = lua.globals().get::<mlua::Function>("GetTalentTabInfo") else {
-        return out;
-    };
-    for (i, slot) in out.iter_mut().enumerate() {
-        if let Ok((_, _, points)) = f.call::<(mlua::Value, mlua::Value, Option<u32>)>(i as u32 + 1)
-        {
-            *slot = points.unwrap_or(0);
-        }
-    }
-    out
-}
-
 /// An encounter line (`combatlog/Encounter.cpp`), without the two values the writer knows: the
 /// difficulty and, for the start, the map.
 #[derive(Clone, Debug, PartialEq, Eq)]

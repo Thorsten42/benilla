@@ -8,10 +8,17 @@
 //!
 //! The server's rules that no packet carries are vmangos's: a cast resets the melee timers when
 //! it is not triggered, `InterruptFlags` has the auto-attack bit and `AttributesEx2` lacks
-//! `NOT_RESET_AUTO_ACTIONS` (every castable Slam rank on Turtle has it, ClassicAPI's
-//! `combat/Swing.cpp`), and a parry cuts the victim's nearer swing by 40% of the weapon speed,
-//! never below 20% of it. A realm with other rules will drift until the next white hit. Not modelled, because nothing the client receives
-//! marks them: the off-hand delay when an attack starts and the reset after a weapon swap.
+//! `NOT_RESET_AUTO_ACTIONS` (every castable Slam rank on Turtle has it); a parry cuts the victim's
+//! nearer swing by 40% of the weapon's own speed, never below 20% of it; an attack started in
+//! reach restarts the off hand; and a weapon changed in combat restarts its hand. A realm with
+//! other rules will drift until the next white hit.
+//!
+//! Deviation: only a hand that can swing has a timer. The server leaves an empty off hand's
+//! attack time at 2 seconds, and the DLL reads that field alone, so it announces an off-hand swing
+//! nobody makes at each attack start and each cast of a one-weapon fighter; [`Speeds`] names no
+//! speed for an off hand or a ranged slot without a weapon.
+//!
+//! Follows ClassicAPI's `combat/Swing.cpp`.
 
 use benilla_ui::script::{pfui_host, ScriptValue};
 use mlua::Lua;
@@ -26,11 +33,14 @@ pub enum Swing {
 }
 
 /// The weapon speeds in seconds, as the unit fields give them; 0 or `None` is no weapon.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Speeds {
     pub main: f64,
     pub off: Option<f64>,
     pub ranged: f64,
+    /// The two melee weapons' own speeds, no haste in them: the item's delay, 2 seconds for a bare
+    /// hand. The parry rule counts in these.
+    pub unhasted: [f64; 2],
 }
 
 impl Speeds {
@@ -75,6 +85,9 @@ pub struct Clock {
     /// When each weapon's next swing is due, in `GetTime` seconds.
     end: [Option<f64>; 3],
     dirty: [bool; 3],
+    /// A reset recorded but not announced, as no swing was coming: an attack start in reach
+    /// announces it while it still runs, a later announced reset replaces it.
+    held: [bool; 3],
     /// The cast the server announced with `SMSG_SPELL_START`, which it sends for no triggered
     /// spell: the proof that the matching `SMSG_SPELL_GO` is the player's own cast.
     started: Option<u32>,
@@ -82,13 +95,16 @@ pub struct Clock {
 }
 
 impl Clock {
-    fn reset(&mut self, swing: Swing, now: f64, duration: f64) {
+    /// `MarkReset`: the weapon's timer restarts, announced when `notify`.
+    fn reset(&mut self, swing: Swing, now: f64, duration: f64, notify: bool) {
         // No weapon in this hand: nothing swings.
         if duration <= 0.0 {
             return;
         }
-        self.end[swing as usize] = Some(now + duration);
-        self.dirty[swing as usize] = true;
+        let i = swing as usize;
+        self.end[i] = Some(now + duration);
+        self.dirty[i] |= notify;
+        self.held[i] = !notify;
     }
 
     fn remaining(&self, swing: Swing, now: f64) -> Option<f64> {
@@ -104,11 +120,31 @@ impl Clock {
         } else {
             Swing::MainHand
         };
-        self.reset(swing, now, speeds.of(swing));
+        self.reset(swing, now, speeds.of(swing), true);
     }
 
-    pub fn attacking(&mut self, attacking: bool) {
-        self.attacking = attacking;
+    /// `SMSG_ATTACKSTART` for the player. The server restarts the off hand at once, but holds both
+    /// hands back while the target is out of reach, so only an attack `in_reach` announces it, and
+    /// with it a main-hand reset made before the attack.
+    pub fn attack_started(&mut self, now: f64, in_reach: bool, speeds: &Speeds) {
+        self.attacking = true;
+        if !in_reach {
+            return;
+        }
+        self.reset(Swing::OffHand, now, speeds.of(Swing::OffHand), true);
+        let main = Swing::MainHand;
+        if std::mem::take(&mut self.held[main as usize]) && self.remaining(main, now).is_some() {
+            self.dirty[main as usize] = true;
+        }
+    }
+
+    pub fn attack_stopped(&mut self) {
+        self.attacking = false;
+    }
+
+    /// A weapon changed in combat: the server restarts that hand with the new weapon's speed.
+    pub fn weapon_changed(&mut self, now: f64, swing: Swing, speeds: &Speeds) {
+        self.reset(swing, now, speeds.of(swing), true);
     }
 
     /// `SMSG_SPELL_START` for the player.
@@ -116,34 +152,45 @@ impl Clock {
         self.started = Some(spell);
     }
 
-    /// `SMSG_SPELL_GO` for the player.
-    pub fn cast_went(&mut self, now: f64, spell: u32, kind: Option<Kind>, speeds: &Speeds) {
+    /// `SMSG_SPELL_GO` for the player; `wind_up` is the spell's cast time in seconds. An
+    /// auto-repeat shot is triggered, so its one packet comes at the end of the wind-up, after the
+    /// server restarted the timer: the wind-up comes off.
+    pub fn cast_went(
+        &mut self,
+        now: f64,
+        spell: u32,
+        kind: Option<Kind>,
+        wind_up: f64,
+        speeds: &Speeds,
+    ) {
         let announced = self.started.take_if(|started| *started == spell).is_some();
         match kind {
-            Some(Kind::NextSwing) => self.reset(Swing::MainHand, now, speeds.main),
-            Some(Kind::AutoRepeat) => self.reset(Swing::Ranged, now, speeds.ranged),
-            // A proc carries the same flags and resets nothing; and out of a fight there is no
-            // swing to show.
-            Some(Kind::ResetsMelee) if announced && self.attacking => {
-                self.reset(Swing::MainHand, now, speeds.main);
-                self.reset(Swing::OffHand, now, speeds.of(Swing::OffHand));
+            Some(Kind::NextSwing) => self.reset(Swing::MainHand, now, speeds.main, true),
+            Some(Kind::AutoRepeat) => self.reset(Swing::Ranged, now, speeds.ranged - wind_up, true),
+            // A proc carries the same flags and resets nothing. Out of a fight the timers restart,
+            // but no swing follows to announce.
+            Some(Kind::ResetsMelee) if announced => {
+                for swing in [Swing::MainHand, Swing::OffHand] {
+                    self.reset(swing, now, speeds.of(swing), self.attacking);
+                }
             }
             _ => (),
         }
     }
 
-    /// The player parried an attack: the nearer melee swing comes sooner.
+    /// The player parried an attack: the nearer melee swing comes sooner. A hand whose time is up
+    /// counts as the nearer one and has nothing left to cut.
     pub fn parried(&mut self, now: f64, speeds: &Speeds) {
-        let main = self.remaining(Swing::MainHand, now);
-        let off = self.remaining(Swing::OffHand, now);
-        let (swing, left) = match (main, off) {
-            (Some(main), Some(off)) if off < main => (Swing::OffHand, off),
-            (Some(main), _) => (Swing::MainHand, main),
-            (None, Some(off)) => (Swing::OffHand, off),
-            (None, None) => return,
+        let left = |swing: Swing| self.remaining(swing, now).unwrap_or(0.0);
+        let (main, off) = (left(Swing::MainHand), left(Swing::OffHand));
+        let nearer_off = self.end[Swing::OffHand as usize].is_some() && off < main;
+        let (swing, left) = if nearer_off {
+            (Swing::OffHand, off)
+        } else {
+            (Swing::MainHand, main)
         };
-        let fifth = speeds.of(swing) * 0.2;
-        if fifth <= 0.0 || left <= fifth {
+        let fifth = speeds.unhasted[swing as usize] * 0.2;
+        if left <= fifth {
             return;
         }
         let hastened = if left > fifth * 3.0 {
@@ -160,6 +207,7 @@ impl Clock {
         let mut out = Vec::new();
         for swing in [Swing::MainHand, Swing::OffHand, Swing::Ranged] {
             if std::mem::take(&mut self.dirty[swing as usize]) {
+                self.held[swing as usize] = false;
                 if let Some(left) = self.remaining(swing, now) {
                     out.push((left, swing));
                 }
@@ -189,56 +237,47 @@ fn now(lua: &Lua) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The player's weapon speeds off the stock stat queries.
-fn speeds(lua: &Lua) -> Speeds {
-    let call = |name: &str| {
-        lua.globals()
-            .get::<mlua::Function>(name)
-            .and_then(|f| f.call::<(Option<f64>, Option<f64>)>("player"))
-            .unwrap_or_default()
-    };
-    let (main, off) = call("UnitAttackSpeed");
-    let (ranged, _) = call("UnitRangedDamage");
-    Speeds {
-        main: main.unwrap_or(0.0),
-        off,
-        ranged: ranged.unwrap_or(0.0),
-    }
-}
-
-fn with(lua: &Lua, change: impl FnOnce(&mut State, f64, &Speeds)) {
-    let (now, speeds) = (now(lua), speeds(lua));
+fn with(lua: &Lua, change: impl FnOnce(&mut State, f64)) {
+    let now = now(lua);
     if let Some(mut state) = lua.app_data_mut::<State>() {
-        change(&mut state, now, &speeds);
+        change(&mut state, now);
     }
 }
 
-pub fn swung(lua: &Lua, off_hand: bool) {
-    with(lua, |s, now, speeds| s.clock.swung(now, off_hand, speeds));
+pub fn swung(lua: &Lua, off_hand: bool, speeds: &Speeds) {
+    with(lua, |s, now| s.clock.swung(now, off_hand, speeds));
 }
 
-pub fn parried(lua: &Lua) {
-    with(lua, |s, now, speeds| s.clock.parried(now, speeds));
+pub fn parried(lua: &Lua, speeds: &Speeds) {
+    with(lua, |s, now| s.clock.parried(now, speeds));
 }
 
-pub fn attacking(lua: &Lua, attacking: bool) {
-    with(lua, |s, _, _| s.clock.attacking(attacking));
+pub fn attack_started(lua: &Lua, in_reach: bool, speeds: &Speeds) {
+    with(lua, |s, now| s.clock.attack_started(now, in_reach, speeds));
+}
+
+pub fn attack_stopped(lua: &Lua) {
+    with(lua, |s, _| s.clock.attack_stopped());
+}
+
+pub fn weapon_changed(lua: &Lua, swing: Swing, speeds: &Speeds) {
+    with(lua, |s, now| s.clock.weapon_changed(now, swing, speeds));
 }
 
 pub fn cast_started(lua: &Lua, spell: u32) {
-    with(lua, |s, _, _| s.clock.cast_started(spell));
+    with(lua, |s, _| s.clock.cast_started(spell));
 }
 
-pub fn cast_went(lua: &Lua, spell: u32) {
-    with(lua, |s, now, speeds| {
+pub fn cast_went(lua: &Lua, spell: u32, wind_up: f64, speeds: &Speeds) {
+    with(lua, |s, now| {
         let kind = s.kinds.get(&spell).copied();
-        s.clock.cast_went(now, spell, kind, speeds);
+        s.clock.cast_went(now, spell, kind, wind_up, speeds);
     });
 }
 
 /// Forget the clock: a logout or a lost connection.
 pub fn clear(lua: &Lua) {
-    with(lua, |s, _, _| s.clock = Clock::default());
+    with(lua, |s, _| s.clock = Clock::default());
 }
 
 /// Fire `PLAYER_SWING` for each weapon reset since the last call.
@@ -264,6 +303,7 @@ mod tests {
         main: 2.0,
         off: Some(1.5),
         ranged: 3.0,
+        unhasted: [2.0, 1.5],
     };
 
     #[test]
@@ -286,9 +326,12 @@ mod tests {
             main: 2.0,
             off: None,
             ranged: 0.0,
+            unhasted: [2.0, 2.0],
         };
         clock.swung(1.0, true, &one_hand);
-        clock.cast_went(1.0, 75, Some(Kind::AutoRepeat), &one_hand);
+        clock.cast_went(1.0, 75, Some(Kind::AutoRepeat), 0.0, &one_hand);
+        clock.attack_started(1.0, true, &one_hand);
+        clock.weapon_changed(1.0, Swing::OffHand, &one_hand);
         assert!(clock.take(1.0).is_empty());
     }
 
@@ -303,13 +346,17 @@ mod tests {
         assert_eq!(Kind::of(0x40, 0x800, 0x7), None);
 
         let mut clock = Clock::default();
-        clock.cast_went(5.0, 78, Some(Kind::NextSwing), &DUAL);
-        clock.cast_went(5.0, 75, Some(Kind::AutoRepeat), &DUAL);
-        clock.cast_went(5.0, 1, None, &DUAL);
+        clock.cast_went(5.0, 78, Some(Kind::NextSwing), 0.0, &DUAL);
+        clock.cast_went(5.0, 75, Some(Kind::AutoRepeat), 0.5, &DUAL);
+        clock.cast_went(5.0, 1, None, 0.0, &DUAL);
         assert_eq!(
             clock.take(5.0),
-            vec![(2.0, Swing::MainHand), (3.0, Swing::Ranged)]
+            vec![(2.0, Swing::MainHand), (2.5, Swing::Ranged)],
+            "the shot's packet comes after its wind-up"
         );
+        // A wind-up as long as the swing leaves nothing to announce.
+        clock.cast_went(6.0, 75, Some(Kind::AutoRepeat), 3.0, &DUAL);
+        assert!(clock.take(6.0).is_empty());
     }
 
     #[test]
@@ -317,37 +364,78 @@ mod tests {
         let mut clock = Clock::default();
         let reset = Some(Kind::ResetsMelee);
         // A triggered spell goes off with no start.
-        clock.attacking(true);
-        clock.cast_went(1.0, 133, reset, &DUAL);
+        clock.attack_started(1.0, false, &DUAL);
+        clock.cast_went(1.0, 133, reset, 0.0, &DUAL);
         assert!(clock.take(1.0).is_empty());
         // The start of another spell does not vouch for this one.
         clock.cast_started(116);
-        clock.cast_went(1.0, 133, reset, &DUAL);
-        assert!(clock.take(1.0).is_empty());
-        // Out of a fight there is no swing to restart.
-        clock.attacking(false);
-        clock.cast_started(133);
-        clock.cast_went(1.0, 133, reset, &DUAL);
+        clock.cast_went(1.0, 133, reset, 0.0, &DUAL);
         assert!(clock.take(1.0).is_empty());
 
-        clock.attacking(true);
         clock.cast_started(133);
-        clock.cast_went(4.0, 133, reset, &DUAL);
+        clock.cast_went(4.0, 133, reset, 0.0, &DUAL);
         assert_eq!(
             clock.take(4.0),
             vec![(2.0, Swing::MainHand), (1.5, Swing::OffHand)]
         );
         // One start vouches once.
-        clock.cast_went(5.0, 133, reset, &DUAL);
+        clock.cast_went(5.0, 133, reset, 0.0, &DUAL);
         assert!(clock.take(5.0).is_empty());
+    }
+
+    /// The server restarts the timers at a cast made out of a fight; the attack start in reach
+    /// tells of it while it runs.
+    #[test]
+    fn a_reset_before_the_fight_is_held_until_the_attack_starts_in_reach() {
+        let held = || {
+            let mut clock = Clock::default();
+            clock.cast_started(133);
+            clock.cast_went(1.0, 133, Some(Kind::ResetsMelee), 0.0, &DUAL);
+            assert!(clock.take(1.0).is_empty(), "no swing follows");
+            clock
+        };
+        let mut clock = held();
+        clock.attack_started(1.5, false, &DUAL);
+        assert!(clock.take(1.5).is_empty(), "out of reach nothing swings");
+        clock.attack_started(2.0, true, &DUAL);
+        assert_eq!(
+            clock.take(2.0),
+            vec![(1.0, Swing::MainHand), (1.5, Swing::OffHand)],
+            "the main hand's time left, the off hand from now"
+        );
+        // A target switch in the fight restarts the off hand alone.
+        clock.attack_started(2.5, true, &DUAL);
+        assert_eq!(clock.take(2.5), vec![(1.5, Swing::OffHand)]);
+
+        // Run out before the attack, it is no news; the white hit that replaces it is.
+        let mut clock = held();
+        clock.attack_started(4.0, true, &DUAL);
+        assert_eq!(clock.take(4.0), vec![(1.5, Swing::OffHand)]);
+        let mut clock = held();
+        clock.swung(1.5, false, &DUAL);
+        assert_eq!(clock.take(1.5), vec![(2.0, Swing::MainHand)]);
+        clock.attack_started(2.0, true, &DUAL);
+        assert_eq!(clock.take(2.0), vec![(1.5, Swing::OffHand)]);
+    }
+
+    #[test]
+    fn a_weapon_changed_in_combat_restarts_its_hand() {
+        let mut clock = Clock::default();
+        clock.swung(1.0, false, &DUAL);
+        clock.take(1.0);
+        let slow = Speeds { main: 3.5, ..DUAL };
+        clock.weapon_changed(2.0, Swing::MainHand, &slow);
+        assert_eq!(clock.take(2.0), vec![(3.5, Swing::MainHand)]);
     }
 
     #[test]
     fn a_parry_hastens_the_nearer_swing_within_the_servers_bounds() {
+        // The weapon's own 3 seconds count, not the hasted 2.5 a swing takes.
         let slow = Speeds {
-            main: 3.0,
+            main: 2.5,
             off: None,
             ranged: 0.0,
+            unhasted: [3.0, 2.0],
         };
         let left = |since: f64| {
             let mut clock = Clock::default();
@@ -356,17 +444,17 @@ mod tests {
             clock.parried(since, &slow);
             clock.take(since)
         };
-        // 3.0 left of 3.0: more than 60%, so 40% of the speed comes off.
+        // 2.5 left: more than 60% of 3, so 40% of 3 comes off.
         let near = |got: Vec<(f64, Swing)>, want: f64, swing: Swing| {
             assert_eq!(got.len(), 1);
             assert!((got[0].0 - want).abs() < 1e-9, "{got:?} vs {want}");
             assert_eq!(got[0].1, swing);
         };
-        near(left(0.0), 1.8, Swing::MainHand);
+        near(left(0.0), 1.3, Swing::MainHand);
         // 1.5 left: between 20% and 60%, so it drops to 20%.
-        near(left(1.5), 0.6, Swing::MainHand);
+        near(left(1.0), 0.6, Swing::MainHand);
         // 0.5 left: already inside the last 20%, untouched and unannounced.
-        assert!(left(2.5).is_empty());
+        assert!(left(2.0).is_empty());
 
         // With two weapons the one due sooner is the one hastened.
         let mut clock = Clock::default();
@@ -375,14 +463,21 @@ mod tests {
         clock.take(0.0);
         clock.parried(0.0, &DUAL);
         near(clock.take(0.0), 0.9, Swing::OffHand);
+        // An off hand overdue is the nearer one, with nothing to cut.
+        let mut clock = Clock::default();
+        clock.swung(0.0, true, &DUAL);
+        clock.swung(1.6, false, &DUAL);
+        clock.take(1.6);
+        clock.parried(1.6, &DUAL);
+        assert!(clock.take(1.6).is_empty());
         // No swing running: nothing to hasten.
         let mut idle = Clock::default();
         idle.parried(0.0, &DUAL);
         assert!(idle.take(0.0).is_empty());
     }
 
-    /// The VM path: speeds off the stock stat queries, spell kinds off the installed catalog, and
-    /// one event per weapon with ClassicAPI's payload.
+    /// The VM path: spell kinds off the installed catalog, and one event per weapon with
+    /// ClassicAPI's payload.
     #[test]
     fn the_vm_announces_each_reset_with_the_duration_and_the_swing_type() {
         use benilla_ui::script::UiScript;
@@ -398,9 +493,6 @@ mod tests {
         script
             .run(
                 r#"
-            -- The stock stat queries read the lent host; this VM has none, so they answer here.
-            function UnitAttackSpeed() return 2.9, 1.5 end
-            function UnitRangedDamage() return 2.8 end
             seen = {}
             local frame = CreateFrame("Frame")
             frame:RegisterEvent("PLAYER_SWING")
@@ -414,19 +506,25 @@ mod tests {
         let lua = script.lua();
         let drain = || script.eval::<String>("return drain()").unwrap();
 
-        swung(lua, false);
-        swung(lua, true);
-        swung(lua, true);
+        let speeds = Speeds {
+            main: 2.9,
+            off: Some(1.5),
+            ranged: 2.8,
+            unhasted: [2.9, 1.5],
+        };
+        swung(lua, false, &speeds);
+        swung(lua, true, &speeds);
+        swung(lua, true, &speeds);
         flush(lua);
         assert_eq!(drain(), "2.9:0|1.5:1");
         flush(lua);
         assert_eq!(drain(), "", "a reset is announced once");
 
-        cast_went(lua, 78);
-        cast_went(lua, 75);
-        cast_went(lua, 133);
+        cast_went(lua, 78, 0.0, &speeds);
+        cast_went(lua, 75, 0.5, &speeds);
+        cast_went(lua, 133, 0.0, &speeds);
         flush(lua);
-        assert_eq!(drain(), "2.9:0|2.8:2");
+        assert_eq!(drain(), "2.9:0|2.3:2");
         assert_eq!(
             script
                 .eval::<i64>("return Enum.PlayerSwingType.Ranged")
@@ -434,7 +532,7 @@ mod tests {
             Swing::Ranged as i64
         );
 
-        swung(lua, false);
+        swung(lua, false, &speeds);
         clear(lua);
         flush(lua);
         assert_eq!(drain(), "", "a logout forgets the clock");

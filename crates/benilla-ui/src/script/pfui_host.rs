@@ -383,37 +383,44 @@ pub fn fire_guid_event(lua: &Lua, event: &str, guid: u64, rest: Vec<super::Scrip
 
 /// `Unit::Signal::Fire`: `event` to the frames that registered `guid`, then once for every
 /// token naming it (4.3.4's `Script_SendUnitSignal`): the first token's walk hands the unit to the
-/// GUID listeners, a unit no token names is signalled to them alone.
+/// GUID listeners, a unit no token names is signalled to them alone. The tokens are read as the
+/// event goes out: one raised with no host lent waits whole for [`raise_held`].
 pub fn fire_unit_event(lua: &Lua, event: &str, guid: u64, rest: Vec<super::ScriptValue>) {
-    let tokens = units::event_tokens(lua, guid);
-    if tokens.is_empty() {
-        guid_events::signal(lua, event, guid, &rest);
-    }
-    fire_token_walks(lua, event, tokens, &rest);
+    let event = event.to_owned();
+    run_hosted(lua, move |lua| {
+        let tokens = units::event_tokens(lua, guid);
+        if tokens.is_empty() {
+            guid_events::signal(lua, &event, guid, &rest);
+        }
+        fire_token_walks(lua, &event, tokens, &rest);
+    });
 }
 
-/// The walks of the tokens the engine's own fan-out leaves out (`custom`, the layer's tokens),
-/// for an event whose stock tokens the engine raised itself: the GUID listeners took it with the
-/// engine's first token when one names the unit, else they take it here, once.
+/// The walks of the tokens the engine's own fan-out leaves out, the layer's, for an event whose
+/// stock tokens the engine raised itself: the GUID listeners took it with the engine's first token
+/// when one names the unit, else they take it here, once. The tokens are read as
+/// [`fire_unit_event`] reads them.
 pub(crate) fn fire_custom_token_walks(
     lua: &Lua,
     event: &str,
     guid: u64,
-    custom: Vec<String>,
-    rest: &[super::ScriptValue],
+    rest: Vec<super::ScriptValue>,
 ) {
-    let stock_named = units::event_tokens(lua, guid).len() > custom.len();
-    if stock_named {
-        for token in custom {
-            let mut args = vec![super::ScriptValue::Str(token)];
-            args.extend(rest.iter().cloned());
-            fire_pfui_walk(lua, event, args, false);
+    let event = event.to_owned();
+    run_hosted(lua, move |lua| {
+        let custom = units::custom_tokens(lua, guid);
+        if !units::stock_tokens(lua, guid).is_empty() {
+            for token in custom {
+                let mut args = vec![super::ScriptValue::Str(token)];
+                args.extend(rest.iter().cloned());
+                fire_pfui_walk(lua, &event, args, false);
+            }
+        } else if custom.is_empty() {
+            guid_events::signal(lua, &event, guid, &rest);
+        } else {
+            fire_token_walks(lua, &event, custom, &rest);
         }
-    } else if custom.is_empty() {
-        guid_events::signal(lua, event, guid, rest);
-    } else {
-        fire_token_walks(lua, event, custom, rest);
-    }
+    });
 }
 
 /// One unit event's walks, one per token in order, `rest` after the token: the first hands its

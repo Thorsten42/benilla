@@ -888,6 +888,8 @@ pub use resolve::{
     UnitTokenGlobals, UnitTokenObjects, UnitTokenParse,
 };
 pub(crate) use resolve::{token_flags_in, token_guid, with_live_objects, LiveGlobals};
+#[cfg(feature = "pfui")]
+pub(crate) use selection_read::live_selection;
 pub use selection_read::{ObjectNameQuery, SelectionGlobals, SelectionQuery};
 pub use state_read::{UnitHeld, UnitHeldQuery, UnitStateAnswer, UnitStateQuery};
 

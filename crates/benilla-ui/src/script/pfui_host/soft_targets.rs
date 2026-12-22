@@ -158,11 +158,7 @@ pub fn clear(lua: &Lua) {
 /// unit), else the soft unit stands until the next frame judges it.
 pub(crate) fn base(lua: &Lua, token: &str) -> Option<Option<u64>> {
     let picks = lua.app_data_ref::<SoftTargets>().and_then(|s| s.picks);
-    let target = || {
-        lua.app_data_ref::<crate::script::Model>()
-            .map(|m| m.unit_guids.target)
-            .filter(|g| *g != 0)
-    };
+    let target = || Some(selection(lua)).filter(|g| *g != 0);
     let any = |soft: fn(&SoftPicks) -> Option<u64>, pick: fn(&SoftPicks) -> Option<u64>| {
         let Some(p) = picks else { return target() };
         let live = target();
@@ -197,8 +193,11 @@ pub(crate) fn base(lua: &Lua, token: &str) -> Option<Option<u64>> {
     })
 }
 
-/// The VM's target, 0 for none.
+/// The target, 0 for none: the client's selection through the lent host, else the VM's copy.
 fn selection(lua: &Lua) -> u64 {
+    if let Some(now) = crate::script::unit::live_selection(lua) {
+        return now.target;
+    }
     lua.app_data_ref::<crate::script::Model>()
         .map_or(0, |m| m.unit_guids.target)
 }

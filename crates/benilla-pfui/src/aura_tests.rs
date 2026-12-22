@@ -508,6 +508,22 @@ fn loss_of_control_lists_the_players_control_debuffs_in_3802s_order() {
         "#,
         )
         .unwrap();
+    // The expiry read again off its two clocks, a rounding error later: no new effect.
+    let mut reread = stun.clone();
+    reread.state.expiration_time += 0.005;
+    feed_sourced(
+        script.lua(),
+        3,
+        vec![
+            aura(16, 101, false, false),
+            reread,
+            aura(18, 102, false, false),
+        ],
+    );
+    script.tick(0.1);
+    script
+        .run("assert(table.getn(seen) == 0, table.concat(seen, \",\"))")
+        .unwrap();
     feed_sourced(script.lua(), 3, vec![stun.clone()]);
     script.tick(0.1);
     script

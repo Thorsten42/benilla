@@ -4,7 +4,30 @@ use benilla_ui::script::{pfui_host::units, UiScript};
 use bevy::prelude::*;
 
 pub(super) fn register(app: &mut App) {
-    app.add_systems(Update, (feed, speeds).in_set(super::InputSnapshots));
+    app.add_systems(
+        Update,
+        (
+            seat_tokens
+                .in_set(crate::ui_script::UiFeed)
+                .before(super::InputSnapshots),
+            (feed, speeds).in_set(super::InputSnapshots),
+        ),
+    );
+}
+
+/// The units the stock tokens name now, ahead of the layer's feeds, which hold the VM with no host
+/// lent: they walk the group and resolve tokens off the VM's copy, which nothing else fills.
+fn seat_tokens(
+    script: Option<NonSend<UiScript>>,
+    tokens: crate::ui_unit::UnitTokens,
+    selection: Res<crate::target::Selection>,
+) {
+    let Some(script) = script else { return };
+    let guids = tokens.reach(&selection, Some(units::mouseover_guid(script.lua())));
+    // No player object yet: the world entry seats our guid alone.
+    if guids.player != 0 {
+        units::seat_guids(script.lua(), guids);
+    }
 }
 
 /// Our own mover's speed follows its move flags through the reference's selector; a remote

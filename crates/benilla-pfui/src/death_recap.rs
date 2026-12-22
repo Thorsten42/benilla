@@ -40,7 +40,7 @@ const DAMAGE: [&str; 11] = [
 
 struct Recap {
     id: i64,
-    max_health: f64,
+    max_health: u32,
     /// Each kept entry's values and its `currentHP`, newest first.
     events: Vec<(Vec<ScriptValue>, &'static str, u32)>,
 }
@@ -91,16 +91,11 @@ fn player_guid(lua: &Lua) -> Option<u64> {
 }
 
 /// The recap ID a death of `dest` carries: the player's makes one from the kept log, before its
-/// own entry is kept, so the walk stops at the previous death.
-pub(super) fn on_death(lua: &Lua, dest: Option<u64>) -> i64 {
+/// own entry is kept, so the walk stops at the previous death. `max_health` is the player's then.
+pub(super) fn on_death(lua: &Lua, dest: Option<u64>, max_health: u32) -> i64 {
     let Some(player) = player_guid(lua).filter(|p| dest == Some(*p)) else {
         return -1;
     };
-    let max_health = lua
-        .globals()
-        .get::<mlua::Function>("UnitHealthMax")
-        .and_then(|f| f.call::<f64>(("player",)))
-        .unwrap_or(0.0);
     let Some(mut log) = lua.app_data_mut::<Log>() else {
         return -1;
     };
@@ -131,7 +126,8 @@ pub(super) fn on_death(lua: &Lua, dest: Option<u64>) -> i64 {
             }
         }
         if keep {
-            kept.push((args.clone(), event.subevent, event.dest_health.unwrap_or(0)));
+            let health = event.dest_health.map_or(0, |(health, _)| health);
+            kept.push((args.clone(), event.subevent, health));
         }
         if kept.len() >= EVENTS {
             break;
@@ -284,7 +280,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(lua
                 .app_data_ref::<Log>()
                 .and_then(|l| find(&l, recap_id(lua, &id)).map(|r| r.max_health))
-                .unwrap_or(0.0))
+                .unwrap_or(0))
         })?,
     )?;
     api.set(

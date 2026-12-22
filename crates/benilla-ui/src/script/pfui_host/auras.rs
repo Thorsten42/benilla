@@ -161,10 +161,16 @@ impl Delta {
 /// name: once per token naming the unit, then to the frames that registered its GUID. The payload
 /// carries instance IDs only (`isFullUpdate`, `addedAuraInstanceIDs`, `updatedAuraInstanceIDs`,
 /// `removedAuraInstanceIDs`, each list nil when empty); a handler reads the auras by ID.
-fn fire_delta(lua: &Lua, guid: u64, delta: &Delta) -> mlua::Result<()> {
-    if delta.is_empty() {
-        return Ok(());
+fn raise_delta(lua: &Lua, guid: u64, delta: Delta) {
+    if !delta.is_empty() {
+        super::run_hosted(lua, move |lua| {
+            let _ = fire_delta(lua, guid, &delta);
+        });
     }
+}
+
+/// [`raise_delta`]'s walks.
+fn fire_delta(lua: &Lua, guid: u64, delta: &Delta) -> mlua::Result<()> {
     let info = lua.create_table()?;
     info.set("isFullUpdate", delta.full)?;
     for (key, ids) in [
@@ -252,16 +258,18 @@ fn player_timing(lua: &Lua, mut aura: Aura) -> Aura {
         .and_then(|time| time.call::<f64>(()))
         .unwrap_or(0.0);
     let key = (aura.slot, aura.state.spell_id);
-    let duration = {
+    // The host joins two clocks at each read, so one stamp's reads differ by a rounding error; the
+    // first read stands for them all, as the DLL's tick does.
+    let (expiry, duration) = {
         let Some(mut extras) = lua.app_data_mut::<Extras>() else {
             return aura;
         };
         match extras.player_spans.get(&key) {
-            Some(&(seen, duration)) if (seen - expiry).abs() < 0.01 => duration,
+            Some(&(seen, duration)) if (seen - expiry).abs() < 0.01 => (seen, duration),
             _ => {
                 let duration = (expiry - now).max(0.0);
                 extras.player_spans.insert(key, (expiry, duration));
-                duration
+                (expiry, duration)
             }
         }
     };
@@ -396,11 +404,10 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
         if timing_changed {
             crate::script::pfui_host::fire_unit_event(lua, "UNIT_AURA", guid, Vec::new());
         } else {
-            let custom = super::units::custom_tokens(lua, guid);
-            crate::script::pfui_host::fire_custom_token_walks(lua, "UNIT_AURA", guid, custom, &[]);
+            crate::script::pfui_host::fire_custom_token_walks(lua, "UNIT_AURA", guid, Vec::new());
         }
     }
-    let _ = fire_delta(lua, guid, &delta);
+    raise_delta(lua, guid, delta);
 }
 
 /// The GUID `token` names, itself a GUID string or any unit token; none for no unit.

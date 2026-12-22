@@ -511,48 +511,161 @@ pub fn legacy_spell_identifier(
     Ok(None)
 }
 
+/// The layer's tokens naming `guid` now, the DLL's `TokensOf` (`unit/TokenEvents.cpp`).
 pub(super) fn custom_tokens(lua: &Lua, guid: u64) -> Vec<String> {
-    query_tokens(lua)
+    layer_tokens(lua)
         .into_iter()
-        .filter(|token| custom_guid(lua, token) == Some(Some(guid)))
+        .filter(|(_, named)| *named == guid)
+        .map(|(token, _)| token)
         .collect()
 }
 
-/// Current readable aliases for GUID-backed extension events; raw GUIDs are query-only.
+/// The engine's tokens naming `guid` now, in the order its unit events go out (`0x515c50`): the
+/// group rows, the selection and the objects through the lent host, else as last seated
+/// ([`seat_guids`]).
+pub(super) fn stock_tokens(lua: &Lua, guid: u64) -> Vec<String> {
+    use crate::script::unit::{tokens_in, with_live_objects, LiveGlobals};
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let guids = &model.unit_guids;
+    let globals = LiveGlobals::asked(lua, guids);
+    with_live_objects(lua, |objects| tokens_in(&globals, objects, guid))
+        .unwrap_or_else(|| guids.tokens_of(guid))
+}
+
+/// Every token a ClassicAPI unit event goes out for, `Unit::Identity::TokensForGUID`
+/// (`unit/Identity.cpp`): the engine's less `mouseover`, then the layer's, in the 3.80.2 client's
+/// order.
 pub(super) fn event_tokens(lua: &Lua, guid: u64) -> Vec<String> {
-    let mut tokens = {
-        let model = lua.app_data_ref::<Model>().expect("model");
-        let mut tokens: Vec<String> = ["player", "pet", "target", "mouseover", "npc"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        tokens.extend((1..=4).flat_map(|i| [format!("party{i}"), format!("partypet{i}")]));
-        tokens.extend(
-            (1..=model.unit_guids.raid.len())
-                .flat_map(|i| [format!("raid{i}"), format!("raidpet{i}")]),
-        );
-        tokens.retain(|token| {
-            crate::script::unit::guid_of(lua, &model, token)
-                .ok()
-                .flatten()
-                == Some(guid)
-        });
-        tokens
-    };
+    let mut tokens = stock_tokens(lua, guid);
+    tokens.retain(|token| token != "mouseover");
     tokens.extend(custom_tokens(lua, guid));
+    tokens.sort_by_key(|token| token_rank(token));
     tokens
 }
 
-fn query_tokens(lua: &Lua) -> Vec<String> {
-    let mut bases = super::super::nameplate::pfui::all_tokens(lua);
-    bases.push("focus".into());
-    bases.extend((1..=5).map(|index| format!("boss{index}")));
-    bases.extend((1..=4).map(|index| format!("totem{index}")));
-    bases.extend((1..=8).map(|index| format!("mark{index}")));
-    bases
-        .into_iter()
-        .flat_map(|token| [format!("{token}target"), token])
-        .collect()
+/// `TokenRank`: a token's place in the 3.80.2 client's unit event list.
+fn token_rank(token: &str) -> usize {
+    const ORDER: [(&str, bool, usize); 19] = [
+        ("player", false, 0),
+        ("pet", false, 1),
+        ("partypet", true, 2),
+        ("party", true, 2),
+        ("raidpet", true, 3),
+        ("raid", true, 3),
+        ("nameplate", true, 4),
+        ("boss", true, 5),
+        ("target", false, 6),
+        ("targettarget", false, 7),
+        ("focus", false, 8),
+        ("focustarget", false, 9),
+        ("npc", false, 10),
+        ("softenemy", false, 11),
+        ("softfriend", false, 12),
+        ("softinteract", false, 13),
+        ("pettarget", false, 14),
+        ("mark", true, 15),
+        ("totem", true, 16),
+    ];
+    ORDER
+        .iter()
+        .find(|(name, prefix, _)| {
+            if *prefix {
+                token.starts_with(name)
+            } else {
+                token == *name
+            }
+        })
+        .map_or(17, |(_, _, rank)| *rank)
+}
+
+/// The layer's tokens that name a unit now, each with it, in `ListTokens`' order
+/// (`unit/TokenEvents.cpp`): the plates, the bosses, `targettarget`, the focus and its target, the
+/// soft targets, `pettarget`, the marks and the totems.
+fn layer_tokens(lua: &Lua) -> Vec<(String, u64)> {
+    // `Eligible`: a unit in view, and selectable unless it is a player.
+    let eligible = |guid: u64| {
+        focus::state(lua, guid)
+            .filter(|unit| {
+                unit.has_object && (unit.flags & focus::NOT_SELECTABLE == 0 || unit.is_player)
+            })
+            .map(|_| guid)
+    };
+    let (player, pet) = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        let pet = crate::script::unit::guid_of(lua, &model, "pet");
+        (model.unit_guids.player, pet.ok().flatten().unwrap_or(0))
+    };
+    let target = if super::soft_targets::hidden(lua) {
+        0
+    } else {
+        super::soft_targets::selection_guid(lua)
+    };
+    let focused = custom_guid(lua, "focus").flatten().unwrap_or(0);
+    let mut out: Vec<(String, u64)> = Vec::new();
+    let mut add = |token: String, guid: Option<u64>| {
+        if let Some(guid) = guid.filter(|guid| *guid != 0) {
+            out.push((token, guid));
+        }
+    };
+    let named = |token: &str| custom_guid(lua, token).flatten();
+    for token in super::super::nameplate::pfui::all_tokens(lua) {
+        let guid = named(&token);
+        add(token, guid);
+    }
+    for index in 1..=5 {
+        let token = format!("boss{index}");
+        let guid = named(&token);
+        add(token, guid);
+    }
+    // Your target's target, or you when you target yourself.
+    let hop = |unit: u64| {
+        if unit == player {
+            target
+        } else {
+            focus::target_of(lua, unit)
+        }
+    };
+    if target != 0 {
+        add("targettarget".into(), eligible(hop(target)));
+    }
+    add("focus".into(), Some(focused));
+    if focused != 0 {
+        add("focustarget".into(), eligible(hop(focused)));
+    }
+    for token in ["softenemy", "softfriend", "softinteract"] {
+        add(token.into(), named(token));
+    }
+    if pet != 0 {
+        add("pettarget".into(), eligible(focus::target_of(lua, pet)));
+    }
+    for index in 1..=8 {
+        let token = format!("mark{index}");
+        let guid = named(&token);
+        add(token, guid);
+    }
+    for index in 1..=4 {
+        let token = format!("totem{index}");
+        let guid = named(&token);
+        add(token, guid);
+    }
+    out
+}
+
+/// Seat the units the stock tokens name, as the app reads the client's state ahead of the layer's
+/// feeds: the group tables the layer walks, and what a resolve with no host lent reads. The
+/// mouseover stays the VM's own ([`mouseover_guid`]).
+pub fn seat_guids(lua: &Lua, mut guids: crate::script::UnitGuids) {
+    let mut model = lua.app_data_mut::<Model>().expect("model");
+    guids.mouseover = model.unit_guids.mouseover;
+    if model.unit_guids != guids {
+        model.unit_guids = guids;
+    }
+}
+
+/// The mouseover the VM holds, 0 for none.
+pub fn mouseover_guid(lua: &Lua) -> u64 {
+    lua.app_data_ref::<Model>()
+        .map_or(0, |model| model.unit_guids.mouseover)
 }
 
 #[derive(Clone, PartialEq)]
@@ -610,8 +723,7 @@ pub fn set_powers(lua: &Lua, powers: impl IntoIterator<Item = (u64, Power)>) {
         ) {
             crate::script::pfui_host::fire_unit_event(lua, event, guid, rest);
         } else {
-            let custom = custom_tokens(lua, guid);
-            crate::script::pfui_host::fire_custom_token_walks(lua, event, guid, custom, &rest);
+            crate::script::pfui_host::fire_custom_token_walks(lua, event, guid, rest);
         }
     }
 }
@@ -1068,8 +1180,9 @@ pub fn in_distance(lua: &Lua, guid: u64) -> bool {
 
 /// `Group::Roster::IsGroupUnit`: in a party or raid, the player, a member or one of their pets.
 fn group_unit(model: &Model, guid: u64) -> bool {
+    let guids = &model.unit_guids;
     guid != 0
-        && (!model.party.members.is_empty() || !model.party.raid.is_empty())
+        && guids.party.iter().chain(&guids.raid).any(|g| *g != 0)
         && focus::group_member_or_pet(model, guid)
 }
 
