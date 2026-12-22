@@ -38,7 +38,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - [benilla-protocol](#benilla-protocol): 29
 - [benilla-srp](#benilla-srp): 2
 - [benilla-ui](#benilla-ui): 135
-- [benilla-world](#benilla-world): 49
+- [benilla-world](#benilla-world): 51
 
 ### benilla-app
 
@@ -729,10 +729,10 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 
 #### loader
 
-- A `<Script file=>` value with a separator joins the including document's directory, like a bare name. The reference uses it verbatim (`0x6ee070`-`0x6ee079`) against the install directory, the root `0x646ea0` scans from Storm's base path `0xc52418` (the basename retry at `0x647ed3` is off), where a stock install has no such file, so joining breaks nothing. ([`src/loader/mod.rs:413`](../crates/benilla-ui/src/loader/mod.rs#L413))
-- Padded to the block's line, because that way a raise reports a line a reader can find in the file; the reference counts from the body's first line. ([`src/loader/mod.rs:438`](../crates/benilla-ui/src/loader/mod.rs#L438))
-- A cycle (`A` inherits `B`, `B` inherits `A`) stops at the repeated name with a warning because the reference has no guard: its `parent=` walk (`0x6ee390`-`0x6ee3c2`) spins forever round a cycle with no `parent=` on it, and where one stops that walk, the level recursion (`0x76985c`, and `0x76a092` for the `<Frames>`) overflows the stack. ([`src/loader/mod.rs:547`](../crates/benilla-ui/src/loader/mod.rs#L547))
-- A link that would close a loop is refused and reported because the reference's XML legs (`0x783ce6`, `0x783d22`) check nothing, and the next push down such a loop would never end. ([`src/loader/mod.rs:724`](../crates/benilla-ui/src/loader/mod.rs#L724))
+- A `<Script file=>` value with a separator joins the including document's directory, like a bare name. The reference uses it verbatim (`0x6ee070`-`0x6ee079`) against the install directory, the root `0x646ea0` scans from Storm's base path `0xc52418` (the basename retry at `0x647ed3` is off), where a stock install has no such file, so joining breaks nothing. ([`src/loader/mod.rs:447`](../crates/benilla-ui/src/loader/mod.rs#L447))
+- Padded to the block's line, because that way a raise reports a line a reader can find in the file; the reference counts from the body's first line. ([`src/loader/mod.rs:472`](../crates/benilla-ui/src/loader/mod.rs#L472))
+- A cycle (`A` inherits `B`, `B` inherits `A`) stops at the repeated name with a warning because the reference has no guard: its `parent=` walk (`0x6ee390`-`0x6ee3c2`) spins forever round a cycle with no `parent=` on it, and where one stops that walk, the level recursion (`0x76985c`, and `0x76a092` for the `<Frames>`) overflows the stack. ([`src/loader/mod.rs:581`](../crates/benilla-ui/src/loader/mod.rs#L581))
+- A link that would close a loop is refused and reported because the reference's XML legs (`0x783ce6`, `0x783d22`) check nothing, and the next push down such a loop would never end. ([`src/loader/mod.rs:758`](../crates/benilla-ui/src/loader/mod.rs#L758))
 - `<HighlightColor>` and `<DisabledColor>` colour their own fonts because 1.12.1 sends both to the normal colour setter (`0x778aa4`, `0x778ada` call `0x778e20`), so neither could reach its state. ([`src/loader/widgets.rs:215`](../crates/benilla-ui/src/loader/widgets.rs#L215))
 
 #### markup
@@ -928,7 +928,9 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 #### lighting
 
 - The round trip's 8-bit quantization is skipped, because it moves a channel by under 0.5 %. ([`src/lighting/global_light.rs:83`](../crates/benilla-world/src/lighting/global_light.rs#L83))
-- No 8-bit repack (`×255 + 512 >> 14`), because this light lane is float end to end. ([`src/lighting/resolve.rs:165`](../crates/benilla-world/src/lighting/resolve.rs#L165))
+- The reference commits its blend as sampled, because its spheres are applied nearest last (`0x6d2d00`): where two full-strength spheres overlap, the one whose centre is nearer owns the result, and the colours flip within a yard as the order changes. ([`src/lighting/resolve.rs:107`](../crates/benilla-world/src/lighting/resolve.rs#L107))
+- No 8-bit repack (`×255 + 512 >> 14`), because this light lane is float end to end. ([`src/lighting/resolve.rs:228`](../crates/benilla-world/src/lighting/resolve.rs#L228))
+- The area-light blend samples the player's body, because the camera's orbit would otherwise recolour the world at a sphere's border with the player standing still. The reference samples the eye (`0x6d2d00` reads `DNState+0x18`, stamped from the camera eye at `0x482ea0`), which still stands in with no body; the spawn point, until a camera exists. ([`src/lighting/resolve.rs:277`](../crates/benilla-world/src/lighting/resolve.rs#L277))
 
 #### liquid
 
