@@ -286,7 +286,13 @@ impl Placements {
     /// sets) joins the placement already there, where the reference draws both. Stock data has
     /// eight such pairs, all small props; Turtle WoW's two continents 1,075 (trees stacked up to
     /// seven deep). A double is the same pixels twice, darker where it blends and out of step
-    /// where it animates.
+    /// where it animates. Each copy also takes its ground shade when it spawns, so a tree whose
+    /// first copy arrived before its ground tile draws lit under a shaded twin, and the two fight
+    /// for every pixel of the trunk (Northshire's oaks, walked in from the south).
+    ///
+    /// A re-saved tile writes its copy of a double differently, so the double is matched as
+    /// [`PlacementIdent::spots`] has it: the turn within one full turn, the scale within one
+    /// MDDF unit.
     fn key_for(&mut self, uid: u32, ident: &PlacementIdent) -> (u32, bool) {
         let holds = |key: &u32| {
             self.by_id
@@ -303,10 +309,13 @@ impl Placements {
         {
             return (key, true);
         }
-        if let Some(&key) = self.spots.get(&ident.spot()) {
-            if self.by_id.contains_key(&key) {
-                return (key, true);
-            }
+        if let Some(key) = ident
+            .spots()
+            .into_iter()
+            .filter_map(|spot| self.spots.get(&spot).copied())
+            .find(|key| self.by_id.contains_key(key))
+        {
+            return (key, true);
         }
         if !self.by_id.contains_key(&uid) {
             return (uid, false);
@@ -1403,11 +1412,15 @@ const SAME_PLACEMENT_YD: f32 = 32.0;
 /// scaled and, for a WMO, which doodad and name sets it shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct PlacementIdent {
-    /// The model path, case- and separator-folded, hashed.
+    /// The model's file, hashed: the path as the model cache names it
+    /// ([`benilla_formats::m2_file_name`]: `.mdx` and `.mdl` are `.m2`), case- and
+    /// separator-folded. Turtle WoW's re-saved tiles list a straddling tree as `…CANOPY02.M2`
+    /// where the neighbour still says `…canopy02.mdx`.
     model: u64,
     /// The authored position (WoW yards).
     at: [f32; 3],
-    /// The authored rotation in 1/100 degree.
+    /// The authored rotation in 1/100 degree, each axis within one full turn: a re-saved tile
+    /// writes `232` where its neighbour keeps `-128`.
     turn: [i32; 3],
     /// The scale in 1/1024 (MDDF's own unit).
     scale: i32,
@@ -1422,17 +1435,15 @@ impl PlacementIdent {
     fn new(model: &str, at: [f32; 3], rotation: [f32; 3], scale: f32, sets: u32) -> Self {
         use std::hash::Hasher;
         let mut h = std::hash::DefaultHasher::new();
-        for b in model.bytes() {
-            h.write_u8(if b == b'\\' {
-                b'/'
-            } else {
-                b.to_ascii_lowercase()
-            });
+        let file =
+            benilla_formats::m2_file_name(model).unwrap_or_else(|| model.to_ascii_lowercase());
+        for b in file.bytes() {
+            h.write_u8(if b == b'\\' { b'/' } else { b });
         }
         Self {
             model: h.finish(),
             at,
-            turn: rotation.map(|r| (r * 100.0).round() as i32),
+            turn: rotation.map(|r| ((r * 100.0).round() as i32).rem_euclid(36_000)),
             scale: (scale * 1024.0).round() as i32,
             sets,
         }
@@ -1446,11 +1457,21 @@ impl PlacementIdent {
 
     /// The exact-double key: everything that decides the pixels.
     fn spot(&self) -> PlacementSpot {
+        self.spot_scaled(self.scale)
+    }
+
+    /// [`Self::spot`] and its two neighbours in scale, the exact one first: a re-saved tile's
+    /// copy rounds the scale one MDDF unit off (`1049/1024` beside `1048/1024`).
+    fn spots(&self) -> [PlacementSpot; 3] {
+        [self.scale, self.scale - 1, self.scale + 1].map(|scale| self.spot_scaled(scale))
+    }
+
+    fn spot_scaled(&self, scale: i32) -> PlacementSpot {
         (
             self.model,
             self.at.map(|v| (v * 8.0).round() as i32),
             self.turn,
-            self.scale,
+            scale,
             self.sets,
         )
     }
@@ -2057,6 +2078,34 @@ mod straddler_tests {
             (7, true),
             "an exact double under another id joins the first"
         );
+        let as_mdx = m2(r"world\elwynn\fence.mdx", [-8937.0, -107.0, 83.0], 90.0);
+        assert_eq!(
+            file(&mut placements, 11, as_mdx),
+            (7, true),
+            "a double another tile names by the model's .mdx path is the same file"
+        );
+        let a_turn_on = m2("world/elwynn/fence.m2", [-8937.0, -107.0, 83.0], 450.0);
+        let a_turn_back = m2("world/elwynn/fence.m2", [-8937.0, -107.0, 83.0], -270.0);
+        assert_eq!(file(&mut placements, 12, a_turn_on), (7, true));
+        assert_eq!(
+            file(&mut placements, 13, a_turn_back),
+            (7, true),
+            "a double written a full turn on or back faces the same way"
+        );
+        let mut resaved = fence;
+        resaved.scale += 1;
+        assert_eq!(
+            file(&mut placements, 14, resaved),
+            (7, true),
+            "a re-saved double's scale is one MDDF unit off"
+        );
+        resaved.scale += 1;
+        assert_eq!(
+            file(&mut placements, 15, resaved),
+            (15, false),
+            "two units off is another size"
+        );
+        placements.remove(15);
         let turned = m2("world/elwynn/fence.m2", [-8937.0, -107.0, 83.0], 0.0);
         assert_eq!(
             file(&mut placements, 10, turned),
