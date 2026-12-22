@@ -50,7 +50,7 @@ fn terrain_packets(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<(u32,
 }
 
 #[test]
-fn queued_ground_spells_retain_the_hit_and_use_the_targeting_window() {
+fn queued_ground_spells_land_at_the_pointer_of_their_release_inside_the_targeting_window() {
     for (name, id, source, kind, pushed, quickcast) in [
         ("Heal2050", HEAL, false, 4, 2, 0),
         ("Heal2052", OTHER, true, 5, 4, 0),
@@ -70,14 +70,14 @@ fn queued_ground_spells_retain_the_hit_and_use_the_targeting_window() {
             ),
         );
         assert!(terrain_packets(&rx).is_empty());
-        // Movement, a sky aim and a vanished selection cannot redirect a queued location.
-        aim(&mut app, (quickcast != 0).then_some(Vec3::splat(100.0)));
+        // The pointer moves on while the cast waits; a vanished selection is nothing to it.
+        aim(&mut app, Some(Vec3::new(1.0, 5.0, -7.0)));
         app.world_mut()
             .resource_mut::<crate::target::Selection>()
             .guid = Some(0xdead);
         casting(&app, None);
         run(&mut app, "");
-        assert_eq!(terrain_packets(&rx), vec![(id, source, [4.0, -2.0, 3.0])]);
+        assert_eq!(terrain_packets(&rx), vec![(id, source, [7.0, -1.0, 5.0])]);
         assert!(!app
             .world()
             .resource::<crate::spell::SpellTargeting>()
@@ -97,8 +97,27 @@ fn queued_ground_spells_retain_the_hit_and_use_the_targeting_window() {
     }
 }
 
+/// A queued ground spell released with the pointer on nothing brings its reticle up.
 #[test]
-fn ground_queue_switch_and_window_do_not_disable_ordinary_targeting() {
+fn a_queued_ground_spell_released_over_the_sky_waits_for_its_click() {
+    let (mut app, rx) = fixture();
+    special_spells(&mut app, true);
+    aim(&mut app, Some(Vec3::ZERO));
+    casting(&app, Some(300.0));
+    run(&mut app, "CastSpellByName('Heal2050')");
+    aim(&mut app, None);
+    casting(&app, None);
+    run(&mut app, "");
+    assert!(terrain_packets(&rx).is_empty());
+    assert!(app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active());
+}
+
+/// Nampower's hook answers false while the cast runs: no reticle, no line.
+#[test]
+fn a_ground_press_the_queue_does_not_take_is_dropped_while_a_cast_runs() {
     for settings in [
         "SetCVar('NP_QueueTargetingSpells',0)",
         "SetCVar('NP_TargetingQueueWindowMs',200)",
@@ -109,14 +128,19 @@ fn ground_queue_switch_and_window_do_not_disable_ordinary_targeting() {
         casting(&app, Some(300.0));
         run(&mut app, &format!("{settings};CastSpellByName('Heal2050')"));
         assert!(terrain_packets(&rx).is_empty());
-        assert!(app
-            .world()
-            .resource::<crate::spell::SpellTargeting>()
-            .active());
+        let reticle = |app: &App| {
+            app.world()
+                .resource::<crate::spell::SpellTargeting>()
+                .active()
+        };
+        assert!(!reticle(&app));
         app.world()
             .non_send_resource::<UiScript>()
             .run("assert(#rows==0)")
             .unwrap();
+        casting(&app, None);
+        run(&mut app, "CastSpellByName('Heal2050')");
+        assert!(reticle(&app), "with nothing running it aims as ever");
     }
 }
 
@@ -378,7 +402,11 @@ fn on_swing_replacement_and_cancellation_do_not_replace_the_normal_lane() {
     run(&mut app, "");
     assert_eq!(cast_packets(&rx), vec![OTHER]);
     app.world().non_send_resource::<UiScript>().run("assert(rows[1][1]==2 and rows[2][1]==0 and rows[3][1]==0 and rows[4][1]==3 and rows[5][1]==1)").unwrap();
-    casting(&app, Some(300.0));
+    // Past `NP_OnSwingBufferCooldownMs`.
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .tick(0.6);
+    casting(&app, Some(900.0));
     run(&mut app, "QueueSpellByName('Heal2050')");
     casting(&app, None);
     run(&mut app, "SpellStopCasting()");

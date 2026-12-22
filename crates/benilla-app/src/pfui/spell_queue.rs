@@ -1,4 +1,11 @@
 //! Opt-in spell queues that resume through the ordinary cast validator.
+//!
+//! Follows Nampower's `spellcast.cpp` (`Spell_C_CastSpellHook`), `castqueue.h` and `main.cpp`
+//! (`InSpellQueueWindow`, `EffectiveCastEndMs`, `processQueues`). Its hook stands on the engine's
+//! one cast function, so an item's use spell takes the queue as a spell does ([`item_press`]).
+//! Deviation: a ground spell or item waiting in the queue shows its reticle only once it goes out
+//! with the pointer on nothing; Nampower raises it for the wait. The cast lands where the pointer
+//! is at that moment, as there.
 
 use benilla_pfui::nampower as api;
 use benilla_ui::script::{
@@ -16,7 +23,7 @@ mod scripts;
 
 #[path = "spell_retry.rs"]
 mod retries;
-pub(crate) use retries::{accept, reject};
+pub(crate) use retries::{accept, reject, sent_item};
 
 /// The spell modifier on a spell's duration.
 const SPELLMOD_DURATION: u8 = 1;
@@ -56,13 +63,39 @@ impl Lane {
 struct Queued {
     call: ScriptCall,
     spell: u32,
-    selection: Option<u64>,
+    item: Option<ItemKey>,
     ready_after: Option<f64>,
     expires: f64,
+    gcd_only: bool,
     lane: Lane,
     category: u32,
     ground: bool,
     retry: Option<(u8, u64)>,
+}
+
+/// The item a cast uses, as the cooldown store keys it.
+#[derive(Clone, Copy)]
+pub(crate) struct ItemKey {
+    entry: u32,
+    category: u32,
+}
+
+impl ItemKey {
+    /// The item's own cooldown of `spell`; the GCD's leg reads as none.
+    pub(crate) fn cooldown_ms(
+        self,
+        cooldowns: &crate::spell::Cooldowns,
+        spell: u32,
+        def: &benilla_formats::SpellDisplay,
+    ) -> u32 {
+        let now = Instant::now();
+        let info = cooldowns.info_item(spell, self.entry, self.category, Some(def), now);
+        if info.global {
+            0
+        } else {
+            info.remaining_ms
+        }
+    }
 }
 
 #[derive(Default)]
@@ -83,6 +116,39 @@ struct State {
     policy: QueuePolicy,
     generation: u64,
     ground_generation: u64,
+    /// The item call being applied, whose target or point its cast keeps in the queue.
+    item_call: Option<ScriptCall>,
+    /// The item cast the running call made, for [`after`].
+    item_attempt: Option<Attempt>,
+}
+
+/// A cast as the queue weighs it.
+struct Press<'a> {
+    /// The player, whose haste its cast time reads.
+    me: Option<&'a crate::net::ObjectStore>,
+    spell: u32,
+    lane: Lane,
+    ground: bool,
+    on_self: bool,
+    target: Option<u64>,
+    item: bool,
+}
+
+enum Verdict {
+    Send,
+    /// Nothing is sent and no line is shown.
+    Drop,
+    Queue(Wait),
+}
+
+/// How a queued cast waits in its lane.
+#[derive(Clone, Copy)]
+struct Wait {
+    /// The time it is given up at.
+    expires: f64,
+    /// It goes out once the cast and the GCD are over, its own cooldown or its item's left to the
+    /// cast to refuse with its line.
+    gcd_only: bool,
 }
 
 /// A send as the spam protection and the packet timing read it (Nampower's `gCastHistory`).
@@ -322,10 +388,6 @@ pub(crate) fn intercept(
         clear_ground(script);
         return Some(call);
     }
-    let point = script
-        .lua()
-        .app_data_ref::<PickPoint>()
-        .and_then(|pick| pick.0);
     let (call, policy) = match call {
         ScriptCall::PfuiClick(ClickAction::Cast { call, policy }) => (*call, policy),
         call => (call, QueuePolicy::Automatic),
@@ -349,7 +411,19 @@ pub(crate) fn intercept(
             return None;
         }
     }
-    script.lua().app_data_mut::<State>().expect("queue").policy = policy;
+    {
+        let mut state = script.lua().app_data_mut::<State>().expect("queue");
+        state.policy = policy;
+        state.item_call = matches!(
+            call,
+            ScriptCall::PfuiClick(
+                ClickAction::Item { .. }
+                    | ClickAction::ItemAtPoint { .. }
+                    | ClickAction::ItemAtUnit { .. }
+            )
+        )
+        .then(|| call.clone());
+    }
     if let ScriptCall::PfuiClick(ClickAction::CancelQueue { ground_only }) = call {
         if ground_only {
             clear_ground(script);
@@ -369,7 +443,8 @@ pub(crate) fn intercept(
     let Some((id, on_self, target)) = spell(script, &call) else {
         return Some(call);
     };
-    let Some(def) = cast.ladder.spells.as_ref().and_then(|s| s.catalog.get(id)) else {
+    let ladder = &cast.ladder;
+    let Some(def) = ladder.spells.as_ref().and_then(|s| s.catalog.get(id)) else {
         return Some(call);
     };
     // Attack exits TryCast before the ordinary caster. Trade activities also retain the stock
@@ -377,117 +452,265 @@ pub(crate) fn intercept(
     if !retryable(def) {
         return Some(call);
     }
-    let lane = lane(id, def);
-    let ground = crate::spell::cast_target::cast_target_mask(def) & 0x60 != 0;
-    if let QueuePolicy::Release { generation, .. } = policy {
-        if ground
-            && script
-                .lua()
-                .app_data_ref::<State>()
-                .expect("queue")
-                .ground_generation
-                != generation.1
-        {
-            return None;
-        }
-    }
-    let point = point
-        .filter(|point| point.is_finite())
-        .map(benilla_assets::coords::bevy_to_wow);
-    let quickcast = ground
-        && target.is_none()
-        && !matches!(call, ScriptCall::PfuiClick(ClickAction::GroundSpell { .. }))
-        && (api::cvar(script.lua(), "NP_QuickcastTargetingSpells") != 0.0
-            || (cast.ladder.ground.spell() == Some(id)
-                && api::cvar(script.lua(), "NP_QuickcastOnDoubleCast") != 0.0));
-    let call = if let Some(point) = point.filter(|_| quickcast) {
-        ScriptCall::PfuiClick(ClickAction::GroundSpell {
-            spell_id: id,
-            point,
-        })
-    } else {
-        call
+    let press = Press {
+        me: cast.targeting.self_store.iter().next(),
+        spell: id,
+        lane: lane(id, def),
+        ground: ground(def),
+        on_self,
+        target,
+        item: false,
     };
-    let now = api::now(script.lua());
-    if matches!(policy, QueuePolicy::Never | QueuePolicy::Release { .. }) {
-        if policy == QueuePolicy::Never && lane != Lane::OnSwing {
-            let channel = benilla_ui::script::pfui_host::casts::player_cast(script.lua())
-                .filter(|c| c.channel && c.end_ms > now * 1000.0);
-            if channel.is_some_and(|c| channel_holds(script, c.end_ms - now * 1000.0)) {
-                return None;
-            }
+    if press.ground && ground_canceled(script, policy) {
+        return None;
+    }
+    match weigh(script, ladder, def, &press) {
+        Verdict::Drop => None,
+        Verdict::Send => {
+            let aimed = target.is_some()
+                || matches!(call, ScriptCall::PfuiClick(ClickAction::GroundSpell { .. }));
+            // The second press of a ground spell whose reticle is up (`CGSpellBook_CastSpell` and
+            // `UseAction`, hooked).
+            let twice = ladder.ground.spell() == Some(id)
+                && api::cvar(script.lua(), "NP_QuickcastOnDoubleCast") != 0.0;
+            let point = quickcast(script, def, twice).filter(|_| !aimed);
+            Some(match point {
+                Some(point) => ScriptCall::PfuiClick(ClickAction::GroundSpell {
+                    spell_id: id,
+                    point,
+                }),
+                None => call,
+            })
         }
-        return (!spammed(script, cast, id, lane, on_self, target, now)).then_some(call);
+        Verdict::Queue(wait) => {
+            let call = match (call, target) {
+                (call @ ScriptCall::PfuiClick(ClickAction::GroundSpell { .. }), _) => call,
+                (_, Some(target)) => ScriptCall::PfuiClick(ClickAction::Spell {
+                    spell_id: id,
+                    target: Some(target),
+                }),
+                // A press that names nobody goes at the selection it finds as it is released, as
+                // Nampower keeps its guid 0. The queue releases it itself, outside the verb's gate.
+                (_, None) => ScriptCall::CastSpell {
+                    spell_id: id,
+                    on_self,
+                    may_cast: true,
+                },
+            };
+            push(script, def, &press, call, None, wait);
+            None
+        }
     }
-    if policy != QueuePolicy::Force
-        && ((ground && api::cvar(script.lua(), "NP_QueueTargetingSpells") == 0.0)
-            || (lane == Lane::OnSwing
-                && (api::cvar(script.lua(), "NP_QueueOnSwingSpells") == 0.0
-                    || script
-                        .lua()
-                        .app_data_ref::<State>()
-                        .is_some_and(|state| now < state.on_swing_after))))
-    {
-        return Some(call);
+}
+
+/// An item's use at its cast, past the use's own gates: whether the queue took it, held for its
+/// lane or dropped. One that goes out is noted for [`after`].
+pub(crate) fn item_press(
+    script: &UiScript,
+    spell: u32,
+    it: &crate::ui_items::ItemUse,
+    ctx: &crate::spell::cast_target::CastContext,
+    ladder: &crate::spell::CastLadder,
+) -> bool {
+    let lua = script.lua();
+    // A key goes at its object at once.
+    let (Some(guid), None) = (it.guid, it.on_object) else {
+        return false;
+    };
+    if !api::installed(lua) {
+        return false;
     }
-    let is_cast = cast.ladder.spells.as_ref().is_some_and(|s| {
-        s.cast_times
-            .get(def.casting_time_index)
-            .is_some_and(|t| t.base_ms > 0)
-    });
-    if policy != QueuePolicy::Force
-        && lane == Lane::Normal
-        && !ground
-        && api::cvar(
-            script.lua(),
-            if is_cast {
-                "NP_QueueCastTimeSpells"
-            } else {
-                "NP_QueueInstantSpells"
-            },
-        ) == 0.0
-    {
-        return Some(call);
+    let Some(def) = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell)) else {
+        return false;
+    };
+    initialize(script);
+    let (policy, named) = {
+        let mut state = lua.app_data_mut::<State>().expect("queue");
+        (state.policy, state.item_call.take())
+    };
+    let target = ctx.selection_guid;
+    let call = named.unwrap_or(ScriptCall::PfuiClick(ClickAction::Item {
+        guid,
+        target: None,
+    }));
+    let placed = matches!(
+        call,
+        ScriptCall::PfuiClick(
+            ClickAction::ItemAtPoint { .. }
+                | ClickAction::ItemAtUnit {
+                    place_ground: true,
+                    ..
+                }
+        )
+    );
+    let item = ItemKey {
+        entry: it.entry,
+        category: ladder
+            .items
+            .template(it.entry, guid, crate::query_cache::Ask::Read)
+            .and_then(|t| t.use_spell)
+            .map_or(0, |u| u.category),
+    };
+    let press = Press {
+        me: ctx.rel.self_store,
+        spell,
+        lane: lane(spell, def),
+        ground: ground(def),
+        on_self: false,
+        target,
+        item: true,
+    };
+    if press.ground && ground_canceled(script, policy) {
+        return true;
     }
-    let active = benilla_ui::script::pfui_host::casts::player_cast(script.lua());
-    let remaining = active
-        .as_ref()
-        .map_or(0.0, |c| c.end_ms - now * 1000.0)
-        .max(0.0);
-    let channel = active.as_ref().is_some_and(|c| c.channel);
+    let verdict = if retryable(def) {
+        weigh(script, ladder, def, &press)
+    } else {
+        Verdict::Send
+    };
+    match verdict {
+        Verdict::Drop => true,
+        Verdict::Queue(wait) => {
+            push(script, def, &press, call, Some(item), wait);
+            true
+        }
+        Verdict::Send => {
+            if let Some(point) = quickcast(script, def, false).filter(|_| !placed) {
+                super::clicks::owe_ground(script, spell, point);
+            }
+            let attempt = Attempt {
+                target: target.unwrap_or(0),
+                item: Some(item),
+                ..Attempt::new(script, ladder, spell, call)
+            };
+            lua.app_data_mut::<State>().expect("queue").item_attempt = Some(attempt);
+            false
+        }
+    }
+}
+
+/// Whether the queue releases the item use being applied: its gates ran at the press, and
+/// Nampower casts it from the engine's cast function on.
+pub(crate) fn releasing(script: &UiScript) -> bool {
+    script
+        .lua()
+        .app_data_ref::<State>()
+        .is_some_and(|state| matches!(state.policy, QueuePolicy::Release { .. }))
+}
+
+fn ground(def: &benilla_formats::SpellDisplay) -> bool {
+    crate::spell::cast_target::cast_target_mask(def) & 0x60 != 0
+}
+
+/// Whether `policy` releases a ground cast that was canceled since it was popped.
+fn ground_canceled(script: &UiScript, policy: QueuePolicy) -> bool {
+    matches!(policy, QueuePolicy::Release { generation, .. }
+        if script
+            .lua()
+            .app_data_ref::<State>()
+            .is_some_and(|state| state.ground_generation != generation.1))
+}
+
+/// The point a ground cast going out lands at with no click (`Spell_C_TargetSpell`'s hook): the
+/// pointer's, for `twice` or `NP_QuickcastTargetingSpells`, and for any the queue releases. A
+/// summoned guardian always waits for its click.
+fn quickcast(
+    script: &UiScript,
+    def: &benilla_formats::SpellDisplay,
+    twice: bool,
+) -> Option<[f32; 3]> {
+    const SUMMON_GUARDIAN: u32 = 42;
+    let lua = script.lua();
+    let on = |name| api::cvar(lua, name) != 0.0;
+    let wanted = ground(def)
+        && def.effects[0] != SUMMON_GUARDIAN
+        && (twice
+            || on("NP_QuickcastTargetingSpells")
+            || (releasing(script) && on("NP_QueueTargetingSpells")));
+    let point = lua.app_data_ref::<PickPoint>().and_then(|pick| pick.0);
+    point
+        .filter(|point| wanted && point.is_finite())
+        .map(benilla_assets::coords::bevy_to_wow)
+}
+
+/// What becomes of a press (`Spell_C_CastSpellHook`): sent, held for its lane inside the window,
+/// or, with a cast or the GCD still running, dropped with no error line.
+fn weigh(
+    script: &UiScript,
+    ladder: &crate::spell::CastLadder,
+    def: &benilla_formats::SpellDisplay,
+    press: &Press,
+) -> Verdict {
+    let lua = script.lua();
+    let now = api::now(lua);
+    let lane = press.lane;
+    let spam = || spammed(script, ladder, def, press, now);
+    let send = || {
+        if held_back(script, ladder, lane, now) || spam() {
+            Verdict::Drop
+        } else {
+            Verdict::Send
+        }
+    };
+    let policy = lua.app_data_ref::<State>().expect("queue").policy;
+    match policy {
+        QueuePolicy::Release { .. } if spam() => return Verdict::Drop,
+        QueuePolicy::Release { .. } => return Verdict::Send,
+        QueuePolicy::Never => return send(),
+        QueuePolicy::Automatic | QueuePolicy::Force => {}
+    }
+    // `QueueSpellByName` lifts the window of the cast bar and the GCD, and no option.
+    let force = policy == QueuePolicy::Force;
+    if !queues(script, ladder, def, press, now) {
+        return send();
+    }
+    let active = benilla_ui::script::pfui_host::casts::player_cast(lua);
     let ends_early = active
         .as_ref()
-        .is_some_and(|c| channel_ends_early(script, id, c, now * 1000.0));
-    if policy != QueuePolicy::Force
-        && (channel || def.attributes_ex & 0x44 != 0)
-        && api::cvar(script.lua(), "NP_QueueChannelingSpells") == 0.0
-    {
-        return Some(call);
+        .is_some_and(|c| channel_ends_early(script, press.spell, c, now * 1000.0));
+    let channel = active.is_some_and(|c| c.channel && c.end_ms > now * 1000.0);
+    if channel && api::cvar(lua, "NP_QueueChannelingSpells") == 0.0 {
+        return send();
     }
-    let cooldown_info = cast.ladder.cooldowns.info(id, 0, Some(def), Instant::now());
-    let cooldown = cooldown_info.remaining_ms;
+    let left = cast_left(script, ladder, now).max(channel_left(script, now));
+    let gcd = if lane == Lane::Normal {
+        ladder.cooldowns.pfui_gcd_remaining_ms(133)
+    } else {
+        0.0
+    };
+    // An item's own cooldown is the cast's to refuse; Nampower asks the GCD alone.
+    let (cooldown, own) = if press.item {
+        (gcd, false)
+    } else {
+        let info = ladder
+            .cooldowns
+            .info(press.spell, 0, Some(def), Instant::now());
+        (
+            f64::from(info.remaining_ms),
+            info.remaining_ms > 0 && info.duration_ms > def.start_recovery_ms,
+        )
+    };
     let window = api::cvar(
-        script.lua(),
+        lua,
         if channel {
             "NP_ChannelQueueWindowMs"
-        } else if ground {
+        } else if press.ground {
             "NP_TargetingQueueWindowMs"
         } else {
             "NP_SpellQueueWindowMs"
         },
     );
-    let buffered = script.lua().app_data_ref::<State>().is_some_and(|s| {
+    let buffered = lua.app_data_ref::<State>().is_some_and(|s| {
         (lane != Lane::OnSwing && now < s.non_gcd_after)
             || (lane == Lane::NonGcd && !s.non_gcd.is_empty())
-            || (lane == Lane::OnSwing && cast.ladder.queued_melee.current().is_some())
+            || (lane == Lane::OnSwing && ladder.queued_melee.current().is_some())
     });
-    let blocked =
-        cast.ladder.pending.current().is_some() || remaining > 0.0 || cooldown > 0 || buffered;
+    let blocked = ladder.pending.current().is_some() || left > 0.0 || cooldown > 0.0 || buffered;
     if !blocked {
-        if spammed(script, cast, id, lane, on_self, target, now) {
-            return None;
+        if spam() {
+            return Verdict::Drop;
         }
-        let old = script.lua().app_data_mut::<State>().and_then(|mut s| {
+        let old = lua.app_data_mut::<State>().and_then(|mut s| {
             if lane == Lane::Normal {
                 s.queued.take()
             } else {
@@ -497,91 +720,137 @@ pub(crate) fn intercept(
         if let Some(old) = old {
             event(script, old.lane.popped(), old.spell);
         }
-        return Some(call);
+        return Verdict::Send;
     }
-    // Nampower's `EffectiveCastEndMs`: a press during a channel, too early to be queued, is
-    // dropped and the channel runs on, unless the press may interrupt it.
-    if policy != QueuePolicy::Force
-        && channel
-        && lane != Lane::OnSwing
-        && !ends_early
-        && remaining >= window
+    // A cast running is measured alone, else what the GCD leaves. The channel window is not lifted.
+    let wait = if own { gcd } else { cooldown };
+    let outside = if left > 0.0 && lane != Lane::OnSwing {
+        left >= window && !ends_early && (channel || !force)
+    } else {
+        wait > 0.0 && wait >= window && !force
+    };
+    // A spell on its own cooldown waits for it by the cooldown queue's settings alone, else for
+    // the cast and the GCD, to be refused after them.
+    let refused = own
+        && (cooldown > api::cvar(lua, "NP_CooldownQueueWindowMs")
+            || api::cvar(lua, "NP_QueueSpellsOnCooldown") == 0.0);
+    if outside || (refused && (lane == Lane::OnSwing || left.max(gcd) == 0.0)) {
+        return send();
+    }
+    let longest = if refused { gcd } else { cooldown };
+    Verdict::Queue(Wait {
+        expires: if force || lane == Lane::OnSwing {
+            f64::INFINITY
+        } else {
+            now + left.max(longest).max(window) / 1000.0 + 3.0
+        },
+        gcd_only: press.item || refused,
+    })
+}
+
+/// Whether the settings let a press of `def` wait at all.
+fn queues(
+    script: &UiScript,
+    ladder: &crate::spell::CastLadder,
+    def: &benilla_formats::SpellDisplay,
+    press: &Press,
+    now: f64,
+) -> bool {
+    let lua = script.lua();
+    let on = |name| api::cvar(lua, name) != 0.0;
+    if press.lane == Lane::OnSwing {
+        return on("NP_QueueOnSwingSpells")
+            && lua
+                .app_data_ref::<State>()
+                .is_none_or(|state| now >= state.on_swing_after);
+    }
+    let channels = def.attributes_ex & CHANNELED != 0;
+    if (channels && !on("NP_QueueChannelingSpells"))
+        || (press.ground && !on("NP_QueueTargetingSpells"))
     {
-        return (!channel_holds(script, remaining)
-            && !spammed(script, cast, id, lane, on_self, target, now))
-        .then_some(call);
+        return false;
     }
-    let cooldown_window = if cooldown_info.duration_ms > def.start_recovery_ms {
-        api::cvar(script.lua(), "NP_CooldownQueueWindowMs")
+    if cast_ms(press.me, ladder, def) > 0.0 {
+        on("NP_QueueCastTimeSpells")
     } else {
-        window
-    };
-    if policy != QueuePolicy::Force
-        && ((lane != Lane::OnSwing && remaining > window && !ends_early)
-            || f64::from(cooldown) > cooldown_window
-            || (cooldown > 0
-                && cooldown_info.duration_ms > def.start_recovery_ms
-                && api::cvar(script.lua(), "NP_QueueSpellsOnCooldown") == 0.0))
-    {
-        return Some(call);
+        (channels && !press.ground) || on("NP_QueueInstantSpells")
     }
-    // A queued ground cast quickcasts even when ordinary quickcasting is disabled. Sky has no
-    // location to retain, so it stays on the ordinary targeting path rather than inventing one.
-    if ground && target.is_none() && point.is_none() {
-        return Some(call);
-    }
-    let selection = if on_self || ground {
-        None
-    } else {
-        cast.targeting.selection.guid
-    };
-    let call = if ground && target.is_none() {
-        ScriptCall::PfuiClick(ClickAction::GroundSpell {
-            spell_id: id,
-            point: point.expect("ground hit checked"),
-        })
-    } else if let Some(target) = target {
-        ScriptCall::PfuiClick(ClickAction::Spell {
-            spell_id: id,
-            target: Some(target),
-        })
-    } else {
-        // The queue releases it itself, as Nampower's own code does, outside the verb's gate.
-        ScriptCall::CastSpell {
-            spell_id: id,
-            on_self,
-            may_cast: true,
-        }
-    };
+}
+
+/// Whether what still runs holds back a press that is not queued: the cast, a channel no press may
+/// interrupt, the time after a spell off the GCD, or the GCD.
+fn held_back(script: &UiScript, ladder: &crate::spell::CastLadder, lane: Lane, now: f64) -> bool {
+    let channel = channel_left(script, now);
+    lane != Lane::OnSwing
+        && ((channel > 0.0 && channel_holds(script, channel))
+            || cast_left(script, ladder, now) > 0.0
+            || script
+                .lua()
+                .app_data_ref::<State>()
+                .is_some_and(|state| now < state.non_gcd_after)
+            || (lane == Lane::Normal && ladder.cooldowns.pfui_gcd_remaining_ms(133) > 0.0))
+}
+
+/// What the player's channel has left, in ms.
+fn channel_left(script: &UiScript, now: f64) -> f64 {
+    benilla_ui::script::pfui_host::casts::player_cast(script.lua())
+        .filter(|c| c.channel)
+        .map_or(0.0, |c| (c.end_ms - now * 1000.0).max(0.0))
+}
+
+/// What the player's cast has left, in ms: the cast bar's time, or, for one the server has not
+/// started, its cast time from the send, where Nampower takes it.
+fn cast_left(script: &UiScript, ladder: &crate::spell::CastLadder, now: f64) -> f64 {
+    let lua = script.lua();
+    let bar = benilla_ui::script::pfui_host::casts::player_cast(lua)
+        .filter(|c| !c.channel)
+        .map_or(0.0, |c| c.end_ms - now * 1000.0);
+    let sent = ladder.pending.current().and_then(|spell| {
+        let state = lua.app_data_ref::<State>()?;
+        let sent = state.casts.get(&spell).filter(|sent| sent.waiting)?;
+        Some(sent.cast_ms - (now - sent.at) * 1000.0)
+    });
+    bar.max(sent.unwrap_or(0.0)).max(0.0)
+}
+
+/// Queue `call` in its lane and report it. Nampower's pushes: a replaced entry fires no POPPED; a
+/// non-GCD spell already queued only takes the new target and fires nothing (`findSpellId`); a
+/// matching category is replaced in place; a full queue drops its oldest entry
+/// (`CastQueue::push`).
+fn push(
+    script: &UiScript,
+    def: &benilla_formats::SpellDisplay,
+    press: &Press,
+    call: ScriptCall,
+    item: Option<ItemKey>,
+    wait: Wait,
+) {
     let replace_category = api::cvar(script.lua(), "NP_ReplaceMatchingNonGcdCategory") != 0.0;
     let queued = Queued {
         call,
-        spell: id,
-        selection,
+        spell: press.spell,
+        item,
         ready_after: None,
-        expires: if policy == QueuePolicy::Force || lane == Lane::OnSwing {
-            f64::INFINITY
-        } else {
-            now + remaining.max(f64::from(cooldown)).max(window) / 1000.0 + 3.0
-        },
-        lane,
+        expires: wait.expires,
+        gcd_only: wait.gcd_only,
+        lane: press.lane,
         category: def.start_recovery_category,
-        ground,
+        ground: press.ground,
         retry: None,
     };
-    // Nampower's pushes: a replaced entry fires no POPPED; a non-GCD spell already queued only
-    // takes the new target and fires nothing (`findSpellId`); a matching category is replaced in
-    // place; a full queue drops its oldest entry (`CastQueue::push`).
     {
         let mut state = script.lua().app_data_mut::<State>().expect("queue");
-        if lane == Lane::Normal {
+        if press.lane == Lane::Normal {
             state.queued = Some(queued);
-        } else if lane == Lane::OnSwing {
+        } else if press.lane == Lane::OnSwing {
             state.on_swing = Some(queued);
-        } else if let Some(old) = state.non_gcd.iter_mut().find(|old| old.spell == id) {
+        } else if let Some(old) = state
+            .non_gcd
+            .iter_mut()
+            .find(|old| old.spell == press.spell)
+        {
             old.call = queued.call;
-            old.selection = queued.selection;
-            return None;
+            return;
         } else if let Some(old) = state
             .non_gcd
             .iter_mut()
@@ -595,8 +864,7 @@ pub(crate) fn intercept(
             state.non_gcd.push_back(queued);
         }
     }
-    event(script, lane.pushed(), id);
-    None
+    event(script, press.lane.pushed(), press.spell);
 }
 
 /// Whether the running channel, `remaining` ms from its end, holds back a press that is not
@@ -614,48 +882,48 @@ fn channel_holds(script: &UiScript, remaining: f64) -> bool {
 /// just succeeded on.
 fn spammed(
     script: &UiScript,
-    cast: &crate::spell::ScriptCast,
-    spell: u32,
-    lane: Lane,
-    on_self: bool,
-    target: Option<u64>,
+    ladder: &crate::spell::CastLadder,
+    def: &benilla_formats::SpellDisplay,
+    press: &Press,
     now: f64,
 ) -> bool {
     /// `SPELL_ATTR_DISABLED_WHILE_ACTIVE`.
     const DISABLED_WHILE_ACTIVE: u32 = 0x0200_0000;
     let lua = script.lua();
-    let Some(def) = cast
-        .ladder
-        .spells
-        .as_ref()
-        .and_then(|s| s.catalog.get(spell))
-    else {
-        return false;
-    };
-    if lane == Lane::OnSwing
-        || (cast_ms(cast, spell) > 0.0 && def.attributes & DISABLED_WHILE_ACTIVE == 0)
+    if press.lane == Lane::OnSwing
+        || (def.attributes & DISABLED_WHILE_ACTIVE == 0 && cast_ms(press.me, ladder, def) > 0.0)
         || api::cvar(lua, "NP_SpamProtectionEnabled") == 0.0
     {
         return false;
     }
-    let guid = target.unwrap_or(if on_self { api::player(lua) } else { 0 });
+    let guid = press
+        .target
+        .unwrap_or(if press.on_self { api::player(lua) } else { 0 });
     lua.app_data_ref::<State>().is_some_and(|state| {
-        state.casts.get(&spell).is_some_and(|sent| {
+        state.casts.get(&press.spell).is_some_and(|sent| {
             now - sent.at < SPAM_WINDOW && (sent.waiting || (sent.succeeded && sent.target == guid))
         })
     })
 }
 
-/// The player's cast time of `spell`, in ms.
-fn cast_ms(cast: &crate::spell::ScriptCast, spell: u32) -> f64 {
-    cast.ladder
-        .spells
-        .as_ref()
-        .and_then(|s| {
-            let def = s.catalog.get(spell)?;
-            s.cast_times.get(def.casting_time_index)
-        })
-        .map_or(0.0, |t| f64::from(t.base_ms.max(0)))
+/// The player's cast time of `def`, in ms, talents and haste applied (`GetCastTime 0x6e3340`).
+fn cast_ms(
+    me: Option<&crate::net::ObjectStore>,
+    ladder: &crate::spell::CastLadder,
+    def: &benilla_formats::SpellDisplay,
+) -> f64 {
+    let Some(spells) = ladder.spells.as_deref() else {
+        return 0.0;
+    };
+    let level = crate::spell::SpellLevel::Player {
+        me,
+        skills: crate::spell::PlayerSkills {
+            lines: ladder.skill_lines.as_deref().map(|s| &s.catalog),
+            spells: Some(&spells.catalog),
+            items: Some(&ladder.items),
+        },
+    };
+    f64::from(spells.cast_time_ms(def, me.map(|store| &store.0), level, &ladder.spell_mods))
 }
 
 /// Keep a send for [`spammed`] and settle the time the next queued cast waits.
@@ -664,7 +932,14 @@ fn record(script: &UiScript, a: &Attempt, cast: &crate::spell::ScriptCast) {
     let now = api::now(lua);
     let min = api::cvar(lua, "NP_MinBufferTimeMs");
     let optimize = api::cvar(lua, "NP_OptimizeBufferUsingPacketTimings") != 0.0;
-    let cast_ms = cast_ms(cast, a.spell);
+    let cast_ms = cast
+        .ladder
+        .spells
+        .as_ref()
+        .and_then(|s| s.catalog.get(a.spell))
+        .map_or(0.0, |def| {
+            cast_ms(cast.targeting.self_store.iter().next(), &cast.ladder, def)
+        });
     if let Some(mut state) = lua.app_data_mut::<State>() {
         state
             .casts
@@ -826,14 +1101,15 @@ fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptC
                 .spells
                 .as_ref()
                 .and_then(|s| s.catalog.get(q.spell));
+            let cooldowns = &cast.ladder.cooldowns;
+            let cooled = if q.gcd_only {
+                chosen != Lane::Normal || cooldowns.pfui_gcd_remaining_ms(133) == 0.0
+            } else {
+                cooldowns.info(q.spell, 0, def, Instant::now()).remaining_ms == 0
+            };
             let ready = (chosen != Lane::OnSwing || cast.ladder.queued_melee.current().is_none())
-                && !cast.ladder.pending.current().is_some()
-                && cast
-                    .ladder
-                    .cooldowns
-                    .info(q.spell, 0, def, Instant::now())
-                    .remaining_ms
-                    == 0
+                && cast.ladder.pending.current().is_none()
+                && cooled
                 && !casting;
             if !ready {
                 q.ready_after = None;
@@ -872,44 +1148,12 @@ fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptC
         return Vec::new();
     }
     // Release once through the validator; only an observed transient server rejection may retry.
-    let call = ScriptCall::PfuiClick(ClickAction::Cast {
-        call: Box::new(queued.call.clone()),
+    vec![ScriptCall::PfuiClick(ClickAction::Cast {
+        call: Box::new(queued.call),
         policy: QueuePolicy::Release {
             retry: queued.retry,
             generation,
         },
-    });
-    if matches!(
-        queued.call,
-        ScriptCall::PfuiClick(ClickAction::Spell {
-            target: Some(_),
-            ..
-        }) | ScriptCall::PfuiClick(ClickAction::GroundSpell { .. })
-            | ScriptCall::CastSpell { on_self: true, .. }
-    ) {
-        return vec![call];
-    }
-    if queued
-        .selection
-        .is_some_and(|guid| cast.targeting.pfui_context(guid).is_none())
-    {
-        return Vec::new();
-    }
-    // Pressed with nothing selected, a cast whose target word is empty reads no selection, and
-    // with nothing selected now there is none to put back: either is released as it is. Clearing
-    // the target around it would end the attack on a target taken since the press.
-    let reads_no_target = cast
-        .ladder
-        .spells
-        .as_ref()
-        .and_then(|s| s.catalog.get(queued.spell))
-        .is_some_and(|def| crate::spell::cast_target::cast_target_mask(def) == 0);
-    if queued.selection.is_none() && (reads_no_target || cast.targeting.selection.guid.is_none()) {
-        return vec![call];
-    }
-    vec![ScriptCall::PfuiClick(ClickAction::RestoreSelectionCast {
-        call: Box::new(call),
-        selection: queued.selection,
     })]
 }
 
@@ -919,10 +1163,52 @@ pub(crate) struct Attempt {
     kind: i64,
     failures: usize,
     pending: Option<u32>,
+    item_sends: u32,
     strike: Option<u32>,
     call: ScriptCall,
     on_self: bool,
+    item: Option<ItemKey>,
     policy: QueuePolicy,
+}
+
+impl Attempt {
+    fn new(
+        script: &UiScript,
+        ladder: &crate::spell::CastLadder,
+        spell: u32,
+        call: ScriptCall,
+    ) -> Self {
+        let def = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell));
+        // Nampower's `CastType`.
+        let kind = def.map_or(0, |d| {
+            let off_gcd = lane(spell, d) == Lane::NonGcd;
+            if d.on_next_swing() {
+                2
+            } else if ground(d) {
+                4 + i64::from(off_gcd)
+            } else if d.attributes_ex & CHANNELED != 0 {
+                3
+            } else {
+                i64::from(off_gcd)
+            }
+        });
+        Self {
+            spell,
+            target: 0,
+            kind,
+            failures: ladder.reports.pfui_refusals(spell),
+            pending: ladder.pending.current(),
+            item_sends: ladder.pending.item_sends(),
+            strike: ladder.queued_melee.current(),
+            call,
+            on_self: false,
+            item: None,
+            policy: script
+                .lua()
+                .app_data_ref::<State>()
+                .map_or(QueuePolicy::Automatic, |state| state.policy),
+        }
+    }
 }
 
 pub(crate) fn before(
@@ -934,30 +1220,7 @@ pub(crate) fn before(
         return None;
     }
     let (spell, on_self, target) = spell(script, call)?;
-    let def = cast
-        .ladder
-        .spells
-        .as_ref()
-        .and_then(|s| s.catalog.get(spell));
-    let kind = def.map_or(0, |d| {
-        if d.on_next_swing() {
-            2
-        } else if crate::spell::cast_target::cast_target_mask(d) & 0x60 != 0 {
-            if lane(spell, d) == Lane::NonGcd {
-                5
-            } else {
-                4
-            }
-        } else if d.attributes_ex & 0x44 != 0 {
-            3
-        } else if lane(spell, d) == Lane::NonGcd {
-            1
-        } else {
-            0
-        }
-    });
     Some(Attempt {
-        spell,
         target: target.unwrap_or_else(|| {
             if on_self {
                 api::player(script.lua())
@@ -965,48 +1228,39 @@ pub(crate) fn before(
                 cast.targeting.selection.guid.unwrap_or(0)
             }
         }),
-        kind,
-        failures: cast.ladder.reports.pfui_refusals(spell).0,
-        pending: cast.ladder.pending.current(),
-        strike: cast.ladder.queued_melee.current(),
-        call: call.clone(),
         on_self,
-        policy: script
-            .lua()
-            .app_data_ref::<State>()
-            .map_or(QueuePolicy::Automatic, |state| state.policy),
+        ..Attempt::new(script, &cast.ladder, spell, call.clone())
     })
 }
 
-pub(crate) fn after(script: &UiScript, attempt: Option<Attempt>, cast: &crate::spell::ScriptCast) {
-    let Some(a) = attempt else { return };
-    let (refusals, reason) = cast.ladder.reports.pfui_refusals(a.spell);
-    if let Some(reason) = reason.filter(|_| refusals > a.failures) {
-        api::fire(
-            script.lua(),
-            None,
-            "SPELL_FAILED_SELF",
-            vec![
-                V::Int(i64::from(a.spell)),
-                V::Int(i64::from(reason)),
-                V::Int(0),
-            ],
-        );
-        api::fire(
-            script.lua(),
-            None,
-            "SPELL_CAST_EVENT",
-            vec![
-                V::Int(0),
-                V::Int(i64::from(a.spell)),
-                V::Int(a.kind),
-                V::Str(format!("0x{:016X}", a.target)),
-                V::Int(0),
-            ],
-        );
-        return;
+/// What the attempt came to: one that went out is recorded and signalled here, a refused one's
+/// `SPELL_CAST_EVENT` is handed back, to be signalled behind the refusal's own events.
+pub(crate) fn after(
+    script: &UiScript,
+    attempt: Option<Attempt>,
+    cast: &crate::spell::ScriptCast,
+) -> Option<crate::ui_cast::Ready> {
+    let item = script
+        .lua()
+        .app_data_mut::<State>()
+        .and_then(|mut state| state.item_attempt.take());
+    let a = attempt.or(item)?;
+    let item = V::Int(i64::from(a.item.map_or(0, |item| item.entry)));
+    let outcome = |sent: i64| {
+        vec![
+            V::Int(sent),
+            V::Int(i64::from(a.spell)),
+            V::Int(a.kind),
+            V::Str(format!("0x{:016X}", a.target)),
+            item.clone(),
+        ]
+    };
+    if cast.ladder.reports.pfui_refusals(a.spell) > a.failures {
+        return Some(crate::ui_cast::Ready::Event("SPELL_CAST_EVENT", outcome(0)));
     }
+    // A potion never enters the slot.
     if (cast.ladder.pending.current() == Some(a.spell) && a.pending != Some(a.spell))
+        || (a.item.is_some() && cast.ladder.pending.item_sends() != a.item_sends)
         || (a.kind == 2
             && cast.ladder.queued_melee.current() == Some(a.spell)
             && a.strike != Some(a.spell))
@@ -1027,20 +1281,13 @@ pub(crate) fn after(script: &UiScript, attempt: Option<Attempt>, cast: &crate::s
                 state.on_swing_after = after;
             }
         }
-        api::fire(
-            script.lua(),
-            None,
-            "SPELL_CAST_EVENT",
-            vec![
-                V::Int(1),
-                V::Int(i64::from(a.spell)),
-                V::Int(a.kind),
-                V::Str(format!("0x{:016X}", a.target)),
-                V::Int(0),
-            ],
-        );
+        api::fire(script.lua(), None, "SPELL_CAST_EVENT", outcome(1));
     }
+    None
 }
+
+/// `AttributesEx`: a channeled spell.
+const CHANNELED: u32 = 0x44;
 
 fn retryable(def: &benilla_formats::SpellDisplay) -> bool {
     !def.ranged_attack()

@@ -307,7 +307,8 @@ fn a_non_gcd_spell_waiting_out_its_cooldown_does_not_hold_up_the_normal_queue() 
     casting(&app, Some(300.0));
     run(
         &mut app,
-        "QueueSpellByName('Spell5001');QueueSpellByName('Heal2050')",
+        "SetCVar('NP_QueueSpellsOnCooldown',1);SetCVar('NP_CooldownQueueWindowMs',40000);\
+         QueueSpellByName('Spell5001');QueueSpellByName('Heal2050')",
     );
     assert!(cast_packets(&rx).is_empty());
     casting(&app, None);
@@ -319,6 +320,45 @@ fn a_non_gcd_spell_waiting_out_its_cooldown_does_not_hold_up_the_normal_queue() 
         1,
         "the non-GCD spell still waits"
     );
+}
+
+/// A spell on its own cooldown pressed in a cast's window waits for the cast alone, and the cast
+/// then refuses it with its line.
+#[test]
+fn a_spell_on_cooldown_is_refused_once_the_cast_is_over() {
+    let (mut app, rx) = fixture();
+    let on_cooldown = benilla_formats::SpellDisplay {
+        recovery_ms: 30_000,
+        ..Default::default()
+    };
+    app.world_mut()
+        .resource_mut::<crate::spell::Cooldowns>()
+        .start_spell(HEAL, &on_cooldown, 0, Instant::now(), None);
+    casting(&app, Some(300.0));
+    run(
+        &mut app,
+        "refused=0;listener:RegisterEvent('SPELL_FAILED_SELF');\
+         listener:HookScript('OnEvent',function()\
+            if event=='SPELL_FAILED_SELF' then refused=refused+1 end end);\
+         CastSpellByName('Heal2050')",
+    );
+    let refused = |app: &App, n: u32| {
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(&format!("assert(refused=={n},refused)"))
+            .unwrap();
+    };
+    refused(&app, 0);
+    casting(&app, None);
+    // Past `NP_MinBufferTimeMs`, which counts from the first frame it could go out.
+    for _ in 0..3 {
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .tick(0.1);
+        run(&mut app, "");
+    }
+    refused(&app, 1);
+    assert!(cast_packets(&rx).is_empty());
 }
 
 /// A queued cast pressed with nothing selected, whose target word is empty, leaves a target
@@ -641,6 +681,83 @@ fn an_instant_the_server_still_owes_an_answer_is_not_sent_again() {
         advance(&mut app, 600.0);
         run(&mut app, "CastSpellByNameNoQueue('Heal2050')");
         assert_eq!(cast_packets(&rx), [HEAL], "half a second on it goes again");
+    }
+}
+
+/// A press the GCD or a cast still holds, and no queue takes, sends nothing and says nothing: no
+/// refusal for the red line, no `SPELL_CAST_EVENT`.
+#[test]
+fn a_press_held_by_the_gcd_or_a_cast_is_dropped_in_silence() {
+    for (settings, press) in [
+        ("", "CastSpellByName('Heal2050')"),
+        ("", "CastSpellByNameNoQueue('Heal2050')"),
+        (
+            "SetCVar('NP_SpellQueueWindowMs',5000);SetCVar('NP_QueueInstantSpells',0)",
+            "CastSpellByName('Heal2050')",
+        ),
+    ] {
+        for bar in [false, true] {
+            let (mut app, rx) = fixture();
+            run(
+                &mut app,
+                &format!("SetCVar('NP_SpamProtectionEnabled',0);{settings}"),
+            );
+            if bar {
+                casting(&app, Some(3000.0));
+            } else {
+                run(&mut app, "CastSpellByName('Heal2052')");
+                assert_eq!(cast_packets(&rx), [OTHER], "the GCD runs");
+                app.insert_resource(crate::spell::PendingCast::default());
+            }
+            run(
+                &mut app,
+                &format!(
+                    "listener:RegisterEvent('SPELL_CAST_EVENT');\
+                     listener:RegisterEvent('SPELL_FAILED_SELF');{press};{press}"
+                ),
+            );
+            assert!(cast_packets(&rx).is_empty(), "{settings} {press} {bar}");
+            let refusals = app
+                .world()
+                .resource::<crate::ui_cast::CastReports>()
+                .pfui_refusals(HEAL);
+            assert_eq!(refusals, 0, "{settings} {press} {bar}");
+            app.world()
+                .non_send_resource::<UiScript>()
+                .run("assert(#rows==0)")
+                .unwrap();
+        }
+    }
+}
+
+/// A cast sent and not started yet is timed from its send, so a second press right after a long
+/// cast's first is outside the window.
+#[test]
+fn a_sent_cast_holds_the_window_by_its_own_cast_time() {
+    for (cast_ms, queued) in [(3000.0, false), (300.0, true)] {
+        let (mut app, rx) = fixture();
+        run(&mut app, "CastSpellByName('Heal2052')");
+        assert_eq!(cast_packets(&rx), [OTHER]);
+        app.insert_resource(crate::spell::Cooldowns::default());
+        let script = app.world().non_send_resource::<UiScript>();
+        script
+            .lua()
+            .app_data_mut::<State>()
+            .unwrap()
+            .casts
+            .get_mut(&OTHER)
+            .unwrap()
+            .cast_ms = cast_ms;
+        run(&mut app, "CastSpellByName('Heal2050')");
+        assert!(cast_packets(&rx).is_empty());
+        let script = app.world().non_send_resource::<UiScript>();
+        let waits = script
+            .lua()
+            .app_data_ref::<State>()
+            .unwrap()
+            .queued
+            .is_some();
+        assert_eq!(waits, queued, "{cast_ms}");
     }
 }
 

@@ -52,6 +52,9 @@ pub(crate) struct PendingCast {
     fills: u32,
     /// How many pushes have put a spell into the slot ([`Self::pushes`]).
     pushes: u32,
+    /// How many item uses have gone out ([`Self::item_sends`]).
+    #[cfg(feature = "pfui")]
+    item_sends: u32,
 }
 
 struct PendingCastState {
@@ -94,6 +97,19 @@ impl PendingCast {
     #[cfg(feature = "pfui")]
     pub(crate) fn pushes(&self) -> u32 {
         self.pushes
+    }
+
+    /// How many item uses have gone out: most never enter the slot, so nothing else tells the
+    /// extension's queue that one did.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn item_sends(&self) -> u32 {
+        self.item_sends
+    }
+
+    /// An item's use has gone out.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn item_sent(&mut self) {
+        self.item_sends = self.item_sends.wrapping_add(1);
     }
 
     /// [`Self::push_cast`] with no item object. `_sent` is the press time its callers stamp,

@@ -296,6 +296,9 @@ fn feed(
                         .and_then(|s| s.catalog.get(spell_id))
                         .zip(cooldowns.as_ref())
                         .map_or(0, |(def, c)| {
+                            if let Some(item) = super::spell_queue::sent_item(&script, spell_id) {
+                                return item.cooldown_ms(c, spell_id, def);
+                            }
                             let info = c.info(
                                 spell_id,
                                 0,

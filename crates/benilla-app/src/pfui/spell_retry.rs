@@ -2,11 +2,11 @@
 //!
 //! Follows Nampower's `spellevents.cpp` (`Spell_C_SpellFailedHook`): a cast the server answers
 //! `SPELL_FAILED_NOT_READY`, `ITEM_NOT_READY` or `SPELL_IN_PROGRESS` within 500 ms of its send
-//! is sent again, at most three times. A spell still cooling down is never retried (with cooldown
-//! queueing on and the cooldown inside its window it waits in its lane instead), and a non-GCD
-//! spell not when a cast of it succeeded within the last second. Nampower's "GCD active, not
-//! retrying" branch reads `gcdEndMs` after `ResetCastFlags` zeroed it, so it never holds a retry;
-//! none is built.
+//! is sent again, at most three times. A spell or an item still cooling down is never retried
+//! (with cooldown queueing on, a spell whose cooldown is inside its window waits in its lane
+//! instead), and a non-GCD spell not when a cast of it succeeded within the last second.
+//! Nampower's "GCD active, not retrying" branch reads `gcdEndMs` after `ResetCastFlags` zeroed it,
+//! so it never holds a retry; none is built.
 
 use super::*;
 use crate::spell::cast_target::{resolve_cast_target, CastCandidates, CastWireTarget};
@@ -31,10 +31,13 @@ fn now_ms(script: &UiScript) -> u64 {
 
 /// Snapshot the bound wire target after the normal attack-pick continuation has finished.
 fn bound_call(a: &Attempt, cast: &crate::spell::ScriptCast) -> Option<ScriptCall> {
-    if matches!(
-        a.call,
-        ScriptCall::PfuiClick(ClickAction::GroundSpell { .. })
-    ) {
+    // An item's use names its item and its target already.
+    if a.item.is_some()
+        || matches!(
+            a.call,
+            ScriptCall::PfuiClick(ClickAction::GroundSpell { .. })
+        )
+    {
         return Some(a.call.clone());
     }
     let ctx = match &a.call {
@@ -134,9 +137,10 @@ pub(super) fn remember(script: &UiScript, a: &Attempt, cast: &crate::spell::Scri
             queued: Queued {
                 call,
                 spell: a.spell,
-                selection: None,
+                item: a.item,
                 ready_after: None,
                 expires: budget.1 as f64 / 1000.0,
+                gcd_only: a.item.is_some(),
                 lane: lane(a.spell, def),
                 category: def.start_recovery_category,
                 ground: crate::spell::cast_target::cast_target_mask(def) & 0x60 != 0,
@@ -181,8 +185,14 @@ pub(crate) fn accept(script: &UiScript, spell: u32) {
     }
 }
 
+/// The item our unanswered send of `spell` used.
+pub(crate) fn sent_item(script: &UiScript, spell: u32) -> Option<ItemKey> {
+    let state = script.lua().app_data_ref::<State>()?;
+    state.sent.get(&spell)?.queued.item
+}
+
 /// The server refused our cast of `spell` with `reason`; `cooldown_ms` is the spell's own
-/// cooldown left, the GCD aside.
+/// cooldown left, or its item's ([`sent_item`]), the GCD aside.
 /// Deviation: Nampower's `GetRemainingCooldownForSpell` means to leave the GCD out but compares
 /// the millisecond duration with 1.5, so the GCD counts there and a GCD spell refused "not ready"
 /// is never retried; the GCD is left out here.
@@ -196,7 +206,9 @@ pub(crate) fn reject(script: &UiScript, spell: u32, reason: u8, cooldown_ms: u32
     else {
         return;
     };
-    if !matches!(reason, ITEM_NOT_READY | NOT_READY | SPELL_IN_PROGRESS) {
+    if !matches!(reason, ITEM_NOT_READY | NOT_READY | SPELL_IN_PROGRESS)
+        || (reason == ITEM_NOT_READY && q.item.is_some() && cooldown_ms > 0)
+    {
         return;
     }
     let now = api::now(lua);

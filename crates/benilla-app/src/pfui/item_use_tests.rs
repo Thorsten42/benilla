@@ -340,3 +340,91 @@ fn a_target_chain_naming_nobody_still_uses_the_item() {
         None
     );
 }
+
+#[cfg(feature = "nampower")]
+mod queue {
+    use super::*;
+    use crate::pfui::test_support::casting;
+
+    const WATCH: &str = "seen={};watch=CreateFrame('Frame');\
+        watch:RegisterEvent('SPELL_CAST_EVENT');\
+        watch:SetScript('OnEvent',function() table.insert(seen,{arg1,arg2,arg5}) end)";
+
+    fn check(app: &App, lua: &str) {
+        let script = app.world().non_send_resource::<UiScript>();
+        script.run(lua).unwrap();
+    }
+
+    /// Nampower's hook stands on the cast function an item's use calls too.
+    #[test]
+    fn an_item_use_waits_out_the_cast_and_keeps_its_target() {
+        for (left, sent) in [(300.0, true), (3000.0, false)] {
+            let (mut app, rx) = fixture(false);
+            run(&mut app, WATCH);
+            casting(&app, Some(left));
+            run(
+                &mut app,
+                "C_Item.UseItemByName(12345,'player');TargetUnit('0x0000000000000004')",
+            );
+            assert!(uses(&rx).is_empty(), "{left}");
+            check(
+                &app,
+                &format!("assert(#rows=={} and #seen==0)", u8::from(sent)),
+            );
+            casting(&app, None);
+            run(&mut app, "");
+            let expected = if sent {
+                vec![(255, 23, 1, UseItemTarget::Unit(3))]
+            } else {
+                vec![]
+            };
+            assert_eq!(uses(&rx), expected, "{left}");
+            if sent {
+                check(
+                    &app,
+                    "assert(rows[1][1]==2 and rows[2][1]==3 and rows[2][2]==2050);\
+                     assert(#seen==1 and seen[1][1]==1 and seen[1][2]==2050 and seen[1][3]==12345)",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_item_use_goes_at_once_and_names_its_item() {
+        let (mut app, rx) = fixture(false);
+        run(&mut app, WATCH);
+        run(&mut app, "C_Item.UseItemByName(12345,'target')");
+        assert_eq!(uses(&rx), vec![(255, 23, 1, UseItemTarget::Unit(4))]);
+        check(&app, "assert(#rows==0 and #seen==1 and seen[1][3]==12345)");
+    }
+
+    #[test]
+    fn a_use_naming_no_unit_names_its_item_too() {
+        for press in ["C_Item.UseItemByName(12345)", "UseContainerItem(0,1)"] {
+            let (mut app, rx) = fixture(false);
+            run(&mut app, WATCH);
+            run(&mut app, press);
+            assert_eq!(uses(&rx).len(), 1, "{press}");
+            check(
+                &app,
+                &format!("assert(#seen==1 and seen[1][3]==12345, [[{press}]]..#seen)"),
+            );
+        }
+    }
+
+    /// The bind question is asked at the press; the queue's release does not ask again.
+    #[test]
+    fn a_confirmed_bind_waits_in_the_queue_and_is_not_asked_twice() {
+        let (mut app, rx) = fixture(true);
+        casting(&app, Some(300.0));
+        run(&mut app, "C_Item.UseItemByName(12345,'player')");
+        assert!(uses(&rx).is_empty());
+        check(&app, "assert(#rows==0)");
+        confirm(&mut app);
+        assert!(uses(&rx).is_empty());
+        check(&app, "assert(#rows==1 and rows[1][1]==2)");
+        casting(&app, None);
+        run(&mut app, "");
+        assert_eq!(uses(&rx).len(), 1);
+    }
+}

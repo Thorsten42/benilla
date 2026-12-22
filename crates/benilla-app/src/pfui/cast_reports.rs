@@ -2,14 +2,13 @@
 //! attempt left before its host signals them.
 
 impl super::CastReports {
-    /// How many refusals of `spell` wait to be signalled, and the newest one's reason.
-    pub(crate) fn pfui_refusals(&self, spell: u32) -> (usize, Option<u8>) {
+    /// How many refusals of `spell` wait to be signalled.
+    pub(crate) fn pfui_refusals(&self, spell: u32) -> usize {
         self.0
             .iter()
-            .filter_map(|(_, report)| match report {
-                super::CastReport::Refused(f) if f.spell_id == spell => Some(f.reason),
-                _ => None,
+            .filter(|(_, report)| {
+                matches!(report, super::CastReport::Refused(f) if f.spell_id == spell)
             })
-            .fold((0, None), |(n, _), reason| (n + 1, Some(reason)))
+            .count()
     }
 }

@@ -29,11 +29,6 @@ pub enum ClickAction {
         call: Box<ScriptCall>,
         policy: QueuePolicy,
     },
-    /// Capture the selection to restore when the released call actually executes.
-    RestoreSelectionCast {
-        call: Box<ScriptCall>,
-        selection: Option<u64>,
-    },
     /// Resolve selection-rooted tokens after preceding macro selection calls have committed.
     TargetSpell {
         spell_id: u32,
