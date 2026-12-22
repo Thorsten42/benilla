@@ -136,7 +136,12 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
     map_names.install(lua).map_err(|e| e.to_string())?;
     taxi.install(lua).map_err(|e| e.to_string())?;
     #[cfg(feature = "nampower")]
-    benilla_pfui::nampower_records::set_files(lua, crate::ui_script::pfui_read, &locale);
+    {
+        benilla_pfui::nampower_records::set_files(lua, crate::ui_script::pfui_read, &locale);
+        if let Some(home) = crate::local_state::home() {
+            benilla_pfui::nampower_files::set_root(lua, home);
+        }
+    }
     icons::prepare(script)?;
     item_sets::install(lua).map_err(|e| e.to_string())?;
     // ClassicAPI registers the completed-quest functions on a Turtle client alone.

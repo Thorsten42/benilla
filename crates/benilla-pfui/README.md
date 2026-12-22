@@ -68,9 +68,10 @@ focus. The extension therefore publishes `CLASSIC_API_VERSION = 11510`, the mini
 for. Deviation: this is the pfUI-used surface, not ClassicAPI's complete API, so another addon
 that tests the version can find a function missing. `BenillaClassicAPICompatibility.emulated`
 identifies the implementation and `fullClassicAPI` stays false. The extension separately implements
-pfUI's Nampower integration and returns `3, 0, 0` from `GetNampowerVersion`, which enables those
+Nampower's addon surface and returns `4, 6, 1` from `GetNampowerVersion`, which enables those
 pfUI modules. `BenillaNampowerCompatibility.emulated` explicitly identifies the implementation;
-`fullNampower` remains false. Installing Windows DLLs does not supply APIs to Benilla.
+`fullNampower` is true: every function, event and setting of Nampower 4.6.1 is there but
+`EncryptPassword` and `EncryptedServerLogin`, which are out on purpose. Installing Windows DLLs does not supply APIs to Benilla.
 
 Benilla's [contribution rules](../../docs/CONTRIBUTING.md) exclude new client-mod APIs and
 extension-only engine hooks. Consequently, compatibility APIs belong in this extension/fork.
@@ -95,7 +96,7 @@ builds against this checkout's benilla revision; upstream provides no stable ext
 | Caster stats | Per-school damage modifiers from the player's descriptor and haste percentages from each visible unit's cast-speed multiplier |
 | Known spells | Aura-effect searches over the complete known-spell set, including hidden talents, rather than only visible spellbook rows |
 | Player states | Descriptor form IDs and mount state, real stealth auras, authorized mount/form cancellation from DBC effects; warrior stances remain active |
-| Nampower integration | Explicit 3.0.0 compatibility identity, packet-backed spell/aura/heal events, raw aura slot and stack edges, event CVars, GUID-directed named casts, forced/no-queue spellbook overloads, GCD/non-GCD/on-swing queues, ground quickcasting, bounded server-rejection retries, prioritized queued scripts and pfUI queue indicator |
+| Nampower integration | Explicit 4.6.1 compatibility identity, every setting, record getters, files in `CustomData` and `Imports`, packet-backed spell/aura/heal events, raw aura slot and stack edges, event CVars, GUID-directed named casts, forced/no-queue spellbook overloads, GCD/non-GCD/on-swing queues, ground quickcasting, bounded server-rejection retries, prioritized queued scripts and pfUI queue indicator |
 | Observed casts | Cast/channel queries over spell packets, remote channels confirmed by live descriptors, stable per-cast identifiers, pushback and modern start/success/stop/failure events |
 | Auras | Seven pfUI-used queries, raw descriptor slots, pagination, fill buffers, polarity/source/crowd-control filters, DBC-backed overflow classification, refresh notifications and authorized player-aura cancellation |
 | Units and clock | Stock, focus, GUID and nameplate query tokens; local-player GUID checks, typed/raw power, NPC subtitles, party/raid membership and realm-local calendar |
@@ -206,8 +207,7 @@ Nampower behavior.
 Nampower compatibility follows the addon-facing contracts in
 [EVENTS.md](https://github.com/brues-code/nampower/blob/2c7f51cd436e9b0ce88271e84ce5a77c19f2c23b/EVENTS.md)
 and [SCRIPTS.md](https://github.com/brues-code/nampower/blob/2c7f51cd436e9b0ce88271e84ce5a77c19f2c23b/SCRIPTS.md).
-The optional extension owns its `NP_` settings in `BenillaPfuiDB`, independently of Benilla's
-stock CVar table. The five pfUI event switches default to zero and pfUI enables them at login.
+Its `NP_` settings are CVars, saved with the others. The five pfUI event switches default to zero and pfUI enables them at login.
 The ordinary spell queue defaults to a 500 ms window and 55 ms buffer, binds the target at
 press time, replaces an earlier queued GCD spell, and re-enters the normal validator at release.
 `QueueSpellByName` forces a request outside the window and retains it through a long cast.
@@ -415,7 +415,7 @@ into the game install.
 | Units and focus | Broader focus/plate aura and descriptor event feeds, further query/verb token integration |
 | Auras | Live verification of ambiguous/custom-spell Turtle overflow and broader aura-change coverage; pre-existing aura ownership is unavailable from the 1.12 descriptor, while observed successful casts provide caster/duration information |
 | Casting and spells | Complete modern cast-event behavior and interruption classification; remote channel timing has no talent/pushback feed; runtime spell queries inherit existing engine validator limits |
-| Remaining Nampower behavior | Item queues, bulk disenchanting and the broader Nampower API remain outside this subset; original-DLL retry timing, non-GCD capacity, terrain cursor timing and manual-click event coverage need comparison; the auto-attack component count is unavailable from the stock decoder; non-GCD/on-swing ordering is covered by command-capture tests, with combat behavior still unverified |
+| Remaining Nampower behavior | Original-DLL retry timing, non-GCD capacity, terrain cursor timing and manual-click event coverage need comparison; the auto-attack component count is unavailable from the stock decoder; non-GCD/on-swing ordering is covered by command-capture tests, with combat behavior still unverified |
 | Items and bags | Remaining instance helpers; broader multi-bag, bank and specialized-bag sorting verification |
 | Equipment sets | Broader character/action-slot conflict verification; failures and bind-confirm behavior |
 | Profile sharing | Live interoperability with the original ClassicAPI client; standard codec fixtures are covered |

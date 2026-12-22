@@ -35,8 +35,8 @@ fn identity_cvars_and_events_are_per_vm_and_settings_survive_reload() {
     script
         .run(
             r#"
-      local a,b,c=GetNampowerVersion();assert(a==3 and b==0 and c==0)
-      assert(BenillaNampowerCompatibility.emulated and not BenillaNampowerCompatibility.fullNampower)
+      local a,b,c=GetNampowerVersion();assert(a==4 and b==6 and c==1)
+      assert(BenillaNampowerCompatibility.emulated and BenillaNampowerCompatibility.fullNampower)
       assert(type(QueueSpellByName)=='function' and type(DisenchantAll)=='function')
       assert(GetCVar('NP_EnableSpellGoEvents')=='0')
       assert(GetCVarDefault('NP_QueueTargetingSpells')=='1')
