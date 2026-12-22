@@ -38,7 +38,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - [benilla-protocol](#benilla-protocol): 29
 - [benilla-srp](#benilla-srp): 2
 - [benilla-ui](#benilla-ui): 135
-- [benilla-world](#benilla-world): 47
+- [benilla-world](#benilla-world): 49
 
 ### benilla-app
 
@@ -920,7 +920,9 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 #### lighting
 
 - The round trip's 8-bit quantization is skipped, because it moves a channel by under 0.5 %. ([`src/lighting/global_light.rs:83`](../crates/benilla-world/src/lighting/global_light.rs#L83))
-- No 8-bit repack (`×255 + 512 >> 14`), because this light lane is float end to end. ([`src/lighting/resolve.rs:165`](../crates/benilla-world/src/lighting/resolve.rs#L165))
+- The reference commits its blend as sampled, because its spheres are applied nearest last (`0x6d2d00`): where two full-strength spheres overlap, the one whose centre is nearer owns the result, and the colours flip within a yard as the order changes. ([`src/lighting/resolve.rs:107`](../crates/benilla-world/src/lighting/resolve.rs#L107))
+- No 8-bit repack (`×255 + 512 >> 14`), because this light lane is float end to end. ([`src/lighting/resolve.rs:228`](../crates/benilla-world/src/lighting/resolve.rs#L228))
+- The area-light blend samples the player's body, because the camera's orbit would otherwise recolour the world at a sphere's border with the player standing still. The reference samples the eye (`0x6d2d00` reads `DNState+0x18`, stamped from the camera eye at `0x482ea0`), which still stands in with no body; the spawn point, until a camera exists. ([`src/lighting/resolve.rs:277`](../crates/benilla-world/src/lighting/resolve.rs#L277))
 
 #### liquid
 
