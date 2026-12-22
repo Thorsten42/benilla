@@ -38,7 +38,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - [benilla-protocol](#benilla-protocol): 29
 - [benilla-srp](#benilla-srp): 2
 - [benilla-ui](#benilla-ui): 135
-- [benilla-world](#benilla-world): 47
+- [benilla-world](#benilla-world): 49
 
 ### benilla-app
 
@@ -928,7 +928,9 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 #### lighting
 
 - The round trip's 8-bit quantization is skipped, because it moves a channel by under 0.5 %. ([`src/lighting/global_light.rs:83`](../crates/benilla-world/src/lighting/global_light.rs#L83))
-- No 8-bit repack (`×255 + 512 >> 14`), because this light lane is float end to end. ([`src/lighting/resolve.rs:172`](../crates/benilla-world/src/lighting/resolve.rs#L172))
+- The reference commits its blend as sampled, because its spheres are applied nearest last (`0x6d2d00`): where two full-strength spheres overlap, the one whose centre is nearer owns the result, and the colours flip within a yard as the order changes. ([`src/lighting/resolve.rs:114`](../crates/benilla-world/src/lighting/resolve.rs#L114))
+- No 8-bit repack (`×255 + 512 >> 14`), because this light lane is float end to end. ([`src/lighting/resolve.rs:235`](../crates/benilla-world/src/lighting/resolve.rs#L235))
+- The area-light blend samples the player's body, because the camera's orbit would otherwise recolour the world at a sphere's border with the player standing still. The reference samples the eye (`0x6d2d00` reads `DNState+0x18`, stamped from the camera eye at `0x482ea0`), which still stands in with no body; the spawn point, until a camera exists. ([`src/lighting/resolve.rs:284`](../crates/benilla-world/src/lighting/resolve.rs#L284))
 
 #### liquid
 
@@ -955,9 +957,9 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 
 #### terrain_stream
 
-- The debug free-fly eye holds nothing because it is benilla's own tool with no reference counterpart, and a stall there only slows the developer. ([`src/terrain_stream.rs:599`](../crates/benilla-world/src/terrain_stream.rs#L599))
-- A tile is released only one chunk past the outer window (`StreamWindow::keeps`), where the reference releases by window membership (`0x6984f0`), because our reload is a re-decode and re-spawn, not a cheap async read. ([`src/terrain_stream.rs:962`](../crates/benilla-world/src/terrain_stream.rs#L962))
-- A read still loading after `INNER_WAIT_CAP` is given up on with a warning, once per request, and its tile then streams on unwaited like the outer ring, where the reference waits for ever, because that way a hung read costs one capped stall, not one every frame. ([`src/terrain_stream.rs:1057`](../crates/benilla-world/src/terrain_stream.rs#L1057))
+- The debug free-fly eye holds nothing because it is benilla's own tool with no reference counterpart, and a stall there only slows the developer. ([`src/terrain_stream.rs:602`](../crates/benilla-world/src/terrain_stream.rs#L602))
+- A tile is released only one chunk past the outer window (`StreamWindow::keeps`), where the reference releases by window membership (`0x6984f0`), because our reload is a re-decode and re-spawn, not a cheap async read. ([`src/terrain_stream.rs:965`](../crates/benilla-world/src/terrain_stream.rs#L965))
+- A read still loading after `INNER_WAIT_CAP` is given up on with a warning, once per request, and its tile then streams on unwaited like the outer ring, where the reference waits for ever, because that way a hung read costs one capped stall, not one every frame. ([`src/terrain_stream.rs:1060`](../crates/benilla-world/src/terrain_stream.rs#L1060))
 - A model whose file failed to load counts as ready with nothing to collide, and an authored tile whose ADT failed to load counts as resident, where the reference never runs on without them: its WMO root and ADT opens go through `CMap::SafeOpen` (`0x6c38b5`, `0x6c1e85`), which retries ten times and then ends the process (`0x694130`, `0x64d0e0` at `0x694162`); its M2 open's failure is not traced. It differs because a client must not exit over one bad file. ([`src/terrain_stream/residency.rs:10`](../crates/benilla-world/src/terrain_stream/residency.rs#L10))
 - Tagged per submesh, where the reference tests the whole object, because a placement has no root entity to carry the bound. The anim-host root is skipped: with no geometry it has no `Aabb`, and would only pad the counts. ([`src/terrain_stream/spawn/mod.rs:239`](../crates/benilla-world/src/terrain_stream/spawn/mod.rs#L239))
 - The box, where the reference tests its circumsphere (`0x683700` → `0x682ef0` → `0x686b80` on the `[rec+0x5c]` centre and `[rec+0x68]` radius × scale), because Bevy culls by box and the box is tighter. ([`src/terrain_stream/spawn/mod.rs:904`](../crates/benilla-world/src/terrain_stream/spawn/mod.rs#L904))
