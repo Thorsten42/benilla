@@ -28,6 +28,8 @@ pub mod movement_file;
 #[cfg(feature = "nampower")]
 pub mod nampower;
 #[cfg(feature = "nampower")]
+pub mod nampower_files;
+#[cfg(feature = "nampower")]
 pub mod nampower_items;
 #[cfg(feature = "nampower")]
 pub mod nampower_player;
@@ -138,6 +140,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "GetUnitField",
         "GetPlayerGuid",
         "GetNampowerVersion",
+        "CustomFileExists",
+        "ExecuteCustomLuaFile",
+        "ExportFile",
+        "ImportFile",
+        "ReadCustomFile",
+        "StartItemExport",
+        "WriteCustomFile",
         "GetItemIconTexture",
         "GetItemLevel",
         "FindPlayerItemSlot",
@@ -1265,6 +1274,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         nampower::install(lua)?;
         nampower_records::install(lua)?;
         nampower_items::install(lua)?;
+        nampower_files::install(lua)?;
         nampower_player::install(lua)?;
     }
     lua.set_named_registry_value("benilla.pfui.addon_privates", lua.create_table()?)?;

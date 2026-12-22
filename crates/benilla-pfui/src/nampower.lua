@@ -49,7 +49,7 @@ local function int(value)
   return n < 0 and -floor(-n) or floor(n)
 end
 
-function GetNampowerVersion() return 3, 0, 0 end
+function GetNampowerVersion() return 4, 6, 1 end
 -- Every by-name cast runs through the engine's CastSpellByName, whose usage error Nampower adds.
 local function named(name, target, policy)
   if type(name) ~= "string" and type(name) ~= "number" then
@@ -95,9 +95,9 @@ function SetRaidTarget(unit, index)
   return originalSetRaidTarget(unit, index)
 end
 BenillaNampowerCompatibility = {
-  implementation = "Benilla", apiVersion = "3.0.0", emulated = true,
+  implementation = "Benilla", apiVersion = "4.6.1", emulated = true,
   spellEvents = true, auraEvents = true, healEvents = true, spellQueue = true,
-  fullNampower = false,
+  fullNampower = true,
 }
 function GetCastInfo() return bridge.castInfo() end
 function GetWowTimeMs() return math.floor(GetTime() * 1000) end

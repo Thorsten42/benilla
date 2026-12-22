@@ -4969,7 +4969,7 @@ fn opt_in_is_per_vm_and_does_not_advertise_classicapi_parity() {
     // Nampower's surface is its own feature on top.
     #[cfg(feature = "nampower")]
     script
-        .run("assert(GetNampowerVersion() == 3 and BenillaNampowerCompatibility.emulated)")
+        .run("assert(GetNampowerVersion() == 4 and BenillaNampowerCompatibility.emulated)")
         .unwrap();
     #[cfg(not(feature = "nampower"))]
     script
