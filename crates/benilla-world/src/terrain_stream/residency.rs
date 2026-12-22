@@ -512,6 +512,7 @@ mod tests {
             owner: (0, 0),
             map_box: Some([[0.0, 0.0, 0.0], [10.0, 10.0, 5.0]]),
             chunks: Vec::new(),
+            awaits_ground: None,
         }
     }
 
