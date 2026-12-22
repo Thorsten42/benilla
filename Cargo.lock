@@ -590,6 +590,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "benilla-farview"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "benilla-formats",
+ "clap",
+ "image",
+]
+
+[[package]]
 name = "benilla-formats"
 version = "0.3.1"
 dependencies = [
