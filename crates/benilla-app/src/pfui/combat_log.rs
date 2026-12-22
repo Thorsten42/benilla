@@ -1250,7 +1250,9 @@ impl Emit<'_, '_, '_> {
                 dest: self.d.unit(dest, self.focus),
                 spell: spell.map(|id| (id, self.d.spell_name(id))),
                 values,
-                dest_health,
+                // The unit may be gone from view since its packet.
+                dest_health: dest_health
+                    .map(|hp| (hp, self.d.health(dest).map_or(0, |(_, max)| max))),
             },
         );
     }

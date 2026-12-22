@@ -1162,6 +1162,7 @@ fn focus_power_events_report_only_the_resource_that_changed() {
     };
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
+        player: 3,
         target: 5,
         ..Default::default()
     });

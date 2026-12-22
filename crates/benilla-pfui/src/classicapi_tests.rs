@@ -1443,7 +1443,7 @@ fn an_incoming_resurrection_signals_every_token_of_its_unit() {
         assert(UnitHasIncomingResurrection("target") == true)
         assert(UnitHasIncomingResurrection("party1") == true)
         assert(UnitHasIncomingResurrection("player") == false)
-        assert(table.concat(seen, ",") == "target,party1", table.concat(seen, ","))
+        assert(table.concat(seen, ",") == "party1,target", table.concat(seen, ","))
     "#,
         )
         .unwrap();
@@ -1453,7 +1453,7 @@ fn an_incoming_resurrection_signals_every_token_of_its_unit() {
         .run(
             r#"
         assert(UnitHasIncomingResurrection("target") == false)
-        assert(table.concat(seen, ",") == "target,party1,target,party1", table.concat(seen, ","))
+        assert(table.concat(seen, ",") == "party1,target,party1,target", table.concat(seen, ","))
     "#,
         )
         .unwrap();
@@ -2567,18 +2567,33 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
         channel: false,
         silenceable: false,
     };
+    script
+        .run(
+            r#"SENT = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("UNIT_SPELLCAST_SENT")
+            f:SetScript("OnEvent", function() table.insert(SENT, arg1 .. ":" .. arg2 .. ":" .. arg3) end)"#,
+        )
+        .unwrap();
     let args = casts::sent(
         script.lua(),
         133,
-        Some(7),
         "Fireball".into(),
         "Rank 1".into(),
+        (0, 0),
     );
+    casts::raise_sent(script.lua(), Some(7), args.clone());
+    casts::raise_sent(script.lua(), None, args.clone());
     let ScriptValue::Str(minted) = args[2].clone() else {
         panic!("castGUID: {args:?}")
     };
     assert!(matches!(&args[0], ScriptValue::Str(u) if u == "player"));
-    assert!(matches!(&args[1], ScriptValue::Str(t) if t == "target"));
+    script
+        .run(&format!(
+            r#"assert(SENT[1] == "player:target:{minted}", SENT[1])
+            assert(SENT[2] == "player::{minted}", SENT[2])"#
+        ))
+        .unwrap();
     // `BuildCastGuid`: `Cast-3-0-0-0-<spellID>-<castUID>`.
     assert!(minted.starts_with("Cast-3-0-0-0-133-"), "{minted}");
     assert!(matches!(args[3], ScriptValue::Int(133)));
@@ -2628,9 +2643,8 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
             assert(got == "target:Cast-7-1 player:Cast-3-1 player:{minted} player:{minted} player:Cast-3-3", got)"#
         ))
         .unwrap();
-    let first = casts::sent(script.lua(), 133, None, String::new(), String::new());
-    let second = casts::sent(script.lua(), 133, None, String::new(), String::new());
-    assert!(matches!(&first[1], ScriptValue::Str(t) if t.is_empty()));
+    let first = casts::sent(script.lua(), 133, String::new(), String::new(), (0, 0));
+    let second = casts::sent(script.lua(), 133, String::new(), String::new(), (0, 0));
     assert_ne!(format!("{:?}", first[2]), format!("{:?}", second[2]));
 }
 
@@ -2662,7 +2676,10 @@ fn the_reticle_fires_target_as_it_comes_up_and_clear_only_on_a_cancel() {
     casts::reticle(lua, true, blizzard());
     casts::reticle(lua, false, None);
     casts::reticle(lua, true, blizzard());
-    casts::sent(lua, 10, None, "Blizzard".into(), "Rank 1".into());
+    casts::sent(lua, 10, "Blizzard".into(), "Rank 1".into(), (3, 9));
+    // The combo points the send carried time the finisher, once.
+    assert_eq!(casts::take_combo_points(lua, 10, 0.0), 3);
+    assert_eq!(casts::take_combo_points(lua, 10, 0.0), 0);
     casts::reticle(lua, false, None);
     script
         .run(
@@ -3463,7 +3480,7 @@ fn a_death_recap_keeps_the_hits_back_to_the_last_death_the_killing_blow_first() 
             dest: Some(end(3, 0x1 | 0x10 | 0x100 | 0x400)),
             spell: spell.then(|| (133, Some("Fireball".into()))),
             values,
-            dest_health: Some(health),
+            dest_health: Some((health, 900)),
         }
     };
     let died = |guid| super::combat_log::Event {
@@ -3472,7 +3489,7 @@ fn a_death_recap_keeps_the_hits_back_to_the_last_death_the_killing_blow_first() 
         dest: Some(end(guid, 0x1 | 0x10 | 0x100 | 0x400)),
         spell: None,
         values: vec![],
-        dest_health: Some(0),
+        dest_health: Some((0, 900)),
     };
     script
         .run(
@@ -3509,7 +3526,7 @@ fn a_death_recap_keeps_the_hits_back_to_the_last_death_the_killing_blow_first() 
         assert(spell.spellId == 133 and spell.spellName == "Fireball" and spell.amount == 200 and spell.currentHP == 450)
         assert(first.amount == 50 and first.currentHP == 500)
         assert(C_DeathRecap.GetRecapEvents(7) == nil)
-        assert(type(C_DeathRecap.GetRecapMaxHealth()) == "number" and C_DeathRecap.GetRecapMaxHealth(7) == 0)
+        assert(C_DeathRecap.GetRecapMaxHealth() == 900 and C_DeathRecap.GetRecapMaxHealth(7) == 0)
         DEATH_RECAP_LINK = "|Hdeath:%i|h[You died.]|h"
         assert(C_DeathRecap.GetRecapLink() == "|Hdeath:2|h[You died.]|h", C_DeathRecap.GetRecapLink())
         local ok, why = C_DamageMeter.IsDamageMeterAvailable()

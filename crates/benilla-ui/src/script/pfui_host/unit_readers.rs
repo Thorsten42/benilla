@@ -86,20 +86,16 @@ fn one(value: Value) -> MultiValue {
 /// `UnitIsInMyGuild`'s by-name search (`FUN_UNIT_FIND_BY_NAME`): a held player whose whole name
 /// matches without case, party members first.
 fn held_player_named(lua: &Lua, name: &str) -> Option<UnitState> {
-    let model = lua.app_data_ref::<Model>()?;
-    let matches = |state: &&UnitState| {
-        state.has_object
-            && state.is_player
-            && state
-                .name
-                .as_deref()
-                .is_some_and(|n| crate::crt::str_cmp_i(n, name) == 0)
-    };
-    let party = (1..=4).filter_map(|i| model.units_by_lower.get(&format!("party{i}")));
+    let named = |n: &str| crate::crt::str_cmp_i(n, name) == 0;
+    let party = lua.app_data_ref::<Model>()?.unit_guids.party;
     party
-        .chain(model.units_by_guid.values())
-        .find(matches)
-        .cloned()
+        .into_iter()
+        .filter(|guid| *guid != 0)
+        .chain(super::units::named_units(lua, named))
+        .filter_map(|guid| super::units::unit_state(lua, guid))
+        .find(|state| {
+            state.has_object && state.is_player && state.name.as_deref().is_some_and(named)
+        })
 }
 
 /// `CanBeRaidTarget`: a group member or a member's pet, else a held unit that is no player, or a

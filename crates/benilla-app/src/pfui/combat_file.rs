@@ -575,6 +575,9 @@ struct Combatants<'w> {
     items: Option<Res<'w, crate::items::Items>>,
     net: Option<Res<'w, crate::net::NetCommands>>,
     talents: Res<'w, GroupTalents>,
+    trees: Option<Res<'w, crate::ui_talent::Talents>>,
+    actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
+    lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
 }
 
 impl Combatants<'_> {
@@ -587,6 +590,25 @@ impl Combatants<'_> {
             .as_deref()
             .map_or(crate::query_cache::Ask::Read, crate::query_cache::Ask::New);
         items.template(item, 0, ask).map(|record| record.item_level)
+    }
+
+    /// The player's points in each talent tree (`TabInfo`'s `pointsSpent`, as `Combatant.cpp`
+    /// reads its own), off the known spells: no script call is running, so no getter answers.
+    fn own_talents(&self, fields: &benilla_protocol::messages::ObjectFields) -> [u32; 3] {
+        let mut out = [0; 3];
+        if let (Some(trees), Some(actions)) = (&self.trees, &self.actions) {
+            let spent = crate::ui_talent::points_by_tab(
+                trees,
+                &actions.spells,
+                self.lines.as_deref(),
+                fields.unit_race().unwrap_or(0),
+                fields.unit_class().unwrap_or(0),
+            );
+            for (slot, points) in out.iter_mut().zip(spent) {
+                *slot = points;
+            }
+        }
+        out
     }
 
     /// The average item level Era writes in a player's advanced block (`File.cpp`'s
@@ -647,7 +669,7 @@ impl Combatants<'_> {
         // Another member's points come from its answer ([`GroupTalents`]), 0 until it answered,
         // as the DLL writes them.
         let talents = if own {
-            cf::own_talent_points(lua)
+            self.own_talents(fields)
         } else {
             self.talents.points(guid).unwrap_or([0; 3])
         };

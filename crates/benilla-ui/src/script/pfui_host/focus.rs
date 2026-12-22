@@ -190,7 +190,7 @@ struct FocusWatch {
 }
 
 /// `UNIT_FLAG_NOT_SELECTABLE`.
-const NOT_SELECTABLE: u32 = 0x0200_0000;
+pub(super) const NOT_SELECTABLE: u32 = 0x0200_0000;
 
 /// Whether `guid` is the player, the pet, a party or raid member or one of their pets: the engine's
 /// rule for keeping a unit that left the object table (`FUN_UNIT_IS_GROUP_MEMBER_OR_PET`).
@@ -298,20 +298,22 @@ pub(in crate::script) fn target_of(lua: &Lua, guid: u64) -> u64 {
 }
 
 pub(super) fn feed_states(lua: &Lua, states: impl IntoIterator<Item = (u64, UnitState, u64)>) {
-    let before = events::snapshot(lua);
     let guids_before = events::guid_snapshot(lua);
-    {
+    let before = {
         let Some(mut metadata) = lua.app_data_mut::<Metadata>() else {
             return;
         };
-        metadata.states.clear();
-        metadata.targets.clear();
+        let before = events::Before {
+            states: std::mem::take(&mut metadata.states),
+            targets: std::mem::take(&mut metadata.targets),
+        };
         for (guid, state, target) in states {
             metadata.states.insert(guid, state);
             metadata.targets.insert(guid, target);
         }
-    }
-    events::dispatch(lua, before, events::snapshot(lua));
+        before
+    };
+    events::dispatch(lua, &before);
     events::guid_dispatch(lua, guids_before, events::guid_snapshot(lua));
     watch_focus(lua);
 }
@@ -414,28 +416,14 @@ impl Aliases<'_> {
 
 /// A stock token that names the unit `guid` now, if one does.
 pub(super) fn stock_token(lua: &Lua, guid: u64) -> Option<String> {
+    let tokens = super::stock_tokens(lua, guid);
     let model = lua.app_data_ref::<Model>().expect("model");
-    for token in ["player", "pet", "target", "npc", "mouseover"] {
-        if crate::script::unit::guid_of(lua, &model, token)
-            .ok()
-            .flatten()
-            == Some(guid)
-            && crate::script::unit::view(lua, &model, token).is_some()
-        {
-            return Some(token.into());
-        }
-    }
-    for (i, party) in model.unit_guids.party.iter().enumerate() {
-        if *party == guid {
-            return Some(format!("party{}", i + 1));
-        }
-    }
-    for (i, raid) in model.unit_guids.raid.iter().enumerate() {
-        if *raid == guid {
-            return Some(format!("raid{}", i + 1));
-        }
-    }
-    None
+    // A group row names its member in view or not; the others are read as a unit.
+    tokens.into_iter().find(|token| {
+        token.starts_with("party")
+            || token.starts_with("raid")
+            || crate::script::unit::view(lua, &model, token).is_some()
+    })
 }
 
 /// The stock token to queue for the host in place of the layer token `token`: one that names the

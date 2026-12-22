@@ -187,16 +187,20 @@ fn subject(lua: &Lua, verb: &str, args: &MultiValue) -> mlua::Result<Option<Item
         "SetInventoryItem" => text(args, 1)
             .and_then(|unit| number(args, 2).and_then(|i| super::inv_slot(lua, &model, &unit, i)))
             .map(|s| s.item_id),
-        "SetQuestItem" => model
-            .quest
-            .as_ref()
-            .and_then(|q| text(args, 1).and_then(|kind| crate::script::quest::item_vec(q, &kind)))
-            .and_then(|items| {
-                number(args, 2)
-                    .and_then(|i| i.checked_sub(1))
-                    .and_then(|i| items.get(i))
-            })
-            .map(|item| item.item_id),
+        "SetQuestItem" => {
+            let panel = crate::script::quest::state(lua);
+            panel
+                .as_ref()
+                .and_then(|q| {
+                    text(args, 1).and_then(|kind| crate::script::quest::item_vec(q, &kind))
+                })
+                .and_then(|items| {
+                    number(args, 2)
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| items.get(i))
+                })
+                .map(|item| item.item_id)
+        }
         // The selected quest's record lists its `(item id, count)` pairs.
         "SetQuestLogItem" => model
             .selected_quest_record()
@@ -217,36 +221,22 @@ fn subject(lua: &Lua, verb: &str, args: &MultiValue) -> mlua::Result<Option<Item
         "SetBuybackItem" => row
             .and_then(|i| crate::script::merchant::buyback_row(lua, &model, i))
             .map(|s| s.item_id),
-        "SetLootItem" => model
-            .loot
-            .as_ref()
-            .and_then(|l| row.and_then(|i| l.rows.get(i)))
-            .and_then(|r| r.as_ref())
+        "SetLootItem" => index
+            .and_then(|slot| crate::script::loot::slot_now(lua, &model, slot))
+            .flatten()
             .filter(|r| !r.is_coin)
             .map(|r| r.item_id),
         "SetLootRollItem" => index
-            .and_then(|id| {
-                model
-                    .loot_rolls
-                    .rolls
-                    .iter()
-                    .find(|r| r.roll_id as usize == id)
-            })
+            .and_then(|id| u32::try_from(id).ok())
+            .and_then(|id| crate::script::loot_roll::entry(lua, id))
             .map(|r| r.item_id),
-        "SetTradePlayerItem" | "SetTradeTargetItem" => model.trade.as_ref().and_then(|t| {
-            let side = if verb == "SetTradePlayerItem" {
-                &t.player
-            } else {
-                &t.target
-            };
-            row.and_then(|i| side.slots.get(i))
-                .and_then(|i| i.as_ref())
-                .map(|i| i.item_id)
-        }),
-        "SetInboxItem" => model
-            .mail
-            .as_ref()
-            .and_then(|m| row.and_then(|i| m.inbox.get(i)))
+        "SetTradePlayerItem" | "SetTradeTargetItem" => index
+            .and_then(|i| {
+                crate::script::trade::slot_now(lua, &model, i, verb == "SetTradePlayerItem")
+            })
+            .map(|i| i.item_id),
+        "SetInboxItem" => index
+            .and_then(|i| crate::script::mail::row_now(lua, &model, i))
             .map(|m| m.item_id),
         "SetAuctionItem" => model
             .auction

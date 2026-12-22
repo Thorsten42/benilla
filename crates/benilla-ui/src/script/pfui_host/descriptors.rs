@@ -113,10 +113,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua.app_data_ref::<Model>().expect("model");
             let row = usize::try_from(index)
                 .ok()
-                .and_then(|index| index.checked_sub(1))
-                .and_then(|index| model.mail.as_ref()?.inbox.get(index))
+                .and_then(|index| crate::script::mail::row_now(lua, &model, index))
                 .filter(|row| row.item_id != 0);
-            let Some((row, name)) = row.and_then(|row| Some((row, row.item_name.as_deref()?)))
+            let Some((row, name)) = row
+                .as_ref()
+                .and_then(|row| Some((row, row.item_name.as_deref()?)))
             else {
                 return Ok(MultiValue::new());
             };
@@ -138,9 +139,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let index =
                 crate::script::binding_abi::index_arg(lua, index, "Usage: GetInboxItemID(mailID)")?;
             let model = lua.app_data_ref::<Model>().expect("model");
-            Ok(index
-                .checked_sub(1)
-                .and_then(|index| model.mail.as_ref()?.inbox.get(index))
+            Ok(crate::script::mail::row_now(lua, &model, index)
                 .map(|row| row.item_id)
                 .filter(|id| *id != 0))
         })?,

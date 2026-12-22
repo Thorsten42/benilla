@@ -1,25 +1,17 @@
-//! Changes for additional tokens are measured against their actual GUID snapshots.
+//! The unit events the engine fires for its own tokens, for the layer's too: a unit's change since
+//! the last feed goes out once for each layer token naming it. A token that moves to another unit
+//! raises nothing, as in the DLL, which adds its tokens to the engine's own fan-out.
 //!
 //! Follows ClassicAPI's `unit/TokenEvents.cpp`, `frame/GuidEvent.cpp`.
 
-use super::{resolve, state, UnitState};
+use super::{state, UnitState};
 use mlua::Lua;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-pub(super) type Snapshot = BTreeMap<String, (Option<UnitState>, Option<u64>)>;
-
-pub(super) fn snapshot(lua: &Lua) -> Snapshot {
-    super::super::query_tokens(lua)
-        .into_iter()
-        .map(|token| {
-            let guid = resolve(lua, &token).flatten();
-            let value = guid.and_then(|guid| state(lua, guid));
-            let target = lua
-                .app_data_ref::<super::Metadata>()
-                .and_then(|data| guid.and_then(|guid| data.targets.get(&guid).copied()));
-            (token, (value, target))
-        })
-        .collect()
+/// The units and their targets as the feed before this one left them.
+pub(super) struct Before {
+    pub(super) states: HashMap<u64, UnitState>,
+    pub(super) targets: HashMap<u64, u64>,
 }
 
 /// The unit events a unit's change from `before` to `after` raises, its target from `old_target`
@@ -65,10 +57,18 @@ fn changes(
     events
 }
 
-pub(super) fn dispatch(lua: &Lua, before: Snapshot, after: Snapshot) {
-    for (token, (after, target)) in after {
-        let (before, old_target) = before.get(&token).cloned().unwrap_or_default();
-        for event in changes(before.as_ref(), old_target, after.as_ref(), target) {
+pub(super) fn dispatch(lua: &Lua, before: &Before) {
+    for (token, guid) in super::super::layer_tokens(lua) {
+        let after = state(lua, guid);
+        let target = lua
+            .app_data_ref::<super::Metadata>()
+            .and_then(|data| data.targets.get(&guid).copied());
+        for event in changes(
+            before.states.get(&guid),
+            before.targets.get(&guid).copied(),
+            after.as_ref(),
+            target,
+        ) {
             crate::script::pfui_host::fire_pfui_event(
                 lua,
                 event,
@@ -78,8 +78,7 @@ pub(super) fn dispatch(lua: &Lua, before: Snapshot, after: Snapshot) {
     }
 }
 
-/// The units frames registered by GUID ([`crate::script::pfui_host::guid_events`]), as
-/// [`snapshot`] takes the tokens'.
+/// The units frames registered by GUID ([`crate::script::pfui_host::guid_events`]).
 pub(super) type GuidSnapshot = BTreeMap<u64, (Option<UnitState>, Option<u64>)>;
 
 pub(super) fn guid_snapshot(lua: &Lua) -> GuidSnapshot {

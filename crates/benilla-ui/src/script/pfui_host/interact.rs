@@ -84,9 +84,7 @@ fn nearest_named(lua: &Lua, name: &str, exact: bool) -> Option<u64> {
         units
             .into_iter()
             .map(|g| {
-                let d = model
-                    .unit_reach
-                    .get(&g)
+                let d = crate::script::inspect::reach_of(lua, &model, g)
                     .map_or(f64::INFINITY, |r| r.dist_sq);
                 (g, d)
             })

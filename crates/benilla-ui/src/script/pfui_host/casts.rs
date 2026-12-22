@@ -395,25 +395,21 @@ pub fn reticle(lua: &Lua, active: bool, pending: Option<(u32, String, String)>) 
 }
 
 /// ClassicAPI's `UNIT_SPELLCAST_SENT` (`spell/CastEvents.cpp`, `OnSend`): the arguments for the
-/// player's spell send, `unit, target, castGUID, spellID, spellName, rank`, with `target` the first
-/// token naming the cast's unit target ("" for none). The castGUID is minted here and pending: the
+/// player's spell send, `unit, target, castGUID, spellID, spellName, rank`, for [`raise_sent`],
+/// which names the target. The castGUID is minted here and pending: the
 /// player's next START, CHANNEL_START, SUCCEEDED or FAILED of that spell takes it, and every later
-/// event of that cast, and the cast getters, show it (`g_pendingGuid`).
+/// event of that cast, and the cast getters, show it (`g_pendingGuid`). `combo` is the player's
+/// combo points and their unit the instant the request leaves, before the server spends them, as
+/// `Aura::ComboDuration` and Turtle's Carnage see them in `Spell::CastPacket`'s send: the caller
+/// reads them, as no call is open here.
 pub fn sent(
     lua: &Lua,
     spell_id: u32,
-    target: Option<u64>,
     name: String,
     rank: String,
+    combo: (u8, u64),
 ) -> Vec<ScriptValue> {
-    let target = target
-        .and_then(|guid| super::units::event_tokens(lua, guid).into_iter().next())
-        .unwrap_or_default();
-    // `Spell::CastPacket`'s send, as `Aura::ComboDuration` and Turtle's Carnage see it: the
-    // combo points and their unit the instant the request leaves, before the server spends
-    // them.
-    let (combo_points, combo_target) =
-        crate::script::stat_read::read_self(lua, |own| (own.combo_points(), own.combo_target()));
+    let (combo_points, combo_target) = combo;
     let at = lua
         .globals()
         .get::<mlua::Function>("GetTime")
@@ -448,12 +444,25 @@ pub fn sent(
     };
     vec![
         ScriptValue::Str("player".into()),
-        ScriptValue::Str(target),
+        ScriptValue::Str(String::new()),
         ScriptValue::Str(cast_guid),
         ScriptValue::Int(i64::from(spell_id)),
         ScriptValue::Str(name),
         ScriptValue::Str(rank),
     ]
+}
+
+/// Raise `UNIT_SPELLCAST_SENT` with [`sent`]'s arguments, its `target` the first token naming the
+/// cast's unit target as the event goes out, "" for none.
+pub fn raise_sent(lua: &Lua, target: Option<u64>, mut args: Vec<ScriptValue>) {
+    super::run_hosted(lua, move |lua| {
+        let token =
+            target.and_then(|guid| super::units::event_tokens(lua, guid).into_iter().next());
+        if let (Some(token), Some(at)) = (token, args.get_mut(1)) {
+            *at = ScriptValue::Str(token);
+        }
+        super::fire_pfui_event(lua, "UNIT_SPELLCAST_SENT", args);
+    });
 }
 
 /// Whether a cast failure's `SpellCastResult` is one ClassicAPI reports as

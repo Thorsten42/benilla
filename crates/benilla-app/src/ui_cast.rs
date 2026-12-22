@@ -386,6 +386,9 @@ pub(crate) enum Ready {
     TradeSkillDisarm,
     /// An event and its arguments.
     Event(&'static str, Vec<ScriptValue>),
+    /// ClassicAPI's send event, whose target is named as it goes out.
+    #[cfg(feature = "pfui")]
+    Sent(Option<u64>, Vec<ScriptValue>),
 }
 
 /// Signal `ready` in order.
@@ -395,6 +398,10 @@ pub(crate) fn fire(script: &mut UiScript, ready: Vec<Ready>) {
             Ready::TradeSkillCastFailed(spell_id) => script.trade_skill_cast_failed(spell_id),
             Ready::TradeSkillDisarm => script.trade_skill_disarm(),
             Ready::Event(event, args) => script.fire_event(event, args),
+            #[cfg(feature = "pfui")]
+            Ready::Sent(target, args) => {
+                benilla_ui::script::pfui_host::casts::raise_sent(script.lua(), target, args)
+            }
         }
     }
 }
@@ -460,6 +467,7 @@ impl CastReporter<'_, '_> {
                         self.lines.spells(),
                         spell_id,
                         target,
+                        self.lines.combo(),
                     ));
                 }
                 #[cfg(feature = "pfui")]
