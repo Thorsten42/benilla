@@ -347,6 +347,30 @@ impl SpellRangeLive<'_, '_> {
 }
 
 impl SpellRangeLive<'_, '_> {
+    /// The pre-check `0x6e4440` for the player's `spell` on `guid`; `None` without a player.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn precheck(&self, spell: u32, guid: u64) -> Option<bool> {
+        let spells = self.spells.as_deref()?;
+        let mods = self.mods.as_deref()?;
+        let def = spells.catalog.get(spell)?;
+        let guid = match guid {
+            0 => self.targeting.selection.guid.unwrap_or(0),
+            guid => guid,
+        };
+        let ctx = self.targeting.context_at_guid(guid);
+        ctx.rel.self_store?;
+        let is_self = ctx.self_guid == Some(guid);
+        Some(crate::spell::range_check::passes_range_precheck(
+            def,
+            &ctx.rel,
+            is_self,
+            || {
+                let row = spells.ranges.get(def.range_index);
+                ctx.range.refusal(def, row, mods).is_none()
+            },
+        ))
+    }
+
     /// ClassicAPI's `Spell::Range::PlayerVsUnit` (`spell/Range.cpp`): the player's `GetMinMaxRange`
     /// for `EngineHasRange`, then the compare `0x6e47b0` against the unit `guid`, with no
     /// admission. `None` where the DLL answers -1.

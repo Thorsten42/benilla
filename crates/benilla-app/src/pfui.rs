@@ -35,6 +35,10 @@ pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;
 #[cfg(feature = "nampower")]
+pub(crate) mod nampower_items;
+#[cfg(feature = "nampower")]
+pub(crate) mod nampower_player;
+#[cfg(feature = "nampower")]
 pub(crate) mod nampower_records;
 pub(crate) mod plate_rules;
 pub(crate) mod quests;

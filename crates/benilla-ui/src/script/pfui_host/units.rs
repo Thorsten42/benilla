@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 #[path = "encounter.rs"]
 pub mod encounter;
 #[path = "focus.rs"]
-mod focus;
+pub(super) mod focus;
 pub use focus::FocusMemory;
 
 #[derive(Default)]
@@ -645,6 +645,13 @@ pub fn known_spells(lua: &Lua) -> Vec<u32> {
 /// The unit `guid`'s state as the getters read it, `None` for a guid the client knows nothing of.
 pub fn unit_state(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
     focus::state(lua, guid)
+}
+
+/// Marks a unit on this client's board alone, 0 to clear its mark (Nampower's
+/// `SetLocalRaidTargetIndex`).
+pub fn mark_locally(lua: &Lua, guid: u64, index: u8) -> mlua::Result<()> {
+    let mark = crate::script::PartyRequest::MarkLocally { guid, index };
+    crate::script::calls::submit(lua, crate::script::ScriptCall::Party(mark))
 }
 
 /// The player's movement flags as last streamed.

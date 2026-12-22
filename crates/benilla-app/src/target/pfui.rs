@@ -1,6 +1,6 @@
 //! Publish attribute-bound frame hovers through the ordinary world hover path.
 
-use benilla_ui::script::UiScript;
+use benilla_ui::script::{pfui_host::frame_mouseover, UiScript};
 use bevy::prelude::*;
 
 pub(crate) fn register(app: &mut App) {
@@ -146,25 +146,55 @@ fn frame_hover(
         return;
     }
     let Some(script) = script else { return };
-    let Ok(Some(token)) = benilla_ui::script::pfui_host::attributes::hovered_unit(script.lua())
-    else {
-        return;
-    };
-    let unit = if let Some(guid) =
-        benilla_ui::script::pfui_host::units::custom_guid(script.lua(), &token)
-    {
-        guid.and_then(|guid| hover.p0().held(guid))
-    } else {
-        hover.p0().resolve(&token, &selection)
-    };
+    let lua = script.lua();
+    let token = benilla_ui::script::pfui_host::attributes::hovered_unit(lua)
+        .ok()
+        .flatten();
+    let unit = token.and_then(|token| {
+        match benilla_ui::script::pfui_host::units::custom_guid(lua, &token) {
+            Some(guid) => guid.and_then(|guid| hover.p0().held(guid)),
+            None => hover.p0().resolve(&token, &selection),
+        }
+    });
+    frame_mouseover::frame_unit(lua, unit.map(|(_, guid)| guid));
+    let unit = unit.or_else(|| hover.p0().held(frame_mouseover::held(lua)?));
     if let Some((entity, guid)) = unit {
-        *hover.p1() = super::Hovered {
-            target: Some(entity),
-            guid: Some(guid),
-            distance: 0.0,
-            ..Default::default()
-        };
+        *hover.p1() = held_hover(guid, Some(entity)).0;
     }
+}
+
+/// The unit held as the mouseover, once this frame's own pick had its turn.
+pub(crate) fn held_mouseover(
+    script: &UiScript,
+    unit: &super::Hovered,
+    object: &super::HoveredObject,
+    over_window: bool,
+) -> Option<u64> {
+    let pick = if over_window {
+        Default::default()
+    } else {
+        [unit.guid, unit.corpse_guid, object.guid]
+    };
+    frame_mouseover::world_pick(script.lua(), pick);
+    frame_mouseover::held(script.lua())
+}
+
+/// The pick a held unit stands for.
+pub(crate) fn held_hover(
+    guid: u64,
+    entity: Option<Entity>,
+) -> (super::Hovered, super::HoveredObject) {
+    let unit = super::Hovered {
+        target: entity,
+        guid: Some(guid),
+        distance: 0.0,
+        ..Default::default()
+    };
+    let object = super::HoveredObject {
+        distance: f32::MAX,
+        ..Default::default()
+    };
+    (unit, object)
 }
 
 #[cfg(test)]

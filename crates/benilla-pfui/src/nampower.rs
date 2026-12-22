@@ -158,8 +158,8 @@ pub fn take_disenchant_failed(lua: &Lua) -> bool {
         .is_some_and(|f| f.0)
 }
 
-/// The names `DisenchantAll` resolved, lowercased, and their item IDs: Nampower's
-/// `itemNameToIdCache`, which answers a name before the bags are searched.
+/// The names an item search resolved, lowercased, and their item IDs: Nampower's
+/// `itemNameToIdCache`, which answers a name before anything held is searched.
 #[derive(Default)]
 struct NameCache(std::collections::HashMap<String, u32>);
 
@@ -245,6 +245,18 @@ fn install_disenchant_all(lua: &Lua) -> mlua::Result<()> {
     )
 }
 
+/// The ID an earlier search met under `name`.
+pub(crate) fn cached_item(lua: &Lua, name: &str) -> Option<u32> {
+    let cache = lua.app_data_ref::<NameCache>()?;
+    cache.0.get(&name.to_lowercase()).copied()
+}
+
+pub(crate) fn cache_item(lua: &Lua, name: &str, id: u32) {
+    if let Some(mut cache) = lua.app_data_mut::<NameCache>() {
+        cache.0.insert(name.to_lowercase(), id);
+    }
+}
+
 pub fn installed(lua: &Lua) -> bool {
     lua.app_data_ref::<State>().is_some()
 }
@@ -321,6 +333,16 @@ pub fn target(lua: &Lua, caster: u64, target: u64) {
     if let Some(mut state) = lua.app_data_mut::<State>() {
         state.targets.insert(caster, target);
     }
+}
+
+/// The spell in the player's raw aura slot.
+pub(crate) fn player_aura_at(lua: &Lua, slot: i64) -> Option<u32> {
+    let me = player(lua);
+    let state = lua.app_data_ref::<State>()?;
+    let mut auras = state.auras.get(&me)?.iter();
+    auras
+        .find(|aura| i64::from(aura.slot) == slot && aura.spell != 0)
+        .map(|aura| aura.spell)
 }
 
 /// Descriptor edges use raw slots; Lua indices skip hidden auras and holes in each half.

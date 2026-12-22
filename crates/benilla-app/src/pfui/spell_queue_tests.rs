@@ -527,3 +527,85 @@ fn cancellation_precedes_release_and_the_queue_is_per_vm() {
     run(&mut app, "");
     assert!(cast_packets(&rx).is_empty());
 }
+
+/// A five-second channel ticking each second, begun at 0, with the clock at `now` ms.
+fn channeling(now: f64) -> (App, crossbeam_channel::Receiver<crate::net::ClientCommand>) {
+    let (mut app, rx) = fixture();
+    with_non_gcd(&mut app);
+    app.world_mut()
+        .resource_mut::<crate::ui_action::Spells>()
+        .catalog = benilla_formats::SpellCatalog::from_displays(
+        [(HEAL, 0), (OTHER, 1000)]
+            .map(|(id, tick)| {
+                let spell = benilla_formats::SpellDisplay {
+                    name: format!("Heal{id}"),
+                    start_recovery_category: 133,
+                    implicit_target_a1: 1,
+                    effect_amplitude: [tick, 0, 0],
+                    ..Default::default()
+                };
+                (id, spell)
+            })
+            .into(),
+    );
+    casting(&app, Some(5000.0));
+    {
+        let lua = app.world().non_send_resource::<UiScript>().lua().clone();
+        let mut cast = benilla_ui::script::pfui_host::casts::player_cast(&lua).unwrap();
+        cast.channel = true;
+        benilla_ui::script::pfui_host::casts::set_casts(&lua, [(ME, cast)]);
+    }
+    advance(&mut app, now);
+    (app, rx)
+}
+
+fn advance(app: &mut App, ms: f64) {
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .tick((ms / 1000.0) as f32);
+    run(app, "");
+    run(app, "");
+}
+
+#[test]
+fn a_channel_told_to_stop_takes_a_press_and_ends_at_its_next_tick() {
+    let (mut app, rx) = channeling(1300.0);
+    run(
+        &mut app,
+        "SetCVar('NP_MinBufferTimeMs',55);ChannelStopCastingNextTick();CastSpellByName('Heal2050')",
+    );
+    advance(&mut app, 100.0);
+    advance(&mut app, 100.0);
+    assert!(cast_packets(&rx).is_empty(), "the next tick is 500 ms away");
+    advance(&mut app, 470.0);
+    advance(&mut app, 80.0);
+    assert_eq!(
+        cast_packets(&rx),
+        [HEAL],
+        "released into the channel at the tick"
+    );
+}
+
+#[test]
+fn a_running_channel_far_from_its_end_queues_nothing_by_itself() {
+    let (mut app, rx) = channeling(1300.0);
+    run(&mut app, "CastSpellByName('Heal2050')");
+    assert_eq!(cast_packets(&rx), [HEAL]);
+}
+
+#[test]
+fn the_same_spell_pressed_twice_ends_a_channel_early_when_asked_to() {
+    for (setting, queued) in [(0, false), (1, true)] {
+        let (mut app, rx) = channeling(1300.0);
+        run(
+            &mut app,
+            &format!(
+                "SetCVar('NP_DoubleCastToEndChannelEarly',{setting});CastSpellByName('Heal2050')"
+            ),
+        );
+        cast_packets(&rx);
+        app.insert_resource(crate::spell::PendingCast::default());
+        run(&mut app, "CastSpellByName('Heal2050')");
+        assert_eq!(cast_packets(&rx).is_empty(), queued, "setting {setting}");
+    }
+}

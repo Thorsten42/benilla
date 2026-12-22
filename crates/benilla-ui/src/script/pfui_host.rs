@@ -47,6 +47,7 @@ pub(crate) mod equipment_actions;
 pub mod event_callbacks;
 pub(crate) mod font_info;
 pub mod frame_extras;
+pub mod frame_mouseover;
 pub mod frame_stack;
 pub mod gossip_info;
 pub mod group_events;
@@ -126,6 +127,12 @@ pub(crate) mod xml;
 pub(crate) fn extension_event(model: &super::Model, name: &str) -> Option<String> {
     (model.pfui_cursor.is_some() && model.vm == super::glue::VmKind::InGame)
         .then(|| name.to_string())
+}
+
+/// `GetNetStats`' latency in ms, 0 with none measured.
+pub fn latency_ms(lua: &Lua) -> u32 {
+    lua.app_data_ref::<super::Model>()
+        .map_or(0, |model| model.net_latency_ms)
 }
 
 /// Timer callbacks are protected individually, but errors still belong in the VM error stream.

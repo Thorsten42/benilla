@@ -115,6 +115,17 @@ pub fn auto_repeat(lua: &Lua) -> Option<u32> {
     crate::script::action::cast_view(lua).auto_repeat
 }
 
+/// The spell cells and the attack as they stand, for Nampower's `GetCurrentCastingInfo`.
+pub fn cast_cells(lua: &Lua) -> crate::script::action::CastView {
+    crate::script::action::cast_view(lua)
+}
+
+/// `CMSG_LEARN_TALENT` for a talent's rank, 0 for the first (Nampower's `LearnTalentRank`).
+pub fn learn_talent(lua: &Lua, talent_id: u32, rank: u32) -> mlua::Result<()> {
+    let learn = crate::script::TalentCall::Learn { talent_id, rank };
+    crate::script::calls::submit(lua, crate::script::ScriptCall::Talent(learn))
+}
+
 /// The player's book tabs as they stand.
 pub fn book_tabs(lua: &Lua) -> Vec<SpellTabView> {
     super::player_book(lua).tabs

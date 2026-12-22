@@ -587,36 +587,7 @@ impl super::UiScript {
     /// fire `UPDATE_MOUSEOVER_UNIT`. Call on a hover-target change; the render's show returns a
     /// fading plate to full alpha. `false` when there is no tooltip frame or no such unit.
     pub fn world_tooltip_unit(&mut self, token: &str) -> bool {
-        let id = {
-            let mut model = self.model_mut();
-            let Some(h) = model.arena.lookup("GameTooltip") else {
-                return false;
-            };
-            model.frame_id(h)
-        };
-        if let Err(e) =
-            super::event::fire_widget_handler(&self.lua, id, "OnTooltipSetDefaultAnchor", vec![])
-        {
-            self.push_error(e);
-        }
-        let wrapper = match super::object::frame_wrapper(&self.lua, id) {
-            Ok(w) => w,
-            Err(e) => {
-                self.push_error(e);
-                return false;
-            }
-        };
-        let shown = match render_unit(&self.lua, &wrapper, token) {
-            Ok(s) => s,
-            Err(e) => {
-                self.push_error(e);
-                false
-            }
-        };
-        if shown {
-            self.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);
-        }
-        shown
+        show_world_unit(&self.lua, token)
     }
 
     /// Show the world-mouseover GameObject tooltip from given content: the backdrop tinted, the
@@ -801,6 +772,39 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+/// [`UiScript::world_tooltip_unit`] on the VM itself.
+pub(super) fn show_world_unit(lua: &Lua, token: &str) -> bool {
+    let id = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        let Some(h) = model.arena.lookup("GameTooltip") else {
+            return false;
+        };
+        model.frame_id(h)
+    };
+    if let Err(e) = super::event::fire_widget_handler(lua, id, "OnTooltipSetDefaultAnchor", vec![])
+    {
+        record_error(lua, e);
+    }
+    let wrapper = match super::object::frame_wrapper(lua, id) {
+        Ok(w) => w,
+        Err(e) => {
+            record_error(lua, e);
+            return false;
+        }
+    };
+    let shown = match render_unit(lua, &wrapper, token) {
+        Ok(s) => s,
+        Err(e) => {
+            record_error(lua, e);
+            false
+        }
+    };
+    if shown {
+        super::tick::fire_event_into(lua, "UPDATE_MOUSEOVER_UNIT", vec![]);
+    }
+    shown
 }
 
 fn record_error(lua: &Lua, e: mlua::Error) {

@@ -117,6 +117,23 @@ pub struct Instance {
     pub bound: bool,
 }
 
+/// Whether a banker is open.
+pub fn bank_open(lua: &Lua) -> bool {
+    lua.app_data_ref::<Model>()
+        .is_some_and(|model| model.bank.is_some())
+}
+
+/// The held item object `guid` handed to the client's use at `target`.
+pub fn use_object(lua: &Lua, guid: u64, target: u64) -> mlua::Result<()> {
+    crate::script::calls::submit(
+        lua,
+        crate::script::ScriptCall::PfuiClick(super::attributes::ClickAction::Item {
+            guid,
+            target: Some(target),
+        }),
+    )
+}
+
 /// The item ID of a carried item named `name`, any case (Nampower's `FindPlayerItem(0, name)`):
 /// worn, in the bags, the bank or the keyring.
 pub fn carried_id_by_name(lua: &Lua, name: &str) -> Option<u32> {

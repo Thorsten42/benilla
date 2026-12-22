@@ -69,7 +69,7 @@ pub fn set_range_query(lua: &Lua, range: Option<RangeQuery>) {
 /// `Spell::Usable::Compute`: `(usable, noMana)` for spell `id`. A pet-book slot (`pet`) takes the
 /// pet's path (`ComputePet`), asked at the call; a spell the player's book lacks and the pet's
 /// holds does too; any other the player's verdict, which the feed holds for the known spells only.
-pub(super) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
+pub(crate) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
     if pet || benilla_ui::script::pfui_host::pet_book_spell(lua, id) {
         return benilla_ui::script::live::ask(
             lua,
