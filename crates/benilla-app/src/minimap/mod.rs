@@ -477,8 +477,8 @@ fn emit_minimap(
             if gi == in_group {
                 f32::MAX
             } else {
-                let gn = &model.group_nav[gi];
-                0.5 * (gn.bbox_min[2] + gn.bbox_max[2]) - player_z
+                let (lo, hi) = model.group_own_box(gi);
+                0.5 * (lo[2] + hi[2]) - player_z
             }
         };
         let mut order: Vec<usize> = (0..model.group_nav.len())
@@ -486,10 +486,11 @@ fn emit_minimap(
             .collect();
         order.sort_by(|&a, &b| sort_key(a).total_cmp(&sort_key(b)));
         for gi in order {
-            let gn = &model.group_nav[gi];
-            let (nx, tw_x) = group_axis_grid(gn.bbox_max[0] - gn.bbox_min[0]);
-            let (ny, tw_y) = group_axis_grid(gn.bbox_max[1] - gn.bbox_min[1]);
-            let mid_z = 0.5 * (gn.bbox_min[2] + gn.bbox_max[2]);
+            // The group's own box (`0x6a5286`: `grp+0x14`), not the root's entry for it.
+            let (lo, hi) = model.group_own_box(gi);
+            let (nx, tw_x) = group_axis_grid(hi[0] - lo[0]);
+            let (ny, tw_y) = group_axis_grid(hi[1] - lo[1]);
+            let mid_z = 0.5 * (lo[2] + hi[2]);
             for col in 0..nx {
                 for row in 0..ny {
                     // The grid cell plus the outer-edge bleed: a boundary cell grows 1 yd on its
@@ -497,14 +498,12 @@ fn emit_minimap(
                     // `fadd` of `0xca8098`). The bleed matters: `GEQUAL 224/255` on a linear-
                     // filtered edge reaches only 0.122 texel past the last opaque texel centre, so
                     // merely abutting groups would show the black clear along the wall.
-                    let x0 = gn.bbox_min[0] + col as f32 * tw_x
-                        - if col == 0 { EDGE_BLEED_YD } else { 0.0 };
-                    let x1 = gn.bbox_min[0]
+                    let x0 = lo[0] + col as f32 * tw_x - if col == 0 { EDGE_BLEED_YD } else { 0.0 };
+                    let x1 = lo[0]
                         + (col + 1) as f32 * tw_x
                         + if col + 1 == nx { EDGE_BLEED_YD } else { 0.0 };
-                    let y0 = gn.bbox_min[1] + row as f32 * tw_y
-                        - if row == 0 { EDGE_BLEED_YD } else { 0.0 };
-                    let y1 = gn.bbox_min[1]
+                    let y0 = lo[1] + row as f32 * tw_y - if row == 0 { EDGE_BLEED_YD } else { 0.0 };
+                    let y1 = lo[1]
                         + (row + 1) as f32 * tw_y
                         + if row + 1 == ny { EDGE_BLEED_YD } else { 0.0 };
                     let tc = to_target([0.5 * (x0 + x1), 0.5 * (y0 + y1), mid_z]);

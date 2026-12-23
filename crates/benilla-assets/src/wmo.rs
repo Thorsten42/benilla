@@ -37,6 +37,18 @@ pub struct WmoGroupNav {
     pub group_liquid: u32,
 }
 
+impl WmoModel {
+    /// The box the interior minimap cuts group `g`'s tiles from: its own header's
+    /// ([`Self::group_own_boxes`]), or the root's MOGI entry where no group file was read.
+    pub fn group_own_box(&self, g: usize) -> ([f32; 3], [f32; 3]) {
+        self.group_own_boxes
+            .get(g)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| (self.group_nav[g].bbox_min, self.group_nav[g].bbox_max))
+    }
+}
+
 /// A loaded WMO building; `Default` is an empty test scaffold, never a loader product.
 #[derive(Asset, TypePath, Clone, Default)]
 pub struct WmoModel {
@@ -82,6 +94,12 @@ pub struct WmoModel {
     pub lights: Vec<WmoLight>,
     /// Per-group MOGI interior flag and box, in WMO model space.
     pub group_bounds: Vec<WmoGroupInfo>,
+    /// Per-group box of the group file's own MOGP header, WMO model space; `None` for a group whose
+    /// file was not read. A loaded group carries this one (`0x6c4011..0x6c401c`, six words to
+    /// `grp+0x14`) and the interior minimap reads it there ([`Self::group_own_box`]), while the
+    /// portal cull frustum-tests the root's MOGI entry (`0x6b3d00`, `0x6b3d22`), which is
+    /// [`WmoGroupNav`]'s. A re-saved building can list its whole extent as group 0's MOGI box.
+    pub group_own_boxes: Vec<Option<([f32; 3], [f32; 3])>>,
     /// Per-MODD lighting base, parallel to [`Self::doodads`]. A MODD doodad never takes the
     /// footprint down-ray: its create (`0x694e90`) never calls `SetMatrix` (`0x698d20`).
     pub doodad_base: Vec<DoodadBase>,
@@ -404,6 +422,8 @@ impl AssetLoader for WmoModelLoader {
                 }
             })
             .collect();
+        let mut group_own_boxes: Vec<Option<([f32; 3], [f32; 3])>> =
+            vec![None; root.group_count() as usize];
         let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> =
             vec![Vec::new(); root.group_count() as usize];
         let mut group_camera_only_tris: Vec<Vec<[[f32; 3]; 3]>> =
@@ -432,6 +452,7 @@ impl AssetLoader for WmoModelLoader {
                 nav.area_table_id = h.area_table_id;
                 nav.fog_indices = h.fog_indices;
                 nav.group_liquid = h.group_liquid;
+                group_own_boxes[gi as usize] = Some((h.bbox_min, h.bbox_max));
             }
             // One walking gather feeds both the per-group faces and the flat collider.
             let mut gpos: Vec<[f32; 3]> = Vec::new();
@@ -566,6 +587,7 @@ impl AssetLoader for WmoModelLoader {
             doodad_sets: root.doodad_sets().to_vec(),
             lights: parse_wmo_lights(&bytes),
             group_bounds: root.group_infos().to_vec(),
+            group_own_boxes,
             doodad_base,
             doodad_owner,
             doodad_groups,
@@ -631,6 +653,44 @@ fn resolve_shared_liquid_cells(group_liquids: &mut [Option<LiquidMesh>]) {
         if m.indices.is_empty() {
             *slot = None; // every cell this group held belonged to a neighbour
         }
+    }
+}
+
+#[cfg(test)]
+mod group_own_box_tests {
+    use super::*;
+
+    /// A re-saved building's root can list the whole building's box for group 0 while the group
+    /// file's own header holds the room's (Turtle's `FrostmaneRetreat.wmo`). The minimap takes the
+    /// room's; the cull's table keeps the root's.
+    #[test]
+    fn the_minimap_box_is_the_groups_own_and_the_cull_box_the_roots() {
+        let root = ([-40.0, -280.0, -34.0], [538.0, 133.0, 84.0]);
+        let own = ([82.0, -153.0, 4.0], [198.0, 18.0, 82.0]);
+        let nav = WmoGroupNav {
+            flags: 0x2905,
+            bbox_min: root.0,
+            bbox_max: root.1,
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        };
+        let model = WmoModel {
+            group_nav: vec![nav, nav],
+            group_own_boxes: vec![Some(own), None],
+            ..Default::default()
+        };
+        assert_eq!(model.group_own_box(0), own);
+        assert_eq!(model.group_nav[0].bbox_max, root.1);
+        assert_eq!(model.group_own_box(1), root, "no group file: the root's");
+
+        // 116 x 171 yd: one tile across and two along, the two the map's tile list names.
+        let grid = |ext: f32| crate::minimap_grid::group_axis_grid(ext).0;
+        let tiles = |(lo, hi): ([f32; 3], [f32; 3])| (grid(hi[0] - lo[0]), grid(hi[1] - lo[1]));
+        assert_eq!(tiles(own), (1, 2));
+        assert_eq!(tiles(root), (5, 4));
     }
 }
 
