@@ -368,6 +368,8 @@ pub(crate) struct LootState {
     /// `0xb71bc4`: a sweep of this session has run (`0x4c221e`), so the next prints no money line
     /// (`0x4c2008`); the session's end clears it (`0x4c1d95`).
     coin_line_shown: bool,
+    /// The last teardown that found nothing left ([`Self::emptied`]).
+    emptied: Option<(crate::lanes::Stamp, u64)>,
     /// What the loot steps owe once their signals' handlers have run, innermost last
     /// ([`calls::Then`]).
     then: Vec<calls::Then>,
@@ -392,6 +394,7 @@ impl LootState {
         // ahead of the step whose firing signals the ended session's `LOOT_CLOSED` (`0x4c1dac`),
         // and clears the money line's flag (`0x4c1d95`).
         if let Some(old) = self.window.source {
+            self.note_emptied();
             self.queue_source_unlock(old, Source::CheckedAtTheFire);
             self.coin_line_shown = false;
         }
@@ -715,6 +718,7 @@ impl LootState {
     /// [`Self::clear`] for a call or a turn that signals the teardown's `LOOT_CLOSED` in place
     /// itself; whether a window was open.
     fn clear_here(&mut self) -> bool {
+        self.note_emptied();
         let open = self.window.source.take().is_some();
         if open {
             self.coin_line_shown = false; // `0x4c1d95`
@@ -850,6 +854,21 @@ impl LootState {
             .filter(|(_, s)| matches!(s, Step::Push(..)))
             .count();
         queued + self.waiting.len()
+    }
+
+    /// A session's teardown asks what its source keeps (`0x4c1cfc`): one with nothing left
+    /// (`0x4c2a70`) loses its loot sparkle (`0x4c1d07`), which [`Self::emptied`] tells.
+    fn note_emptied(&mut self) {
+        if let Some(source) = self.window.source.filter(|_| self.window.is_empty()) {
+            self.emptied = Some((crate::lanes::stamp(), source));
+        }
+    }
+
+    /// The last teardown that found nothing left on its source, at its place, for the loot
+    /// sparkle's watcher (`creature_anim::spell_visual::arm_loot_fx`). One is enough to keep: the
+    /// next session needs a new request, a round trip away.
+    pub(crate) fn emptied(&self) -> Option<(crate::lanes::Stamp, u64)> {
+        self.emptied
     }
 
     /// The open loot's guid; the chest lid watcher in [`crate::go_anim`] reads it too.
