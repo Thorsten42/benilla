@@ -84,8 +84,8 @@ pub struct EffectMeta {
     merged: Vec<MergedDraw>,
     view_bind_group: Option<BindGroup>,
     params: DynamicUniformBuffer<EffectParams>,
-    /// The six canonical fog rows' dynamic offsets, in [`EffectFog::slot`] order.
-    params_offsets: [u32; 6],
+    /// The canonical fog rows' dynamic offsets, in [`EffectFog::slot`] order.
+    params_offsets: [u32; EffectFog::SLOTS],
     /// The params buffer last written; a new one invalidates the bind-group cache.
     params_buffer: Option<BufferId>,
 }
@@ -106,7 +106,7 @@ impl Default for EffectMeta {
             merged: Vec::new(),
             view_bind_group: None,
             params: DynamicUniformBuffer::default(),
-            params_offsets: [0; 6],
+            params_offsets: [0; EffectFog::SLOTS],
             params_buffer: None,
         }
     }
@@ -115,31 +115,41 @@ impl Default for EffectMeta {
 /// Clipped params rows per frame; a pane past it draws unclipped (a pet bar and two pings is ten).
 const MAX_CLIP_ROWS: usize = 64;
 
+/// The fog policies' rows in [`EffectFog::slot`] order: `x` the colour policy (`0x70baf0`), `y` 1
+/// for rain's forced fog with `zw` its start and end, or (tortoise) 2 past a far view's wall with
+/// `z` 1 where the scene's own ramp thins the draw too.
+fn fog_rows() -> [Vec4; EffectFog::SLOTS] {
+    [
+        Vec4::new(0.0, 0.0, 0.0, 0.0),
+        Vec4::new(1.0, 0.0, 0.0, 0.0),
+        Vec4::new(2.0, 0.0, 0.0, 0.0),
+        Vec4::new(3.0, 0.0, 0.0, 0.0),
+        Vec4::new(4.0, 0.0, 0.0, 0.0),
+        Vec4::new(
+            0.0,
+            1.0,
+            crate::weather::RAIN_FOG_START,
+            crate::weather::RAIN_FOG_END,
+        ),
+        Vec4::new(1.0, 2.0, 1.0, 0.0),
+        Vec4::new(2.0, 2.0, 1.0, 0.0),
+        Vec4::new(1.0, 2.0, 0.0, 0.0),
+        Vec4::new(2.0, 2.0, 0.0, 0.0),
+    ]
+}
+
 impl EffectMeta {
-    /// Write this frame's uniform rows and return the clipped rows' offsets by (fog slot, clip
-    /// bits). Rows 0..6 are the fog policies in [`EffectFog::slot`] order: `fog.x` the colour
-    /// policy (`0x70baf0`), `fog.y` rain's forced fog with `zw` its start and end.
+    /// Write this frame's uniform rows, the [`fog_rows`] first, and return the clipped rows'
+    /// offsets by (fog slot, clip bits).
     fn build_params(
         &mut self,
         device: &RenderDevice,
         queue: &RenderQueue,
     ) -> HashMap<(u32, [u32; 4]), u32> {
         const NO_CLIP: Vec4 = Vec4::ZERO;
-        let fog_rows = [
-            Vec4::new(0.0, 0.0, 0.0, 0.0),
-            Vec4::new(1.0, 0.0, 0.0, 0.0),
-            Vec4::new(2.0, 0.0, 0.0, 0.0),
-            Vec4::new(3.0, 0.0, 0.0, 0.0),
-            Vec4::new(4.0, 0.0, 0.0, 0.0),
-            Vec4::new(
-                0.0,
-                1.0,
-                crate::weather::RAIN_FOG_START,
-                crate::weather::RAIN_FOG_END,
-            ),
-        ];
+        let fog_rows = fog_rows();
         self.params.clear();
-        let mut offsets = [0u32; 6];
+        let mut offsets = [0u32; EffectFog::SLOTS];
         for (i, fog) in fog_rows.iter().enumerate() {
             offsets[i] = self.params.push(&EffectParams {
                 fog: *fog,
@@ -807,11 +817,48 @@ fn effect_trace() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::{Mat3, Mat4, Vec3};
+    use bevy::math::{Mat3, Mat4, Vec3, Vec4};
 
     /// One constant-bias unit at a `Depth32Float` depth: `2^(e−23)`, the step at its exponent.
     fn bias_unit(depth: f32) -> f32 {
         f32::from_bits(depth.to_bits() + 1) - depth
+    }
+
+    /// tortoise: the rows [`super::EffectFog::slot`] names, and the shader that reads them: past a
+    /// far view's wall an effect thins as the landmark it burns on.
+    #[test]
+    fn an_effect_past_the_wall_takes_the_haze_of_its_landmark() {
+        use super::{fog_rows, EffectFog};
+        let row = |add, fogged| fog_rows()[EffectFog::PastWall { add, fogged }.slot() as usize];
+        assert_eq!(row(false, true), Vec4::new(1.0, 2.0, 1.0, 0.0));
+        assert_eq!(row(true, true), Vec4::new(2.0, 2.0, 1.0, 0.0));
+        assert_eq!(row(false, false), Vec4::new(1.0, 2.0, 0.0, 0.0));
+        assert_eq!(row(true, false), Vec4::new(2.0, 2.0, 0.0, 0.0));
+        assert_eq!(fog_rows()[EffectFog::Black.slot() as usize].x, 2.0);
+        assert_eq!(fog_rows()[EffectFog::Rain.slot() as usize].y, 1.0);
+
+        let effect = include_str!("../shaders/wow_effect.wgsl");
+        let landmark = benilla_assets::materials::FAR_OBJECT_WGSL;
+        for (here, there) in [
+            (
+                "const HAZE_KNEE: f32 = 1277.0;",
+                "const HAZE_KNEE: f32 = 1277.0;",
+            ),
+            (
+                "let knee = max(min(HAZE_KNEE, horizon * 0.5), wow_light.fog_params.w);",
+                "let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);",
+            ),
+            (
+                "let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);",
+                "let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);",
+            ),
+            ("* (1.0 - t * t);", "return ramp * (1.0 - t * t);"),
+        ] {
+            assert!(effect.contains(here), "{here}");
+            assert!(landmark.contains(there), "{there}");
+        }
+        // One plane cuts both: a near effect ends where its far one begins.
+        assert!(effect.contains("(in.view_z > wow_light.fog_params.w) != past_wall"));
     }
 
     /// The world meshes' and `DECAL_WORLD_CLIP`'s route: `clip_from_world × p`.

@@ -326,6 +326,12 @@ impl DoodadAnimHost {
         };
         Some((node, seek))
     }
+
+    /// Whether its events are heard: while it is drawn. tortoise: not past a far view's wall,
+    /// where its detailed placement would have none.
+    pub fn audible(&self) -> bool {
+        self.active && !self.fade.past_wall
+    }
 }
 
 /// The doodad's self-sustaining re-arm: when the armed play-window ends, roll a fresh
