@@ -10,6 +10,7 @@ use crate::view::WorldCamera;
 use crate::world_map::CurrentMap;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_farview::ring;
 use benilla_formats::{Atmosphere, LightCatalog};
 
 use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLighting};
@@ -19,12 +20,19 @@ use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLi
 /// field at `1 − 1/(1−frac)`, about 33% fog at the eye: the constant storm veil.
 ///
 /// Deviation (tortoise, the `fogDistance` CVar): the zone end is first multiplied by
-/// `view.fog`, 1 by default, which is the reference's pair.
+/// `view.fog`, 1 by default, which is the reference's pair. With a far view open (`horizon`, its
+/// distance) the pair is `benilla_farview`'s haze ramp instead, because the ground goes on past
+/// `farclip` then.
 fn scene_fog(
     fog_end_raw: f32,
     fog_start_frac: f32,
     view: &crate::view::ViewDistance,
+    horizon: Option<f32>,
 ) -> (f32, f32) {
+    if let Some(horizon) = horizon {
+        let knee = ring::haze_knee(horizon, view.farclip);
+        return ring::far_fog(fog_end_raw, fog_start_frac, view.fog, knee);
+    }
     let end = (fog_end_raw * view.fog).min(view.farclip);
     (fog_start_frac * end, end)
 }
@@ -191,7 +199,7 @@ pub(super) fn setup_lighting(
         "Elwynn noon lighting from Light.dbc: sun diffuse {:?}, ambient {:?}",
         atmo.sun_diffuse, atmo.ambient
     );
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view);
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, None);
     commands.insert_resource(WowLighting {
         ambient: atmo.ambient,
         diffuse: atmo.sun_diffuse,
@@ -247,7 +255,10 @@ pub(super) fn update_time_lighting(
     eye_liquid: crate::liquid::EyeLiquid,
     viewer: Res<crate::view::Viewer>,
     weather: Option<Res<crate::weather::WeatherState>>,
-    view: Res<crate::view::ViewDistance>,
+    (view, horizon): (
+        Res<crate::view::ViewDistance>,
+        Res<crate::far_view::Horizon>,
+    ),
     time: Res<Time>,
     wmo_fog: Res<crate::wmo_portal::CameraWmoFog>,
     mut wmo_ramp: ResMut<WmoCrossfade>,
@@ -334,7 +345,9 @@ pub(super) fn update_time_lighting(
 
     // Elwynn commits 125/500 clear and −139/278 at full storm (`0x6cee30`): the negative start is
     // the near veil, and the short storm end whites out the middle distance.
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view);
+    // The underwater fog is the liquid's own, whatever stands on the horizon.
+    let far = horizon.distance().filter(|_| !submerged.any());
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, far);
     // The interior crossfade is its own triple; the scene fog stays untouched. Submerged, the
     // underwater param owns the fog and the ramp is bypassed, as the reference snaps it for magma
     // and slime inside an MFOG interior (`0x6cef6f`); the reference's MFOG underwater block
@@ -632,6 +645,49 @@ mod tests {
         let (c2, s2, e2) = ramp.blend(None, scene.0, scene.1, scene.2, 1100.0, 2.0);
         assert_eq!((c2, s2, e2), scene);
         assert!(ramp.staged.is_none(), "latch releases at t = 0");
+    }
+
+    fn view(farclip: f32, fog: f32) -> crate::view::ViewDistance {
+        crate::view::ViewDistance {
+            farclip,
+            nearclip: 0.1,
+            environment: 1.0,
+            fog,
+            cliff_detail: false,
+            horizon: 0.0,
+        }
+    }
+
+    /// `0x6cee30`: the zone's end capped at `farclip`, the start its fraction, sign kept.
+    #[test]
+    fn the_scene_fog_is_the_references_without_a_far_view() {
+        for (end, frac, farclip, want) in [
+            (500.0, 0.25, 777.0, (125.0, 500.0)),
+            (500.0, 0.25, 350.0, (87.5, 350.0)),
+            (278.0, -0.5, 777.0, (-139.0, 278.0)),
+        ] {
+            assert_eq!(scene_fog(end, frac, &view(farclip, 1.0), None), want);
+        }
+        assert_eq!(
+            scene_fog(200.0, 0.5, &view(777.0, 2.0), None),
+            (200.0, 400.0)
+        );
+    }
+
+    /// With a far view the ground at the wall is never fogged out, however short the view, and the
+    /// player's multiplier still clears the air.
+    #[test]
+    fn a_far_view_leaves_ground_to_see_at_the_wall() {
+        for farclip in [177.0, 777.0, 1277.0] {
+            let at_wall = |fog| {
+                let (start, end) = scene_fog(417.0, 0.0, &view(farclip, fog), Some(6000.0));
+                (end - farclip) / (end - start)
+            };
+            assert!(at_wall(1.0) > 0.49, "{farclip}: {}", at_wall(1.0));
+            assert!(at_wall(4.0) > at_wall(1.0));
+        }
+        let (start, end) = scene_fog(417.0, -0.5, &view(777.0, 1.0), Some(6000.0));
+        assert_eq!(start, -0.5 * end);
     }
 
     /// A record end past the farclip commits the farclip (`0x6cef43` against `[0xce9b94]`), and
