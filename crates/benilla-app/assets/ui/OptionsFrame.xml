@@ -462,6 +462,11 @@
             .. "zone; the fog never reaches past Terrain Distance.\n\n"
             .. "With the fog farther out more of the world is drawn, which costs frame rate. "
             .. "Applies when you click Apply."
+        -- tortoise: 1.12 lays every ground texture straight down.
+        BENILLA_TOOLTIP_CLIFF_DETAIL =
+            "Lays the ground textures on cliffs and steep mountainsides from the side, so they "
+            .. "are no longer stretched into long streaks. Flat ground looks the same.\n\n"
+            .. "With this off, mountains look as in the original game."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -508,7 +513,7 @@
             Graphics = {
                 "RowUiScale", "RowFarclip", "RowFogDistance", "RowWorldDetail",
                 "RowEnvironmentDistance",
-                "RowGroundCoverDensity",
+                "RowGroundCoverDensity", "RowCliffDetail",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -2047,12 +2052,24 @@
                                                 this.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the terrain shader reads it
+                                             live. -->
+                                        <Frame name="$parentRowCliffDetail" inherits="BenillaOptionsCheckboxRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "cliffDetail", "Cliff Detail",
+                                                    "BENILLA_TOOLTIP_CLIFF_DETAIL")
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowCliffDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowCliffDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,
