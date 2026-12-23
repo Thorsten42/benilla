@@ -29,7 +29,10 @@
 
 use std::collections::HashMap;
 
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
+use bevy::render::render_resource::AsBindGroup;
+use bevy::shader::ShaderRef;
 
 use benilla_protocol::EntityKind;
 use benilla_ui::script::{JustifyH, JustifyV, Outline};
@@ -39,7 +42,7 @@ use crate::names::NameCache;
 use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::query_cache::Ask;
 use crate::target::{selection_variant, CombatFlash, RingVariant, Selection};
-use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::ui_text::{glyph_texels, layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
 use benilla_world::view::WorldCamera;
 
 /// The height-scale law (`0x6c6e90`): `d > KNEE ? d/KNEE · RATE · FLOOR : FLOOR`, `d` the anchor's
@@ -283,7 +286,7 @@ impl NamePaint {
 /// UVs, so they die when the glyph sheet resets; the sheet's texture handle never changes.
 #[derive(Resource, Default)]
 pub(crate) struct Nameplates {
-    materials: HashMap<NamePaint, Handle<StandardMaterial>>,
+    materials: HashMap<NamePaint, Handle<NameMaterial>>,
     meshes: HashMap<Vec<String>, Handle<Mesh>>,
     /// unit → its live plate and the inputs the stack was built from.
     live: bevy::ecs::entity::EntityHashMap<LiveName>,
@@ -318,10 +321,53 @@ const ROCK_MEAN_RATE: f32 = 1.5;
 /// A residual this large (yd) is a stance change (mount swap, teleport): snap the mean to it.
 const ROCK_SNAP: f32 = 1.0;
 
-/// The raster size (logical px) of the mesh bake, which only sets crispness. Deviation: larger
+/// The raster size (device px) of the mesh bake, which only sets crispness. Deviation: larger
 /// than the reference's 32 px `UNIT_NAME_FONT` raster, which it magnifies (`0x6c749b`), because a
 /// larger source is crisper up close.
-const BAKE_PX: f32 = 36.0;
+const BAKE_PX: f32 = 72.0;
+
+/// The texels a letter's quad reaches past its ink, so that an edge's blend and, on a distant
+/// name, the wider mean of a pixel are not cut at the cell.
+const SKIRT: f32 = 4.0;
+
+/// An overhead name's material: the paint and the blend state of the base, the letters by
+/// `name_text.wesl`.
+pub(crate) type NameMaterial = ExtendedMaterial<StandardMaterial, NameExt>;
+
+/// The glyph sheet, bound without a sampler: the shader filters it. Deviation: the reference draws
+/// the name font through a linear filter alone (flag 4 of `0x5c1ae0`, the one font it sets it on),
+/// which blurs a name near the camera; here a letter's edge stays one pixel wide at any distance,
+/// because the camera comes closer to a name than its raster allows.
+#[derive(Asset, AsBindGroup, Clone, TypePath)]
+pub(crate) struct NameExt {
+    /// `None` binds the white fallback, for the pipeline warm-up.
+    #[texture(100)]
+    pub(crate) sheet: Option<Handle<Image>>,
+}
+
+impl MaterialExtension for NameExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://benilla_app/shaders/name_text.wesl".into()
+    }
+}
+
+/// The material of the names drawn in `color`.
+pub(crate) fn name_material(sheet: Option<Handle<Image>>, color: Color) -> NameMaterial {
+    NameMaterial {
+        base: StandardMaterial {
+            base_color: color,
+            unlit: true,
+            // Depth-tested; Blend skips the depth write (the module doc's deviation).
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            // Sorted after every ordinary transparent (sign law in `sky_order`), as the reference
+            // draws world text after the liquid; water cannot cover a name.
+            depth_bias: benilla_world::sky_order::Rung::NAMEPLATE,
+            ..default()
+        },
+        extension: NameExt { sheet },
+    }
+}
 
 /// The face of the overhead names: the Lua global `UNIT_NAME_FONT`, resolved once per world
 /// session. `PlayerNameInitialize` (`0x6c7470`) reads it through `FrameScript::GetVariable`
@@ -334,7 +380,9 @@ pub(crate) struct UnitNameFont(pub(crate) Option<String>);
 /// Build one name-block mesh in pitch units: x centered, y up, line `i`'s baseline at
 /// `lineCount - i`, one pitch being the font size. The baseline sits `TextEngine::ascent_ratio`
 /// into the layout cell (the `[0x17c]` load param), as in the 2-D path. `font` is the
-/// `UNIT_NAME_FONT` face, for the baseline and the glyphs both.
+/// `UNIT_NAME_FONT` face, for the baseline and the glyphs both. Each letter's quad reaches
+/// [`SKIRT`] texels past its cell, and its four corners carry the cell in the vertex colour, which
+/// `name_text.wesl` reads so that a letter never takes its sheet neighbour's ink.
 fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String], font: Option<&str>) -> Mesh {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
@@ -342,13 +390,15 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String], font: Option<&str>
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut cells: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let n = lines.len() as f32;
     // The baseline's place in the one-pitch cell, `round(size * asc/(asc+|desc|))`; it only has to
     // agree with `layout_text_quads`, since the baseline stays on the grid either way.
     let mut e = atlas.lock();
+    let height = e.height_at(BAKE_PX);
     // The size the glyphs are laid out at: `BAKE_PX` rounded to whole device pixels and back.
-    let src = e.drawn_size(BAKE_PX);
+    let src = e.drawn_size(height);
     let baseline_frac =
         ((f64::from(src) * f64::from(e.ascent_ratio(font)) + 0.5).floor() / f64::from(src)) as f32;
     for (i, line) in lines.iter().enumerate() {
@@ -364,7 +414,7 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String], font: Option<&str>
             0,
             FontSpec {
                 path: font, // UNIT_NAME_FONT
-                height: Some(BAKE_PX),
+                height: Some(height),
                 outline: Outline::None,
                 monochrome: false,
                 spacing: 0.0, // one line
@@ -390,11 +440,20 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String], font: Option<&str>
             let x1 = (q.rect.max.x - cx) / src;
             let y0 = line_top - q.rect.min.y / src; // px top → local (higher)
             let y1 = line_top - q.rect.max.y / src; // px bottom → local (lower)
+            let [tl, _, br, _] = q.uv.corners;
+            let cell = glyph_texels(&q.uv);
+            // The skirt as a share of the letter, on each axis: the same share of its place on the
+            // line and of its UVs.
+            let (sx, sy) = (SKIRT / cell.width(), SKIRT / cell.height());
+            let (dx, dy) = ((x1 - x0) * sx, (y0 - y1) * sy);
+            let (du, dv) = ((br[0] - tl[0]) * sx, (br[1] - tl[1]) * sy);
+            let (x0, x1, y0, y1) = (x0 - dx, x1 + dx, y0 + dy, y1 - dy);
+            let (u0, u1, v0, v1) = (tl[0] - du, br[0] + du, tl[1] - dv, br[1] + dv);
             let base = positions.len() as u32;
             positions.extend([[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]]);
-            let [tl, tr, br, bl] = q.uv.corners;
-            uvs.extend([tl, tr, br, bl]);
+            uvs.extend([[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
             normals.extend([[0.0, 0.0, 1.0]; 4]);
+            cells.extend([[cell.min.x, cell.min.y, cell.max.x, cell.max.y]; 4]);
             indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
     }
@@ -406,6 +465,7 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String], font: Option<&str>
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cells);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -492,7 +552,7 @@ pub(crate) fn drive_nameplates(
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut plates: ResMut<Nameplates>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<NameMaterial>>,
     // The `overhead_anchor` inputs, for the spawn-frame seat only.
     anchor_q: (
         Query<&BoneAttach>,
@@ -523,18 +583,7 @@ pub(crate) fn drive_nameplates(
         {
             plates.materials.insert(
                 kind,
-                materials.add(StandardMaterial {
-                    base_color: kind.color(),
-                    base_color_texture: Some(image.clone()),
-                    unlit: true,
-                    // Depth-tested; Blend skips the depth write (the module doc's deviation).
-                    alpha_mode: AlphaMode::Blend,
-                    cull_mode: None,
-                    // Sorted after every ordinary transparent (sign law in `sky_order`), as the
-                    // reference draws world text after the liquid; water cannot cover a name.
-                    depth_bias: benilla_world::sky_order::Rung::NAMEPLATE,
-                    ..default()
-                }),
+                materials.add(name_material(Some(image.clone()), kind.color())),
             );
         }
     }
@@ -545,7 +594,7 @@ pub(crate) fn drive_nameplates(
             .get(&NamePaint::Flash)
             .and_then(|h| materials.get_mut(h))
         {
-            mat.base_color = flash.color;
+            mat.base.base_color = flash.color;
         }
     }
     // The billboard facing: screen-aligned (the camera's own rotation), this frame's camera.
@@ -825,6 +874,7 @@ impl Plugin for NameplatesPlugin {
         app.insert_resource(NameAnchorTrace(
             std::env::var_os("WOW_PROBE_NAME_TRACE").is_some(),
         ))
+        .add_plugins(MaterialPlugin::<NameMaterial>::default())
         .init_resource::<Nameplates>()
         .init_resource::<NameConfig>()
         .init_resource::<NameLineStrings>()
@@ -1508,6 +1558,64 @@ mod tests {
             (friz - arial).abs() > 0.05,
             "the face is honoured: {friz} vs {arial}"
         );
+    }
+
+    /// A letter's four corners carry its cell in whole texels, and its quad and UVs reach
+    /// [`SKIRT`] of them past it on every side at the letter's own scale, `1/BAKE_PX` of a pitch a
+    /// texel.
+    #[test]
+    fn a_letters_quad_reaches_its_skirt_past_the_cell_it_carries() {
+        use bevy::mesh::VertexAttributeValues;
+        benilla_formats::wow_data_or_skip!();
+        let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let mesh = build_name_mesh(&mut atlas, &["Wolf".to_string()], None);
+        let (
+            Some(VertexAttributeValues::Float32x3(at)),
+            Some(VertexAttributeValues::Float32x2(uv)),
+            Some(VertexAttributeValues::Float32x4(cells)),
+        ) = (
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+        )
+        else {
+            panic!("a name mesh has positions, UVs and cells");
+        };
+        assert_eq!(cells.len(), 4 * 4, "four letters");
+        // The whole sheet over a unit UV, off its own accessor.
+        let side = glyph_texels(&crate::ui_pass::UvRect::FULL).width();
+        for i in (0..cells.len()).step_by(4) {
+            let cell = cells[i];
+            assert!(
+                cells[i..i + 4].iter().all(|c| *c == cell),
+                "one cell a letter"
+            );
+            assert!(
+                cell.iter().all(|v| v.fract() == 0.0),
+                "whole texels: {cell:?}"
+            );
+            let (tl, br) = (uv[i], uv[i + 2]);
+            for (got, want) in [
+                (tl[0] * side, cell[0] - SKIRT),
+                (tl[1] * side, cell[1] - SKIRT),
+                (br[0] * side, cell[2] + SKIRT),
+                (br[1] * side, cell[3] + SKIRT),
+                (
+                    (at[i + 2][0] - at[i][0]) * BAKE_PX,
+                    cell[2] - cell[0] + 2.0 * SKIRT,
+                ),
+                (
+                    (at[i][1] - at[i + 2][1]) * BAKE_PX,
+                    cell[3] - cell[1] + 2.0 * SKIRT,
+                ),
+            ] {
+                assert!(
+                    (got - want).abs() < 1.0e-2,
+                    "letter {}: {got} vs {want}",
+                    i / 4
+                );
+            }
+        }
     }
 
     /// The block goes through `0x7716f0` whole: a plain block is left as it is, and a `|2` rewrites

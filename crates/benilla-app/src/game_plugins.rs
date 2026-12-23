@@ -930,10 +930,13 @@ pub(crate) mod schedule_tests {
     ///   never reads;
     /// - `update_billboard_bounds` and the specialization check of Bevy's `BillboardMaterial`,
     ///   against the client's `GlobalTransform` and `Mesh3d` writers: no entity carries that
-    ///   material.
+    ///   material;
+    /// - Bevy's respecialization check, once per material (the overhead names' among them), which
+    ///   reads the `Mesh3d` that `sync_straddle_twins` and `sync_zfill_twins` write, on twins of
+    ///   their own that carry the world model's material.
     ///
     /// `WOW_AMBIGUITY_DUMP=1` prints every pair.
-    const POST_UPDATE_CEILING: usize = 472;
+    const POST_UPDATE_CEILING: usize = 474;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
