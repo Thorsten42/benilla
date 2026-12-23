@@ -263,6 +263,8 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         doodad_sets: Vec::new(),
         lights: Vec::new(),
         group_bounds: root.group_infos().to_vec(),
+        // The interior minimap's alone, which the audit does not draw.
+        group_own_boxes: Vec::new(),
         group_footprint_bounds: benilla_assets::footprint_tri_bounds(&group_footprints),
         group_footprint_grids: benilla_assets::footprint_tri_grids(&group_footprints),
         group_footprints,

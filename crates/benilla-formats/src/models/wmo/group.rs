@@ -33,12 +33,17 @@ fn wmo_water_alpha_v(opacity_byte: u8) -> f32 {
 /// submersion override.
 pub const NO_GROUP_LIQUID: u32 = 0xf;
 
-/// A group's MOGP header fields. `flags` sits at `0x08` and the portal-ref slice at `0x24`/`0x26`,
-/// which the reference copies to `grp+0x10` and `+0x2c`/`+0x30`.
+/// A group's MOGP header fields. `flags` sits at `0x08`, the box at `0x0c` and the portal-ref slice
+/// at `0x24`/`0x26`, which the reference's group load copies to `grp+0x10`, `+0x14..+0x28` and
+/// `+0x2c`/`+0x30` (`0x6c400b..0x6c4029`).
 #[derive(Debug, Clone, Copy)]
 pub struct WmoGroupHeader {
     /// `0x8` is exterior, the bit the portal flood defers on; `& 0x48 == 0` is interior.
     pub flags: u32,
+    /// The group's own box at `0x0c`, WMO model space: the one a loaded group carries
+    /// (`0x6c4011..0x6c401c`, six words to `grp+0x14`), beside the root's MOGI entry for it.
+    pub bbox_min: [f32; 3],
+    pub bbox_max: [f32; 3],
     /// First index of this group's portals in [`super::WmoPortals::refs`].
     pub portal_ref_start: u16,
     pub portal_ref_count: u16,
@@ -65,8 +70,11 @@ pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
         (mogp.len() >= i + 4)
             .then(|| u32::from_le_bytes([mogp[i], mogp[i + 1], mogp[i + 2], mogp[i + 3]]))
     };
+    let f32_at = |i: usize| f32::from_le_bytes([mogp[i], mogp[i + 1], mogp[i + 2], mogp[i + 3]]);
     Some(WmoGroupHeader {
         flags: u32::from_le_bytes([mogp[8], mogp[9], mogp[10], mogp[11]]),
+        bbox_min: [f32_at(0x0c), f32_at(0x10), f32_at(0x14)],
+        bbox_max: [f32_at(0x18), f32_at(0x1c), f32_at(0x20)],
         portal_ref_start: u16::from_le_bytes([mogp[0x24], mogp[0x25]]),
         portal_ref_count: u16::from_le_bytes([mogp[0x26], mogp[0x27]]),
         area_table_id: u32_at(0x38).unwrap_or(0),
@@ -736,6 +744,9 @@ mod tests {
     fn reads_group_header_flags_and_portal_ref_span() {
         let mut hdr = vec![0u8; 68];
         hdr[8..12].copy_from_slice(&0x8u32.to_le_bytes()); // EXTERIOR
+        for (i, v) in [82.0f32, -153.0, 4.0, 198.0, 18.0, 82.0].iter().enumerate() {
+            hdr[0x0c + i * 4..0x10 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
         hdr[0x24..0x26].copy_from_slice(&5u16.to_le_bytes());
         hdr[0x26..0x28].copy_from_slice(&3u16.to_le_bytes());
         hdr[0x30..0x34].copy_from_slice(&[2, 0, 0, 0]); // fog indices
@@ -745,6 +756,10 @@ mod tests {
 
         let h = wmo_group_header(&group).expect("group header");
         assert_eq!(h.flags, 0x8);
+        assert_eq!(
+            (h.bbox_min, h.bbox_max),
+            ([82.0, -153.0, 4.0], [198.0, 18.0, 82.0])
+        );
         assert_eq!(h.portal_ref_start, 5);
         assert_eq!(h.portal_ref_count, 3);
         assert_eq!(h.fog_indices, [2, 0, 0, 0]);
