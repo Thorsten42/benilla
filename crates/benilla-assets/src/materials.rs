@@ -424,7 +424,8 @@ pub struct TerrainExtension {
     pub shadow_array: Handle<Image>,
 
     // Binding 106's uniforms, in the field order of the WGSL `TerrainParams`.
-    /// `x` = texture tiling factor (repeats per chunk); other lanes unused.
+    /// `x` = texture tiling factor (repeats per chunk); `y` = the moving layers' clock, 1 running
+    /// and 0 standing; other lanes unused.
     #[uniform(106)]
     pub params: Vec4,
 

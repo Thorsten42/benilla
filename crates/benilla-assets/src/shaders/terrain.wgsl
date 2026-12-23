@@ -4,6 +4,7 @@
 //     and clamped per vertex (GL T&L), Gouraud-interpolated, modulated 1× into the texture;
 //   specular = clamp(row 9 · max(N·H, 0)^20) per vertex (local viewer), times the sheen mask (the
 //     `_s` texture's per-texel alpha, blended like the colour), added after the modulate.
+// A layer marked unlit in the file, the lava grounds', takes neither (`0x6bf3a9`).
 // Evaluated per pixel, or unmasked, the near-white row 9 would wash lit ground to cream.
 //
 // Bevy's `VertexOutput` has no slot for the interpolated specular, so the vertex transform and IO
@@ -13,7 +14,7 @@
     mesh_functions,
     forward_io::Vertex,
     view_transformations::position_world_to_clip,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, globals},
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var layer_array: texture_2d_array<f32>;
@@ -22,7 +23,8 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(110) var shadow_array: texture_2d_array<f32>;
 
 // Per-tile Vec4 uniforms, packed into one buffer (binding 106); the field order must match the Rust
-// `TerrainExtension`. params.x = layer tiling factor; yzw unused.
+// `TerrainExtension`. params.x = layer tiling factor; y = the moving layers' clock (1 running, 0
+// standing); zw unused.
 struct TerrainParams {
     params: vec4<f32>,
 };
@@ -55,7 +57,8 @@ struct TerrainVsOut {
     @location(0) world_position: vec4<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) uv_b: vec2<f32>,
-    @location(4) color: vec4<f32>,
+    // Per slot the layer's array index and, from LAYER_MARKS_SHIFT up, its MCLY drawing marks.
+    @location(4) @interpolate(flat) layers: vec4<u32>,
     @location(5) specular: vec3<f32>,
     // The Gouraud diffuse, summed and clamped per vertex as GL T&L does: an over-gamut light (a
     // carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
@@ -141,7 +144,7 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     let world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
     out.uv = in.uv;
     out.uv_b = in.uv_b;
-    out.color = in.color;
+    out.layers = vec4<u32>(round(in.color));
 
     // Sun specular per vertex: white material, row-9 colour, shininess `light_spec.w` (20), local
     // viewer; clamped here, then Gouraud-interpolated.
@@ -164,6 +167,48 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     return out;
 }
 
+// The marks a layer is drawn by, MCLY's low flag byte: bits 0-2 the way a moving texture goes, 3-5
+// its speed, 6 that it moves, 7 that the layer is unlit. The shift is `benilla_assets::adt`'s.
+const LAYER_MARKS_SHIFT: u32 = 12u;
+const LAYER_WAY: u32 = 0x07u;
+const LAYER_MOVES: u32 = 0x40u;
+const LAYER_UNLIT: u32 = 0x80u;
+
+// How a moving layer's texture is seen to go, in repeats a second (east, south) as the chunk's UV
+// runs: one of eight ways, from north clockwise (`0x867918`), at one repeat in 64, 48, 32, 16, 8, 4,
+// 2 or 1 seconds (`0x86c318`).
+fn layer_flow(marks: u32) -> vec2<f32> {
+    if ((marks & LAYER_MOVES) == 0u) {
+        return vec2<f32>(0.0);
+    }
+    var ways = array<vec2<f32>, 8>(
+        vec2<f32>(0.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 0.0),
+        vec2<f32>(-1.0, -1.0),
+    );
+    var seconds = array<f32, 8>(64.0, 48.0, 32.0, 16.0, 8.0, 4.0, 2.0, 1.0);
+    return ways[marks & LAYER_WAY] / seconds[(marks >> 3u) & 7u];
+}
+
+fn flow_clock() -> f32 {
+    return globals.time * t.params.y;
+}
+
+// Where a layer is looked up, from where it lies (`0x6bf3b2`): against its flow. The reference
+// counts the seconds of each way, and a count going south or east starts over at 64 (`0x66fe35`).
+// Whole repeats show nothing, so the part of one is enough; Bevy's clock starts over each hour, a
+// step of half a repeat at most.
+fn layer_motion(marks: u32) -> vec2<f32> {
+    let flow = layer_flow(marks);
+    let clock = flow_clock();
+    return -fract(flow * select(vec2<f32>(clock), vec2<f32>(clock % 64.0), flow > vec2<f32>(0.0)));
+}
+
 @fragment
 fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // The far-clip wall: the reference clips the detailed world per pixel at its far plane
@@ -175,35 +220,45 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Per-chunk array indices baked per vertex, COLOR the 4 layers and UV1.x the alpha; constant
-    // across a chunk, so they interpolate back to the integer.
-    let li = vec4<i32>(round(in.color));
+    // Per-chunk array indices baked per vertex, COLOR the 4 layers and UV1.x the alpha, which is
+    // constant across a chunk and so interpolates back to the integer.
+    let li = vec4<i32>(in.layers & vec4<u32>((1u << LAYER_MARKS_SHIFT) - 1u));
+    let marks = in.layers >> vec4<u32>(LAYER_MARKS_SHIFT);
     let ai = i32(round(in.uv_b.x));
 
     let tiled = in.uv * t.params.x;
     // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. `view.mip_bias` undoes the coarser
     // mip a render scale below 1 picks; the alpha and shadow arrays have one mip, so only the
     // layers take it.
-    let s0 = textureSampleBias(layer_array, splat_samp, tiled, li.x, view.mip_bias);
-    let s1 = textureSampleBias(layer_array, splat_samp, tiled, li.y, view.mip_bias);
-    let s2 = textureSampleBias(layer_array, splat_samp, tiled, li.z, view.mip_bias);
-    let s3 = textureSampleBias(layer_array, splat_samp, tiled, li.w, view.mip_bias);
+    let s0 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.x), li.x, view.mip_bias);
+    let s1 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.y), li.y, view.mip_bias);
+    let s2 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.z), li.z, view.mip_bias);
+    let s3 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.w), li.w, view.mip_bias);
     // The alpha and shadow maps (one untiled 64² grid per chunk) share the layers' repeat sampler,
     // so a linear footprint at a chunk edge would wrap to the far edge; a half-texel inset clamps.
     let auv = clamp(in.uv, vec2<f32>(0.5 / 64.0), vec2<f32>(1.0 - 0.5 / 64.0));
     let a = textureSample(alpha_array, splat_samp, auv, ai);
 
-    var color = s0.rgb;
-    color = mix(color, s1.rgb, a.r);
-    color = mix(color, s2.rgb, a.g);
-    color = mix(color, s3.rgb, a.b);
+    // An unlit layer sends its whole chunk down the reference's path of a pass a layer
+    // (`0x6bef73`), its own pass with lighting off (`0x6bf3a9`): a white primary and no secondary in
+    // the program its neighbours take (`terrainp_s.bls`). So the lit layers' share of the blend is
+    // kept apart from the unlit ones'.
+    let lit = select(vec4<f32>(1.0), vec4<f32>(0.0), (marks & vec4<u32>(LAYER_UNLIT)) != vec4<u32>(0u));
+    var color = s0.rgb * lit.x;
+    color = mix(color, s1.rgb * lit.y, a.r);
+    color = mix(color, s2.rgb * lit.z, a.g);
+    color = mix(color, s3.rgb * lit.w, a.b);
+    var bright = s0.rgb * (1.0 - lit.x);
+    bright = mix(bright, s1.rgb * (1.0 - lit.y), a.r);
+    bright = mix(bright, s2.rgb * (1.0 - lit.z), a.g);
+    bright = mix(bright, s3.rgb * (1.0 - lit.w), a.b);
 
     // The sheen mask, blended with the colour's splat weights (the fragment program's
     // `secondary · texture[0].w`).
-    var specmask = s0.a;
-    specmask = mix(specmask, s1.a, a.r);
-    specmask = mix(specmask, s2.a, a.g);
-    specmask = mix(specmask, s3.a, a.b);
+    var specmask = s0.a * lit.x;
+    specmask = mix(specmask, s1.a * lit.y, a.r);
+    specmask = mix(specmask, s2.a * lit.z, a.g);
+    specmask = mix(specmask, s3.a * lit.w, a.b);
 
     let primary = in.primary;
 
@@ -218,9 +273,10 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let shadow_lit = select(1.0, 1.0 - mcsh, si >= 0.0);
 
     // The `terrainp_s.bls` combine, then an LDR clamp:
-    //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint)
+    //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint; an unlit
+    //                                                     layer's primary is white)
     //   specular = sheen · mask · shadow                 (none in shadow)
-    let diffuse_term = color * primary * (0.3 * shadow_lit + 0.7);
+    let diffuse_term = (color * primary + bright) * (0.3 * shadow_lit + 0.7);
     let spec_term = in.specular * specmask * shadow_lit;
     var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
