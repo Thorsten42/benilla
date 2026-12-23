@@ -50,6 +50,7 @@ pub use window::StreamWindow;
 pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up, PropLobeLight};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
+pub(crate) use spawn::spawn_far_effects;
 pub use spawn::{m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnedModel};
 // The position queries and the area authority.
 use queries::update_current_area;

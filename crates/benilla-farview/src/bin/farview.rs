@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use benilla_farview::draw::{sample, Camera, Canvas, Fragment, Vertex};
-use benilla_farview::landmark::{Key, Kind};
+use benilla_farview::landmark::{FarCopy, Key, Kind};
 use benilla_farview::{lattice, ring, Baker, FarTile, Landmark, Picture, Want, LEVEL_ERRORS};
 use benilla_formats::{Chain, LiquidKind, MAP_CENTER, TILE_SIZE};
 use clap::{Args, Parser, Subcommand};
@@ -144,7 +144,10 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
     }
     let read = start.elapsed().as_secs_f32();
     let mut files: HashMap<(Kind, &str), (usize, usize)> = HashMap::new();
+    let mut largest: HashMap<&str, f32> = HashMap::new();
     for landmark in placed.values() {
+        let scale = largest.entry(&landmark.file).or_default();
+        *scale = scale.max(landmark.scale);
         let entry = files.entry((landmark.kind, &landmark.file)).or_default();
         entry.0 += 1;
         entry.1 += usize::from(landmark.shaded == Some(true));
@@ -152,9 +155,9 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
     let start = Instant::now();
     let mut rows = Vec::new();
     for (&(kind, file), &(count, shaded)) in &files {
-        let parts = baker.far_copy(kind, file).unwrap_or_else(|e| {
+        let FarCopy { parts, effect } = baker.far_copy(kind, file).unwrap_or_else(|e| {
             println!("unreadable: {file}: {e:#}");
-            Vec::new()
+            FarCopy::default()
         });
         let triangles: usize = parts.iter().map(|p| p.indices.len() / 3).sum();
         let draws: Vec<String> = parts
@@ -179,16 +182,17 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
             kind,
             file,
             draws,
+            effect.at(largest[file]),
         ));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.6.cmp(b.6)));
-    println!("placed  shaded  draws  triangles  file");
-    for (_, count, shaded, parts, triangles, kind, file, draws) in &rows {
+    println!("placed  shaded  draws  triangles  effect  file");
+    for (_, count, shaded, parts, triangles, kind, file, draws, effect) in &rows {
         let kind = match kind {
             Kind::Model => "model",
             Kind::Building => "building",
         };
-        println!("{count:6}  {shaded:6}  {parts:5}  {triangles:9}  {kind} {file}");
+        println!("{count:6}  {shaded:6}  {parts:5}  {triangles:9}  {effect:6.1}  {kind} {file}");
         for draw in draws.iter().filter(|_| detail) {
             println!("                {draw}");
         }

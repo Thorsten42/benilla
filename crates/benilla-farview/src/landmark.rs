@@ -4,13 +4,16 @@
 //! A far copy is the model's own surfaces as the game's readers give them, in the pose the file
 //! holds, merged into a few meshes. Its largest surfaces keep their textures; the many small ones
 //! of a building become one mesh, each in its texture's mean colour, so a city is a handful of
-//! draws and textures and not a hundred. It has no bones, particles, ribbons or second texture
-//! stage: a tree does not sway there and lava does not flow.
+//! draws and textures and not a hundred. It has no bones, ribbons or second texture stage: a tree
+//! does not sway there. A model's fire and smoke are not of it: the client runs the file's own
+//! emitters where they are large enough to show ([`EffectSize`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use benilla_formats::{m2_file_name, Doodad, ModelBlend, RenderSubmesh, WmoInstance};
+use benilla_formats::{
+    m2_file_name, Doodad, ModelBlend, ParticleEmitterDef, RenderSubmesh, WmoInstance,
+};
 
 /// A model placement is a landmark from this height, yards, its scale applied: the giant trees of
 /// Felwood, Hyjal and Moonglade, Blackrock's lava falls. A forest's ordinary trees stay below it.
@@ -159,6 +162,73 @@ pub const LEAST_TEXTURED_SHARE: f32 = 0.1;
 /// A part that is cut out, blended or added is left out below this share of the copy's area: a
 /// railing, a window's glow.
 pub const LEAST_SHAPED_SHARE: f32 = 0.03;
+
+/// A model's fire, smoke or spray burns past the wall when its largest particle is this many yards
+/// across half: the Blasted Lands' lightning, a mountain's lava fountain. A lamp's flame, falling
+/// leaves and a brook's spray stay below it.
+pub const LEAST_EFFECT: f32 = 4.0;
+
+/// How large the particles of a model's effects grow, half their width in yards.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EffectSize {
+    /// The largest of those a placement's scale does not reach,
+    fixed: f32,
+    /// and of those that grow with it.
+    scaled: f32,
+}
+
+impl EffectSize {
+    /// What one emitter draws. One without a picture of its own, or that never emits, has no size.
+    pub fn of(def: &ParticleEmitterDef) -> Self {
+        let draws = def.texture.is_some()
+            && def.geometry_model.is_none()
+            && def.params.peak_lifespan() > 0.0
+            && def.timing.peak_rate() > 0.0;
+        if !draws {
+            return Self::default();
+        }
+        let size = def.over_life.scale.into_iter().fold(0.0, f32::max);
+        if def.scale_size_by_instance() {
+            Self {
+                fixed: 0.0,
+                scaled: size,
+            }
+        } else {
+            Self {
+                fixed: size,
+                scaled: 0.0,
+            }
+        }
+    }
+
+    /// The largest of a model's emitters.
+    pub fn largest<'a>(defs: impl IntoIterator<Item = &'a ParticleEmitterDef>) -> Self {
+        defs.into_iter()
+            .map(Self::of)
+            .fold(Self::default(), |a, b| Self {
+                fixed: a.fixed.max(b.fixed),
+                scaled: a.scaled.max(b.scaled),
+            })
+    }
+
+    /// The size on a placement of `scale`, yards.
+    pub fn at(self, scale: f32) -> f32 {
+        self.fixed.max(self.scaled * scale)
+    }
+
+    /// Whether it shows from afar on a placement of `scale`.
+    pub fn shows(self, scale: f32) -> bool {
+        self.at(scale) >= LEAST_EFFECT
+    }
+}
+
+/// What the client draws of a landmark's file past the wall.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FarCopy {
+    pub parts: Vec<Part>,
+    /// The file's own effects, which the client runs itself.
+    pub effect: EffectSize,
+}
 
 /// What a far copy needs of a texture beyond its picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
