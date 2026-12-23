@@ -732,6 +732,7 @@ dependencies = [
  "avian3d",
  "benilla-assets",
  "benilla-collision",
+ "benilla-farview",
  "benilla-formats",
  "benilla-wmo",
  "bevy",

@@ -1,5 +1,5 @@
-//! The render materials: the four `ExtendedMaterial`s the world is drawn with (terrain splat,
-//! M2/WMO model, WDL far band, liquid surface) and the WGSL each one binds.
+//! The render materials: the `ExtendedMaterial`s the world is drawn with (terrain splat, M2/WMO
+//! model, WDL far band, a far view's tiles, liquid surface) and the WGSL each one binds.
 //!
 //! The WGSL is embedded (`embedded://benilla_assets/shaders/…`), not served: a relative path would
 //! resolve against the host binary's `AssetPlugin::file_path` and render nothing elsewhere.
@@ -17,17 +17,29 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
-/// Compile the four WGSL files into the binary under `embedded://benilla_assets/shaders/…`. Call
+/// Compile the WGSL files into the binary under `embedded://benilla_assets/shaders/…`. Call
 /// after Bevy's `AssetPlugin`, whose registry this fills; [`crate::register_asset_loaders`] does.
 pub fn register_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/terrain.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/wdl.wgsl");
+    bevy::asset::embedded_asset!(app, "shaders/far_tile.wgsl");
+    bevy::asset::embedded_asset!(app, "shaders/far_water.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/liquid.wgsl");
 }
 
 /// The WDL far-band shader's source, for the tests that live beside the renderer (`wdl.rs`).
 pub const WDL_WGSL: &str = include_str!("shaders/wdl.wgsl");
+
+/// The far view's shader's source, for the tests that live beside its streamer (`far_view`).
+pub const FAR_TILE_WGSL: &str = include_str!("shaders/far_tile.wgsl");
+pub const FAR_WATER_WGSL: &str = include_str!("shaders/far_water.wgsl");
+
+/// The detailed water's shader source, which the far view's must agree with.
+pub const LIQUID_WGSL: &str = include_str!("shaders/liquid.wgsl");
+
+/// The terrain shader's source, which the far view's must agree with.
+pub const TERRAIN_WGSL: &str = include_str!("shaders/terrain.wgsl");
 
 /// Alpha-test reference for blend mode 1 (`Blend_AlphaKey`): 224 in the reference's
 /// per-blend-mode table at `0x85ad20`, `{0, 224, 1, 1, 1, 1, 1, 0, 0, 0, 0}`. Must stay in sync
@@ -350,6 +362,73 @@ impl MaterialExtension for WdlExt {
     }
 }
 
+/// tortoise: a far view's terrain, one material per map tile.
+pub type FarTileMaterial = ExtendedMaterial<StandardMaterial, FarTileExt>;
+
+/// A far tile's inputs; its light and fog come off the shared global light.
+#[derive(Asset, AsBindGroup, Clone, TypePath)]
+pub struct FarTileExt {
+    /// The tile's blended ground textures, gamma bytes, north up.
+    #[texture(100, visibility(fragment))]
+    #[sampler(101, visibility(fragment))]
+    pub ground: Handle<Image>,
+    /// RGB the mean authored normal in Bevy axes as `n * 0.5 + 0.5`, A the lit share of the baked
+    /// shadow; read through the ground picture's sampler.
+    #[texture(102, visibility(fragment))]
+    pub shading: Handle<Image>,
+    /// The cliffs' rock grain (`benilla_farview::grain`), one for every tile.
+    #[texture(103, visibility(fragment))]
+    #[sampler(104, visibility(fragment))]
+    pub grain: Handle<Image>,
+    /// What of the ground shines by itself, a lava stream, black elsewhere; read as the ground
+    /// picture is, whose pixels are dark there.
+    #[texture(105, visibility(fragment))]
+    pub glow: Handle<Image>,
+    #[storage(90, read_only, buffer, visibility(fragment))]
+    pub light_buf: Buffer,
+}
+
+impl MaterialExtension for FarTileExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://benilla_assets/shaders/far_tile.wgsl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://benilla_assets/shaders/far_tile.wgsl".into()
+    }
+}
+
+/// tortoise: a far view's water. One material for every tile; a quad's liquid is in its vertices.
+pub type FarWaterMaterial = ExtendedMaterial<StandardMaterial, FarWaterExt>;
+
+#[derive(Asset, AsBindGroup, Clone, TypePath)]
+pub struct FarWaterExt {
+    /// The shared global light: the zone's water colours, its light and its fog.
+    #[storage(90, read_only, buffer, visibility(fragment))]
+    pub light_buf: Buffer,
+}
+
+impl MaterialExtension for FarWaterExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://benilla_assets/shaders/far_water.wgsl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://benilla_assets/shaders/far_water.wgsl".into()
+    }
+
+    /// Its `depth_bias` is a sort rung; the shader decides the depth.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(ds) = descriptor.depth_stencil.as_mut() {
+            ds.bias.constant = 0;
+        }
+        Ok(())
+    }
+}
+
 /// Liquid surfaces, one `liquid.wgsl` arm per reference liquid renderer: ADT MCLQ (the
 /// `ocean0_s.bls` combine), WMO exterior and interior water, and magma and slime.
 pub type LiquidMaterial = ExtendedMaterial<StandardMaterial, LiquidExt>;
@@ -473,7 +552,7 @@ mod tests {
     /// coordinate.
     #[test]
     fn the_cliff_projection_sits_behind_its_switch() {
-        let src = include_str!("shaders/terrain.wgsl");
+        let src = super::TERRAIN_WGSL;
         let body = &src[src.find("fn fragment(").expect("the fragment stage")..];
         let gate = body
             .find("if (wow_light.cliff.z > 0.5) {")
