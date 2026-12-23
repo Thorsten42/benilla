@@ -168,8 +168,12 @@ pub(super) fn periodic_aura_log(
 }
 
 /// `SMSG_SPELLDAMAGESHIELD`: the number floats over the attacker, who struck the shield; the
-/// source is the shield bearer (the victim field). The site pushes a NULL record, so it colours
-/// melee-styled: my shield white, my pet's orange (`0x5e84e0`).
+/// source is the shield bearer (the victim field).
+///
+/// tortoise: a shield's number is a spell's. Deviation: it is spell gold and obeys the spell CVars,
+/// where the reference pushes a NULL record and so styles it as melee, my shield white and my
+/// pet's orange (`0x5e84e0`), because a white number among the player's own swings reads as one of
+/// them.
 pub(super) fn damage_shield(
     s: DamageShield,
     index: &GuidIndex,
@@ -184,7 +188,7 @@ pub(super) fn damage_shield(
     let Some(source) = classify_source(s.victim, index, self_guid, stores) else {
         return; // K = other: never drawn
     };
-    let Some(color) = damage_color(gates, source, true) else {
+    let Some(color) = damage_color(gates, source, false) else {
         return;
     };
     if let Some(anchor) = gated_anchor(s.attacker, index, self_guid, stores) {
@@ -823,6 +827,71 @@ mod tests {
             [(TextBody::Word("MISS"), 3, Some(COLOR_SPELL_GOLD))]
         );
         assert!(float(false).is_empty());
+    }
+
+    /// My shield's number over the creature that struck it is spell gold, and my pet's too, under
+    /// the pet's spell CVar and not its melee one.
+    #[test]
+    fn a_damage_shields_number_is_spell_gold() {
+        const PET: u64 = 40;
+        let mut leg = Leg::new();
+        // `UNIT_FIELD_SUMMONEDBY` (12) names me.
+        let e = leg
+            .app
+            .world_mut()
+            .spawn((
+                Guid(PET),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (2, 0x9),
+                    (12, ME as u32),
+                    (13, 0),
+                ])),
+            ))
+            .id();
+        leg.app
+            .world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(PET, e);
+        let mut float = |bearer, gates| {
+            leg.app
+                .world_mut()
+                .run_system_once(
+                    move |index: Res<GuidIndex>,
+                          self_guid: Res<SelfGuid>,
+                          stores: Query<&mut ObjectStore>,
+                          mut text: MessageWriter<CombatTextSpawn>| {
+                        let s = DamageShield {
+                            victim: bearer,
+                            attacker: MOB,
+                            damage: 17,
+                            school: 3,
+                        };
+                        damage_shield(s, &index, &self_guid, &stores, gates, &mut text);
+                    },
+                )
+                .unwrap();
+            leg.app
+                .world_mut()
+                .resource_mut::<Messages<CombatTextSpawn>>()
+                .drain()
+                .map(|t| (t.text, t.color))
+                .collect::<Vec<_>>()
+        };
+        let gold = [(TextBody::Literal("17".into()), Some(COLOR_SPELL_GOLD))];
+        let on = DamageTextGates::default();
+        assert_eq!(float(ME, on), gold);
+        assert_eq!(float(PET, on), gold);
+        let no_pet_melee = DamageTextGates {
+            pet_melee: false,
+            ..on
+        };
+        assert_eq!(float(PET, no_pet_melee), gold);
+        let no_pet_spell = DamageTextGates {
+            pet_spell: false,
+            ..on
+        };
+        assert!(float(PET, no_pet_spell).is_empty());
     }
 
     /// A spell-log miss floats its word under the `Attributes & 0x100` gate (`0x5e7f15`).
