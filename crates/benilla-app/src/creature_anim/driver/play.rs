@@ -39,15 +39,29 @@ impl BaseAnimLock {
     }
 
     /// The clearer, keyed on the finished id (`0x5fc9c6`): run once a frame before anything
-    /// re-picks the base, so a clip that completes or is pre-empted releases it.
+    /// re-picks the base, so a clip that completes or is pre-empted releases it. A clip armed as a
+    /// loop, a pinned `Knockdown`, never finishes in the player: it completes with its replay
+    /// window (`window`, the driver's `loop_window`). The reference's finished handler `0x5fc920`
+    /// clears the lock for id 121 (`0x5fc9c1`) before its one call of the re-pick switch
+    /// (`0x5fcb2b` -> `0x5fc3f0`), so a window's end releases before it re-picks.
     pub(super) fn release_finished(
         &mut self,
         player: &AnimationPlayer,
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
+        window: Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
     ) {
         if let Some(id) = self.0 {
-            if oneshot_finished(player, anims, id, catalog) {
+            let window_ended = window.is_some_and(|(node, budget)| {
+                anims
+                    .clips
+                    .iter()
+                    .any(|c| c.node == node && c.anim_id == id)
+                    && player
+                        .animation(node)
+                        .is_some_and(|a| a.completions() >= budget)
+            });
+            if window_ended || oneshot_finished(player, anims, id, catalog) {
                 self.0 = None;
             }
         }
