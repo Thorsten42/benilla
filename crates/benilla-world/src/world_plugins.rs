@@ -102,6 +102,8 @@ impl PluginGroup for WorldPlugins {
             .add(crate::clutter::ClutterPlugin)
             // Distant low-detail terrain (WDL): the fogged horizon hills beyond the streamed tiles.
             .add(crate::wdl::WdlPlugin)
+            // tortoise: terrain drawn past `farclip`, in place of that hull (`horizonDistance`).
+            .add(crate::far_view::FarViewPlugin)
             // Liquid: animated lake/river/ocean water surfaces (MCLQ), spawned with their tile.
             .add(crate::liquid::LiquidPlugin)
             .add(crate::particles::ParticlePlugin)

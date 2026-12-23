@@ -916,8 +916,18 @@ mod tests {
     fn every_material_lane_has_a_warm_contributor() {
         // Lanes that never need the menagerie:
         // - TerrainMaterial / WdlMaterial: always drawn under the entry cover, no variant axis.
+        // - FarTileMaterial / FarWaterMaterial: no variant axis; the first tiles come under the
+        //   cover too.
         let families: [(&str, &[&str]); 3] = [
-            ("MaterialPlugin::<", &["TerrainMaterial", "WdlMaterial"]),
+            (
+                "MaterialPlugin::<",
+                &[
+                    "TerrainMaterial",
+                    "WdlMaterial",
+                    "FarTileMaterial",
+                    "FarWaterMaterial",
+                ],
+            ),
             ("Material2dPlugin::<", &[]),
             ("UiMaterialPlugin::<", &[]),
         ];
