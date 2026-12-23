@@ -137,6 +137,40 @@ fn queued_scripts_run_at_their_documented_priority_against_real_cast_commands() 
     }
 }
 
+/// Nampower's `CastQueuedNormalSpell`: the released cast goes through the hook, with its
+/// `SPELL_CAST_EVENT`, and the queue's POPPED event follows it.
+#[test]
+fn a_released_cast_signals_before_its_queue_entry_pops() {
+    let (mut app, rx) = fixture();
+    casting(&app, Some(300.0));
+    run(
+        &mut app,
+        r#"
+      order={};listener:RegisterEvent('SPELL_CAST_EVENT');listener:RegisterEvent('SPELL_QUEUE_EVENT')
+      listener:HookScript('OnEvent',function()
+        if event=='SPELL_CAST_EVENT' then table.insert(order,'cast'..arg1) end
+        if event=='SPELL_QUEUE_EVENT' then table.insert(order,'queue'..arg1) end
+      end)
+      QueueSpellByName('Heal2050')
+    "#,
+    );
+    assert!(cast_packets(&rx).is_empty());
+    casting(&app, None);
+    for _ in 0..5 {
+        app.insert_resource(crate::spell::PendingCast::default());
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .tick(0.11);
+        run(&mut app, "");
+    }
+    assert_eq!(cast_packets(&rx), vec![HEAL]);
+    // NORMAL_QUEUED is 2, NORMAL_QUEUE_POPPED 3.
+    app.world()
+        .non_send_resource::<UiScript>()
+        .run("assert(table.concat(order,',')=='queue2,cast1,queue3', table.concat(order,','))")
+        .unwrap();
+}
+
 #[test]
 fn queued_script_replacement_window_and_session_reset_are_per_vm() {
     let (mut app, _) = fixture();

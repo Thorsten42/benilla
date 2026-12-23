@@ -393,8 +393,10 @@ fn retries_observe_minimum_buffer_and_each_send_opens_its_window() {
     );
 }
 
+/// A script queued ahead of a released retry stops its send; the queue's POPPED event comes
+/// once the cast went through Nampower's hook (`CastQueuedNormalSpell`), too late to stop it.
 #[test]
-fn a_queue_pop_callback_or_preceding_script_can_cancel_a_released_retry() {
+fn a_preceding_script_cancels_a_released_retry_and_a_pop_callback_follows_its_send() {
     for callback in [true, false] {
         let (mut app, rx) = fixture();
         run(&mut app, "CastSpellByName('Heal2050',1)");
@@ -408,7 +410,8 @@ fn a_queue_pop_callback_or_preceding_script_can_cancel_a_released_retry() {
                 "QueueScript('SpellStopCasting()')"
             },
         );
-        assert!(cast_packets(&rx).is_empty(), "callback={callback}");
+        let sent = if callback { vec![HEAL] } else { vec![] };
+        assert_eq!(cast_packets(&rx), sent, "callback={callback}");
     }
     // Terrain cancellation must not invalidate a released unit spell.
     let (mut app, rx) = fixture();

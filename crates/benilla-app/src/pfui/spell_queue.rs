@@ -120,6 +120,9 @@ struct State {
     item_call: Option<ScriptCall>,
     /// The item cast the running call made, for [`after`].
     item_attempt: Option<Attempt>,
+    /// The POPPED event of the entry released this frame, signalled behind its cast's events
+    /// ([`after`]): Nampower's `CastQueuedNormalSpell` triggers it once the cast hook returned.
+    owed_pop: Option<(i64, u32)>,
 }
 
 /// A cast as the queue weighs it.
@@ -318,7 +321,7 @@ pub(super) fn release(
 }
 
 pub(crate) fn clear(script: &UiScript) {
-    let old: Vec<_> = script
+    let (owed, old): (Option<(i64, u32)>, Vec<_>) = script
         .lua()
         .app_data_mut::<State>()
         .map(|mut state| {
@@ -330,9 +333,12 @@ pub(crate) fn clear(script: &UiScript) {
             state.sent.clear();
             state.policy = QueuePolicy::Automatic;
             state.generation = state.generation.wrapping_add(1);
-            old
+            (state.owed_pop.take(), old)
         })
         .unwrap_or_default();
+    if let Some((code, spell)) = owed {
+        event(script, code, spell);
+    }
     for old in old {
         event(script, old.lane.popped(), old.spell);
     }
@@ -1067,6 +1073,8 @@ fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptC
         return Vec::new();
     }
     initialize(script);
+    // A release whose call never reached [`after`] still reports its entry gone.
+    pop_owed(script);
     if let Some(call) = scripts::resume(script, cast) {
         return vec![call];
     }
@@ -1140,12 +1148,17 @@ fn resume(script: &mut UiScript, cast: &crate::spell::ScriptCast) -> Vec<ScriptC
         .app_data_ref::<State>()
         .map(|state| (state.generation, state.ground_generation))
         .expect("queue");
-    event(script, queued.lane.popped(), queued.spell);
     if now >= queued.expires
         || (queued.retry.is_some()
             && api::cvar(script.lua(), "NP_RetryServerRejectedSpells") == 0.0)
     {
+        event(script, queued.lane.popped(), queued.spell);
         return Vec::new();
+    }
+    // Nampower's `CastQueuedNormalSpell` and `CastQueuedNonGcdSpell`: the cast goes through the
+    // hook first, with its `SPELL_CAST_EVENT`, and the POPPED event follows it.
+    if let Some(mut state) = script.lua().app_data_mut::<State>() {
+        state.owed_pop = Some((queued.lane.popped(), queued.spell));
     }
     // Release once through the validator; only an observed transient server rejection may retry.
     vec![ScriptCall::PfuiClick(ClickAction::Cast {
@@ -1233,9 +1246,43 @@ pub(crate) fn before(
     })
 }
 
-/// What the attempt came to: one that went out is recorded and signalled here, a refused one's
-/// `SPELL_CAST_EVENT` is handed back, to be signalled behind the refusal's own events.
+/// The POPPED event a release left owed, signalled now.
+fn pop_owed(script: &UiScript) {
+    let owed = script
+        .lua()
+        .app_data_mut::<State>()
+        .and_then(|mut state| state.owed_pop.take());
+    if let Some((code, spell)) = owed {
+        event(script, code, spell);
+    }
+}
+
+/// What the attempt came to, as the events to signal behind the call's own: a refused one's
+/// `SPELL_CAST_EVENT` (one that went out is recorded and signalled here), then the POPPED event
+/// of the queue entry the call released.
 pub(crate) fn after(
+    script: &UiScript,
+    attempt: Option<Attempt>,
+    cast: &crate::spell::ScriptCast,
+) -> Vec<crate::ui_cast::Ready> {
+    // Taken before anything is signalled: a handler's own cast is another call.
+    let owed = script
+        .lua()
+        .app_data_mut::<State>()
+        .and_then(|mut state| state.owed_pop.take());
+    let mut out: Vec<_> = attempted(script, attempt, cast).into_iter().collect();
+    if let Some((code, spell)) = owed {
+        out.push(crate::ui_cast::Ready::Event(
+            "SPELL_QUEUE_EVENT",
+            vec![V::Int(code), V::Int(i64::from(spell))],
+        ));
+    }
+    out
+}
+
+/// [`after`]'s attempt: one that went out is recorded and signalled here, a refused one's
+/// `SPELL_CAST_EVENT` is handed back, to be signalled behind the refusal's own events.
+fn attempted(
     script: &UiScript,
     attempt: Option<Attempt>,
     cast: &crate::spell::ScriptCast,

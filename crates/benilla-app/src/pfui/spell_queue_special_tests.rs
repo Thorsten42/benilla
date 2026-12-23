@@ -85,8 +85,8 @@ fn queued_ground_spells_land_at_the_pointer_of_their_release_inside_the_targetin
         app.world()
             .non_send_resource::<UiScript>()
             .run(&format!(
-                "assert(#rows==3 and rows[1][1]=={pushed} and rows[2][1]=={pushed}+1);\
-             assert(rows[3][1]==1 and rows[3][2]=={id} and rows[3][3]=={kind})"
+                "assert(#rows==3 and rows[1][1]=={pushed} and rows[3][1]=={pushed}+1);\
+             assert(rows[2][1]==1 and rows[2][2]=={id} and rows[2][3]=={kind})"
             ))
             .unwrap();
         run(&mut app, "");
@@ -350,7 +350,7 @@ fn on_swing_is_opt_in_and_cannot_immediately_double_queue() {
     assert_eq!(cast_packets(&rx), vec![HEAL]);
     app.world()
         .non_send_resource::<UiScript>()
-        .run("assert(#rows==4 and rows[3][1]==1 and rows[4][3]==2)")
+        .run("assert(#rows==4 and rows[3][3]==2 and rows[4][1]==1)")
         .unwrap();
 }
 
