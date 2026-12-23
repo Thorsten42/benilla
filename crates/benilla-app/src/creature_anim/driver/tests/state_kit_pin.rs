@@ -299,6 +299,49 @@ fn the_pinned_clip_outlives_its_aura_until_its_window_ends() {
     assert_eq!(main_node(&app, unit), Some(nodes[0]));
 }
 
+/// Glacial Roar (3143) stuns with state kit 769, whose anim is Knockdown (121), an id that takes
+/// the base-animation lock (`0x5fdd90`). The lock goes with each window's end (`0x5fc9c6`), so the
+/// unit falls again while the stun lives and stands up after it, rather than falling for good.
+#[test]
+fn a_pinned_knockdown_ends_after_its_aura() {
+    const GLACIAL_ROAR: u32 = 3143;
+    const KNOCKDOWN: u16 = 121;
+
+    let mut app = app();
+    let (unit, nodes) = spawn_orc(&mut app);
+    {
+        let mut entity = app.world_mut().entity_mut(unit);
+        let mut anims = entity.get_mut::<ModelAnimations>().unwrap();
+        anims.clips[1].anim_id = KNOCKDOWN;
+        anims.clips[1].looping = false;
+        anims.playable_animation_lookup.clear();
+    }
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(StateKitPins(vec![(GLACIAL_ROAR, KNOCKDOWN)]));
+    app.update();
+    for _ in 0..24 {
+        advance(&mut app, 100);
+    }
+    assert_eq!(
+        base(&app, unit),
+        Some(KNOCKDOWN),
+        "the stun lives: each window's end falls again"
+    );
+    assert_eq!(main_node(&app, unit), Some(nodes[1]));
+
+    app.world_mut().entity_mut(unit).remove::<StateKitPins>();
+    for _ in 0..12 {
+        advance(&mut app, 100);
+    }
+    assert_eq!(
+        base(&app, unit),
+        Some(STAND),
+        "the stun is over: the window's end stands the unit up"
+    );
+    assert_eq!(main_node(&app, unit), Some(nodes[0]));
+}
+
 /// One pass pins the mount and the body (`0x5fdeee`, `0x5fdf08`): a still rider plays the kit's
 /// id over Mount (91), and its mount child plays it too, off the host's still test.
 #[test]
