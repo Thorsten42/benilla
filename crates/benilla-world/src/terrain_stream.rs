@@ -40,7 +40,7 @@ use collider::{
     attach_inner_colliders, finish_colliders, impassable_wall_data, terrain_collider_data,
     PendingColliders,
 };
-use furnish::furnish_tile_cells;
+use furnish::{furnish_tile_cells, CELL_SPAN};
 use merge::{flush_static_merge, StaticMerge};
 use spawn::prop_light::WmoDoodadInst;
 use spawn::spawn_loaded_placements;
@@ -140,6 +140,32 @@ impl TerrainStreamer {
     pub fn residency(&self) -> (usize, usize) {
         let spawned = self.tiles.values().filter(|t| t.furnished).count();
         (spawned, self.tiles.len())
+    }
+
+    /// The spawned tiles' keys and assets, for the horizon's chunk walk.
+    pub(crate) fn spawned_tiles(&self) -> impl Iterator<Item = ((i32, i32), &Handle<AdtTile>)> {
+        self.tiles
+            .iter()
+            .filter(|(_, t)| t.entity.is_some())
+            .map(|(k, t)| (*k, &t.handle))
+    }
+}
+
+/// A furnished terrain cell: its tile and its index, row·4 + column, among the tile's 4×4 cells.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct TerrainCell {
+    pub(crate) tile: (i32, i32),
+    pub(crate) cell: u8,
+}
+
+impl TerrainCell {
+    /// The cell that draws a tile's chunk `i`, in MCIN order (row·16 + column).
+    pub(crate) fn of_chunk(tile: (i32, i32), i: usize) -> Self {
+        let cell = (i / 16) / CELL_SPAN * (16 / CELL_SPAN) + (i % 16) / CELL_SPAN;
+        Self {
+            tile,
+            cell: cell as u8,
+        }
     }
 }
 
