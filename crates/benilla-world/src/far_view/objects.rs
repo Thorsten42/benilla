@@ -1,0 +1,672 @@
+//! The far view's landmarks: the large models and buildings the ring's tiles name
+//! (`benilla_farview::landmark`), each drawn past the wall as a far copy of its file.
+//!
+//! A landmark is listed by every tile it touches, so the lists are joined by what a landmark is
+//! and where it stands. One far copy of a file serves all its placements; the threads make it
+//! ([`super::workers`]), and it is dropped with the last tile that names it.
+
+use std::collections::{HashMap, HashSet};
+
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
+use bevy::pbr::ExtendedMaterial;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Buffer, Face};
+
+use benilla_assets::coords::{placement_rotation, wow_to_bevy};
+use benilla_assets::materials::{FarObjectExt, FarObjectMaterial};
+use benilla_assets::texture_url;
+use benilla_farview::landmark::{self, Blend, Draw, Key, Kind};
+use benilla_farview::ring::{TileId, WALL_OVERLAP};
+use benilla_farview::Landmark;
+
+use super::workers::{model_part, ModelId, ModelPart, Workers};
+use crate::exterior_cull::ExteriorScene;
+use crate::sky_order::FAR_OBJECT_BIAS;
+
+/// Finished far copies taken up per frame: each is a few meshes to upload.
+const COPIES_PER_FRAME: usize = 2;
+
+/// Frames the primers stand. Each is queued in its first; the rest is slack.
+const PRIMER_FRAMES: u8 = 8;
+
+/// `$WOW_FAR_OBJECTS=0` leaves the landmarks out of a far view, to measure what they cost.
+pub(super) fn wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_FAR_OBJECTS").map_or(true, |v| v != "0"))
+}
+
+/// What one material is made for: a draw of a far copy, in the light of the ground it stands on.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Look {
+    kind: Kind,
+    shaded: bool,
+    draw: Draw,
+}
+
+/// One draw of a far copy, uploaded.
+struct Part {
+    draw: Draw,
+    mesh: Handle<Mesh>,
+    bounds: Aabb,
+}
+
+enum FarCopy {
+    /// A thread is making it.
+    Asked,
+    /// No parts: the file could not be read, or shows nothing from afar.
+    Ready(Vec<Part>),
+}
+
+/// A landmark in the world.
+struct Standing {
+    shaded: bool,
+    entities: Vec<Entity>,
+    /// A ball around all of it, Bevy world space.
+    centre: Vec3,
+    radius: f32,
+    /// All of it lies before the wall, where the detailed model is drawn: its far copy is not.
+    inside: bool,
+}
+
+impl Standing {
+    /// Whether no point of it can lie past a wall `wall` yards before `eye`. The wall is a plane
+    /// across the view, so nothing nearer than it in any direction is past it.
+    fn within(&self, eye: Vec3, wall: f32) -> bool {
+        self.centre.distance(eye) + self.radius < wall - WALL_OVERLAP
+    }
+}
+
+/// The landmarks of the ring's tiles and their entities.
+#[derive(Default)]
+pub(super) struct Objects {
+    /// Each tile's list, as it came.
+    lists: HashMap<TileId, Vec<Landmark>>,
+    standing: HashMap<Key, Standing>,
+    copies: HashMap<ModelId, FarCopy>,
+    materials: HashMap<Look, Handle<FarObjectMaterial>>,
+    /// A list or a far copy came or went since the landmarks were last set up.
+    changed: bool,
+    /// The primers and the frames they still stand; `None` before the view has opened.
+    primers: Option<(Vec<Entity>, u8)>,
+}
+
+/// The asset stores a landmark's parts go to.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct ObjectStores<'w> {
+    materials: ResMut<'w, Assets<FarObjectMaterial>>,
+    server: Res<'w, AssetServer>,
+}
+
+impl Objects {
+    /// Takes the landmarks `tile` names.
+    pub(super) fn list(&mut self, tile: TileId, landmarks: Vec<Landmark>) {
+        if landmarks.is_empty() && !self.lists.contains_key(&tile) {
+            return;
+        }
+        self.lists.insert(tile, landmarks);
+        self.changed = true;
+    }
+
+    /// Drops the list of a tile that left the ring.
+    pub(super) fn forget(&mut self, tile: TileId) {
+        self.changed |= self.lists.remove(&tile).is_some();
+    }
+
+    pub(super) fn clear(&mut self, commands: &mut Commands) {
+        for (_, standing) in self.standing.drain() {
+            despawn(&standing, commands);
+        }
+        for entity in self
+            .primers
+            .take()
+            .into_iter()
+            .flat_map(|(primers, _)| primers)
+        {
+            commands.entity(entity).despawn();
+        }
+        *self = Self::default();
+    }
+
+    /// Takes up finished far copies, sets up the landmarks anew when something changed, and
+    /// hides those that lie whole before the wall `wall` yards from `eye`.
+    pub(super) fn update(
+        &mut self,
+        workers: &Workers,
+        light: &Buffer,
+        view: Option<(Vec3, f32)>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        stores: &mut ObjectStores,
+    ) {
+        self.prime(light, commands, meshes, stores);
+        self.set_up(workers, light, commands, meshes, stores);
+        let Some((eye, wall)) = view else {
+            return;
+        };
+        for standing in self.standing.values_mut() {
+            let inside = standing.within(eye, wall);
+            if inside != standing.inside {
+                standing.inside = inside;
+                for &entity in &standing.entities {
+                    show(&mut commands.entity(entity), !inside);
+                }
+            }
+        }
+    }
+
+    /// As the view opens, one empty triangle per pipeline a far copy can need stands for a few
+    /// frames. Each pipeline is made then, under the loading cover of a login or a change of map,
+    /// and not when the first landmark of its kind comes into the picture, where making it stalls
+    /// the frame (`pipe_warm` does the same for the detailed world's materials).
+    fn prime(
+        &mut self,
+        light: &Buffer,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        stores: &mut ObjectStores,
+    ) {
+        if !wanted() {
+            return;
+        }
+        match &mut self.primers {
+            None => {
+                let primers = pipelines()
+                    .into_iter()
+                    .map(|(blend, two_sided, flat, colours)| {
+                        let look = Look {
+                            kind: Kind::Building,
+                            shaded: false,
+                            draw: Draw {
+                                texture: None,
+                                wrap: (true, true),
+                                blend,
+                                two_sided,
+                                unlit: false,
+                                cut: [0; 3],
+                            },
+                        };
+                        let part = model_part(&primer(flat, colours));
+                        commands
+                            .spawn((
+                                Mesh3d(meshes.add(part.mesh)),
+                                MeshMaterial3d(stores.materials.add(material(
+                                    &look,
+                                    light,
+                                    &stores.server,
+                                ))),
+                                part.bounds,
+                                NoAutoAabb,
+                                // It covers no pixel, and is drawn wherever the camera looks.
+                                NoFrustumCulling,
+                                Transform::default(),
+                            ))
+                            .id()
+                    })
+                    .collect();
+                self.primers = Some((primers, PRIMER_FRAMES));
+            }
+            Some((primers, left)) => {
+                *left = left.saturating_sub(1);
+                if *left == 0 {
+                    for entity in primers.drain(..) {
+                        commands.entity(entity).despawn();
+                    }
+                }
+            }
+        }
+    }
+
+    /// When a list or a far copy came or went: the landmarks no tile names any more leave, those
+    /// new stand once their far copy is made.
+    fn set_up(
+        &mut self,
+        workers: &Workers,
+        light: &Buffer,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        stores: &mut ObjectStores,
+    ) {
+        for made in workers.take_copies(COPIES_PER_FRAME) {
+            // One no landmark waits for any more is dropped.
+            if let Some(copy) = self.copies.get_mut(&made.id) {
+                let part = |p: ModelPart| Part {
+                    draw: p.draw,
+                    mesh: meshes.add(p.mesh),
+                    bounds: p.bounds,
+                };
+                *copy = FarCopy::Ready(made.parts.into_iter().map(part).collect());
+                self.changed = true;
+            }
+        }
+        if !std::mem::take(&mut self.changed) {
+            return;
+        }
+        let wanted = joined(self.lists.values().flatten());
+        self.standing.retain(|key, standing| {
+            let stays = wanted
+                .get(key)
+                .is_some_and(|l| l.shaded.unwrap_or(false) == standing.shaded);
+            if !stays {
+                despawn(standing, commands);
+            }
+            stays
+        });
+
+        let mut ask = Vec::new();
+        let mut files = HashSet::new();
+        let mut looks = HashSet::new();
+        for (key, landmark) in &wanted {
+            let id = ModelId {
+                kind: landmark.kind,
+                file: landmark.file.clone(),
+            };
+            let shaded = landmark.shaded.unwrap_or(false);
+            match self.copies.get(&id) {
+                None => {
+                    self.copies.insert(id.clone(), FarCopy::Asked);
+                    ask.push(id.clone());
+                }
+                Some(FarCopy::Asked) => {}
+                Some(FarCopy::Ready(parts)) => {
+                    looks.extend(parts.iter().map(|part| Look {
+                        kind: landmark.kind,
+                        shaded,
+                        draw: part.draw.clone(),
+                    }));
+                    if !self.standing.contains_key(key) {
+                        let at = placed(landmark);
+                        let (centre, radius) = ball(parts.iter().map(|p| &p.bounds), &at);
+                        let entities = parts
+                            .iter()
+                            .map(|part| {
+                                let look = Look {
+                                    kind: landmark.kind,
+                                    shaded,
+                                    draw: part.draw.clone(),
+                                };
+                                let material = self
+                                    .materials
+                                    .entry(look)
+                                    .or_insert_with_key(|look| {
+                                        stores.materials.add(material(look, light, &stores.server))
+                                    })
+                                    .clone();
+                                commands
+                                    .spawn((
+                                        Mesh3d(part.mesh.clone()),
+                                        MeshMaterial3d(material),
+                                        part.bounds,
+                                        NoAutoAabb,
+                                        at,
+                                        ExteriorScene,
+                                    ))
+                                    .id()
+                            })
+                            .collect();
+                        self.standing.insert(
+                            key.clone(),
+                            Standing {
+                                shaded,
+                                entities,
+                                centre,
+                                radius,
+                                inside: false,
+                            },
+                        );
+                    }
+                }
+            }
+            files.insert(id);
+        }
+        workers.copy(ask);
+        // A far copy and a material no landmark uses give their meshes and textures back.
+        self.copies.retain(|id, _| files.contains(id));
+        self.materials.retain(|look, _| looks.contains(look));
+    }
+}
+
+/// Shows or hides a part of a far copy. A hidden one is no exterior scene: the exterior cull writes
+/// the visibility of all that is, every frame, and would show it again.
+fn show(part: &mut EntityCommands, shown: bool) {
+    if shown {
+        part.insert((Visibility::Inherited, ExteriorScene));
+    } else {
+        part.insert(Visibility::Hidden).remove::<ExteriorScene>();
+    }
+}
+
+/// What selects a far copy's pipeline, each choice once: how the part blends, whether it is
+/// two-sided, and its mesh's layout, which is a flat part's second UV set and a building's vertex
+/// colours. A cutout is drawn as a blended part is ([`drawn`]), and only opaque surfaces go into
+/// a flat part.
+fn pipelines() -> Vec<(Blend, bool, bool, bool)> {
+    let mut out = Vec::new();
+    for two_sided in [false, true] {
+        for colours in [false, true] {
+            for blend in [Blend::Opaque, Blend::Alpha, Blend::Add] {
+                out.push((blend, two_sided, false, colours));
+            }
+            out.push((Blend::Opaque, two_sided, true, colours));
+        }
+    }
+    out
+}
+
+/// A part of one triangle without area, in the layout of a flat or a textured part, with or
+/// without vertex colours.
+fn primer(flat: bool, colours: bool) -> landmark::Part {
+    landmark::Part {
+        draw: Draw {
+            texture: (!flat).then(String::new),
+            wrap: (true, true),
+            blend: Blend::Opaque,
+            two_sided: false,
+            unlit: false,
+            cut: [0; 3],
+        },
+        positions: vec![[0.0; 3]; 3],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uvs: if flat { Vec::new() } else { vec![[0.0; 2]; 3] },
+        colors: vec![if colours { [0.5; 4] } else { [1.0; 4] }; 3],
+        flat: if flat { vec![[1.0; 3]; 3] } else { Vec::new() },
+        indices: vec![0, 1, 2],
+    }
+}
+
+fn despawn(standing: &Standing, commands: &mut Commands) {
+    for &entity in &standing.entities {
+        commands.entity(entity).despawn();
+    }
+}
+
+/// The lists as one: a landmark several tiles name stands once. A model's shade is its ground
+/// tile's word, which a neighbour that lists it too does not have.
+fn joined<'a>(lists: impl IntoIterator<Item = &'a Landmark>) -> HashMap<Key, Landmark> {
+    let mut out: HashMap<Key, Landmark> = HashMap::new();
+    for landmark in lists {
+        let have = out
+            .entry(landmark.key())
+            .or_insert_with(|| landmark.clone());
+        have.shaded = have.shaded.or(landmark.shaded);
+    }
+    out
+}
+
+/// Where a landmark stands, as the detailed world places it (`terrain_stream`).
+fn placed(landmark: &Landmark) -> Transform {
+    Transform {
+        translation: wow_to_bevy(landmark.position),
+        rotation: placement_rotation(landmark.rotation),
+        scale: Vec3::splat(landmark.scale),
+    }
+}
+
+/// A ball around the boxes `bounds` of a far copy placed `at`.
+fn ball<'a>(bounds: impl IntoIterator<Item = &'a Aabb>, at: &Transform) -> (Vec3, f32) {
+    let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
+    for aabb in bounds {
+        min = min.min(aabb.min().into());
+        max = max.max(aabb.max().into());
+    }
+    if min.cmpgt(max).any() {
+        return (at.translation, 0.0);
+    }
+    let centre = at.transform_point((min + max) / 2.0);
+    (centre, (max - min).length() / 2.0 * at.scale.max_element())
+}
+
+fn material(look: &Look, light: &Buffer, server: &AssetServer) -> FarObjectMaterial {
+    let (base, kind, cut) = drawn(look);
+    ExtendedMaterial {
+        base,
+        extension: FarObjectExt {
+            texture: match &look.draw.texture {
+                Some(texture) => server.load(texture_url(texture, look.draw.wrap)),
+                // A flat part's colours are in its mesh: the white picture leaves them as they are.
+                None => Handle::default(),
+            },
+            kind,
+            cut,
+            light_buf: light.clone(),
+        },
+    }
+}
+
+/// How a look is drawn: its pipeline state and `far_object.wgsl`'s `kind` and `cut`.
+fn drawn(look: &Look) -> (StandardMaterial, Vec4, Vec4) {
+    let draw = &look.draw;
+    let (alpha_mode, blend) = match draw.blend {
+        Blend::Opaque => (AlphaMode::Opaque, 0.0),
+        // A cutout blends: far out its texel holds a card's cover, which no test can show.
+        Blend::Cutout | Blend::Alpha => (AlphaMode::Blend, 1.0),
+        Blend::Add => (AlphaMode::Add, 2.0),
+    };
+    // A doodad's share of the sun (`wow_model.wgsl`'s `intensity`): 1 on lit ground, 0.5 on
+    // shadowed. A building takes the plain light sum.
+    let sun = match look.kind {
+        Kind::Building => 0.0,
+        Kind::Model if look.shaded => 0.5,
+        Kind::Model => 1.0,
+    };
+    let cutout = f32::from(u8::from(draw.blend == Blend::Cutout));
+    let [r, g, b] = draw.cut.map(|v| f32::from(v) / 255.0);
+    let base = StandardMaterial {
+        unlit: true,
+        alpha_mode,
+        cull_mode: (!draw.two_sided).then_some(Face::Back),
+        // A part that blends is drawn after the far water it stands before.
+        depth_bias: if blend > 0.0 { FAR_OBJECT_BIAS } else { 0.0 },
+        ..default()
+    };
+    let unlit = f32::from(u8::from(draw.unlit));
+    (
+        base,
+        Vec4::new(sun, unlit, cutout, blend),
+        Vec4::new(r, g, b, 0.0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(position: [f32; 3], shaded: Option<bool>) -> Landmark {
+        Landmark {
+            kind: Kind::Model,
+            file: "world\\giant.m2".into(),
+            position,
+            rotation: [0.0, 90.0, 0.0],
+            scale: 2.0,
+            shaded,
+        }
+    }
+
+    /// A giant on a tile border is listed by both tiles, and Turtle's re-saved tiles list it a
+    /// yard's fraction off: it stands once, in the shade its own ground tile reads.
+    #[test]
+    fn a_landmark_two_tiles_name_stands_once() {
+        let neighbour = [
+            tree([100.2, 50.0, 10.0], None),
+            tree([900.0, 0.0, 0.0], None),
+        ];
+        let ground = [tree([100.0, 50.1, 9.9], Some(true))];
+        for lists in [[&neighbour[..], &ground[..]], [&ground[..], &neighbour[..]]] {
+            let all = joined(lists.into_iter().flatten());
+            assert_eq!(all.len(), 2);
+            let key = ("world\\giant.m2".to_string(), [100, 50, 10]);
+            assert_eq!(all[&key].shaded, Some(true));
+        }
+    }
+
+    /// The far copy stands where the detailed model does.
+    #[test]
+    fn a_landmark_is_placed_as_the_detailed_world_places_it() {
+        let at = placed(&tree([10.0, 20.0, 30.0], None));
+        assert_eq!(at.translation, Vec3::new(-20.0, 30.0, -10.0));
+        assert_eq!(at.rotation, placement_rotation([0.0, 90.0, 0.0]));
+        assert_eq!(at.scale, Vec3::splat(2.0));
+    }
+
+    /// The far copy of a model is lit and cut as `wow_model.wgsl` does it at the wall, or a line
+    /// shows across a giant that stands in it.
+    #[test]
+    fn a_far_copy_is_lit_as_its_detailed_model_is() {
+        let far = benilla_assets::materials::FAR_OBJECT_WGSL;
+        let near = benilla_assets::materials::WOW_MODEL_WGSL;
+        // The doodads' lobe, at the intensity of the ground the model stands on.
+        assert!(near.contains("let sun_dc = wow_light.grade.yzw * intensity;"));
+        assert!(far.contains("let sun_dc = w.grade.yzw * intensity;"));
+        for channel in ["r", "g", "b"] {
+            let lobe = |light: &str, n: &str| {
+                format!(
+                    "dot({light}.sh_c10_{channel}.xyz, {n}) + dot({light}.sh_c13_{channel}, quad)"
+                )
+            };
+            assert!(near.contains(&lobe("wow_light", "n_lit")), "{channel}");
+            assert!(far.contains(&lobe("w", "n")), "{channel}");
+        }
+        assert!(near
+            .contains("let e_exterior = select(sum_nl, sun_lobe, wow_light.light_sun.w > 0.5);"));
+        assert!(far.contains("if (intensity <= 0.0 || w.light_sun.w <= 0.5) {"));
+        // At the wall a cutout is tested at the detailed models' reference.
+        let key = format!("{:.7}", benilla_assets::materials::VANILLA_ALPHA_KEY_REF);
+        assert!(far.contains(&format!("const ALPHA_KEY_NEAR: f32 = {key};")));
+        assert!(far.contains("let keyed = step(ALPHA_KEY_NEAR, texel.a);"));
+        // One plane cuts both: the detailed model ends where its far copy begins.
+        assert!(near.contains("clip_z > wow_light.fog_params.w"));
+        assert!(far.contains("eye_z <= wall - overlap"));
+        let tile = benilla_assets::materials::FAR_TILE_WGSL;
+        for line in [
+            "const FAR_OVERLAP: f32 = 33.0;",
+            "depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);",
+            "return ramp * (1.0 - t * t);",
+        ] {
+            assert!(far.contains(line) && tile.contains(line), "{line}");
+        }
+    }
+
+    /// Leaves and glow are drawn after the far water they stand before; a model on shadowed
+    /// ground takes half the sun and a building the plain light sum.
+    #[test]
+    fn a_look_is_drawn_by_its_blend_and_its_ground() {
+        let look = |kind, shaded, blend| Look {
+            kind,
+            shaded,
+            draw: Draw {
+                texture: Some("tree\\leaf.blp".into()),
+                wrap: (true, true),
+                blend,
+                two_sided: blend == Blend::Cutout,
+                unlit: blend == Blend::Add,
+                cut: [51, 0, 255],
+            },
+        };
+        let (leaves, kind, cut) = drawn(&look(Kind::Model, true, Blend::Cutout));
+        assert!(matches!(leaves.alpha_mode, AlphaMode::Blend));
+        assert_eq!(leaves.cull_mode, None);
+        assert_eq!(leaves.depth_bias, FAR_OBJECT_BIAS);
+        assert_eq!(kind, Vec4::new(0.5, 0.0, 1.0, 1.0));
+        assert_eq!(cut, Vec4::new(0.2, 0.0, 1.0, 0.0));
+
+        let (bark, kind, _) = drawn(&look(Kind::Model, false, Blend::Opaque));
+        assert!(matches!(bark.alpha_mode, AlphaMode::Opaque));
+        assert_eq!(bark.cull_mode, Some(Face::Back));
+        assert_eq!(bark.depth_bias, 0.0);
+        assert_eq!(kind, Vec4::new(1.0, 0.0, 0.0, 0.0));
+
+        let (glow, kind, _) = drawn(&look(Kind::Building, false, Blend::Add));
+        assert!(matches!(glow.alpha_mode, AlphaMode::Add));
+        assert_eq!(glow.depth_bias, FAR_OBJECT_BIAS);
+        assert_eq!(kind, Vec4::new(0.0, 1.0, 0.0, 2.0));
+
+        let (veil, kind, _) = drawn(&look(Kind::Building, false, Blend::Alpha));
+        assert!(matches!(veil.alpha_mode, AlphaMode::Blend));
+        assert_eq!(kind, Vec4::new(0.0, 0.0, 0.0, 1.0));
+        assert!(leaves.unlit && bark.unlit && glow.unlit && veil.unlit);
+    }
+
+    /// A far copy whose every point is nearer than the wall is the detailed model's to draw; one
+    /// that reaches the wall, in whatever direction, is not hidden.
+    /// A far copy's pipeline goes by its blend, its sides and its mesh's layout. Each has a primer,
+    /// whose mesh is laid out as a copy's part of that kind.
+    #[test]
+    fn every_pipeline_of_a_far_copy_has_a_primer() {
+        let all = pipelines();
+        assert_eq!(all.len(), 16);
+        for (i, a) in all.iter().enumerate() {
+            assert!(!all[..i].contains(a), "{a:?} twice");
+        }
+        // A cutout takes a blended part's pipeline, so it needs no primer of its own.
+        let state = |blend| {
+            let (base, _, _) = drawn(&Look {
+                kind: Kind::Model,
+                shaded: false,
+                draw: Draw {
+                    texture: None,
+                    wrap: (true, true),
+                    blend,
+                    two_sided: false,
+                    unlit: false,
+                    cut: [0; 3],
+                },
+            });
+            (base.alpha_mode, base.depth_bias, base.cull_mode)
+        };
+        assert_eq!(state(Blend::Cutout), state(Blend::Alpha));
+        for (flat, colours) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mesh = model_part(&primer(flat, colours)).mesh;
+            assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some(), flat);
+            assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some(), colours);
+            assert_eq!(mesh.count_vertices(), 3);
+        }
+    }
+
+    #[test]
+    fn a_far_copy_whole_before_the_wall_is_hidden() {
+        let boxes = [
+            Aabb::from_min_max(Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 40.0, 10.0)),
+            Aabb::from_min_max(Vec3::new(-30.0, 40.0, -30.0), Vec3::new(30.0, 100.0, 30.0)),
+        ];
+        let at = Transform {
+            translation: Vec3::new(1000.0, 5.0, 0.0),
+            scale: Vec3::splat(2.0),
+            ..default()
+        };
+        let (centre, radius) = ball(&boxes, &at);
+        assert_eq!(centre, Vec3::new(1000.0, 105.0, 0.0));
+        assert!((radius - Vec3::new(60.0, 100.0, 60.0).length()).abs() < 1e-3);
+        let tree = Standing {
+            shaded: false,
+            entities: Vec::new(),
+            centre,
+            radius,
+            inside: false,
+        };
+        let eye = Vec3::new(600.0, 105.0, 0.0);
+        // 400 yd to its centre and 131 yd of tree: whole before a wall 777 yd out,
+        assert!(tree.within(eye, 777.0));
+        // within the overlap of one 560 yd out, where both copies draw,
+        assert!(!tree.within(eye, 560.0));
+        // and through one 500 yd out.
+        assert!(!tree.within(eye, 500.0));
+        // A copy without parts is a point.
+        assert_eq!(ball(std::iter::empty(), &at), (at.translation, 0.0));
+    }
+
+    /// A hidden part leaves the exterior cull, which shows whatever it owns that a window admits;
+    /// one shown again is the cull's once more.
+    #[test]
+    fn a_hidden_part_is_not_the_exterior_culls_to_show() {
+        let mut world = World::new();
+        let part = world.spawn(ExteriorScene).id();
+        for shown in [false, true, false] {
+            show(&mut world.commands().entity(part), shown);
+            world.flush();
+            let now = world.entity(part);
+            assert_eq!(now.contains::<ExteriorScene>(), shown);
+            let hidden = now.get::<Visibility>() == Some(&Visibility::Hidden);
+            assert_eq!(hidden, !shown);
+        }
+    }
+}

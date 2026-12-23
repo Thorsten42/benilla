@@ -1,7 +1,8 @@
 //! tortoise: the far view's data. 1.12 shows nothing past `farclip` but the `.wdl` hull in the flat
 //! fog colour; this crate reduces a map tile's own terrain (its ADT) to what a tile needs when it
 //! is drawn kilometres away: a few error-bounded meshes, one colour picture, one shading map and
-//! its water. No Bevy; [`Baker`] alone reads files, everything else takes them decoded.
+//! its water, and the large models and buildings that stand on it ([`landmark`]). No Bevy;
+//! [`Baker`] alone reads files, everything else takes them decoded.
 //!
 //! Axes are raw WoW world coordinates (+X north, +Y west, +Z up), as `benilla_formats` gives them;
 //! a tile's rows run north to south and its columns west to east, as its ADT's do.
@@ -10,6 +11,7 @@ pub mod baker;
 pub mod colour;
 pub mod draw;
 pub mod grain;
+pub mod landmark;
 pub mod lattice;
 pub mod ring;
 pub mod rtin;
@@ -20,6 +22,7 @@ use benilla_formats::{Doodad, TileMesh, WmoInstance};
 
 pub use baker::Baker;
 pub use colour::{LayerPalette, Picture};
+pub use landmark::Landmark;
 pub use lattice::Lattice;
 pub use rtin::{FarMesh, LEVEL_ERRORS};
 pub use water::WaterQuad;
@@ -33,6 +36,8 @@ pub struct Want {
     /// [`colour::PICTURE_SIZES`].
     pub picture: Option<usize>,
     pub water: bool,
+    /// The tile's landmarks ([`landmark`]), which [`Baker::tile`] picks from its placements.
+    pub landmarks: bool,
 }
 
 /// A tile's pictures.
@@ -60,9 +65,11 @@ pub struct FarTile {
     pub water: Vec<WaterQuad>,
     /// The lowest and highest terrain height, yards.
     pub height_range: (f32, f32),
-    /// The tile's model and building placements, for the far objects.
+    /// The tile's model and building placements.
     pub doodads: Vec<Doodad>,
     pub wmos: Vec<WmoInstance>,
+    /// The largest of them, its landmarks ([`landmark`]), when [`Baker::tile`] was asked for them.
+    pub landmarks: Option<Vec<Landmark>>,
 }
 
 /// Reduces a parsed tile to what `want` names; `palette` answers a ground texture's colours by its
@@ -95,5 +102,6 @@ pub fn bake(tile: TileMesh, want: Want, palette: &mut dyn FnMut(&str) -> LayerPa
         height_range,
         doodads: tile.doodads,
         wmos: tile.wmos,
+        landmarks: None,
     }
 }
