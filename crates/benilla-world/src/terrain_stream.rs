@@ -125,6 +125,11 @@ impl TerrainStreamer {
         std::mem::replace(&mut self.reload_seen, focus.reload) != focus.reload
     }
 
+    /// The map's tile index, once asked for.
+    pub(crate) fn wdt(&self) -> Option<&Handle<WdtIndex>> {
+        self.wdt.as_ref()
+    }
+
     /// Whether the loaded map, whose `Map.dbc` directory is `dir`, has its WDT's one-object flag
     /// set; false until that WDT has loaded.
     pub(crate) fn is_one_object_map(&self, dir: &str) -> bool {

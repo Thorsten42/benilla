@@ -263,7 +263,7 @@ mod tests {
         LayerPalette::solid(LAYERS[name.parse::<usize>().unwrap()])
     }
 
-    /// `terrain.wgsl`: `color = s0; mix(color, s1, a.r); mix(color, s2, a.g); mix(color, s3, a.b)`.
+    /// `terrain.wesl`: `color = s0; mix(color, s1, a.r); mix(color, s2, a.g); mix(color, s3, a.b)`.
     #[test]
     fn a_chunk_is_the_terrain_shader_s_mix_chain() {
         let alpha = [128u8, 64, 200];
@@ -287,7 +287,7 @@ mod tests {
         }
     }
 
-    /// `terrain.wgsl`'s `color` and `bright`: an unlit layer leaves a dark gap in the lit picture and
+    /// `terrain.wesl`'s `color` and `bright`: an unlit layer leaves a dark gap in the lit picture and
     /// lies alone in the other one, and both together are the whole blend. A neighbour's lit layers
     /// have no part in the glow.
     #[test]
