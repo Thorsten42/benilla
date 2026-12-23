@@ -1,6 +1,8 @@
-//! Looks at the far view's data without the game: one tile's pictures and mesh sizes, or a view
-//! drawn from far tiles alone. It reads the install and writes PNGs where it is told to.
+//! Looks at the far view's data without the game: one tile's pictures and mesh sizes, a view
+//! drawn from far tiles alone, or the landmarks around a point. It reads the install and writes
+//! PNGs where it is told to.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -8,7 +10,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use benilla_farview::draw::{sample, Camera, Canvas, Fragment, Vertex};
-use benilla_farview::{lattice, ring, Baker, FarTile, Picture, Want, LEVEL_ERRORS};
+use benilla_farview::landmark::{Key, Kind};
+use benilla_farview::{lattice, ring, Baker, FarTile, Landmark, Picture, Want, LEVEL_ERRORS};
 use benilla_formats::{Chain, LiquidKind, MAP_CENTER, TILE_SIZE};
 use clap::{Args, Parser, Subcommand};
 
@@ -34,6 +37,20 @@ enum Command {
     },
     /// A view from a point, drawn from far tiles alone.
     View(View),
+    /// The landmarks around a point: each file's placements and what its far copy is made of.
+    Landmarks {
+        #[arg(long)]
+        map: String,
+        /// World x,y as `.gps` prints them.
+        #[arg(long, value_parser = pair::<f32>, allow_hyphen_values = true)]
+        at: (f32, f32),
+        /// How far tiles are read, yards.
+        #[arg(long, default_value_t = 6500.0)]
+        reach: f32,
+        /// Lists each far copy's draws under its file.
+        #[arg(long)]
+        parts: bool,
+    },
 }
 
 #[derive(Args)]
@@ -96,7 +113,99 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Tile { map, tile, out } => one_tile(&map, tile, &out),
         Command::View(view) => draw_view(&view),
+        Command::Landmarks {
+            map,
+            at,
+            reach,
+            parts,
+        } => list_landmarks(&map, at, reach, parts),
     }
+}
+
+/// Prints the landmarks of the tiles within `reach` of `at`, by file, largest draw first.
+fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result<()> {
+    let start = Instant::now();
+    let mut baker = Baker::new(archives()?);
+    let want = Want {
+        landmarks: true,
+        ..Want::default()
+    };
+    let mut placed: HashMap<Key, Landmark> = HashMap::new();
+    let mut tiles = 0;
+    for (_, id) in ring::tiles_within([at.0, at.1], reach) {
+        // A position without a tile is the sea.
+        let Ok(tile) = baker.tile(map, id, want) else {
+            continue;
+        };
+        tiles += 1;
+        for landmark in tile.landmarks.unwrap_or_default() {
+            placed.entry(landmark.key()).or_insert(landmark);
+        }
+    }
+    let read = start.elapsed().as_secs_f32();
+    let mut files: HashMap<(Kind, &str), (usize, usize)> = HashMap::new();
+    for landmark in placed.values() {
+        let entry = files.entry((landmark.kind, &landmark.file)).or_default();
+        entry.0 += 1;
+        entry.1 += usize::from(landmark.shaded == Some(true));
+    }
+    let start = Instant::now();
+    let mut rows = Vec::new();
+    for (&(kind, file), &(count, shaded)) in &files {
+        let parts = baker.far_copy(kind, file).unwrap_or_else(|e| {
+            println!("unreadable: {file}: {e:#}");
+            Vec::new()
+        });
+        let triangles: usize = parts.iter().map(|p| p.indices.len() / 3).sum();
+        let draws: Vec<String> = parts
+            .iter()
+            .map(|p| {
+                format!(
+                    "{:7} triangles  {:?}{}{}  {}",
+                    p.indices.len() / 3,
+                    p.draw.blend,
+                    if p.draw.two_sided { " two-sided" } else { "" },
+                    if p.draw.unlit { " unlit" } else { "" },
+                    p.draw.texture.as_deref().unwrap_or("(flat)")
+                )
+            })
+            .collect();
+        rows.push((
+            count * triangles,
+            count,
+            shaded,
+            parts.len(),
+            triangles,
+            kind,
+            file,
+            draws,
+        ));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.6.cmp(b.6)));
+    println!("placed  shaded  draws  triangles  file");
+    for (_, count, shaded, parts, triangles, kind, file, draws) in &rows {
+        let kind = match kind {
+            Kind::Model => "model",
+            Kind::Building => "building",
+        };
+        println!("{count:6}  {shaded:6}  {parts:5}  {triangles:9}  {kind} {file}");
+        for draw in draws.iter().filter(|_| detail) {
+            println!("                {draw}");
+        }
+    }
+    println!(
+        "{tiles} tiles read in {read:.1} s, {} far copies made in {:.1} s",
+        rows.len(),
+        start.elapsed().as_secs_f32()
+    );
+    println!(
+        "{} landmarks of {} files: {} draws, {} triangles",
+        placed.len(),
+        rows.len(),
+        rows.iter().map(|r| r.1 * r.3).sum::<usize>(),
+        rows.iter().map(|r| r.0).sum::<usize>(),
+    );
+    Ok(())
 }
 
 fn one_tile(map: &str, id: ring::TileId, out: &Path) -> Result<()> {
@@ -111,6 +220,7 @@ fn one_tile(map: &str, id: ring::TileId, out: &Path) -> Result<()> {
         level: None,
         picture: Some(512),
         water: true,
+        landmarks: false,
     })?;
     let pictures = tile.pictures.context("the pictures were asked for")?;
     for (level, e) in LEVEL_ERRORS.into_iter().enumerate() {
@@ -118,6 +228,7 @@ fn one_tile(map: &str, id: ring::TileId, out: &Path) -> Result<()> {
             level: Some(level),
             picture: None,
             water: false,
+            landmarks: false,
         };
         let mesh = timed(want)?.mesh.context("the mesh was asked for")?;
         println!(
@@ -174,6 +285,7 @@ fn draw_view(view: &View) -> Result<()> {
         level: Some(0),
         picture: None,
         water: false,
+        landmarks: false,
     };
     let under = Baker::new(chain.clone()).tile(&view.map, home, finest)?;
     let ground = height_at(&under, home, at).context("no ground under the point")?;
@@ -200,6 +312,7 @@ fn draw_view(view: &View) -> Result<()> {
                 level: Some(ring::mesh_level(d, None)),
                 picture: Some(ring::picture_size(d, None)),
                 water: true,
+                landmarks: false,
             }
         })
         .collect();
