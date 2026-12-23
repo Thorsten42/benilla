@@ -43,7 +43,8 @@ struct WowLight {
     sh_c16: vec4<f32>,        // row 12: xyz = the models' c16 quad band; w free.
     _water: array<vec4<f32>, 4>, // rows 13-16: liquid swatches, unread by terrain.
     grade: vec4<f32>,         // row 17: reserved, layout only.
-    _wmo_fog: array<vec4<f32>, 2>, // rows 18-19: interior fog, unread by terrain.
+    _wmo_fog: vec4<f32>,      // row 18: interior fog, unread by terrain.
+    cliff: vec4<f32>,         // row 19: z = the `cliffDetail` switch (>0.5 ⇒ on); the rest interior fog.
     // The dynamic point-light table (`global_light::build_light_data`): row 20 `.x` = live count,
     // then two rows per light, `[pos.xyz, range]` and `[rgb, 0]`.
     point_count: vec4<f32>,
@@ -64,6 +65,8 @@ struct TerrainVsOut {
     // carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
     // where clamping per pixel would pin a wide plateau at white.
     @location(6) primary: vec3<f32>,
+    // The MCNR normal, read by the cliff projection alone.
+    @location(7) world_normal: vec3<f32>,
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
@@ -149,6 +152,7 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     // Sun specular per vertex: white material, row-9 colour, shininess `light_spec.w` (20), local
     // viewer; clamped here, then Gouraud-interpolated.
     let n = normalize(world_normal);
+    out.world_normal = n;
     let l = -normalize(wow_light.light_sun.xyz); // to-light (the sun travels along +light_sun)
     let v = normalize(view.world_position.xyz - out.world_position.xyz); // to-eye (local viewer)
     let h = normalize(l + v);
@@ -209,6 +213,58 @@ fn layer_motion(marks: u32) -> vec2<f32> {
     return -fract(flow * select(vec2<f32>(clock), vec2<f32>(clock % 64.0), flow > vec2<f32>(0.0)));
 }
 
+// Deviation (tortoise, the `cliffDetail` CVar): the reference lays every layer straight down, eight
+// repeats to a chunk, so on a steep slope a repeat is stretched along the fall line, fourfold at
+// 75°. With the switch on, steep ground takes its layers from the side: on the vertical planes the
+// slope faces, at the same repeat length, with a larger look at the same texture coming in with
+// distance, where the small repeat blurs to one colour.
+const CLIFF_START: f32 = 0.30; // 1 - normal.y where the side projection starts, about 45°
+const CLIFF_FULL: f32 = 0.55;  // and where it is all there is, about 63°
+const CLIFF_FAR_SCALE: f32 = 4.0;   // the larger look's repeat length, in small ones
+const CLIFF_FAR_NEAR: f32 = 60.0;   // yd from the eye where the larger look starts
+const CLIFF_FAR_FULL: f32 = 200.0;  // and where it reaches its weight
+const CLIFF_FAR_WEIGHT: f32 = 0.5;
+
+// One steep fragment's side coordinates and their gradients, taken before any branch: `x` is the
+// plane an east or west slope faces, `z` a north or south one's.
+struct CliffPlanes {
+    x_uv: vec2<f32>,
+    z_uv: vec2<f32>,
+    x_dx: vec2<f32>,
+    x_dy: vec2<f32>,
+    z_dx: vec2<f32>,
+    z_dy: vec2<f32>,
+    x_weight: f32,
+    far: f32,
+    // The way down the slope, (east, south).
+    downhill: vec2<f32>,
+}
+
+// One layer from the side: both planes by their weight, then the larger look over them. A moving
+// layer goes along a plane as it does on the ground, and down it as far as its way leads downhill.
+fn cliff_layer(c: CliffPlanes, layer: i32, marks: u32) -> vec4<f32> {
+    var near = vec4<f32>(0.0);
+    var wide = vec4<f32>(0.0);
+    let k = 1.0 / CLIFF_FAR_SCALE;
+    let gone = -layer_flow(marks) * flow_clock();
+    let fall = dot(gone, c.downhill);
+    let x_uv = c.x_uv + vec2<f32>(gone.y, fall);
+    let z_uv = c.z_uv + vec2<f32>(gone.x, fall);
+    if (c.x_weight > 0.0) {
+        near += c.x_weight * textureSampleGrad(layer_array, splat_samp, x_uv, layer, c.x_dx, c.x_dy);
+        if (c.far > 0.0) {
+            wide += c.x_weight * textureSampleGrad(layer_array, splat_samp, x_uv * k, layer, c.x_dx * k, c.x_dy * k);
+        }
+    }
+    if (c.x_weight < 1.0) {
+        near += (1.0 - c.x_weight) * textureSampleGrad(layer_array, splat_samp, z_uv, layer, c.z_dx, c.z_dy);
+        if (c.far > 0.0) {
+            wide += (1.0 - c.x_weight) * textureSampleGrad(layer_array, splat_samp, z_uv * k, layer, c.z_dx * k, c.z_dy * k);
+        }
+    }
+    return mix(near, wide, c.far);
+}
+
 @fragment
 fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // The far-clip wall: the reference clips the detailed world per pixel at its far plane
@@ -230,14 +286,44 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. `view.mip_bias` undoes the coarser
     // mip a render scale below 1 picks; the alpha and shadow arrays have one mip, so only the
     // layers take it.
-    let s0 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.x), li.x, view.mip_bias);
-    let s1 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.y), li.y, view.mip_bias);
-    let s2 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.z), li.z, view.mip_bias);
-    let s3 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.w), li.w, view.mip_bias);
+    var s0 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.x), li.x, view.mip_bias);
+    var s1 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.y), li.y, view.mip_bias);
+    var s2 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.z), li.z, view.mip_bias);
+    var s3 = textureSampleBias(layer_array, splat_samp, tiled + layer_motion(marks.w), li.w, view.mip_bias);
     // The alpha and shadow maps (one untiled 64² grid per chunk) share the layers' repeat sampler,
     // so a linear footprint at a chunk edge would wrap to the far edge; a half-texel inset clamps.
     let auv = clamp(in.uv, vec2<f32>(0.5 / 64.0), vec2<f32>(1.0 - 0.5 / 64.0));
     let a = textureSample(alpha_array, splat_samp, auv, ai);
+
+    // The cliff projection, off by default. The horizontal axis is the chunk UV's own (u east, v
+    // south), whose whole repeats per chunk keep it seamless; the vertical one is the height at the
+    // same repeat length, downward as v runs.
+    let up = in.world_position.y * t.params.x * (16.0 / 533.33333);
+    let side = vec3<f32>(tiled, -up);
+    let side_dx = dpdx(side) * exp2(view.mip_bias);
+    let side_dy = dpdy(side) * exp2(view.mip_bias);
+    if (wow_light.cliff.z > 0.5) {
+        let n = normalize(in.world_normal);
+        let steep = smoothstep(CLIFF_START, CLIFF_FULL, 1.0 - n.y);
+        if (steep > 0.0) {
+            let facing = pow(abs(n.xz), vec2<f32>(4.0));
+            let eye = distance(view.world_position.xyz, in.world_position.xyz);
+            var c: CliffPlanes;
+            c.x_uv = side.yz;
+            c.z_uv = side.xz;
+            c.x_dx = side_dx.yz;
+            c.x_dy = side_dy.yz;
+            c.z_dx = side_dx.xz;
+            c.z_dy = side_dy.xz;
+            c.x_weight = facing.x / max(facing.x + facing.y, 1e-6);
+            c.far = CLIFF_FAR_WEIGHT * smoothstep(CLIFF_FAR_NEAR, CLIFF_FAR_FULL, eye);
+            c.downhill = normalize(n.xz);
+            s0 = mix(s0, cliff_layer(c, li.x, marks.x), steep);
+            if (a.r > 0.0) { s1 = mix(s1, cliff_layer(c, li.y, marks.y), steep); }
+            if (a.g > 0.0) { s2 = mix(s2, cliff_layer(c, li.z, marks.z), steep); }
+            if (a.b > 0.0) { s3 = mix(s3, cliff_layer(c, li.w, marks.w), steep); }
+        }
+    }
 
     // An unlit layer sends its whole chunk down the reference's path of a pass a layer
     // (`0x6bef73`), its own pass with lighting off (`0x6bf3a9`): a white primary and no secondary in
