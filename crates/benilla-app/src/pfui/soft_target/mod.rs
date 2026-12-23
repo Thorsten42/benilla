@@ -96,6 +96,23 @@ impl SoftView {
         self.loose.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// `AnyTarget` in place of the selection, for a pet action or an emote with no unit given
+    /// (`target/AnyTargetFallback.cpp`): while the target is empty or loose, the soft enemy,
+    /// else the soft friend, else, with no target only, the soft interact. `None` when that is
+    /// the selection itself, which the caller's own fallback takes.
+    pub(crate) fn any_target(&self, selection: Option<u64>) -> Option<u64> {
+        let picks = (*self.picks.lock().ok()?)?;
+        let any = match selection {
+            Some(target) if !self.get() => Some(target),
+            target => picks.enemy.or(picks.friend).or(if target.is_none() {
+                picks.interact
+            } else {
+                target
+            }),
+        };
+        any.filter(|unit| Some(*unit) != selection)
+    }
+
     fn publish(&self, loose: bool, picks: Option<SoftPicks>) {
         self.loose
             .store(loose, std::sync::atomic::Ordering::Relaxed);

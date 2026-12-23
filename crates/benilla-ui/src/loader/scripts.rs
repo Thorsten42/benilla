@@ -110,10 +110,22 @@ impl Loader<'_> {
             .then(|| format!("local self = ...; {body}"));
         #[cfg(feature = "pfui")]
         let body = prefixed.as_deref().unwrap_or(body);
+        let chunk = format!("{owner}:{name}");
+        // pfUI carry: ClassicAPI's `xml/ScriptChunkName.cpp` names a handler chunk by its
+        // element's file and opening-tag line, as 3.80.2 does, so an error reads
+        // `[string "*PlayerFrame.xml:42_OnLoad"]:3:`; an inherited handler names its template's.
+        #[cfg(feature = "pfui")]
+        let chunk = match (&handler.source.file, handler.source.line) {
+            (Some(file), line) if line != 0 && prefixed.is_some() => {
+                let base = file.rsplit(['\\', '/']).next().unwrap_or(file);
+                format!("*{base}:{line}_{}", handler.tag)
+            }
+            _ => chunk,
+        };
         let compiled = self
             .lua()
             .load(body)
-            .set_name(format!("{owner}:{name}"))
+            .set_name(chunk)
             .set_mode(mlua::ChunkMode::Text)
             .into_function();
         let f = match compiled {

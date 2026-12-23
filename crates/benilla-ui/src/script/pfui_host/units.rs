@@ -42,6 +42,11 @@ pub fn retain_focus(lua: &Lua, memory: FocusMemory) {
     lua.set_app_data(memory);
 }
 
+/// The focus unit's guid, when one is kept.
+pub(super) fn focus_guid(lua: &Lua) -> Option<u64> {
+    focus::retained(lua)
+}
+
 pub fn clear_focus(lua: &Lua) {
     if lua.app_data_ref::<Metadata>().is_some() {
         focus::focus(lua, None);
@@ -288,13 +293,15 @@ pub(super) fn stock_token(lua: &Lua, guid: u64) -> Option<String> {
     focus::stock_token(lua, guid)
 }
 
-/// The complete token resolver, including the stock error for an unknown token.
+/// The complete token resolver. A string no grammar knows names nobody: 1.12's resolver raises
+/// `Unknown unit name` for it, and the DLL asks it under protection and turns the raise into
+/// "no unit", as 4.3.4's answers (`unit/TokenExtensions.cpp`, "Unknown strings").
 pub fn guid(lua: &Lua, token: &str) -> mlua::Result<Option<u64>> {
     if let Some(guid) = custom_guid(lua, token) {
         return Ok(guid);
     }
     let model = lua.app_data_ref::<Model>().expect("model");
-    crate::script::unit::guid_of(lua, &model, token)
+    Ok(crate::script::unit::guid_of(lua, &model, token).unwrap_or(None))
 }
 
 /// Temporarily expose a committed macro selection to synchronous Lua unit queries. The normal

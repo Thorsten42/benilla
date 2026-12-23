@@ -76,14 +76,17 @@ fn custom_token(token: &str) -> bool {
 }
 
 /// `IsUnitToken(value)`: whether a resolver takes `value` as a token, never an error. ClassicAPI
-/// asks the engine's resolver under a protected call; a name (`"Feral"`) is no token.
-pub fn is_unit_token(value: &Value) -> bool {
+/// asks its hooked resolver and reads whether the engine's raised (`TokenExtensions::IsKnown`):
+/// a token of either grammar, or the name of the player, a group member or one of their pets.
+pub fn is_unit_token(lua: &Lua, value: &Value) -> bool {
     let Value::String(text) = value else {
         return false;
     };
     let text = text.to_string_lossy();
     !text.is_empty()
-        && (custom_token(&text) || !matches!(parse_unit_token(&text), UnitTokenParse::Unknown))
+        && (custom_token(&text)
+            || !matches!(parse_unit_token(&text), UnitTokenParse::Unknown)
+            || super::unit_names::known(lua, &text))
 }
 
 fn truthy(value: Option<&Value>) -> bool {
@@ -161,7 +164,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let globals = lua.globals();
     globals.set(
         "IsUnitToken",
-        lua.create_function(|_, value: Value| Ok(is_unit_token(&value)))?,
+        lua.create_function(|lua, value: Value| Ok(is_unit_token(lua, &value)))?,
     )?;
     // `UnitTokenFromName(name [, exactMatch])`: the unit `TargetByName` would find, as a token,
     // else as its guid literal, which the resolvers take as well.

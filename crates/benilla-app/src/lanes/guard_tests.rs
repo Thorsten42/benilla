@@ -525,6 +525,10 @@ pub(super) const FILLED_THROUGH_A_READ: &[(&str, Fill)] = &[
     // counts through `&self` and the soft-target feed reads (`target/Reason.cpp`).
     #[cfg(feature = "pfui")]
     ("::pfui::soft_target::Reselects", Fill::State),
+    // ClassicAPI's owed `UNIT_FACTION("player")`, which the reputation handlers raise through
+    // `&self` on the session bridge and the layer's feed takes (`faction/UnitFactionPolyfill.cpp`).
+    #[cfg(feature = "pfui")]
+    ("::pfui::session_events::FactionSignal", Fill::Sink),
     // The account-data sections, which the download's handler stores through `&self`.
     ("::account_data::AccountData", Fill::State),
     // The far-sight machine the update handler starts and ends (`0x5de0d0`, `0x5fbb1a`,

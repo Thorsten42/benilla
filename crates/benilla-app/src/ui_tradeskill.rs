@@ -8,7 +8,8 @@
 //! also hides it from the spellbook) whose `SkillLineAbility` row joins the open line, grouped by
 //! the created item's `(ItemClass, ItemSubClass)` named from `ItemSubClass.dbc`. A spell-focus
 //! tool never reads red: the reference's `hasTool` for a focus is the literal 1.0 (`0x4ffa8b`),
-//! as the client holds no focus id or radius, and the server's refusal is the only feedback.
+//! and the server's refusal is the only feedback. The pfUI extension measures the focus instead
+//! ([`SpellFocus::met`]).
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -119,6 +120,24 @@ pub(crate) fn reset_crafts_on_world_enter(
 #[derive(Resource)]
 pub(crate) struct SpellFocus {
     pub(crate) catalog: SpellFocusCatalog,
+    /// The focuses with an object in casting range, kept by the pfUI extension's feed
+    /// (`crate::pfui::focus_reach`); a stock client's focus pair always reads met.
+    #[cfg(feature = "pfui")]
+    pub(crate) reach: crate::pfui::focus_reach::Reach,
+}
+
+impl SpellFocus {
+    /// The focus pair's flag: the reference's literal 1.0 (`0x4ffa8b`), which the pfUI extension
+    /// replaces with whether a focus object is in range (ClassicAPI's `tradeskill/Tools.cpp`).
+    pub(crate) fn met(&self, id: u32) -> bool {
+        #[cfg(feature = "pfui")]
+        return self.reach.met(id);
+        #[cfg(not(feature = "pfui"))]
+        {
+            let _ = id;
+            true
+        }
+    }
 }
 
 pub(crate) struct UiTradeSkillPlugin;
@@ -156,7 +175,11 @@ fn load_spell_focus(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     match loaded {
         Ok(catalog) => {
             debug!("ui_tradeskill: {} spell-focus name(s)", catalog.len());
-            commands.insert_resource(SpellFocus { catalog });
+            commands.insert_resource(SpellFocus {
+                catalog,
+                #[cfg(feature = "pfui")]
+                reach: Default::default(),
+            });
         }
         Err(e) => warn!(
             "ui_tradeskill: SpellFocusObject.dbc failed to load — the Requires line drops the \
@@ -317,12 +340,15 @@ fn resolve_recipe(
         .map_or((None, 0, 0), |(g, it, il)| (Some(g), it, il));
 
     // Tools in `0x4ff980`'s order: the spell focus, `Totem[0]`, `Totem[1]`. The focus is always
-    // met (its `hasTool` is the literal 1.0); an unmet totem reads red. A tool whose template has
+    // met (its `hasTool` is the literal 1.0; the pfUI extension measures it, [`SpellFocus::met`]);
+    // an unmet totem reads red. A tool whose template has
     // not landed is left out, as the reference does while it asks.
     let mut tools = Vec::new();
     if d.requires_spell_focus != 0 {
-        if let Some(name) = focus.and_then(|f| f.catalog.name(d.requires_spell_focus)) {
-            tools.push((name.to_string(), true));
+        if let Some((f, name)) =
+            focus.and_then(|f| Some((f, f.catalog.name(d.requires_spell_focus)?)))
+        {
+            tools.push((name.to_string(), f.met(d.requires_spell_focus)));
         }
     }
     let mut tools_pending = Vec::new();

@@ -82,6 +82,54 @@ fn creature(guid: u64, dead: bool, flags: u32, player_reaction: u8) -> UnitState
     }
 }
 
+/// `unit/TokenNames.cpp` and the name parse of `unit/TokenExtensions.cpp`: the name of the
+/// player or a group member is a unit token, compared whole and without case; a stock token
+/// comes first; any other string names nobody without a raise.
+#[test]
+fn a_group_members_name_is_a_unit_token() {
+    let memory = units::FocusMemory::default();
+    let mut script = vm(&memory);
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        party: [7, 0, 0, 0],
+        held: std::collections::HashMap::from([(3, 0), (7, 0)]),
+        ..Default::default()
+    });
+    script.set_unit(
+        "party1",
+        Some(UnitState {
+            guid: 7,
+            exists: true,
+            has_object: true,
+            name: Some("Feral".into()),
+            health: 10,
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+        assert(UnitGUID("Feral") == "0x0000000000000007", tostring(UnitGUID("Feral")))
+        assert(UnitGUID("feral") == "0x0000000000000007")
+        assert(UnitGUID("Tester") == "0x0000000000000003")
+        assert(UnitName("FERAL") == "Feral", tostring(UnitName("FERAL")))
+        assert(UnitExists("Feral"))
+        assert(IsUnitToken("Feral") and IsUnitToken("party1"))
+        -- A part of a name is no name, and neither is a name with a digit.
+        assert(UnitGUID("Fer") == nil and UnitGUID("Feral1") == nil)
+        assert(not IsUnitToken("Fer"))
+        -- A string of neither grammar names nobody.
+        assert(UnitExists("Nobody") == nil)
+        assert(UnitName("Nobody") == nil)
+        assert(pcall(UnitHealth, "Nobody"))
+        -- A hop that leads nowhere is nobody too.
+        assert(UnitGUID("Feral-target") == nil)
+        assert(UnitGUID("Feral-pet") == nil)
+    "#,
+        )
+        .unwrap();
+}
+
 /// `unit/Focus.cpp`'s watch: the focus drops when its unit leaves view (a group member or pet
 /// stays), when it dies while not friendly, or when it turns unselectable; a unit already dead
 /// when focused stays.
@@ -186,11 +234,10 @@ fn the_stock_bindings_take_the_layer_tokens() {
           for _,token in ipairs(tokens) do
             clean(name..'('..token..')', pcall(f, token, 1))
           end
-          -- A token of neither grammar still raises.
+          -- A string of neither grammar names nobody: the DLL asks 1.12's resolver under
+          -- protection and turns its `Unknown unit name` into "no unit".
           local ok,err=pcall(f,'bogus',1)
-          if name~='SpellTargetUnit' and name~='FollowUnit' and name~='DropItemOnUnit' then
-            assert(not ok and string.find(err,'Unknown unit name: bogus'), name)
-          end
+          assert(ok or not string.find(tostring(err),'Unknown unit name'), name..': '..tostring(err))
         end
         for _,token in ipairs(tokens) do
           clean('SetUnit', pcall(model.SetUnit, model, token))
@@ -198,7 +245,7 @@ fn the_stock_bindings_take_the_layer_tokens() {
           clean('SetUnitDebuff', pcall(tip.SetUnitDebuff, tip, token, 1))
           clean('SetInventoryItem', pcall(tip.SetInventoryItem, tip, token, 1))
         end
-        assert(not pcall(model.SetUnit, model, 'bogus'))
+        model:SetUnit('bogus')
         -- No alias is left behind.
         assert(UnitGUID('mouseover')==nil and UnitGUID('npc')==nil)
         local F=CreateFrame('Frame','PortraitHost')

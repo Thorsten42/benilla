@@ -10,6 +10,7 @@ pub mod bags;
 mod baselib;
 pub mod bindings;
 pub mod clock;
+mod color_watch;
 pub mod combat_file;
 pub mod combat_log;
 pub mod creature;
@@ -1237,6 +1238,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             "benilla-pfui intrinsics: {error}"
         )));
     }
+    color_watch::install(lua, &engine)?;
     lua.load(include_str!("engine.lua"))
         .set_name("@benilla-pfui/engine.lua")
         .call::<()>(engine.clone())?;
@@ -1604,6 +1606,8 @@ mod animation_xml_tests;
 mod model_scene_tests;
 #[cfg(test)]
 mod region_input_tests;
+#[cfg(test)]
+mod script_argument_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]

@@ -47,13 +47,9 @@ fn token_guid(lua: &Lua, token: &str) -> u64 {
 
 /// `Unit::TokenResolve::IsUnitToken`, through the layer's token check.
 ///
-/// Deviation: the DLL's check (`TokenExtensions::IsKnown`) also takes the name of the player, a
-/// group member or a pet as a token and resolves it to that guid; the layer's does not, so
-/// `UninviteUnit` kicks a member's name by name (the server finds the same member) and
-/// `PromoteToLeader` finds it through the by-name search, which misses a member out of view.
 fn is_token(lua: &Lua, text: &str) -> bool {
     lua.create_string(text)
-        .is_ok_and(|s| super::macro_verbs::is_unit_token(&Value::String(s)))
+        .is_ok_and(|s| super::macro_verbs::is_unit_token(lua, &Value::String(s)))
 }
 
 fn party(lua: &Lua, request: PartyRequest) -> mlua::Result<()> {

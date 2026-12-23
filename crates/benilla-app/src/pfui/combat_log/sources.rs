@@ -5,8 +5,8 @@
 //! judgement, a talent of the player's), and a refresh the server sends nobody is known from the
 //! packet that caused it.
 //!
-//! Follows ClassicAPI's `aura/Source.cpp`, `aura/JudgementRefresh.cpp` and
-//! `turtle/StingingNettle.cpp`.
+//! Follows ClassicAPI's `aura/Source.cpp`, `aura/JudgementRefresh.cpp`,
+//! `turtle/StingingNettle.cpp` and `turtle/DarkHarvest.cpp`.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,10 @@ const MAX_INSTANCES: usize = 2048;
 const MAX_REFRESHES: usize = 32;
 /// `UNIT_AURA_TOTAL`.
 pub(super) const SLOTS: usize = 48;
+/// `kCompressStateMax`.
+const MAX_COMPRESSED: usize = 16;
+/// How often a compressed instance's end moves: the DLL's signal cadence.
+const COMPRESS_STEP: Duration = Duration::from_millis(1000);
 
 /// The spells a rule or an arm names: a `SpellFamilyName`, with a `SpellFamilyFlags` mask and a
 /// `SpellIconID`, either of which 0 leaves out (`AffectedMatchesRaw`).
@@ -56,6 +60,40 @@ pub(super) trait Facts {
     /// `IsJudgementSpell`: a paladin spell that always hits, which only the judgement debuffs are.
     fn judgement(&self, spell: u32) -> bool;
     fn fits(&self, spell: u32, to: Selector) -> bool;
+    /// `HasPeriodicDamageOrLeech`: an effect applies periodic damage (3) or periodic leech (53).
+    fn drains(&self, spell: u32) -> bool;
+}
+
+/// A tick-speed compression (`TickCompression`): while an aura of `trigger` is up, its caster's
+/// `affected` auras on the same target tick `percent` faster and keep their tick count, so they
+/// lose that share of the time that passes. Turtle's Dark Harvest is the one rule.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Compression {
+    pub trigger: Selector,
+    pub affected: Selector,
+    pub percent: u32,
+}
+
+/// `CompressState`: one instance under compression, anchored at the end it had when the
+/// compression began or when something else last wrote it.
+#[derive(Clone, Copy, Debug)]
+struct Compressed {
+    target: u64,
+    caster: u64,
+    spell: u32,
+    start: Instant,
+    anchor: Instant,
+    /// The end this table wrote last: another value means a recast or a rule re-stamped it.
+    written: Instant,
+    stepped: Option<Instant>,
+    touched: bool,
+}
+
+impl Compressed {
+    fn end(&self, now: Instant, percent: u32) -> Instant {
+        let cut = now.saturating_duration_since(self.start) * percent / 100;
+        self.anchor.checked_sub(cut).unwrap_or(self.anchor)
+    }
 }
 
 /// One aura instance, identified as the server identifies one: target, spell and caster. A cast
@@ -133,6 +171,8 @@ pub(super) struct Sources {
     player_casts: Vec<(u32, Instant)>,
     /// `g_pendingRefreshes`: `(unit, spell, slot)`.
     refreshed: Vec<(u64, u32, Option<u8>)>,
+    /// `g_compressStates`, each with its rule's percent.
+    compressed: Vec<(Compressed, u32)>,
 }
 
 impl Sources {
@@ -641,6 +681,98 @@ impl Sources {
         }
     }
 
+    /// `ApplyTickCompressions`, each world tick ahead of the sweep: under each of `rules`, an
+    /// instance of the trigger that is still up (its caster known, its time not run out) drains
+    /// its caster's affected instances on the same target. The math is anchored: an instance's end
+    /// is its anchor less the share of the time since, so the frame rate cannot drift it; a
+    /// trigger that ended leaves the end where it drained to.
+    //
+    // Deviation: a compressed instance's end moves once a second, where the DLL moves it every
+    // tick and signals once a second, because here a moved end is itself the `UNIT_AURA` (the
+    // getters read the published copy) and one a frame would flood the listeners.
+    pub(super) fn compress(&mut self, now: Instant, rules: &[Compression], facts: &impl Facts) {
+        if rules.is_empty() && self.compressed.is_empty() {
+            return;
+        }
+        for (state, _) in &mut self.compressed {
+            state.touched = false;
+        }
+        for rule in rules {
+            let triggers: Vec<(u64, u64)> = self
+                .list
+                .iter()
+                .filter(|t| t.caster != 0 && !t.expires.is_some_and(|end| now >= end))
+                .filter(|t| facts.fits(t.spell, rule.trigger))
+                .map(|t| (t.target, t.caster))
+                .collect();
+            for (target, caster) in triggers {
+                for i in 0..self.list.len() {
+                    let e = &self.list[i];
+                    let Some(end) = e.expires else { continue };
+                    if (e.target, e.caster) != (target, caster)
+                        || !facts.fits(e.spell, rule.affected)
+                        || !facts.drains(e.spell)
+                    {
+                        continue;
+                    }
+                    let key = (target, caster, e.spell);
+                    let known = self
+                        .compressed
+                        .iter()
+                        .position(|(s, _)| (s.target, s.caster, s.spell) == key);
+                    let at = match known {
+                        Some(at) => at,
+                        None if self.compressed.len() < MAX_COMPRESSED => {
+                            let fresh = Compressed {
+                                target,
+                                caster,
+                                spell: e.spell,
+                                start: now,
+                                anchor: end,
+                                written: end,
+                                stepped: None,
+                                touched: false,
+                            };
+                            self.compressed.push((fresh, rule.percent));
+                            self.compressed.len() - 1
+                        }
+                        None => continue,
+                    };
+                    let (state, percent) = &mut self.compressed[at];
+                    *percent = rule.percent;
+                    if end != state.written {
+                        (state.start, state.anchor) = (now, end);
+                    }
+                    state.touched = true;
+                    let due = state
+                        .stepped
+                        .is_none_or(|at| now.saturating_duration_since(at) >= COMPRESS_STEP);
+                    if due {
+                        state.written = state.end(now, *percent);
+                        state.stepped = Some(now);
+                        self.list[i].expires = Some(state.written);
+                    } else {
+                        state.written = end;
+                    }
+                }
+            }
+        }
+        // The trigger is gone: the instance keeps the end it drained to by now.
+        let (live, done): (Vec<_>, Vec<_>) = std::mem::take(&mut self.compressed)
+            .into_iter()
+            .partition(|(state, _)| state.touched);
+        self.compressed = live;
+        for (state, percent) in done {
+            let found = self.list.iter_mut().find(|e| {
+                (e.target, e.caster, e.spell) == (state.target, state.caster, state.spell)
+                    && e.expires == Some(state.written)
+            });
+            if let Some(e) = found {
+                e.expires = Some(state.end(now, percent));
+            }
+        }
+    }
+
     /// `OnWorldTick`'s sweep, `EvictAbsent` and `Claim`'s order when the table is full. `slots`
     /// reads a unit's aura slots when it is in view. An instance whose time ran out goes unless
     /// its unit still shows the spell; on a unit showing any aura, one older than the grace goes
@@ -728,8 +860,68 @@ mod tests {
             spell == 21183
         }
         fn fits(&self, spell: u32, to: Selector) -> bool {
-            to == STING && spell == 1978
+            (to == STING && spell == 1978)
+                || (to == HARVEST && spell == 52550)
+                || (to == AFFLICTION && spell == 172)
         }
+        fn drains(&self, spell: u32) -> bool {
+            spell == 172
+        }
+    }
+
+    const HARVEST: Selector = Selector {
+        family: 5,
+        mask: 0x40_0000_0000,
+        icon: 0,
+    };
+    const AFFLICTION: Selector = Selector {
+        family: 5,
+        mask: 0x2,
+        icon: 0,
+    };
+
+    /// Turtle's Dark Harvest: while the warlock's channel is on the target, their Corruption there
+    /// loses 30 % of the time that passes, a second at a step; another caster's does not, and the
+    /// channel's end leaves the drained time standing.
+    #[test]
+    fn a_tick_compression_drains_the_casters_own_dots_while_its_trigger_is_up() {
+        let at = clock();
+        let rules = [Compression {
+            trigger: HARVEST,
+            affected: AFFLICTION,
+            percent: 30,
+        }];
+        let mut sources = Sources::default();
+        let (lock, other, mob) = (7, 8, 0xF130_0000_0000_0001);
+        for (caster, slot) in [(lock, 32), (other, 33)] {
+            sources.cast(mob, 172, caster, at(0), &Dbc);
+            sources.apply(mob, 172, slot, lock, at(0), &Dbc, NOBODY);
+        }
+        let end = |s: &Sources, slot| s.get(mob, 172, slot).and_then(|(_, _, end)| end);
+        assert_eq!(end(&sources, 32), Some(at(18_000)));
+        // No trigger up: nothing moves.
+        sources.compress(at(1_000), &rules, &Dbc);
+        assert_eq!(end(&sources, 32), Some(at(18_000)));
+        // The channel lands at 2 s: the first step anchors, a second later 300 ms are gone.
+        sources.cast(mob, 52550, lock, at(2_000), &Dbc);
+        sources.apply(mob, 52550, 34, lock, at(2_000), &Dbc, NOBODY);
+        sources.compress(at(2_000), &rules, &Dbc);
+        assert_eq!(end(&sources, 32), Some(at(18_000)));
+        sources.compress(at(2_500), &rules, &Dbc);
+        assert_eq!(end(&sources, 32), Some(at(18_000)), "inside the step");
+        sources.compress(at(3_000), &rules, &Dbc);
+        assert_eq!(end(&sources, 32), Some(at(17_700)));
+        assert_eq!(
+            end(&sources, 33),
+            Some(at(18_000)),
+            "another warlock's stays"
+        );
+        // The channel ends at 4.5 s: the end is where 2.5 s of it drained to, and stays.
+        sources.remove(mob, 52550, 34);
+        sources.compress(at(4_500), &rules, &Dbc);
+        assert_eq!(end(&sources, 32), Some(at(17_250)));
+        sources.compress(at(9_000), &rules, &Dbc);
+        assert_eq!(end(&sources, 32), Some(at(17_250)));
     }
 
     fn clock() -> impl Fn(u64) -> Instant {

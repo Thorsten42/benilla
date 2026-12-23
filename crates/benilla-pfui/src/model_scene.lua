@@ -4083,7 +4083,8 @@ end
 
 -- The world around the actors --------------------------------------------------------------------
 
--- Deviation: a scene shows no WMO and no terrain (model/SceneWorld.cpp, model/SceneTerrain.cpp):
+-- Deviation: a scene shows no WMO and no terrain (model/SceneWorld.cpp, model/SceneTerrain.cpp), and so
+-- no liquid and none of its drift motes (model/SceneWater.cpp):
 -- the setters read their arguments and answer false, so the scene has no ground, and
 -- TraceSegment, GetLiquidAtPoint and SweepCollider answer as the DLL does without one.
 local USAGE_WORLD = 'Usage: self:SetWorldModel(path [, x, y, z [, yaw [, doodadSet [, mapID]]]])'

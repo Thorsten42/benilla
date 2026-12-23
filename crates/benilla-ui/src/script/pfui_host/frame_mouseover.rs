@@ -4,8 +4,13 @@
 //! (`0x4820ad`), so the unit stays until the pick names something, the frame is left or the
 //! script clears it.
 //!
-//! Follows ClassicAPI's `frame/Attributes.cpp` (`MouseoverTick`) and Nampower's `unit_scripts.cpp`
-//! (`Script_SetMouseoverUnit`).
+//! And the mouseover's loss: 1.12 fires `UPDATE_MOUSEOVER_UNIT` only when a unit is gained, a
+//! ClassicAPI client also when the publisher goes from a unit to none or to something that is no
+//! unit in view (a GameObject, a corpse, a held member out of range), with `"mouseover"` naming
+//! nobody inside the event.
+//!
+//! Follows ClassicAPI's `frame/Attributes.cpp` (`MouseoverTick`), its `unit/Mouseover.cpp` and
+//! Nampower's `unit_scripts.cpp` (`Script_SetMouseoverUnit`).
 
 use mlua::Lua;
 
@@ -23,6 +28,20 @@ struct Published {
     set: Option<u64>,
     /// The world's pick as last seen; none of a window's.
     pick: WorldPick,
+    /// [`set`]'s own clear ahead of a unit in view: one publisher call under the DLL, so no loss.
+    quiet: bool,
+}
+
+/// The publisher dropped a seated unit for `now`: the loss fire, unless `now` is a unit in view,
+/// whose gain signals for itself.
+pub(in crate::script) fn unit_lost(lua: &Lua, now: Option<u64>) {
+    if !super::xml::active(lua) || published(lua).quiet {
+        return;
+    }
+    if now.is_some_and(|guid| focus::state(lua, guid).is_some()) {
+        return;
+    }
+    super::fire_pfui_event(lua, "UPDATE_MOUSEOVER_UNIT", Vec::new());
 }
 
 fn published(lua: &Lua) -> Published {
@@ -67,9 +86,15 @@ pub fn world_pick(lua: &Lua, pick: WorldPick) {
 pub fn set(lua: &Lua, guid: Option<u64>) -> bool {
     let mut now = published(lua);
     now.set = guid;
+    // A unit in view replaces the old one in one publisher call: no loss in between.
+    now.quiet = guid.is_some_and(|guid| focus::state(lua, guid).is_some());
     lua.set_app_data(now);
     // The publisher shows the unit again even when it names the same one.
     mouseover::publish(lua, None);
+    if now.quiet {
+        now.quiet = false;
+        lua.set_app_data(now);
+    }
     let Some(guid) = guid else {
         return false;
     };

@@ -59,6 +59,14 @@ impl GoTemplate {
             .map_or(0, |c| self.data[c])
     }
 
+    /// SPELL_FOCUS (type 8): the `SpellFocusObject.dbc` id and the reach in yards, its columns 14
+    /// and 24 (`data[0]` and `data[1]`; the type's list at `0x80d840` is {14, 24, 30, 37}), as
+    /// ClassicAPI's `tradeskill/Tools.cpp` reads them. The caller tests the object's own type.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn spell_focus(&self) -> (u32, f32) {
+        (self.data[0] as u32, self.data[1] as u32 as f32)
+    }
+
     /// The first `PageText` id the reader opens on, the pageID column (`GetPageTextId 0x5f5900`):
     /// TEXT's `data[0]`, GOOBER's `data[7]`; 0 is nothing to read.
     pub(crate) fn page_id(&self, go: &ObjectFields) -> u32 {

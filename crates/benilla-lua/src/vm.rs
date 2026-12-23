@@ -193,6 +193,11 @@ pub struct Vm {
     pub(crate) builtin_next: Value,
     pub globals: TableRef,
     pub registry: TableRef,
+    /// pfUI carry (ClassicAPI's `classes/ColorWatch.cpp`): the watcher of stores into
+    /// [`crate::table::Table::watched`] tables, a table of the global names that count and the
+    /// function called with the table and the key. Whoever sets it keeps both alive (the
+    /// registry); a store into the globals table under any other name calls nothing.
+    pub store_watch: Option<(TableRef, Value)>,
     pub names: Names,
     c_depth: u32,
     /// `L->size_ci`: frames fit while `frames.len() + 1 < ci_size`. The array doubles as calls
@@ -581,6 +586,7 @@ impl Vm {
             builtin_next: Value::Nil,
             globals,
             registry,
+            store_watch: None,
             names,
             c_depth: 0,
             ci_size: BASIC_CI_SIZE,
@@ -1410,6 +1416,9 @@ impl Vm {
                     };
                     if tm.is_nil() {
                         *self.heap.table_mut(tr).slot_mut(slot) = val;
+                        if self.heap.table(tr).watched {
+                            return self.watched_store(tr, key);
+                        }
                         return Ok(());
                     }
                     tm
@@ -1430,6 +1439,23 @@ impl Vm {
             reg = None;
         }
         Err(self.rt_error("loop in settable"))
+    }
+
+    /// pfUI carry (ClassicAPI's `classes/ColorWatch.cpp`): the call that follows a store into a
+    /// watched table, from inside the writer's assignment as a `__newindex` handler's would be,
+    /// so the writer's next statement sees what the watcher did. A store into the globals table
+    /// counts only under a watched name; the watcher's error is the assignment's.
+    #[cold]
+    #[inline(never)]
+    fn watched_store(&mut self, t: TableRef, key: Value) -> Result<(), LuaError> {
+        let Some((names, watcher)) = self.store_watch else {
+            return Ok(());
+        };
+        if t == self.globals && self.heap.table(names).get(key).is_nil() {
+            return Ok(());
+        }
+        self.call_value(watcher, &[Value::Table(t), key], 0)?;
+        Ok(())
     }
 
     /// The client's `Arith` (`0x6f9a80`). Numbers (and numeric strings) compute, `^` through the
@@ -3473,6 +3499,11 @@ impl Vm {
                         let key = kv!(kx);
                         let tab = self.heap.table_mut(env);
                         if tab.meta.is_none() && !tab.frozen && tab.set_str(key, v).is_ok() {
+                            // pfUI carry: a watched globals table's store, the name checked
+                            // out of line (ClassicAPI's `classes/ColorWatch.cpp`).
+                            if tab.watched {
+                                slow!(self.watched_store(env, key))?;
+                            }
                             continue;
                         }
                         slow!(self.setindex(Value::Table(env), key, v, None))?;
@@ -3536,8 +3567,8 @@ impl Vm {
                         let v = rk!(c);
                         if let Some(tr) = r!(a).as_table() {
                             let tab = self.heap.table_mut(tr);
-                            if tab.frozen {
-                                // The slow path's frozen branch.
+                            if tab.frozen || tab.watched {
+                                // The slow path's frozen branch, or its watched store.
                             } else if tab.meta.is_none() {
                                 if tab.set_str(key, v).is_ok() {
                                     continue;
@@ -3558,8 +3589,8 @@ impl Vm {
                         let v = rk!(c);
                         if let Some(tr) = r!(a).as_table() {
                             let tab = self.heap.table_mut(tr);
-                            if tab.frozen {
-                                // The slow path's frozen branch.
+                            if tab.frozen || tab.watched {
+                                // The slow path's frozen branch, or its watched store.
                             } else if tab.meta.is_none() {
                                 if tab.set(key, v).is_ok() {
                                     continue;

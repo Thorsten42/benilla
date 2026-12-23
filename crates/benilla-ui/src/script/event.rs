@@ -109,6 +109,9 @@ pub(super) fn fire_widget_handler(
     // A ClassicAPI client's `GetMouseButtonClicked` names a mouse handler's button while it runs.
     #[cfg(feature = "pfui")]
     let _clicked = super::pfui_host::mouse_button::enter(lua, script, extra.first());
+    // A ClassicAPI client's `OnEnter` and `OnLeave` take `motion`.
+    #[cfg(feature = "pfui")]
+    let extra = super::pfui_host::enter_leave_motion::with_motion(lua, id, script, extra);
     fire(lua, id, script, extra)
 }
 
@@ -129,11 +132,15 @@ pub(super) fn fire_size_changes(lua: &Lua) {
 
 /// `OnSizeChanged(width, height)` on frame `id`, its error recorded.
 pub(super) fn fire_size_changed(lua: &Lua, id: u32, w: f32, h: f32) {
+    let (w, h) = (f64::from(w), f64::from(h));
+    // A ClassicAPI client's handler reads them in `GetUnscaledWidth`'s units.
+    #[cfg(feature = "pfui")]
+    let (w, h) = super::pfui_host::sizes::size_changed_args(lua, id, w, h);
     if let Err(e) = fire(
         lua,
         id,
         "OnSizeChanged",
-        vec![Value::Number(f64::from(w)), Value::Number(f64::from(h))],
+        vec![Value::Number(w), Value::Number(h)],
     ) {
         lua.app_data_mut::<Model>()
             .expect("model")

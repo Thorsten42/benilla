@@ -117,7 +117,8 @@ fn totem_time_left_tokens_and_cast_by_id() {
         assert(GetTotemTimeLeft(1) == 22 and GetTotemTimeLeft(2) == 0)
         assert(not pcall(GetTotemTimeLeft, 5) and not pcall(GetTotemTimeLeft))
         assert(UnitGUID('totem1') == '0xF130000000000077' and UnitGUID('totem2') == nil)
-        assert(not pcall(UnitExists, 'totem5'))
+        -- An unknown unit string names nobody and raises nothing (unit/TokenExtensions.cpp).
+        assert(UnitExists('totem5') == nil)
         assert(CastSpellByID(9999) == nil, 'not in a book')
         assert(CastSpellByID(143) == true and CastSpellByID(2649) == true)
         assert(not pcall(CastSpellByID))
@@ -374,6 +375,48 @@ fn macro_spell_reads_the_cached_spell_of_the_slot() {
         assert(select('#', GetMacroSpell(0)) == 0 and select('#', GetMacroSpell(37)) == 0)
         local ok, err = pcall(GetMacroSpell, "x")
         assert(not ok and err == "Usage: GetMacroSpell(macroSlot)", err)
+    "#,
+        )
+        .unwrap();
+}
+
+/// A spell placed on a slot that holds a macro bound to it replaces the macro (`action/Place.cpp`,
+/// 4.3.4's `IsSpell(slot)` gate); placed on a slot that holds the spell itself it is a duplicate:
+/// the hand empties and nothing is written.
+#[test]
+fn a_spell_placed_on_a_macro_bound_to_it_replaces_the_macro() {
+    use benilla_ui::script::{MacroBinding, MacroState, MacroView};
+    let mut script = extended();
+    book(&mut script);
+    script.set_macros(MacroState::from_scopes(
+        vec![MacroView {
+            name: "m1".into(),
+            body: "/cast Fireball(Rank 1)".into(),
+            id: 1,
+            ..Default::default()
+        }],
+        Vec::new(),
+    ));
+    let mut bindings = script.macro_bindings();
+    bindings.insert(
+        1,
+        MacroBinding {
+            spell: 133,
+            pet_book: false,
+        },
+    );
+    script.set_macro_bindings(bindings);
+    script
+        .run(
+            r#"
+        PickupMacro(1) PlaceAction(5)
+        assert(GetActionInfo(5) == "macro" and GetCursorInfo() == nil)
+        PickupSpell(1, "spell") PlaceAction(5)
+        assert(GetActionInfo(5) == "spell", tostring(GetActionInfo(5)))
+        assert(GetCursorInfo() == "macro", tostring(GetCursorInfo()))
+        ClearCursor()
+        PickupSpell(1, "spell") PlaceAction(5)
+        assert(GetActionInfo(5) == "spell" and GetCursorInfo() == nil, "the same spell is a duplicate")
     "#,
         )
         .unwrap();

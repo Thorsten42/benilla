@@ -1988,9 +1988,16 @@ fn fire_one(
                 #[cfg(feature = "pfui")]
                 crate::ui_text::inline_texture::sanitize_chat(msg.language, &mut text);
                 let text = text;
+                // The layer's raid-marker tags show as icons in the event's text; the line the
+                // bubble takes keeps them (ClassicAPI's `chat/RaidMarkers.cpp`).
+                #[cfg(feature = "pfui")]
+                let event_text =
+                    crate::pfui::raid_markers::event_text(msg.language, &text).into_owned();
+                #[cfg(not(feature = "pfui"))]
+                let event_text = text.clone();
                 let mut event = ChatEvent {
                     kind,
-                    text: text.clone(),
+                    text: event_text,
                     sender: name.unwrap_or_else(|| {
                         if needs_name(msg.chat_type) && msg.sender_guid != 0 {
                             "Unknown".to_string()

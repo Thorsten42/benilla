@@ -34,6 +34,7 @@ pub mod casts;
 mod character_order;
 pub mod chat_event;
 pub mod chat_name_colors;
+pub mod chat_tokens;
 mod cursor;
 pub mod data_loads;
 mod descriptors;
@@ -42,7 +43,9 @@ pub mod durations;
 pub mod editbox_arrows;
 mod editbox_caret;
 pub mod editbox_extras;
+pub(crate) mod editbox_user_input;
 mod engine;
+pub(crate) mod enter_leave_motion;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
 pub(crate) mod font_info;
@@ -64,6 +67,7 @@ pub mod item_search;
 pub mod items;
 pub mod line_of_sight;
 pub mod macro_display;
+pub(crate) mod macro_primary_spell;
 pub mod macro_run;
 pub mod macro_verbs;
 pub mod maps;
@@ -98,7 +102,7 @@ pub mod scene_mover;
 pub mod self_resurrect;
 pub mod session;
 pub mod shape;
-mod sizes;
+pub(crate) mod sizes;
 pub mod slider_pages;
 pub mod social;
 pub mod soft_targets;
@@ -113,9 +117,11 @@ mod talent_preview;
 pub mod target_item;
 pub mod text_metrics;
 pub mod tiling;
+pub mod tooltip_hyperlink;
 pub mod tooltip_layout;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
+mod unit_names;
 pub mod unit_position;
 pub mod unit_readers;
 pub mod units;
@@ -757,6 +763,11 @@ pub(crate) fn installed(lua: &Lua) -> mlua::Result<bool> {
     Ok(lua.named_registry_value::<Option<bool>>("benilla.pfui.installed")? == Some(true))
 }
 
+/// Whether this VM has the layer, for the app's hooks on paths a stock VM also runs.
+pub fn layer_installed(lua: &Lua) -> bool {
+    installed(lua).unwrap_or(false)
+}
+
 /// A handler call on pfUI's VM, by the stock convention (`this` and `arg1..` set around the call,
 /// under the error function) with the modern arguments as well: `self`, then `event` for an
 /// `OnEvent` (the walk's global), then `arg1..`. A unit event a frame filtered to other units
@@ -885,9 +896,10 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, token: String| {
             let guid = match units::custom_guid(lua, &token) {
                 Some(guid) => guid,
+                // An unknown string names nobody (`unit/TokenExtensions.cpp`, "Unknown strings").
                 None => {
                     let model = lua.app_data_ref::<super::Model>().expect("model");
-                    super::unit::guid_of(lua, &model, &token)?
+                    super::unit::guid_of(lua, &model, &token).unwrap_or(None)
                 }
             };
             Ok(guid
@@ -960,6 +972,9 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     // ClassicAPI's status bars: a bar texture lays out as its fill.
     if let Some(mut model) = lua.app_data_mut::<crate::script::Model>() {
         model.classicapi_fill_rects = true;
+        // ClassicAPI's engine rules the base's own code asks about: the grammar pass's `|4`
+        // plural rule, a macro's spell from the layer's cast calls.
+        model.classicapi = true;
     }
     xml::install(lua)?;
     message_history::install(lua)?;
@@ -985,6 +1000,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     unit_position::install(lua)?;
     chat_event::install(lua)?;
     social::install(lua)?;
+    unit_names::install(lua);
     units::install(lua)?;
     unit_readers::install(lua)?;
     pvp_flag::install(lua)?;
@@ -1011,6 +1027,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     auras::install(lua)?;
     super::tooltip_spell::pfui::install(lua)?;
     tooltip_subjects::install(lua)?;
+    tooltip_hyperlink::install(lua)?;
     super::tooltip_item::pfui::install(lua)?;
     quests::install(lua)?;
     super::macros::pfui::install(lua)?;

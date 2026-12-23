@@ -306,6 +306,12 @@ pub(crate) fn set_load_window(lua: &Lua, wrapper: &Table, open: bool) {
         let roots = model.load_end_roots(h);
         (owed && model.resolve_fires(&roots)).then_some(roots)
     };
+    // pfUI carry: ClassicAPI's `xml/PostLoad.cpp` ends the deferral through the layout queue,
+    // as the later clients do, so a frame that loads visible gets its `OnSizeChanged` at the
+    // next resolve, after its children's and its own `OnLoad`; a getter still resolves it at
+    // the read.
+    #[cfg(feature = "pfui")]
+    let roots = roots.filter(|_| !crate::script::pfui_host::xml::active(lua));
     if let Some(roots) = roots {
         resolve_and_fire(lua, roots);
     }

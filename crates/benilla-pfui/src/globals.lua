@@ -208,10 +208,24 @@ function GetCVar(name)
     local pixels = bridge.windowPixels()
     if pixels then return pixels end
   end
-  -- An unknown name answers nothing, as under the ClassicAPI DLL, where 1.12 raises.
+  -- An unknown name answers nothing, as under the ClassicAPI DLL (`cvar/Unknown.cpp`), where
+  -- 1.12 raises; a number names a CVar as a string does (`lua_isstring`).
   local results = {pcall(stockGetCVar, name)}
   if results[1] then return results[2] end
-  if type(name) == 'string' and string.find(tostring(results[2]), "Couldn't find CVar named", 1, true) then
+  if (type(name) == 'string' or type(name) == 'number')
+      and string.find(tostring(results[2]), "Couldn't find CVar named", 1, true) then
+    return
+  end
+  error(results[2], 0)
+end
+
+-- `GetCVarDefault` of an unknown name answers nothing too (the same file's second hook).
+local stockGetCVarDefault = GetCVarDefault
+function GetCVarDefault(name)
+  local results = {pcall(stockGetCVarDefault, name)}
+  if results[1] then return results[2] end
+  if (type(name) == 'string' or type(name) == 'number')
+      and string.find(tostring(results[2]), "Couldn't find CVar named", 1, true) then
     return
   end
   error(results[2], 0)

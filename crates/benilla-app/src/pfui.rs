@@ -20,6 +20,7 @@ mod combat_log;
 mod data_loads;
 #[cfg(feature = "nampower")]
 mod disenchant;
+pub(crate) mod focus_reach;
 mod frame_cap;
 mod icons;
 pub(crate) mod input;
@@ -48,7 +49,9 @@ pub(crate) mod nampower_records;
 pub(crate) mod nampower_tooltip;
 pub(crate) mod plate_rules;
 pub(crate) mod quests;
+pub(crate) mod raid_markers;
 mod resurrect;
+mod script_memory;
 pub(crate) mod session_events;
 mod social;
 pub(crate) mod soft_target;
@@ -288,6 +291,7 @@ impl Plugin for PfuiPlugin {
                 .after(crate::lanes::fire_in_order),
         );
         casts::register(app);
+        focus_reach::register(app);
         frame_cap::register(app);
         switches::register(app);
         action_cam::register(app);
@@ -295,6 +299,7 @@ impl Plugin for PfuiPlugin {
         combat_file::register(app);
         combat_log::register(app);
         resurrect::register(app);
+        script_memory::register(app);
         lockout::register(app);
         #[cfg(feature = "nampower")]
         spell_queue::register(app);

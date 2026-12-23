@@ -287,7 +287,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 model.touch_layout_subtree(h);
                 model.touch_measure_all();
             }
-            if was_visible {
+            // 1.12 shows the frame again only when it was visible. Under the ClassicAPI extension a
+            // shown frame that was invisible under its old parent comes visible under a visible new
+            // one, as 3.3.5's `SetParent` tests the shown bit (ClassicAPI's
+            // `frame/ParentVisibility.cpp`); the show slot's own gate decides either way.
+            if was_visible || children_follow {
                 visibility::show(lua, h);
             }
             Ok(())

@@ -482,6 +482,10 @@ fn drive_bubbles(
             continue;
         }
         let text = sanitize(&raw);
+        // The layer's raid-marker tags, written as icons after the strip, which would drop an
+        // icon's escape (ClassicAPI's `chatbubble/RaidIcons.cpp`).
+        #[cfg(feature = "pfui")]
+        let text = crate::pfui::raid_markers::substitute(&text).into_owned();
         let is_self = self_guid.0 == Some(guid);
         let c = default_color(kind);
         // The one-time height query (`0x4b0e38` calling `0x711a20`, scaled by `[unit+0x90]`). A

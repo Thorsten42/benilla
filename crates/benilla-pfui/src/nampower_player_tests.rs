@@ -105,7 +105,9 @@ fn raid_marks_come_by_mark_with_free_ones_left_out() {
             assert(marks[8] and marks[1] == nil and marks[4] == nil)
             local ok, err = pcall(SetLocalRaidTargetIndex, 'target')
             assert(not ok and string.find(err, 'Usage'))
-            assert(not pcall(SetLocalRaidTargetIndex, 'nobody', 3))
+            -- ClassicAPI's resolver answers no unit for an unknown string, so Nampower's
+            -- lookup gets 0 and the function answers nothing.
+            assert(SetLocalRaidTargetIndex('nobody', 3) == nil)
             assert(SetLocalRaidTargetIndex('0x99', 3) == nil)
             "#,
         )

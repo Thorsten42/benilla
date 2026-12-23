@@ -117,6 +117,10 @@ pub struct EditBoxState {
     /// [`Self::DIRTY_CURSOR`]. The ctor sets bit 0 (`0x779a34`), so a box fires `OnTextChanged` at
     /// its first flush once shown.
     pub dirty: u8,
+    /// Whether the last text change came from the user's side (4.3.4's dirty bit `0x8`): a delete
+    /// and an insert set it, `SetText`'s insert clears it. 1.12 has no such bit; only a ClassicAPI
+    /// client's `OnTextChanged` reads it (`pfui_host::editbox_user_input`).
+    pub user_input: bool,
     /// A multi-line relayout that found its text's measure pending, retried at each flush until it
     /// lands; with no font engine installed the measure arrives from the host a tick later.
     pub relayout_owed: bool,
@@ -186,6 +190,7 @@ impl Default for EditBoxState {
             rows: vec![0],
             cell_h: 0.0,
             dirty: Self::DIRTY_TEXT,
+            user_input: false,
             relayout_owed: false,
             scroll_start: 0,
             window_len: 0,
@@ -609,6 +614,7 @@ impl EditBoxState {
         self.enforce_caps();
         self.reset_blink();
         self.dirty |= Self::DIRTY_TEXT | Self::DIRTY_CURSOR; // `0x77c033 or edx,5`
+        self.user_input = true;
         EditOutcome {
             text_changed: true,
             inserted: true,
@@ -660,6 +666,10 @@ impl EditBoxState {
         } else {
             s.to_string()
         };
+        // `SetText`'s own insert, where it went ahead, is no user input; its clear leaves the bit.
+        if !self.text.is_empty() {
+            self.user_input = false;
+        }
         self.cursor = self.text.len();
         self.collapse();
         self.enforce_caps();
@@ -1017,6 +1027,7 @@ impl EditBoxState {
         self.text.replace_range(span, "");
         self.collapse();
         self.dirty |= Self::DIRTY_TEXT | Self::DIRTY_CURSOR; // `0x77c683 or ecx,5`
+        self.user_input = true;
     }
 
     /// Collapse the selection onto the caret (`0x77ccf0`), as every delete does and as a screen

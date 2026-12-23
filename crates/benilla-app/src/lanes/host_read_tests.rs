@@ -78,6 +78,11 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
          frame pass after the packets; the count is the setter's own, which the driver only \
          compares with the frame before's"),
     #[cfg(feature = "pfui")]
+    ("::pfui::session_events::feed", &["pfui::session_events::FactionSignal"],
+        "takes the `UNIT_FACTION(\"player\")` the reputation handlers owe \
+         (`faction/UnitFactionPolyfill.cpp`) and fires it once; the flag is a note between the \
+         handlers and this feed, which no call and no listener reads"),
+    #[cfg(feature = "pfui")]
     ("::pfui::area_loot::feed", &["ui_loot::LootLatch"],
         "ClassicAPI's loot requests and corpse walk (`loot/Request.cpp`, `Scan.cpp`) send and \
          hold the loot target in its world tick, drained at the UI render root's tail \

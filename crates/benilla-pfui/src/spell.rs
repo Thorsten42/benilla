@@ -316,6 +316,12 @@ impl Catalog {
                 .filter_map(|(id, spell)| Some((*id, spell.swing?))),
         );
         let records = Rc::new(self.0.clone());
+        // `SetHyperlink` shows a recipe's `enchant:` link as its spell (`tooltip/Hyperlink.cpp`):
+        // the catalog answers `SPELL_ATTR_TRADESPELL`.
+        let r = records.clone();
+        benilla_ui::script::pfui_host::tooltip_hyperlink::set_trade_spells(lua, move |id| {
+            r.get(&id).is_some_and(|s| s.attributes & 0x20 != 0)
+        });
         legacy::install(lua, records.clone())?;
         let r = records.clone();
         api.set(

@@ -4,8 +4,9 @@
 //! `relativeKey`, `useParentLevel`, `clipChildren`, `propagateKeyboardInput`, a button's
 //! `motionScriptsWhileDisabled`, an edit box's `countInvisibleLetters`, a slider's
 //! `obeyStepOnDrag` and `stepsPerPage`, a status bar's `rotatesTexture`, `reverseFill` and
-//! `fillStyle`, a font string's `wordwrap`, `indented`, `bytes`, `degrees` and `radians`, and a
-//! texture's `atlas` and `rotation`. The loader calls each hook; in a VM the
+//! `fillStyle`, a font string's `wordwrap`, `indented`, `bytes`, `degrees` and `radians`, a
+//! texture's `atlas` and `rotation`, a region's `alpha`, and a frame's `scale` and
+//! `registerForDrag`. The loader calls each hook; in a VM the
 //! extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
@@ -29,6 +30,11 @@ const REG_HELPERS: &str = "benilla.pfui.xml_helpers";
 /// postcall}, ... }`.
 const REG_INTRINSIC: &str = "benilla.pfui.intrinsic_scripts";
 
+// Deviation: a TOC directive in the `file` value of an `<Include>` or a `<Script>` (a variable,
+// `[AllowLoadGameType ...]`) is read as part of the path, where the DLL runs its TOC line
+// processor on the value (`xml/FileDirectives.cpp`), because that processor lives with the
+// addon loader in the app, which the XML loader cannot call, and no XML of the installed
+// addons carries a directive.
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let helpers: Table = lua.load(HELPERS).set_name("@benilla-pfui/xml.lua").eval()?;
     lua.set_named_registry_value(REG_HELPERS, helpers)?;
@@ -434,6 +440,31 @@ pub(crate) fn frame_created(
             frame.call_method::<()>("SetPropagateMouseClicks", true)?;
         }
     }
+    // `scale` on a frame other than a Model, which 1.12 reads on a Model alone: a negative
+    // scale is refused. And `registerForDrag`, its names split on spaces and commas as
+    // `registerForClicks`' are (`xml/NativeSetters.cpp`).
+    if let Some(value) = own_attr(levels, "scale").filter(|v| !v.is_empty()) {
+        let model = frame
+            .call_method::<bool>("IsObjectType", "Model")
+            .unwrap_or(false);
+        let scale = crate::script::binding_abi::s_str_to_float(value);
+        if !model && scale > 0.0 {
+            frame.call_method::<()>("SetScale", scale)?;
+        }
+    }
+    if let Some(list) = own_attr(levels, "registerForDrag").filter(|v| !v.is_empty()) {
+        if frame.get::<Value>("RegisterForDrag")?.is_function() {
+            frame.call_method::<()>(
+                "RegisterForDrag",
+                MultiValue::from_vec(
+                    list.split([' ', ','])
+                        .filter(|name| !name.is_empty())
+                        .map(|name| lua.create_string(name).map(Value::String))
+                        .collect::<mlua::Result<Vec<_>>>()?,
+                ),
+            )?;
+        }
+    }
     if let Some(list) = own_attr(levels, "passThroughButtons") {
         if frame.get::<Value>("SetPassThroughButtons")?.is_function() {
             let names: Vec<&str> = list
@@ -509,6 +540,57 @@ pub(crate) fn string_flag(lua: &Lua, value: &str) -> mlua::Result<bool> {
     ))
 }
 
+/// A `<MaskTexture>`'s `<MaskedTextures>`, bound once the whole `<Layers>` node is built, so a
+/// mask can name a texture of a later layer; a template's ahead of the element's own. `target`,
+/// a global name whose leading `$parent` is the parent frame's name, wins over `childKey`, a
+/// path from the mask's parent frame with its keys joined by dots, where a `$parent` part steps
+/// up to that object's parent (`xml/Layers.cpp`).
+pub(crate) fn bind_masked(
+    lua: &Lua,
+    levels: &[&Element],
+    mask: &Table,
+    frame: &Table,
+    parent_name: &str,
+) -> mlua::Result<()> {
+    if !active(lua) {
+        return Ok(());
+    }
+    let entries = levels
+        .iter()
+        .flat_map(|level| &level.children)
+        .filter(|child| child.tag.eq_ignore_ascii_case("MaskedTextures"))
+        .flat_map(|list| &list.children)
+        .filter(|child| child.tag.eq_ignore_ascii_case("MaskedTexture"));
+    for entry in entries {
+        let masked: Value = if let Some(target) = entry.attr("target") {
+            lua.globals()
+                .get(crate::framexml::resolve_name(target, parent_name))?
+        } else if let Some(path) = entry.attr("childKey") {
+            let mut at = Value::Table(frame.clone());
+            for key in path.split('.') {
+                let Value::Table(object) = at else {
+                    at = Value::Nil;
+                    break;
+                };
+                at = if key.eq_ignore_ascii_case("$parent") {
+                    object.call_method("GetParent", ())?
+                } else {
+                    object.get(key)?
+                };
+            }
+            at
+        } else {
+            continue;
+        };
+        if let Value::Table(masked) = masked {
+            if masked.get::<Value>("AddMaskTexture")?.is_function() {
+                masked.call_method::<()>("AddMaskTexture", mask.clone())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A texture or font string just loaded in `frame`: its `parentKey` and `parentArray`, then a
 /// texture's `atlas`, after the rest of the element.
 pub(crate) fn region_created(
@@ -521,6 +603,14 @@ pub(crate) fn region_created(
         return Ok(());
     }
     link_to_parent(lua, levels, region, frame)?;
+    // `alpha` on a texture or a font string, which 1.12 reads on frames only: present and not
+    // empty, converted as the frame loader converts its own, clamped and cut to a byte, and set
+    // after the node's `<Color>` (`xml/NativeSetters.cpp`).
+    if let Some(value) = own_attr(levels, "alpha").filter(|v| !v.is_empty()) {
+        let alpha = crate::script::binding_abi::s_str_to_float(value);
+        let byte = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+        region.call_method::<()>("SetAlpha", f32::from(byte) / 255.0)?;
+    }
     let font_string = region
         .call_method::<String>("GetObjectType", ())
         .is_ok_and(|t| t == "FontString");

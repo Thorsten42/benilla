@@ -885,7 +885,7 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
       FocusUnit('target')
       assert(C_Spell.IsSpellInRange('spell:133','focus')==true and C_Spell.IsSpellInRange(143,'target')==false)
       assert(C_Spell.IsSpellInRange(133,'pet')==nil)
-      assert(not pcall(C_Spell.IsSpellInRange,133,'garbage'))
+      assert(C_Spell.IsSpellInRange(133,'garbage')==nil)
     "#).unwrap();
     script.tick(6.0);
     script.run("assert(C_Spell.GetSpellCooldown(143).duration==0 and C_Spell.GetSpellCooldown(144).duration==1)").unwrap();
@@ -1574,7 +1574,7 @@ fn boss_tokens_and_the_boss_creature_list() {
     script
         .run(r#"
         assert(not UnitExists('boss1') and not UnitExists('boss5target') and UnitGUID('boss3') == nil)
-        assert(not pcall(UnitExists, 'boss6') and not pcall(UnitExists, 'boss'))
+        assert(UnitExists('boss6') == nil and UnitExists('boss') == nil)
         C_InstanceEncounter.AddBossCreatureID(11502)
         C_InstanceEncounter.AddBossCreatureID({12118, 11502, 11982})
         assert(not pcall(C_InstanceEncounter.AddBossCreatureID, {12057, 'x'}))
@@ -3650,8 +3650,8 @@ fn focus_and_guid_queries_use_live_snapshots_and_restore_stock_aliases_on_errors
         assert(UnitGUID('mouseover')=='0x000000000000004D')
         assert(UnitIsUnit('focus','0x00000005')==1 and not UnitIsUnit('focus','0x00000006'))
         FocusUnit('0x0000000000000005'); assert(focusChanges==1)
-        local success=pcall(UnitIsUnit,'focus','unrecognized')
-        assert(not success)
+        local success,same=pcall(UnitIsUnit,'focus','unrecognized')
+        assert(success and not same, 'an unknown unit string names nobody')
         assert(UnitGUID('npc')=='0x0000000000000063' and UnitName('npc')=='Original')
         TargetUnit('focus'); ClearTarget()
         healthEvents=0; local updates=CreateFrame('Frame'); updates:RegisterUnitEvent('UNIT_HEALTH','focus')

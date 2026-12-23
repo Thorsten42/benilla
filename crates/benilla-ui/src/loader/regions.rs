@@ -29,6 +29,8 @@ impl Loader<'_> {
         parent_name: &str,
         dbg: &str,
     ) {
+        #[cfg(feature = "pfui")]
+        let mut masks: Vec<(Table, &Element)> = Vec::new();
         for layer in &layers.children {
             if !layer.tag.eq_ignore_ascii_case("Layer") {
                 self.unknown_child_node(wrapper, &layers.tag, &layer.tag);
@@ -38,11 +40,42 @@ impl Loader<'_> {
             for region in &layer.children {
                 let is_texture = region.tag.eq_ignore_ascii_case("Texture");
                 let is_fontstring = region.tag.eq_ignore_ascii_case("FontString");
+                // ClassicAPI's `<MaskTexture>`, built exactly as a texture and made a mask
+                // (`xml/Layers.cpp`).
+                // Deviation: a `<Line>` in a layer is not loaded and logs as an unknown child,
+                // where the DLL builds a line from its `thickness`, `<StartAnchor>` and
+                // `<EndAnchor>`, because no XML of the ClassicAPI addons has one and
+                // `CreateLine` makes the same object.
+                #[cfg(feature = "pfui")]
+                if region.tag.eq_ignore_ascii_case("MaskTexture")
+                    && crate::script::pfui_host::xml::active(self.lua)
+                {
+                    if let Some(mask) =
+                        self.build_region(region, wrapper, parent_name, &level, true, dbg)
+                    {
+                        masks.push((mask, region));
+                    }
+                    continue;
+                }
                 if !is_texture && !is_fontstring {
                     self.unknown_child_node(wrapper, &layer.tag, &region.tag);
                     continue;
                 }
                 self.build_region(region, wrapper, parent_name, &level, is_texture, dbg);
+            }
+        }
+        // The masks' `<MaskedTextures>`, once the whole node is built.
+        #[cfg(feature = "pfui")]
+        for (mask, node) in masks {
+            let levels = self.levels(node);
+            if let Err(e) = crate::script::pfui_host::xml::bind_masked(
+                self.lua,
+                &levels.iter().collect::<Vec<_>>(),
+                &mask,
+                wrapper,
+                parent_name,
+            ) {
+                self.report.fault(format!("{dbg}: {e}"));
             }
         }
     }
@@ -96,6 +129,15 @@ impl Loader<'_> {
             "CreateTexture"
         } else {
             "CreateFontString"
+        };
+        // ClassicAPI's `<MaskTexture>`: the state `CreateMaskTexture` leaves.
+        #[cfg(feature = "pfui")]
+        let method = if raw.tag.eq_ignore_ascii_case("MaskTexture")
+            && crate::script::pfui_host::xml::active(self.lua)
+        {
+            "CreateMaskTexture"
+        } else {
+            method
         };
         let region_wrapper: Table =
             match wrapper.call_method(method, (rname, Some(level.to_string()))) {

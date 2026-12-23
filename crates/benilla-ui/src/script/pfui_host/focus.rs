@@ -40,7 +40,19 @@ pub(super) fn retained(lua: &Lua) -> Option<u64> {
         .and_then(|memory| memory.get())
 }
 
+/// The layer's resolver ahead of the stock one: `Some` for a string of the layer's, with its unit
+/// or nobody. One of the layer's token families that names a unit is that unit; then a name of
+/// the player, the group or their pets ([`crate::script::pfui_host::unit_names`]); then a
+/// family's token naming nobody.
 pub(super) fn resolve(lua: &Lua, token: &str) -> Option<Option<u64>> {
+    let family = family(lua, token);
+    if matches!(family, Some(Some(_))) {
+        return family;
+    }
+    crate::script::pfui_host::unit_names::resolve(lua, token).or(family)
+}
+
+fn family(lua: &Lua, token: &str) -> Option<Option<u64>> {
     // A Force target is hidden from `target` and every chain built on it
     // (`unit/TokenExtensions.cpp`, ahead of every other family).
     if token
@@ -440,12 +452,67 @@ fn queued_token(lua: &Lua, token: &Value) -> Option<String> {
     )
 }
 
+/// The token of a stock `Unknown unit name` raise.
+fn unknown_unit(err: &mlua::Error) -> Option<String> {
+    const RAISE: &str = "Unknown unit name: ";
+    let text = err.to_string();
+    let at = text.find(RAISE)? + RAISE.len();
+    Some(text[at..].lines().next().unwrap_or_default().to_string())
+}
+
+/// A verb's stock call for a string no grammar knows: 1.12's resolver raises `Unknown unit name`,
+/// and the DLL asks it under protection and turns the raise into "no unit"
+/// (`unit/TokenExtensions.cpp`, "Unknown strings"), where the verb does nothing.
+fn quiet(outcome: mlua::Result<()>) -> mlua::Result<()> {
+    match outcome {
+        Err(err) if unknown_unit(&err).is_some() => Ok(()),
+        outcome => outcome,
+    }
+}
+
+/// A getter's stock call with the same rule: the string the stock resolver raised for is passed
+/// again as the empty token, which names nobody, so the getter gives its own answer for no unit.
+///
+/// Deviation: a number passed as a unit still raises, where the DLL's hook sees its text and
+/// answers "no unit", because the retry only replaces a string argument.
+fn quiet_call(lua: &Lua, original: &Function, args: MultiValue) -> mlua::Result<MultiValue> {
+    use crate::script::{parse_unit_token, UnitTokenParse};
+    let suspect = args.iter().any(|value| match value {
+        Value::String(text) => matches!(
+            parse_unit_token(&text.to_string_lossy()),
+            UnitTokenParse::Unknown
+        ),
+        _ => false,
+    });
+    if !suspect {
+        return original.call::<MultiValue>(args);
+    }
+    let mut args: Vec<Value> = args.into_iter().collect();
+    for _ in 0..args.len() {
+        let err = match original.call::<MultiValue>(MultiValue::from_vec(args.clone())) {
+            Err(err) => err,
+            outcome => return outcome,
+        };
+        let Some(token) = unknown_unit(&err) else {
+            return Err(err);
+        };
+        let Some(slot) = args
+            .iter_mut()
+            .find(|value| matches!(value, Value::String(text) if text.to_string_lossy() == token))
+        else {
+            return Err(err);
+        };
+        *slot = Value::String(lua.create_string("")?);
+    }
+    original.call::<MultiValue>(MultiValue::from_vec(args))
+}
+
 pub(super) fn call(lua: &Lua, original: &Function, args: MultiValue) -> mlua::Result<MultiValue> {
     if !args.iter().any(|value| match value {
         Value::String(token) => resolve(lua, &token.to_string_lossy()).is_some(),
         _ => false,
     }) {
-        return original.call::<MultiValue>(args);
+        return quiet_call(lua, original, args);
     }
     // A call that names the mouseover itself keeps it; its custom token borrows `npc`.
     let names_mouseover = args.iter().any(|value| match value {
@@ -480,7 +547,7 @@ pub(super) fn call(lua: &Lua, original: &Function, args: MultiValue) -> mlua::Re
             arg
         });
     }
-    original.call::<MultiValue>(MultiValue::from_vec(replaced))
+    quiet_call(lua, original, MultiValue::from_vec(replaced))
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -620,12 +687,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let custom = match &token {
                 Value::String(token) => {
                     let token = token.to_string_lossy();
-                    resolve(lua, &token).map(|_| resolve(lua, &format!("{token}target")).flatten())
+                    // A name takes its hop after a dash (`Feral-target`).
+                    resolve(lua, &token).map(|_| {
+                        resolve(lua, &format!("{token}target"))
+                            .or_else(|| resolve(lua, &format!("{token}-target")))
+                            .flatten()
+                    })
                 }
                 _ => None,
             };
             let Some(assisted) = custom else {
-                return original.call::<()>(token);
+                return quiet(original.call::<()>(token));
             };
             // Deviation: a layer token naming no unit shows no "You have no target." line, which
             // the host writes for a stock token.
@@ -652,7 +724,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 _ => None,
             };
             match custom {
-                None => original.call::<()>(token),
+                None => quiet(original.call::<()>(token)),
                 // The stock checks, in their order, then the selection's bind: with the cursor
                 // up it hands the unit to the waiting spell and the selection stays.
                 Some(Some(guid))
@@ -682,7 +754,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, token: Value| match queued_token(lua, &token) {
                 Some(stock) => original.call::<()>(stock),
-                None => original.call::<()>(token),
+                None => quiet(original.call::<()>(token)),
             })?,
         )?;
     }
@@ -753,7 +825,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 Ok(())
             } else {
-                original.call(token)
+                quiet(original.call::<()>(token))
             }
         })?,
     )

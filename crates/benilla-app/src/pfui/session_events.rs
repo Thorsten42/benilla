@@ -1,6 +1,11 @@
 //! Events for things the session reports that the stock client keeps silent: a confirmed
-//! hearthstone bind; and the group membership a logout forgets. (The raw mouse buttons are the
-//! input dispatch's, [`crate::pfui::input::global_mouse`].)
+//! hearthstone bind; the group membership a logout forgets; and `UNIT_FACTION("player")` on the
+//! reputation paths where 1.12 raises nothing and 3.3.5 does (the at-war and inactive toggles when
+//! the flag moved, a standing update that moved a flag byte, and always the login's faction list
+//! and the server's at-war write). (The raw mouse buttons are the input dispatch's,
+//! [`crate::pfui::input::global_mouse`].)
+//!
+//! Follows ClassicAPI's `faction/UnitFactionPolyfill.cpp` for the faction event.
 
 use crate::net::NetHandlerApp;
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -9,6 +14,31 @@ use bevy::prelude::*;
 
 #[derive(Resource, Default)]
 struct Bound(bool);
+
+/// A reputation message owes `UNIT_FACTION("player")`: the feed raises it once.
+#[derive(Resource, Default)]
+pub(crate) struct FactionSignal(std::sync::atomic::AtomicBool);
+
+impl FactionSignal {
+    /// A standing update moved a flag byte (the base handler's own finding).
+    /// Through a shared borrow: the session bridge lends it to every handler.
+    pub(crate) fn raise(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// `UNIT_FACTION("player")` at once, for a toggle the player's own call made.
+pub(crate) fn unit_faction_player(script: &UiScript) {
+    pfui_host::fire_pfui_event(
+        script.lua(),
+        "UNIT_FACTION",
+        vec![benilla_ui::script::ScriptValue::Str("player".into())],
+    );
+}
 
 /// `IsLoggingOut`'s read: the session's pending logout byte (`0x5ab0d0`); and the guard's map
 /// marker for `C_GossipInfo`'s point of interest (`gossip/Poi.cpp`).
@@ -38,6 +68,10 @@ impl crate::script_calls::live::LiveFamily for SessionLive<'_> {
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<Bound>();
+    app.init_resource::<FactionSignal>();
+    // `SMSG_INITIALIZE_FACTIONS` and `SMSG_SET_FACTION_ATWAR` always signal.
+    app.net_handler(SessionEventKind::Reputations, faction_list);
+    app.net_handler(SessionEventKind::ReputationAtWar, faction_list);
     // SMSG_PLAYERBOUND is the innkeeper's confirmation; the bind-point resync on a map change
     // arrives without it.
     app.net_handler(SessionEventKind::PlayerBound, bound);
@@ -63,6 +97,15 @@ fn bound(In(event): In<SessionEvent>, mut pending: ResMut<Bound>) {
     }
 }
 
+fn faction_list(In(event): In<SessionEvent>, pending: Res<FactionSignal>) {
+    if matches!(
+        event,
+        SessionEvent::Reputations { .. } | SessionEvent::ReputationAtWar { .. }
+    ) {
+        pending.raise();
+    }
+}
+
 fn forget_group(In(event): In<SessionEvent>, state: Option<Res<super::SessionState>>) {
     if !matches!(
         event,
@@ -80,12 +123,16 @@ fn forget_group(In(event): In<SessionEvent>, state: Option<Res<super::SessionSta
 fn feed(
     script: Option<NonSend<UiScript>>,
     mut pending: ResMut<Bound>,
+    faction: Res<FactionSignal>,
     poi: Option<Res<crate::poi_marker::PoiMarker>>,
     mut last_poi: Local<(u32, u32, u64)>,
 ) {
     let Some(script) = script else { return };
     if std::mem::take(&mut pending.0) {
         pfui_host::fire_pfui_event(script.lua(), "HEARTHSTONE_BOUND", Vec::new());
+    }
+    if faction.take() {
+        unit_faction_player(&script);
     }
     // ClassicAPI's once-a-frame diff of the marker's record (`gossip/Poi.cpp`, `OnTick`): a set or
     // a clear fires `DYNAMIC_GOSSIP_POI_UPDATED` bare. The last record outlives a `/reload`, so a

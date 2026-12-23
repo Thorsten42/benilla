@@ -4,8 +4,9 @@
 -- Follows ClassicAPI's `baselib/StringLib.cpp` (the split), `classes/Info.cpp`,
 -- `frame/SourceLocation.cpp` (the exclude list), `ui/Color.cpp`, `item/Quality.cpp` (the
 -- constants), `screen/Info.cpp`, `cvar/Set.cpp`, `cvar/Info.cpp`, `cvar/Bool.cpp`,
--- `bindings/ModifiedClick.cpp`, `texture/Atlas.cpp`, `texture/ColorTexture.cpp` and
--- `spell/Info.cpp` (`IsPlayerSpell`).
+-- `bindings/ModifiedClick.cpp`, `texture/Atlas.cpp`, `texture/ColorTexture.cpp`,
+-- `spell/Info.cpp` (`IsPlayerSpell`) and `classes/ColorWatch.cpp` (the rule; `color_watch.rs` arms
+-- the interpreter's hook).
 local bridge = ...
 local error, type, xpcall, unpack, rawget = error, type, xpcall, unpack, rawget
 local strfind, strsub, strlen, gsub = string.find, string.sub, string.len, string.gsub
@@ -111,6 +112,40 @@ function C_UIColor.GetColors()
     rows[i] = {baseTag = row[1], color = color}
   end
   return rows
+end
+
+-- The colour globals stay ColorMixin objects, whoever writes to them (`classes/ColorWatch.cpp`):
+-- an assignment to a standard colour, ITEM_QUALITY_COLORS or RAID_CLASS_COLORS, or into the table
+-- one of those two holds now, is followed inside the assignment by the addon's
+-- CAPI_RepairColorGlobal(name), once the addon has defined it.
+do
+  local G = getfenv(0)
+  local names = {ITEM_QUALITY_COLORS = true, RAID_CLASS_COLORS = true}
+  for _, row in ipairs(bridge.ui_colors) do names[row[1]] = true end
+  -- The table each of the two holds now: compared, never followed, and not kept alive.
+  local held = setmetatable({}, {__mode = "v"})
+  local function hold(name)
+    local now = rawget(G, name)
+    if type(now) == "table" then
+      held[name] = now
+      bridge.watch_table(now)
+    else
+      held[name] = nil
+    end
+  end
+  local function repair(name)
+    local fix = rawget(G, "CAPI_RepairColorGlobal")
+    if type(fix) == "function" then fix(name) end
+  end
+  bridge.watch_stores(names, function(written, key)
+    if written == held.ITEM_QUALITY_COLORS then return repair("ITEM_QUALITY_COLORS") end
+    if written == held.RAID_CLASS_COLORS then return repair("RAID_CLASS_COLORS") end
+    if written ~= G then return end
+    if key == "ITEM_QUALITY_COLORS" or key == "RAID_CLASS_COLORS" then hold(key) end
+    repair(key)
+  end)
+  hold("ITEM_QUALITY_COLORS")
+  hold("RAID_CLASS_COLORS")
 end
 
 -- Item qualities as globals, Enum.ItemQuality's values.

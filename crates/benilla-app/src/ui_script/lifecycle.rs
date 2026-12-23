@@ -736,6 +736,8 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
                 // The trainer rows the engine holds through a reload, read with the files' strings.
                 if seat == LoadSeat::Live {
                     crate::ui_trainer::seed_reloaded_vm(world, script);
+                    #[cfg(feature = "pfui")]
+                    script.built_by_reload();
                 }
                 // The UI scale lands on `UIParent` once the files, the addons and `VARIABLES_LOADED` are
                 // done, after the chat reader (`0x4900d6`) and before the `PLAYER_LOGIN` arm (`0x49011d`),

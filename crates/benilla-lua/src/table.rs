@@ -92,6 +92,11 @@ pub struct Table {
     /// assignment goes to `__newindex` or raises, a raw one and a metatable change raise, and
     /// `setn` leaves it alone ([`FROZEN_ASSIGN`]). Never cleared.
     pub frozen: bool,
+    /// pfUI carry (ClassicAPI's `classes/ColorWatch.cpp`, its `Table::Settable` subscription): a
+    /// store into this table through the interpreter's own assignment is followed, inside that
+    /// assignment, by a call of the state's store watcher ([`crate::vm::Vm::store_watch`]). A
+    /// raw store (`rawset`, the host's) is not watched.
+    pub watched: bool,
     /// The chunk whose code made this table (`Heap::sources`), for a memory census.
     pub owner: u32,
     /// The key `next` last returned and its position: a traversal's next step starts there
@@ -232,6 +237,7 @@ impl Table {
             setn: None,
             weak: 0,
             frozen: false,
+            watched: false,
             owner: 0,
             hint_key: std::cell::Cell::new(Value::Nil),
             hint_pos: std::cell::Cell::new(0),
@@ -257,6 +263,7 @@ impl Table {
             setn: None,
             weak: 0,
             frozen: false,
+            watched: false,
             owner: 0,
             hint_key: std::cell::Cell::new(Value::Nil),
             hint_pos: std::cell::Cell::new(0),

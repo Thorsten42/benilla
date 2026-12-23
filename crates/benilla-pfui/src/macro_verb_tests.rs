@@ -86,7 +86,7 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
         assert(C_Spell.CastAtUnit(133, "target") == true)
         assert(C_Spell.CastAtUnit(133, "player", false) == true)
         assert(C_Spell.CastAtUnit(133, "party1") == false)
-        assert(not pcall(C_Spell.CastAtUnit, 133, "nobody"))
+        assert(C_Spell.CastAtUnit(133, "nobody") == false)
         assert(C_Spell.CastAtCursor(133) == false)
         StartAttack("target")
         StartAttack("Feral")

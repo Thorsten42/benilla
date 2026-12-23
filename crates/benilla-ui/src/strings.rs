@@ -46,9 +46,38 @@ pub fn string_to_bool(s: &str) -> bool {
 /// until neither is left. Deviation: a pass that changes nothing (`|01`, `|02`) ends the scan,
 /// because the reference loops on it for ever. Text with no `|` is returned as it came.
 pub fn expand_grammar_escapes(text: &str) -> std::borrow::Cow<'_, str> {
+    expand_grammar(text, None)
+}
+
+/// [`expand_grammar_escapes`] with the pfUI layer's third rule when `plurals` names the client's
+/// locale slot (ClassicAPI's `text/Grammar.cpp`, 4.3.4's `LanguageProcess`):
+/// `|4singular:plural;`, its form chosen by [`plural_index`]. Rules 1 and 2 stay the reference's
+/// own; `None` is the reference's pass.
+pub fn expand_grammar(text: &str, plurals: Option<usize>) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     let mut cur = Cow::Borrowed(text);
-    while let Some(kind) = first_grammar_escape(cur.as_bytes()) {
+    while let Some(kind) = first_grammar_escape(cur.as_bytes(), plurals.is_some()) {
+        if kind == 4 {
+            // 4.3.4's `s_languageBuffer` holds `0x2000` bytes; ClassicAPI cuts a longer text to
+            // `0x1ffd` before its rules run.
+            //
+            // Deviation: a text of 8,192 bytes or more with no escape in it is kept whole, where
+            // ClassicAPI's replacement cuts it to 8,189 bytes, because the reference's own pass
+            // returns such a text as it came and the cut loses text nobody asked to rewrite.
+            let bytes = cur.as_bytes();
+            let bytes = if bytes.len() >= PLURALS_CAP {
+                &bytes[..PLURALS_CAP - 3]
+            } else {
+                bytes
+            };
+            let next = expand_plurals(bytes, plurals.unwrap_or(0));
+            let next = String::from_utf8_lossy(&next).into_owned();
+            if next == *cur {
+                break;
+            }
+            cur = Cow::Owned(next);
+            continue;
+        }
         let units: Vec<u16> = cur.encode_utf16().take(UNITS_CAP).collect();
         let units = if kind == 1 {
             korean_particles(&units)
@@ -77,15 +106,29 @@ pub fn expand_grammar_escapes(text: &str) -> std::borrow::Cow<'_, str> {
 /// (`0x771789`, `0x7719b9`), and `0x1000` bytes with the NUL for the static result (`0x771887`).
 const UNITS_CAP: usize = 0xfff;
 const BYTES_CAP: usize = 0xfff;
+/// 4.3.4's `s_languageBuffer`, the layer's `|4` pass's (`text/Grammar.cpp`).
+const PLURALS_CAP: usize = 0x2000;
 
 /// The first escape `0x7716f0` hands on: 1 for `|1` (`0x771757`), 2 for `|2` (`0x77174c`), `None`
 /// when the text has neither. The digits after a `|` are read as one wrapping 32-bit number.
-fn first_grammar_escape(b: &[u8]) -> Option<u32> {
+fn first_grammar_escape(b: &[u8], plurals: bool) -> Option<u32> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'|' {
             match b.get(i + 1) {
                 Some(b'|') => i += 1,
+                // The layer's pass names a rule by its digit alone, followed by no digit, which is
+                // what each rule consumes, and steps over the character after any other `|`
+                // (`text/Grammar.cpp`'s `NextRule`): `|01` names nothing there, so it cannot
+                // end the scan ahead of a later escape.
+                Some(&d) if plurals => {
+                    if matches!(d, b'1' | b'2' | b'4')
+                        && !b.get(i + 2).is_some_and(u8::is_ascii_digit)
+                    {
+                        return Some(u32::from(d - b'0'));
+                    }
+                    i += 1;
+                }
                 Some(d) if d.is_ascii_digit() => {
                     let n = b[i + 1..]
                         .iter()
@@ -103,6 +146,89 @@ fn first_grammar_escape(b: &[u8]) -> Option<u32> {
         i += 1;
     }
     None
+}
+
+/// 4.3.4's `FrameScript_GetPluralIndex` for a client `locale` slot ([`crate::toc::LOCALES`]):
+/// which form of `|4a:b;` a count takes. Korean, French and both Chinese locales read the second
+/// form above 1, every other the second form for anything but 1.
+///
+/// Deviation: ClassicAPI's three-form Russian rule is not built, because the client has no ruRU
+/// locale slot to select it (`0x8558a4` holds eight, none Russian).
+fn plural_index(locale: usize, count: i32) -> usize {
+    match locale {
+        1 | 2 | 4 | 5 => usize::from(count > 1),
+        _ => usize::from(count != 1),
+    }
+}
+
+/// The layer's `|4` pass (4.3.4's `LanguageRule4` as ClassicAPI's `ExpandPlurals` has it): each
+/// `|4a:b[:c];` becomes the form [`plural_index`] picks for the last number before it. A form
+/// the escape lacks ends at its `;`, leading spaces of the chosen form are dropped, and text that
+/// ends inside an escape ends the output there. A `|` followed by anything else is copied with
+/// that character.
+fn expand_plurals(src: &[u8], locale: usize) -> Vec<u8> {
+    let at = |i: usize| src.get(i).copied().unwrap_or(0);
+    let mut out = Vec::with_capacity(src.len());
+    let (mut i, mut was_digit, mut number) = (0usize, false, 0i32);
+    while at(i) != 0 {
+        let ch = at(i);
+        let is_digit = ch.is_ascii_digit();
+        if is_digit {
+            let d = i32::from(ch - b'0');
+            number = if was_digit {
+                number.wrapping_mul(10).wrapping_add(d)
+            } else {
+                d
+            };
+        }
+        if ch == b'|' {
+            i += 1;
+            if at(i) == b'4' && !at(i + 1).is_ascii_digit() {
+                i += 1;
+                let mut skip = plural_index(locale, number);
+                while skip > 0 && at(i) != 0 {
+                    while at(i) != b':' && at(i) != b';' && at(i) != 0 {
+                        i += 1;
+                    }
+                    if at(i) == 0 || at(i) == b';' {
+                        break;
+                    }
+                    i += 1;
+                    skip -= 1;
+                }
+                while at(i) == b' ' {
+                    i += 1;
+                }
+                if at(i) == 0 {
+                    break;
+                }
+                while at(i) != b':' && at(i) != b';' {
+                    out.push(at(i));
+                    i += 1;
+                    if at(i) == 0 {
+                        return out;
+                    }
+                }
+                while at(i) != b';' {
+                    i += 1;
+                    if at(i) == 0 {
+                        return out;
+                    }
+                }
+            } else {
+                out.push(b'|');
+                if at(i) == 0 {
+                    break;
+                }
+                out.push(at(i));
+            }
+        } else {
+            out.push(ch);
+        }
+        i += 1;
+        was_digit = is_digit;
+    }
+    out
 }
 
 /// The `|1` pass `0x771770`: `|1first;second;` becomes one of its parts, chosen by the text built
@@ -998,6 +1124,30 @@ mod tests {
         let out = swap_number_separators(&format!("1.5 {}", "\u{e9}".repeat(3000)));
         assert!(out.starts_with("1,5 "));
         assert!(out.len() <= 4095 && !out.contains('\u{fffd}'));
+    }
+
+    /// The layer's `|4` rule (ClassicAPI's `text/Grammar.cpp`): the form follows the last number
+    /// before the escape and the locale's plural index, a missing form ends at the `;`, and the
+    /// stock pass leaves the escape as written.
+    #[test]
+    fn the_layers_plural_escape_picks_a_form_by_the_number_before_it() {
+        let x = |t: &str| expand_grammar(t, Some(0)).into_owned();
+        assert_eq!(x("1 |4day:days;"), "1 day");
+        assert_eq!(x("2 |4day:days;"), "2 days");
+        assert_eq!(
+            x("0 |4day:days; and 21 |4hour:hours;"),
+            "0 days and 21 hours"
+        );
+        assert_eq!(x("3 |4day;"), "3 ");
+        assert_eq!(x("5 |4 day: days;"), "5 days");
+        assert_eq!(x("7 |4day:days"), "7 days");
+        assert_eq!(x("|01A;B; 2 |4x:y;"), "|01A;B; 2 y");
+        assert_eq!(x("2 |42x:y;"), "2 |42x:y;");
+        // French and Korean read the plural above 1 only.
+        let fr = |t: &str| expand_grammar(t, Some(2)).into_owned();
+        assert_eq!(fr("0 |4jour:jours;"), "0 jour");
+        assert_eq!(fr("2 |4jour:jours;"), "2 jours");
+        assert_eq!(expand_grammar_escapes("2 |4day:days;"), "2 |4day:days;");
     }
 
     /// `0x771770` and `0x7718b0`: the part follows the sound before the escape, read off the

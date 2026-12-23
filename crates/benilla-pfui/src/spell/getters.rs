@@ -245,7 +245,10 @@ fn read_slot(
                 .coerce_string(second.clone())?
                 .map(|s| s.to_string_lossy())
                 .unwrap_or_default();
-            if !pfui_host::macro_verbs::is_unit_token(&Value::String(lua.create_string(&rank)?)) {
+            if !pfui_host::macro_verbs::is_unit_token(
+                lua,
+                &Value::String(lua.create_string(&rank)?),
+            ) {
                 name = format!("{name}({rank})");
             }
         }

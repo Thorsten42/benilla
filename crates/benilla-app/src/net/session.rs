@@ -140,6 +140,9 @@ pub(crate) struct Bridge<'w, 's> {
     far_sight: Option<Res<'w, crate::player::FarSight>>,
     /// The item lane, where the teardowns' free takes every item's lock with its object.
     item_lane: Option<ResMut<'w, crate::item_lane::ItemLane>>,
+    /// The pfUI layer's owed `UNIT_FACTION("player")`, raised through a shared borrow.
+    #[cfg(feature = "pfui")]
+    faction_signal: Option<Res<'w, crate::pfui::session_events::FactionSignal>>,
 }
 
 impl Bridge<'_, '_> {
@@ -943,6 +946,11 @@ fn on_reputation_delta(
         if latches.flags_moved {
             if let Some(lane) = lane.as_deref_mut() {
                 lane.write(UPDATE_FACTION);
+            }
+            // A ClassicAPI client also hears `UNIT_FACTION("player")` for it.
+            #[cfg(feature = "pfui")]
+            if let Some(signal) = b.faction_signal.as_deref() {
+                signal.raise();
             }
         }
         // A moved rank rebuilds the quest log and refreshes the active player's reaction once

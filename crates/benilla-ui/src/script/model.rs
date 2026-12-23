@@ -1004,6 +1004,11 @@ pub(crate) struct Model {
     /// ([`super::types::RegionData::fill_cut`]).
     #[cfg(feature = "pfui")]
     pub(crate) classicapi_fill_rects: bool,
+    /// The pfUI layer's ClassicAPI rules are on, for the base's own code that asks: the grammar
+    /// pass's `|4singular:plural;` rule (`text/Grammar.cpp`), a macro's spell from the layer's
+    /// cast calls (`spell/MacroPrimarySpell.cpp`).
+    #[cfg(feature = "pfui")]
+    pub(crate) classicapi: bool,
     /// How many frames were ever set to clip their children (`frame/ClipChildren.cpp`): while 0,
     /// the draw and the hit test skip the clip walk.
     #[cfg(feature = "pfui")]
@@ -1293,11 +1298,30 @@ impl Model {
             .unwrap_or_else(|| std::rc::Rc::new(super::NoNameLists))
     }
 
+    /// The locale slot whose plural index the grammar pass's `|4` rule reads, under the pfUI
+    /// layer (ClassicAPI's `text/Grammar.cpp`); `None` runs the reference's two rules.
+    ///
+    /// Deviation: the world's name blocks and chat bubbles keep the reference's two rules, where
+    /// ClassicAPI's pass serves them too, because their text never carries the escape (a name
+    /// has no `|`, and a chat line's `|` is doubled when it is sent).
+    pub fn plural_locale(&self) -> Option<usize> {
+        #[cfg(feature = "pfui")]
+        if self.classicapi {
+            return Some(self.locale);
+        }
+        None
+    }
+
+    /// The grammar pass over `text` (`0x7716f0`), with the layer's plural rule when it is on.
+    pub fn grammar<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::strings::expand_grammar(text, self.plural_locale())
+    }
+
     /// The text a `SetText` stores (`0x771d80` with its expand flag): the grammar escapes `|1` and
     /// `|2` rewritten (`0x7716f0`, no locale gate), then the separator pass `0x771c50` while
     /// `SetEuropeanNumbers` holds the switch (`0x771d9f`).
     pub(crate) fn localized_text(&self, text: String) -> String {
-        let text = match crate::strings::expand_grammar_escapes(&text) {
+        let text = match self.grammar(&text) {
             std::borrow::Cow::Borrowed(_) => text,
             std::borrow::Cow::Owned(rewritten) => rewritten,
         };
@@ -1774,6 +1798,8 @@ impl Model {
             known_spells: HashSet::new(),
             #[cfg(feature = "pfui")]
             classicapi_fill_rects: false,
+            #[cfg(feature = "pfui")]
+            classicapi: false,
             #[cfg(feature = "pfui")]
             clipping_frames: 0,
             #[cfg(feature = "pfui")]

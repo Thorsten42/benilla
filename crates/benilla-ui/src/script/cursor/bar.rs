@@ -305,8 +305,20 @@ fn plan_place(
     // casting it matches too; the item arm an item entry, a bag item's or a bar item's alike
     // (`0x4e65cf`); the macro arm a macro id (`0x4e672f`).
     let (kind, action) = (placed.kind, placed.action);
+    // The layer keeps 4.3.4's `IsSpell(slot)` gate on the spell arm: a macro bound to the spell
+    // or an item casting it is no duplicate, so the spell replaces it (ClassicAPI's
+    // `action/Place.cpp`).
+    #[cfg(feature = "pfui")]
+    let spell_slots_only = crate::script::pfui_host::xml::active(lua);
+    #[cfg(not(feature = "pfui"))]
+    let spell_slots_only = false;
     let same = match model.actions.get(&id) {
-        Some(_) if kind == ACTION_KIND_SPELL => resolved_spell(model, id) == Some(action),
+        Some(slot) if kind == ACTION_KIND_SPELL => {
+            let gated = spell_slots_only
+                && (slot.kind != ACTION_KIND_SPELL
+                    || macro_slot_id(slot.kind, slot.action).is_some());
+            !gated && resolved_spell(model, id) == Some(action)
+        }
         Some(slot) => slot.kind == kind && slot.action == action,
         None => false,
     };

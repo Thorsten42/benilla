@@ -511,7 +511,12 @@ impl super::UiScript {
             due.then_some(model.cursor_pos)
         };
         if let Some((x, y)) = repick {
+            // No mouse moved: a ClassicAPI client's enter and leave say so.
+            #[cfg(feature = "pfui")]
+            super::pfui_host::enter_leave_motion::repick(&self.lua, true);
             self.mouse_move(x, y);
+            #[cfg(feature = "pfui")]
+            super::pfui_host::enter_leave_motion::repick(&self.lua, false);
         }
         // The draw pass opens with the overlap bits of the strata whose levels went dirty.
         super::object::toplevel::refresh_overlap_bits(&mut self.model_mut());

@@ -527,15 +527,16 @@ impl CraftReads<'_, '_> {
             num_available = 0;
         }
         // Focus first, then the totems (`0x4ff980`), the list `GetCraftSpellFocus` (`0x4f78b0`)
-        // returns. The focus's flag is a literal `1.0`, never reddened.
+        // returns. The focus's flag is a literal `1.0`, which the pfUI extension measures
+        // ([`SpellFocus::met`]).
         let mut tools = Vec::new();
         if d.requires_spell_focus != 0 {
-            if let Some(n) = self
+            if let Some((f, n)) = self
                 .focus
                 .as_deref()
-                .and_then(|f| f.catalog.name(d.requires_spell_focus))
+                .and_then(|f| Some((f, f.catalog.name(d.requires_spell_focus)?)))
             {
-                tools.push((n.to_string(), true));
+                tools.push((n.to_string(), f.met(d.requires_spell_focus)));
             }
         }
         let mut tools_pending = Vec::new();

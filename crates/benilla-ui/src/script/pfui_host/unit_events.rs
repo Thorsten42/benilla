@@ -157,7 +157,14 @@ pub(super) fn guid_snapshot(lua: &Lua) -> GuidSnapshot {
 pub(super) fn guid_dispatch(lua: &Lua, before: GuidSnapshot, after: GuidSnapshot) {
     for (guid, (after, target)) in after {
         let (before, old_target) = before.get(&guid).cloned().unwrap_or_default();
+        // A unit a stock token names had its field events signalled by the engine's own fan-out,
+        // GUID listeners included (`tick::fire_guid_turn`); this diff adds only the two the
+        // engine signals to no GUID ([`engine_token_events`]). So each listener hears one.
+        let named = !super::super::stock_tokens(lua, guid).is_empty();
         for event in changes(before.as_ref(), old_target, after.as_ref(), target) {
+            if named && !matches!(event, "UNIT_TARGET" | "UNIT_CONNECTION") {
+                continue;
+            }
             let rest = payload(event, after.as_ref());
             crate::script::pfui_host::guid_events::signal(lua, event, guid, &rest);
         }

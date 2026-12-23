@@ -141,7 +141,8 @@ pub(crate) struct Candidate {
     /// The box's bottom and height above the position.
     pub(crate) base: f32,
     pub(crate) height: f32,
-    /// `UNIT_FIELD_BOUNDINGRADIUS`, 0 for a game object.
+    /// The unit's combat reach (`UNIT_FIELD_COMBATREACH`, the DLL's `CombatReach`), 0 for a game
+    /// object.
     pub(crate) reach: f32,
     /// An enemy unit casting or channeling (the tab score's term).
     pub(crate) casting: bool,

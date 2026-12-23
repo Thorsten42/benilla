@@ -355,6 +355,14 @@ impl super::UiScript {
                     pet_book.as_ref().unwrap_or(&model.pet_book),
                     was,
                 );
+                #[cfg(feature = "pfui")]
+                let next = super::pfui_host::macro_primary_spell::extend(
+                    model.classicapi,
+                    &record.view.body,
+                    book.as_ref().unwrap_or(&model.spellbook),
+                    pet_book.as_ref().unwrap_or(&model.pet_book),
+                    next,
+                );
                 model.macro_bindings.insert(id, next);
             }
         }
@@ -446,6 +454,14 @@ fn create_macro(
         pet_book.unwrap_or(&model.pet_book),
         MacroBinding::default(),
     );
+    #[cfg(feature = "pfui")]
+    let binding = super::pfui_host::macro_primary_spell::extend(
+        model.classicapi,
+        &cut_body(body),
+        book.unwrap_or(&model.spellbook),
+        pet_book.unwrap_or(&model.pet_book),
+        binding,
+    );
     model.macro_bindings.insert(id, binding);
     model.macros_dirty = true;
     model.macros_generation += 1;
@@ -491,6 +507,14 @@ fn edit_macro(
         let player = book.unwrap_or(&model.spellbook);
         let pet = pet_book.unwrap_or(&model.pet_book);
         let binding = bind::derive(aliases, &view.body, player, pet, was);
+        #[cfg(feature = "pfui")]
+        let binding = super::pfui_host::macro_primary_spell::extend(
+            model.classicapi,
+            &view.body,
+            player,
+            pet,
+            binding,
+        );
         model.macro_bindings.insert(id, binding);
         model.macros_dirty = true;
         model.macros_generation += 1;

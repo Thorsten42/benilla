@@ -833,6 +833,39 @@ impl Describe<'_, '_> {
             .map(Duration::from_millis)
     }
 
+    /// Turtle's Dark Harvest (`turtle/DarkHarvest.cpp`): while a warlock channels it, the time
+    /// between the ticks of their Affliction dots on the target is 30 % shorter, and the dots keep
+    /// their tick count. The percent is the rank record's second effect, as its tooltip prints
+    /// it. `None` without Turtle's record, which `Turtle::Detected()` gates in the DLL.
+    fn dark_harvest(&self) -> Option<sources::Compression> {
+        const WARLOCK: u32 = 5;
+        const DARK_HARVEST: u64 = 0x40_0000_0000;
+        // Corruption, Drain Life, Curse of Agony, Drain Soul, Siphon Life, Curse of Doom.
+        const AFFLICTION: u64 = 0x2 | 0x8 | 0x400 | 0x4000 | 0x1_0000_0000 | 0x2_0000_0000;
+        const RANK_1: u32 = 52550;
+        let def = self
+            .def(RANK_1)
+            .filter(|d| d.spell_family == WARLOCK && d.spell_family_flags & DARK_HARVEST != 0)?;
+        let percent = def.effect_base_points[1] + 1;
+        Some(sources::Compression {
+            trigger: Selector {
+                family: WARLOCK,
+                mask: DARK_HARVEST,
+                icon: 0,
+            },
+            affected: Selector {
+                family: WARLOCK,
+                mask: AFFLICTION,
+                icon: 0,
+            },
+            percent: if percent < 0 {
+                percent.unsigned_abs()
+            } else {
+                30
+            },
+        })
+    }
+
     /// The rule Stinging Nettle gives a trigger of the player's (`turtle/StingingNettle.cpp`):
     /// Mongoose Bite and the fire traps' effects make the server add the hunter's Serpent Sting
     /// at a share of its time, the higher known rank's. The Serpent Stings and that percent.
@@ -1050,6 +1083,16 @@ impl sources::Facts for Describe<'_, '_> {
             d.spell_family == to.family
                 && (to.mask == 0 || d.spell_family_flags & to.mask != 0)
                 && (to.icon == 0 || d.icon_id == to.icon)
+        })
+    }
+
+    fn drains(&self, spell: u32) -> bool {
+        const PERIODIC_DAMAGE: u32 = 3;
+        const PERIODIC_LEECH: u32 = 53;
+        self.def(spell).is_some_and(|d| {
+            d.effect_apply_aura
+                .iter()
+                .any(|aura| matches!(*aura, PERIODIC_DAMAGE | PERIODIC_LEECH))
         })
     }
 }
@@ -1861,6 +1904,8 @@ fn feed(
     }
     let now = Instant::now();
     deaths(&e, &d, seen);
+    // The tick compressions run first, so the sweep and the publish below see a drained end.
+    auras.sources.compress(now, d.dark_harvest().as_slice(), &d);
     if auras
         .swept
         .is_none_or(|at| now.duration_since(at) >= SWEEP_EVERY)
@@ -1986,6 +2031,10 @@ impl sources::Facts for CastFacts<'_, '_, '_> {
 
     fn fits(&self, spell: u32, to: Selector) -> bool {
         self.d.fits(spell, to)
+    }
+
+    fn drains(&self, spell: u32) -> bool {
+        self.d.drains(spell)
     }
 }
 

@@ -70,6 +70,14 @@ impl super::UiScript {
         self.model_mut().player_login_armed = true;
     }
 
+    /// A `/reload` built this VM, where a login from the glue screens builds one too: a
+    /// ClassicAPI client's `PLAYER_ENTERING_WORLD` tells the two apart
+    /// ([`super::pfui_host::player_status`]).
+    #[cfg(feature = "pfui")]
+    pub fn built_by_reload(&mut self) {
+        super::pfui_host::player_status::built_by_reload(&self.lua);
+    }
+
     /// The bag watchers' set-up in the world-enter cascade (`0x4f8cc0`): the bag cache zeroed,
     /// then rescanned (`0x4f8da6` → `0x4f91a0`), so each of bags 1 to 10 the player holds fires
     /// `BAG_UPDATE` with its number, in order (`0x4f9343`); the backpack, the bank and the keyring
@@ -157,7 +165,17 @@ impl super::UiScript {
             super::pfui_host::player_status::login_firing(&self.lua);
             self.fire_event("PLAYER_LOGIN", Vec::new());
         }
-        self.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
+        // A ClassicAPI client's carries `isInitialLogin` and `isReloadingUi`; 1.12's nothing.
+        #[cfg(feature = "pfui")]
+        let fired = super::pfui_host::player_status::fire_entering_world(
+            &self.lua,
+            "PLAYER_ENTERING_WORLD",
+        );
+        #[cfg(not(feature = "pfui"))]
+        let fired = false;
+        if !fired {
+            self.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
+        }
         self.minimap_enter_world();
     }
 

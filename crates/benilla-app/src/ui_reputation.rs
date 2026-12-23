@@ -281,14 +281,23 @@ impl ReputationSteps<'_, '_> {
                     rep_list_id,
                     at_war,
                 });
+                // A ClassicAPI client hears `UNIT_FACTION("player")` when the flag byte moved.
+                #[cfg(feature = "pfui")]
+                let moved = (flags & flag::AT_WAR != 0) != now;
                 Some(Box::new(move |script: &mut UiScript| {
                     script.set_faction_at_war(rep_list_id, now);
+                    #[cfg(feature = "pfui")]
+                    if moved {
+                        crate::pfui::session_events::unit_faction_player(script);
+                    }
                 }))
             }
             ReputationCall::Inactive {
                 rep_list_id,
                 inactive,
             } => {
+                #[cfg(feature = "pfui")]
+                let moved = (self.slot_flags(rep_list_id) & flag::INACTIVE != 0) != inactive;
                 self.write(rep_list_id, flag::INACTIVE, inactive);
                 let _ = self.net.0.send(ClientCommand::SetFactionInactive {
                     rep_list_id,
@@ -296,6 +305,11 @@ impl ReputationSteps<'_, '_> {
                 });
                 Some(Box::new(move |script: &mut UiScript| {
                     script.set_faction_inactive(rep_list_id, inactive);
+                    // As the at-war toggle: the event when the flag byte moved.
+                    #[cfg(feature = "pfui")]
+                    if moved {
+                        crate::pfui::session_events::unit_faction_player(script);
+                    }
                 }))
             }
             // An absent player sends nothing; a slot the field holds already, nothing either

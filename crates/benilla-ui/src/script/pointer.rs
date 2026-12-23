@@ -361,11 +361,16 @@ impl UiScript {
             leave.filter(|_| !first_stays.0),
             enter_id.filter(|_| !first_stays.1),
         );
+        // Each notify below names its frame for a ClassicAPI client's `motion` argument
+        // ([`super::pfui_host::enter_leave_motion`]).
         if let Some((h, script)) = leave {
+            #[cfg(feature = "pfui")]
+            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             super::mouseover::leave(&self.lua, h, script);
         }
         #[cfg(feature = "pfui")]
         for (h, script) in below_leaves {
+            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             super::mouseover::leave(&self.lua, h, script);
         }
         // A Button's enter reads its state as it runs (`0x779490`), after what the leave did to it.
@@ -374,15 +379,19 @@ impl UiScript {
         #[cfg(feature = "pfui")]
         let silent_enter = silent_enter.filter(|_| !enter_runs);
         if let (Some(nid), Some(h)) = (enter_id, new_handle) {
+            #[cfg(feature = "pfui")]
+            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             super::mouseover::enter(&self.lua, h, nid);
         }
         // A disabled Button with motion scripts while disabled runs its bare `OnEnter`.
         #[cfg(feature = "pfui")]
         if let Some(h) = silent_enter.filter(|_| !first_stays.1) {
+            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             super::mouseover::disabled_motion(&self.lua, h, "OnEnter");
         }
         #[cfg(feature = "pfui")]
         for (h, id) in below_enters {
+            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             match id {
                 Some(id) => super::mouseover::enter(&self.lua, h, id),
                 None => super::mouseover::disabled_motion(&self.lua, h, "OnEnter"),

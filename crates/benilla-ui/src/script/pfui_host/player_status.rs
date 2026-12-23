@@ -5,9 +5,12 @@
 //! cascade's start to the leave's `PLAYER_LEAVING_WORLD`); and `C_PlayerInfo`'s
 //! `PlayerLocation` accessors (`GetName`, `GetClass`, `GetRace`, `GetSex`, `IsConnected`), which
 //! resolve a location table's `unit` token or `guid` string and read the unit's own record.
+//! And `PLAYER_ENTERING_WORLD(isInitialLogin, isReloadingUi)`, 8.0.1's payload: this VM's first
+//! entry says 1 for the one a login built and 1 for the other when a `/reload` built it, nil
+//! else; a later entry (a worldport, an instance) says nil twice. 1.12 fires it with no argument.
 //!
-//! Follows ClassicAPI's `player/CritChance.cpp`, `player/LoginStatus.cpp` and
-//! `player/LocationInfo.cpp`.
+//! Follows ClassicAPI's `player/CritChance.cpp`, `player/LoginStatus.cpp`,
+//! `player/LocationInfo.cpp` and `event/EnteringWorld.cpp`.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -24,6 +27,50 @@ impl LiveQuery for LoggingOutQuery {
 struct Status {
     login_fired: bool,
     in_world: bool,
+    /// A `/reload` built this VM, not a login from the glue screens.
+    reloaded: bool,
+    /// This VM fired its first `PLAYER_ENTERING_WORLD`.
+    entered: bool,
+}
+
+/// A `/reload` built this VM: its first `PLAYER_ENTERING_WORLD` says so.
+pub fn built_by_reload(lua: &Lua) {
+    if let Some(mut status) = lua.app_data_mut::<Status>() {
+        status.reloaded = true;
+    }
+}
+
+/// `PLAYER_ENTERING_WORLD`'s arguments, which the fire that follows spends: `isInitialLogin` and
+/// `isReloadingUi`, each 1 or nil as the DLL's dispatcher pushes them. None in a stock VM.
+pub fn entering_world_args(lua: &Lua) -> Vec<crate::script::ScriptValue> {
+    use crate::script::ScriptValue;
+    let Some(mut status) = lua.app_data_mut::<Status>() else {
+        return Vec::new();
+    };
+    let first = !std::mem::replace(&mut status.entered, true);
+    let flag = |on: bool| {
+        if on {
+            ScriptValue::Int(1)
+        } else {
+            ScriptValue::Nil
+        }
+    };
+    vec![
+        flag(first && !status.reloaded),
+        flag(first && status.reloaded),
+    ]
+}
+
+/// The world-entry event `event` with the layer's two arguments, through the stock walk; false
+/// in a stock VM, whose fire the caller makes bare. The caller names the event: the app's
+/// event-shape gate holds a literal fire site to 1.12's argument list, and this one is the DLL's.
+pub(crate) fn fire_entering_world(lua: &Lua, event: &str) -> bool {
+    let args = entering_world_args(lua);
+    if args.is_empty() {
+        return false;
+    }
+    crate::script::tick::fire_event_into(lua, event, args);
+    true
 }
 
 /// The world-enter cascade started: the player is in the world from here on.

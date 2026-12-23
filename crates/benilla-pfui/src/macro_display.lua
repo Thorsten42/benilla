@@ -11,8 +11,8 @@
 -- target or the combat flag changes and every 200 ms, static ones every second; everything
 -- stands down while SuperCleveRoidMacros owns macro display.
 -- Follows ClassicAPI's `macro/ShowTooltip.cpp`, `macro/IconPath.cpp`, `macro/Spell.cpp`,
--- `macro/Item.cpp`, `macro/Display.cpp`, `action/ItemState.cpp`, `action/Range.cpp`,
--- `action/Info.cpp`, `action/SlotItem.cpp` and `tooltip/SetAction.cpp`.
+-- `macro/Item.cpp`, `macro/Display.cpp`, `macro/ByName.cpp`, `action/ItemState.cpp`,
+-- `action/Range.cpp`, `action/Info.cpp`, `action/SlotItem.cpp` and `tooltip/SetAction.cpp`.
 local bridge, tooltipMethods = ...
 
 local MAX_MACROS = 36
@@ -821,5 +821,23 @@ do
       end
       return setAction(self, slot, unpack(arg, 1, arg.n))
     end)
+  end
+end
+
+-- `GetMacroInfo`, `EditMacro`, `PickupMacro` and `DeleteMacro` take a macro's name as well as its
+-- index (`macro/ByName.cpp`): a string that is no number becomes the index GetMacroIndexByName
+-- finds, 0 for an unknown name, which each of the four treats as any index out of range
+-- (GetMacroInfo answers nils, the others do nothing). Everything else stays the function's own.
+do
+  local indexByName = GetMacroIndexByName
+  for _, name in ipairs({ "GetMacroInfo", "EditMacro", "PickupMacro", "DeleteMacro" }) do
+    local inner = _G[name]
+    _G[name] = function(...)
+      local macro = ...
+      if type(macro) == "string" and not tonumber(macro) then
+        return inner(indexByName(macro), select(2, ...))
+      end
+      return inner(...)
+    end
   end
 end

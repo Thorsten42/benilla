@@ -56,7 +56,7 @@ fn resolve(lua: &Lua, token: &str, exact: bool) -> Option<u64> {
         return Some(guid);
     }
     let as_value = lua.create_string(&lower).map(Value::String).ok();
-    if as_value.is_some_and(|v| super::macro_verbs::is_unit_token(&v)) {
+    if as_value.is_some_and(|v| super::macro_verbs::is_unit_token(lua, &v)) {
         return None;
     }
     nearest_named(lua, &lower, exact)
