@@ -5,25 +5,27 @@ the from-scratch World of Warcraft 1.12.1 client. The fork's goal is a client th
 **Turtle WoW 1.18.1** well, with HD art packs and with the addons that need the ClassicAPI and
 Nampower client mods (pfUI above all).
 
-Everything of ours is on the branch `tortoise_version`. `main` mirrors upstream. The branch is
-rebased onto upstream `main` at every sync, so commit hashes change; the commit subjects below
-stay.
+Everything of ours is on two branches, and `main` mirrors upstream. `tortoise_version` is rebased
+onto upstream `main` at every sync. `tortoise-next`, this one, carries the same commits on a newer
+base: benilla on Bevy's main branch (`bevy-next`), then AMD FSR 3 upscaling (`fsr-upscaling`) and
+frame generation (`fsr-frame-generation`). Commit hashes change with each rebase; the commit
+subjects below stay.
 
-This file lists what the fork adds, by commit prefix. State: 2026-12-24, 90 commits on top of
-upstream.
+This file lists what the fork adds, by commit prefix. State: 2026-12-28, 87 commits on top of
+`fsr-frame-generation`.
 
 ## The prefixes
 
 | Prefix | What it marks | Commits | Goes upstream? |
 | --- | --- | --- | --- |
-| `[benilla issue #N]` | benilla differs from the real 1.12.1 client; reported upstream as that issue | 16 | Yes, dropped here once upstream fixes it |
-| `[benilla PR #N]` | The same, open upstream as that pull request | 5 | Yes, dropped here once it is merged |
-| `[benilla fix]` | The same, not reported upstream yet | 6 | Yes, once reported |
-| `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 47 | No |
+| `[benilla issue #N]` | benilla differs from the real 1.12.1 client; reported upstream as that issue | 15 | Yes, dropped here once upstream fixes it |
+| `[benilla PR #N]` | The same, open upstream as that pull request | 3 | Yes, dropped here once it is merged |
+| `[benilla fix]` | The same, not reported upstream yet | 4 | Yes, once reported |
+| `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 49 | No |
 | `hd:` | Fixes for HD art packs (larger textures, HD skins) | 4 | No |
-| `[1.12.1 bug]` | A bug the original 1.12.1 client has too, fixed here. Upstream follows the original, so this stays a fork difference unless upstream wants it | 3 | Only if upstream asks |
+| `[1.12.1 bug]` | A bug the original 1.12.1 client has too, fixed here | 1 | Yes, as a written deviation from the original |
 | `tests:`, `probe:` | Test and probe helpers, and the fork's workflow on GitHub | 7 | No |
-| `classicapi:` | The ClassicAPI layer: the Lua API and CVars of the ClassicAPI client mod, rebuilt in Rust | 1 | No |
+| `classicapi:` | The ClassicAPI layer: the Lua API and CVars of the ClassicAPI client mod, rebuilt in Rust | 3 | No |
 | `nampower:` | The Nampower layer: the spell queue, its events, records and Lua functions | 1 | No |
 
 ## The order on the branch, and how to take a part of it
@@ -35,17 +37,17 @@ The commits sit in the table's order, one block after the other:
 3. `hd:`,
 4. `[1.12.1 bug]`,
 5. the test and probe helpers,
-6. the addon layer: one `classicapi:` commit, then one `nampower:` commit.
+6. the addon layer: a `classicapi:` commit, a `nampower:` commit, then the layer's later steps.
 
 Blocks 1 to 5 are the **base**: a Turtle client with no addon layer. A new base commit goes into
-its block, never after the layer. Experimental work lives in a branch of its own on top of
-`tortoise_version` and is not part of it (the far view: `tortoise_far_view`).
+its block, never after the layer. Experimental work lives in a branch of its own on top and
+is not part of this one (the far view: `far-next`).
 
 To build on a part, branch at the end of a block. The base without the layer:
 
 ```bash
 git switch -c my-turtle-client \
-  "$(git log -1 --format=%H --fixed-strings --grep='classicapi: the ClassicAPI layer' tortoise_version)^"
+  "$(git log -1 --format=%H --fixed-strings --grep='classicapi: the ClassicAPI layer' tortoise-next)^"
 ```
 
 The same works for an earlier block with the subject of the first commit after it.
@@ -59,11 +61,11 @@ GitHub: the end of the base alone (fmt, clippy, tests), the `classicapi:` commit
 To list one group yourself:
 
 ```bash
-git log --oneline --reverse $(git merge-base tortoise_version upstream/main)..tortoise_version \
+git log --oneline --reverse fsr-frame-generation..tortoise-next \
   --fixed-strings --grep='[1.12.1 bug]'
 ```
 
-(`upstream` is the remote for benilla-dev/benilla; swap the prefix in `--grep`.)
+(Swap the prefix in `--grep`.)
 
 ## Building
 
@@ -74,7 +76,7 @@ git log --oneline --reverse $(git merge-base tortoise_version upstream/main)..to
 All `classicapi:` and `nampower:` code sits behind those two features. The plain build contains
 only the base.
 
-## `tortoise:` (47)
+## `tortoise:` (49)
 
 - tortoise: log in to Turtle-derived realms by negotiating the realmd build
 - tortoise: options window: seat OptionsFrameSliders when the chain has none
@@ -92,7 +94,7 @@ only the base.
 - tortoise: a map with no Map.dbc row does not hold the loading cover
 - tortoise: an unknown sound kit id is reported once, not every loop
 - tortoise: Turtle_General and Turtle_GroupUI load off the archives, always on
-- tortoise: a zero-scale creature display and a junk creature-skin name still draw
+- tortoise: a junk creature-skin name still draws the display's skin
 - tortoise: read Turtle's encrypted MPQ files, so its listfiles name its icons
 - tortoise: the Goblin's booth and preview batches follow their Stand alpha
 - tortoise: the in-game GetBuildInfo answers 1.18.1, 7272, as Turtle's client does
@@ -123,6 +125,8 @@ only the base.
 - tortoise: an indoor map tile padded to a square is cut back to its room's size
 - tortoise: overhead names stay sharp near the camera
 - tortoise: a damage shield's number floats in spell gold
+- tortoise: Turtle's options window has the upscaler's rows
+- tortoise: a macro's body holds 512 characters
 
 ## `hd:` (4)
 
@@ -131,12 +135,11 @@ only the base.
 - hd: a BLP interface texture of 1024 and more draws, as the Turtle client does
 - hd: the body composite's deviation names its reason
 
-## `[benilla issue #N]` (16)
+## `[benilla issue #N]` (15)
 
 - [benilla issue #2258] Body skin: a colour with no CharSections row composites on colour 0
 - [benilla issue #1401] An exterior WMO group draws without its vertex colours
 - [benilla issue #3104] Re-measure UI text under the text engine's DPI after a DPI change
-- [benilla issue #1982] Pose bowstring tips from their bone-relative offsets
 - [benilla issue #3105] Read the roll window's hover through the lent host
 - [benilla issue #3114] Send trade enchants before clearing the local cast
 - [benilla issue #3107] An EditBox's selection quads and caret answer "Solid Texture"
@@ -150,51 +153,44 @@ only the base.
 - [benilla issue #3108] Name by-name candidates by their descriptor entry
 - [benilla issue #3115] Log other units' cast starts in the combat log
 
-## `[benilla PR #N]` (5)
+## `[benilla PR #N]` (3)
 
-- [benilla PR #3191] The interior minimap places a room by its own header's box, not the root's
-- [benilla PR #3192] A pinned Knockdown releases its lock when its window ends
-- [benilla PR #3193] An archive's single-unit file is read as one span
-- [benilla PR #3195] Terrain hides what lies behind it (0x686000, 0x686180), ported from
-  tripleslash/benilla-bourbon
-- [benilla PR #3196] A corpse closed with nothing left in it stops sparkling
+- [benilla PR #3195] Terrain hides what lies behind it (0x686000, 0x686180)
+- [benilla PR #3208] The player's room is drawn when the camera has left it
+- [benilla PR #3209] The light follows the player and fades between two zones
 
 The reference mover (#3087, the port of 1.12.1's own collision body) is in
 upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
 
-## `[benilla fix]` (6)
+## `[benilla fix]` (4)
 
 - [benilla fix] Lava ground glows and flows
-- [benilla fix] CreateFrame takes a template's parent when the call names none
 - [benilla fix] CreateTexture and CreateFontString load the template they are given
 - [benilla fix] The XML loader makes its frames itself, not through the global CreateFrame
-- [benilla fix] UnitSex answers 1 for a creature with neither sex
-- [benilla fix] Copy and paste reach a Wayland clipboard from the first press on
+- [benilla fix] A key bound to a command with a space in its name keeps it
 
-## `[1.12.1 bug]` (3)
+## `[1.12.1 bug]` (1)
 
-- [1.12.1 bug] The player's room is drawn when the camera has left it
 - [1.12.1 bug] A doodad listed ahead of its ground tile waits for it before it takes its shade
-- [1.12.1 bug] The light follows the player and fades between two zones
 
 ## Test and probe helpers (7)
 
 - tests: a whole client in a unit test saves no settings to disk
 - probe: WOW_HOVER_PROBE aims the unit pick too
 - probe: Insert, PITCHUP's default, for the swim probes
-- probe: the taxi probe flies any route: WOW_PROBE_TAXI_ROUTE
 - probe: retry auto-picked character entry once after a server refusal
+- probe: the taxi probe flies any route: WOW_PROBE_TAXI_ROUTE
 - tests: the fork's stages are built on GitHub after a push
 - tests: three expectations for a stock install follow this fork's client
 
-## `classicapi:` (1) and `nampower:` (1)
+## `classicapi:` (3) and `nampower:` (1)
 
-One commit each: the layer was written in some 310 commits and is squashed, so that a rebase
-onto upstream resolves a conflict once and not once per commit that touched the file. The
-commits, each with its own account of what was checked, are kept at two tags: up to 2026-12-23
-at `archive/tortoise-20261223`, the review round of 2026-12-24 at
-`archive/tortoise-20261224-round3`. New layer work is appended as small `classicapi:` or `nampower:`
-commits after the two and folded into them at a later sync.
+One commit each, and the steps after them: the layer was written in some 310 commits and is
+squashed, so that a rebase onto upstream resolves a conflict once and not once per commit that
+touched the file. The commits, each with its own account of what was checked, are kept at two
+tags: up to 2026-12-23 at `archive/tortoise-20261223`, the review round of 2026-12-24 at
+`archive/tortoise-20261224-round3`. New layer work is appended as small `classicapi:` or
+`nampower:` commits after the two and folded into them at a later sync.
 
 What the layer covers is recorded in the tree:
 
@@ -203,12 +199,12 @@ What the layer covers is recorded in the tree:
 - `crates/benilla-pfui/COMPATIBILITY.md`: every place where the layer knowingly differs from the
   ClassicAPI DLL, with the reason.
 
-The layer follows ClassicAPI v1.25.5 and Nampower v4.6.1. The mods' own source is GPL and is not
+The layer follows ClassicAPI v1.27.0 and Nampower v4.6.1. The mods' own source is GPL and is not
 copied into this repository.
 
 ## Credits
 
-Commits picked from other forks keep their authors. The `[benilla issue #3104]` to `#3115`
-commits and the two world-map overlay commits come from Alexandr Dubinin's KeldurnPlus.
-The auction sell-slot, arrival-seat and character-entry retry commits are kalistoking's
-(Thorsten42/benilla#1 to #3).
+Commits picked from other forks keep their authors. The terrain cull (#3195) is ported from
+tripleslash/benilla-bourbon. The `[benilla issue #3104]` to `#3115` commits and the two
+world-map overlay commits come from Alexandr Dubinin's KeldurnPlus. The auction sell-slot,
+arrival-seat and character-entry retry commits are kalistoking's (Thorsten42/benilla#1 to #3).
