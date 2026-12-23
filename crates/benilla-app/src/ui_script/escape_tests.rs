@@ -607,7 +607,7 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
     let names = |page: u32| s.eval::<String>(&format!("return Names({page})")).unwrap();
     assert_eq!(
         names(3),
-        "FARCLIP,BENILLA_OPTION_FOG_DISTANCE,ENVIRONMENT_DETAIL,\
+        "FARCLIP,BENILLA_OPTION_HORIZON_DISTANCE,BENILLA_OPTION_FOG_DISTANCE,ENVIRONMENT_DETAIL,\
          BENILLA_OPTION_ENVIRONMENT_DISTANCE,BENILLA_OPTION_GROUND_COVER_DENSITY,\
          BENILLA_OPTION_CLIFF_DETAIL,TEXTURE_DETAIL"
     );
@@ -622,14 +622,14 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
         "1277,20"
     );
     assert_eq!(
-        s.eval::<String>("return GameOptions[3].options[2].desc")
+        s.eval::<String>("return GameOptions[3].options[3].desc")
             .unwrap(),
         "Fog.\n\nClassic: 100%",
         "Turtle's rows write at once, so our window's Apply line goes"
     );
 
     assert_eq!(
-        s.eval::<String>("return GameOptions[3].options[2].cvar")
+        s.eval::<String>("return GameOptions[3].options[3].cvar")
             .unwrap(),
         "fogDistance",
         "its sliders write on release, so ours write their CVar as its own rows do"

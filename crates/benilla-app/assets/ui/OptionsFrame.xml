@@ -456,6 +456,13 @@
             .. "gives. 100% is the original game's amount.\n\n"
             .. "More ground cover costs frame rate, most of all with a long Environment "
             .. "Distance. Applies when you click Apply."
+        -- tortoise: 1.12 shows nothing past Terrain Distance but the hills' outline.
+        BENILLA_TOOLTIP_HORIZON_DISTANCE =
+            "Draws the land beyond Terrain Distance out to this many yards, lit and coloured, "
+            .. "fading into the zone's haze. At 0 only the outline of the hills stands there, "
+            .. "as in the original game.\n\n"
+            .. "Works on the continents, from 500 yards past Terrain Distance on. Farther land "
+            .. "costs frame rate and memory. Applies when you click Apply."
         -- tortoise: 1.12 takes the zone's fog distance as the game data gives it.
         BENILLA_TOOLTIP_FOG_DISTANCE =
             "Moves the distance fog farther away. 100% is the original game's fog for each "
@@ -511,7 +518,8 @@
                 "RowBackgroundSound",
             },
             Graphics = {
-                "RowUiScale", "RowFarclip", "RowFogDistance", "RowWorldDetail",
+                "RowUiScale", "RowFarclip", "RowHorizonDistance", "RowFogDistance",
+                "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail",
                 "RowSpellDetail", "RowBrightness",
@@ -1992,12 +2000,28 @@
                                                     BENILLA_FARCLIP_STEP, "raw")
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; 1.12 has no land past its
+                                             Terrain Distance. Deferred: a write re-fogs the view
+                                             and reads the land around. -->
+                                        <Frame name="$parentRowHorizonDistance" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "horizonDistance", "Horizon Distance",
+                                                    "BENILLA_TOOLTIP_HORIZON_DISTANCE")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 8000, 1000, "raw")
+                                                this.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- tortoise: our own row; 1.12 has no fog setting.
                                              Deferred like its neighbours below. -->
                                         <Frame name="$parentRowFogDistance" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFarclip" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowHorizonDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowHorizonDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "fogDistance", "Fog Distance",
