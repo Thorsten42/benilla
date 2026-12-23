@@ -218,6 +218,26 @@ pub(crate) fn combo_target_changed(lua: &benilla_ui::mlua::Lua) {
     benilla_ui::script::pfui_host::fire_pfui_event(lua, "COMBO_TARGET_CHANGED", Vec::new());
 }
 
+/// ClassicAPI's generic power events for a combo point change (`target/ComboPoints.cpp`'s
+/// `CountChanged`, `Unit::PowerEvents::SignalComboPoints`): `UNIT_POWER_UPDATE` and
+/// `UNIT_POWER_FREQUENT` with `"COMBO_POINTS"`, once per token naming the player, after the
+/// engine's own `PLAYER_COMBO_POINTS` (the DLL's watch on the byte is added after the engine's).
+pub(crate) fn combo_points_changed(lua: &benilla_ui::mlua::Lua) {
+    use benilla_ui::script::{pfui_host, ScriptValue};
+    let player = pfui_host::units::player_guid(lua);
+    if player == 0 {
+        return;
+    }
+    for event in ["UNIT_POWER_UPDATE", "UNIT_POWER_FREQUENT"] {
+        pfui_host::fire_unit_event(
+            lua,
+            event,
+            player,
+            vec![ScriptValue::Str("COMBO_POINTS".into())],
+        );
+    }
+}
+
 /// ClassicAPI's `SELF_RES_SPELL_CHANGED` (`death/SelfResurrect.cpp`): the active player's
 /// `PLAYER_SELF_RES_SPELL` changed, no payload.
 pub(crate) fn self_res_spell_changed(lua: &benilla_ui::mlua::Lua) {

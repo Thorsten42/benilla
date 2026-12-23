@@ -1776,7 +1776,7 @@ fn compare_party_record(
     sc.field_notices.write_batch(notices);
     #[cfg(feature = "pfui")]
     sc.field_notices
-        .write_batch(crate::pfui::member_events::area_changed(
+        .write_batch(crate::pfui::member_events::tail(
             sc.group.as_of_now(),
             guid,
             &old,

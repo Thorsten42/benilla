@@ -258,6 +258,11 @@ pub(crate) enum FieldNotice {
     /// ([`crate::ui_party::record_notices`]).
     #[cfg(feature = "pfui")]
     AreaChanged { guid: u64 },
+    /// ClassicAPI's generic power events for a party record's change (`group/MemberEvents.cpp`'s
+    /// `SignalChanges`): `UNIT_POWER_UPDATE` and `UNIT_POWER_FREQUENT` for the power slot `slot`
+    /// of `guid`, or `UNIT_MAXPOWER` when `max`, after the record's own signals.
+    #[cfg(feature = "pfui")]
+    MemberPower { guid: u64, slot: u8, max: bool },
     /// ClassicAPI's `COMBO_TARGET_CHANGED`, no payload, as the active player's combo target
     /// changes (`target/ComboPoints.cpp`, 3.80.2's field handler).
     #[cfg(feature = "pfui")]

@@ -691,7 +691,11 @@ pub(crate) fn fire(
             }
         }
         // `0x5ddffa`.
-        FieldNotice::ComboPoints => script.fire_event("PLAYER_COMBO_POINTS", vec![]),
+        FieldNotice::ComboPoints => {
+            script.fire_event("PLAYER_COMBO_POINTS", vec![]);
+            #[cfg(feature = "pfui")]
+            crate::pfui::units::combo_points_changed(script.lua());
+        }
         // `SignalEvent2(0x1fe, "%d", tab + 1)` (`0x4b2b92`).
         FieldNotice::LearnedInTab { tab } => {
             script.fire_event("LEARNED_SPELL_IN_TAB", vec![ScriptValue::Int(tab)])
@@ -712,6 +716,10 @@ pub(crate) fn fire(
         FieldNotice::LevelUp(info) => level_up(script, &info),
         #[cfg(feature = "pfui")]
         FieldNotice::AreaChanged { guid } => crate::pfui::member_events::fire(script.lua(), guid),
+        #[cfg(feature = "pfui")]
+        FieldNotice::MemberPower { guid, slot, max } => {
+            crate::pfui::member_events::fire_power(script.lua(), guid, slot, max)
+        }
         #[cfg(feature = "pfui")]
         FieldNotice::ComboTarget => crate::pfui::units::combo_target_changed(script.lua()),
         #[cfg(feature = "pfui")]
