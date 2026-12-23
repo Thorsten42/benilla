@@ -26,6 +26,7 @@ pub fn register_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/wdl.wesl");
     bevy::asset::embedded_asset!(app, "shaders/far_tile.wesl");
     bevy::asset::embedded_asset!(app, "shaders/far_water.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/far_object.wesl");
     bevy::asset::embedded_asset!(app, "shaders/liquid.wesl");
 }
 
@@ -35,12 +36,16 @@ pub const WDL_WGSL: &str = include_str!("shaders/wdl.wesl");
 /// The far view's shader's source, for the tests that live beside its streamer (`far_view`).
 pub const FAR_TILE_WGSL: &str = include_str!("shaders/far_tile.wesl");
 pub const FAR_WATER_WGSL: &str = include_str!("shaders/far_water.wesl");
+pub const FAR_OBJECT_WGSL: &str = include_str!("shaders/far_object.wesl");
 
 /// The detailed water's shader source, which the far view's must agree with.
 pub const LIQUID_WGSL: &str = include_str!("shaders/liquid.wesl");
 
 /// The terrain shader's source, which the far view's must agree with.
 pub const TERRAIN_WGSL: &str = include_str!("shaders/terrain.wesl");
+
+/// The model shader's source, which the far view's landmarks must agree with.
+pub const WOW_MODEL_WGSL: &str = include_str!("shaders/wow_model.wesl");
 
 /// Alpha-test reference for blend mode 1 (`Blend_AlphaKey`): 224 in the reference's
 /// per-blend-mode table at `0x85ad20`, `{0, 224, 1, 1, 1, 1, 1, 0, 0, 0, 0}`. Must stay in sync
@@ -414,6 +419,52 @@ impl MaterialExtension for FarWaterExt {
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/far_water.wesl".into()
+    }
+
+    /// Its `depth_bias` is a sort rung; the shader decides the depth.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(ds) = descriptor.depth_stencil.as_mut() {
+            ds.bias.constant = 0;
+        }
+        Ok(())
+    }
+}
+
+/// tortoise: a far view's landmark, one material per texture and draw state.
+pub type FarObjectMaterial = ExtendedMaterial<StandardMaterial, FarObjectExt>;
+
+/// A far landmark part's inputs; its light and fog come off the shared global light.
+#[derive(Asset, AsBindGroup, Clone, TypePath)]
+pub struct FarObjectExt {
+    /// The part's own texture, the one its detailed model draws; the white picture for a flat
+    /// part, whose mesh holds its colours.
+    #[texture(100, visibility(fragment))]
+    #[sampler(101, visibility(fragment))]
+    pub texture: Handle<Image>,
+    /// `x` = a model's share of the sun in the doodads' lobe, 1 on lit ground and 0.5 on shadowed,
+    /// or 0 for a building, lit by ambient plus sun; `y` = unlit; `z` = a cutout; `w` = 0 opaque,
+    /// 1 blended, 2 added.
+    #[uniform(102)]
+    pub kind: Vec4,
+    /// `xyz` = a cutout's colour where its alpha cuts (`benilla_farview::landmark::Texel::cut`).
+    #[uniform(103)]
+    pub cut: Vec4,
+    /// The shared global light, read in both stages: the reference lights at the vertex.
+    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
+    pub light_buf: Buffer,
+}
+
+impl MaterialExtension for FarObjectExt {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://benilla_assets/shaders/far_object.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://benilla_assets/shaders/far_object.wesl".into()
     }
 
     /// Its `depth_bias` is a sort rung; the shader decides the depth.
