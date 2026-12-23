@@ -932,15 +932,15 @@ pub(crate) mod schedule_tests {
     ///   against the client's `GlobalTransform` and `Mesh3d` writers: no entity carries that
     ///   material;
     /// - Bevy's respecialization check, once per material (the overhead names' and the far view's
-    ///   two among them), which reads the `Mesh3d` that `sync_straddle_twins` and
+    ///   three among them), which reads the `Mesh3d` that `sync_straddle_twins` and
     ///   `sync_zfill_twins` write, on twins of their own that carry the world model's material.
     #[cfg(not(feature = "pfui"))]
-    const POST_UPDATE_CEILING: usize = 473;
+    const POST_UPDATE_CEILING: usize = 475;
     /// The pfUI build's: ClassicAPI's soft circles (`pfui::soft_target::circle::push_circles`)
     /// add twelve, a push into the effect stream after its clear, as the target's ring and every
     /// other effect writer push, each its own quads, and an image the first push adds.
     #[cfg(feature = "pfui")]
-    const POST_UPDATE_CEILING: usize = 486;
+    const POST_UPDATE_CEILING: usize = 488;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
