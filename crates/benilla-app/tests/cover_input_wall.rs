@@ -78,6 +78,8 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("CustomCursorImage", Plumbing),
     ("InputPlugin", Plumbing),
     ("WinitPlugin", Plumbing),
+    // The winit windows, read only to ask the window manager for attention (pfUI's FlashClientIcon).
+    ("WINIT_WINDOWS", Plumbing),
     ("InputSystems", Plumbing),
     ("Key", Plumbing),
     ("KeyCode", Plumbing),
@@ -89,6 +91,8 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("ExitCondition", Plumbing),
     ("Monitor", Plumbing),
     ("MonitorSelection", Plumbing),
+    // The layer's monitor list (`GetMonitorCount`) marks the primary one; a query, not input.
+    ("PrimaryMonitor", Plumbing),
     ("PresentMode", Plumbing),
     ("PrimaryWindow", Plumbing),
     ("RawHandleWrapper", Plumbing),

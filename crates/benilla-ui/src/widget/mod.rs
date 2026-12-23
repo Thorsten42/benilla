@@ -128,15 +128,18 @@ impl<T> Arena<T> {
 
 mod kinds;
 pub(crate) use kinds::ButtonFonts;
+#[cfg(feature = "pfui")]
+pub use kinds::FillMode;
 pub use kinds::{
     minimap_radius_yd, model_key, pane_clock_step_ms, slider_fraction, slider_grab,
     slider_set_value, ArmedSequence, ButtonState, ButtonVisualState, CharacterPane,
     ColorSelectState, CopyCamera, EditAction, EditBoxState, EditOutcome, EditUnit, FrameKind,
     InsertMode, InstalledCamera, KindState, KindUpdate, MessageFrameState, MessageLine, MinimapArt,
     MinimapArtSlot, MinimapState, MinimapStatics, ModelFileFacts, ModelFog, ModelLight,
-    ModelPlayHead, ModelState, PaneArm, PaneCopy, RegionKind, ScrollFrameState,
-    ScrollingMessageState, SequenceFacts, ShownWrites, SliderState, StatusBarState, TooltipAnchor,
-    TooltipState, Viewport, ANIM_SHUFFLE_LEFT, ANIM_SHUFFLE_RIGHT, ANIM_STAND, MINIMAP_ARROW_SCALE,
+    ModelMotionFacts, ModelPlayHead, ModelState, PaneArm, PaneCopy, PaneHold, PaneItem, PaneKit,
+    PaneRest, PaneZoom, RegionKind, ScrollFrameState, ScrollingMessageState, SequenceFacts,
+    ShownWrites, SliderState, StatusBarState, TooltipAnchor, TooltipState, Viewport,
+    ANIM_SHUFFLE_LEFT, ANIM_SHUFFLE_RIGHT, ANIM_STAND, MINIMAP_ARROW_SCALE,
     MINIMAP_DEFAULT_ARROW_MODEL, MINIMAP_DEFAULT_MASK, MINIMAP_DEFAULT_PLAYER_MODEL,
     MINIMAP_DEFAULT_ZOOM, MINIMAP_DISC, MINIMAP_ENGINE_CHILDREN, MINIMAP_GROUP_ARROWS,
     MINIMAP_INDOOR_RADII, MINIMAP_RIM_ARROWS, MINIMAP_ZOOM_CHUNKS, MINIMAP_ZOOM_LEVELS,
@@ -275,6 +278,24 @@ pub struct Frame {
     created: u64,
     pub kind_state: KindState,
     next_decl: u32,
+    /// A ClassicAPI client's `useParentLevel` (`frame/UseParentLevel.cpp`, 4.3.4's frame flag
+    /// `0x100000`): while set, every level the frame is given is its parent's
+    /// ([`WidgetArena::set_frame_level`]).
+    #[cfg(feature = "pfui")]
+    pub use_parent_level: bool,
+    /// A ClassicAPI client's `SetClipsChildren` (`frame/ClipChildren.cpp`): the frame's regions
+    /// and every frame under it draw and take the mouse only inside its hit rect.
+    #[cfg(feature = "pfui")]
+    pub clips_children: bool,
+    /// A ClassicAPI client's `SetPropagateKeyboardInput` (`frame/KeyboardPropagation.cpp`): the
+    /// frame's key-down and char scripts run and the key walk goes on below it.
+    #[cfg(feature = "pfui")]
+    pub propagates_keys: bool,
+    /// A ClassicAPI client's `SetAlphaGradient` (`frame/AlphaGradient.cpp`): how far what the
+    /// frame draws fades in from its left, top, right and bottom edges, in its own units; drawn
+    /// while it clips its children or is a scroll child.
+    #[cfg(feature = "pfui")]
+    pub alpha_fade: Option<[f32; 4]>,
 }
 
 impl Frame {
@@ -703,6 +724,14 @@ impl WidgetArena {
             wow_id: 0,
             insertion_seq,
             created,
+            #[cfg(feature = "pfui")]
+            use_parent_level: false,
+            #[cfg(feature = "pfui")]
+            clips_children: false,
+            #[cfg(feature = "pfui")]
+            propagates_keys: false,
+            #[cfg(feature = "pfui")]
+            alpha_fade: None,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,

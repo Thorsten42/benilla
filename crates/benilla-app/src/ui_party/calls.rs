@@ -177,6 +177,22 @@ impl PartyCalls<'_, '_> {
                     }
                 }
             }
+            #[cfg(feature = "pfui")]
+            PartyRequest::MarkLocally { guid, index } => {
+                let icon = match index.checked_sub(1) {
+                    Some(icon) => Some((icon, guid)),
+                    None => self
+                        .group
+                        .raid_target_index(guid)
+                        .checked_sub(1)
+                        .map(|held| (held, 0)),
+                };
+                if let Some((icon, guid)) = icon {
+                    self.edits
+                        .sandbox
+                        .push(SandboxEcho::RaidTarget { icon, guid });
+                }
+            }
             // The stored method and looter with the new threshold (`0x4e95aa`-`0x4e95b8`).
             PartyRequest::LootThreshold(threshold) => send(ClientCommand::LootMethod {
                 method: u32::from(self.group.loot_stored.method),
@@ -247,6 +263,10 @@ impl PartyCalls<'_, '_> {
                 send(ClientCommand::ReadyCheckAnswer { status });
             }
             PartyRequest::RequestRaidInfo => send(ClientCommand::RequestRaidInfo),
+            // Cargo may unify the UI extension into a client that did not enable its plugin.
+            #[cfg(not(feature = "pfui"))]
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
     }
 }

@@ -335,6 +335,8 @@ pub(crate) mod schedule_tests {
             start: crate::client_state::ClientState::Login,
         });
         more(&mut app);
+        #[cfg(feature = "pfui")]
+        app.add_plugins(crate::pfui::PfuiPlugin);
         app.finish();
         app.world_mut()
             .resource_mut::<crate::cvars::Cvars>()
@@ -922,7 +924,13 @@ pub(crate) mod schedule_tests {
     /// particle `EffectQuads` are most of it. Each material adds two, the names' the last: Bevy's
     /// respecialization check reads the `Mesh3d` that `sync_straddle_twins` and `sync_zfill_twins`
     /// write, on twins of their own that carry the world model's material.
+    #[cfg(not(feature = "pfui"))]
     const POST_UPDATE_CEILING: usize = 371;
+    /// The pfUI build's: ClassicAPI's soft circles (`pfui::soft_target::circle::push_circles`)
+    /// add twelve, a push into the effect stream after its clear, as the target's ring and every
+    /// other effect writer push, each its own quads, and an image the first push adds.
+    #[cfg(feature = "pfui")]
+    const POST_UPDATE_CEILING: usize = 384;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
@@ -979,7 +987,32 @@ pub(crate) mod schedule_tests {
     /// Raising the ceiling is a claim that a new undeclared order is acceptable: make it with the
     /// reason read off the dump, or declare the order (`.after`, a set, a `chain`). A resource
     /// that commutes by construction belongs in [`Classes`].
+    #[cfg(not(feature = "pfui"))]
     const UPDATE_ACTIONABLE_CEILING: usize = 1_467;
+    // The optional feeds order stock producers before their consumers, so the pfUI build has its
+    // own ratchet. The stage seat reads the scene rig; the rig writers it pairs with hold others.
+    // ClassicAPI's model scenes (`portrait::panes::scenes`) add eight: `sync_scenes` meets the
+    // world systems the character panes' and the file tiles' syncs meet (the material, mesh and
+    // model-form stores, the rig palettes, the markers' booth layers), each on entities of its
+    // own, and `compose_scenes` the pipeline warm's append to the same quad list, which keeps its
+    // own entries. Its actors' highlight adds six more: the `MeshTag` writers (aura alpha, the
+    // self fade, the ground shade, the sky's, the booths' material alpha), all on world entities
+    // but the last, which writes only the alpha field of a tag whose flag bit the scene keeps.
+    // Its dressed actors' bake (`build_scene_outfits`, chained after the dressing room's) adds
+    // seven: the material and art-scope stores, the sky's and the markers' builds, which the
+    // dressing room's own bake meets the same way, on the bake's own parts. Its riders' seats
+    // add seven: `sync_scenes` takes the anchor for a parent's attachment bone out of the actor's
+    // `RigPose`, which the world's rig readers and writers (combat text, nameplates, raid marks,
+    // quest markers, the parked-rig reaper) meet on world units' rigs only. The actors' names
+    // add three: `sync_scene_marks` lays its name out in the glyph atlas the world's names, the
+    // combat text and the text engine's init also lay glyphs into; a layout only adds glyphs.
+    // The soft targets' circles and icons add fifty-six: the circles read the units' poses, the
+    // selection and the reputations their colour comes from where the target's ring reads them,
+    // after the frame's targeting, so a mover's pose or a script's select that lands later is
+    // drawn next frame, as the ring's is; the icons read the poses, rigs, the world camera and the
+    // name layout where the nameplates do, after the plates are seated.
+    #[cfg(feature = "pfui")]
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_562;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
@@ -1332,6 +1365,12 @@ pub(crate) mod schedule_tests {
     /// [`crate::ui_script::UiFeed`], keyed by a suffix of the system's full name, with the
     /// reason.
     const OUTSIDE_THE_FEED_PHASE: &[(&str, &str)] = &[
+        #[cfg(feature = "pfui")]
+        (
+            "::pfui::raise_held_events",
+            "in the lanes' set after their drain: the pfUI feeds' raises made with the VM \
+             alone, run with the host lent after the frame's stock events and ahead of the tick",
+        ),
         (
             "::ui_chat::frames::tee_shown_lines",
             "in the lanes' set after their drain (`lanes::UiLanes`, after `UiFeed` and before the \
@@ -1753,6 +1792,12 @@ pub(crate) mod schedule_tests {
          "no system: a leg the arrival lane's firing runs, inside the drain, which runs only with the interface up"),
         ("ui_world_enter.rs", "fire_signal", Because::Deliberate,
          "no system: the arrival lane's firing runs it for each of the arrival's signals, inside the drain, which runs only with the interface up"),
+        #[cfg(feature = "pfui")]
+        ("pfui/combat_file/movement.rs", "write_movement", Because::Deliberate,
+         "the movement file's writer, in `Last`: its one take is the packet bodies the net thread kept, which it keeps only while the movement file is open, and the file opens only with a combat log file open, which needs the in-game interface"),
+        #[cfg(feature = "pfui")]
+        ("pfui/combat_file.rs", "write_log", Because::Deliberate,
+         "the Classic combat log file's writer, in `Last`: its one take is the raid boss emotes queued since the last frame, which ClassicAPI writes only while a combat log file is open (`File::Session()`) and drops otherwise; a file opens only once `LoggingCombat` is on, which needs the in-game interface, so an emote taken before the interface is up has no file to reach in the DLL either"),
     ];
 
     /// `ui_chat/feed.rs` → `ui_chat::feed`; `target/mod.rs` → `target`; `lib.rs` → ``.

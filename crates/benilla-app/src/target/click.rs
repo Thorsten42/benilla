@@ -60,6 +60,22 @@ impl PlateLeg<'_, '_> {
         self.units.contains(entity).then_some(entity)
     }
 
+    /// Whether `entity` is a GameObject, which a ClassicAPI client's `InteractUnit` reaches
+    /// through this leg too: it is never selected (its `IsSelectable` answers 0), only used.
+    pub(crate) fn is_game_object(&self, entity: Entity) -> bool {
+        self.units.get(entity).ok().flatten().is_some_and(|s| {
+            s.0.object_type() == Some(benilla_protocol::messages::ObjectType::GameObject)
+        })
+    }
+
+    /// Whether `entity` is a corpse, which `InteractUnit` reaches too: never selected
+    /// (`CGCorpse_C` fills the interact slot, `0x5d6bf0`), only looted or reclaimed.
+    pub(crate) fn is_corpse(&self, entity: Entity) -> bool {
+        self.units.get(entity).ok().flatten().is_some_and(|s| {
+            s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Corpse)
+        })
+    }
+
     /// The greeting the left button's leg plays for a unit ahead of its select (`0x4927ff` →
     /// `0x60c270`), the cursor up or not and charmed or not.
     pub(crate) fn greet(&mut self, entity: Entity) {
@@ -99,16 +115,27 @@ impl PlateLeg<'_, '_> {
 pub(crate) struct PlatePick<'w, 's> {
     press: Res<'w, PressPick>,
     inputs: cursor_mode::CursorInputs<'w, 's>,
+    stores: Query<'w, 's, &'static ObjectStore>,
 }
 
 impl PlatePick<'_, '_> {
-    /// The pick of the unit `entity`, `guid`.
+    /// The pick of the unit `entity`, `guid`; a GameObject (a ClassicAPI client's `InteractUnit`)
+    /// is the object pick, so the dispatcher takes its GameObject leg, and a corpse the corpse
+    /// slot.
     pub(crate) fn of(&self, entity: Entity, guid: u64, scripted: bool) -> PressPick {
         if !scripted && self.press.hovered.target == Some(entity) {
             return *self.press;
         }
         let mut pick = PressPick::default();
-        (pick.hovered.target, pick.hovered.guid) = (Some(entity), Some(guid));
+        use benilla_protocol::messages::ObjectType;
+        let kind = self.stores.get(entity).ok().and_then(|s| s.0.object_type());
+        if kind == Some(ObjectType::GameObject) {
+            (pick.object.target, pick.object.guid) = (Some(entity), Some(guid));
+        } else if kind == Some(ObjectType::Corpse) {
+            (pick.hovered.corpse, pick.hovered.corpse_guid) = (Some(entity), Some(guid));
+        } else {
+            (pick.hovered.target, pick.hovered.guid) = (Some(entity), Some(guid));
+        }
         (pick.cursor, pick.attack_fork) =
             cursor_mode::classify(&self.inputs, &pick.hovered, &pick.object);
         pick
@@ -746,6 +773,17 @@ impl Dispatch<'_, '_> {
         walked
     }
 
+    /// ClassicAPI's step ahead of an object's use (`spell/AutoPrepare.cpp`, `PrepareObjectUse`,
+    /// 4.3.4's `TypeBase::Use`): under `autoDismount` dismount unless the object is usable
+    /// mounted (the mailbox), then under `autoUnshift` leave a form that cannot interact
+    /// (`form_barred`, 1.12's form test). Nothing in a plain build.
+    fn prepare_object_use(&self, go_type: i32, form_barred: bool) {
+        if go_type != cursor_mode::GO_TYPE_MAILBOX {
+            self.seam.dismounts();
+        }
+        self.seam.unshifts_for_interaction(form_barred, true);
+    }
+
     /// `0x5f86b0`, `OnUse` past its highlightable gate: `usable`'s player arms, its type's use
     /// handler, then its lock. A usable object out of `in_reach` goes to
     /// [`Self::walk_to_object`].
@@ -772,6 +810,13 @@ impl Dispatch<'_, '_> {
                 anim,
                 template: tmpl,
                 has_lock_row,
+                auto: cursor_mode::go_auto_pass(&self.go_inputs, me),
+            })
+        });
+        // The form test the use's send leaves a form for ([`Self::prepare_object_use`]).
+        let form_barred = self_store.is_some_and(|me| {
+            forms.is_some_and(|forms| {
+                crate::ui_session::form_bars_interaction(forms, me.0.unit_shapeshift_form())
             })
         });
         if let Some(refusal) = refusal {
@@ -805,6 +850,7 @@ impl Dispatch<'_, '_> {
         // `CMSG_GAMEOBJ_USE`, and `MAIL_SHOW` → `CheckInbox` asks for the list.
         if go_type == cursor_mode::GO_TYPE_MAILBOX {
             if in_reach {
+                self.prepare_object_use(go_type, form_barred);
                 debug!("right-click mailbox: open mail window {guid:#x}");
                 if let Some(mail) = self.feedback.mail.as_deref_mut() {
                     mail.use_mailbox(guid);
@@ -819,10 +865,13 @@ impl Dispatch<'_, '_> {
         if go_type == cursor_mode::GO_TYPE_TEXT {
             if !in_reach {
                 self.walk_to_object(entity, guid, go_type, walk);
-            } else if self.feedback.item_text.read_pages(guid) {
-                debug!("right-click text gameobject: re-click closes {guid:#x}");
             } else {
-                debug!("right-click text gameobject: read {guid:#x}");
+                self.prepare_object_use(go_type, form_barred);
+                if self.feedback.item_text.read_pages(guid) {
+                    debug!("right-click text gameobject: re-click closes {guid:#x}");
+                } else {
+                    debug!("right-click text gameobject: read {guid:#x}");
+                }
             }
             return;
         }
@@ -872,6 +921,7 @@ impl Dispatch<'_, '_> {
                         &format!("SEND CMSG_GAMEOBJ_USE guid={guid:#x}"),
                     );
                 }
+                self.prepare_object_use(go_type, form_barred);
                 let _ = self.seam.net.0.send(ClientCommand::GameObjUse { guid });
             }
             // Both opener arms queue for the one cast path, as the reference reaches `TryCast
@@ -955,6 +1005,8 @@ impl Dispatch<'_, '_> {
             return;
         }
         debug!("right-click loot: {guid:#x}");
+        // `LootUnit`'s dismount ahead of `CMSG_LOOT` under `autoDismount`.
+        self.seam.dismounts();
         let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
         // Predicted at the send, as the reference's sender (`0x5df253`) arms `[player+0x1d28]` and
         // kneels before any reply; the anim driver reads the latch.
@@ -1044,7 +1096,8 @@ impl Dispatch<'_, '_> {
     /// Unavailable Quest Givers trigger (`0x5f0268`-`0x5f0278`), whose listeners a caller runs
     /// before [`Self::talk_ladder`]. Whether the ladder goes on.
     fn talk_head(&mut self, entity: Entity, guid: u64, walk: bool) -> bool {
-        if self.shapeshifted_from_npcs() {
+        let barred = self.shapeshifted_from_npcs();
+        if self.seam.talk_refused_by_form(barred) {
             debug!("right-click interact: {guid:#x} — refused, shapeshifted");
             self.feedback.errors.push(crate::ui_action::UiError::key(
                 "ERR_CANT_INTERACT_SHAPESHIFTED",
@@ -1207,6 +1260,25 @@ impl ClickDispatch<'_, '_> {
     /// Whether the router returns for a charmed player (`0x481f98`).
     pub(crate) fn charmed(&self) -> bool {
         self.dispatch.seam.player_is_charmed()
+    }
+
+    /// Whether Nampower's guards drop the right-click on the press pick
+    /// ([`crate::pfui::switches::LayerSwitches::drops_right_click`]).
+    #[cfg(feature = "nampower")]
+    pub(crate) fn right_click_dropped(&self) -> bool {
+        self.press
+            .hovered
+            .target
+            .zip(self.press.hovered.guid)
+            .is_some_and(|(entity, guid)| self.right_click_dropped_on(entity, guid))
+    }
+
+    /// [`Self::right_click_dropped`] for a nameplate's unit.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn right_click_dropped_on(&self, entity: Entity, guid: u64) -> bool {
+        self.dispatch
+            .seam
+            .drops_right_click(self.selection.guid, entity, guid)
     }
 
     /// The INTERACT leg's select (`0x492870`), whose `SetSelection` the call signals in place,
@@ -1429,6 +1501,7 @@ fn interact_legs(
             if dispatch
                 .self_store()
                 .is_some_and(|s| s.0.unit_stand_state() != 0)
+                && !dispatch.seam.stands_for_loot()
             {
                 debug!("right-click corpse loot: refused, not standing ({guid:#x})");
                 dispatch
@@ -1473,8 +1546,10 @@ fn interact_legs(
     // Pickup(8) a live vendor shares. A rider skips the loot leg for the skin leg (`0x60bf98`),
     // silently. Step 0 of [`DeadUnitLeg`] is hoisted for the trace.
     let dead_fork = target.is_some_and(|s| s.0.unit_is_dead() && !s.0.unit_dynflag_dead());
+    // ClassicAPI's `autoDismount` (`spell/AutoPrepare.cpp`): the mount read passes, and the loot
+    // send dismounts ([`Dispatch::loot_unit`]).
     let leg = dead_unit_leg(
-        self_mounted,
+        self_mounted && !dispatch.seam.auto_dismounts(),
         dead_fork,
         target.is_some_and(|s| s.0.unit_lootable()),
         target.is_some_and(|s| s.0.unit_flags() & cursor_mode::UNIT_FLAG_SKINNABLE != 0),
@@ -1506,9 +1581,13 @@ fn interact_legs(
         UnitBranch::Attack => {
             // `0x60c22b`, past the dead and mounted gates (`0x60c1a1`, `0x60c1bc`) and before
             // StartAttack, so a refused swing still walks.
-            let refused = dispatch
-                .self_store()
-                .is_some_and(|s| s.0.is_dead_or_ghost() || s.0.unit_mount_display_id() > 0);
+            // ClassicAPI's `autoDismount` passes the mount (`spell/AutoPrepare.cpp`); the start
+            // dismounts in reach ([`crate::creature_anim::AttackSeam::prepares_attack`]).
+            let auto_dismount = dispatch.seam.auto_dismounts();
+            let refused = dispatch.self_store().is_some_and(|s| {
+                s.0.is_dead_or_ghost() || (s.0.unit_mount_display_id() > 0 && !auto_dismount)
+            });
+            let mut walking = false;
             match dispatch.melee_approach(entity).filter(|_| !refused) {
                 Some(MeleeApproach::Face(at)) => {
                     dispatch.auto.face(at, &mut dispatch.seam.stand);
@@ -1518,6 +1597,7 @@ fn interact_legs(
                         .auto
                         .walk_into_melee(at, stop, &mut dispatch.seam.stand);
                     dispatch.feedback.walked(started);
+                    walking = started.is_ok();
                 }
                 None => {}
             }
@@ -1532,6 +1612,15 @@ fn interact_legs(
                 // `0x60c257` → `0x60c270`), whose own gate stops it for a dead player
                 // (`0x60c31d`); no swing, nothing said.
                 dispatch.greet(entity);
+            } else if !dispatch.seam.prepares_attack(guid) {
+                // Out of reach mounted: no attack, and "Out of range" unless click-to-move walks
+                // there (4.3.4's `silent`).
+                if !walking {
+                    dispatch
+                        .feedback
+                        .errors
+                        .push(crate::ui_action::UiError::key("ERR_OUT_OF_RANGE"));
+                }
             } else if dispatch
                 .seam
                 .start_head(crate::creature_anim::StartTarget::Attackable)
@@ -1546,6 +1635,7 @@ fn interact_legs(
             if dispatch
                 .self_store()
                 .is_some_and(|s| s.0.unit_stand_state() != 0)
+                && !dispatch.seam.stands_for_loot()
             {
                 debug!("right-click loot: refused, not standing ({guid:#x})");
                 dispatch

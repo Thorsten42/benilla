@@ -16,7 +16,67 @@ pub struct Element {
     /// The node's own direct text (the reference node's body text at `+0xc`): a handler or
     /// `<Script>` body.
     pub body: String,
+    /// Where the element opens, for ClassicAPI's `GetSourceLocation`.
+    #[cfg(feature = "pfui")]
+    pub source: Source,
 }
+
+/// An element's opening-tag line and, once a load knows it, its document's install path. Two
+/// elements compare equal whatever their sources.
+#[cfg(feature = "pfui")]
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    pub file: Option<std::sync::Arc<str>>,
+    pub line: u32,
+}
+
+#[cfg(feature = "pfui")]
+impl PartialEq for Source {
+    fn eq(&self, _: &Source) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl Eq for Source {}
+
+#[cfg(feature = "pfui")]
+impl Element {
+    /// Name this element's and its descendants' document, where none is named yet.
+    pub fn stamp_file(&mut self, file: &std::sync::Arc<str>) {
+        if self.source.file.is_none() {
+            self.source.file = Some(file.clone());
+        }
+        for child in &mut self.children {
+            child.stamp_file(file);
+        }
+    }
+
+    /// `"file:line"`, the file `fallback` when the element names none.
+    pub fn location(&self, fallback: &str) -> Option<String> {
+        if self.source.line == 0 {
+            return None;
+        }
+        let file = self.source.file.as_deref().unwrap_or(fallback);
+        (!file.is_empty()).then(|| format!("{file}:{}", self.source.line))
+    }
+}
+
+/// The byte offsets at which the parsed text's lines start, for the elements' lines.
+#[cfg(feature = "pfui")]
+type Lines = Vec<usize>;
+#[cfg(not(feature = "pfui"))]
+type Lines = ();
+
+#[cfg(feature = "pfui")]
+fn line_starts(text: &str) -> Lines {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
+}
+
+#[cfg(not(feature = "pfui"))]
+fn line_starts(_: &str) -> Lines {}
 
 impl Element {
     /// Case-insensitive attribute lookup.
@@ -56,6 +116,22 @@ impl Element {
 
     pub fn attrs(&self) -> &[(String, String)] {
         &self.attrs
+    }
+
+    /// This node as an instance of the intrinsic template `intrinsic` of type `base`: the
+    /// intrinsic first in its `inherits`, then its own.
+    #[cfg(feature = "pfui")]
+    pub fn as_intrinsic(&self, base: &str, intrinsic: &str) -> Element {
+        let mut node = self.clone();
+        node.tag = base.to_string();
+        let inherits = match self.attr("inherits").filter(|i| !i.trim().is_empty()) {
+            Some(own) => format!("{intrinsic}, {own}"),
+            None => intrinsic.to_string(),
+        };
+        node.attrs
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("inherits"));
+        node.attrs.push(("inherits".to_string(), inherits));
+        node
     }
 }
 
@@ -173,6 +249,20 @@ impl Templates {
         }
     }
 
+    /// Every template's name as its element writes it and its tag, sorted by the folded name
+    /// (ClassicAPI's `C_XMLUtil.GetTemplates`, which walks the hash table in its own order).
+    #[cfg(feature = "pfui")]
+    pub fn list(&self) -> Vec<(String, String)> {
+        let mut keys: Vec<&String> = self.entries.keys().collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|k| {
+                let el = &self.entries[k].element;
+                (el.attr("name").unwrap_or(k).to_string(), el.tag.clone())
+            })
+            .collect()
+    }
+
     /// The template registered under `name`, case-folded (`0x6ee6f0`).
     pub fn get(&self, name: &str) -> Option<&Element> {
         self.entries
@@ -222,6 +312,53 @@ impl Templates {
         out
     }
 
+    /// A ClassicAPI list, `inherits="A, B"`: each name's own levels in the list's order, for the
+    /// extension's VM; `None` for an `inherits` that is no list.
+    #[cfg(feature = "pfui")]
+    pub fn list_inherited_levels(
+        &self,
+        element: &Element,
+        is_font: impl Fn(&str) -> bool,
+    ) -> Option<Vec<std::rc::Rc<Element>>> {
+        let list = element.attr("inherits").filter(|i| i.contains(','))?;
+        let mut out = Vec::new();
+        self.list_levels(list, &is_font, &mut Vec::new(), &mut out);
+        Some(out)
+    }
+
+    /// The levels of each name of an `inherits` list, the most distant first, a cycle stopping
+    /// at the repeated name.
+    #[cfg(feature = "pfui")]
+    fn list_levels(
+        &self,
+        list: &str,
+        is_font: &impl Fn(&str) -> bool,
+        active: &mut Vec<String>,
+        out: &mut Vec<std::rc::Rc<Element>>,
+    ) {
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let key = name.to_ascii_lowercase();
+            if is_font(name) || active.contains(&key) {
+                continue;
+            }
+            let Some(t) = self.entries.get(&key) else {
+                continue;
+            };
+            active.push(key);
+            if let Some(parent) = t.element.attr("inherits").filter(|i| !i.is_empty()) {
+                self.list_levels(parent, is_font, active, out);
+            }
+            // A level two names share loads once, where it first appears.
+            if !out
+                .iter()
+                .any(|level| std::rc::Rc::ptr_eq(level, &t.element))
+            {
+                out.push(t.element.clone());
+            }
+            active.pop();
+        }
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(&name.to_ascii_lowercase())
     }
@@ -268,11 +405,14 @@ pub fn parse(text: &str) -> Result<ParsedDocument, Error> {
     // `roxmltree` rejects the whole document. Bind the prefix the error names and re-read; the
     // bytes are otherwise untouched, and `element_from_node` drops prefixed attributes.
     let repaired;
-    let doc = match roxmltree::Document::parse(text) {
-        Ok(doc) => doc,
+    let (doc, lines) = match roxmltree::Document::parse(text) {
+        Ok(doc) => (doc, line_starts(text)),
         Err(roxmltree::Error::UnknownNamespace(..)) => {
             repaired = bind_undeclared_prefixes(text);
-            roxmltree::Document::parse(&repaired).map_err(Error::Xml)?
+            (
+                roxmltree::Document::parse(&repaired).map_err(Error::Xml)?,
+                line_starts(&repaired),
+            )
         }
         Err(e) => return Err(Error::Xml(e)),
     };
@@ -312,10 +452,16 @@ pub fn parse(text: &str) -> Result<ParsedDocument, Error> {
             }
         } else if tag.eq_ignore_ascii_case("Font") {
             // An unnamed one is kept: the loader reports it where the reference does.
-            items.push(TopLevel::Font(element_from_node(child)));
+            items.push(TopLevel::Font(element_from_node(child, &lines)));
         } else {
-            let el = element_from_node(child);
-            if el.attr_is_true("virtual") {
+            let el = element_from_node(child, &lines);
+            // A ClassicAPI intrinsic (`<Frame name="EventFrame" intrinsic="true">`) is a template
+            // too, under a name that is also a frame type.
+            #[cfg(feature = "pfui")]
+            let template = el.attr_is_true("virtual") || el.attr_is_true("intrinsic");
+            #[cfg(not(feature = "pfui"))]
+            let template = el.attr_is_true("virtual");
+            if template {
                 // An unnamed one is kept: the loader reports it where the reference does.
                 items.push(TopLevel::Template(el));
             } else {
@@ -422,7 +568,15 @@ fn direct_text(node: roxmltree::Node) -> String {
         .collect()
 }
 
-fn element_from_node(node: roxmltree::Node) -> Element {
+#[cfg_attr(
+    not(feature = "pfui"),
+    allow(
+        clippy::let_unit_value,
+        unused_variables,
+        clippy::only_used_in_recursion
+    )
+)]
+fn element_from_node(node: roxmltree::Node, lines: &Lines) -> Element {
     Element {
         tag: node.tag_name().name().to_string(),
         attrs: node
@@ -436,9 +590,14 @@ fn element_from_node(node: roxmltree::Node) -> Element {
         children: node
             .children()
             .filter(|n| n.is_element())
-            .map(element_from_node)
+            .map(|n| element_from_node(n, lines))
             .collect(),
         body: direct_text(node),
+        #[cfg(feature = "pfui")]
+        source: Source {
+            file: None,
+            line: u32::try_from(lines.partition_point(|&at| at <= node.range().start)).unwrap_or(0),
+        },
     }
 }
 
@@ -451,6 +610,8 @@ pub fn inherits_node(tag: &str, inherits: &str) -> Element {
         attrs: vec![("inherits".to_string(), inherits.to_string())],
         children: Vec::new(),
         body: String::new(),
+        #[cfg(feature = "pfui")]
+        source: Source::default(),
     }
 }
 

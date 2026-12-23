@@ -42,6 +42,10 @@ pub(crate) struct EmoteDoer<'w, 's> {
     guids: Res<'w, crate::net::GuidIndex>,
     players: crate::target::PlayerLookup<'w, 's>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    /// The soft-target feed's picks: under the pfUI extension an emote with no name given takes
+    /// `AnyTarget` where 1.12 takes the selection (ClassicAPI's `target/AnyTargetFallback.cpp`).
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 /// The stow, the posture, the play and their order stamp.
@@ -214,9 +218,22 @@ impl EmoteDoer<'_, '_> {
         self.out.stand.finish();
         let fallback = crate::ui_party::GroupState::default();
         let group = self.group.as_deref().unwrap_or(&fallback);
+        #[cfg(feature = "pfui")]
+        let any = self
+            .soft
+            .as_deref()
+            .and_then(|soft| soft.any_target(self.selection.guid))
+            .map(|guid| crate::target::Selection {
+                guid: Some(guid),
+                ..Default::default()
+            });
+        #[cfg(feature = "pfui")]
+        let selection = any.as_ref().unwrap_or(&*self.selection);
+        #[cfg(not(feature = "pfui"))]
+        let selection = &*self.selection;
         let target = emote_target(
             arg.as_deref(),
-            &self.selection,
+            selection,
             |name| self.players.find(&self.names, group, &self.guids, name),
             self.self_guid.as_deref().and_then(|g| g.0),
         );

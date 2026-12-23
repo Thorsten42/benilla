@@ -94,6 +94,8 @@ pub(super) fn dynamics_input(
         nearclip,
         // Last frame's cached surface, the reference's own lag.
         surface_y: player.liquid_surface,
+        #[cfg(feature = "pfui")]
+        action_cam: Default::default(),
         smooth_style: follow.style,
         tracking_style: follow.tracking_style,
         subject: camera_dynamics::SubjectState {
@@ -261,6 +263,8 @@ pub(super) fn control(
         // Whether the live view is customised, the auto-return's view gate (`0x50fc30`), and the
         // views a scope's start and end select.
         Option<ResMut<camera_view::CameraViews>>,
+        // The ClassicAPI layer's ActionCam settings and head point.
+        camera_dynamics::ActionCamFeed<'_>,
     ),
     mut net: (
         Res<NetCommands>,
@@ -392,7 +396,8 @@ pub(super) fn control(
     } = input::look_input(binds, &player, &world_q.6);
 
     // The word as `0x50fee0` read it in the frame's input, with the facing the input found.
-    let dynamics = dynamics_input(
+    #[allow(unused_mut)]
+    let mut dynamics = dynamics_input(
         &pointer.4,
         pointer.5.nearclip,
         &pointer.3,
@@ -405,6 +410,21 @@ pub(super) fn control(
         scoped.active(),
         sample.facing,
     );
+    #[cfg(feature = "pfui")]
+    {
+        let store = body
+            .single()
+            .ok()
+            .and_then(|(_, _, _, _, _, store, ..)| store);
+        dynamics.action_cam = crate::pfui::action_cam::Frame::of(
+            pointer.7.as_deref(),
+            store.and_then(|s| s.0.object_scale_x()),
+            player.vel_y,
+            player.launch_vz,
+            player.move_flags,
+            player.server_riding,
+        );
+    }
     let BodyGates {
         stunned,
         stand_state,

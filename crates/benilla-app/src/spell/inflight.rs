@@ -50,6 +50,11 @@ pub(crate) struct PendingCast {
     record_send: Option<super::cast_send::CastSend>,
     /// How many fills the record has had ([`Self::fills`]).
     fills: u32,
+    /// How many pushes have put a spell into the slot ([`Self::pushes`]).
+    pushes: u32,
+    /// How many item uses have gone out ([`Self::item_sends`]).
+    #[cfg(feature = "pfui")]
+    item_sends: u32,
 }
 
 struct PendingCastState {
@@ -80,7 +85,31 @@ impl PendingCast {
         if item_flags.is_some_and(|flags| flags & ITEM_FLAG_PLAYERCAST == 0) {
             return;
         }
+        if self.current() != Some(spell_id) {
+            self.pushes = self.pushes.wrapping_add(1);
+        }
         self.slot = Some(PendingCastState { spell_id, item });
+    }
+
+    /// How many pushes have put a new spell into the slot: ClassicAPI stamps the player's cast at
+    /// each (`CastStartSet_h` on `0x6e4ad0`), and a push of the spell already there changes
+    /// nothing.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn pushes(&self) -> u32 {
+        self.pushes
+    }
+
+    /// How many item uses have gone out: most never enter the slot, so nothing else tells the
+    /// extension's queue that one did.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn item_sends(&self) -> u32 {
+        self.item_sends
+    }
+
+    /// An item's use has gone out.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn item_sent(&mut self) {
+        self.item_sends = self.item_sends.wrapping_add(1);
     }
 
     /// [`Self::push_cast`] with no item object. `_sent` is the press time its callers stamp,
@@ -245,7 +274,7 @@ impl QueuedMeleeSpell {
     }
 
     /// The strike the save holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pfui"))]
     pub(crate) fn saved(&self) -> Option<u32> {
         self.save
     }
@@ -374,6 +403,23 @@ pub(crate) struct CastState<'w, 's> {
 type SelfCastFacts = (Entity, Option<&'static crate::net::ObjectStore>);
 
 impl CastState<'_, '_> {
+    /// ClassicAPI's `IsCurrentSpell` triple: the in-flight slot, the strike a cast pushed aside
+    /// (the save) and the player's `UNIT_CHANNEL_SPELL`; 0 for an empty one.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn current_spells(&self) -> [u32; 3] {
+        let channel = self
+            .me
+            .iter()
+            .next()
+            .and_then(|(_, store)| store)
+            .map_or(0, |store| store.0.unit_channel_spell());
+        [
+            self.view().slot.unwrap_or(0),
+            self.queued_melee.saved().unwrap_or(0),
+            channel,
+        ]
+    }
+
     /// The view as it stands now.
     pub(crate) fn view(&self) -> CastView {
         let me = self.me.iter().next();

@@ -14,7 +14,7 @@ use super::{decode_id, draw_layer_from_str, frame_handle_of, publish_global};
 
 /// Append `h` to `event`'s listener list unless it is there (`0x7021a8` → `0x702264`): the walk
 /// (`0x703e50`) follows registration order, and a re-register keeps its place and never fires twice.
-fn register(model: &mut Model, h: FrameHandle, event: &'static str) {
+fn register(model: &mut Model, h: FrameHandle, event: &str) {
     if !model.event_to_frames.contains_key(event) {
         model.event_to_frames.insert(event.to_string(), Vec::new());
     }
@@ -45,10 +45,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let event = method_string(lua, &this, event, r#"RegisterEvent("event")"#)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             // A name the VM's event table lacks registers nothing and raises nothing (`0x702140`).
-            let Some(event) = model.vm.event_key(&event) else {
+            let key = model.vm.event_key(&event).map(str::to_string);
+            // The extension's own events are not in the 1.12 table.
+            #[cfg(feature = "pfui")]
+            let key = key.or_else(|| crate::script::pfui_host::extension_event(&model, &event));
+            let Some(event) = key else {
                 return Ok(());
             };
-            register(&mut model, h, event);
+            register(&mut model, h, &event);
+            #[cfg(feature = "pfui")]
+            model.pfui_order.registered(&event);
             Ok(())
         })?,
     )?;
@@ -59,7 +65,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let event = method_string(lua, &this, event, r#"UnregisterEvent("event")"#)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             // Matched as `RegisterEvent` matches (`0x702280`).
-            let Some(event) = model.vm.event_key(&event).map(str::to_string) else {
+            let key = model.vm.event_key(&event).map(str::to_string);
+            // The extension's own events are not in the 1.12 table.
+            #[cfg(feature = "pfui")]
+            let key = key.or_else(|| crate::script::pfui_host::extension_event(&model, &event));
+            let Some(event) = key else {
                 return Ok(());
             };
             if let Some(list) = model.event_to_frames.get_mut(&event) {
@@ -167,9 +177,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let name = optional_string(lua, &name);
                 let layer = optional_string(lua, &layer);
                 let wrapper = create_region(lua, &this, RegionKind::Texture, name, layer)?;
-                if let Some(from) = strict_string_arg(&inherits).filter(|s| !s.is_empty()) {
-                    apply_region_inherits(lua, &this, &wrapper, &from, "CreateTexture")?;
+                let template = strict_string_arg(&inherits).filter(|s| !s.is_empty());
+                if let Some(from) = &template {
+                    apply_region_inherits(lua, &this, &wrapper, from, "CreateTexture")?;
                 }
+                #[cfg(feature = "pfui")]
+                crate::script::pfui_host::source_location::script_region(
+                    lua,
+                    &wrapper,
+                    template.as_deref(),
+                );
                 Ok(wrapper)
             },
         )?,
@@ -242,9 +259,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let name = optional_string(lua, &name);
                 let layer = optional_string(lua, &layer);
                 let wrapper = create_region(lua, &this, RegionKind::FontString, name, layer)?;
-                if let Some(from) = strict_string_arg(&inherits).filter(|s| !s.is_empty()) {
-                    apply_region_inherits(lua, &this, &wrapper, &from, "CreateFontString")?;
+                let template = strict_string_arg(&inherits).filter(|s| !s.is_empty());
+                if let Some(from) = &template {
+                    apply_region_inherits(lua, &this, &wrapper, from, "CreateFontString")?;
                 }
+                #[cfg(feature = "pfui")]
+                crate::script::pfui_host::source_location::script_region(
+                    lua,
+                    &wrapper,
+                    template.as_deref(),
+                );
                 Ok(wrapper)
             },
         )?,

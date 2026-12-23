@@ -98,6 +98,8 @@ fn icon_source(
             }
             None => benilla_formats::load_macro_icons(None, data.as_deref()),
         };
+        #[cfg(feature = "pfui")]
+        let icons = question_mark_first(icons);
         info!(
             "ui_macro: {} macro icons in the chooser, listed in {:.0} ms",
             icons.len(),
@@ -105,6 +107,22 @@ fn icon_source(
         );
         icons
     })
+}
+
+/// ClassicAPI's seed (`macro/Icons.cpp`, after 3.3.5's loader): `INV_Misc_QuestionMark` joins the
+/// list, once without case, and stands first, so `#showtooltip`'s icon can be picked.
+#[cfg(feature = "pfui")]
+fn question_mark_first(mut icons: Vec<String>) -> Vec<String> {
+    const QUESTION_MARK: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+    let entry = match icons
+        .iter()
+        .position(|icon| icon.eq_ignore_ascii_case(QUESTION_MARK))
+    {
+        Some(at) => icons.remove(at),
+        None => QUESTION_MARK.to_string(),
+    };
+    icons.insert(0, entry);
+    icons
 }
 
 /// `(realm, character)` off the roster's login pick, keying the per-character files.
@@ -477,6 +495,7 @@ pub(crate) fn bind_for_test(script: &mut UiScript, binds: &[(u32, Bound)]) {
 
 /// The event each macro line is fired as: id `0x188`, whose registry slot `0xbe17b8` is written
 /// once, at `0x51b4ff`, with the string at `0x852470`.
+#[cfg(not(feature = "pfui"))]
 const EXECUTE_CHAT_LINE: &str = "EXECUTE_CHAT_LINE";
 
 /// Run a macro by its id; returns whether anything ran. Like the reference's runner
@@ -492,6 +511,11 @@ pub(crate) fn run_macro(script: &mut UiScript, id: u32) -> bool {
         return false;
     }
     debug!("ui_macro: running macro {id} ({} line(s))", lines.len());
+    // The layer's runner (ClassicAPI's `macro/RunBody.cpp`): `#` lines skipped, `/stopmacro`
+    // honoured, the running macro kept for `GetRunningMacro`.
+    #[cfg(feature = "pfui")]
+    benilla_ui::script::pfui_host::macro_run::run_body(script.lua(), &body, Some(id), None);
+    #[cfg(not(feature = "pfui"))]
     for line in lines {
         script.fire_event(EXECUTE_CHAT_LINE, vec![ScriptValue::Str(line)]);
     }

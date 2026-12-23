@@ -142,10 +142,25 @@ impl Addon {
         files: &[String],
         toc: &mut Status,
     ) -> Vec<String> {
+        #[cfg(feature = "pfui")]
+        let _pfui_scope = match benilla_ui::script::pfui_host::addon_scope(script.lua(), &self.name)
+        {
+            Ok(scope) => scope,
+            Err(error) => return vec![error.to_string()],
+        };
         let mut failures = Vec::new();
         // The `<Include>` / `<Script file=>` provider; `read` is the sandbox.
         let provider = |req: &str| -> Option<Vec<u8>> { self.read(req) };
+        // A ClassicAPI client's per-line conditions and path variables.
+        #[cfg(feature = "pfui")]
+        let locale = crate::pfui::toc::locale(script);
         for file in files {
+            #[cfg(feature = "pfui")]
+            let Some(file) = crate::pfui::toc::file_line(&self.name, file, &locale) else {
+                continue;
+            };
+            #[cfg(feature = "pfui")]
+            let file = &file;
             // Resolved once into the source's path space, for `read` and the loader alike.
             let path = benilla_ui::loader::join_ref(&self.prefix(), file);
             let Some(bytes) = self.read(&path) else {
@@ -454,6 +469,21 @@ fn discover_in(root: &Path) -> Vec<Addon> {
                 return None;
             }
             // A folder with no `<Name>.toc` is not an addon; the reference skips it silently too.
+            // A ClassicAPI client's flavor TOC wins, and makes the folder an addon on its own.
+            #[cfg(feature = "pfui")]
+            let text = {
+                let text =
+                    crate::pfui::toc::manifest(&dir, &name).or_else(|| manifest_in(&dir, &name))?;
+                // ClassicAPI's rewrite of every addon TOC it reads; an `## OnlyBetaAndPTR` addon's
+                // TOC does not exist on a live client, so the folder never registers.
+                let (text, info) = crate::pfui::toc::rebuild(&text, super::client_locale().name());
+                if info.only_beta_and_ptr {
+                    info!("ui_script: {name} is OnlyBetaAndPTR — not registered");
+                    return None;
+                }
+                text
+            };
+            #[cfg(not(feature = "pfui"))]
             let text = manifest_in(&dir, &name)?;
             Some(Addon {
                 name,
@@ -596,8 +626,20 @@ pub(crate) fn info_from_toc(name: &str, toc: &Toc, chain: bool) -> benilla_ui::s
         saved_enabled: true, // re-stamped from `enabled` at registration
         loaded: false,
         // The version gate's dword: the leading integer, 0 when absent (out of date, not unknown).
+        // A ClassicAPI client reads 11200 from anywhere in a list.
+        #[cfg(feature = "pfui")]
+        interface: crate::pfui::toc::interface(toc),
+        #[cfg(not(feature = "pfui"))]
         interface: toc.interface_version(),
         chain,
+        #[cfg(feature = "pfui")]
+        load_gate: crate::pfui::toc::load_gate(toc),
+        #[cfg(not(feature = "pfui"))]
+        load_gate: None,
+        #[cfg(feature = "pfui")]
+        table_access: crate::pfui::toc::table_access(toc),
+        #[cfg(not(feature = "pfui"))]
+        table_access: false,
     }
 }
 
@@ -711,7 +753,7 @@ pub(crate) fn write_enable_state(identity: Option<&(String, String)>, rows: &[(S
 
 /// Write the current character's enable hash at shutdown, the reference's last step (`0x490c88`,
 /// after the saved-variables files), only when a verb changed it this session.
-pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
+pub(crate) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
     if let Some(rows) = script.take_addon_enable_rows() {
         write_enable_state(identity, &rows);
     }
@@ -852,6 +894,26 @@ pub(super) fn load_third_party(
         // Re-armed per addon, so one runaway cannot fail every addon after it; a dependency
         // chain loads under its dependent's arming, as in the harness's survey.
         script.set_instruction_budget(LOAD_INSTRUCTION_BUDGET);
+        // ClassicAPI's `## LoadManagers` (`addons/LoadManagers.cpp`, `LoadPassLoad`): the first
+        // manager that loads takes the addon over, which becomes LoadOnDemand and waits.
+        #[cfg(feature = "pfui")]
+        {
+            let managers = crate::pfui::toc::toc_info(&addon.toc).managers;
+            let managed = managers.iter().any(|manager| {
+                addons
+                    .iter()
+                    .position(|a| a.name.eq_ignore_ascii_case(manager))
+                    .is_some_and(|m| state.load(m))
+            });
+            if managed {
+                script.set_addon_load_on_demand(&addon.name);
+                info!(
+                    "ui_script: {} is managed by a loaded addon — LoadOnDemand",
+                    addon.name
+                );
+                continue;
+            }
+        }
         state.load(i);
         let spent = script.instructions_used();
         if spent > 1_000_000 {
@@ -917,6 +979,13 @@ impl benilla_ui::script::AddonLoad for Walk<'_> {
             &addon.name,
             script.addon_is_secure(&addon.name),
         ));
+        // `## LoadSavedVariablesFirst: 1`: the saved variables before the files.
+        #[cfg(feature = "pfui")]
+        let saved_first = crate::pfui::toc::saved_variables_first(&addon.toc);
+        #[cfg(feature = "pfui")]
+        if saved_first {
+            script.load_addon_saved_variables(&addon.name);
+        }
         self.failures.extend(addon.load(script, &mut toc));
         let mut own = Status::default();
         let toc_path = status::addon_toc_path(&addon.name);
@@ -927,6 +996,10 @@ impl benilla_ui::script::AddonLoad for Walk<'_> {
         // `Bindings.xml` (`0x51f400`), after the files whose functions a binding calls, through
         // the addon's own sandboxed reader; absent is normal.
         let bindings_xml = benilla_ui::loader::join_ref(&addon.prefix(), "Bindings.xml");
+        // A ClassicAPI client's flavor bindings file wins.
+        #[cfg(feature = "pfui")]
+        let bindings_xml = crate::pfui::toc::bindings(&addon.prefix(), |p| addon.read(p).is_some())
+            .unwrap_or(bindings_xml);
         if let Some(bytes) = addon.read(&bindings_xml) {
             match benilla_ui::bindings_xml::parse(&benilla_ui::source::decode(&bytes)) {
                 Ok(bindings) => script.register_addon_bindings(&addon.name, &bindings),
@@ -940,7 +1013,13 @@ impl benilla_ui::script::AddonLoad for Walk<'_> {
         }
         // The saved variables, account then per-character (`0x51f4b5`, `0x51f53b`): after the
         // files set their defaults, before `ADDON_LOADED`.
-        script.load_addon_saved_variables(&addon.name);
+        #[cfg(feature = "pfui")]
+        let load_saved = !saved_first;
+        #[cfg(not(feature = "pfui"))]
+        let load_saved = true;
+        if load_saved {
+            script.load_addon_saved_variables(&addon.name);
+        }
         script.swap_exec_context(outer);
     }
 
@@ -2901,7 +2980,7 @@ mod tests {
         let fresh = ("Realm".to_string(), "Fresh".to_string());
         let mut script = UiScript::new().unwrap();
         let _ = load_third_party(&mut script, Some(&fresh), &[], true);
-        crate::ui_script::shutdown_ui_state(&mut script, Some(&fresh), false);
+        crate::ui_script::shutdown_ui_state(&mut script, Some(&fresh), false, false);
         assert!(
             !enable_state_path(Some(&fresh)).unwrap().exists(),
             "a login and logout with no toggle creates no AddOns file"
@@ -2922,7 +3001,7 @@ mod tests {
             let mut script = UiScript::new().unwrap();
             let _ = load_third_party(&mut script, Some(&id), &[], true);
             script.run(lua).unwrap();
-            crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false);
+            crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false, false);
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 before,
@@ -2956,7 +3035,7 @@ mod tests {
             let _ = load_third_party(&mut script, Some(&id), roster, true);
             let ran = script.eval::<bool>("return SharedRan == true").unwrap();
             script.run(lua).unwrap();
-            crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false);
+            crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false, false);
             ran
         };
         assert!(session("Alice", &roster, ""), "enabled by default");
@@ -3017,7 +3096,7 @@ mod tests {
         script
             .run("KeeperDB.count = 7 KeeperDB.note = 'hi' KeeperChar = 'mine'")
             .unwrap();
-        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false);
+        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false, false);
 
         // ── session two: a fresh VM reads them back ──
         let mut next = UiScript::new().unwrap();
@@ -3070,7 +3149,7 @@ mod tests {
         script
             .run("GramDB = { ['on'] = true, ['n'] = 2, ['s'] = 'a\\\"b', ['t'] = { 1 } } GramChar = 5")
             .unwrap();
-        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false);
+        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false, false);
 
         let account = std::fs::read_to_string(home.join("saved/Gram.lua")).unwrap();
         let body = account.lines().skip(2).collect::<Vec<_>>().join("\n");
@@ -3124,7 +3203,7 @@ mod tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         let _ = load_third_party(&mut script, Some(&id), &[], true);
-        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false);
+        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false, false);
 
         let written = std::fs::read_to_string(home.join("saved/Last.lua")).unwrap();
         assert!(
@@ -3212,7 +3291,7 @@ mod tests {
         script.set_screen_size(1024.0, 768.0);
         let _ = load_third_party(&mut script, Some(&id), &[], true);
         script.run("PerChar = 5").unwrap();
-        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false);
+        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), false, false);
 
         let read = |f: &str| std::fs::read_to_string(saved.join(f)).ok();
         assert_eq!(read("Foo.lua"), None, "a loaded addon declaring nothing");
@@ -3378,6 +3457,45 @@ mod tests {
                 .ok(),
             Some((1, 1)),
             "an addon is flagged loaded from its own files, and from its dependencies' files"
+        );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// ClassicAPI's `C_AddOns.IsAddOnLoaded` (`addons/Info.cpp`): from an addon's own files it is
+    /// loaded or loading, not yet loaded; once its load returned it is both.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn c_addons_is_addon_loaded_reads_loading_inside_the_addons_own_load() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("c-addons-loading");
+        write_addon(
+            &home,
+            "Inner",
+            "## Interface: 11200\nmain.lua\n",
+            &[(
+                "main.lua",
+                "InnerStarted, InnerDone = C_AddOns.IsAddOnLoaded('Inner')",
+            )],
+        );
+        let mut script = UiScript::new().unwrap();
+        benilla_pfui::install(&script).unwrap();
+        let failures = load_third_party(&mut script, None, &[], true);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            script
+                .eval::<(bool, bool)>("return InnerStarted, InnerDone")
+                .ok(),
+            Some((true, false)),
+            "inside its own files the addon is loading"
+        );
+        assert_eq!(
+            script
+                .eval::<(bool, bool)>("return C_AddOns.IsAddOnLoaded('Inner')")
+                .ok(),
+            Some((true, true))
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }

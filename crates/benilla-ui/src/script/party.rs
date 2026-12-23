@@ -175,6 +175,10 @@ pub enum PartyRequest {
     /// `CHAT_MSG_SYSTEM` fired before the verb returns: `DoReadyCheck`'s `READY_CHECK_START`
     /// (`0x4bb2c7`, after the arm at `0x4bb2b6`).
     SystemLine(String),
+    /// Nampower's `SetLocalRaidTargetIndex(unit, index)`: the mark on this client's board alone,
+    /// 0 to clear the unit's.
+    #[cfg(feature = "pfui")]
+    MarkLocally { guid: u64, index: u8 },
 }
 
 impl super::UiScript {

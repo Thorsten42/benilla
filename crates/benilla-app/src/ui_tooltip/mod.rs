@@ -120,6 +120,21 @@ pub(crate) fn drive_mouseover_tooltip(
     // The guild cache, the hovered player's guild leg.
     guild: Res<crate::ui_guild::GuildState>,
 ) {
+    let (hovered, hovered_go) = (*hovered, *hovered_go);
+    let over_window = memo.over_ui.as_deref().is_some_and(|o| o.0) && !hovered.plate;
+    // A unit a frame or a script holds as the mouseover stands in for the pick.
+    #[cfg(feature = "pfui")]
+    let held = vm.peek(|script| {
+        crate::target::pfui::held_mouseover(script?, &hovered, &hovered_go, over_window)
+    });
+    #[cfg(feature = "pfui")]
+    let (hovered, hovered_go, over_window) = match held {
+        Some(guid) => {
+            let (unit, object) = crate::target::pfui::held_hover(guid, tables.entity(guid));
+            (unit, object, false)
+        }
+        None => (hovered, hovered_go, over_window),
+    };
     let (hover_relations, widescreen) = {
         let (relations, widescreen) = vm.own();
         let me = relations.me();
@@ -145,7 +160,6 @@ pub(crate) fn drive_mouseover_tooltip(
         // call that entered it (`0x483ec3`), and only while it holds the hover (`0x4817ae`): a
         // pick taken before that call, or before this frame's walk put a window under the cursor,
         // names nobody. A plate's pick is the plate's own hover (`0x7cb850`).
-        let over_window = memo.over_ui.as_deref().is_some_and(|o| o.0) && !hovered.plate;
         let (hovered, hovered_go) = if script.freelook_now() == Some(true) || over_window {
             let blank = Hovered {
                 distance: f32::MAX,
@@ -157,7 +171,7 @@ pub(crate) fn drive_mouseover_tooltip(
             };
             (blank, go)
         } else {
-            (*hovered, *hovered_go)
+            (hovered, hovered_go)
         };
         let trace = &mut *memo.trace;
         // The publisher's change check (`0x482090`) compares against the VM's last publish.
@@ -220,6 +234,16 @@ pub(crate) fn drive_mouseover_tooltip(
         let go = hovered_go.target.zip(hovered_go.guid).filter(|_| {
             (unit.is_none() && hovered.corpse.is_none()) || go_is_nearest(&hovered, &hovered_go)
         });
+
+        // A held unit out of view keeps the mouseover pair, with no plate.
+        #[cfg(feature = "pfui")]
+        if let Some(guid) = held.filter(|_| unit.is_none()) {
+            if std::mem::take(published) {
+                script.set_unit("mouseover", None);
+            }
+            script.publish_world_mouseover(Some(guid));
+            return;
+        }
 
         if let Some((guid, state)) = unit {
             // Publish, which tears the old hover down, then push: the builder reads the token.

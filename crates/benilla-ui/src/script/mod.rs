@@ -245,7 +245,10 @@ pub use action::{
     ActionCountNow, ActionSlot, ActionState, ActionStateNow, ActionTextureNow, ActionUsableNow,
     ActionUse, CastView, CastViewNow, OpenProfessions, Profession, WearsItem,
 };
-pub use addon::{addon_load_context, AddOnInfo, AddonLoad, AddonReply, AddonSecurity};
+pub use addon::{
+    addon_load_context, AddOnInfo, AddonLoad, AddonReply, AddonSecurity, WRONG_ACTIVE_INTERFACE,
+    WRONG_GAME_TYPE,
+};
 pub use addon_enable::{AddonStateFiles, EnableHash, EnableStore};
 pub use addon_message::{AddonDistribution, AddonSend};
 pub use auction::{
@@ -254,7 +257,7 @@ pub use auction::{
     AuctionStartRequest, AuctionState, AuctionSubCategory, BidVerdict, BIDDER, LIST, OWNER,
     SORT_KEYS,
 };
-pub use auction_live::{AuctionCanQuery, AuctionDepositRate, AuctionRowQuery};
+pub use auction_live::{AuctionCanQuery, AuctionDepositRate, AuctionRowQuery, AuctioneerQuery};
 pub use aura::{
     AuraCall, AuraListRead, AuraRead, AuraState, PlayerBuffExpiry, TrackingState, UnitAuraList,
 };
@@ -298,7 +301,7 @@ pub use container::{
     BagAutoStore, ContainerMove, ContainerSlot, ContainerState, ContainerUse, EnchantView,
     PendingWrap, PetitionSlotView, RandomPropertyView, UiCursorMode, UseArm, UseFork,
 };
-pub use cooldown_read::{CooldownQuery, CooldownTriple};
+pub use cooldown_read::{CooldownQuery, CooldownTriple, GlobalCooldownQuery};
 pub use craft::{
     CraftBookQuery, CraftCall, CraftDifficulty, CraftDisplayLineQuery, CraftNameQuery,
     CraftReagent, CraftRecipe, CraftRecipeQuery, CraftState, CraftTooltip,
@@ -324,7 +327,14 @@ pub use cvar_checks::{
     check_camera_yaw, check_farclip, check_frill_density, check_refresh, check_shadow_level,
     check_small_cull, check_tex_lod_bias, check_triple_buffer, CvarCheck, CvarRows, CvarVerdict,
 };
+#[cfg(feature = "pfui")]
+pub use cvar_checks::{check_range_0_to_1, check_range_0_to_50, check_range_tick_to_50};
 pub use cvars::small_cull_text;
+#[cfg(feature = "pfui")]
+pub use cvars::{
+    cascade_extension_cvar, check_extension_cvar, clamp_extension_cvar, cvar_read_only, cvar_text,
+    drain_cvar_updates, register_extension_cvar,
+};
 pub use cvars::{
     CvarWrite, MultisampleFormat, MultisampleFormatsQuery, ScreenModes, ScreenModesQuery,
     ScreenResolution, SeededCvar, VideoCaps, CVAR_FRILL_DENSITY, CVAR_GAMMA, CVAR_SMALL_CULL,
@@ -478,7 +488,8 @@ pub use spellbook::{
     SpellBookState, SpellCanTargetQuery, SpellSlotView, SpellTabName, SpellTabView,
 };
 pub use stable::{
-    StableCall, StableIntent, StablePetSlot, StableQuery, StableState, StableView, NUM_STABLE_SLOTS,
+    StableCall, StableIntent, StableMasterQuery, StablePetSlot, StableQuery, StableState,
+    StableView, NUM_STABLE_SLOTS,
 };
 pub use summon::{SummonCall, SummonConfirmUiState};
 pub use talent::{
@@ -508,9 +519,9 @@ pub use trainer::{
 pub use tutorial::{TutorialCall, TutorialsEnabledQuery};
 pub(crate) use types::{monochrome_flag, FontMask, MeasuredText, RegionData};
 pub use types::{
-    BlendMode, EditAction, EditBoxAdvanceRequest, EditBoxTextUi, EditOutcome, EditUnit,
+    AlphaFade, BlendMode, EditAction, EditBoxAdvanceRequest, EditBoxTextUi, EditOutcome, EditUnit,
     ExtractedQuad, FontObject, FontShadow, Gradient, JustifyH, JustifyV, LineMeasureRequest,
-    MeasureRequest, Outline, QuadContent, ScriptValue, TexCoords, TextShadow,
+    MeasureRequest, Outline, QuadContent, ScriptValue, ShapePiece, TexCoords, TextShadow,
 };
 pub use unit::by_name::{
     self, HeldCandidatesQuery, LiveCandidate, LiveCandidates, NameCandidate, SeatedSelection,
@@ -540,6 +551,9 @@ pub use worn_display::{WornDisplay, WornDisplaySet};
 pub use zone_text::{PlayerFactionMasksQuery, ZonePvp, ZoneTexts};
 
 use mlua::Lua;
+
+#[cfg(feature = "pfui")]
+pub mod pfui_host;
 
 use crate::layout::Rect;
 use crate::order::ZTarget;
@@ -1581,6 +1595,16 @@ impl UiScript {
     /// One text-editing operation on the focused EditBox, from the host's per-OS keymap.
     pub fn editbox_action(&mut self, action: EditAction) -> bool {
         editbox::action(&self.lua, action)
+    }
+
+    /// After the focused EditBox took the arrow `key` ("LEFT", "RIGHT", "UP" or "DOWN"), `alt` the
+    /// key's Alt: with the ClassicAPI layer, the box's `OnArrowPressed` runs
+    /// ([`pfui_host::editbox_arrows`]); 1.12 has no such script, so the stock client does nothing.
+    pub fn editbox_arrow_pressed(&mut self, key: &str, alt: bool) {
+        #[cfg(feature = "pfui")]
+        pfui_host::editbox_arrows::after_key(&self.lua, key, alt);
+        #[cfg(not(feature = "pfui"))]
+        let _ = (key, alt);
     }
 
     /// Whether the focused EditBox is in alt-arrow mode (XML `ignoreArrows`, Lua

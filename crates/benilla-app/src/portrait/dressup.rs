@@ -32,6 +32,9 @@ pub(crate) struct DressUpLook {
     pub(crate) equipment: [CharEnumItem; 19],
     /// The player's own guild crest, so a tried-on Guild Tabard shows it, not the blank default.
     pub(crate) emblem: Option<benilla_formats::GuildEmblem>,
+    /// ClassicAPI's `SetSheathed(true)`: the main, off and ranged items' `SheatheType`, each held
+    /// item hung at its sheath point; `None` holds them in the hands.
+    pub(crate) held_sheath: Option<[u8; 3]>,
 }
 
 /// The dressing room's input: the look, `None` while neither dressing room is shown.

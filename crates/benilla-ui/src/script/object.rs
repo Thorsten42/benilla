@@ -23,6 +23,8 @@ mod events_regions;
 pub(crate) use events_regions::{broken_handler, xml_title_region};
 mod frame_state;
 mod layout_methods;
+#[cfg(feature = "pfui")]
+pub(crate) use layout_methods::classicapi_size_read;
 pub(crate) use layout_methods::{eff_scale, layout_scale};
 pub(in crate::script) use layout_methods::{settle_frame, settle_region};
 pub(crate) mod movable;
@@ -836,6 +838,14 @@ fn frame_meta_for(lua: &Lua, kind: Option<FrameKind>) -> mlua::Result<Table> {
         let own: Table = lua.named_registry_value(reg)?;
         let link = lua.create_table()?;
         link.set("__index", below)?;
+        // ClassicAPI calls `__index`, a function in the reference (`0x7020b0`).
+        #[cfg(feature = "pfui")]
+        link.set(
+            "__call",
+            lua.create_function(|_, (methods, _, key): (Table, Value, Value)| {
+                methods.get::<Value>(key)
+            })?,
+        )?;
         own.set_metatable(Some(link))?;
         below = own;
     }
@@ -924,6 +934,10 @@ pub(super) fn create_frame(
     // raises as a missing template, where `CreateTexture` ignores one.
     let name: Option<String> = name.as_ref().and_then(|v| optional_string(lua, v));
     let template: Option<String> = inherits.as_ref().and_then(|v| optional_string(lua, v));
+    // A ClassicAPI client reads an empty template as none (the pools pass `""`).
+    #[cfg(feature = "pfui")]
+    let template =
+        template.filter(|t| !(t.trim().is_empty() && crate::script::pfui_host::xml::active(lua)));
 
     // A table parent is the object in its `[0]` (`0x706162`): none raises `Couldn't find 'this'
     // in parent object` (`0x87303c`), and an object that is no frame (a region, a Font object)
@@ -956,7 +970,7 @@ pub(super) fn create_frame(
     // The reference silently ignores a fourth argument that is neither string nor number
     // (`0x7061cb`); the warning is ours and changes nothing.
     if template.is_none() {
-        if let Some(v) = inherits.as_ref().filter(|v| !v.is_nil()) {
+        if let Some(v) = inherits.as_ref().filter(|v| !v.is_nil() && !v.is_string()) {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model.record_warning(format!(
                 "CreateFrame: the 4th argument (inherits) must be a template-name string, got {}; \
@@ -980,6 +994,12 @@ pub(super) fn create_frame(
             .framexml_templates
             .borrow()
             .contains(t);
+        // A ClassicAPI list, `"A, B"`, every name of it registered.
+        #[cfg(feature = "pfui")]
+        let known = known
+            || (crate::script::pfui_host::xml::active(lua)
+                && t.contains(',')
+                && crate::script::pfui_host::xml::all_templates_known(lua, t));
         if !known {
             return Err(mlua::Error::runtime(format!(
                 "CreateFrame(): Couldn't find inherited node \"{t}\""
@@ -987,6 +1007,15 @@ pub(super) fn create_frame(
         }
     }
 
+    // A ClassicAPI intrinsic type (`"DropdownButton"`) is its base type, its template first.
+    #[cfg(feature = "pfui")]
+    let (kind, template) = match crate::script::pfui_host::xml::intrinsic(lua, &kind) {
+        Some((base, intrinsic)) => {
+            let list = template.map_or(intrinsic.clone(), |t| format!("{intrinsic}, {t}"));
+            (base, Some(list))
+        }
+        None => (kind, template),
+    };
     // The node build fails for a type no factory knows (`0x70628b` → `0x7062a0`, `0x872fa8`).
     let frame_kind = registered_frame_kind(lua, &kind)
         .ok_or_else(|| mlua::Error::runtime(format!("CreateFrame: Unknown frame type '{kind}'")))?;
@@ -1040,6 +1069,11 @@ pub(super) fn create_frame(
     // The wrapper exists, published under its name, before the template's `OnLoad` runs inside
     // this call, so the handler can reach the frame by name.
     let wrapper = frame_wrapper(lua, id)?;
+    // ClassicAPI's source location: the call is open while its template builds.
+    #[cfg(feature = "pfui")]
+    let _source = crate::script::pfui_host::source_location::create_frame_scope(lua);
+    #[cfg(feature = "pfui")]
+    crate::script::pfui_host::source_location::frame_node(lua, &wrapper, None, "");
     if let Some(template) = template {
         let report = crate::loader::apply_template(lua, &wrapper, &kind, &template);
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");

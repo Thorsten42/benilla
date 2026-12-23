@@ -556,6 +556,42 @@ fn camera_range(value: &str, min: f32, max: f32) -> CvarVerdict {
     }
 }
 
+/// ClassicAPI's camera validators (`camera/Settings.cpp`'s `InRange`, after 3.80.2's
+/// `CVarValidateRange0To1`, `CVarValidateRange0To50` and `CVarValidateRangeTickTo50`): Storm's
+/// float of the text compared as a float, refused outside the range with the same line as the
+/// camera's own checks.
+#[cfg(feature = "pfui")]
+fn extension_range(value: &str, min: f32, max: f32) -> CvarVerdict {
+    let v = s_str_to_float(value) as f32;
+    if v >= min && v <= max {
+        CvarVerdict::accept()
+    } else {
+        CvarVerdict::refuse(format!(
+            "Value out of range ({:.6} - {:.6})",
+            f64::from(min),
+            f64::from(max)
+        ))
+    }
+}
+
+/// `ValidateRange0To1`, the dynamic pitch's field-of-view pads.
+#[cfg(feature = "pfui")]
+pub fn check_range_0_to_1(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVerdict {
+    extension_range(value, 0.0, 1.0)
+}
+
+/// `ValidateRange0To50`, the smart pivot's cutoff and head movement's range scale and dead zone.
+#[cfg(feature = "pfui")]
+pub fn check_range_0_to_50(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVerdict {
+    extension_range(value, 0.0, 50.0)
+}
+
+/// `ValidateRangeTickTo50`, head movement's three damp rates: 1/360 to 50.
+#[cfg(feature = "pfui")]
+pub fn check_range_tick_to_50(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVerdict {
+    extension_range(value, 1.0 / 360.0, 50.0)
+}
+
 /// `0x50c000`, the camera's angular rates (`camera*MoveSpeed`, `camera*SmoothSpeed`): its bounds
 /// are degrees made from radians, `[0x8089ec]·[0x803a78]` and `[0x8089e8]·[0x803a78]` stored as
 /// floats, 0.1 and 360.
@@ -685,6 +721,34 @@ pub fn scanf_f_prefix(s: &str) -> Option<(f32, usize)> {
 mod tests {
     fn no_rows(_: &str) -> Option<String> {
         None
+    }
+
+    /// ClassicAPI's camera validators: the bounds pass, a value past them is refused with the
+    /// range in the line, and the tick is 1/360 as a float.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn the_layer_camera_ranges_follow_the_dll() {
+        let rows = no_rows;
+        assert!(check_range_0_to_1("1", "", &rows).accept);
+        let no = check_range_0_to_1("1.01", "", &rows);
+        assert_eq!(
+            no,
+            CvarVerdict {
+                accept: false,
+                lines: vec!["Value out of range (0.000000 - 1.000000)".to_string()],
+            }
+        );
+        assert!(check_range_0_to_50("50", "", &rows).accept);
+        assert!(!check_range_0_to_50("-0.1", "", &rows).accept);
+        assert!(check_range_tick_to_50("0.0028", "", &rows).accept);
+        let tick = check_range_tick_to_50("0.002", "", &rows);
+        assert_eq!(
+            tick,
+            CvarVerdict {
+                accept: false,
+                lines: vec!["Value out of range (0.002778 - 50.000000)".to_string()],
+            }
+        );
     }
 
     use super::*;

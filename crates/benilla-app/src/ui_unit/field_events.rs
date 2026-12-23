@@ -76,7 +76,10 @@ impl NoticeFiring<'_, '_> {
     /// turn runs before the next notice.
     fn fire(&mut self, script: &mut UiScript, notice: FieldNotice, trainer: Option<u64>) -> bool {
         if let FieldNotice::PetGuidSet { changed, guid } = notice {
-            return self.pet_guid_set(script, changed, guid, trainer);
+            let turned = self.pet_guid_set(script, changed, guid, trainer);
+            #[cfg(feature = "nampower")]
+            let turned = turned | (changed && self.greater_demon(script, guid));
+            return turned;
         }
         if let FieldNotice::PortraitMark { guid } = notice {
             if let Some(marks) = self.marks.as_mut() {
@@ -244,6 +247,34 @@ impl NoticeFiring<'_, '_> {
     /// `PET_UI_CLOSE` (`0x4bc907`); then `PET_BAR_UPDATE`. `trainer` is the open pet trainer
     /// (`0x4bc860`-`0x4bc879`), whose close needs the latch, so with one the rest runs as a world
     /// turn after this notice.
+    /// Nampower's `CGPetInfo_SetPet` hook: a new greater demon gets its kept autocast back, a world
+    /// turn after the notice.
+    #[cfg(feature = "nampower")]
+    fn greater_demon(&mut self, script: &UiScript, guid: u64) -> bool {
+        let display = self
+            .index
+            .as_ref()
+            .and_then(|i| i.0.get(&guid))
+            .and_then(|&e| self.stores.get(e).ok())
+            .and_then(|unit| unit.0.unit_displayid());
+        let kept = crate::pfui::nampower_pet::kept(script, display);
+        if kept.is_empty() {
+            return false;
+        }
+        let at = crate::lanes::firing_now();
+        self.commands.queue(move |world: &mut World| {
+            let restore =
+                |world: &mut World| crate::pfui::nampower_pet::restore(world, guid, &kept);
+            match at {
+                Some(at) => {
+                    crate::lanes::firing(at, || restore(world));
+                }
+                None => restore(world),
+            }
+        });
+        true
+    }
+
     fn pet_guid_set(
         &mut self,
         script: &mut UiScript,
@@ -660,7 +691,11 @@ pub(crate) fn fire(
             }
         }
         // `0x5ddffa`.
-        FieldNotice::ComboPoints => script.fire_event("PLAYER_COMBO_POINTS", vec![]),
+        FieldNotice::ComboPoints => {
+            script.fire_event("PLAYER_COMBO_POINTS", vec![]);
+            #[cfg(feature = "pfui")]
+            crate::pfui::units::combo_points_changed(script.lua());
+        }
         // `SignalEvent2(0x1fe, "%d", tab + 1)` (`0x4b2b92`).
         FieldNotice::LearnedInTab { tab } => {
             script.fire_event("LEARNED_SPELL_IN_TAB", vec![ScriptValue::Int(tab)])
@@ -679,6 +714,24 @@ pub(crate) fn fire(
             ],
         ),
         FieldNotice::LevelUp(info) => level_up(script, &info),
+        #[cfg(feature = "pfui")]
+        FieldNotice::AreaChanged { guid } => crate::pfui::member_events::fire(script.lua(), guid),
+        #[cfg(feature = "pfui")]
+        FieldNotice::MemberPower { guid, slot, max } => {
+            crate::pfui::member_events::fire_power(script.lua(), guid, slot, max)
+        }
+        #[cfg(feature = "pfui")]
+        FieldNotice::ComboTarget => crate::pfui::units::combo_target_changed(script.lua()),
+        #[cfg(feature = "pfui")]
+        FieldNotice::LearnedInSkillLine { spell, tab } => {
+            crate::pfui::units::learned_in_skill_line(script.lua(), spell, tab)
+        }
+        #[cfg(feature = "pfui")]
+        FieldNotice::SelfResSpell => crate::pfui::units::self_res_spell_changed(script.lua()),
+        #[cfg(feature = "pfui")]
+        FieldNotice::Targetable { guid, gained } => {
+            benilla_ui::script::pfui_host::units::targetable_changed(script.lua(), guid, gained)
+        }
         FieldNotice::PlayerControl { in_control } => {
             script.set_player_control(in_control);
             if in_control {
@@ -829,8 +882,20 @@ fn signal_unit(script: &mut UiScript, guid: u64, id: u16) {
     let Some(event) = unit_event(id) else {
         return;
     };
-    for token in script.unit_tokens_of(guid) {
-        script.fire_event(event, vec![ScriptValue::Str(token)]);
+    #[cfg(feature = "nampower")]
+    if crate::pfui::nampower_input::signal_unit(script, guid, id, event) {
+        return;
+    }
+    let tokens = script.unit_tokens_of(guid);
+    let named = !tokens.is_empty();
+    for token in tokens {
+        script.fire_event_for_token(event, vec![ScriptValue::Str(token)]);
+    }
+    // A ClassicAPI client's GUID listeners take it once, after the tokens. A unit no token names
+    // is the layer's feeds' to signal (`pfui_host::fire_custom_token_walks`), which would tell
+    // the listeners of its aura, power and state events a second time.
+    if named {
+        script.fire_guid_turn(event, guid, Vec::new());
     }
 }
 
