@@ -794,6 +794,8 @@ fn loot_app() -> App {
         .add_message::<SpellKitFx>()
         .add_message::<SpellKitSound>()
         .init_resource::<super::DeathStamps>()
+        .init_resource::<crate::ui_loot::LootState>()
+        .init_resource::<crate::net::GuidIndex>()
         .insert_resource(SpellVisuals(
             SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
                 "HARDCODED Loot Art",
@@ -941,6 +943,67 @@ fn the_death_stamp_gates_the_flags_release_and_only_the_flag_reaps() {
     let (fx, _) = loot_frame(&mut app, &[]);
     assert_eq!(fx, [("sparkle", None)]);
     assert!(app.world().resource::<super::DeathStamps>().settled(corpse));
+}
+
+/// Our loot session that ends with nothing left takes its unit's sparkle (`0x4c1cfc` →
+/// `0x4c1d07`), the lootable flag still up; one that leaves a row takes nothing. The flags' next
+/// write hangs it again (`0x60058e`), and one ahead of the end in the same frame does not.
+#[test]
+fn a_loot_session_that_ends_empty_takes_the_sparkle() {
+    use benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS;
+    const CORPSE: u64 = 0xf130_0000_1300_0001;
+    let mut app = loot_app();
+    let unit = loot_unit(&mut app, 0, 0x1);
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(CORPSE, unit);
+    let (fx, _) = loot_frame(&mut app, &[]);
+    assert_eq!(fx, [("sparkle", None)]);
+
+    let session = |app: &mut App, rows: Vec<benilla_protocol::messages::LootItem>| {
+        let mut loot = app.world_mut().resource_mut::<crate::ui_loot::LootState>();
+        loot.open(CORPSE, 1, 0, rows);
+        loot.clear();
+        loot.emptied().map(|(at, _)| at)
+    };
+    let left = benilla_protocol::messages::LootItem {
+        slot: 0,
+        item_id: 117,
+        count: 1,
+        display_info_id: 1117,
+        random_property_id: 0,
+        slot_type: 0,
+    };
+    assert_eq!(session(&mut app, vec![left]), None);
+    let (fx, _) = loot_frame(&mut app, &[]);
+    assert_eq!(fx, [], "a row left behind keeps it");
+
+    let ended = session(&mut app, Vec::new());
+    assert!(ended.is_some());
+    let (fx, _) = loot_frame(&mut app, &[]);
+    assert_eq!(fx, [("reap", ended)]);
+    let (fx, _) = loot_frame(&mut app, &[]);
+    assert_eq!(fx, [], "once");
+
+    let written = loot_edge(unit, FIELD_UNIT_DYNAMIC_FLAGS, 0x1, 0x5);
+    let (fx, _) = loot_frame(&mut app, &[written]);
+    assert_eq!(
+        fx,
+        [("release", Some(written.at)), ("sparkle", Some(written.at))]
+    );
+
+    let written = loot_edge(unit, FIELD_UNIT_DYNAMIC_FLAGS, 0x5, 0x1);
+    let ended = session(&mut app, Vec::new());
+    let (fx, _) = loot_frame(&mut app, &[written]);
+    assert_eq!(
+        fx,
+        [
+            ("release", Some(written.at)),
+            ("sparkle", Some(written.at)),
+            ("reap", ended)
+        ]
+    );
 }
 
 /// The model's `$DTH` hangs the sparkle on a lootable unit with no stamp test (`0x5fffb4` →
