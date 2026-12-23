@@ -467,6 +467,37 @@ mod tests {
         );
     }
 
+    /// tortoise: the cliff projection acts behind its switch alone, so with `cliffDetail` 0 the
+    /// layers are the reference's four straight-down samples, and the alpha map never takes a side
+    /// coordinate.
+    #[test]
+    fn the_cliff_projection_sits_behind_its_switch() {
+        let src = include_str!("shaders/terrain.wgsl");
+        let body = &src[src.find("fn fragment(").expect("the fragment stage")..];
+        let gate = body
+            .find("if (wow_light.cliff.z > 0.5) {")
+            .expect("the cliff switch is gone");
+        for layer in ["x", "y", "z", "w"] {
+            let call = format!(
+                "textureSampleBias(layer_array, splat_samp, tiled, li.{layer}, view.mip_bias)"
+            );
+            assert!(
+                body.find(&call).is_some_and(|at| at < gate),
+                "layer {layer} is no longer the reference's sample ahead of the switch"
+            );
+        }
+        assert!(
+            body.find("cliff_layer(").is_some_and(|at| at > gate),
+            "the cliff projection runs outside its switch"
+        );
+        assert_eq!(
+            src.matches("alpha_array,").count(),
+            1,
+            "the alpha map is one straight-down sample; from the side it would read another chunk's \
+             cells"
+        );
+    }
+
     /// The reference lights in the vertex stage: `Model2.bls` evaluates the SH lobe and writes the
     /// colour to `oD0`, and WMO and clutter run FFP T&L, so the colour is clamped at each vertex
     /// and interpolated. The light lanes live in `vertex_light`, the vertex stage writes its result
