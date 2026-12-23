@@ -49,6 +49,8 @@ pub struct ChunkMesh {
     pub layer_textures: Vec<String>,
     /// Per-layer MCLY `effectId`, a `GroundEffectTexture.dbc` id (`0xFFFFFFFF` for none).
     pub layer_effect_ids: Vec<u32>,
+    /// Per-layer MCLY drawing marks ([`benilla_adt::MclyFlags::draw_marks`]).
+    pub layer_marks: Vec<u8>,
     /// RGBA alpha map (`ALPHA_MAP_SIZE`²), R/G/B for layers 1/2/3; `None` with a single layer.
     pub alpha_map: Option<Vec<u8>>,
     /// The baked MCSH shadow, a byte per texel over `SHADOW_MAP_SIZE`² (255 shadowed, 0 lit).
@@ -396,8 +398,8 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
             }
         }
 
-        // Name and effect id together, so the two vecs stay aligned when a layer is dropped.
-        let layers: Vec<(String, u32)> = mcnk
+        // A layer's parts together, so the vecs stay aligned when a layer is dropped.
+        let layers: Vec<(String, u32, u8)> = mcnk
             .layers
             .as_ref()
             .map(|mcly| {
@@ -407,13 +409,14 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
                         root.textures
                             .get(layer.texture_id as usize)
                             .cloned()
-                            .map(|t| (t, layer.effect_id))
+                            .map(|t| (t, layer.effect_id, layer.flags.draw_marks()))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        let layer_textures: Vec<String> = layers.iter().map(|(t, _)| t.clone()).collect();
-        let layer_effect_ids: Vec<u32> = layers.iter().map(|(_, e)| *e).collect();
+        let layer_textures: Vec<String> = layers.iter().map(|(t, ..)| t.clone()).collect();
+        let layer_effect_ids: Vec<u32> = layers.iter().map(|(_, e, _)| *e).collect();
+        let layer_marks: Vec<u8> = layers.iter().map(|(.., m)| *m).collect();
         let base_texture = layer_textures.first().cloned();
 
         // Layers 1..3 into one RGBA map; 1.12 alpha is 4-bit. A map is stored 63 × 63 with its last
@@ -470,6 +473,7 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
             base_texture,
             layer_textures,
             layer_effect_ids,
+            layer_marks,
             alpha_map,
             shadow,
             pred_tex,
@@ -707,6 +711,7 @@ mod tests {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_marks: Vec::new(),
             alpha_map: None,
             shadow: None,
             pred_tex: [0; 64],
@@ -773,7 +778,7 @@ mod tests {
             .collect();
         let mut layers = vec![0u8; 32];
         layers[16..20].copy_from_slice(&1u32.to_le_bytes()); // layer 1: texture 1
-        layers[20..24].copy_from_slice(&0x100u32.to_le_bytes()); // …with an alpha map at MCAL offset 0
+        layers[20..24].copy_from_slice(&0x1d2u32.to_le_bytes()); // …unlit and moving, its alpha map at MCAL offset 0
         let mcvt = chunk_record(b"TVCM", &[0u8; 145 * 4]);
         let mcly = chunk_record(b"YLCM", &layers);
         let mcal = chunk_record(b"LACM", &alpha);
@@ -812,6 +817,14 @@ mod tests {
         }
         assert_eq!(alpha_weight(0x8000, 62, 10), 0);
         assert_eq!(alpha_weight(0, 62, 10), 0);
+    }
+
+    /// The ground of a lava stream is unlit and moves (`0x6bf39b`, `0x6bf3b2`): its marks are
+    /// MCLY's low flag byte, and bit 8, the alpha map's, is none of them.
+    #[test]
+    fn a_layer_keeps_the_marks_it_is_drawn_by() {
+        let tile = adt_to_tile_mesh(&alpha_edge_tile(0)).unwrap();
+        assert_eq!(tile.chunks[0].layer_marks, [0, 0xd2]);
     }
 
     /// `CMapChunk::LoadNormals` (`0x6aff10`) keeps the MCNR bytes in file order, X, Y, Z, so the
