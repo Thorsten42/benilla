@@ -73,8 +73,10 @@ by default, and the picture is then unchanged.
 - tortoise: a far-data crate and its picture tool, for a far view from the installed terrain
 - tortoise: a Cliff Detail option lays the ground textures on cliffs from the side
 - tortoise: a Horizon Distance option draws the land and the sea past Terrain Distance
+- tortoise: a far view shows its landmarks, the map's largest models and buildings
 
-The new crate `benilla-farview` reads the installed map tiles alone; nothing is added to the install.
+The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
+to the install.
 
 ## Building
 
