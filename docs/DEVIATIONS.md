@@ -29,7 +29,7 @@ A setting boots at the reference's default unless it is listed here (`docs/METHO
 
 Each entry is the first sentence of a `Deviation:` comment, linking to where it lives.
 
-- [benilla-app](#benilla-app): 265
+- [benilla-app](#benilla-app): 266
 - [benilla-assets](#benilla-assets): 5
 - [benilla-blp](#benilla-blp): 1
 - [benilla-collision](#benilla-collision): 3
@@ -102,6 +102,10 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 #### cinematic
 
 - Bevy UI nodes computed per frame, not `CinematicFrame.xml`'s textures, because that way a window resized mid-cinematic stays letterboxed. `CinematicFrame` still shows and owns ESC. ([`src/cinematic.rs:204`](../crates/benilla-app/src/cinematic.rs#L204))
+
+#### combat_log
+
+- It is spell gold and obeys the spell CVars, where the reference pushes a NULL record and so styles it as melee, my shield white and my pet's orange (`0x5e84e0`), because a white number among the player's own swings reads as one of them. ([`src/combat_log/text.rs:173`](../crates/benilla-app/src/combat_log/text.rs#L173))
 
 #### combat_text
 
