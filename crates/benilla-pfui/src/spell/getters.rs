@@ -677,7 +677,8 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
             let Some(spell) = r.get(&id) else {
                 return Ok(0);
             };
-            let count: Function = lua.globals().get("GetItemCount")?;
+            // `C_Item.GetItemCount`: the DLL registers no global of that name.
+            let count: Function = lua.globals().get::<Table>("C_Item")?.get("GetItemCount")?;
             let mut least: Option<i64> = None;
             for &(item, need) in &spell.reagents {
                 if item == 0 || need == 0 {

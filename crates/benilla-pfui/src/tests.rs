@@ -6807,6 +6807,84 @@ fn item_queries_wait_for_real_cache_arrivals_and_preserve_the_wide_tuple() {
     stock.run("assert(arrivals==0)").unwrap();
 }
 
+/// ClassicAPI's `C_Spell.GetSpellCastCount` (`spell/CastCount.cpp`) and `IsUsableItem`
+/// (`item/Usable.cpp`) count the carried items through `C_Item.GetItemCount`: the DLL registers no
+/// global `GetItemCount`, and neither function raises for its absence.
+#[test]
+fn cast_counts_and_item_usability_count_items_with_no_global_getter() {
+    use super::spell::{Catalog, Spell};
+    use benilla_ui::script::pfui_host::items::{set_instances, Instance};
+    let mut script = extended();
+    let spell = |reagents: Vec<(u32, u32)>| Spell {
+        name: "Rebirth".into(),
+        rank: "Rank 1".into(),
+        icon: None,
+        created_item: 0,
+        dispel: 0,
+        attributes: 0,
+        reagents,
+        effects: Vec::new(),
+        cast_time: 2000,
+        min_range: 0.0,
+        max_range: 30.0,
+        cost: 0,
+        power_type: 0,
+        funnel: false,
+        swing: None,
+        school: 0,
+        mechanic: 0,
+        prevention_type: 0,
+        enchant_target: None,
+        record: Default::default(),
+    };
+    Catalog(std::collections::BTreeMap::from([
+        (1, spell(vec![(10, 2)])),
+        (2, spell(Vec::new())),
+        (3, spell(vec![(10, 2), (11, 1)])),
+    ]))
+    .install(script.lua())
+    .unwrap();
+    set_instances(
+        script.lua(),
+        [(
+            (0, 1),
+            Instance {
+                guid: 1,
+                item_id: 10,
+                count: 5,
+                uses: 0,
+                bound: false,
+                name: Some("Maple Seed".into()),
+            },
+        )],
+    );
+    script.set_item_template(
+        10,
+        benilla_ui::script::ItemTemplateView {
+            name: "Maple Seed".into(),
+            stackable: 20,
+            ..Default::default()
+        },
+    );
+    script
+        .run(
+            r#"
+        assert(GetItemCount == nil)
+        assert(C_Spell.GetSpellCastCount(1) == 2)
+        assert(C_Spell.GetSpellCastCount(2) == 0)
+        assert(C_Spell.GetSpellCastCount(3) == 0, "a reagent not carried allows no cast")
+        -- A carried, cached item with no host to ask is not usable; an unknown one neither.
+        local usable, noMana = IsUsableItem(10)
+        assert(usable == nil and noMana == nil)
+        usable, noMana = C_Item.IsUsableItem(10)
+        assert(usable == false and noMana == false)
+        assert(IsUsableItem(999) == nil)
+    "#,
+        )
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
 #[test]
 fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
     use benilla_ui::script::pfui_host::items::{set_instances, Instance};

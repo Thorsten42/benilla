@@ -68,8 +68,10 @@ fn usability(lua: &Lua, id: Option<u32>) -> mlua::Result<(bool, bool)> {
     if cached(lua, Some(id), false).is_none() {
         return Ok((false, false));
     }
+    // `C_Item.GetItemCount`: the DLL registers no global of that name.
     let count: f64 = lua
         .globals()
+        .get::<Table>("C_Item")?
         .get::<Function>("GetItemCount")?
         .call::<Option<f64>>(id)?
         .unwrap_or(0.0);
