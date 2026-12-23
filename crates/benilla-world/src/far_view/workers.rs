@@ -15,7 +15,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{computed_picture, LockRecover};
-use benilla_farview::landmark::{Draw, Heights, Kind, Part};
+use benilla_farview::landmark::{Draw, EffectSize, FarCopy, Heights, Kind, Part};
 use benilla_farview::lattice::{N, STEP};
 use benilla_farview::ring::TileId;
 use benilla_farview::{water, Baker, FarMesh, FarTile, Landmark, Want, WaterQuad};
@@ -58,10 +58,11 @@ pub(super) struct ModelId {
     pub(super) file: String,
 }
 
-/// A file's far copy. No parts: it could not be read, or shows nothing from afar.
+/// A file's far copy. No parts: it could not be read, or has no surface that shows from afar.
 pub(super) struct BakedModel {
     pub(super) id: ModelId,
     pub(super) parts: Vec<ModelPart>,
+    pub(super) effect: EffectSize,
 }
 
 /// One draw of a far copy, in Bevy space about the model's origin.
@@ -227,15 +228,16 @@ fn work(shared: &Shared, baker: &mut Baker) {
         let (map, job) = match task {
             Task::Tile(map, job) => (map, job),
             Task::Copy(id) => {
-                let parts = match baker.far_copy(id.kind, &id.file) {
-                    Ok(parts) => parts.iter().map(model_part).collect(),
-                    Err(e) => {
-                        debug!("far view: no far copy of {}: {e:#}", id.file);
-                        Vec::new()
-                    }
+                let copy = baker.far_copy(id.kind, &id.file).unwrap_or_else(|e| {
+                    debug!("far view: no far copy of {}: {e:#}", id.file);
+                    FarCopy::default()
+                });
+                let made = BakedModel {
+                    id,
+                    parts: copy.parts.iter().map(model_part).collect(),
+                    effect: copy.effect,
                 };
-                let mut desk = shared.desk.lock_recover();
-                desk.models_done.push(BakedModel { id, parts });
+                shared.desk.lock_recover().models_done.push(made);
                 continue;
             }
         };
