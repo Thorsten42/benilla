@@ -2,8 +2,8 @@
 //! `texture_2d_array`s (ground layers, per-chunk alpha, per-chunk MCSH shadow) and the raw doodad
 //! and WMO placements. It builds no meshes: a tile's chunk meshes built here would all land in one
 //! frame, so the app builds them a few per frame. Every vertex carries its chunk's array indices,
-//! `COLOR` the 4 layers and `UV1` the alpha (`.x`) and shadow (`.y`, `-1` none), so a whole tile
-//! shares one material.
+//! `COLOR` the 4 layers with their drawing marks and `UV1` the alpha (`.x`) and shadow (`.y`, `-1`
+//! none), so a whole tile shares one material.
 
 use std::collections::HashMap;
 
@@ -48,6 +48,9 @@ pub struct ChunkShading {
     /// Up to 4 layer-array indices (vertex `COLOR`); an unused slot repeats slot 0 and never shows,
     /// as its alpha weight is 0.
     pub layers: [u32; 4],
+    /// The layers' MCLY drawing marks ([`ChunkMesh::layer_marks`]), beside the indices in `COLOR`;
+    /// an unused slot repeats slot 0's too.
+    pub marks: [u8; 4],
     /// The alpha-array index (vertex `UV1.x`); 0 when the chunk has no map.
     pub alpha: u32,
     /// The shadow-array index (vertex `UV1.y`); `-1.0` when there is no MCSH map.
@@ -58,9 +61,23 @@ impl Default for ChunkShading {
     fn default() -> Self {
         Self {
             layers: [0; 4],
+            marks: [0; 4],
             alpha: 0,
             shadow: -1.0,
         }
+    }
+}
+
+/// Where a layer's marks start in its vertex `COLOR` lane, above the array index: more layers than
+/// any texture array holds, and the lane's float still has every bit.
+const LAYER_MARKS_SHIFT: u32 = 12;
+
+impl ChunkShading {
+    /// The vertex `COLOR`: each slot's array index with its marks above it.
+    fn lanes(&self) -> [f32; 4] {
+        std::array::from_fn(|i| {
+            (self.layers[i] | u32::from(self.marks[i]) << LAYER_MARKS_SHIFT) as f32
+        })
     }
 }
 
@@ -100,8 +117,7 @@ pub fn chunks_to_mesh(parts: &[(&ChunkMesh, &ChunkShading)]) -> Option<Mesh> {
         } else {
             normals.extend(computed_normals(&chunk_positions, &chunk.indices));
         }
-        let li = shading.layers;
-        let col = [li[0] as f32, li[1] as f32, li[2] as f32, li[3] as f32];
+        let col = shading.lanes();
         let n = chunk_positions.len();
         uv1.extend(std::iter::repeat_n(
             [shading.alpha as f32, shading.shadow],
@@ -178,8 +194,13 @@ impl AssetLoader for AdtLoader {
                     0
                 };
             }
+            let mut marks = [0u8; 4];
+            for (mark, &m) in marks.iter_mut().zip(&chunk.layer_marks) {
+                *mark = m;
+            }
             for slot in chunk.layer_textures.len().min(4)..4 {
                 li[slot] = li[0];
+                marks[slot] = marks[0];
             }
 
             let ai = match &chunk.alpha_map {
@@ -200,6 +221,7 @@ impl AssetLoader for AdtLoader {
             };
             shading.push(ChunkShading {
                 layers: li,
+                marks,
                 alpha: ai,
                 shadow: si,
             });
@@ -290,4 +312,29 @@ fn computed_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     acc.into_iter()
         .map(|n| n.normalize_or_zero().to_array())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A layer's array index and its marks share one float of the vertex `COLOR`, exactly, and
+    /// `terrain.wgsl` takes them apart at the same bit.
+    #[test]
+    fn a_layer_s_index_and_its_marks_share_a_lane() {
+        let shading = ChunkShading {
+            layers: [255, 1, 0, (1 << LAYER_MARKS_SHIFT) - 1],
+            marks: [0xff, 0xd2, 0x80, 0xff],
+            ..default()
+        };
+        for (i, lane) in shading.lanes().into_iter().enumerate() {
+            let bits = lane as u32;
+            assert_eq!(bits as f32, lane);
+            assert_eq!(bits & ((1 << LAYER_MARKS_SHIFT) - 1), shading.layers[i]);
+            assert_eq!(bits >> LAYER_MARKS_SHIFT, u32::from(shading.marks[i]));
+        }
+        assert!(include_str!("shaders/terrain.wgsl").contains(&format!(
+            "const LAYER_MARKS_SHIFT: u32 = {LAYER_MARKS_SHIFT}u;"
+        )));
+    }
 }
