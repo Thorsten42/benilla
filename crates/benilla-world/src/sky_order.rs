@@ -51,6 +51,10 @@ pub(crate) const CLOUDS_BIAS: f32 = -6.0e5;
 /// The far view's water ([`crate::far_view`]), past the far-clip wall: after the sky it blends
 /// over and before every transparent inside the wall. Sort-only.
 pub(crate) const FAR_WATER_BIAS: f32 = -3.0e5;
+/// The far view's landmark parts that blend (a pane, a glow), which stand before its water. A far
+/// water tile lies at the map's origin, so its key carries the origin's view-z, up to 2.4e4 either
+/// way, and a landmark's its own, down to the far plane's 8.5e3. Sort-only.
+pub(crate) const FAR_OBJECT_BIAS: f32 = -2.0e5;
 /// Far-side model transparents, the water-plane interleave's early half: the reference splits M2
 /// transparents per model (`0x707680`; per emitter for particles, `0x7084a0`) and `0x483460` draws
 /// the eye's far side of the water plane before the water pass, the near side after, flipping on
@@ -142,6 +146,9 @@ const _: () = {
     assert!(FAR_SIDE_BIAS - CLOUDS_BIAS > 1.0e4);
     // The far view reaches past the world's floor, so its water keeps ten times the usual gap.
     assert!(FAR_WATER_BIAS - CLOUDS_BIAS > 1.0e5 && WMO_SKYBOX_BIAS - FAR_WATER_BIAS > 1.0e5);
+    // Its landmarks: over every far water tile (2.4e4 + 8.5e3 of view-z between the two keys) and
+    // under everything inside the wall.
+    assert!(FAR_OBJECT_BIAS - FAR_WATER_BIAS > 5.0e4 && WMO_SKYBOX_BIAS - FAR_OBJECT_BIAS > 5.0e4);
     assert!(WATER_BIAS - FAR_SIDE_BIAS > 1.0e4);
     // −3e3 is the world view-z floor, −far.
     assert!(-3.0e3 - WATER_BIAS > 1.0e4);

@@ -916,6 +916,8 @@ mod tests {
         // - TerrainMaterial / WdlMaterial: always drawn under the entry cover, no variant axis.
         // - FarTileMaterial / FarWaterMaterial: no variant axis; the first tiles come under the
         //   cover too.
+        // - FarObjectMaterial: the far view primes its own variants as it opens, under the cover
+        //   (`benilla_world::far_view`'s `objects`).
         let families: [(&str, &[&str]); 3] = [
             (
                 "MaterialPlugin::<",
@@ -924,6 +926,7 @@ mod tests {
                     "WdlMaterial",
                     "FarTileMaterial",
                     "FarWaterMaterial",
+                    "FarObjectMaterial",
                 ],
             ),
             ("Material2dPlugin::<", &[]),

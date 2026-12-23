@@ -5,9 +5,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use benilla_formats::{adt_to_tile_mesh, blp_bytes_to_native_chain, Chain, LiquidKind};
+use benilla_formats::{
+    adt_to_tile_mesh, blp_bytes_to_native_chain, mcsh_shadowed_at, parse_m2_bounds,
+    parse_m2_render_submeshes, parse_wmo_root, wmo_group_header, wmo_group_submeshes, Chain,
+    LiquidKind, TileMesh,
+};
 
-use crate::colour::MISSING;
+use crate::colour::{self, MISSING};
+use crate::landmark::{self, Heights, Kind, Landmark, Part, Texel};
 use crate::ring::TileId;
 use crate::{bake, FarTile, LayerPalette, Want};
 
@@ -15,17 +20,94 @@ use crate::{bake, FarTile, LayerPalette, Want};
 /// once to a few colours.
 pub struct Baker {
     chain: Arc<Chain>,
+    heights: Arc<Heights>,
     palettes: HashMap<String, LayerPalette>,
     sheets: Vec<(LiquidKind, [f32; 4])>,
+    /// What the far copies' textures hold; `None` for one that could not be read.
+    texels: HashMap<String, Option<Texel>>,
 }
+
+/// A building group with neither of these flags is a room (`groupFlags & 0x48`).
+const UNDER_THE_SKY: u32 = 0x48;
 
 impl Baker {
     pub fn new(chain: Arc<Chain>) -> Self {
+        Self::sharing(chain, Arc::default())
+    }
+
+    /// A reader that shares the model heights other threads' readers have measured.
+    pub fn sharing(chain: Arc<Chain>, heights: Arc<Heights>) -> Self {
         Self {
             chain,
+            heights,
             palettes: HashMap::new(),
             sheets: Vec::new(),
+            texels: HashMap::new(),
         }
+    }
+
+    /// The landmarks among a tile's placements. A model's height is its file's box, which its
+    /// placement scales.
+    fn landmarks(&self, tile: &TileMesh) -> Vec<Landmark> {
+        let mut height = |file: &str| {
+            self.heights.of(file, || {
+                let bounds = parse_m2_bounds(&self.chain.read(file).ok()?).ok()?;
+                Some(bounds.bbox_max[2] - bounds.bbox_min[2])
+            })
+        };
+        let mut shaded = |at: [f32; 3]| mcsh_shadowed_at(&tile.chunks, at);
+        landmark::of_tile(&tile.doodads, &tile.wmos, &mut height, &mut shaded)
+    }
+
+    /// The far copy of a landmark's file, [`Landmark::file`].
+    pub fn far_copy(&mut self, kind: Kind, file: &str) -> Result<Vec<Part>> {
+        let read = |path: &str| {
+            self.chain
+                .read(path)
+                .with_context(|| format!("reading {path}"))
+        };
+        let batches = match kind {
+            Kind::Model => {
+                let dir = file.rfind('\\').map_or("", |at| &file[..at]);
+                parse_m2_render_submeshes(&read(file)?, dir, &[])
+                    .with_context(|| format!("parsing {file}"))?
+            }
+            Kind::Building => {
+                let root =
+                    parse_wmo_root(&read(file)?).with_context(|| format!("parsing {file}"))?;
+                let stem = file.strip_suffix(".wmo").unwrap_or(file);
+                let mut batches = Vec::new();
+                for group in 0..root.group_count() {
+                    // A group that is missing or broken leaves a hole, as it does up close.
+                    let Ok(bytes) = self.chain.read(&format!("{stem}_{group:03}.wmo")) else {
+                        continue;
+                    };
+                    let room =
+                        wmo_group_header(&bytes).is_some_and(|h| h.flags & UNDER_THE_SKY == 0);
+                    if !room {
+                        batches.extend(wmo_group_submeshes(&bytes, &root).unwrap_or_default());
+                    }
+                }
+                batches
+            }
+        };
+        Ok(landmark::far_copy(kind, &batches, &mut |name| {
+            self.texel(name)
+        }))
+    }
+
+    /// What a far copy's texture holds, read once.
+    fn texel(&mut self, name: &str) -> Option<Texel> {
+        if let Some(known) = self.texels.get(name) {
+            return *known;
+        }
+        let read = || {
+            let chain = blp_bytes_to_native_chain(&self.chain.read(name)?)?;
+            anyhow::Ok(colour::texel(chain))
+        };
+        let texel = read().ok();
+        self.texels.insert(name.to_string(), texel);
+        texel
     }
 
     /// What `want` names of a tile of the map in directory `map`.
@@ -36,7 +118,11 @@ impl Baker {
             .read(&path)
             .with_context(|| format!("reading {path}"))?;
         let tile = adt_to_tile_mesh(&bytes).with_context(|| format!("parsing {path}"))?;
-        Ok(bake(tile, want, &mut |name| self.palette(name)))
+        // The shadow a landmark stands in is read off the tile's chunks, which `bake` uses up.
+        let landmarks = want.landmarks.then(|| self.landmarks(&tile));
+        let mut far = bake(tile, want, &mut |name| self.palette(name));
+        far.landmarks = landmarks;
+        Ok(far)
     }
 
     /// The mean texel, 0 to 1, of a liquid's animated sheet, read off its first frame; zero for a
