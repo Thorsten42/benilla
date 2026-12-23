@@ -214,6 +214,7 @@ impl Plugin for LightingPlugin {
             .init_resource::<GameClock>()
             .init_resource::<WorldTime>()
             .init_resource::<WmoCrossfade>()
+            .init_resource::<crate::far_view::Horizon>()
             .insert_resource(ClearColor(Color::BLACK))
             .add_systems(Startup, setup_lighting.after(AssetSet::Open))
             .add_systems(

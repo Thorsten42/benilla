@@ -34,9 +34,15 @@ pub(crate) struct WdlPlugin;
 impl Plugin for WdlPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<WdlMaterial>::default())
+            .init_resource::<crate::far_view::Horizon>()
             .add_systems(Startup, setup_wdl.after(AssetSet::Open))
             // The ring follows the world's lifecycle: it spawns only while a world is live.
-            .add_systems(Update, stream_wdl.run_if(crate::schedule::world_is_live))
+            .add_systems(
+                Update,
+                stream_wdl
+                    .in_set(WdlStream)
+                    .run_if(crate::schedule::world_is_live),
+            )
             .add_systems(
                 Update,
                 release_wdl_ring
@@ -46,6 +52,10 @@ impl Plugin for WdlPlugin {
             );
     }
 }
+
+/// [`stream_wdl`], which loads each map's `.wdl`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WdlStream;
 
 /// The parsed WDL, the shared ring material (it reads the global light buffer) and the spawned
 /// ring tiles.
@@ -66,6 +76,33 @@ impl WdlStreamer {
         let wow = bevy_to_wow(bevy_pos);
         self.wdl.height_at(wow[0], wow[1])
     }
+
+    /// tortoise: a tile of the hull, to stand where a far view's own is still to come.
+    pub(crate) fn hull_tile(&self, coords: (u32, u32)) -> Option<(Mesh, Handle<WdlMaterial>)> {
+        Some((hull_mesh(&self.wdl, coords)?, self.material.clone()))
+    }
+}
+
+/// One tile's mesh in Bevy space; `None` where the map's hull has none.
+fn hull_mesh(wdl: &WdlFile, coords: (u32, u32)) -> Option<Mesh> {
+    let tile = wdl.tile_mesh(coords.0, coords.1)?;
+    let positions: Vec<[f32; 3]> = tile
+        .positions
+        .iter()
+        .map(|p| wow_to_bevy(*p).to_array())
+        .collect();
+    // A constant normal and zero UV satisfy the `StandardMaterial` pipeline; the shader reads
+    // neither.
+    let n = positions.len();
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; n]);
+    mesh.insert_indices(Indices::U32(tile.indices));
+    Some(mesh)
 }
 
 /// Marks a spawned WDL tile.
@@ -121,6 +158,7 @@ fn stream_wdl(
     streamer: Option<ResMut<WdlStreamer>>,
     assets: Option<ResMut<WorldAssets>>,
     focus: Res<crate::terrain_stream::ViewFocus>,
+    horizon: Res<crate::far_view::Horizon>,
     camera: Query<&Transform, With<WorldCamera>>,
     current_map: Option<Res<CurrentMap>>,
     map_catalog: Option<Res<MapCatalogRes>>,
@@ -159,6 +197,15 @@ fn stream_wdl(
         }
     }
 
+    // Deviation (tortoise, the `horizonDistance` CVar): the far view draws the terrain itself
+    // where the reference draws the hull, so the hull stands down.
+    if horizon.distance().is_some() {
+        for (_, e) in streamer.loaded.drain() {
+            commands.entity(e).despawn();
+        }
+        return;
+    }
+
     // The detailed streamer's own view focus.
     let center = focus.resolve(camera.single().ok().map(|c| c.translation));
     // The full window, the camera's own tile included (at a low view distance it is the near
@@ -183,25 +230,9 @@ fn stream_wdl(
         .take(WDL_LOADS_PER_FRAME)
         .collect();
     for coords in missing {
-        let Some(tile) = streamer.wdl.tile_mesh(coords.0, coords.1) else {
+        let Some(mesh) = hull_mesh(&streamer.wdl, coords) else {
             continue;
         };
-        let positions: Vec<[f32; 3]> = tile
-            .positions
-            .iter()
-            .map(|p| wow_to_bevy(*p).to_array())
-            .collect();
-        // A constant normal and zero UV satisfy the `StandardMaterial` pipeline; the shader reads
-        // neither.
-        let n = positions.len();
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; n]);
-        mesh.insert_indices(Indices::U32(tile.indices));
         let e = commands
             .spawn((
                 Mesh3d(meshes.add(mesh)),

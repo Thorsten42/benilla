@@ -919,6 +919,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "tortoise: the reference pushes the zone's fog end as `Light.dbc` gives it \
          (`0x6cee30`); this multiplies it by 1 to 4 first, and 1 is the reference's fog",
     ),
+    // tortoise: terrain drawn past `farclip`. The knob is
+    // [`benilla_world::view::ViewDistance::horizon`], 0 or 1000 to 8000 yards
+    // (`ViewDistance::set_horizon`); `$WOW_HORIZON_DISTANCE` overrides it for the session.
+    ours(
+        "horizonDistance",
+        "0",
+        "tortoise: the reference ends the world at `farclip` and draws the coarse `.wdl` hull past \
+         it in the flat fog colour; a distance here draws the map's own terrain there, lit and \
+         coloured, with the fog stretched to it, and 0 is the reference",
+    ),
     // tortoise: steep terrain textured from the side. The knob is
     // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
     // session.
