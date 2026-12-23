@@ -935,7 +935,7 @@ pub(crate) mod schedule_tests {
     ///   against the client's `GlobalTransform` and `Mesh3d` writers: no entity carries that
     ///   material;
     /// - Bevy's respecialization check, once per material (the overhead names' and the far view's
-    ///   two among them), which reads the `Mesh3d` that `sync_straddle_twins` and
+    ///   three among them), which reads the `Mesh3d` that `sync_straddle_twins` and
     ///   `sync_zfill_twins` write, on twins of their own that carry the world model's material.
     #[cfg(not(feature = "pfui"))]
     const POST_UPDATE_CEILING: usize = 477;
