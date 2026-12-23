@@ -15,6 +15,7 @@ use benilla_assets::{computed_picture, MapCatalogRes, WdtIndex};
 use benilla_farview::ring::{self, TileId};
 use benilla_farview::Want;
 
+use super::objects::{self, ObjectStores, Objects};
 use super::workers::{Baked, Job, Workers};
 use super::Horizon;
 use crate::lighting::{SharedLightBuffer, WowLighting};
@@ -50,6 +51,7 @@ const OPEN_SEA: Want = Want {
     level: None,
     picture: None,
     water: true,
+    landmarks: false,
 };
 
 pub(super) fn add(app: &mut App) {
@@ -83,6 +85,17 @@ impl Tile {
         }
     }
 
+    /// Takes the tile's ground and water out of the world: the view came so near that all of it
+    /// lies inside the wall. Its landmarks stay known, as one of them may reach past the wall.
+    fn undraw(&mut self, commands: &mut Commands) {
+        self.despawn(commands);
+        (self.entity, self.water) = (None, None);
+        self.has = Want {
+            landmarks: self.has.landmarks,
+            ..Want::default()
+        };
+    }
+
     /// What is still to be made.
     fn missing(&self) -> Option<Want> {
         let differs = |has: Option<usize>, want: Option<usize>| want.filter(|_| has != want);
@@ -90,6 +103,7 @@ impl Tile {
             level: differs(self.has.level, self.want.level),
             picture: differs(self.has.picture, self.want.picture),
             water: self.want.water && !self.has.water,
+            landmarks: self.want.landmarks && !self.has.landmarks,
         };
         (!self.unreadable && want != Want::default()).then_some(want)
     }
@@ -126,6 +140,16 @@ impl View {
                 has.picture
             },
             water: true,
+            landmarks: objects::wanted(),
+        }
+    }
+
+    /// What a tile that lies whole inside the wall is read for: its landmarks alone. The wall is
+    /// a plane before the eye, so the top of a giant near by can stand past it.
+    fn want_inside() -> Want {
+        Want {
+            landmarks: objects::wanted(),
+            ..Want::default()
         }
     }
 }
@@ -142,6 +166,8 @@ struct FarTiles {
     /// Tiles still to come, as of the last plan.
     left: usize,
     shared: Option<Shared>,
+    /// The landmarks the tiles name.
+    objects: Objects,
 }
 
 /// What every tile's materials share.
@@ -178,6 +204,7 @@ impl FarTiles {
         for (_, tile) in self.tiles.drain() {
             tile.despawn(commands);
         }
+        self.objects.clear(commands);
         self.planned = None;
         self.left = 0;
     }
@@ -226,6 +253,7 @@ fn stream_far_tiles(
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     map: MapTiles,
     mut stores: Stores,
+    mut object_stores: ObjectStores,
     mut far: ResMut<FarTiles>,
 ) {
     let far_view = horizon.distance().zip(horizon.reach());
@@ -253,12 +281,28 @@ fn stream_far_tiles(
 
     for baked in workers.take(TILES_PER_FRAME) {
         if let Some(tile) = far.tiles.get_mut(&baked.id) {
-            show(tile, baked, shared, &mut commands, &mut stores);
+            show(
+                tile,
+                baked,
+                shared,
+                &mut far.objects,
+                &mut commands,
+                &mut stores,
+            );
         }
     }
+    let eye = camera.single().ok().map(|c| c.translation());
+    far.objects.update(
+        workers,
+        &shared.light,
+        eye.map(|eye| (eye, view.farclip)),
+        &mut commands,
+        &mut stores.meshes,
+        &mut object_stores,
+    );
 
     let knee = ring::haze_knee(distance, view.farclip);
-    let [north, west, _] = focus.resolve(camera.single().ok().map(|c| c.translation()));
+    let [north, west, _] = focus.resolve(eye);
     let now = View {
         at: [north, west],
         farclip: view.farclip,
@@ -283,16 +327,21 @@ fn stream_far_tiles(
     for (d, id) in ring::tiles_within(now.at, reach + KEEP_YARDS) {
         let sea = !wdt.has_tile(id.0, id.1);
         // Nothing detailed stands on a position without a tile, so its sea starts at the eye.
-        let shown = if sea {
-            OPEN_SEA_MAPS.contains(&map_id)
-        } else {
-            ring::reaches_wall(now.at, id, now.farclip)
-        };
-        if !shown || (d > reach && !far.tiles.contains_key(&id)) {
+        if (sea && !OPEN_SEA_MAPS.contains(&map_id)) || (d > reach && !far.tiles.contains_key(&id))
+        {
             continue;
         }
         kept.insert(id);
         let tile = far.tiles.entry(id).or_default();
+        if !sea && !ring::reaches_wall(now.at, id, now.farclip) {
+            // The detailed world draws all of this tile's ground.
+            tile.undraw(&mut commands);
+            tile.want = View::want_inside();
+            if let Some(want) = tile.missing() {
+                jobs.push((d, Job { id, want, sea }));
+            }
+            continue;
+        }
         if tile.entity.is_none() && !sea {
             tile.entity = map
                 .wdl
@@ -322,6 +371,7 @@ fn stream_far_tiles(
         let keep = kept.contains(id);
         if !keep {
             tile.despawn(&mut commands);
+            far.objects.forget(*id);
         }
         keep
     });
@@ -355,6 +405,7 @@ fn show(
     tile: &mut Tile,
     baked: Baked,
     shared: &Shared,
+    objects: &mut Objects,
     commands: &mut Commands,
     stores: &mut Stores,
 ) {
@@ -362,6 +413,14 @@ fn show(
         tile.unreadable = true;
         return;
     };
+    if let Some(landmarks) = parts.landmarks {
+        tile.has.landmarks = true;
+        objects.list(baked.id, landmarks);
+    }
+    // The view came nearer while a thread made the rest: the tile lies inside the wall now.
+    if !tile.want.water {
+        return;
+    }
     if baked.want.water {
         tile.has.water = true;
         tile.water = parts.water.map(|(mesh, bounds)| {
@@ -430,6 +489,7 @@ mod tests {
             level: Some(3),
             picture: Some(256),
             water: true,
+            landmarks: true,
         };
         assert_eq!(VIEW.want(5000.0, has).picture, Some(256));
     }
@@ -441,6 +501,7 @@ mod tests {
                 level: Some(2),
                 picture: Some(256),
                 water: true,
+                landmarks: true,
             },
             ..default()
         };
@@ -452,9 +513,32 @@ mod tests {
             level: Some(1),
             picture: None,
             water: false,
+            landmarks: false,
         };
         assert_eq!(tile.missing(), Some(level));
         tile.unreadable = true;
+        assert_eq!(tile.missing(), None);
+    }
+
+    /// A tile the view came close to gives its ground back to the detailed world and keeps what
+    /// it knows of its landmarks: the top of a giant near by can stand past the wall.
+    #[test]
+    fn a_tile_inside_the_wall_is_read_for_its_landmarks_alone() {
+        let landmarks = Want {
+            landmarks: true,
+            ..Want::default()
+        };
+        assert_eq!(View::want_inside(), landmarks);
+        let mut tile = Tile {
+            want: View::want_inside(),
+            ..default()
+        };
+        assert_eq!(tile.missing(), Some(landmarks));
+        tile.has = VIEW.want(0.0, Want::default());
+        assert!(tile.has.landmarks && tile.has.level.is_some());
+        let mut world = World::new();
+        tile.undraw(&mut world.commands());
+        assert_eq!(tile.has, landmarks);
         assert_eq!(tile.missing(), None);
     }
 
