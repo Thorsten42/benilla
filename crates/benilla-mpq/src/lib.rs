@@ -1,6 +1,7 @@
 //! A read-only MPQ reader for the 1.12.1 `Data/` chain: format V1/V2, every file stored whole or
-//! `COMPRESS`-flagged and sectored, no encrypted or single-unit files, no PTCH patches. Anything
-//! else is a hard error.
+//! `COMPRESS`-flagged, sectored or as a single unit, no encrypted files, no PTCH patches. Anything
+//! else is a hard error. No shipped 1.12.1 archive holds a single-unit file, but the client reads
+//! one (`0x65688b`, `0x651b60`), and repacked patch archives carry them.
 //!
 //! The patch archives carry delete markers (flag `0x02000000`, size 0): the path is deleted from
 //! the composite chain. [`Archive::contains`] reports one present and [`Archive::read_file`]
@@ -32,6 +33,9 @@ const USERDATA_SIGNATURE: u32 = 0x1B51_504D;
 const FLAG_CODEC_MASK: u32 = 0x0000_FF00;
 const FLAG_COMPRESS: u32 = 0x0000_0200;
 const FLAG_ENCRYPTED: u32 = 0x0001_0000;
+/// The file is one unit as large as itself, with no sector offset table: the reference's open
+/// counts one sector for it (`0x65688b`..`0x656893`) and its read fills one buffer of the file's
+/// size through the sector reader (`0x6510aa` -> `0x651b60` -> `0x6513d0`).
 const FLAG_SINGLE_UNIT: u32 = 0x0100_0000;
 /// A patch archive's delete marker (size 0): the path is deleted from the composite chain.
 const FLAG_DELETE_MARKER: u32 = 0x0200_0000;
@@ -53,6 +57,8 @@ struct HashEntry {
 #[derive(Clone, Copy)]
 struct BlockEntry {
     file_pos: u32,
+    /// The stored length: a single-unit file's one span, which has no offset table to size it.
+    comp_size: u32,
     file_size: u32,
     flags: u32,
 }
@@ -223,9 +229,7 @@ impl Archive {
         if block.flags & FLAG_ENCRYPTED != 0 {
             return Err(Error::Unsupported(format!("encrypted file {name}")));
         }
-        if block.flags & FLAG_SINGLE_UNIT != 0 {
-            return Err(Error::Unsupported(format!("single-unit file {name}")));
-        }
+        let single_unit = block.flags & FLAG_SINGLE_UNIT != 0;
 
         let file = File::open(&idx.path)?;
         let file_pos = idx.archive_offset + block.file_pos as u64;
@@ -242,7 +246,12 @@ impl Archive {
             name: name.to_owned(),
             base: file_pos,
             size: file_size,
-            sector_size: idx.sector_size,
+            // A single unit is one sector as large as the file.
+            sector_size: if single_unit {
+                file_size.max(1)
+            } else {
+                idx.sector_size
+            },
             offsets: None,
             codec_flags,
             avail,
@@ -256,6 +265,12 @@ impl Archive {
                     "{name}: stored size ({file_size}) larger than the archive"
                 )));
             }
+            return Ok(open);
+        }
+
+        if single_unit {
+            // No offset table: the one span starts at `file_pos` and runs the block's stored size.
+            open.offsets = Some(vec![0, block.comp_size]);
             return Ok(open);
         }
 
@@ -567,7 +582,8 @@ fn read_block_table(
             let o = i * 4;
             BlockEntry {
                 file_pos: words[o],
-                // words[o + 1] is compressed_size, unread: the offset table sizes the sectors.
+                // The offset table sizes a sectored file's sectors; a single unit reads this.
+                comp_size: words[o + 1],
                 file_size: words[o + 2],
                 flags: words[o + 3],
             }
@@ -849,6 +865,44 @@ mod tests {
             out.extend_from_slice(s);
         }
         out
+    }
+
+    /// A single-unit file is one span with no offset table: compressed it opens with its codec
+    /// byte, stored it is its bytes. Repacked patch archives carry them (block flags
+    /// `0x81000200`), and the client reads them (`0x65688b`, `0x651b60`).
+    #[test]
+    fn a_single_unit_file_reads_as_one_span() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        // Longer than three 512-byte sectors, so a sectored read of the same bytes would differ.
+        let plain: Vec<u8> = (0..1700u32).map(|i| (i / 9) as u8).collect();
+        let mut e = ZlibEncoder::new(vec![0x02u8], Compression::default());
+        e.write_all(&plain).unwrap();
+        let unit = e.finish().unwrap();
+        assert!(unit.len() < plain.len());
+
+        let name = "World\\wmo\\a.wmo";
+        let flags = FLAG_EXISTS | FLAG_SINGLE_UNIT | FLAG_COMPRESS;
+        let (arc, path) = open_temp_kept(
+            "single-unit",
+            &archive_with_one_block(name, flags, &unit, plain.len() as u32),
+        );
+        assert_eq!(arc.read_file(name).unwrap(), plain);
+        // In place, from the middle: the one decoded span serves every position.
+        let mut f = arc.open_file(name).unwrap();
+        f.seek(SeekFrom::Start(1000)).unwrap();
+        let mut tail = Vec::new();
+        f.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, &plain[1000..]);
+        let _ = std::fs::remove_file(&path);
+
+        // Stored: flagged single-unit with no codec, the bytes as they are.
+        let (arc, path) = open_temp_kept(
+            "single-unit-stored",
+            &archive_with_one_entry(name, FLAG_EXISTS | FLAG_SINGLE_UNIT, b"hello"),
+        );
+        assert_eq!(arc.read_file(name).unwrap(), b"hello");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Three sectors: a compressible run, an incompressible one stored verbatim, and a short tail.
