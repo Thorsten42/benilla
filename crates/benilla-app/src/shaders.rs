@@ -1,16 +1,17 @@
-//! The game's four WESL shaders, embedded in the binary. Registered from the root of `src/`: the
+//! The game's five WESL shaders, embedded in the binary. Registered from the root of `src/`: the
 //! macro does not normalize paths, so a call from a submodule would bake its directory into the
 //! served path.
 
 use bevy::prelude::*;
 
-/// Register the four shaders under `embedded://benilla_app/shaders/…`; added after `DefaultPlugins`
+/// Register the five shaders under `embedded://benilla_app/shaders/…`; added after `DefaultPlugins`
 /// creates the registry it fills.
 pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ui_quad.wesl");
     bevy::asset::embedded_asset!(app, "shaders/ui_gamma.wesl");
     bevy::asset::embedded_asset!(app, "shaders/ui_node_gamma.wesl");
     bevy::asset::embedded_asset!(app, "shaders/ui_slice_gamma.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/name_text.wesl");
 }
 
 #[cfg(test)]
@@ -48,7 +49,7 @@ mod tests {
                  `shaders::plugin`, or was registered from a file that is not directly under src/"
             );
         }
-        assert_eq!(found, 4, "the game's shader set changed size");
+        assert_eq!(found, 5, "the game's shader set changed size");
     }
 
     /// Every `.wesl` file under `dir` of the embedded source, as the asset server would serve it.
@@ -170,6 +171,22 @@ mod tests {
                 vec![plain(&[]), plain(&["ANTI_ALIAS"])],
             ),
             ("benilla_app/shaders/ui_slice_gamma.wesl", vec![plain(&[])]),
+            // The name mesh carries one UV set, and each letter's cell as vertex colour.
+            (
+                "benilla_app/shaders/name_text.wesl",
+                vec![with(
+                    3,
+                    &[
+                        "MESH_PIPELINE",
+                        "VERTEX_OUTPUT_INSTANCE_INDEX",
+                        "VERTEX_POSITIONS",
+                        "VERTEX_NORMALS",
+                        "VERTEX_UVS",
+                        "VERTEX_UVS_A",
+                        "VERTEX_COLORS",
+                    ],
+                )],
+            ),
             (
                 "benilla_assets/shaders/wow_model.wesl",
                 vec![
