@@ -13,7 +13,8 @@ end
 function methods:GetOwner()
   if type(self) ~= 'table' then error('Usage: GameTooltip:GetOwner()', 0) end
   local owner = owners[self]
-  if owner and self:IsOwned(owner) then return owner end
+  -- A SetOwner the engine refused left its argument here: only a frame can own the tooltip.
+  if type(owner) == 'table' and self:IsOwned(owner) then return owner end
   return nil
 end
 methods.SetAnchorType = bridge.set_anchor_type

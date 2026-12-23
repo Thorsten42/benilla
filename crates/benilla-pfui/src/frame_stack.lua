@@ -96,6 +96,9 @@ function methods:SetFrameStack(showHidden, showRegions, highlightIndexChanged)
   showHidden = showHidden and true or false
   showRegions = showRegions and true or false
   local delta = tonumber(highlightIndexChanged) or 0
+  -- `(int)lua_tonumber`: a number no int holds (NaN and the infinities too) is 0x80000000 on x86,
+  -- which also keeps the kept index a number.
+  if not (delta >= -2147483648 and delta <= 2147483647) then delta = -2147483648 end
   delta = delta < 0 and math.ceil(delta) or math.floor(delta)
   self:ClearLines()
 
