@@ -343,6 +343,12 @@ impl TextEngine {
         self.logical_size(ppem)
     }
 
+    /// The logical height that rasterizes at `px` device px, for world text: its raster size sets
+    /// how crisp it is and never how large.
+    pub(crate) fn height_at(&self, px: f32) -> f32 {
+        px / self.dpi
+    }
+
     /// [`Self::ascent_ratio_of`] by font path, for a caller that already holds the lock.
     pub(crate) fn ascent_ratio(&mut self, path: Option<&str>) -> f32 {
         let face = self.face_for(path);
