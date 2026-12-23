@@ -7,12 +7,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use benilla_formats::{
     adt_to_tile_mesh, blp_bytes_to_native_chain, mcsh_shadowed_at, parse_m2_bounds,
-    parse_m2_render_submeshes, parse_wmo_root, wmo_group_header, wmo_group_submeshes, Chain,
-    LiquidKind, TileMesh,
+    parse_m2_particle_emitters, parse_m2_render_submeshes, parse_wmo_root, wmo_group_header,
+    wmo_group_submeshes, Chain, LiquidKind, TileMesh,
 };
 
 use crate::colour::{self, MISSING};
-use crate::landmark::{self, Heights, Kind, Landmark, Part, Texel};
+use crate::landmark::{self, EffectSize, FarCopy, Heights, Kind, Landmark, Texel};
 use crate::ring::TileId;
 use crate::{bake, FarTile, LayerPalette, Want};
 
@@ -60,16 +60,21 @@ impl Baker {
     }
 
     /// The far copy of a landmark's file, [`Landmark::file`].
-    pub fn far_copy(&mut self, kind: Kind, file: &str) -> Result<Vec<Part>> {
+    pub fn far_copy(&mut self, kind: Kind, file: &str) -> Result<FarCopy> {
         let read = |path: &str| {
             self.chain
                 .read(path)
                 .with_context(|| format!("reading {path}"))
         };
+        let mut effect = EffectSize::default();
         let batches = match kind {
             Kind::Model => {
                 let dir = file.rfind('\\').map_or("", |at| &file[..at]);
-                parse_m2_render_submeshes(&read(file)?, dir, &[])
+                let bytes = read(file)?;
+                // A model with a broken emitter table keeps its body, as it does up close.
+                effect =
+                    EffectSize::largest(&parse_m2_particle_emitters(&bytes).unwrap_or_default());
+                parse_m2_render_submeshes(&bytes, dir, &[])
                     .with_context(|| format!("parsing {file}"))?
             }
             Kind::Building => {
@@ -91,9 +96,8 @@ impl Baker {
                 batches
             }
         };
-        Ok(landmark::far_copy(kind, &batches, &mut |name| {
-            self.texel(name)
-        }))
+        let parts = landmark::far_copy(kind, &batches, &mut |name| self.texel(name));
+        Ok(FarCopy { parts, effect })
     }
 
     /// What a far copy's texture holds, read once.

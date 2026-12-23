@@ -3,7 +3,9 @@
 //!
 //! A landmark is listed by every tile it touches, so the lists are joined by what a landmark is
 //! and where it stands. One far copy of a file serves all its placements; the threads make it
-//! ([`super::workers`]), and it is dropped with the last tile that names it.
+//! ([`super::workers`]), and it is dropped with the last tile that names it. The fire and smoke of
+//! a landmark, where they are large enough to show, are its own file's emitters
+//! ([`crate::terrain_stream::spawn_far_effects`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,14 +17,15 @@ use bevy::render::render_resource::{Buffer, Face};
 
 use benilla_assets::coords::{placement_rotation, wow_to_bevy};
 use benilla_assets::materials::{FarObjectExt, FarObjectMaterial};
-use benilla_assets::texture_url;
-use benilla_farview::landmark::{self, Blend, Draw, Key, Kind};
+use benilla_assets::{m2_url, texture_url, M2Model};
+use benilla_farview::landmark::{self, Blend, Draw, EffectSize, Key, Kind};
 use benilla_farview::ring::{TileId, WALL_OVERLAP};
 use benilla_farview::Landmark;
 
 use super::workers::{model_part, ModelId, ModelPart, Workers};
 use crate::exterior_cull::ExteriorScene;
 use crate::sky_order::FAR_OBJECT_BIAS;
+use crate::terrain_stream::spawn_far_effects;
 
 /// Finished far copies taken up per frame: each is a few meshes to upload.
 const COPIES_PER_FRAME: usize = 2;
@@ -54,14 +57,28 @@ struct Part {
 enum FarCopy {
     /// A thread is making it.
     Asked,
-    /// No parts: the file could not be read, or shows nothing from afar.
-    Ready(Vec<Part>),
+    /// No parts: the file could not be read, or has no surface that shows from afar.
+    Ready {
+        parts: Vec<Part>,
+        effect: EffectSize,
+    },
+}
+
+/// A landmark's fire and smoke past the wall.
+enum Effects {
+    /// It has none that show.
+    None,
+    /// Its file is loading, for the emitters.
+    Loading(Handle<M2Model>),
+    Burning(Vec<Entity>),
 }
 
 /// A landmark in the world.
 struct Standing {
+    at: Transform,
     shaded: bool,
     entities: Vec<Entity>,
+    effects: Effects,
     /// A ball around all of it, Bevy world space.
     centre: Vec3,
     radius: f32,
@@ -75,6 +92,34 @@ impl Standing {
     fn within(&self, eye: Vec3, wall: f32) -> bool {
         self.centre.distance(eye) + self.radius < wall - WALL_OVERLAP
     }
+
+    /// Lights its effects once their file is here; whether it still waits for it. They hide
+    /// themselves before the wall ([`crate::particles::EmitterFade`]).
+    fn kindle(&mut self, commands: &mut Commands, stores: &ObjectStores, now: f32) -> bool {
+        let Effects::Loading(file) = &self.effects else {
+            return false;
+        };
+        self.effects = if let Some(model) = stores.models.get(file) {
+            let scale = self.at.scale.max_element();
+            let shown = |def: &_| EffectSize::of(def).shows(scale);
+            Effects::Burning(spawn_far_effects(commands, model, self.at, now, shown))
+        } else if stores.server.load_state(file).is_failed() {
+            Effects::None
+        } else {
+            return true;
+        };
+        false
+    }
+
+    fn despawn(&self, commands: &mut Commands) {
+        let effects = match &self.effects {
+            Effects::Burning(effects) => &effects[..],
+            Effects::None | Effects::Loading(_) => &[],
+        };
+        for &entity in self.entities.iter().chain(effects) {
+            commands.entity(entity).despawn();
+        }
+    }
 }
 
 /// The landmarks of the ring's tiles and their entities.
@@ -87,6 +132,8 @@ pub(super) struct Objects {
     materials: HashMap<Look, Handle<FarObjectMaterial>>,
     /// A list or a far copy came or went since the landmarks were last set up.
     changed: bool,
+    /// The effects of a landmark are still loading.
+    loading: bool,
     /// The primers and the frames they still stand; `None` before the view has opened.
     primers: Option<(Vec<Entity>, u8)>,
 }
@@ -95,6 +142,7 @@ pub(super) struct Objects {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ObjectStores<'w> {
     materials: ResMut<'w, Assets<FarObjectMaterial>>,
+    models: Res<'w, Assets<M2Model>>,
     server: Res<'w, AssetServer>,
 }
 
@@ -115,7 +163,7 @@ impl Objects {
 
     pub(super) fn clear(&mut self, commands: &mut Commands) {
         for (_, standing) in self.standing.drain() {
-            despawn(&standing, commands);
+            standing.despawn(commands);
         }
         for entity in self
             .primers
@@ -128,19 +176,27 @@ impl Objects {
         *self = Self::default();
     }
 
-    /// Takes up finished far copies, sets up the landmarks anew when something changed, and
-    /// hides those that lie whole before the wall `wall` yards from `eye`.
+    /// Takes up finished far copies, sets up the landmarks anew when something changed, lights
+    /// those whose effects have loaded by `now`, and hides those that lie whole before the wall
+    /// `wall` yards from `eye`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
         workers: &Workers,
         light: &Buffer,
         view: Option<(Vec3, f32)>,
+        now: f32,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         stores: &mut ObjectStores,
     ) {
         self.prime(light, commands, meshes, stores);
         self.set_up(workers, light, commands, meshes, stores);
+        if std::mem::take(&mut self.loading) {
+            for standing in self.standing.values_mut() {
+                self.loading |= standing.kindle(commands, stores, now);
+            }
+        }
         let Some((eye, wall)) = view else {
             return;
         };
@@ -235,7 +291,10 @@ impl Objects {
                     mesh: meshes.add(p.mesh),
                     bounds: p.bounds,
                 };
-                *copy = FarCopy::Ready(made.parts.into_iter().map(part).collect());
+                *copy = FarCopy::Ready {
+                    parts: made.parts.into_iter().map(part).collect(),
+                    effect: made.effect,
+                };
                 self.changed = true;
             }
         }
@@ -248,7 +307,7 @@ impl Objects {
                 .get(key)
                 .is_some_and(|l| l.shaded.unwrap_or(false) == standing.shaded);
             if !stays {
-                despawn(standing, commands);
+                standing.despawn(commands);
             }
             stays
         });
@@ -268,7 +327,7 @@ impl Objects {
                     ask.push(id.clone());
                 }
                 Some(FarCopy::Asked) => {}
-                Some(FarCopy::Ready(parts)) => {
+                Some(FarCopy::Ready { parts, effect }) => {
                     looks.extend(parts.iter().map(|part| Look {
                         kind: landmark.kind,
                         shaded,
@@ -304,11 +363,19 @@ impl Objects {
                                     .id()
                             })
                             .collect();
+                        let effects = if effect.shows(landmark.scale) {
+                            self.loading = true;
+                            Effects::Loading(stores.server.load(m2_url(&landmark.file)))
+                        } else {
+                            Effects::None
+                        };
                         self.standing.insert(
                             key.clone(),
                             Standing {
+                                at,
                                 shaded,
                                 entities,
+                                effects,
                                 centre,
                                 radius,
                                 inside: false,
@@ -371,12 +438,6 @@ fn primer(flat: bool, colours: bool) -> landmark::Part {
         colors: vec![if colours { [0.5; 4] } else { [1.0; 4] }; 3],
         flat: if flat { vec![[1.0; 3]; 3] } else { Vec::new() },
         indices: vec![0, 1, 2],
-    }
-}
-
-fn despawn(standing: &Standing, commands: &mut Commands) {
-    for &entity in &standing.entities {
-        commands.entity(entity).despawn();
     }
 }
 
@@ -470,6 +531,7 @@ fn drawn(look: &Look) -> (StandardMaterial, Vec4, Vec4) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_formats::{EmitParams, EmitTiming, ParamsNow, ParticleEmitterDef};
 
     fn tree(position: [f32; 3], shaded: Option<bool>) -> Landmark {
         Landmark {
@@ -586,8 +648,6 @@ mod tests {
         assert!(leaves.unlit && bark.unlit && glow.unlit && veil.unlit);
     }
 
-    /// A far copy whose every point is nearer than the wall is the detailed model's to draw; one
-    /// that reaches the wall, in whatever direction, is not hidden.
     /// A far copy's pipeline goes by its blend, its sides and its mesh's layout. Each has a primer,
     /// whose mesh is laid out as a copy's part of that kind.
     #[test]
@@ -622,6 +682,191 @@ mod tests {
         }
     }
 
+    /// A fire whose particles grow to `size` yards across half, on `bone`; `scaled` where the file
+    /// lets a placement's scale at them.
+    fn fire(size: f32, scaled: bool, bone: u16) -> ParticleEmitterDef {
+        let mut def = crate::testing::plain_particle_def();
+        def.flags = if scaled { 0x20 } else { 0 };
+        def.bone = bone;
+        def.texture = Some("fire.blp".into());
+        def.over_life.scale = [0.5, size, 0.1];
+        def
+    }
+
+    /// Lightning eleven yards across half burns past the wall and a lamp's flame does not. A
+    /// placement's scale counts where the file lets it, and what draws no particle of its own has
+    /// no size.
+    #[test]
+    fn an_effect_burns_past_the_wall_by_its_size() {
+        let shows = |defs: &[ParticleEmitterDef], scale| EffectSize::largest(defs).shows(scale);
+        assert!(shows(&[fire(0.4, false, 0), fire(11.1, false, 0)], 0.5));
+        assert!(!shows(&[fire(3.0, false, 0)], 20.0));
+        assert!(!shows(&[fire(3.0, true, 0)], 1.0));
+        assert!(shows(&[fire(0.4, false, 0), fire(3.0, true, 0)], 20.0));
+        assert!(!shows(&[], 1000.0));
+        let nothing: [fn(&mut ParticleEmitterDef); 4] = [
+            |def| def.texture = None,
+            |def| def.geometry_model = Some("rock.m2".into()),
+            |def| def.timing = EmitTiming::constant(0.0),
+            |def| {
+                def.params = EmitParams::constant(ParamsNow {
+                    lifespan: 0.0,
+                    ..crate::testing::particle_params_now()
+                });
+            },
+        ];
+        for change in nothing {
+            let mut def = fire(50.0, true, 0);
+            assert_eq!(EffectSize::of(&def).at(2.0), 100.0);
+            change(&mut def);
+            assert!(!shows(&[def], 20.0));
+        }
+    }
+
+    /// A burning mountain eighty yards about: a large fire on a bone that pulses, and a lamp.
+    fn volcano() -> M2Model {
+        let emitter = |def: ParticleEmitterDef| benilla_assets::ModelEmitter {
+            def,
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let joint = benilla_assets::ModelJoint {
+            parent: -1,
+            local_translation: Vec3::ZERO,
+            billboard: None,
+            parent_arm: None,
+        };
+        let pulse = benilla_assets::GlobalSeqChannel {
+            period: 2.0,
+            keys: vec![(0.0, Vec3::ONE), (1.0, Vec3::splat(1.5))],
+        };
+        M2Model {
+            submeshes: Vec::new(),
+            bounds: Some(benilla_formats::M2Bounds {
+                sphere_radius: 80.0,
+                bbox_min: [-40.0, -40.0, 0.0],
+                bbox_max: [40.0, 40.0, 100.0],
+                vert_max_from_origin: 80.0,
+                ring_footprint: 0.0,
+                pivot_z: None,
+                stand_box_z: 100.0,
+                swim_pivot_drop: 0.0,
+                collision_min: [0.0; 3],
+                collision_max: [0.0; 3],
+            }),
+            collision: None,
+            emitters: vec![emitter(fire(0.3, false, 2)), emitter(fire(9.0, false, 1))],
+            ribbons: Vec::new(),
+            lights: Vec::new(),
+            skeleton: benilla_assets::ModelSkeleton {
+                joints: vec![joint; 3],
+                spine_bone: None,
+                head_bone: None,
+            },
+            inverse_bindposes: Handle::default(),
+            animations: Some(benilla_assets::ModelAnimations {
+                graph: Handle::default(),
+                clips: Vec::new(),
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: Vec::new(),
+                hand_close: [None, None],
+                global_bones: vec![benilla_assets::GlobalBone {
+                    bone: 1,
+                    translation: None,
+                    rotation: None,
+                    scale: Some(pulse),
+                }],
+                first_seq: None,
+                pose: Default::default(),
+            }),
+            first_seq_span: None,
+            sequences: Vec::new(),
+            attachments: Vec::new(),
+            markers: Vec::new(),
+            portrait_camera: None,
+            cameras: Vec::new(),
+            string_anchors: None,
+            cch_marker: None,
+            global_flags: 0,
+        }
+    }
+
+    /// A landmark burns from the frame its file is here: the fires that show from afar, on the
+    /// bones they ride, all behind the gate past the wall and without a sound. They go with it.
+    #[test]
+    fn a_landmark_burns_once_its_file_is_here() {
+        use crate::doodad_anim::DoodadAnimHost;
+        use crate::particles::{EmitterFade, ParticleEmitter};
+        use bevy::ecs::system::RunSystemOnce;
+
+        #[derive(Resource)]
+        struct Hill(Standing);
+        fn kindle(mut hill: ResMut<Hill>, mut commands: Commands, stores: ObjectStores) -> bool {
+            hill.0.kindle(&mut commands, &stores, 3.0)
+        }
+        fn despawn(hill: Res<Hill>, mut commands: Commands) {
+            hill.0.despawn(&mut commands);
+        }
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<M2Model>()
+            .init_asset::<FarObjectMaterial>();
+        let world = app.world_mut();
+        let file = world.resource::<Assets<M2Model>>().reserve_handle();
+        world.insert_resource(Hill(Standing {
+            at: Transform {
+                translation: Vec3::new(100.0, 50.0, 0.0),
+                scale: Vec3::splat(2.0),
+                ..default()
+            },
+            shaded: false,
+            entities: Vec::new(),
+            effects: Effects::Loading(file.clone()),
+            centre: Vec3::ZERO,
+            radius: 0.0,
+            inside: false,
+        }));
+
+        assert!(world.run_system_once(kindle).unwrap(), "it waits");
+        world
+            .resource_mut::<Assets<M2Model>>()
+            .insert(&file, volcano())
+            .expect("the reserved handle is live");
+        assert!(!world.run_system_once(kindle).unwrap(), "it burns");
+        assert!(!world.run_system_once(kindle).unwrap(), "and is lit once");
+
+        let mut hosts = world.query::<&mut DoodadAnimHost>();
+        let mut host = hosts.single_mut(world).expect("one host");
+        assert!(host.meshes.is_empty() && host.fade.past_wall);
+        host.active = true;
+        assert!(!host.audible());
+        host.fade.past_wall = false;
+        assert!(host.audible());
+
+        let mut fires = world.query::<(&ParticleEmitter, &EmitterFade)>();
+        let (large, fade) = fires.single(world).expect("the lamp stays out");
+        assert_eq!(large.bone(), 1);
+        assert!(fade.past_wall);
+        assert_eq!(fade.radius, 160.0);
+        assert_eq!(fade.center, Vec3::new(100.0, 150.0, 0.0));
+        let mut anchors = world.query::<&crate::rig_anim::RigAnchor>();
+        let ridden: Vec<u16> = anchors.iter(world).map(|a| a.bone).collect();
+        assert_eq!(ridden, [1]);
+
+        world.run_system_once(despawn).unwrap();
+        let mut left = world.query::<&Transform>();
+        assert_eq!(left.iter(world).count(), 0);
+    }
+
+    /// A far copy whose every point is nearer than the wall is the detailed model's to draw; one
+    /// that reaches the wall, in whatever direction, is not hidden.
     #[test]
     fn a_far_copy_whole_before_the_wall_is_hidden() {
         let boxes = [
@@ -637,8 +882,10 @@ mod tests {
         assert_eq!(centre, Vec3::new(1000.0, 105.0, 0.0));
         assert!((radius - Vec3::new(60.0, 100.0, 60.0).length()).abs() < 1e-3);
         let tree = Standing {
+            at,
             shaded: false,
             entities: Vec::new(),
+            effects: Effects::None,
             centre,
             radius,
             inside: false,

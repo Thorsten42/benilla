@@ -95,9 +95,16 @@ pub enum EffectFog {
     Grey,
     /// Rain's forced grey fog (params.y = 1, zw 70..75), its Mod2x distance fade (`0x59d350`).
     Rain,
+    /// tortoise: past a far view's wall (params.y = 2), in the haze of the land there: toward
+    /// black for an `add` blend, else toward the scene's colour. One not `fogged` (file flag 0x8)
+    /// takes the horizon's own easing alone.
+    PastWall { add: bool, fogged: bool },
 }
 
 impl EffectFog {
+    /// How many policies there are, [`Self::slot`]'s range.
+    pub(crate) const SLOTS: usize = 10;
+
     /// The policy for one particle or ribbon def.
     pub fn for_blend(flags: u32, blend: ParticleBlend) -> Self {
         if flags & 0x8 != 0 {
@@ -106,6 +113,14 @@ impl EffectFog {
             EffectFog::Black
         } else {
             EffectFog::Scene
+        }
+    }
+
+    /// tortoise: the policy of the same def past a far view's wall.
+    pub(crate) fn past_wall(flags: u32, blend: ParticleBlend) -> Self {
+        EffectFog::PastWall {
+            add: matches!(blend, ParticleBlend::Add),
+            fogged: flags & 0x8 == 0,
         }
     }
 
@@ -129,6 +144,7 @@ impl EffectFog {
             EffectFog::White => 3,
             EffectFog::Grey => 4,
             EffectFog::Rain => 5,
+            EffectFog::PastWall { add, fogged } => 6 + u32::from(add) + 2 * u32::from(!fogged),
         }
     }
 }
@@ -344,6 +360,45 @@ mod tests {
             EffectBlend::from_model(ModelBlend::Mod2x, false),
             EffectBlend::Mod2x
         );
+    }
+
+    /// tortoise: past the wall a def keeps the colour it fogs toward, and file flag 0x8 leaves it
+    /// the horizon's easing alone. Each policy has a row of its own.
+    #[test]
+    fn every_fog_policy_has_its_own_row() {
+        let past = |flags, blend| EffectFog::past_wall(flags, blend);
+        let glow = past(0, ParticleBlend::Add);
+        assert_eq!(
+            glow,
+            EffectFog::PastWall {
+                add: true,
+                fogged: true
+            }
+        );
+        let smoke = past(0x8, ParticleBlend::Alpha);
+        assert_eq!(
+            smoke,
+            EffectFog::PastWall {
+                add: false,
+                fogged: false
+            }
+        );
+        let mut slots: Vec<u32> = [
+            EffectFog::Off,
+            EffectFog::Scene,
+            EffectFog::Black,
+            EffectFog::White,
+            EffectFog::Grey,
+            EffectFog::Rain,
+            glow,
+            smoke,
+            past(0x8, ParticleBlend::Add),
+            past(0, ParticleBlend::Alpha),
+        ]
+        .map(EffectFog::slot)
+        .to_vec();
+        slots.sort_unstable();
+        assert_eq!(slots, (0..EffectFog::SLOTS as u32).collect::<Vec<_>>());
     }
 
     /// A writer without `.after(begin_effect_frame)` runs first when the clear carries a
