@@ -135,7 +135,8 @@ fn interior_group_selection(
             }
         }
     }
-    box_max[2] = model.group_nav[seed].bbox_max[2];
+    // The seed group's own ceiling (`0x6a524b`: `grp+0x28`).
+    box_max[2] = model.group_own_box(seed).1[2];
 
     let xy_overlap = |lo: [f32; 3], hi: [f32; 3]| {
         lo[0] <= box_max[0] && hi[0] >= box_min[0] && lo[1] <= box_max[1] && hi[1] >= box_min[1]
@@ -167,7 +168,8 @@ fn interior_group_selection(
         }
         // The XY gate blocks emit and recursion both (`0x6a51f4`); a stacked storey shares the XY
         // footprint and passes it.
-        if !xy_overlap(gn.bbox_min, gn.bbox_max) {
+        let (own_min, own_max) = model.group_own_box(g);
+        if !xy_overlap(own_min, own_max) {
             continue;
         }
         if gn.flags & GROUP_NO_EMIT == 0 {
@@ -328,6 +330,7 @@ mod tests {
             doodad_sets: Vec::new(),
             lights: Vec::new(),
             group_bounds: Vec::new(),
+            group_own_boxes: Vec::new(),
             group_footprints: Vec::new(),
             material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
@@ -415,6 +418,7 @@ mod tests {
             doodad_sets: Vec::new(),
             lights: Vec::new(),
             group_bounds: Vec::new(),
+            group_own_boxes: Vec::new(),
             group_footprints: Vec::new(),
             material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
