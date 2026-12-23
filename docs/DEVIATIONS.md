@@ -38,7 +38,7 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - [benilla-protocol](#benilla-protocol): 29
 - [benilla-srp](#benilla-srp): 2
 - [benilla-ui](#benilla-ui): 135
-- [benilla-world](#benilla-world): 47
+- [benilla-world](#benilla-world): 49
 
 ### benilla-app
 
@@ -913,6 +913,10 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 
 - The 1.12 client draws these flat quads as ordinary depth-tested M2 batches, so an up-slope buries them and a down-slope leaves them floating; here they drape the terrain like the selection ring, because an effect meant for ground level should sit on it. ([`src/ground_fx.rs:4`](../crates/benilla-world/src/ground_fx.rs#L4))
 
+#### horizon
+
+- Every chunk adds all nine vertices of a row, level 3's, because every chunk here draws at level 3; the reference takes every second one past `lodDist`, where it also draws the coarser mesh. ([`src/horizon.rs:23`](../crates/benilla-world/src/horizon.rs#L23))
+
 #### interact
 
 - The broad bound is the mesh `Aabb` grown by 1 unit, not the reference's sequence-bounds sphere, because it can only err permissive. ([`src/interact/pick.rs:191`](../crates/benilla-world/src/interact/pick.rs#L191))
@@ -945,11 +949,15 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - One constant, not the reference's per-lane magnitudes (ring and shadow at one site, `0x6d7480`; footprints 10x, `0x69a54a`; foam 20x), because those suit its 24-bit fixed-point forward-Z buffer; in our reversed-Z float buffer the bias is ULP-relative, and one bake path sets one residual. ([`src/sky_order.rs:84`](../crates/benilla-world/src/sky_order.rs#L84))
 - Only a few ULPs, a guard against drivers rounding coplanar arithmetic differently, because the reference's `1.29847e−3 · d²` yd pull paints the splash onto dry bank (0.3 to 1.0 yd at an 11.9-yd camera, measured). ([`src/sky_order.rs:113`](../crates/benilla-world/src/sky_order.rs#L113))
 
+#### static_gx
+
+- The reference tests each doodad's sphere against the horizon (`0x683700` → `0x686000`), but this takes the cell's box because a retained cell is one batched draw of its 4×4 chunks' doodads. It only ever hides less. ([`src/static_gx/cull.rs:371`](../crates/benilla-world/src/static_gx/cull.rs#L371))
+
 #### terrain_stream
 
-- The debug free-fly eye holds nothing because it is benilla's own tool with no reference counterpart, and a stall there only slows the developer. ([`src/terrain_stream.rs:447`](../crates/benilla-world/src/terrain_stream.rs#L447))
-- A tile is released only one chunk past the outer window (`StreamWindow::keeps`), where the reference releases by window membership (`0x6984f0`), because our reload is a re-decode and re-spawn, not a cheap async read. ([`src/terrain_stream.rs:777`](../crates/benilla-world/src/terrain_stream.rs#L777))
-- A read still loading after `INNER_WAIT_CAP` is given up on with a warning, once per request, and its tile then streams on unwaited like the outer ring, where the reference waits for ever, because that way a hung read costs one capped stall, not one every frame. ([`src/terrain_stream.rs:872`](../crates/benilla-world/src/terrain_stream.rs#L872))
+- The debug free-fly eye holds nothing because it is benilla's own tool with no reference counterpart, and a stall there only slows the developer. ([`src/terrain_stream.rs:473`](../crates/benilla-world/src/terrain_stream.rs#L473))
+- A tile is released only one chunk past the outer window (`StreamWindow::keeps`), where the reference releases by window membership (`0x6984f0`), because our reload is a re-decode and re-spawn, not a cheap async read. ([`src/terrain_stream.rs:803`](../crates/benilla-world/src/terrain_stream.rs#L803))
+- A read still loading after `INNER_WAIT_CAP` is given up on with a warning, once per request, and its tile then streams on unwaited like the outer ring, where the reference waits for ever, because that way a hung read costs one capped stall, not one every frame. ([`src/terrain_stream.rs:898`](../crates/benilla-world/src/terrain_stream.rs#L898))
 - A model whose file failed to load counts as ready with nothing to collide, and an authored tile whose ADT failed to load counts as resident, where the reference never runs on without them: its WMO root and ADT opens go through `CMap::SafeOpen` (`0x6c38b5`, `0x6c1e85`), which retries ten times and then ends the process (`0x694130`, `0x64d0e0` at `0x694162`); its M2 open's failure is not traced. It differs because a client must not exit over one bad file. ([`src/terrain_stream/residency.rs:10`](../crates/benilla-world/src/terrain_stream/residency.rs#L10))
 - Tagged per submesh, where the reference tests the whole object, because a placement has no root entity to carry the bound. The anim-host root is skipped: with no geometry it has no `Aabb`, and would only pad the counts. ([`src/terrain_stream/spawn/mod.rs:234`](../crates/benilla-world/src/terrain_stream/spawn/mod.rs#L234))
 - The box, where the reference tests its circumsphere (`0x683700` → `0x682ef0` → `0x686b80` on the `[rec+0x5c]` centre and `[rec+0x68]` radius × scale), because Bevy culls by box and the box is tighter. ([`src/terrain_stream/spawn/mod.rs:899`](../crates/benilla-world/src/terrain_stream/spawn/mod.rs#L899))
