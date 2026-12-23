@@ -158,6 +158,14 @@ fn decode_sprite_as(
             Some(file) => file.read(),
             None => chain.read_file(candidate).ok(),
         };
+        // ClassicAPI serves its built-in textures to every texture load, for a path no file
+        // answers ([`LooseFiles::classicapi_builtin`]); a name written with `/` finds none.
+        #[cfg(feature = "classicapi")]
+        let bytes = bytes.or_else(|| {
+            (open != LooseOpen::Archives)
+                .then(|| loose.classicapi_builtin(candidate))
+                .flatten()
+        });
         match bytes.map(|b| decode_candidate(candidate, &b, on_refusal)) {
             Some(Candidate::Pixels(width, height, rgba)) => return Some((width, height, rgba)),
             Some(Candidate::Next) | None => {}
@@ -1225,6 +1233,39 @@ mod tests {
             !folder.classicapi_builtin_found("Interface/Buttons/MinimalScrollbarProportional.blp")
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A texture load draws ClassicAPI's built-in texture for a game path no file answers, by
+    /// either extension asked; a `/` spelling and a plain addon path draw nothing.
+    #[cfg(feature = "classicapi")]
+    #[test]
+    fn a_texture_load_draws_a_classicapi_builtin_texture() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = Mutex::new(Chain::open(&data).expect("open the chain"));
+        let addons = Tree::new("builtin-draw");
+        let dir = addons
+            .0
+            .join("!!!ClassicAPI")
+            .join("Textures")
+            .join("Interface")
+            .join("DamageMeter");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("NoSuchClientArt.blp"), tiny_blp(16, 8, 9)).unwrap();
+        let loose = LooseFiles {
+            addons: Some(addons.0.clone()),
+            install: None,
+        };
+        let load = |path: &str| decode_texture(&chain, &loose, path, LooseOpen::Index);
+        for path in [
+            "Interface\\DamageMeter\\NoSuchClientArt",
+            "INTERFACE\\damagemeter\\nosuchclientart.tga",
+        ] {
+            let (w, h, rgba) = load(path).unwrap_or_else(|| panic!("{path} draws"));
+            assert_eq!((w, h, rgba[0]), (16, 8, 9), "{path}");
+            assert!(sprite_found(&chain, &loose, path), "{path}");
+        }
+        assert!(load("Interface/DamageMeter/NoSuchClientArt").is_none());
+        assert!(load("Interface\\DamageMeter\\Missing").is_none());
     }
 
     /// Against the real chain: a client file comes from the archive, an addon's own file from
