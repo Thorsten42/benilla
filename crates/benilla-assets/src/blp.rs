@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use benilla_formats::{blp_bytes_to_native_chain, blp_to_rgba, tga_texture_size, BlpMipChain};
 
 use crate::gpu_blp::{for_upload, UploadChain};
+use crate::minimap_grid::{cut_padding, GridTile};
 
 /// Which on-GPU form a BLP decodes to.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -39,6 +40,9 @@ pub enum BlpVariant {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct BlpLoaderSettings {
     pub variant: BlpVariant,
+    /// For a WMO group's [`BlpVariant::MapTile`], the tile its grid asks for: a picture padded past
+    /// it is cut back ([`crate::minimap_grid::cut_padding`]).
+    pub grid_tile: Option<GridTile>,
 }
 
 /// Bevy [`AssetLoader`] decoding `*.blp` to [`Image`].
@@ -100,6 +104,10 @@ impl AssetLoader for BlpImageLoader {
             }
             BlpVariant::MapTile => {
                 let (w, h, rgba) = blp_to_rgba(&bytes).map_err(to_io)?;
+                let cut = settings
+                    .grid_tile
+                    .and_then(|tile| cut_padding(w, h, &rgba, tile));
+                let (w, h, rgba) = cut.unwrap_or((w, h, rgba));
                 map_tile_image(w, h, rgba)
             }
             BlpVariant::Effect => {
