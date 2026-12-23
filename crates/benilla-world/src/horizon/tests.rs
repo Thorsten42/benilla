@@ -412,6 +412,7 @@ fn ridge_app(furnished: bool) -> (App, Entity) {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_marks: Vec::new(),
             alpha_map: None,
             shadow: None,
             pred_tex: [0; 64],

@@ -48,6 +48,13 @@ pub struct MclyFlags {
 }
 
 impl MclyFlags {
+    /// The low byte, which says how the layer is drawn (`0x6bf39b` to `0x6bf42e`): bits 0-2 the way
+    /// a moving texture goes, eighths of a turn clockwise from north; bits 3-5 its speed; bit 6 that
+    /// it moves; bit 7 that the layer is unlit.
+    pub fn draw_marks(&self) -> u8 {
+        self.value as u8
+    }
+
     /// Bit 9 (0x200): the layer's MCAL alpha map is RLE-compressed.
     pub fn alpha_map_compressed(&self) -> bool {
         self.value & 0x200 != 0
