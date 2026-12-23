@@ -13,6 +13,7 @@ mod depthdump;
 mod dumps;
 pub(crate) mod emit;
 mod emitdump;
+mod far;
 mod model;
 mod quads;
 pub mod render;
@@ -399,6 +400,9 @@ pub struct EmitterFade {
     /// reaches (`0x685d70` → `0x6838f0`), so a prop in a culled room has no emitters to tick. By
     /// value, since a `WmoGroupVis` component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
+    /// tortoise: the owner is a far view's landmark, whose effects run past the far-clip wall and
+    /// not before it ([`Self::past_the_wall`]).
+    pub(crate) past_wall: bool,
 }
 
 impl EmitterFade {
@@ -410,6 +414,7 @@ impl EmitterFade {
             center,
             instance: None,
             room: None,
+            past_wall: false,
         }
     }
 
@@ -431,6 +436,9 @@ impl EmitterFade {
     /// 4. `exterior_admitted`: the reference links a doodad into the worklist through the
     ///    per-window populate walk (`0x683700`), and an unlinked one emits nothing,
     /// 5. `room_admitted`, the portal PVS of the owner's room ([`Self::room_admitted`]).
+    ///
+    /// tortoise: a far view's landmark ([`Self::past_wall`]) takes terms 3 and 4 and, for the rest,
+    /// some of its sphere past the wall.
     pub fn in_draw_set(
         &self,
         cam_pos: Vec3,
@@ -441,6 +449,11 @@ impl EmitterFade {
         exterior_admitted: bool,
         room_admitted: bool,
     ) -> bool {
+        if self.past_wall {
+            let before_wall =
+                crate::view::within_farclip(farclip, cam_pos, cam_fwd, self.center, -self.radius);
+            return !before_wall && lateral_in_frustum && exterior_admitted;
+        }
         let (dx, dz) = (self.center.x - cam_pos.x, self.center.z - cam_pos.z);
         let horiz = (dx * dx + dz * dz).sqrt();
         crate::model_fade::scaled_fade_alpha(env, self.radius, horiz) > 0.0
@@ -825,6 +838,7 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -depth),
             instance: None,
             room: None,
+            past_wall: false,
         }
         .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, 1.0, true, true, true)
     }
@@ -870,6 +884,7 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -60.0),
             instance: None,
             room: None,
+            past_wall: false,
         };
         assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, 1.0, true, true, true));
         assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, 1.0, false, true, true));
@@ -891,6 +906,7 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -60.0),
             instance,
             room: None,
+            past_wall: false,
         };
 
         assert!(
@@ -933,6 +949,7 @@ pub(crate) mod tests {
                 instance: Entity::PLACEHOLDER,
                 groups: g.into(),
             }),
+            past_wall: false,
         };
 
         // Not a building's prop: never gated.
@@ -971,6 +988,7 @@ pub(crate) mod tests {
                         center,
                         instance: None,
                         room: None,
+                        past_wall: false,
                     }
                     .in_draw_set(cam, fwd, farclip, 1.0, true, true, true);
                     assert_eq!(
