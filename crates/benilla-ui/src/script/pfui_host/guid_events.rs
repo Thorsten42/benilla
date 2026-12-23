@@ -5,10 +5,12 @@
 //! A GUID registration is kept apart from the frame's event registrations: `RegisterEvent`,
 //! `RegisterUnitEvent`, `UnregisterEvent` and `IsEventRegistered` never see it, and the event walk
 //! does not reach it. Each unit event for a unit goes to the frames that registered its GUID once,
-//! with `arg1` the GUID ([`signal`]), once per fan-out and ahead of the tokens, as ClassicAPI's
-//! `Unit::Signal` fires: the walk of a fan-out's first token hands its unit over before its own
-//! listeners ([`crate::script::tick::fire_event_walk`]), its later tokens' walks hand nothing,
-//! and a unit no token names is signalled alone (the layer's feeds: auras, powers, visibility).
+//! with `arg1` the GUID ([`signal`]), once per fan-out and after the tokens, as ClassicAPI's
+//! `Unit::Signal` fires (`unit/Signal.h`; `unit/TokenEvents.cpp` for the engine's events): a
+//! fan-out's token walks hand nothing over and it ends with the listeners' turn
+//! ([`crate::script::tick::guid_turn`]), a walk fired alone hands its unit over after its own
+//! listeners ([`crate::script::tick::fire_event_walk`]), and a unit no token names is signalled
+//! alone (the layer's feeds: auras, powers, visibility).
 //! `UnregisterAllEvents` drops the frame's GUID registrations too.
 
 use std::collections::HashMap;

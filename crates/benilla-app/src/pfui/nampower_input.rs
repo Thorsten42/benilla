@@ -28,23 +28,24 @@ pub(crate) fn signal_unit(script: &mut UiScript, guid: u64, id: u16, event: &str
     }
     let rules = api::unit_rules(script.lua());
     let tokens = tokens(script, guid);
+    let named = !tokens.is_empty();
     let flags = api::unit_flags(&tokens);
-    // A ClassicAPI client's GUID listeners take it with the first token's walk alone.
-    let mut first = true;
     for token in tokens.into_iter().filter(|t| rules.passes(t, false)) {
-        if std::mem::take(&mut first) {
-            script.fire_event(event, vec![V::Str(token)]);
-        } else {
-            script.fire_event_again_for_unit(event, vec![V::Str(token)]);
-        }
+        script.fire_event_for_token(event, vec![V::Str(token)]);
     }
     if guid == 0 {
         return true;
     }
     if rules.raw_guid(id) {
-        script.fire_event_again_for_unit(event, vec![guid_text(guid)]);
+        script.fire_event_for_token(event, vec![guid_text(guid)]);
     }
     api::fire_guid_twin(script.lua(), event, guid, &flags);
+    // A ClassicAPI client's GUID listeners take it once, after the fan-out, whatever tokens
+    // Nampower's rules passed (`unit/TokenEvents.cpp`'s `Broadcast` ends with `FireGuid`); a unit
+    // no engine token names is the layer's feeds' to signal (`fire_custom_token_walks`).
+    if named {
+        script.fire_guid_turn(event, guid, Vec::new());
+    }
     true
 }
 
@@ -57,22 +58,17 @@ pub(crate) fn unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) -> boo
     let rules = api::unit_rules(script.lua());
     let tokens = tokens(script, ev.guid);
     let flags = api::unit_flags(&tokens);
-    let mut first = true;
     for token in tokens.into_iter().filter(|t| rules.passes(t, true)) {
-        let action = V::Str(ev.action.to_string());
-        let shown = V::Str(ev.flags.to_string());
-        let (amount, school) = (V::Int(i64::from(ev.amount)), V::Int(i64::from(ev.school)));
-        if std::mem::take(&mut first) {
-            script.fire_event(
-                "UNIT_COMBAT",
-                vec![V::Str(token), action, shown, amount, school],
-            );
-        } else {
-            script.fire_event_again_for_unit(
-                "UNIT_COMBAT",
-                vec![V::Str(token), action, shown, amount, school],
-            );
-        }
+        script.fire_event_for_token(
+            "UNIT_COMBAT",
+            vec![
+                V::Str(token),
+                V::Str(ev.action.to_string()),
+                V::Str(ev.flags.to_string()),
+                V::Int(i64::from(ev.amount)),
+                V::Int(i64::from(ev.school)),
+            ],
+        );
     }
     if ev.guid != 0 {
         pfui_host::fire_pfui_event(
@@ -87,6 +83,17 @@ pub(crate) fn unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) -> boo
                 V::Int(flags.pet.into()),
                 V::Int(flags.party),
                 V::Int(flags.raid),
+            ],
+        );
+        // As [`signal_unit`]: ClassicAPI's `CombatFeedbackSite` ends with `FireGuid`.
+        script.fire_guid_turn(
+            "UNIT_COMBAT",
+            ev.guid,
+            vec![
+                V::Str(ev.action.to_string()),
+                V::Str(ev.flags.to_string()),
+                V::Int(i64::from(ev.amount)),
+                V::Int(i64::from(ev.school)),
             ],
         );
     }

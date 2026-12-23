@@ -300,32 +300,29 @@ pub(crate) fn fire_unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) {
     if crate::pfui::nampower_input::unit_combat(script, ev) {
         return;
     }
-    // A ClassicAPI client's GUID listeners take it with the first token's walk alone.
-    for (i, token) in script.unit_tokens_of(ev.guid).into_iter().enumerate() {
-        if i == 0 {
-            script.fire_event(
-                "UNIT_COMBAT",
-                vec![
-                    ScriptValue::Str(token),
-                    ScriptValue::Str(ev.action.to_string()),
-                    ScriptValue::Str(ev.flags.to_string()),
-                    ScriptValue::Int(i64::from(ev.amount)),
-                    ScriptValue::Int(i64::from(ev.school)),
-                ],
-            );
-        } else {
-            script.fire_event_again_for_unit(
-                "UNIT_COMBAT",
-                vec![
-                    ScriptValue::Str(token),
-                    ScriptValue::Str(ev.action.to_string()),
-                    ScriptValue::Str(ev.flags.to_string()),
-                    ScriptValue::Int(i64::from(ev.amount)),
-                    ScriptValue::Int(i64::from(ev.school)),
-                ],
-            );
-        }
+    for token in script.unit_tokens_of(ev.guid) {
+        script.fire_event_for_token(
+            "UNIT_COMBAT",
+            vec![
+                ScriptValue::Str(token),
+                ScriptValue::Str(ev.action.to_string()),
+                ScriptValue::Str(ev.flags.to_string()),
+                ScriptValue::Int(i64::from(ev.amount)),
+                ScriptValue::Int(i64::from(ev.school)),
+            ],
+        );
     }
+    // A ClassicAPI client's GUID listeners take it once, after the tokens.
+    script.fire_guid_turn(
+        "UNIT_COMBAT",
+        ev.guid,
+        vec![
+            ScriptValue::Str(ev.action.to_string()),
+            ScriptValue::Str(ev.flags.to_string()),
+            ScriptValue::Int(i64::from(ev.amount)),
+            ScriptValue::Int(i64::from(ev.school)),
+        ],
+    );
 }
 
 /// The `ChrRaces.dbc` and `ChrClasses.dbc` rows a unit's race and class are read from, as one

@@ -1,6 +1,8 @@
 //! The unit events the engine fires for its own tokens, for the layer's too: a unit's change since
 //! the last feed goes out once for each layer token naming it. A token that moves to another unit
-//! raises nothing, as in the DLL, which adds its tokens to the engine's own fan-out.
+//! raises nothing, as in the DLL, which adds its tokens to the engine's own fan-out. The two the
+//! engine has no name for, `UNIT_TARGET` and `UNIT_CONNECTION`, go out for the engine's tokens
+//! here as well ([`engine_token_events`]).
 //!
 //! Follows ClassicAPI's `unit/TokenEvents.cpp`, `frame/GuidEvent.cpp`.
 
@@ -57,7 +59,65 @@ fn changes(
     events
 }
 
+/// What `event` carries after its unit: `UNIT_CONNECTION`'s `isConnected` (`group/MemberEvents.cpp`'s
+/// `SignalConnection`), nothing for the others.
+fn payload(event: &str, after: Option<&UnitState>) -> Vec<crate::script::ScriptValue> {
+    match (event, after) {
+        ("UNIT_CONNECTION", Some(state)) => {
+            vec![crate::script::ScriptValue::Bool(state.is_connected)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The two events of [`changes`] the engine has no name for, for the engine's own tokens:
+/// ClassicAPI names the target field's bridge slot `UNIT_TARGET` (`unit/TargetEvent.cpp`), so the
+/// engine's fan-out signals it for `player`, `target`, the pet and the group as for any unit field,
+/// and `UNIT_CONNECTION` goes out through `Unit::Signal` for every token of the member
+/// (`group/MemberEvents.cpp`). A unit seen for the first time signals nothing here, as a first
+/// create runs no field watch.
+fn engine_token_events(lua: &Lua, before: &Before) {
+    type Told = (u64, Vec<(&'static str, Vec<crate::script::ScriptValue>)>);
+    let told: Vec<Told> = {
+        let Some(data) = lua.app_data_ref::<super::Metadata>() else {
+            return;
+        };
+        data.states
+            .iter()
+            .filter_map(|(guid, after)| {
+                let was = before.states.get(guid)?;
+                let mut events = Vec::new();
+                if let (Some(old), Some(new)) = (before.targets.get(guid), data.targets.get(guid)) {
+                    if old != new {
+                        events.push(("UNIT_TARGET", Vec::new()));
+                    }
+                }
+                if was.is_connected != after.is_connected {
+                    events.push(("UNIT_CONNECTION", payload("UNIT_CONNECTION", Some(after))));
+                }
+                (!events.is_empty()).then_some((*guid, events))
+            })
+            .collect()
+    };
+    for (guid, events) in told {
+        let tokens = super::super::stock_tokens(lua, guid);
+        for (event, rest) in events {
+            // `Unit::Identity::TokensForGUID` leaves the mouseover out; the engine's own fan-out,
+            // which `UNIT_TARGET` rides, keeps it.
+            let tokens = tokens
+                .iter()
+                .filter(|token| event == "UNIT_TARGET" || token.as_str() != "mouseover");
+            for token in tokens {
+                let mut args = vec![crate::script::ScriptValue::Str(token.clone())];
+                args.extend(rest.iter().cloned());
+                crate::script::pfui_host::fire_pfui_walk(lua, event, args, false);
+            }
+        }
+    }
+}
+
 pub(super) fn dispatch(lua: &Lua, before: &Before) {
+    engine_token_events(lua, before);
     for (token, guid) in super::super::layer_tokens(lua) {
         let after = state(lua, guid);
         let target = lua
@@ -69,11 +129,10 @@ pub(super) fn dispatch(lua: &Lua, before: &Before) {
             after.as_ref(),
             target,
         ) {
-            crate::script::pfui_host::fire_pfui_event(
-                lua,
-                event,
-                vec![crate::script::ScriptValue::Str(token.clone())],
-            );
+            // The GUID listeners' turn is [`guid_dispatch`]'s, once, after every token.
+            let mut args = vec![crate::script::ScriptValue::Str(token.clone())];
+            args.extend(payload(event, after.as_ref()));
+            crate::script::pfui_host::fire_pfui_walk(lua, event, args, false);
         }
     }
 }
@@ -94,12 +153,13 @@ pub(super) fn guid_snapshot(lua: &Lua) -> GuidSnapshot {
 }
 
 /// Each watched unit's changes to the frames that registered its GUID, whether or not a token
-/// names it; one a token named this frame already went out with that token's walk.
+/// names it, once, after [`dispatch`]'s token walks.
 pub(super) fn guid_dispatch(lua: &Lua, before: GuidSnapshot, after: GuidSnapshot) {
     for (guid, (after, target)) in after {
         let (before, old_target) = before.get(&guid).cloned().unwrap_or_default();
         for event in changes(before.as_ref(), old_target, after.as_ref(), target) {
-            crate::script::pfui_host::guid_events::signal(lua, event, guid, &[]);
+            let rest = payload(event, after.as_ref());
+            crate::script::pfui_host::guid_events::signal(lua, event, guid, &rest);
         }
     }
 }

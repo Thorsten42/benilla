@@ -2072,10 +2072,10 @@ fn guid_listeners_go_in_their_order_and_a_dropped_one_is_skipped() {
 }
 
 /// A unit under two tokens takes its event once per token, and its GUID's listeners once per
-/// fan-out, ahead of the tokens' walks, as ClassicAPI's `Unit::Signal` fires: two hits alike in
-/// every argument both arrive, a raise of a token alone hands its unit over too.
+/// fan-out, after the tokens' walks, as ClassicAPI's `Unit::Signal` fires (`unit/Signal.h`): two
+/// hits alike in every argument both arrive, a raise of a token alone hands its unit over too.
 #[test]
-fn a_guid_listener_takes_each_fan_out_once_ahead_of_its_tokens() {
+fn a_guid_listener_takes_each_fan_out_once_after_its_tokens() {
     use benilla_ui::script::{ScriptValue, UnitGuids};
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
@@ -2104,16 +2104,70 @@ fn a_guid_listener_takes_each_fan_out_once_ahead_of_its_tokens() {
         ]
     };
     for _ in 0..2 {
-        script.fire_event("UNIT_COMBAT", hit("player", 12.0));
-        script.fire_event_again_for_unit("UNIT_COMBAT", hit("target", 12.0));
+        script.fire_event_for_token("UNIT_COMBAT", hit("player", 12.0));
+        script.fire_event_for_token("UNIT_COMBAT", hit("target", 12.0));
+        script.fire_guid_turn("UNIT_COMBAT", 3, hit("", 12.0).split_off(1));
     }
     script.fire_event("UNIT_COMBAT", hit("target", 30.0));
     let seen: String = script.eval("return table.concat(seen, ';')").unwrap();
     assert_eq!(
         seen,
-        "0x0000000000000003 WOUND 12;player 12;target 12;\
-         0x0000000000000003 WOUND 12;player 12;target 12;\
-         0x0000000000000003 WOUND 30;target 30"
+        "player 12;target 12;0x0000000000000003 WOUND 12;\
+         player 12;target 12;0x0000000000000003 WOUND 12;\
+         target 30;0x0000000000000003 WOUND 30"
+    );
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// `UNIT_TARGET` and `UNIT_CONNECTION` reach the engine's own tokens as well as the layer's
+/// (`unit/TargetEvent.cpp` names the engine's bridge slot; `group/MemberEvents.cpp` signals every
+/// token of the member, with `isConnected`), and a GUID listener takes each once, after the tokens.
+/// A unit fed for the first time signals nothing for the engine's tokens.
+#[test]
+fn a_retarget_and_a_connection_flip_reach_the_engines_tokens() {
+    use benilla_ui::script::pfui_host::units::set_unit_states;
+    use benilla_ui::script::{UnitGuids, UnitState};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 7,
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"
+        seen = {}
+        local t = CreateFrame('Frame')
+        t:RegisterEvent('UNIT_TARGET'); t:RegisterEvent('UNIT_CONNECTION')
+        t:SetScript('OnEvent', function()
+            table.insert(seen, event .. ' ' .. arg1 .. ' ' .. tostring(arg2))
+        end)
+        local g = CreateFrame('Frame')
+        g:RegisterGUIDEvent('UNIT_TARGET', '0x0000000000000007')
+        g:SetScript('OnEvent', function() table.insert(seen, event .. ' ' .. arg1) end)
+        "#,
+        )
+        .unwrap();
+    let unit = |guid: u64, connected: bool| UnitState {
+        guid,
+        exists: true,
+        has_object: true,
+        is_player: true,
+        is_connected: connected,
+        ..Default::default()
+    };
+    set_unit_states(script.lua(), [(7, unit(7, true), 0)]);
+    let first: String = script.eval("return table.concat(seen, ';')").unwrap();
+    assert!(
+        !first.contains("UNIT_TARGET target") && !first.contains("UNIT_CONNECTION target"),
+        "a first sight: {first}"
+    );
+    script.run("seen = {}").unwrap();
+    set_unit_states(script.lua(), [(7, unit(7, false), 3)]);
+    let seen: String = script.eval("return table.concat(seen, ';')").unwrap();
+    assert_eq!(
+        seen,
+        "UNIT_TARGET target nil;UNIT_CONNECTION target false;UNIT_TARGET 0x0000000000000007"
     );
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
@@ -2814,21 +2868,21 @@ fn unit_aura_delta_reports_instance_changes() {
     let log: String = script.eval("return table.concat(log, ';')").unwrap();
     let ids: Vec<&str> = log.split(';').collect();
     assert_eq!(ids.len(), 6, "{log}");
-    // The GUID's listeners take each delta ahead of the token's (ClassicAPI's `FireValues`).
-    assert!(ids[0].starts_with("0x0000000000000005 true +"), "{log}");
+    // The GUID's listeners take each delta after the token's (ClassicAPI's `FireValues`).
+    assert!(ids[1].starts_with("0x0000000000000005 true +"), "{log}");
     assert!(
-        ids[1].starts_with("target true +") && ids[1].ends_with(" ~- --"),
+        ids[0].starts_with("target true +") && ids[0].ends_with(" ~- --"),
         "{log}"
     );
-    let first = ids[1]
+    let first = ids[0]
         .trim_start_matches("target true +")
         .split(' ')
         .next()
         .unwrap()
         .to_string();
-    assert_eq!(ids[3], format!("target false +- ~{first} --"));
+    assert_eq!(ids[2], format!("target false +- ~{first} --"));
     assert!(
-        ids[5].starts_with("target false +") && ids[5].ends_with(&format!(" ~- -{first}")),
+        ids[4].starts_with("target false +") && ids[4].ends_with(&format!(" ~- -{first}")),
         "{log}"
     );
     assert!(script.errors().is_empty(), "{:?}", script.errors());

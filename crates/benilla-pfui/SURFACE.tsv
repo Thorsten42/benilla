@@ -2165,6 +2165,8 @@ event	UNIT_SPELLCAST_SENT	spell/CastEvents.cpp	built
 event	UNIT_SPELLCAST_START	spell/CastEvents.cpp	built
 event	UNIT_SPELLCAST_STOP	spell/CastEvents.cpp	built
 event	UNIT_SPELLCAST_SUCCEEDED	spell/CastEvents.cpp	built
+event	UNIT_SPELL_HASTE	unit/SpellHaste.cpp	built
+event	UNIT_TARGET	unit/TargetEvent.cpp	built
 event	UNIT_TARGETABLE_CHANGED	unit/Targetable.cpp	built
 event	UNIT_VISIBILITY_CHANGED	unit/VisibilityEvent.cpp	built
 event	UPDATE_CHAT_COLOR_NAME_BY_CLASS	chat/ColorNameByClass.cpp	built

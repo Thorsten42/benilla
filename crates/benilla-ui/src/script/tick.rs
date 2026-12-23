@@ -36,13 +36,40 @@ impl UiScript {
         fire_event_into(&self.lua, event, args);
     }
 
-    /// [`Self::fire_event`] for a token after the first of one unit event's fan-out: a ClassicAPI
-    /// client's GUID listeners took the event with the first token's walk
-    /// ([`super::pfui_host::guid_events`]), so this walk hands nothing to them.
+    /// [`Self::fire_event`] for one token of a unit event's fan-out: the walk hands nothing to a
+    /// ClassicAPI client's GUID listeners ([`super::pfui_host::guid_events`]), which take the
+    /// event once, after the fan-out's last token ([`Self::fire_guid_turn`]).
     #[track_caller]
-    pub fn fire_event_again_for_unit(&mut self, event: &str, args: Vec<ScriptValue>) {
+    pub fn fire_event_for_token(&mut self, event: &str, args: Vec<ScriptValue>) {
         fire_event_walk(&self.lua, event, args, false);
     }
+
+    /// The end of a unit event's fan-out: a ClassicAPI client's frames that registered `guid`
+    /// for `event` take it once, the GUID as `arg1` and `rest` after it, as `Unit::Signal` fires
+    /// them after the tokens (`unit/Signal.h`, `unit/TokenEvents.cpp`). Nothing in a plain build.
+    pub fn fire_guid_turn(&mut self, event: &str, guid: u64, rest: Vec<ScriptValue>) {
+        guid_turn(&self.lua, event, guid, rest);
+    }
+}
+
+/// [`UiScript::fire_guid_turn`], held for the host like a walk fired with none lent.
+pub(crate) fn guid_turn(lua: &Lua, event: &str, guid: u64, rest: Vec<ScriptValue>) {
+    #[cfg(feature = "pfui")]
+    {
+        if !super::pfui_host::guid_events::listens(lua, event, guid) {
+            return;
+        }
+        if super::host::holding(lua) {
+            super::calls::hold(
+                lua,
+                super::calls::Held::GuidTurn(event.to_string(), guid, rest),
+            );
+            return;
+        }
+        super::pfui_host::guid_events::signal(lua, event, guid, &rest);
+    }
+    #[cfg(not(feature = "pfui"))]
+    let _ = (lua, event, guid, rest);
 }
 
 impl Model {
@@ -317,8 +344,9 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     fire_event_walk(lua, event, args, true);
 }
 
-/// [`fire_event_into`], with `guid_handover` false for a token after the first of one unit
-/// event's fan-out, whose GUID listeners already took it.
+/// [`fire_event_into`], with `guid_handover` false for a token's walk inside one unit event's
+/// fan-out, whose GUID listeners take it once at the fan-out's end ([`guid_turn`]). A walk fired
+/// alone hands its unit over after its own listeners.
 #[track_caller]
 pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, guid_handover: bool) {
     super::origin::check(event, Some(lua));
@@ -350,8 +378,8 @@ pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, gu
         }
         at
     };
-    // The unit's GUID listeners take the event ahead of the walk's own, once per fan-out
-    // ([`guid_events`]); a walk with only those still runs.
+    // The unit's GUID listeners take the event after the walk's own ([`guid_events`]); a walk
+    // with only those still runs.
     #[cfg(feature = "pfui")]
     let guid_unit = guid_handover
         .then(|| super::pfui_host::guid_events::unit_of(lua, event, args.first()))
@@ -405,10 +433,6 @@ pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, gu
     }
     #[cfg(not(feature = "pfui"))]
     let _ = before;
-    #[cfg(feature = "pfui")]
-    if let Some(guid) = guid_unit {
-        super::pfui_host::guid_events::signal(lua, event, guid, args.get(1..).unwrap_or(&[]));
-    }
     let globals = lua.globals();
     let saved = globals.get::<mlua::Value>("event").ok();
     if let Ok(name) = lua.create_string(event) {
@@ -432,6 +456,11 @@ pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, gu
     #[cfg(feature = "pfui")]
     if callbacks {
         super::pfui_host::event_callbacks::dispatch(lua, event, &args);
+    }
+    // `Unit::Signal::Fire`: the tokens' listeners first, then the frames that registered the GUID.
+    #[cfg(feature = "pfui")]
+    if let Some(guid) = guid_unit {
+        super::pfui_host::guid_events::signal(lua, event, guid, args.get(1..).unwrap_or(&[]));
     }
     // A ClassicAPI client's pass that follows this walk ([`super::pfui_host::set_after_walk`]).
     #[cfg(feature = "pfui")]

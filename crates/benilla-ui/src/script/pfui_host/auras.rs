@@ -182,13 +182,7 @@ fn fire_delta(lua: &Lua, guid: u64, delta: &Delta) -> mlua::Result<()> {
             info.set(key, lua.create_sequence_from(ids.iter().copied())?)?;
         }
     }
-    // ClassicAPI's `Unit::Signal::FireValues`: the GUID listeners first, then each token.
-    super::guid_events::signal_values(
-        lua,
-        "UNIT_AURA_DELTA",
-        guid,
-        vec![Value::Table(info.clone())],
-    );
+    // ClassicAPI's `Unit::Signal::FireValues`: each token, then the GUID listeners.
     for token in super::units::event_tokens(lua, guid) {
         let unit = Value::String(lua.create_string(token)?);
         super::fire_pfui_values(
@@ -197,6 +191,7 @@ fn fire_delta(lua: &Lua, guid: u64, delta: &Delta) -> mlua::Result<()> {
             vec![unit, Value::Table(info.clone())],
         );
     }
+    super::guid_events::signal_values(lua, "UNIT_AURA_DELTA", guid, vec![Value::Table(info)]);
     Ok(())
 }
 

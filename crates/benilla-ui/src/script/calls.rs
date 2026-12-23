@@ -605,6 +605,10 @@ pub(crate) enum Held {
     /// An event's fan-out to its listeners (`SignalEvent`, `0x703e50`), and whether it hands its
     /// unit to the GUID listeners ([`super::tick::fire_event_walk`]).
     Event(String, Vec<ScriptValue>, bool),
+    /// The GUID listeners' turn at the end of a unit event's fan-out
+    /// ([`super::tick::guid_turn`]): the event, the unit and the payload after it.
+    #[cfg(feature = "pfui")]
+    GuidTurn(String, u64, Vec<ScriptValue>),
     /// A verb segment's fan-out ([`super::tick::verb`]): its events, the cursor views around
     /// them, its lock writes and its cursor writes, in order, so each handler reads the locks as
     /// its event left them, and each cursor write acts on the cursor as it then is.
@@ -720,6 +724,10 @@ fn run_held(lua: &Lua, held: Held) {
     match held {
         Held::Event(event, args, guid_handover) => {
             super::tick::fire_event_walk(lua, &event, args, guid_handover)
+        }
+        #[cfg(feature = "pfui")]
+        Held::GuidTurn(event, guid, rest) => {
+            super::pfui_host::guid_events::signal(lua, &event, guid, &rest)
         }
         Held::Segment(raised) => super::tick::fan_out(lua, raised, super::tick::Fan::Again),
         Held::Handler { id, script, extra } => {
