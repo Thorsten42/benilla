@@ -859,7 +859,9 @@ pub(super) fn drive_animations(
         //
         // The base-animation lock releases on the finished id before anything re-picks the base
         // (`0x5fc9c6`), so completion and pre-emption both release it.
-        drv.base_lock.release_finished(&player, anims, catalog);
+        let window = drv.loop_window;
+        drv.base_lock
+            .release_finished(&player, anims, catalog, window);
 
         let pre_state = (drv.mode, drv.gait);
         let mut base_played = false;
