@@ -49,9 +49,9 @@ fn fire_doodad_anim_events(
 ) {
     let now = time.elapsed_secs();
     for (entity, host, anims, world, pose) in &hosts {
-        // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, written in
-        // `PostUpdate`, so it is one frame old here.
-        if !host.active {
+        // The worklist gate: `gate_doodad_anim`'s animate-set verdict, written in `PostUpdate`, so
+        // it is one frame old here.
+        if !host.audible() {
             // A resume re-arms rather than replaying what the park skipped.
             last.remove(&entity);
             continue;
