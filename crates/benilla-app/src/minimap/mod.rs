@@ -23,7 +23,7 @@ use bevy::math::{Affine3A, Rect};
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_assets::minimap_grid::group_axis_grid;
+use benilla_assets::minimap_grid::{group_axis_grid, GridTile};
 use benilla_assets::WmoModel;
 use benilla_formats::{tile_to_world, world_to_tile, MinimapTranslate};
 
@@ -100,13 +100,17 @@ fn minimap_day_tint(ambient: [f32; 3], diffuse: [f32; 3]) -> [f32; 3] {
 /// bytes, no sRGB decode, as the reference's `GL_SKIP_DECODE_EXT` sampler; clamp, mip 0, linear).
 /// Every consumer must decode after the filter or draw ~2× too bright: the outdoor quads set
 /// [`UiQuad::gamma_texel`](crate::ui_pass::UiQuad::gamma_texel), and the interior composite's
-/// alpha-test arm decodes itself.
-fn load_tile(asset_server: &AssetServer) -> impl Fn(&str) -> Handle<Image> + '_ {
+/// alpha-test arm decodes itself. `grid_tile` is the size a WMO group asks its tile for.
+fn load_tile(
+    asset_server: &AssetServer,
+    grid_tile: Option<GridTile>,
+) -> impl Fn(&str) -> Handle<Image> + '_ {
     move |hash: &str| {
         asset_server.load_with_settings(
             format!("mpq://textures/Minimap/{hash}"),
-            |s: &mut benilla_assets::BlpLoaderSettings| {
+            move |s: &mut benilla_assets::BlpLoaderSettings| {
                 s.variant = benilla_assets::BlpVariant::MapTile;
+                s.grid_tile = grid_tile;
             },
         )
     }
@@ -511,9 +515,17 @@ fn emit_minimap(
                     if tc.length() > rt_half + tw_x.max(tw_y) * units_per_yd {
                         continue;
                     }
+                    // Deviation: a picture padded past the size asked for is cut back to it, where
+                    // the reference stretches the whole picture over the cell (`0x6a5270`), because
+                    // Turtle pads its later buildings' tiles to squares, which draws their rooms
+                    // squeezed and apart.
                     let handle = cache.interior.entry((gi, col, row)).or_insert_with(|| {
                         let key = format!("{stem}_{gi:03}_{col:02}_{row:02}.blp");
-                        assets.translate.get(&key).map(load_tile(&asset_server))
+                        let tile = GridTile::at([hi[0] - lo[0], hi[1] - lo[1]], [col, row]);
+                        assets
+                            .translate
+                            .get(&key)
+                            .map(load_tile(&asset_server, Some(tile)))
                     });
                     let Some(handle) = handle else {
                         continue; // this group cell has no authored tile
@@ -584,7 +596,7 @@ fn emit_minimap(
                     assets
                         .translate
                         .tile(dir, tx, ty)
-                        .map(load_tile(&asset_server))
+                        .map(load_tile(&asset_server, None))
                 });
                 let Some(handle) = handle else {
                     continue; // unauthored tile (open ocean): the clear colour shows
