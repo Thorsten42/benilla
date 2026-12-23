@@ -1516,8 +1516,9 @@ impl DeathStamps {
 /// (`0x6005d0`) hangs one if bit 0 is set and none hangs: as the death stamp is set ([`DeathStamps`];
 /// `0x5fc962`, `0x5fba33`, `0x5fbe6d`), on the model's `$DTH` with no stamp test (`0x5fffb4` →
 /// `0x6247d0` → `0x624aa4`), and at a dynamic-flags write once the death is stamped (`0x60058e`).
-/// `RemoveLootSparkle` (`0x600680`) takes it with no fade only as bit 0 falls (`0x60047b`), or as
-/// the unit leaves, whose release frees it with the rest. A return to life takes nothing.
+/// `RemoveLootSparkle` (`0x600680`) takes it with no fade only as bit 0 falls (`0x60047b`), as our
+/// loot session on the unit ends with nothing left for us (`0x4c1d07`), bit 0 up or not, or as the
+/// unit leaves, whose release frees it with the rest. A return to life takes nothing.
 ///
 /// The unit's effects are released at once (`ReleaseEffects`, `0x614120`), the sparkle with them,
 /// at the two watcher sites, in wire order: the health watcher's death runs `OnDied` (`0x6047a3` →
@@ -1534,6 +1535,11 @@ pub(super) fn arm_loot_fx(
     mut fx: MessageWriter<SpellKitFx>,
     mut sounds: MessageWriter<SpellKitSound>,
     mut stamps: ResMut<DeathStamps>,
+    // Absent in a harness without the loot window.
+    loot: Option<Res<crate::ui_loot::LootState>>,
+    index: Res<crate::net::GuidIndex>,
+    // The last emptied session's end this has seen.
+    mut emptied_seen: Local<Option<crate::lanes::Stamp>>,
     // Who has a sparkle hanging, the reference's effect flagged `0x8` on `+0xb4`.
     mut armed: Local<EntityHashSet>,
 ) {
@@ -1561,6 +1567,33 @@ pub(super) fn arm_loot_fx(
             fx.write(sparkle(entity, art, FxStage::Relive, at));
         }
     };
+    // `RemoveLootSparkle` (`0x600680`).
+    let take = |entity: Entity,
+                at: crate::lanes::Stamp,
+                fx: &mut MessageWriter<SpellKitFx>,
+                armed: &mut EntityHashSet| {
+        if armed.remove(&entity) {
+            fx.write(SpellKitFx::Reap {
+                entity,
+                spell_id: LOOT_FX_KEY,
+                class: FxClass::Hold,
+                force: true,
+                at: Some(at),
+            });
+        }
+    };
+    // A session that ended empty takes its unit's sparkle in its place among the flags' writes, a
+    // later one of which hangs it again while bit 0 is up.
+    let emptied = loot.and_then(|loot| loot.emptied());
+    let mut emptied = if *emptied_seen == emptied.map(|(at, _)| at) {
+        None
+    } else {
+        *emptied_seen = emptied.map(|(at, _)| at);
+        emptied.and_then(|(at, source)| {
+            let entity = *index.0.get(&source)?;
+            unit(entity).is_some().then_some((at, entity))
+        })
+    };
     let mut corpses: EntityHashMap<Option<crate::lanes::Stamp>> = arrived
         .iter()
         .filter(|&e| {
@@ -1571,6 +1604,9 @@ pub(super) fn arm_loot_fx(
         .map(|e| (e, None))
         .collect();
     for e in edges.read() {
+        if let Some((at, entity)) = emptied.take_if(|(at, _)| *at < e.at) {
+            take(entity, at, &mut fx, &mut armed);
+        }
         if e.kind == benilla_protocol::messages::ObjectType::Corpse
             && e.index == FIELD_CORPSE_DYNAMIC_FLAGS
         {
@@ -1602,19 +1638,14 @@ pub(super) fn arm_loot_fx(
             continue;
         }
         if e.old & 0x1 != 0 && e.new & 0x1 == 0 {
-            if armed.remove(&e.entity) {
-                fx.write(SpellKitFx::Reap {
-                    entity: e.entity,
-                    spell_id: LOOT_FX_KEY,
-                    class: FxClass::Hold,
-                    force: true,
-                    at: Some(e.at),
-                });
-            }
+            take(e.entity, e.at, &mut fx, &mut armed);
         } else if e.new & 0x1 != 0 && stamps.settled(e.entity) {
             release(&mut sounds, &mut fx, &mut armed);
             add(e.entity, Some(e.at), &mut fx, &mut armed);
         }
+    }
+    if let Some((at, entity)) = emptied {
+        take(entity, at, &mut fx, &mut armed);
     }
     for ev in model_events.read().filter(|ev| &ev.ident == b"$DTH") {
         add(ev.entity, None, &mut fx, &mut armed);
