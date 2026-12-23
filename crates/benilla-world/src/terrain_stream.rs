@@ -1149,7 +1149,17 @@ fn spawn_streamed_tiles(
                 layer_array: adt.layer_array.clone(),
                 alpha_array: adt.alpha_array.clone(),
                 shadow_array: adt.shadow_array.clone(),
-                params: Vec4::new(benilla_formats::TERRAIN_LAYER_TILES, 0.0, 0.0, 0.0),
+                params: Vec4::new(
+                    benilla_formats::TERRAIN_LAYER_TILES,
+                    // The moving layers' clock stands in a deterministic run.
+                    if crate::dev_state::deterministic_run() {
+                        0.0
+                    } else {
+                        1.0
+                    },
+                    0.0,
+                    0.0,
+                ),
                 light_buf: shared_light.0.clone(),
             },
         });
@@ -2221,6 +2231,7 @@ mod straddler_tests {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_marks: Vec::new(),
             alpha_map: None,
             shadow: None,
             pred_tex: [0; 64],
@@ -2438,6 +2449,7 @@ mod inner_hold_tests {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_marks: Vec::new(),
             alpha_map: None,
             shadow: None,
             pred_tex: [0; 64],
