@@ -434,6 +434,8 @@ impl VideoKnobs<'_> {
             "environmentdistance" => view.set_environment(v),
             // tortoise: the multiplier on the zone's fog distance, read by the next light resolve.
             "fogdistance" => view.set_fog(v),
+            // tortoise: the far view's distance, taken up by the next frame.
+            "horizondistance" => view.set_horizon(v),
             // tortoise: the cliff projection of the terrain shader, read by the next light pack.
             "cliffdetail" => view.cliff_detail = ev.flag(),
             // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the

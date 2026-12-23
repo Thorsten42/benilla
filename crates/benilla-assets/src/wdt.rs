@@ -12,6 +12,13 @@ use bevy::reflect::TypePath;
 pub struct WdtIndex(WdtFile);
 
 impl WdtIndex {
+    /// tortoise: every tile with an `.adt`, as `(tile_x, tile_y)`.
+    pub fn tiles(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..64)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .filter(|&(x, y)| self.has_tile(x, y))
+    }
+
     /// Whether tile `(tile_x, tile_y)` has an `.adt` (`MAIN` flag bit 0), in the order of the
     /// `Map_<tile_x>_<tile_y>.adt` names.
     pub fn has_tile(&self, tile_x: u32, tile_y: u32) -> bool {
@@ -82,6 +89,7 @@ mod tests {
         let index = WdtIndex(wdt);
         assert!(index.has_tile(3, 5));
         assert!(index.has_tile(63, 0));
+        assert_eq!(index.tiles().collect::<Vec<_>>(), [(63, 0), (3, 5)]);
         assert!(
             !index.has_tile(5, 3),
             "index order is (tile_x, tile_y), not swapped"

@@ -22,7 +22,8 @@ use crate::view::WorldCamera;
 /// `static_gx`) mirrors this row order as a prefix; keep them in sync.
 ///   0 light_ambient (w=Mod2x 1.0) · 1 light_diffuse (w=clamp on) · 2 light_sun (w=dir/SH enable) ·
 ///   3 light_spec (w=terrain shininess 20) · 4 fog_color (w=enable) ·
-///   5 fog_params (x=start y=end w=farclip) · 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} ·
+///   5 fog_params (x=start y=end z=the far view's distance, 0 for none, for its own shaders
+///      w=farclip) · 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} ·
 ///   12 sh_c16 · 13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean (the same) ·
 ///   17 grade: `.x` the SIDN night fraction, `.yzw` the sun's SH DC at intensity 1 ·
 ///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end z=the `cliffDetail` switch, terrain's):
@@ -194,6 +195,7 @@ fn build_light_data(
     light: Res<WowLighting>,
     debug: Res<DebugState>,
     view: Res<ViewDistance>,
+    horizon: Res<crate::far_view::Horizon>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     lights_q: Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
     // The per-frame portal PVS, for the rooms term.
@@ -216,7 +218,8 @@ fn build_light_data(
     let rows = &mut fresh.rows;
     rows[3] = [l.spec[0], l.spec[1], l.spec[2], 20.0]; // 3 light_spec (w=terrain shininess 20)
     rows[4] = [l.fog_color[0], l.fog_color[1], l.fog_color[2], fog_enable]; // 4 fog_color (w=enable)
-    rows[5] = [l.fog_start, l.fog_end, 0.0, farclip]; // 5 fog_params (z unused; w=farclip)
+    let far = horizon.distance().unwrap_or(0.0);
+    rows[5] = [l.fog_start, l.fog_end, far, farclip]; // 5 fog_params (w=farclip)
     rows[13] = [rs[0], rs[1], rs[2], rsa]; // 13 water river shallow (w=alpha)
     rows[14] = [rd[0], rd[1], rd[2], rda]; // 14 water river deep
     rows[15] = [os[0], os[1], os[2], osa]; // 15 water ocean shallow
@@ -450,6 +453,7 @@ mod tests {
         app.init_resource::<WowLighting>()
             .init_resource::<crate::dev_state::DebugState>()
             .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<crate::far_view::Horizon>()
             .init_resource::<WowLightData>()
             .init_resource::<Time>()
             .add_systems(Update, build_light_data);
@@ -486,6 +490,7 @@ mod tests {
             app.init_resource::<WowLighting>()
                 .init_resource::<crate::dev_state::DebugState>()
                 .init_resource::<crate::view::ViewDistance>()
+                .init_resource::<crate::far_view::Horizon>()
                 .init_resource::<WowLightData>()
                 .init_resource::<Time>()
                 .add_systems(Update, build_light_data);
