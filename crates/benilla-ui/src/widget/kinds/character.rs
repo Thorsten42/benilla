@@ -39,6 +39,109 @@ pub struct CharacterPane {
     /// The last `SetCamera` made while a copy is on its way, installed on it after its ready hook,
     /// as the reference's synchronous build orders them.
     pub queued_camera: Option<CopyCamera>,
+    /// ClassicAPI's `SetKeepModelOnHide(true)` (`model/KeepOnHide.cpp`): the hide keeps the
+    /// copy, and the show builds none while one stands. Off by default, 1.12's behaviour.
+    #[cfg(feature = "pfui")]
+    pub keep_on_hide: bool,
+    /// ClassicAPI's `SetPortraitZoom` and `SetCamDistanceScale` (`model/Camera.cpp`), applied to
+    /// the pane's own camera.
+    #[cfg(feature = "pfui")]
+    pub zoom: PaneZoom,
+    /// ClassicAPI's `SetAnimation` / `FreezeAnimation` (`model/Animation.cpp`): the animation the
+    /// copy rests on in place of Stand, until the pane builds a new model.
+    #[cfg(feature = "pfui")]
+    pub rest: Option<PaneRest>,
+    /// ClassicAPI's `SetDoBlend`: the rest's arm blends from the pose it replaces.
+    #[cfg(feature = "pfui")]
+    pub do_blend: bool,
+    /// The animation ids the copy of build `.0` owns (its AnimationLookup rows), as the host read
+    /// them once the copy's model loaded; ClassicAPI's `HasAnimation` reads them.
+    #[cfg(feature = "pfui")]
+    pub owned: Option<(u64, Vec<u16>)>,
+    /// ClassicAPI's `SetItem` (`model/ItemDisplay.cpp`): the pane shows one item's own model in
+    /// place of a unit or a display; storing either clears it.
+    #[cfg(feature = "pfui")]
+    pub item: Option<PaneItem>,
+    /// ClassicAPI's `ApplySpellVisualKit` (`model/VisualKit.cpp`): the kits on the copy, oldest
+    /// first; their effects are children of the model, so a new model drops them.
+    #[cfg(feature = "pfui")]
+    pub kits: Vec<PaneKit>,
+    /// Kits ever applied to this pane, so the host tells each apply from the next.
+    #[cfg(feature = "pfui")]
+    pub kit_serial: u64,
+}
+
+/// One `ApplySpellVisualKit` call on a pane's model ([`CharacterPane::kits`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneKit {
+    /// The `SpellVisualKit` id.
+    pub id: u32,
+    /// The effects play their sequence once and stop; else they last until the model goes.
+    pub one_shot: bool,
+    /// Its place among the pane's applies.
+    pub serial: u64,
+}
+
+/// The most kits a pane keeps; an apply past it drops the oldest.
+///
+/// Deviation: the DLL keeps every lasting effect until the model goes; a pane here keeps the
+/// newest 64 applies, so a script that re-applies a kit each frame does not grow without bound.
+#[cfg(feature = "pfui")]
+pub const PANE_KITS_MAX: usize = 64;
+
+/// A pane's resting animation ([`CharacterPane::rest`]): 4.3.4's `m_sequence` and
+/// `m_sequenceVariation` in place of Stand, with ClassicAPI's freeze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneRest {
+    pub anim_id: u32,
+    /// The variation to play; −1 rolls one.
+    pub variation: i32,
+    /// `FreezeAnimation`: held at `frame_ms` at speed 0, never ending.
+    pub frozen: bool,
+    pub frame_ms: u32,
+    /// Set since the last arm: the next paint arms it even when it already plays, so a call with
+    /// the animation that plays still starts or ends a freeze.
+    pub pending: bool,
+    /// The serial of the arm that played it last ([`PaneArm::serial`]), 0 for none.
+    pub serial: u64,
+}
+
+/// An item a pane shows (ClassicAPI's `SetItem`): its entry, and the `ItemVisuals` id its model
+/// glows with when the display names none of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneItem {
+    pub entry: u32,
+    pub visual: u32,
+}
+
+/// How the host plays one arm of a pane's copy beyond [`PaneArm`]: the rest's variation and
+/// freeze, for the arm whose serial it names ([`CharacterPane::hold`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneHold {
+    /// The arm it applies to; 0 for none.
+    pub serial: u64,
+    /// The variation to play; −1 rolls one.
+    pub variation: i32,
+    /// Played at speed 0 from the arm's offset, never ending.
+    pub frozen: bool,
+}
+
+/// ClassicAPI's two steps after the pane camera's install (4.3.4's `ConfigureCamera`): the eye,
+/// target and fov moved toward the model's portrait camera by `portrait`, then the eye's distance
+/// from the target scaled by `distance`. The defaults leave 1.12's camera untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneZoom {
+    pub portrait: f32,
+    pub distance: f32,
+}
+
+impl Default for PaneZoom {
+    fn default() -> Self {
+        Self {
+            portrait: 0.0,
+            distance: 1.0,
+        }
+    }
 }
 
 /// What a character pane's copy is drawn through ([`CharacterPane::camera`]).
@@ -98,7 +201,23 @@ impl CharacterPane {
     /// The subject a build reads: a stored GUID, else a stored display; `None` builds nothing
     /// (`0x505d1d`, `0x505d51`).
     pub fn has_subject(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.item.is_some() {
+            return true;
+        }
         self.guid != 0 || self.display != 0
+    }
+
+    /// The item the pane shows in place of a unit or a display (ClassicAPI's `SetItem`).
+    pub fn pane_item(&self) -> Option<PaneItem> {
+        #[cfg(feature = "pfui")]
+        {
+            self.item
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            None
+        }
     }
 
     /// Ask the host for a fresh copy of the subject, as a builder call on a visible pane does. A
@@ -111,6 +230,74 @@ impl CharacterPane {
             self.builds += 1;
             self.queued = None;
             self.queued_camera = None;
+            self.drop_rest();
+        }
+    }
+
+    /// The pane's model is replaced or dropped (ClassicAPI's `SetModelInstance` hook): its resting
+    /// animation and its kits' effects go with it.
+    fn drop_rest(&mut self) {
+        #[cfg(feature = "pfui")]
+        {
+            self.rest = None;
+            self.kits.clear();
+        }
+    }
+
+    /// ClassicAPI's `ApplySpellVisualKit` on the pane's model: false, keeping nothing, with no
+    /// model (`Pane::Model` null: no copy stands and none is on its way).
+    #[cfg(feature = "pfui")]
+    pub fn apply_kit(&mut self, id: u32, one_shot: bool) -> bool {
+        if self.copy.is_none() && !self.pending() {
+            return false;
+        }
+        if self.kits.len() >= PANE_KITS_MAX {
+            self.kits.remove(0);
+        }
+        self.kit_serial += 1;
+        self.kits.push(PaneKit {
+            id,
+            one_shot,
+            serial: self.kit_serial,
+        });
+        true
+    }
+
+    /// The kits on the copy ([`Self::kits`]); none outside the layer.
+    pub fn pane_kits(&self) -> &[PaneKit] {
+        #[cfg(feature = "pfui")]
+        {
+            &self.kits
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            &[]
+        }
+    }
+
+    /// The rest's arm, for the host ([`PaneHold`]); none outside the layer.
+    pub fn hold(&self) -> PaneHold {
+        #[cfg(feature = "pfui")]
+        if let Some(r) = self.rest.filter(|r| r.serial != 0) {
+            return PaneHold {
+                serial: r.serial,
+                variation: r.variation,
+                frozen: r.frozen,
+            };
+        }
+        PaneHold::default()
+    }
+
+    /// ClassicAPI's `HasRestingAnimation`: a rest other than Stand, which a turn does not shuffle
+    /// over.
+    fn resting(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        {
+            self.rest.is_some_and(|r| r.anim_id != 0)
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            false
         }
     }
 
@@ -165,6 +352,7 @@ impl CharacterPane {
         self.answered = self.builds;
         self.queued = None;
         self.queued_camera = None;
+        self.drop_rest();
     }
 
     /// `SetCamera(idx)` on the copy (`0x76cec0` with the model resident): installed on the copy
@@ -180,6 +368,18 @@ impl CharacterPane {
             return false;
         }
         true
+    }
+
+    /// The pane camera's zoom ([`PaneZoom`]); the defaults outside the layer.
+    pub fn pane_zoom(&self) -> PaneZoom {
+        #[cfg(feature = "pfui")]
+        {
+            self.zoom
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            PaneZoom::default()
+        }
     }
 
     /// The camera the copy at `+0x318` draws through: a copy on its way first, the one queued
@@ -287,7 +487,8 @@ impl super::ModelState {
         } else {
             ANIM_STAND
         };
-        if self.key_bone().is_some_and(|k| k != i32::from(id)) {
+        let resting = self.character.as_ref().is_some_and(CharacterPane::resting);
+        if !resting && self.key_bone().is_some_and(|k| k != i32::from(id)) {
             self.arm_key_bone(i32::from(id), 0, true, facts);
         }
         if let Some(c) = &mut self.character {
@@ -303,6 +504,11 @@ impl super::ModelState {
         let Some(c) = &self.character else {
             return;
         };
+        #[cfg(feature = "pfui")]
+        if c.rest.is_some() {
+            self.rest_paint(now_ms);
+            return;
+        }
         let due = !c.turn_latch && now_ms > c.turn_deadline_ms;
         if due && self.key_bone().is_some_and(|k| k != i32::from(ANIM_STAND)) {
             self.arm_key_bone(i32::from(ANIM_STAND), 0, true, facts);
@@ -315,11 +521,65 @@ impl super::ModelState {
         }
     }
 
+    /// ClassicAPI's `UpdateModel` for a pane with a rest, 4.3.4's `CGCharacterModelBase` paint:
+    /// with no turn since the last paint, the deadline reached (or none) and a loaded copy, the
+    /// rest is armed when it was just set or the key bone plays anything else (Stand after its
+    /// end included, so it loops); the deadline goes to 0. The latch clears on every path.
+    #[cfg(feature = "pfui")]
+    fn rest_paint(&mut self, now_ms: u64) {
+        let Some(c) = &mut self.character else {
+            return;
+        };
+        if let Some(mut rest) = c.rest {
+            let ready = !c.turn_latch
+                && (c.turn_deadline_ms == 0 || now_ms >= c.turn_deadline_ms)
+                && !c.pending()
+                && c.copy.is_some();
+            let plays = c.key_bone().map(u32::from);
+            if ready && (rest.pending || plays != Some(rest.anim_id)) {
+                // An id past the table plays nothing, and the key bone keeps what it had.
+                if let Ok(id) = u16::try_from(rest.anim_id) {
+                    let offset = if rest.frozen { rest.frame_ms } else { 0 };
+                    c.arm(id, c.do_blend, offset);
+                    rest.serial = c.arms;
+                }
+                rest.pending = false;
+                c.rest = Some(rest);
+                c.turn_deadline_ms = 0;
+            }
+        }
+        c.turn_latch = false;
+    }
+
     /// The hide hook (`0x505ce0`): slot 36 with null releases whatever `+0x318` holds, a file
-    /// included (`0x505ce7`); the stored subject stays for the next show.
+    /// included (`0x505ce7`); the stored subject stays for the next show. A pane that keeps its
+    /// model runs only the base hide (ClassicAPI's `Hide_h`).
     pub fn release_on_hide(&mut self) {
-        if self.character.is_some() {
+        if self.character.is_some() && !self.keeps_model() {
             self.clear_file();
+        }
+    }
+
+    /// The show hook's build (`0x505d3c`) is due: always, unless the pane keeps its model and
+    /// `+0x318` still holds one (ClassicAPI's `Show_h`).
+    pub(crate) fn show_builds(&self) -> bool {
+        !(self.keeps_model()
+            && (self.path.is_some()
+                || self
+                    .character
+                    .as_ref()
+                    .is_some_and(|c| c.copy.is_some() || c.pending())))
+    }
+
+    /// The pane keeps its model through a hide (`SetKeepModelOnHide(true)`).
+    pub fn keeps_model(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        {
+            self.character.as_ref().is_some_and(|c| c.keep_on_hide)
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            false
         }
     }
 }

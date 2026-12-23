@@ -105,6 +105,9 @@ fn setmetatable(vm: &mut Vm, nargs: usize) -> R<usize> {
         V::Table(m) if nargs >= 2 => Some(m),
         _ => return Err(vm.arg_error(2, "nil or table expected")),
     };
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_METATABLE));
+    }
     if !vm.metafield(Value::Table(t), b"__metatable").is_nil() {
         return Err(vm.error_at(1, "cannot change a protected metatable"));
     }
@@ -147,6 +150,15 @@ fn env_of(vm: &Vm, f: Value) -> crate::value::TableRef {
 
 /// 5.0's `aux_getfenv` (`0x702ba0`): the environment's raw `__fenv` field, nil when it has none.
 fn protected_env(vm: &mut Vm, env: crate::value::TableRef) -> Value {
+    // pfUI carry (pfUI's 5.1 dialect): 5.1 reads the stand-in off the environment's metatable,
+    // a raw `__environment` (`luaL_getmetafield`), and nothing off the environment itself.
+    if vm.heap.pfui_lua51() {
+        let Some(meta) = vm.heap.table(env).meta else {
+            return Value::Nil;
+        };
+        let k = vm.str(b"__environment");
+        return vm.heap.table(meta).get(k);
+    }
     let k = vm.str(b"__fenv");
     vm.heap.table(env).get(k)
 }
@@ -170,8 +182,12 @@ fn getfenv(vm: &mut Vm, nargs: usize) -> R<usize> {
 fn setfenv(vm: &mut Vm, nargs: usize) -> R<usize> {
     let t = vm.check_table(nargs, 2)?;
     let f = getfunc(vm, nargs)?;
+    // pfUI carry (pfUI's 5.1 dialect): 5.1's `luaB_setfenv` has no protection check (the
+    // stand-in only hides the environment from `getfenv`), names an "object" in its refusal and
+    // answers the function it changed, so `setfenv(loadstring(src), env)` is a value.
+    let lua51 = vm.heap.pfui_lua51();
     let env = env_of(vm, f);
-    if !protected_env(vm, env).is_nil() {
+    if !lua51 && !protected_env(vm, env).is_nil() {
         return Err(vm.error_at(1, "`setfenv' cannot change a protected environment"));
     }
     let first = vm.arg(nargs, 0);
@@ -182,10 +198,18 @@ fn setfenv(vm: &mut Vm, nargs: usize) -> R<usize> {
     match f.unpack() {
         V::Func(fr) => {
             if !vm.set_function_env(fr, t) {
-                return Err(vm.error_at(1, "`setfenv' cannot change environment of given function"));
+                let text = if lua51 {
+                    "'setfenv' cannot change environment of given object"
+                } else {
+                    "`setfenv' cannot change environment of given function"
+                };
+                return Err(vm.error_at(1, text));
             }
         }
         _ => unreachable!("getfunc answers a function"),
+    }
+    if lua51 {
+        return Ok(vm.ret1(f));
     }
     Ok(0)
 }
@@ -306,6 +330,7 @@ fn address(v: Value) -> u32 {
         V::Table(r) => (1u32, r.0),
         V::Func(r) => (2, r.0),
         V::User(r) => (3, r.0),
+        V::Thread(r) => (4, r.0),
         V::Light(p) => return p as u32,
         _ => (0, 0),
     };
@@ -381,6 +406,11 @@ pub fn getn(vm: &mut Vm, t: crate::value::TableRef) -> usize {
 /// `luaL_setn` (`0x6f4ea0`): into `t.n`, as a number, when `checkint` takes the one there, else the
 /// remembered size; either keeps a negative size as given.
 pub fn setn(vm: &mut Vm, t: crate::value::TableRef, n: i32) {
+    // A frozen table keeps its size, so the element write that follows raises with nothing
+    // changed.
+    if vm.heap.table(t).frozen {
+        return;
+    }
     let key = Value::Str(vm.names.n);
     if checkint(vm, vm.heap.table(t).get(key)) >= 0 {
         vm.heap
@@ -430,6 +460,9 @@ fn rawset(vm: &mut Vm, nargs: usize) -> R<usize> {
     let t = vm.check_table(nargs, 1)?;
     let k = vm.check_any(nargs, 2)?;
     let v = vm.check_any(nargs, 3)?;
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_ASSIGN));
+    }
     if let Err(e) = vm.heap.table_mut(t).set(k, v) {
         return Err(vm.rt_error(e.message()));
     }

@@ -82,6 +82,18 @@ impl PoiMarker {
     pub(crate) fn on_map(&self, map_id: u32) -> Option<&AreaPoi> {
         self.poi.as_ref().filter(|p| p.continent_id == map_id)
     }
+
+    /// The record's x, y and deadline as ClassicAPI's frame diff reads them (`gossip/Poi.cpp`):
+    /// each set rewrites them, each clear zeroes them, and the world-enter cascade zeroes the
+    /// position but keeps the deadline.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn snapshot(&self) -> (u32, u32, u64) {
+        let (x, y) = self
+            .poi
+            .as_ref()
+            .map_or((0, 0), |p| (p.pos[0].to_bits(), p.pos[1].to_bits()));
+        (x, y, self.expires_at.map_or(0, f64::to_bits))
+    }
 }
 
 /// Clears the marker on arrival or at its deadline, once a frame as the minimap driver does; each

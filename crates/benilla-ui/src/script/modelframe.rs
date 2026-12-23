@@ -191,11 +191,11 @@ pub(super) const REG_MODEL_METHODS: &str = "__benilla_model_methods";
 
 /// Registry key of the `PlayerModel` table, its own three methods only: `Model`'s 23 are reached
 /// on a miss, as `0x506260` falls through to `0x76f870`.
-pub(super) const REG_PLAYERMODEL_METHODS: &str = "__benilla_playermodel_methods";
+pub(crate) const REG_PLAYERMODEL_METHODS: &str = "__benilla_playermodel_methods";
 
 /// Run `f` on a frame's Model state under one short write borrow. Errors on a receiver that is not
 /// a live Model: a method taken off the table can be called on anything.
-pub(super) fn with_model<T>(
+pub(crate) fn with_model<T>(
     lua: &Lua,
     this: &Table,
     f: impl FnOnce(&mut ModelState) -> T,
@@ -670,6 +670,41 @@ impl Model {
         self.set_pane_subject(h, 0, display);
     }
 
+    /// ClassicAPI's `SetItem` on the pane `h`: the item is the pane's record, in place of a GUID
+    /// or a display, built at once on a visible pane (`Pane::SetDisplay`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn set_pane_item(&mut self, h: FrameHandle, item: crate::widget::PaneItem) {
+        self.set_pane_subject(h, 0, 0);
+        let visible = self.arena.frame(h).is_some_and(|f| f.effective_visible);
+        let Some(f) = self.arena.frame_mut(h) else {
+            return;
+        };
+        let KindState::Model(m) = &mut f.kind_state else {
+            return;
+        };
+        let Some(c) = &mut m.character else {
+            return;
+        };
+        c.item = Some(item);
+        if visible {
+            c.request_build();
+        }
+    }
+
+    /// ClassicAPI's `ApplySpellVisualKit` on the pane `h`'s model ([`CharacterPane::apply_kit`]).
+    ///
+    /// [`CharacterPane::apply_kit`]: crate::widget::CharacterPane::apply_kit
+    #[cfg(feature = "pfui")]
+    pub(crate) fn apply_pane_kit(&mut self, h: FrameHandle, id: u32, one_shot: bool) {
+        if let Some(f) = self.arena.frame_mut(h) {
+            if let KindState::Model(m) = &mut f.kind_state {
+                if let Some(c) = &mut m.character {
+                    c.apply_kit(id, one_shot);
+                }
+            }
+        }
+    }
+
     fn set_pane_subject(&mut self, h: FrameHandle, guid: u64, display: u32) {
         let Some(f) = self.arena.frame_mut(h) else {
             return;
@@ -678,11 +713,20 @@ impl Model {
         let KindState::Model(m) = &mut f.kind_state else {
             return;
         };
+        // A kept model is the old subject: a hidden pane that keeps one drops it first, and the
+        // next show builds the new one (ClassicAPI's `SetUnitGuid_h`/`SetDisplay_h`).
+        if !visible && m.keeps_model() {
+            m.clear_file();
+        }
         let Some(c) = &mut m.character else {
             return;
         };
         c.guid = guid;
         c.display = display;
+        #[cfg(feature = "pfui")]
+        {
+            c.item = None;
+        }
         if visible {
             c.request_build();
         }
@@ -713,11 +757,15 @@ impl crate::script::UiScript {
                     name: f.name.clone(),
                     guid: c.guid,
                     display: c.display,
+                    item: c.pane_item(),
+                    kits: c.pane_kits().to_vec(),
                     builds: c.builds,
                     pending: c.pending(),
                     copy: c.copy,
                     file: m.path.is_some(),
                     camera: c.view_camera(),
+                    zoom: c.pane_zoom(),
+                    hold: c.hold(),
                     facing: m.facing,
                     light: m.light,
                     fog: m.scene_fog(),
@@ -747,6 +795,20 @@ impl crate::script::UiScript {
             m.armed = None;
             m.pending_seed = false;
             m.icon = None;
+        }
+    }
+
+    /// The copy of build `build` on the pane `h` has loaded, and its model owns the animation ids
+    /// `owned` (ClassicAPI's `HasAnimation` reads them). An answer for another build is dropped.
+    #[cfg(feature = "pfui")]
+    pub fn character_copy_owns(&mut self, h: FrameHandle, build: u64, owned: Vec<u16>) {
+        let mut model = self.model_mut();
+        if let Some(KindState::Model(m)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+            if let Some(c) = &mut m.character {
+                if c.copy.is_some_and(|copy| copy.build == build) {
+                    c.owned = Some((build, owned));
+                }
+            }
         }
     }
 
@@ -904,6 +966,10 @@ pub struct CharacterPaneFrame {
     /// The stored subject: a unit's GUID, else a creature display (0 for none of either).
     pub guid: u64,
     pub display: u32,
+    /// ClassicAPI's `SetItem`: an item shown in place of either.
+    pub item: Option<crate::widget::PaneItem>,
+    /// ClassicAPI's `ApplySpellVisualKit`: the kits on the copy, oldest first.
+    pub kits: Vec<crate::widget::PaneKit>,
     /// Builds asked so far; a host whose copy answers an older one builds again.
     pub builds: u64,
     /// The latest build is unanswered, and no file or clear has overtaken it.
@@ -914,6 +980,10 @@ pub struct CharacterPaneFrame {
     pub file: bool,
     /// The camera the copy draws through (`+0x31c`).
     pub camera: crate::widget::CopyCamera,
+    /// ClassicAPI's zoom of the pane's own camera.
+    pub zoom: crate::widget::PaneZoom,
+    /// ClassicAPI's resting animation: how the host plays the arm it names.
+    pub hold: crate::widget::PaneHold,
     /// The facing, the root's yaw (`+0x39c`).
     pub facing: f32,
     /// The pane's light and the fog its scene draws with.

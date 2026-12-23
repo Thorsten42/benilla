@@ -101,6 +101,10 @@ impl InputFingerprint {
         self.feed(u64::from(i.clamp));
         self.f32(i.extent_x);
         self.f32(i.extent_y);
+        #[cfg(feature = "pfui")]
+        for inset in i.clamp_insets {
+            self.feed(inset.bits());
+        }
     }
 
     /// The per-node `u64`; never [`NO_NODE`], or a present node would read as absent.
@@ -181,7 +185,24 @@ pub(super) fn region_node_hash(data: &RegionData, owner: Option<u32>) -> u64 {
         }
         None => node.feed(u64::MAX),
     }
+    #[cfg(feature = "pfui")]
+    match data.fill_cut {
+        Some(cut) => cut.into_iter().for_each(|v| node.f32(v)),
+        None => node.feed(u64::MAX),
+    }
     node.finish()
+}
+
+/// [`super::types::RegionData::fill_cut`] applied to a resolved rect: the `[x0, x1, y0, y1]`
+/// fractions of its width and height from its bottom-left.
+#[cfg(feature = "pfui")]
+pub(super) fn cut_to_fill(r: Rect, [x0, x1, y0, y1]: [f32; 4]) -> Rect {
+    Rect::new(
+        r.bottom + r.height() * y0,
+        r.left + r.width() * x0,
+        r.bottom + r.height() * y1,
+        r.left + r.width() * x1,
+    )
 }
 
 /// A texture's content-derived span in FrameXML units. `CSimpleTexture::GetWidth` (`0x770720`,
@@ -1619,6 +1640,8 @@ impl UiScript {
                     continue;
                 };
                 let rect = Rect::new(bottom, left, top, right);
+                #[cfg(feature = "pfui")]
+                let rect = data.fill_cut.map_or(rect, |cut| cut_to_fill(rect, cut));
                 // The keep test, as for a frame: the same `0x768d20` resolves regions.
                 let rect = solver
                     .entry(region_id)
@@ -2171,7 +2194,7 @@ pub(super) fn measure_request_at(
     let outline = d.outline;
     let spacing = d.line_gap();
     let shadow_x = d.shadow_x(model.layout_units());
-    let max_lines = d.max_lines;
+    let max_lines = d.line_cap();
     let non_space_wrap = model.non_space_wrap_of(rh);
     let id = model.region_id(rh);
     Some(MeasureRequest {

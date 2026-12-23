@@ -28,6 +28,8 @@ pub(crate) mod live;
 mod lock_openers;
 pub(crate) mod locks;
 mod net;
+#[cfg(feature = "pfui")]
+pub(crate) mod pfui;
 mod requirements;
 mod sets;
 #[cfg(test)]
@@ -117,6 +119,25 @@ pub(crate) fn wire_pos(bag: i64, slot1: u32) -> Option<(u8, u8)> {
         }
         _ => None,
     }
+}
+
+/// The slot count of a Lua-space bag: the backpack's and the bank's fixed lists, an equipped bag's
+/// container field; none for an empty bag slot or another id.
+#[cfg(feature = "pfui")]
+pub(crate) fn bag_num_slots(
+    store: &ObjectFields,
+    bag: i64,
+    objects: &(impl ItemObjects + ?Sized),
+) -> Option<u32> {
+    let bag_guid = match bag {
+        0 => return Some(u32::from(PACK_SLOTS)),
+        BANK_CONTAINER => return Some(u32::from(BANK_SLOTS)),
+        1..=4 => store.player_inv_slot(BAG_SLOT_FIRST + bag as u8 - 1),
+        5..=10 => store.player_bank_bag_slot((bag - BANK_BAG_ID_FIRST) as u8),
+        _ => None,
+    }
+    .filter(|g| *g != 0)?;
+    objects.object(bag_guid)?.container_num_slots()
 }
 
 /// The item guid in a Lua-space bag slot; for [`EQUIPMENT_BAG`], `slot0` is the wire slot, as in
@@ -827,7 +848,34 @@ pub(crate) fn send_item_use(
             .as_ref()
             .is_some_and(|s| form_refuses_item(&s.forms, form, equippable))
     };
-    match item_use_route(it, aura_cancels, disarmed_hand, form_refuses) {
+    // ClassicAPI's `autoUnshift` (`spell/AutoPrepare.cpp`, `UnshiftForItem`): the form refusal
+    // passes, and the form is left past the toggle test, ahead of the bind ask and the cast, where
+    // 4.3.4's `CGItem_C::Use` has it; an item whose aura is up only turns it off.
+    #[cfg(feature = "pfui")]
+    let unshift = form_refuses
+        && ctx
+            .rel
+            .self_store
+            .is_some_and(|s| ladder.can_auto_unshift(&s.0));
+    #[cfg(not(feature = "pfui"))]
+    let unshift = false;
+    let leave_form = |ladder: &crate::spell::CastLadder| {
+        #[cfg(feature = "pfui")]
+        if let Some(me) = ctx.rel.self_store.filter(|_| unshift) {
+            crate::pfui::switches::cancel_form(&me.0, ladder.spells.as_deref(), &ladder.commands);
+        }
+        let _ = ladder;
+    };
+    let route = item_use_route(it, aura_cancels, disarmed_hand, form_refuses && !unshift);
+    // Nampower's queue releases a use past the gates it passed at its press.
+    #[cfg(feature = "nampower")]
+    let (route, suppress) = match it.use_spell {
+        Some(spell) if crate::pfui::spell_queue::releasing(script) => {
+            (ItemUseRoute::Cast(spell), true)
+        }
+        _ => (route, suppress),
+    };
+    match route {
         ItemUseRoute::NoItemsShapeshifted => {
             debug!("ui_items: item use refused — shapeshifted");
             ui_errors.push(crate::ui_action::UiError::key(
@@ -876,6 +924,7 @@ pub(crate) fn send_item_use(
                     .guid
                     .is_some_and(|g| gate.use_binds(&ladder.objects, &ladder.items, g)) =>
         {
+            leave_form(ladder);
             gate.defer_use(script, it);
             false
         }
@@ -887,6 +936,11 @@ pub(crate) fn send_item_use(
             false
         }
         ItemUseRoute::Cast(spell) => {
+            leave_form(ladder);
+            #[cfg(feature = "nampower")]
+            if crate::pfui::spell_queue::item_press(script, spell, &it, ctx, ladder) {
+                return false;
+            }
             ladder.send(
                 spell,
                 ctx,
@@ -923,7 +977,7 @@ pub(super) fn quality_color(quality: u32) -> &'static str {
 /// `"%s|Hitem:%d:%d:%d:%d|h[%s]|h%s"` (`0x8549c8`), the colour escape, item id, enchant id,
 /// random-property id, suffix factor, name, then the `|r` reset (`0x844538`). Each number prints
 /// as `%d`, signed.
-pub(super) fn item_link_full(
+pub(crate) fn item_link_full(
     item_id: u32,
     enchant_id: u32,
     random_property_id: u32,

@@ -286,6 +286,9 @@ pub(crate) struct ActionWalk<'w, 's> {
     commands: Res<'w, NetCommands>,
     // `ItemSubClass.dbc`, whose flags the walk's ammo leg reads.
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    /// The layer's switches, for ClassicAPI's lit button in a form ([`usable::auto_unshift`]).
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
     /// `ItemDisplayInfo.dbc`, which an item slot's icon and the attack faces read.
     icons: Option<Res<'w, crate::entities::ItemDisplays>>,
 }
@@ -337,6 +340,9 @@ impl ActionStateMemory {
 pub(crate) struct UsableSignals {
     usable_changed: bool,
     activated: Vec<String>,
+    /// The reactive entries usable now, for the ClassicAPI layer's glows.
+    #[cfg(feature = "pfui")]
+    reactive_usable: Option<Vec<u32>>,
 }
 
 impl UsableSignals {
@@ -347,6 +353,10 @@ impl UsableSignals {
         }
         for name in self.activated {
             crate::ui_unit::fire_combat_text(script, "SPELL_ACTIVE", Some(name), None);
+        }
+        #[cfg(feature = "pfui")]
+        if let Some(ids) = self.reactive_usable {
+            benilla_ui::script::pfui_host::set_reactive_usable(script.lua(), ids);
         }
         script.fire_event("SPELL_UPDATE_USABLE", vec![]);
     }
@@ -373,6 +383,8 @@ impl ActionStates<'_, '_> {
         UsableSignals {
             usable_changed,
             activated,
+            #[cfg(feature = "pfui")]
+            reactive_usable: self.reactive.as_ref().map(|r| r.0.usable_ids()),
         }
     }
 
@@ -664,6 +676,17 @@ fn push(
 }
 
 impl ActionWalk<'_, '_> {
+    /// [`usable::UsableCtx::auto_unshift`] for `store`, our player.
+    fn auto_unshift_for(&self, store: &crate::net::ObjectStore) -> bool {
+        #[cfg(feature = "pfui")]
+        return usable::auto_unshift(self.switches.as_deref(), store);
+        #[cfg(not(feature = "pfui"))]
+        {
+            let _ = store;
+            false
+        }
+    }
+
     /// The word the bar holds at the 1-based `action`.
     fn button(&self, action: u32) -> Option<&benilla_protocol::messages::ActionButton> {
         let slot = u8::try_from(action.checked_sub(1)?).ok()?;
@@ -1012,6 +1035,7 @@ impl ActionWalk<'_, '_> {
                             control_lost,
                             skill_lines: skill_catalog,
                             sub_classes,
+                            auto_unshift: self.auto_unshift_for(store),
                         };
                         let (u, oom) =
                             usable::spell_usable(button.action, d, sp, &ctx, objects, items);
@@ -1069,6 +1093,7 @@ impl ActionWalk<'_, '_> {
                             control_lost,
                             skill_lines: skill_catalog,
                             sub_classes,
+                            auto_unshift: self.auto_unshift_for(store),
                         };
                         let (u, oom) = usable::item_usable(
                             button.action,
@@ -1115,6 +1140,7 @@ impl ActionWalk<'_, '_> {
                     control_lost,
                     skill_lines: skill_catalog,
                     sub_classes,
+                    auto_unshift: self.auto_unshift_for(store),
                 };
                 reactive.refresh(|id| {
                     sp.catalog
@@ -1141,8 +1167,110 @@ struct Walk<'a> {
     getter: bool,
 }
 
+impl ActionWalk<'_, '_> {
+    /// [`benilla_ui::script::pfui_host::PetSpellUsableQuery`]'s answer: the pet-book leg of the
+    /// usable compute ([`pet_book_state`]) for `spell`, read off the pet and the player now.
+    #[cfg(feature = "pfui")]
+    fn pet_spell_usable(&self, spell: u32) -> (bool, bool) {
+        let (Some(spells), Some(bar)) = (self.spells.as_deref(), self.pet_bar.as_deref()) else {
+            return (false, false);
+        };
+        let Some(d) = spells.catalog.get(spell) else {
+            return (false, false);
+        };
+        let me = self.objects.player().and_then(|e| self.views.get(e).ok());
+        let guid = bar.spells.pet_guid;
+        let pet = self.views.by_guid(guid, self.objects.store(guid));
+        let held =
+            crate::ui_pet::pet_actions_usable(bar, self.targeting.context().self_guid, me, pet);
+        let (spell_mods, _, skill_lines) = &self.cast_state;
+        let now = Instant::now();
+        let st = pet_book_state(PetBookLeg {
+            d,
+            spell,
+            player: me,
+            pet: pet.filter(|_| held),
+            skills: crate::spell::PlayerSkills {
+                lines: skill_lines.as_deref().map(|s| &s.catalog),
+                spells: Some(&spells.catalog),
+                items: Some(&self.items),
+            },
+            mods: spell_mods,
+            cooldowns: &bar.cooldowns,
+            now,
+            anchor: now,
+            ui_now: 0.0,
+        });
+        (st.usable, st.not_enough_mana)
+    }
+}
+
+impl ActionWalk<'_, '_> {
+    /// [`benilla_ui::script::pfui_host::ItemUsableQuery`]'s answer: the item arm of the usable
+    /// compute for `entry` with `count` held, as a bar slot holding it reads, its record peeked.
+    #[cfg(feature = "pfui")]
+    fn item_usable(&self, entry: u32, count: u32) -> (bool, bool) {
+        let Self {
+            cooldowns,
+            targeting,
+            spells,
+            cast_state,
+            objects,
+            views,
+            relations,
+            items,
+            sub_classes,
+            ..
+        } = self;
+        let (spell_mods, own_control, skill_lines) = cast_state;
+        let Some(store) = objects.player().and_then(|e| views.get(e).ok()) else {
+            return (false, false);
+        };
+        let Some(template) = items.template(entry, 0, Ask::Read) else {
+            return (false, false);
+        };
+        let stacks = stack_counts(&store.0, &views.item_objects(objects));
+        let me_entity = objects.player();
+        let selection = &targeting.selection;
+        let target = selection
+            .guid
+            .and_then(|g| objects.entity(g))
+            .filter(|&e| Some(e) != me_entity)
+            .and_then(|e| views.get(e).ok());
+        let ctx = usable::UsableCtx {
+            store,
+            target: selection.guid.zip(target),
+            rel: relations.get(),
+            cooldowns,
+            stacks: &stacks,
+            spell_mods,
+            control_lost: own_control.as_ref().is_some_and(|c| c.0),
+            skill_lines: skill_lines.as_deref().map(|s| &s.catalog),
+            sub_classes: sub_classes.as_deref().map(|s| &s.0),
+            auto_unshift: self.auto_unshift_for(store),
+        };
+        usable::item_usable(
+            entry,
+            template.use_spell.as_ref(),
+            count > 0,
+            &ctx,
+            spells.as_deref(),
+            objects,
+            items,
+        )
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for ActionStates<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(|q: &benilla_ui::script::pfui_host::PetSpellUsableQuery| {
+            Some(self.walk.pet_spell_usable(q.0))
+        }) || ask.answer(|q: &benilla_ui::script::pfui_host::ItemUsableQuery| {
+            Some(self.walk.item_usable(q.0, q.1))
+        }) {
+            return true;
+        }
         ask.answer(|q: &ActionStateNow| Some(self.state_now(q)))
             || ask.answer(|q: &ActionUsableNow| Some(self.usable_now(q.0)))
             || ask.answer(|q: &ActionTextureNow| Some(self.texture_now(q.0)))

@@ -154,6 +154,8 @@ pub(crate) struct TextEngine {
     substituted: HashSet<usize>,
     over_ceiling: bool,
     stats: CacheStats,
+    #[cfg(feature = "pfui")]
+    pub(crate) inline: super::inline_texture::Registry,
 }
 
 /// A `cosmic-text` font system over an empty database: the client's faces are the only faces.
@@ -234,6 +236,8 @@ impl TextEngine {
             substituted: HashSet::new(),
             over_ceiling: false,
             stats: CacheStats::default(),
+            #[cfg(feature = "pfui")]
+            inline: Default::default(),
         })
     }
 
@@ -393,7 +397,11 @@ impl TextEngine {
         }
         // A control character (`\n`, which the markup parser takes as a line break) has no glyph
         // by design: an empty cell, before any shaping, so it neither re-shapes nor warns.
-        if ch.is_control() {
+        #[cfg(feature = "pfui")]
+        let glyphless = ch.is_control() || super::inline_texture::is_placeholder(ch);
+        #[cfg(not(feature = "pfui"))]
+        let glyphless = ch.is_control();
+        if glyphless {
             self.chars
                 .insert((face, ppem, ch), CharCell { glyphs: Vec::new() });
             return;
@@ -813,6 +821,8 @@ pub(super) fn test_engine(dpi: f32) -> Option<TextEngine> {
         substituted: HashSet::new(),
         over_ceiling: false,
         stats: CacheStats::default(),
+        #[cfg(feature = "pfui")]
+        inline: Default::default(),
     })
 }
 
@@ -986,6 +996,7 @@ mod line_law_tests {
                     alpha_gradient: None,
                     non_space_wrap: false,
                     max_lines: 0,
+                    layout_scale: 1.0,
                 };
                 let got = string_width(&mut e, text, spec, shadow / dpi);
                 assert_eq!(
@@ -1037,6 +1048,7 @@ mod line_law_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         assert_eq!(string_width(&mut e, "1Ж2", spec(FRIZ), 0.0), 16.0);
         assert_eq!(string_width(&mut e, "Ж", spec(FRIZ), 0.0), 0.0);
@@ -1073,6 +1085,7 @@ mod line_law_tests {
                 alpha_gradient: None,
                 non_space_wrap: false,
                 max_lines: 0,
+                layout_scale: 1.0,
             };
             assert_eq!(
                 string_width(&mut e, text, spec, 0.0),
@@ -1747,6 +1760,7 @@ mod ppem_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         let quads = crate::ui_text::layout_text_quads(
             &mut e,

@@ -9,6 +9,8 @@
 //! reads as each getter runs ([`AuraLive`]): nothing of a unit's list is pushed, and the token it
 //! names resolves at the call too.
 
+#[cfg(feature = "pfui")]
+pub(crate) mod pfui;
 #[cfg(test)]
 mod units;
 
@@ -285,7 +287,7 @@ fn vision_hides(catalog: Option<&SpellCatalog>, spell_id: u32, vision: Option<u8
     vision.is_none_or(|v| v & bit == 0)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "pfui"))]
 /// The list [`AuraInput`]s make.
 fn aura_list(catalog: Option<&SpellCatalog>, inputs: &[AuraInput]) -> Vec<AuraState> {
     inputs
@@ -398,7 +400,7 @@ fn record_slots<'a>(
 
 /// [`store_slots`] as a list's inputs, each with its `raidFilter` verdict and, against the
 /// active player's `vision`, the bindings' vision verdict.
-#[cfg(test)]
+#[cfg(any(test, feature = "pfui"))]
 fn other_unit_inputs<'a>(
     store: &'a ObjectStore,
     catalog: Option<&'a SpellCatalog>,
@@ -573,6 +575,72 @@ impl RaidFilter<'_> {
     }
 }
 
+/// ClassicAPI's knowledge flags on an aura of `spell` (`aura/Data.cpp`), off the same books
+/// [`RaidFilter`] reads: the raid verdict on its polarity (`IsRaidAura`), `CanApplyAura`, and
+/// `IsStealable` short of its attack test.
+#[cfg(feature = "pfui")]
+fn aura_knowledge(
+    catalog: Option<&SpellCatalog>,
+    raid: RaidFilter<'_>,
+    spell: u32,
+    helpful: bool,
+) -> benilla_ui::script::pfui_host::auras::AuraKnowledge {
+    let slot = if helpful { 0 } else { UNIT_AURA_POSITIVE_SLOTS };
+    let Some(row) = catalog.and_then(|c| c.get(spell)) else {
+        return Default::default();
+    };
+    let known = |id: u32| {
+        raid.book.is_some_and(|b| b.spells.contains(&id)) || raid.in_pet_book(catalog, id)
+    };
+    // `CanApplyAura`: known, and an effect applies an aura (6, 27 persistent area, 35 party).
+    let applies = |effects: &[u32; 3]| effects.iter().any(|e| matches!(e, 6 | 27 | 35));
+    let can_apply = known(spell) && applies(&row.effects);
+    // `IsStealable`: a buff whose dispel type (`< 32`) is one the player's or pet's spells
+    // dispel off an enemy (effect 38 at an enemy target, 6 or 25, its misc value the type),
+    // no passive (`0x40`), channeled (`AttributesEx 0x44`) or area aura.
+    let stealable = helpful
+        && row.dispel < 32
+        && row.attributes & 0x40 == 0
+        && row.attributes_ex & 0x44 == 0
+        && !row.effects.iter().any(|e| matches!(e, 27 | 35))
+        && {
+            let mut mask = 0u32;
+            let mut add = |id: u32| {
+                let Some(d) = catalog.and_then(|c| c.get(id)) else {
+                    return;
+                };
+                for i in 0..3 {
+                    let misc = d.effect_misc_value[i];
+                    if d.effects[i] == 38
+                        && matches!(d.effect_implicit_target_a[i], 6 | 25)
+                        && (1..32).contains(&misc)
+                    {
+                        mask |= 1 << misc;
+                    }
+                }
+            };
+            if let Some(book) = raid.book {
+                book.spells.iter().copied().for_each(&mut add);
+            }
+            if let Some(pet) = raid.pet.filter(|p| p.has_bar()) {
+                for e in &pet.spells.spells {
+                    if catalog
+                        .and_then(|c| c.get(e.action()))
+                        .is_some_and(|d| d.in_pet_book())
+                    {
+                        add(e.action());
+                    }
+                }
+            }
+            mask & (1 << row.dispel) != 0
+        };
+    benilla_ui::script::pfui_host::auras::AuraKnowledge {
+        raid: raid.keeps(catalog, slot, spell),
+        can_apply,
+        stealable,
+    }
+}
+
 /// `TARGET_UNIT_CASTER` (vmangos `SpellDefines.h:26`), the first effect's target that fails the
 /// buff test (`0x4b38d4`).
 const TARGET_SELF: u32 = 1;
@@ -651,6 +719,7 @@ fn tracking_state_of(
             spell_id: a.spell_id,
             name: Some(d.name.clone()),
             icon: d.icon.clone(),
+            active_icon: d.active_icon.clone(),
             cancelable: a.flags & AURA_FLAG_CANCELABLE != 0,
         })
     })
@@ -745,11 +814,14 @@ pub(crate) fn enter_world(script: &mut UiScript, entry: &mut AuraEntry) {
     let now = entry.time.as_ref().map_or(0.0, |t| t.elapsed_secs_f64());
     let tracking = rebuild(&mut cache.auras, store, catalog, now);
     script.set_tracking(tracking);
-    script.set_player_auras(player_list(
+    let list = player_list(
         &cache.auras,
         catalog,
         entry.spells.as_ref().map(|s| &s.durations),
-    ));
+    );
+    #[cfg(feature = "pfui")]
+    pfui::player(script, &cache.auras, &list, catalog);
+    script.set_player_auras(list);
     // The cache rebuild's own event, no arguments (`0x4e437f`): the stock buff bar and
     // `MiniMapTrackingFrame` register it.
     script.fire_event("PLAYER_AURAS_CHANGED", vec![]);
@@ -861,6 +933,8 @@ impl PlayerAuraWatch<'_, '_> {
             catalog,
             self.spells.as_ref().map(|s| &s.durations),
         );
+        #[cfg(feature = "pfui")]
+        pfui::player(script, &cache.auras, &list, catalog);
         script.set_player_auras(list);
         script.set_tracking(tracking);
         script.fire_event("PLAYER_AURAS_CHANGED", vec![]);
@@ -914,6 +988,24 @@ impl AuraViews<'_> {
         f(source.as_ref())
     }
 
+    /// ClassicAPI's knowledge flags on an aura of `spell` ([`aura_knowledge`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn knowledge(
+        &self,
+        spell: u32,
+        helpful: bool,
+    ) -> benilla_ui::script::pfui_host::auras::AuraKnowledge {
+        aura_knowledge(
+            self.spells.as_ref().map(|s| &s.catalog),
+            RaidFilter {
+                book: self.book.as_deref(),
+                pet: self.pet.as_deref(),
+            },
+            spell,
+            helpful,
+        )
+    }
+
     #[cfg(test)]
     /// `guid`'s list as [`Self::read`] reads it, whole, a group token's off the roster in
     /// `group`.
@@ -958,6 +1050,14 @@ pub(crate) struct AuraLive<'w, 's> {
 /// stamps' clock at its anchor; declined with no clock.
 impl crate::script_calls::live::LiveFamily for AuraLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |q: &benilla_ui::script::pfui_host::auras::AuraKnowledgeQuery| {
+                Some(self.views.knowledge(q.spell, q.helpful))
+            },
+        ) {
+            return true;
+        }
         ask.answer(|q: &benilla_ui::script::PlayerBuffExpiry| {
             let (clock, step) = (&self.clock.as_deref()?.0, self.step.as_deref()?);
             Some(self.durations.as_deref()?.expiry(
@@ -1496,6 +1596,71 @@ mod tests {
             (95, 0x0000_0008),     // AURAFLAGS slot 0 nibble 0x8 (eff0)
             (95 + 4, 0x0000_0008), // slot 32 nibble 0x8
         ]))
+    }
+
+    /// ClassicAPI's knowledge flags: `canApplyAura` for a known aura-applying spell, `isStealable`'s
+    /// spell half for a buff whose dispel type a known enemy dispel removes (`aura/Data.cpp`).
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn classicapis_aura_knowledge_reads_the_books() {
+        use benilla_formats::SpellDisplay;
+        let row = |id: u32, f: fn(&mut SpellDisplay)| {
+            let mut d = SpellDisplay {
+                id,
+                ..Default::default()
+            };
+            f(&mut d);
+            (id, d)
+        };
+        let catalog = SpellCatalog::from_displays(
+            [
+                // Arcane Intellect: applies an aura, Magic.
+                row(1459, |d| {
+                    d.effects[0] = 6;
+                    d.dispel = 1;
+                }),
+                // Purge: dispels Magic off an enemy.
+                row(370, |d| {
+                    d.effects[0] = 38;
+                    d.effect_implicit_target_a[0] = 6;
+                    d.effect_misc_value[0] = 1;
+                }),
+                row(1, |d| d.dispel = 1),
+                row(2, |d| {
+                    d.dispel = 1;
+                    d.attributes = 0x40;
+                }),
+                row(3, |d| {
+                    d.dispel = 1;
+                    d.effects[1] = 35;
+                }),
+                row(4, |d| d.dispel = 2),
+            ]
+            .into(),
+        );
+        let book = crate::ui_action::PlayerActions {
+            spells: [1459, 370].into(),
+            ..Default::default()
+        };
+        let raid = RaidFilter {
+            book: Some(&book),
+            pet: None,
+        };
+        let know = |id, helpful| aura_knowledge(Some(&catalog), raid, id, helpful);
+        assert!(know(1459, true).can_apply, "known and applies an aura");
+        assert!(know(1459, true).raid, "a buff the player can cast");
+        assert!(!know(370, true).can_apply, "no aura effect");
+        assert!(know(1, true).stealable, "Magic, which Purge removes");
+        assert!(!know(1, false).stealable, "a debuff");
+        assert!(!know(2, true).stealable, "passive");
+        assert!(!know(3, true).stealable, "a party aura");
+        assert!(!know(4, true).stealable, "Curse, no enemy dispel");
+        let none = RaidFilter::default();
+        assert!(
+            !aura_knowledge(Some(&catalog), none, 1, true).stealable,
+            "no book"
+        );
+        assert_eq!(aura_knowledge(None, raid, 1459, true), Default::default());
     }
 
     /// `raidFilter`'s two tests over the books as they stand: a buff counts when the player or the

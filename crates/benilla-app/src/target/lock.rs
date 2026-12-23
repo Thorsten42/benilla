@@ -36,6 +36,9 @@ pub(crate) struct GoLockInputs<'w, 's> {
     pub(crate) items: Res<'w, crate::items::Items>,
     /// The object index the key-item scan walks the bags through.
     pub(crate) objects: crate::net::Objects<'w, 's>,
+    /// ClassicAPI's switches the object gate reads ([`super::cursor_mode::AutoPass`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
 }
 
 /// What `GetMinMaxRange 0x6e3480` reads beyond [`GoLockInputs`], for the range of the spell that

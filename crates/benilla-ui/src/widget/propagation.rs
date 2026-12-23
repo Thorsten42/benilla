@@ -35,7 +35,8 @@ impl WidgetArena {
             return;
         };
         if let KindState::Model(m) = &mut f.kind_state {
-            if let Some(c) = &mut m.character {
+            let builds = m.show_builds();
+            if let Some(c) = m.character.as_mut().filter(|_| builds) {
                 c.request_build();
             }
         }
@@ -148,6 +149,17 @@ impl WidgetArena {
     /// Set `h`'s level (`0x76a4f0`); with `propagate`, same-strata children shift by the same
     /// delta. A same-value call returns before relinking (`0x76a509`).
     pub fn set_frame_level(&mut self, h: FrameHandle, level: u16, propagate: bool) {
+        // ClassicAPI's level hook (`frame/UseParentLevel.cpp`) replaces the level of a frame that
+        // uses its parent's, in front of the setter, so its recursion into children goes through
+        // it too.
+        #[cfg(feature = "pfui")]
+        let level = match self.frame(h) {
+            Some(f) if f.use_parent_level => f
+                .parent
+                .and_then(|p| self.frame(p))
+                .map_or(level, |p| p.level),
+            _ => level,
+        };
         let (delta, strata, children) = match self.frame_mut(h) {
             Some(f) => {
                 if f.level == level {
@@ -175,6 +187,21 @@ impl WidgetArena {
                 _ => continue, // cross-strata or stale: untouched
             };
             self.set_frame_level(c, child_new, true);
+        }
+    }
+
+    /// ClassicAPI's `SetUsingParentLevel` (4.3.4's `CSimpleFrame::SetUseParentLevel`): the flag,
+    /// then, when it turns on under a parent, the frame and its children moved to the parent's
+    /// level.
+    #[cfg(feature = "pfui")]
+    pub fn set_use_parent_level(&mut self, h: FrameHandle, on: bool) {
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        f.use_parent_level = on;
+        let parent_level = f.parent.and_then(|p| self.frame(p)).map(|p| p.level);
+        if let (true, Some(level)) = (on, parent_level) {
+            self.set_frame_level(h, level, true);
         }
     }
 
@@ -341,6 +368,19 @@ impl WidgetArena {
     /// visible (`0x76abe3`), so a hidden frame moved under a visible parent keeps a stale
     /// effective visibility until something shows it.
     pub fn reparent_finish(&mut self, h: FrameHandle, new_parent: Option<FrameHandle>) {
+        self.reparent_finish_levels(h, new_parent, false);
+    }
+
+    /// [`Self::reparent_finish`], with `children_follow` the level setter's children flag: 1.12
+    /// passes 0 at both of its calls (`0x76ab6b`, `0x76abac`), so the frames under the moved one
+    /// keep their levels. A ClassicAPI client patches both to 1 (its `frame/Levels.cpp`, as 3.3.5
+    /// calls it), so the subtree shifts by the frame's own delta and stays above the new parent.
+    pub fn reparent_finish_levels(
+        &mut self,
+        h: FrameHandle,
+        new_parent: Option<FrameHandle>,
+        children_follow: bool,
+    ) {
         if self.frame(h).is_none() {
             return; // died inside an OnHide: nothing to move
         }
@@ -368,7 +408,7 @@ impl WidgetArena {
             None => (Strata::default(), 0),
         };
         self.set_frame_strata(h, pstrata);
-        self.set_frame_level(h, plevel, false);
+        self.set_frame_level(h, plevel, children_follow);
         // The parent's layout scale, or 1.0 for none, unforced (`0x76ab7c`, `0x76abb9`).
         let ps = self.parent_effective_scale(h);
         self.set_parent_scale(h, ps, false);
