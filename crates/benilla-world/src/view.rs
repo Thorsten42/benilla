@@ -79,6 +79,9 @@ pub struct ViewDistance {
     /// tortoise: the `fogDistance` CVar, a multiplier in [`FOG_DISTANCE_RANGE`] on the zone's fog
     /// end before the far clip caps it (`crate::lighting`); 1 is the reference.
     pub fog: f32,
+    /// tortoise: the `cliffDetail` CVar: steep terrain takes its textures from the side
+    /// (`terrain.wgsl`), where the reference lays them straight down; off is the reference.
+    pub cliff_detail: bool,
 }
 
 /// tortoise: the settable range of [`ViewDistance::environment`], from the reference's distances
@@ -325,6 +328,8 @@ impl Default for ViewDistance {
                 .map_or(1.0, |v| {
                     v.clamp(*FOG_DISTANCE_RANGE.start(), *FOG_DISTANCE_RANGE.end())
                 }),
+            // `$WOW_CLIFF_DETAIL=1` arms it for the session.
+            cliff_detail: std::env::var("WOW_CLIFF_DETAIL").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -553,6 +558,7 @@ mod tests {
             nearclip: 0.3,
             environment: 1.0,
             fog: 1.0,
+            cliff_detail: false,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {

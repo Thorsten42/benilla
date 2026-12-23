@@ -25,8 +25,8 @@ use crate::view::WorldCamera;
 ///   5 fog_params (x=start y=end w=farclip) · 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} ·
 ///   12 sh_c16 · 13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean (the same) ·
 ///   17 grade: `.x` the SIDN night fraction, `.yzw` the sun's SH DC at intensity 1 ·
-///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end): the interior fog triple, read by
-///      interior-tagged content in place of 4-5 ·
+///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end z=the `cliffDetail` switch, terrain's):
+///      the interior fog triple, read by interior-tagged content in place of 4-5 ·
 ///   20 point_count (x = live entries) · 21+ the point-light table, two rows per light,
 ///      `[pos.xyz, range]` and `[rgb, 0]`, here because Bevy's clusterable buffer is
 ///      fragment-only in the view layout and the point term is per vertex.
@@ -223,14 +223,15 @@ fn build_light_data(
     rows[16] = [od[0], od[1], od[2], oda]; // 16 water ocean deep
     rows[17][0] = l.sidn_night;
     // Row 17 `.x` is the SIDN night fraction and `.yzw` the core packer's; 18/19 are the interior
-    // fog triple, and 19.zw and 12.w are free.
+    // fog triple with the cliff switch on 19.z, and 19.w and 12.w are free.
     rows[18] = [
         l.wmo_fog_color[0],
         l.wmo_fog_color[1],
         l.wmo_fog_color[2],
         fog_enable,
     ];
-    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, 0.0, 0.0];
+    let cliffs = f32::from(u8::from(view.cliff_detail));
+    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, cliffs, 0.0];
     // Rows 0-2, 6-12.xyz and 17.yzw: the model-light core.
     pack_model_core_rows(rows, l.ambient, l.diffuse, l.sun_dir);
     // The point table: lights within [`POINT_PACK_RADIUS`], nearest first past capacity. Dividing
@@ -474,6 +475,33 @@ mod tests {
             "green commits raw: {rgb:?}"
         );
         assert!((rgb[2] - 0.4).abs() < 1e-4, "blue commits raw: {rgb:?}");
+    }
+
+    /// tortoise: the `cliffDetail` switch rides on row 19 `.z`, and off it leaves the row as the
+    /// interior fog alone had it.
+    #[test]
+    fn the_cliff_switch_packs_on_the_interior_fog_row() {
+        for on in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<WowLighting>()
+                .init_resource::<crate::dev_state::DebugState>()
+                .init_resource::<crate::view::ViewDistance>()
+                .init_resource::<WowLightData>()
+                .init_resource::<Time>()
+                .add_systems(Update, build_light_data);
+            app.world_mut()
+                .resource_mut::<crate::view::ViewDistance>()
+                .cliff_detail = on;
+            app.update();
+            let light = app.world().resource::<WowLighting>();
+            let want = [
+                light.wmo_fog_start,
+                light.wmo_fog_end,
+                if on { 1.0 } else { 0.0 },
+                0.0,
+            ];
+            assert_eq!(app.world().resource::<WowLightData>().0.rows[19], want);
+        }
     }
 
     /// The packed SH block gives `Model2.bls`'s light sum `E = A + D·I·(3 + 16μ + 15μ²)/34` at

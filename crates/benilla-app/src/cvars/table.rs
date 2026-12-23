@@ -919,6 +919,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "tortoise: the reference pushes the zone's fog end as `Light.dbc` gives it \
          (`0x6cee30`); this multiplies it by 1 to 4 first, and 1 is the reference's fog",
     ),
+    // tortoise: steep terrain textured from the side. The knob is
+    // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
+    // session.
+    ours(
+        "cliffDetail",
+        "0",
+        "tortoise: the reference lays every ground texture straight down, which stretches it \
+         along a cliff's fall line; 1 lays it on steep ground from the side, 0 is the reference",
+    ),
     // tortoise: a multiplier on the ground clutter's count, past `frillDensity`'s own range. The
     // knob is [`benilla_world::clutter::ClutterConfig::boost`], clamped to
     // 1 to 4 (`ClutterConfig::set_boost`); `$WOW_CLUTTER_BOOST` overrides it for the session.
