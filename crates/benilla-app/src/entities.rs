@@ -28,7 +28,12 @@ use display::{
 
 /// Attaching a visual to each net entity: skeleton, animation, character geosets and skin, fade.
 pub(crate) mod attach;
+#[cfg(feature = "pfui")]
+use attach::build_scene_outfits;
 use attach::{attach_entity_visuals, build_dressup_preview};
+/// The plain build has no scenes to dress.
+#[cfg(not(feature = "pfui"))]
+fn build_scene_outfits() {}
 
 /// Composited body skins by look, built off the main thread.
 mod skin_composite;
@@ -97,6 +102,8 @@ pub(crate) use equipment::ItemDisplays;
 pub(crate) use equipment::{attach_id, DressKey, HeldAttached, HeldItems};
 pub(crate) use equipment::{BoneAttach, Equipment, WornPins};
 // Only the tests that build a `DressKey` name this type.
+#[cfg(feature = "pfui")]
+pub(crate) use equipment::item_mirror;
 #[cfg(test)]
 pub(crate) use equipment::ItemModelKind;
 
@@ -136,6 +143,12 @@ pub(crate) struct StandBoxHeight(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct OverheadFallback(pub(crate) f32);
 
+/// The model's vertex box, model-local WoW yards before scale, `[min, max]`: the bounds the engine
+/// stores when the model loads (`+0xC0`), all zero until it loads.
+#[cfg(feature = "pfui")]
+#[derive(Component)]
+pub(crate) struct ModelBox(pub(crate) [[f32; 3]; 2]);
+
 /// The client's per-attachment z-bias table (`0x862708`, ids `0..=0x24`): how far above the unit's
 /// position a sound plays when its model lacks the attachment asked for.
 const ATTACH_Z_BIAS: [f32; 37] = [
@@ -168,6 +181,15 @@ impl AttachPoints<'_, '_> {
             .unwrap_or_else(|| {
                 fallback + Vec3::Y * ATTACH_Z_BIAS.get(attach as usize).copied().unwrap_or(0.0)
             })
+    }
+
+    /// The posed world point, `None` when the model has no such attachment or no pose yet: the
+    /// ClassicAPI layer's head movement, which waits for the model as `HasAttachment` does.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn posed(&self, entity: Entity, attach: u16) -> Option<Vec3> {
+        let &(bone, offset) = self.anchors.get(entity).ok()?.points.get(&attach)?;
+        let pose = self.poses.get(entity).ok()?;
+        pose.posed_point(self.globals.get(pose.joints_root).ok()?, bone, offset)
     }
 }
 
@@ -242,6 +264,26 @@ pub(crate) struct Creatures {
 }
 
 impl Creatures {
+    /// A display's model file and its scale, which a model scene's actor reads (ClassicAPI's
+    /// `SetModelByCreatureDisplayID`); `None` for a display with no model row.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn display_model_file(&self, display_id: u32) -> Option<(String, f32)> {
+        let model = self.catalog.model(display_id)?;
+        Some((model.model_path, model.scale))
+    }
+
+    /// A built display model's attachment points; empty while it loads (a scene actor's
+    /// `AttachToActor` parent, `GetAttachmentPosition`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn display_attachments(
+        &self,
+        display_id: u32,
+    ) -> &[benilla_assets::ModelAttachment] {
+        self.models
+            .get(&display_id)
+            .map_or(&[], |m| m.attachments.as_slice())
+    }
+
     /// The display row a unit's records come from (`0x60afb0`).
     pub(crate) fn records_row(&self, display_id: u32) -> Option<u32> {
         self.catalog.records_row(display_id)
@@ -437,6 +479,12 @@ pub(crate) struct GameObjects {
 }
 
 impl GameObjects {
+    /// This display's model file, `None` for a display with no row or no path.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn model_path(&self, display_id: u32) -> Option<String> {
+        self.catalog.model_path(display_id).map(str::to_owned)
+    }
+
     /// Whether this display's model is a map object (`.wmo`), `None` for a display with no path.
     pub(crate) fn is_wmo(&self, display_id: u32) -> Option<bool> {
         self.catalog
@@ -755,8 +803,9 @@ impl Plugin for EntitiesPlugin {
                 // The glue screens' character and pet assemble in their own stage, ahead of
                 // `Update` (`attach::glue_stage`).
                 update_display_models.in_set(DisplayBuildSet),
-                // The dressing room's preview, assembled from the display built just above.
-                build_dressup_preview,
+                // The dressing room's preview, assembled from the display built just above, then
+                // the ClassicAPI scenes' dressed actors the same way.
+                (build_dressup_preview, build_scene_outfits).chain(),
                 attach_entity_visuals,
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 resolve_wmo_gameobject_props,
@@ -1136,7 +1185,7 @@ fn update_display_models(
     }
 
     // A character pane's creature display, a plain creature too; a repeat is free.
-    for &display in pane_displays.iter().flat_map(|d| &d.0) {
+    for display in pane_displays.iter().flat_map(|d| d.all()) {
         actives.push((EntityKind::Unit, display));
     }
 

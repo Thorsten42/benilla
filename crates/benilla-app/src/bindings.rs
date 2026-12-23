@@ -71,6 +71,16 @@ impl BindingDispatch {
         if dev_plane {
             return None;
         }
+        // ClassicAPI's key dispatch (`bindings/Api.cpp`'s co-hook) walks 4.3.4's reduced keys
+        // instead of the one retry; the map holds only commands that run.
+        #[cfg(feature = "pfui")]
+        return chord
+            .reduced()
+            .into_iter()
+            .skip(1)
+            .find_map(|reduced| self.map.get(&reduced))
+            .map(String::as_str);
+        #[cfg(not(feature = "pfui"))]
         self.map.get(&chord.fallback()?).map(String::as_str)
     }
 }
@@ -143,6 +153,12 @@ impl KeyDownList {
             self.0.push(key);
         }
         repeat
+    }
+
+    /// Whether the key is down, so that its next press is a repeat.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn holds(&self, key: KeyCode) -> bool {
+        self.0.contains(&chord::normalize_key(key))
     }
 
     pub(crate) fn release(&mut self, key: KeyCode) {
@@ -563,6 +579,13 @@ pub(crate) fn sync_dispatch(
             *dispatch.seen_generation.get(script) = Some(generation);
             dispatch.map.clear();
             for (key, command) in script.binding_keys() {
+                // Under ClassicAPI a key whose command neither runs a direct action nor names a
+                // declared command has no binding, so the reduced walk passes over it (4.3.4's
+                // `GetKeyBinding`).
+                #[cfg(feature = "pfui")]
+                if !script.binding_command_runs(&command) {
+                    continue;
+                }
                 match Chord::parse(&key) {
                     Some(ch) => {
                         dispatch.map.insert(ch, command);
@@ -2154,9 +2177,17 @@ mod tests {
         press_key(&mut app, KeyCode::ControlLeft);
         press_key(&mut app, KeyCode::KeyZ);
         app.update();
+        #[cfg(not(feature = "pfui"))]
         assert!(
             lua_count(&app, "UITOGGLES") == 1 && !state(&app).fired(Input::ToggleSheath),
             "ALT-CTRL-Z probes CTRL-Z and stops — no second strip to ALT-Z or Z"
+        );
+        // ClassicAPI's reduced walk goes on past CTRL-Z to ALT-Z (4.3.4's
+        // `GetReducedKeyBinding`), so TOGGLEUI runs again; the sheath (bare Z) never does.
+        #[cfg(feature = "pfui")]
+        assert!(
+            lua_count(&app, "UITOGGLES") == 2 && !state(&app).fired(Input::ToggleSheath),
+            "ALT-CTRL-Z walks CTRL-Z, then ALT-Z"
         );
         // TAB and SHIFT-TAB are both bound, so each resolves exactly.
         let mut app = harness();

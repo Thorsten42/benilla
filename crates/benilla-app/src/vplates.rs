@@ -39,7 +39,7 @@ use benilla_world::view::WorldCamera;
 /// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
 pub(crate) mod border;
 /// The gate's tests of a unit and the bind's reads, shared by the frame and the packets.
-mod gate;
+pub(crate) mod gate;
 /// The host's reads for the plates' callbacks and the gate inside a packet.
 mod live;
 pub(crate) use live::NamePlateLive;
@@ -130,7 +130,7 @@ const PLATE_LIFT: f32 = 2.0 / 3.0;
 /// 20 yd squared, `[0xc4d988]` (set from `0x5fa130`).
 const MAX_DIST_SQ: f32 = 20.0 * 20.0;
 /// `CreatureType.dbc` id 11, Totem: a friendly one gets no plate (`0x60f757` `cmp eax,0xb`).
-const CREATURE_TYPE_TOTEM: u32 = 11;
+pub(crate) const CREATURE_TYPE_TOTEM: u32 = 11;
 /// Deviation: the reference dims non-target plates to `0x7F`; raised because that fades them too
 /// far to read.
 const DIM_ALPHA: u8 = 178;
@@ -362,6 +362,9 @@ struct PlateWorld<'w, 's> {
     mode: Res<'w, VPlateMode>,
     /// The spatial verdicts this gate leaves for the packets'.
     spots: ResMut<'w, PlateSpots>,
+    /// ClassicAPI's soft targets, which leave the plates undimmed (`target/NameplateDim.cpp`).
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 /// Every frame, the units' gate (`0x60f600` from each unit's update, `0x607ef9`), the seat pass
@@ -393,7 +396,12 @@ fn drive_vplates(
     mut bucket: Local<crate::smart_rect::SmartBucket>,
     group: Res<crate::ui_party::GroupState>,
     mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
+    #[cfg(feature = "pfui")] switches: Option<Res<crate::pfui::switches::LayerSwitches>>,
 ) {
+    let range_sq = MAX_DIST_SQ;
+    // Nampower's `NP_NameplateDistance`.
+    #[cfg(feature = "pfui")]
+    let range_sq = switches.map_or(range_sq, |sw| sw.plate_range_sq());
     // The plates' widgets change after the turn, with the host lent: each plate's `OnShow` and
     // `OnHide` run in place as the walk shows or hides it, so a call one makes applies inside its
     // verb.
@@ -480,6 +488,8 @@ fn drive_vplates(
             my_drunk,
             group: Some(&group),
             mode,
+            #[cfg(feature = "pfui")]
+            rules: world.soft.as_deref().and_then(|s| s.plate_rules()),
         };
         // `GetUnitName`'s miss (`0x609324`): the `UNKNOWNOBJECT` text, read once a frame.
         let unknown = script.unknown_object_text();
@@ -488,7 +498,16 @@ fn drive_vplates(
         let scale = window.map_or(1.0, |w| w.scale_factor());
         // Everything below is in window px, divided by this once for the widget layer's root units.
         let seam = window.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
+        // The size the seat reads, the plate frame's own (`0x509ed0`, `0x509eda`), which
+        // ClassicAPI's `SetNamePlateSize` sets.
+        #[cfg(feature = "pfui")]
+        let (seat_w, seat_h) = script.nameplate_seat_size(pw, ph, seam);
+        #[cfg(not(feature = "pfui"))]
+        let (seat_w, seat_h) = (pw, ph);
         let mut states: Vec<PlateState> = Vec::new();
+        // ClassicAPI's resting name colours (`nameplate/NameColor.cpp`), by unit.
+        #[cfg(feature = "pfui")]
+        let mut rest: Vec<(u64, [u8; 4])> = Vec::new();
 
         // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
         // reference's Y-up space (`0x608870`, `0x6089a0`, walked by `0x608ce0`); each later plate
@@ -509,7 +528,7 @@ fn drive_vplates(
                 continue;
             }
             // Measured from the camera's unit (`0x60f780`-`0x60f7b8`).
-            if (tf.translation - centre_pos).length_squared() > MAX_DIST_SQ {
+            if (tf.translation - centre_pos).length_squared() > range_sq {
                 continue;
             }
             // Behind the camera or outside the viewport there is no plate: `0x60f600` destroys it
@@ -560,6 +579,23 @@ fn drive_vplates(
             plates.0.insert(entity);
 
             let alpha = plate_alpha(&world.selection, guid.0);
+            #[cfg(feature = "pfui")]
+            let alpha = if world.soft.as_deref().is_some_and(|s| s.undims(guid.0)) {
+                255
+            } else {
+                alpha
+            };
+            // `nameplateSelectedAlpha` / `nameplateNotSelectedAlpha` (`frame/Alpha.cpp`).
+            #[cfg(feature = "pfui")]
+            let alpha = judge.rules.map_or(alpha, |r| r.alpha(alpha));
+            #[cfg(feature = "pfui")]
+            if let Some(c) = judge
+                .rules
+                .zip(store)
+                .and_then(|(r, s)| r.resting_name(&judge, guid.0, s))
+            {
+                rest.push((guid.0, c));
+            }
             // `WOW_VPLATE_TRACE=1` prints each plate rect in logical px.
             static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let trace =
@@ -567,17 +603,17 @@ fn drive_vplates(
             // The seat (`0x509ec0`): the plate hangs from its top centre on the projected point, is
             // solved off the plates already claimed, then clamped half a plate inside the screen.
             let desired = Rect::new(
-                screen.x - pw * 0.5,
+                screen.x - seat_w * 0.5,
                 screen.y,
-                screen.x + pw * 0.5,
-                screen.y + ph,
+                screen.x + seat_w * 0.5,
+                screen.y + seat_h,
             );
             let solved = bucket.resolve(desired, viewport);
             // Snap the left edge, not the centre, which an odd width would put between texels; the
             // claim takes the snapped rect, so later plates dodge what is drawn.
             let top = device_snap(solved.min.y, scale);
             let left = device_snap(solved.min.x, scale);
-            let plate = Rect::new(left, top, left + pw, top + ph);
+            let plate = Rect::new(left, top, left + seat_w, top + seat_h);
             // Trace tag `vpl`, one line per plate per frame: anchor, camera, projected point, solve
             // and snapped rect, so plate jitter can be attributed to one of them.
             if benilla_assets::trace::enabled_for("vpl") {
@@ -651,6 +687,8 @@ fn drive_vplates(
             });
         }
         world.spots.0 = spots;
+        #[cfg(feature = "pfui")]
+        script.set_plate_rest_colours(&rest);
 
         // The widget layer rewrites the static anchors only when this moves, so an addon's own
         // re-anchoring survives between resizes.

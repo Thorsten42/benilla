@@ -181,9 +181,23 @@ mod tests {
     /// `Local`s in VM-holding systems that are not memory about the VM, keyed
     /// `(path under src/, parameter name)`.
     const EXEMPT: &[(&str, &str)] = &[
+        // The gossip marker as of the last `DYNAMIC_GOSSIP_POI_UPDATED`, a fact about the marker:
+        // `gossip/Poi.cpp` keeps it DLL-lived, so a reload with a marker up fires no change.
+        ("pfui/session_events.rs", "last_poi"),
         // The targeting cancels seen, a count over `SpellTargeting`, host state the VM never
         // holds: a fresh VM starts with nothing armed to disarm.
         ("ui_tradeskill.rs", "seen_aborts"),
+        // The soft-target candidate list and picks, host state: the picks are pushed every
+        // frame and diffed against the VM's own copy, so a fresh VM fires its events anew.
+        ("pfui/soft_target/mod.rs", "state"),
+        // The line-of-sight pass's clock; its verdicts are pushed whole each pass.
+        ("pfui/line_of_sight.rs", "last"),
+        // What the packets said about the units' auras and who cast them, facts about the
+        // session that a reloaded interface's combat log goes on from.
+        ("pfui/combat_log.rs", "auras"),
+        // The units the movement file has lines for, a fact about the file, which a reloaded
+        // interface does not close; the VM only words an owner line.
+        ("pfui/combat_file/units.rs", "walk"),
         // A raster fact; a fresh VM re-seats its measurer on `!has_text_measurer()` anyway.
         ("ui_script/extract/mod.rs", "last_seam"),
         // The plate driver's anti-overlap scratch, cleared at the top of every run.
@@ -212,6 +226,9 @@ mod tests {
         // The glue booth's stage numbers, which must outlive the VM: a scene parked under the old
         // VM keeps its number until the booth drops it, so a new VM's scenes take fresh ones.
         ("ui_script/glue_scene.rs", "top"),
+        // The frame cap's pacing clock, a fact about the frames shown; the cap itself is read
+        // from the VM's CVars every frame.
+        ("pfui/frame_cap.rs", "pace"),
     ];
 
     use crate::test_support::{fn_parameter_lists, rust_files};

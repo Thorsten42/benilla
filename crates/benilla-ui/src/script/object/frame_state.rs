@@ -271,15 +271,27 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             if was_visible {
                 visibility::hide(lua, h);
             }
+            // Under the ClassicAPI extension the subtree follows the frame's new level, as that
+            // client's patched SetParent moves it (`reparent_finish_levels`).
+            #[cfg(feature = "pfui")]
+            let children_follow = crate::script::pfui_host::xml::active(lua);
+            #[cfg(not(feature = "pfui"))]
+            let children_follow = false;
             {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
-                model.arena.reparent_finish(h, new_parent);
+                model
+                    .arena
+                    .reparent_finish_levels(h, new_parent, children_follow);
                 // A reparent moves the subtree's effective scale, a layout input and part of every
                 // descendant FontString's measure key.
                 model.touch_layout_subtree(h);
                 model.touch_measure_all();
             }
-            if was_visible {
+            // 1.12 shows the frame again only when it was visible. Under the ClassicAPI extension a
+            // shown frame that was invisible under its old parent comes visible under a visible new
+            // one, as 3.3.5's `SetParent` tests the shown bit (ClassicAPI's
+            // `frame/ParentVisibility.cpp`); the show slot's own gate decides either way.
+            if was_visible || children_follow {
                 visibility::show(lua, h);
             }
             Ok(())

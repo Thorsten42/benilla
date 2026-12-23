@@ -314,6 +314,42 @@ fn a_shapeshifted_player_cannot_talk_to_an_npc() {
     }
 }
 
+/// ClassicAPI's `autoUnshift` at the NPC right-click (`spell/AutoPrepare.cpp`,
+/// `IsShapeShiftedForTalk`): a form the later clients let interact talks in the form, another is
+/// left and talks, and Spirit of Redemption (form 32) is refused as in 1.12.
+#[cfg(feature = "pfui")]
+#[test]
+fn auto_unshift_talks_in_a_form_or_leaves_it() {
+    use crate::pfui::switches::{LayerSwitches, AUTO_UNSHIFT};
+    // (form byte, refused with the switch on)
+    for (form, refused) in [(1u32, false), (2, false), (32, true)] {
+        for on in [false, true] {
+            let mut f = fix(false);
+            f.app.world_mut().init_resource::<crate::player::Player>();
+            let switches = LayerSwitches::default();
+            switches.store(if on { AUTO_UNSHIFT } else { 0 });
+            f.app.world_mut().insert_resource(switches);
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells
+                .forms
+                .insert(form, benilla_formats::ShapeshiftForm::default());
+            f.app.world_mut().insert_resource(spells);
+            f.merge_mine(&[(FIELD_UNIT_BYTES_1, form << 16)]);
+            let npc = f.unit_with(NPC, 3.0, &[(FIELD_UNIT_NPC_FLAGS, GOSSIP)]);
+            f.press_on(npc, NPC, false);
+            f.right_click();
+            let what = format!("form {form}, autoUnshift {on}");
+            if refused || !on {
+                assert_eq!(f.errors(), ["ERR_CANT_INTERACT_SHAPESHIFTED"], "{what}");
+                assert!(!greeted(&f.sent(), NPC), "{what}");
+            } else {
+                assert!(f.errors().is_empty(), "{what}: {:?}", f.errors());
+                assert!(greeted(&f.sent(), NPC), "{what}");
+            }
+        }
+    }
+}
+
 /// `StartAttack` (`0x5ecb70`) returns before anything when the unit flags carry `0x20000`
 /// (`0x5ecbaa`) or `[0xb4b3e4]` is clear (`0x5ecbc0`): no stand, no swing, no sheath. Its set is
 /// those two and its own dead and mounted returns; the stunned, fleeing, confused and charmed
@@ -746,5 +782,54 @@ fn talking_to_an_npc_with_status_one_triggers_unavailable_quest_givers() {
             Some(NPC),
             "the select it made"
         );
+    }
+}
+
+/// ClassicAPI's `autoDismount` at a dead unit (`spell/AutoPrepare.cpp`, `DismountForLoot`): a
+/// rider's loot leg passes, and the mount aura is cancelled ahead of `CMSG_LOOT`; off, a rider
+/// never loots, as in 1.12 (`0x60bf98`).
+#[cfg(feature = "pfui")]
+#[test]
+fn auto_dismount_loots_a_dead_unit_from_the_saddle() {
+    use crate::pfui::switches::{LayerSwitches, AUTO_DISMOUNT};
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use benilla_protocol::field::{FIELD_UNIT_AURA, FIELD_UNIT_MOUNTDISPLAYID};
+    const RIDE: u32 = 458;
+    for on in [false, true] {
+        let mut f = fix(false);
+        f.app.world_mut().init_resource::<crate::player::Player>();
+        let switches = LayerSwitches::default();
+        switches.store(if on { AUTO_DISMOUNT } else { 0 });
+        f.app.world_mut().insert_resource(switches);
+        f.app.world_mut().insert_resource(crate::ui_action::Spells {
+            catalog: SpellCatalog::from_displays(HashMap::from([(
+                RIDE,
+                SpellDisplay {
+                    effect_apply_aura: [78, 0, 0],
+                    ..Default::default()
+                },
+            )])),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        f.merge_mine(&[(FIELD_UNIT_MOUNTDISPLAYID, 2402), (FIELD_UNIT_AURA, RIDE)]);
+        let body = f.unit_with(
+            CORPSE,
+            3.0,
+            &[(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_DYNAMIC_FLAGS, 0x1)],
+        );
+        f.press_on(body, CORPSE, false);
+        f.right_click();
+        let sent = f.sent();
+        let at = |want: fn(&ClientCommand) -> bool| sent.iter().position(want);
+        let loot = at(|c| matches!(c, ClientCommand::Loot { guid: CORPSE }));
+        let dismount = at(|c| matches!(c, ClientCommand::CancelAura { spell_id: RIDE }));
+        if on {
+            assert!(
+                dismount.zip(loot).is_some_and(|(d, l)| d < l),
+                "dismount, then loot: {sent:?}"
+            );
+        } else {
+            assert_eq!((dismount, loot), (None, None), "{sent:?}");
+        }
     }
 }

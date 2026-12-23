@@ -77,6 +77,9 @@ pub(crate) struct FontSpec<'a> {
     /// `maxLines` (`+0x128`): the ellipsis fits the text into this many lines, with or without a
     /// height (`0x771f0f`, `0x771f48`-`0x771f61`); 0 for none.
     pub max_lines: u32,
+    /// The string's effective scale (`[fs+0x7c]`), which ClassicAPI's inline textures multiply by
+    /// once more (`text/InlineTexture.cpp`, 3.3.5's `m_layoutScale`); 1 where no string owns it.
+    pub layout_scale: f32,
 }
 
 /// The step law's bias over the whole-pixel advance ([`TextEngine::step`]): `+1` (glyph rasterizer
@@ -194,6 +197,12 @@ fn layout_text_quads_inner(
     mut links_out: Option<&mut Vec<LinkSpan>>,
 ) -> Vec<UiQuad> {
     let gradient = font.alpha_gradient;
+    #[cfg(feature = "pfui")]
+    let inlined = e.inline.substitute(text);
+    #[cfg(feature = "pfui")]
+    let text = inlined.as_ref();
+    #[cfg(feature = "pfui")]
+    let mut inline = super::inline_texture::Line::default();
     let r = measure::resolve(e, &font);
     // One pass fills the caches, as `AllGlyphsCached` (`0x5c9fa0`); the layout below is lookups.
     e.ensure_str(r.face, r.ppem, r.bake, text);
@@ -230,6 +239,12 @@ fn layout_text_quads_inner(
     // `+2r` only in the atlas cell (`[font+0x178]`), never the block. A degenerate rect keeps the
     // top.
     let block_h = measure::block_height(render_lines.len(), r);
+    #[cfg(feature = "pfui")]
+    let block_h = block_h
+        + render_lines
+            .iter()
+            .map(|(line, _)| e.inline.extra_height(line, r.ppem, r.layout_scale, dpi))
+            .sum::<f32>();
     let v_offset = if rect.height() > f32::EPSILON {
         match justify.v {
             JustifyV::Top => 0.0,
@@ -273,6 +288,15 @@ fn layout_text_quads_inner(
     // engine's source count by at most the newline count, a frame or two on the reveal's tail.
     let mut char_index: usize = 0;
     for (line, next) in &render_lines {
+        #[cfg(feature = "pfui")]
+        let (grown_above, grown_below) = super::inline_texture::split_growth(
+            e.inline.extra_height(line, r.ppem, r.layout_scale, dpi),
+            justify.v,
+        );
+        #[cfg(feature = "pfui")]
+        {
+            pen_y += grown_above;
+        }
         // First pass: lay the line at origin 0.
         let mut pending: Vec<PendingGlyph> = Vec::new();
         // The line's link x-ranges, one per link: a link's runs are contiguous.
@@ -289,17 +313,41 @@ fn layout_text_quads_inner(
             .flat_map(|cc| cc.glyphs.iter().copied())
             .collect();
         let mut k = 0usize;
+        // Whether a glyph drew since the line's start or its last texture: only then does a
+        // texture keep the outline's gap before it.
+        #[cfg(feature = "pfui")]
+        let mut after_glyph = false;
         for run in line {
             if run.text.is_empty() {
                 continue;
             }
             let run_x0 = pen_dev / dpi;
             for ch in run.text.chars() {
+                #[cfg(feature = "pfui")]
+                if let Some(step) = inline.place(
+                    e,
+                    r.ppem,
+                    r.layout_scale,
+                    r.bake.radius,
+                    ch,
+                    pen_dev,
+                    after_glyph,
+                    run.color[3],
+                ) {
+                    pen_dev += step;
+                    after_glyph = false;
+                    char_index += 1;
+                    continue;
+                }
                 let Some(cc) = e.char_cell(r.face, r.ppem, ch) else {
                     // No face shapes it: it draws and steps nothing, as the measure says.
                     char_index += 1;
                     continue;
                 };
+                #[cfg(feature = "pfui")]
+                {
+                    after_glyph |= !cc.glyphs.is_empty();
+                }
                 let mut color = run.color;
                 if let Some((start, length)) = gradient {
                     color[3] *= gradient_alpha(char_index, start, length);
@@ -355,6 +403,16 @@ fn layout_text_quads_inner(
                 ..default()
             });
         }
+        #[cfg(feature = "pfui")]
+        inline.emit(
+            &mut quads,
+            origin_dev_x,
+            (pen_y - baseline_in_cell) * dpi,
+            baseline_dev_y,
+            justify.v,
+            dpi,
+            z_key,
+        );
         // Link hit rects cover the glyph cells: one font height down from baseline minus ascender.
         if let Some(out) = links_out.as_deref_mut() {
             let cell_top = pen_y - baseline_in_cell;
@@ -364,9 +422,19 @@ fn layout_text_quads_inner(
                     link: info.link.clone(),
                     markup: info.markup.clone(),
                 });
+                // A link is hoverable across the whole of a tall texture inside it.
+                #[cfg(feature = "pfui")]
+                if let Some(span) = out.last_mut() {
+                    span.rect.min.y -= grown_above;
+                    span.rect.max.y += grown_below;
+                }
             }
         }
         pen_y += pitch;
+        #[cfg(feature = "pfui")]
+        {
+            pen_y += grown_below;
+        }
     }
 
     quads
@@ -485,6 +553,7 @@ mod measure_fits_render {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         }
     }
 
@@ -1030,6 +1099,7 @@ mod ellipsis_cost {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            layout_scale: 1.0,
         };
         let r = measure::resolve(&mut e, &s);
         let fits = overflow::lines_fitting(BOX_H, r.size, r.gap);

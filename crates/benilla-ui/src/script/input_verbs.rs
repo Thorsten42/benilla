@@ -210,6 +210,14 @@ impl UiScript {
     pub fn execute_binding(&self, command: &str, down: bool) -> mlua::Result<bool> {
         let _event = protected::raise(self.lua(), Event::Binding);
         super::host::unheld(&self.lua, || {
+            // A key's direct action (ClassicAPI's `SPELL`/`ITEM`/`MACRO`/`CLICK`) runs itself;
+            // `RunBinding` never reaches here, so it finds none of them in the table.
+            #[cfg(feature = "pfui")]
+            if let Some(handled) =
+                super::pfui_host::binding_commands::run_key(&self.lua, command, down)?
+            {
+                return Ok(handled);
+            }
             super::keybind::run_command(&self.lua, command, down)
         })
     }
@@ -384,6 +392,28 @@ fn zoom_amount(lua: &Lua, v: Option<Value>) -> Option<f32> {
         None => 1.0,
     } as f32;
     n.is_finite().then_some(n)
+}
+
+/// A `TargetNearest*([reverse])` shim for `mode`: argument 1 through `0x6f1c10` with default 0
+/// is the reverse flag, then the cycler `0x493f60(reverse, mode)`, which opens on the gate.
+pub(crate) fn nearest_verb(lua: &Lua, mode: NearestMode) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |lua, reverse: Option<Value>| {
+        // `0x493f9b`: tag 4, ahead of the TAB cycle, refused with nothing signalled.
+        if !protected::gate(lua, Tag::TARGET) {
+            return Ok(());
+        }
+        let reverse = bool_or_default(reverse.as_ref(), false);
+        let may_cast = protected::select_may_cast(lua);
+        push_call(
+            lua,
+            ScriptCall::TargetNearest {
+                mode,
+                reverse,
+                may_cast,
+            },
+        )?;
+        Ok(())
+    })
 }
 
 /// Register the 49 functions: the three tables' 48 and `TargetNearestFriend`.
@@ -589,26 +619,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ("TargetNearestRaidMember", NearestMode::RaidMember),
     ];
     for (name, mode) in nearest {
-        g.set(
-            name,
-            lua.create_function(move |lua, reverse: Option<Value>| {
-                // `0x493f9b`: tag 4, ahead of the TAB cycle, refused with nothing signalled.
-                if !protected::gate(lua, Tag::TARGET) {
-                    return Ok(());
-                }
-                let reverse = bool_or_default(reverse.as_ref(), false);
-                let may_cast = protected::select_may_cast(lua);
-                push_call(
-                    lua,
-                    ScriptCall::TargetNearest {
-                        mode,
-                        reverse,
-                        may_cast,
-                    },
-                )?;
-                Ok(())
-            })?,
-        )?;
+        g.set(name, nearest_verb(lua, mode)?)?;
     }
     // `TargetLastTarget()` (`0x489b00`) and `AttackTarget()` (`0x489b50`) read no argument.
     g.set(

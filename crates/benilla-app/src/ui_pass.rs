@@ -472,7 +472,7 @@ impl UiQuad {
 
 /// Clip `rect` to `clip`, reprojecting the UVs and the corner colours to the clipped edges;
 /// `None` when nothing is left.
-fn clip_quad(
+pub(crate) fn clip_quad(
     rect: Rect,
     uv: UvRect,
     colors: [[f32; 4]; 4],
