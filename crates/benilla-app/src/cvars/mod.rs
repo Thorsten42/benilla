@@ -954,6 +954,10 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("fogDistance", v.map(|s| s.fog.to_string())));
     }
+    if set("WOW_HORIZON_DISTANCE") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("horizonDistance", v.map(|s| s.horizon.to_string())));
+    }
     if set("WOW_CLIFF_DETAIL") {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("cliffDetail", v.map(|s| flag(s.cliff_detail))));
@@ -1674,6 +1678,7 @@ mod tests {
         assert_eq!(d["groundCoverDensity"], 1.0);
         assert_eq!(d["fogDistance"], 1.0);
         assert_eq!(d["cliffDetail"], 0.0);
+        assert_eq!(d["horizonDistance"], 0.0);
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -2032,6 +2037,15 @@ mod tests {
         assert_eq!(res::<ViewDistance>(&app).fog, 1.0);
         apply(&mut app, "fogDistance", "40");
         assert_eq!(res::<ViewDistance>(&app).fog, 4.0);
+        // tortoise: the far view's distance: 0 is off, anything else is held to its range.
+        apply(&mut app, "horizonDistance", "6000");
+        assert_eq!(res::<ViewDistance>(&app).horizon, 6000.0);
+        apply(&mut app, "horizonDistance", "20000");
+        assert_eq!(res::<ViewDistance>(&app).horizon, 8000.0);
+        apply(&mut app, "horizonDistance", "300");
+        assert_eq!(res::<ViewDistance>(&app).horizon, 1000.0);
+        apply(&mut app, "horizonDistance", "0");
+        assert_eq!(res::<ViewDistance>(&app).horizon, 0.0);
         // tortoise: the cliff projection, a switch.
         apply(&mut app, "cliffDetail", "1");
         assert!(res::<ViewDistance>(&app).cliff_detail);
@@ -2994,6 +3008,7 @@ mod tests {
                 environment: benilla_world::view::ViewDistance::ENVIRONMENT_DEFAULT,
                 fog: 1.0,
                 cliff_detail: false,
+                horizon: 0.0,
             })
             .insert_resource(MsaaSetting { samples: 1 })
             // Literal: `TexFilterSetting::default()` reads `$WOW_TRILINEAR`/`$WOW_ANISO`.

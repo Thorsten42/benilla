@@ -154,6 +154,22 @@ fn tga_image(chain: BlpMipChain, variant: BlpVariant, wrap: (bool, bool)) -> Ima
 /// The gamma lanes' uncompressed format: non-sRGB, so the GPU does not linearize on sample.
 const GAMMA_BYTES: TextureFormat = TextureFormat::Rgba8Unorm;
 
+/// tortoise: a square picture of gamma RGBA bytes computed by the client, `mips` from `size` down to
+/// one pixel, as world art that repeats or ends at its edges.
+pub fn computed_picture(size: u32, mips: Vec<Vec<u8>>, repeats: bool) -> Image {
+    let chain = BlpMipChain {
+        width: size,
+        height: size,
+        texels: benilla_formats::BlpTexels::Rgba8Unorm,
+        mips,
+    };
+    let upload = UploadChain {
+        chain,
+        format: GAMMA_BYTES,
+    };
+    world_art_image(upload, (repeats, repeats))
+}
+
 fn world_art_image(upload: UploadChain, wrap: (bool, bool)) -> Image {
     let UploadChain { chain, format } = upload;
     let levels = chain.mips.len() as u32;
