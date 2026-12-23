@@ -18,6 +18,7 @@ use benilla_world::sky::SkyMaterial;
 use benilla_world::sun::{CelestialMaterial, StarMaterial};
 
 use super::WarmRig;
+use crate::nameplates::{name_material, NameMaterial};
 
 // --------------------------------------------------------------------------------------------
 // The warm set: the model lane (4 vertex layouts by the blend and depth-flag families), its
@@ -35,8 +36,10 @@ pub(super) struct WarmLanes<'w> {
     clouds: ResMut<'w, Assets<CloudMaterial>>,
     sky: ResMut<'w, Assets<SkyMaterial>>,
     liquid: ResMut<'w, Assets<LiquidMaterial>>,
-    /// For representatives of the on-demand nameplate and raid-mark materials.
+    /// For a representative of the on-demand raid-mark materials.
     standard: ResMut<'w, Assets<StandardMaterial>>,
+    /// For a representative of the on-demand overhead-name materials.
+    names: ResMut<'w, Assets<NameMaterial>>,
     /// The fallback cube: production mesh + materials, drawn while a model streams.
     cubes: Option<Res<'w, crate::entities::CubeAssets>>,
     /// For the twin booth's render target and the stand-in textures.
@@ -523,7 +526,7 @@ pub(super) fn spawn_menagerie(
     }
     // The plain-`StandardMaterial` lanes. The fallback cube, drawn while a model streams, goes on
     // the world camera and the booths but not the tile camera, as `ui_models` has no cube. The
-    // nameplate and raid-mark materials are representatives with their builders' key fields.
+    // raid-mark material is a representative with its builder's key fields.
     if let Some(cubes) = lanes.cubes.as_ref() {
         let (cube_mesh, cube_mats) = cubes.warm_parts();
         for mat in cube_mats {
@@ -558,19 +561,14 @@ pub(super) fn spawn_menagerie(
             );
         }
     }
-    let plate = lanes.standard.add(StandardMaterial {
-        unlit: true,
-        alpha_mode: AlphaMode::Blend,
-        cull_mode: None,
-        depth_bias: benilla_world::sky_order::Rung::NAMEPLATE,
-        ..default()
-    });
+    // An overhead name (position, normal, UV, and the letter's cell as the vertex colour).
+    let plate = lanes.names.add(name_material(None, Color::WHITE));
     spawn_lane_rig(
         commands,
         cam,
         None,
-        &plain_mesh,
-        plain_aabb.as_ref(),
+        &colours_mesh,
+        colours_aabb.as_ref(),
         plate,
         &mut count,
     );
