@@ -73,6 +73,8 @@ pub(super) fn apply_model_visibility(
         ),
         Without<ModelPart>,
     >,
+    horizon: Option<Res<crate::horizon::Horizon>>,
+    census: Option<ResMut<crate::horizon::HorizonCensus>>,
 ) {
     let m = &debug.models;
     let cam_view = cam.iter().next();
@@ -87,6 +89,7 @@ pub(super) fn apply_model_visibility(
         && !windows.is_changed()
         && !claim.is_changed()
         && !far_twins.is_changed()
+        && !horizon.as_ref().is_some_and(|h| h.is_changed())
         && new_portals.is_empty()
         && owner_flips.is_empty();
     let cam_pos = cam_t.map(|t| t.translation());
@@ -100,6 +103,10 @@ pub(super) fn apply_model_visibility(
     // Parallel over every resident model submesh (~100k in a city); every write is change-gated.
     let unmarked: bevy::platform::collections::HashSet<Entity> = unmarked.read().collect();
     let unmarked = &unmarked;
+    let behind_horizon = std::sync::atomic::AtomicUsize::new(0);
+    let behind_horizon = &behind_horizon;
+    let no_horizon = crate::horizon::Horizon::default();
+    let horizon = horizon.as_deref().unwrap_or(&no_horizon);
     q.par_iter_mut().for_each(
         |(
             entity,
@@ -189,6 +196,26 @@ pub(super) fn apply_model_visibility(
             // (units, GameObjects) and the camera's own building are exempt.
             let own_building = group_vis.is_some_and(|gv| Some(gv.instance) == own_instance);
             let exterior_ok = !exterior || own_building || gate.admits(&xf, aabb);
+            // Exterior doodads by their sphere (`0x683700`), map objects by their box with flags 1
+            // (`0x6856c0`); per submesh, as the window gate tests them.
+            let behind = exterior_ok
+                && exterior
+                && !own_building
+                && horizon.active()
+                && aabb.is_some_and(|a| {
+                    let (min, max) = crate::horizon::world_box(&xf, a);
+                    match part.kind {
+                        ModelKind::Doodad => {
+                            horizon.hides_sphere((min + max) * 0.5, (max - min).length() * 0.5)
+                        }
+                        ModelKind::Wmo => horizon.hides_box(min, max, 1),
+                        _ => false,
+                    }
+                });
+            if behind {
+                behind_horizon.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let exterior_ok = exterior_ok && !(behind && horizon.enforced());
 
             // A billboard card draws only while its model does, by the owner's last-frame verdict.
             // Entity-lane cards only: a placement's card is `ExteriorScene` and gated above. An
@@ -256,6 +283,9 @@ pub(super) fn apply_model_visibility(
             }
         },
     );
+    if let (false, Some(mut census)) = (scene_still, census) {
+        census.parts = behind_horizon.load(std::sync::atomic::Ordering::Relaxed);
+    }
 
     // A building's MLIQ surfaces, on this frame's PVS: the flood's visit callback links a visited
     // group into the liquid list `0xc7cafc` (`0x685f66`), and the liquid pass unlinks each one it
@@ -504,6 +534,44 @@ mod tests {
         );
     }
 
+    /// A doodad and a map object below the horizon's line are hidden (`0x6837d5`, `0x68584e`); a
+    /// GameObject's parts follow its root, and nothing above the line is touched.
+    #[test]
+    fn a_placed_model_the_terrain_hides_is_not_drawn() {
+        let mut app = App::new();
+        app.init_resource::<DebugState>()
+            .init_resource::<ViewDistance>()
+            .init_resource::<crate::wmo_portal::ExteriorWindows>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<super::super::FarSideTwins>()
+            .insert_resource(crate::horizon::Horizon::level_wall(
+                Vec3::ZERO,
+                Vec3::NEG_Z,
+                0.1,
+            ))
+            .add_systems(Update, apply_model_visibility);
+        let mut part = |kind, y| {
+            app.world_mut()
+                .spawn((
+                    ModelPart {
+                        kind,
+                        blend: ModelBlend::Opaque,
+                    },
+                    GlobalTransform::from_translation(Vec3::new(0.0, y, -100.0)),
+                    Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+                    crate::exterior_cull::ExteriorScene,
+                    Visibility::Inherited,
+                ))
+                .id()
+        };
+        let low = [ModelKind::Doodad, ModelKind::Wmo].map(|k| part(k, 0.0));
+        let high = [ModelKind::Doodad, ModelKind::Wmo].map(|k| part(k, 40.0));
+        app.update();
+        let vis = |e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        assert_eq!(low.map(vis), [Visibility::Hidden; 2]);
+        assert_eq!(high.map(vis), [Visibility::Inherited; 2]);
+    }
+
     /// The reference's WMO liquid drain `0x684cd0` gates on the "Map objects" bit
     /// `[0xc7b2a4] & 0x100` (`ModelKind::Wmo`), not the ADT drains' "Water" bit `0x1000000`.
     #[test]
@@ -571,6 +639,7 @@ mod tests {
         app.init_resource::<DebugState>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
+            .init_resource::<crate::wmo_portal::ExteriorWindowReach>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<crate::wmo_portal::CameraWmoFog>()
             .init_resource::<crate::wmo_portal::WmoCullProbe>()
