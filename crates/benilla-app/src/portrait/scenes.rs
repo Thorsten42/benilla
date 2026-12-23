@@ -17,6 +17,7 @@ use bevy::math::Vec3A;
 use bevy::prelude::*;
 
 use crate::creature_anim::BodyTwist;
+use crate::nameplates::{name_material, NameMaterial};
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{m2_url_on, M2Model, MPQ_LOOSE_SOURCE};
 use benilla_ui::script::pfui_host::model_scene::{ActorOutfit, ActorSource, ActorView, SceneView};
@@ -1082,7 +1083,7 @@ pub(crate) struct SceneMarks {
     shadow_image: Option<Handle<Image>>,
     reticle_mats: Option<[Handle<StandardMaterial>; 2]>,
     name_meshes: HashMap<String, Handle<Mesh>>,
-    name_mats: HashMap<[u8; 3], Handle<StandardMaterial>>,
+    name_mats: HashMap<[u8; 3], Handle<NameMaterial>>,
     /// The glyph sheet generation and the face the name meshes were laid out from.
     baked: Option<(u64, Option<String>)>,
 }
@@ -1187,6 +1188,7 @@ pub(crate) struct MarkRender<'w> {
     images: ResMut<'w, Assets<Image>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
+    names: ResMut<'w, Assets<NameMaterial>>,
     atlas: Option<ResMut<'w, crate::ui_text::UiFontAtlas>>,
     font: Option<Res<'w, crate::nameplates::UnitNameFont>>,
     shadows: Option<Res<'w, crate::blob_shadow::ShadowSettings>>,
@@ -1325,14 +1327,24 @@ pub(crate) fn sync_scene_marks(
                             .name_mats
                             .entry(n.color)
                             .or_insert_with(|| {
-                                render.materials.add(mark_material(
-                                    image,
-                                    byte_color(n.color, 255),
-                                    AlphaMode::Blend,
-                                ))
+                                let mut material =
+                                    name_material(Some(image), byte_color(n.color, 255));
+                                // The world's place above the water and the glare; a scene has
+                                // neither.
+                                material.base.depth_bias = 0.0;
+                                render.names.add(material)
                             })
                             .clone();
-                        let e = spawn(&mut commands, (Mesh3d(mesh), MeshMaterial3d(material)));
+                        let e = commands
+                            .spawn((
+                                Mesh3d(mesh),
+                                MeshMaterial3d(material),
+                                Transform::IDENTITY,
+                                Visibility::Visible,
+                                booth.layer.clone(),
+                                ChildOf(scene.root),
+                            ))
+                            .id();
                         m.name = Some((e, n.text.clone(), n.color));
                     }
                 }
