@@ -88,7 +88,7 @@ struct WowLight {
     grade: vec4<f32>,
     // Rows 18-19: the interior fog, the 4 s camera-in-WMO MFOG crossfade (the scene fog outdoors).
     wmo_fog_color: vec4<f32>,    // rgb interior fog (gamma); w = enable (mirrors fog_color.w)
-    wmo_fog_params: vec4<f32>,   // x = start yd, y = end yd; zw unused
+    wmo_fog_params: vec4<f32>,   // x = start yd, y = end yd; z = terrain's cliff switch
     // Row 20 `.x` = the point-light count, then per light `[pos.xyz, range]`, `[rgb, 0]`. Here, not
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
