@@ -1,0 +1,112 @@
+# The fork's stages on GitHub's runners, after a push to one of its work branches. The branch is
+# built in blocks (FORK.md, "The order on the branch"): the base, then the addon layer as one
+# `classicapi:` and one `nampower:` commit. The branch tip is gated on the maintainer's machine
+# before a push, in both builds; here every point someone may branch from is built on a clean
+# machine as well, so that a block which only builds with a later one is seen:
+#
+# - `base`: the commit before the layer, a Turtle client with no addon layer: fmt, clippy, tests.
+# - `classicapi`: the layer commit without the Nampower files: it compiles with `pfui-turtle`.
+# - `tip`: the pushed commit, plain and with `pfui-turtle,nampower`: fmt, clippy, tests.
+#
+# Like upstream's ci.yml this needs neither a WoW install nor a display. The data-gated tests and
+# the live interface check stay on the maintainer's machine. Upstream's repository never runs it.
+name: Fork stages
+
+on:
+  push:
+    branches:
+      - tortoise_version
+      - tortoise_far_view
+      - "ci/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-stages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stage:
+    if: github.repository != 'benilla-dev/benilla'
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base, plain
+            cut: base
+            mode: gates
+            features: ""
+          - name: classicapi commit, pfui-turtle
+            cut: classicapi
+            mode: check
+            features: "--features benilla/pfui-turtle"
+          - name: tip, plain
+            cut: tip
+            mode: gates
+            features: ""
+          - name: tip, pfui-turtle and nampower
+            cut: tip
+            mode: gates
+            features: "--features benilla/pfui-turtle,benilla/nampower"
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      # No debuginfo: it is most of target/, and a runner's disk is small.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      # Set and empty: no install, as the gates' test-no-install runs.
+      WOW_DATA: ""
+      CUT: ${{ matrix.cut }}
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Enough history to find the layer commit under the tip.
+          fetch-depth: 400
+      - name: Check out the stage
+        run: |
+          layer="$(git log --format='%H %s' | grep -m1 ' classicapi: the ClassicAPI layer' | cut -d' ' -f1)"
+          if [ -z "$layer" ]; then
+            echo "no 'classicapi: the ClassicAPI layer' commit under $(git rev-parse --short HEAD)"
+            exit 1
+          fi
+          case "$CUT" in
+            base) git checkout -q "$layer^" ;;
+            classicapi) git checkout -q "$layer" ;;
+            tip) ;;
+          esac
+          git log -1 --format='stage %h %s'
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libasound2-dev libudev-dev
+      - name: Toolchain
+        run: rustup toolchain install && rustc -V
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ matrix.cut }}-${{ matrix.mode }}-${{ matrix.features != '' && 'layer' || 'plain' }}
+      - name: check
+        if: matrix.mode == 'check'
+        run: cargo check --workspace --all-targets $FEATURES
+      - name: fmt
+        if: matrix.mode == 'gates'
+        run: cargo fmt --all -- --check
+      - name: clippy
+        if: matrix.mode == 'gates'
+        run: cargo clippy --workspace --all-targets $FEATURES -- -D warnings
+      # A few tests share process-wide state and fail now and then under the parallel run
+      # (the mixer's streamed bed, the engine CVar verbs). A failed run is repeated on one
+      # thread, and that run decides: the job is red only when a test fails there too.
+      - name: test
+        id: test
+        if: matrix.mode == 'gates'
+        continue-on-error: true
+        run: cargo test --workspace --no-fail-fast $FEATURES
+      - name: test again on one thread
+        if: matrix.mode == 'gates' && steps.test.outcome == 'failure'
+        run: cargo test --workspace --no-fail-fast $FEATURES -- --test-threads=1
