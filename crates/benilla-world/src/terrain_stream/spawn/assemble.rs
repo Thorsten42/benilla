@@ -32,6 +32,40 @@ pub struct PlacementHost {
 }
 
 impl PlacementHost {
+    /// tortoise: the host of a model that draws nothing but effects, whose animation runs behind
+    /// `fade` with them; `bones` are those the effects ride. `None` for a model that never moves.
+    pub(super) fn of_effects(
+        commands: &mut Commands,
+        model: &M2Model,
+        transform: Transform,
+        bones: impl IntoIterator<Item = u16>,
+        fade: &crate::particles::EmitterFade,
+        now: f32,
+    ) -> Option<Self> {
+        let mut host = crate::doodad_anim::spawn_anim_host(commands, model, transform)?;
+        for bone in bones {
+            host.anchor(commands, bone);
+        }
+        let root = host.root;
+        // Born expired and parked, as every placement's ([`spawn_model_entities`]).
+        commands.entity(root).insert(DoodadAnimHost {
+            meshes: Vec::new(),
+            fade: fade.clone(),
+            clip: host.clip,
+            armed_at: now,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: host.anim_id,
+            active: false,
+            parked_at: now,
+        });
+        let arm = host.seq.map(|_| root);
+        Some(Self {
+            anchors: host.finish(commands),
+            root,
+            arm,
+        })
+    }
+
     /// The anchor for `bone`; `None` when nothing this placement spawns rides it.
     pub fn anchor(&self, bone: u16) -> Option<Entity> {
         self.anchors

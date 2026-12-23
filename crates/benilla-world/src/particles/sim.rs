@@ -17,14 +17,15 @@ use super::{
 };
 
 /// The emitter-constant inputs of one integrator step ([`integrate_particle`]).
-struct StepEnv {
-    dt: f32,
-    gravity: f32,
-    drag: f32,
-    anchored: bool,
-    kill_origin: Option<Vec3>,
+#[derive(Clone, Copy)]
+pub(super) struct StepEnv {
+    pub(super) dt: f32,
+    pub(super) gravity: f32,
+    pub(super) drag: f32,
+    pub(super) anchored: bool,
+    pub(super) kill_origin: Option<Vec3>,
     /// The frame's shared follow-delta vector, stored frame (zero when unauthored).
-    follow: Vec3,
+    pub(super) follow: Vec3,
 }
 
 /// One step of the reference integrator (`0x7b2680`): age and kill; the follow-delta add, skipped
@@ -32,7 +33,7 @@ struct StepEnv {
 /// (`pos.up −= ½·g·dt²`, `v.up −= g·dt`); drag `v −= min(dt·drag, 1)·v`. A kill-outbound emitter
 /// (`rt 0x800`) kills once `dot(stepVelocity, pos − origin) > 0`, with the pre-gravity velocity
 /// and the emitter origin in the stored frame. False is dead.
-fn integrate_particle(p: &mut Particle, env: &StepEnv) -> bool {
+pub(super) fn integrate_particle(p: &mut Particle, env: &StepEnv) -> bool {
     let (dt, g) = (env.dt, env.gravity);
     p.age += dt;
     // Its own birth-sampled lifetime: the reference feeds each spawn the current lifespan.
@@ -157,6 +158,27 @@ fn drive_child(
     }
 }
 
+/// One birth's position and velocity in the stored frame. World mode (`0x10` clear) bakes a birth
+/// into world through the live emitter matrix (`0x7b8b0f` → `0x7bca80`, `0x7b8acf` → `0x7bcb40`);
+/// model mode stores it local and the draw re-applies the matrix (`0x7b8aa5`, `0x7b3efb`).
+pub(super) fn birth(
+    def: &benilla_formats::ParticleEmitterDef,
+    now: &benilla_formats::ParamsNow,
+    emit_place: &Transform,
+    rng: &mut u32,
+) -> (Vec3, Vec3) {
+    let (base, dir) = emit_local(def, now, rng);
+    let speed = now.emission_speed * (1.0 + now.speed_variation * (rand01(rng) * 2.0 - 1.0));
+    if def.model_space() {
+        (base, dir * speed)
+    } else {
+        (
+            emit_place.transform_point(wow_to_bevy(base.to_array())),
+            emit_place.rotation * (emit_place.scale * wow_to_bevy((dir * speed).to_array())),
+        )
+    }
+}
+
 /// Birth age `U01 · w`, the kernels' third argument (`0x7b88c4`, `0x7b88c7`): `w` is 0 for a burst
 /// (`0x7b5600`) and the substep dt for a pour (`0x7b5779`, `0x7b57e2`), so a stream's same-frame
 /// births de-synchronise. Deviation: `w` is the frame dt clamped to 0.1 s, because we do not
@@ -227,6 +249,11 @@ impl SceneGates<'_, '_> {
     /// [`EmitterFade::in_draw_set`] and [`EmitterFade::distance_alpha`].
     pub(crate) fn environment(&self) -> f32 {
         self.view.environment
+    }
+
+    /// tortoise: how far a far view is asked to reach, 0 for none.
+    fn horizon(&self) -> f32 {
+        self.view.horizon
     }
 
     /// The room term: does the emitter's live placement admit its room?
@@ -581,6 +608,10 @@ pub(super) fn simulate_particles(
                 emitter.gated = false;
             }
         }
+        // tortoise: the owner is a far view's landmark past the wall; it, and its detailed model,
+        // show a fire that has long been burning ([`super::far`]).
+        let past_wall = fade.as_ref().is_some_and(|f| f.past_wall);
+        let opens_full = fade.as_ref().is_some_and(|f| f.opens_full(gates.horizon()));
         let ParticleEmitter {
             def,
             ride,
@@ -764,6 +795,7 @@ pub(super) fn simulate_particles(
         //     local coordinates; we fold it into the local frame, because our world axes are
         //     Bevy's, not WoW's.
         let emitter_world = emit_place.transform_point(wow_to_bevy(def.position));
+        let first_tick = emitter_prev.is_none();
         let emitter_delta = emitter_prev.map_or(Vec3::ZERO, |prev| emitter_world - prev);
         *emitter_prev = Some(emitter_world);
         // R(+Z, 90°) is applied at emission, so stored vectors are post-R and these folds R-free;
@@ -844,23 +876,13 @@ pub(super) fn simulate_particles(
         if burst > 0.0 && benilla_assets::trace::enabled() {
             benilla_assets::trace::line("fx", &format!("burst n={burst} t={elapsed_s:.2}s"));
         }
+        if first_tick && opens_full && emitting {
+            let rate = rate * density * dist_lod;
+            super::far::fill(def, &now, rate, &emit_place, &env, rng, particles);
+        }
         while *accumulator >= 1.0 && particles.len() < MAX_PARTICLES {
             *accumulator -= 1.0;
-            let (base, dir) = emit_local(def, &now, rng);
-            let speed =
-                now.emission_speed * (1.0 + now.speed_variation * (rand01(rng) * 2.0 - 1.0));
-            // World mode (`0x10` clear) bakes a birth into world through the live emitter matrix
-            // (`0x7b8b0f` → `0x7bca80`, `0x7b8acf` → `0x7bcb40`); model mode stores it local and
-            // the draw re-applies the matrix (`0x7b8aa5`, `0x7b3efb`).
-            let (mut pos, vel) = if anchored {
-                (
-                    emit_place.transform_point(wow_to_bevy(base.to_array())),
-                    emit_place.rotation
-                        * (emit_place.scale * wow_to_bevy((dir * speed).to_array())),
-                )
-            } else {
-                (base, dir * speed)
-            };
+            let (mut pos, vel) = birth(def, &now, &emit_place, rng);
             // Ground snap (file 0x2000): at birth, in world mode, a 20 yd probe down against the
             // walking collision (the reference's flags `0x100111`) sets a hit particle on the
             // surface, lifted by its birth size.
@@ -979,6 +1001,7 @@ pub(super) fn simulate_particles(
         // One rung for every effect of a model, plus the water interleave: a cloud on the eye's
         // far side sorts under the water pass, classified once per model (`0x7084a0`).
         let far = !is_booth
+            && !past_wall
             && model_far_side(
                 &interleave,
                 water_model,
@@ -1000,11 +1023,20 @@ pub(super) fn simulate_particles(
             );
         }
         let bias = super::owner_last_bias(*owner_reach)
-            + if far {
+            + if past_wall {
+                crate::sky_order::FAR_OBJECT_BIAS
+            } else if far {
                 crate::sky_order::FAR_SIDE_BIAS
             } else {
                 0.0
             };
+        let fog_of = |def: &benilla_formats::ParticleEmitterDef| {
+            if past_wall {
+                EffectFog::past_wall(def.flags, def.blend)
+            } else {
+                EffectFog::for_blend(def.flags, def.blend)
+            }
+        };
         let start = quads.begin();
         if want_quads && !particles.is_empty() {
             expand_quads(def, particles, &frame, placement, &cam, &mut quads.verts);
@@ -1058,7 +1090,7 @@ pub(super) fn simulate_particles(
                 cam: draw_cam,
                 texture: texture.id(),
                 blend: def.blend.into(),
-                fog: EffectFog::for_blend(def.flags, def.blend),
+                fog: fog_of(def),
                 lighting,
                 anchor,
                 bias,
@@ -1097,7 +1129,7 @@ pub(super) fn simulate_particles(
                     cam: draw_cam,
                     texture: child.texture.id(),
                     blend: child.def.blend.into(),
-                    fog: EffectFog::for_blend(child.def.flags, child.def.blend),
+                    fog: fog_of(&child.def),
                     // Its own record's lighting verdict, under the parent's light node.
                     lighting: child_lighting,
                     anchor,

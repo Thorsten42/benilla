@@ -301,6 +301,7 @@ fn stream_far_tiles(
         workers,
         &shared.light,
         eye.map(|eye| (eye, view.farclip)),
+        time.elapsed_secs(),
         &mut commands,
         &mut stores.meshes,
         &mut object_stores,

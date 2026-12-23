@@ -20,7 +20,7 @@ struct WowLight {
     light_sun: vec4<f32>,
     light_spec: vec4<f32>,
     fog_color: vec4<f32>,  // rgb row-7 fog (gamma); w = enable (>0.5)
-    fog_params: vec4<f32>, // x=start y=end z=linear-lighting A/B flag w=farclip wall
+    fog_params: vec4<f32>, // x=start y=end z=a far view's horizon w=farclip wall
     sh_c10_r: vec4<f32>,
     sh_c10_g: vec4<f32>,
     sh_c10_b: vec4<f32>,
@@ -37,9 +37,11 @@ struct WowLight {
 @group(1) @binding(1) var effect_sampler: sampler;
 @group(1) @binding(2) var<storage, read> wow_light: WowLight;
 // Per-draw params. `fog`: x the fog colour policy, `0x70baf0`'s per-blend table (0 off for file
-// flag 0x8, 1 scene, 2 black for Add, 3 white for Mod, 4 grey for Mod2x); y rain's forced fog, zw
-// its start and end. `clip`: the target rect in pixels (min.xy, max.xy), the whole target when
-// z <= x; the reference clips a UI model to its widget's viewport, and model panes share an atlas.
+// flag 0x8, 1 scene, 2 black for Add, 3 white for Mod, 4 grey for Mod2x); y 1 for rain's forced
+// fog, zw its start and end; y 2 (tortoise) for a draw past a far view's wall, z 1 when the
+// scene's own ramp thins it too. `clip`: the target rect in pixels (min.xy, max.xy), the whole
+// target when z <= x; the reference clips a UI model to its widget's viewport, and model panes
+// share an atlas.
 struct EffectParams {
     fog: vec4<f32>,
     clip: vec4<f32>,
@@ -91,6 +93,18 @@ fn vertex(v: Vertex) -> VertexOutput {
     return out;
 }
 
+// tortoise: the haze past a far view's wall, `far_object.wgsl`'s `visibility`. A draw the scene's
+// fog does not reach (`fogged` false) fades out over the last of the way to the horizon alone.
+const HAZE_KNEE: f32 = 1277.0;
+fn past_wall_visibility(eye_z: f32, fogged: bool) -> f32 {
+    let horizon = wow_light.fog_params.z;
+    let knee = max(min(HAZE_KNEE, horizon * 0.5), wow_light.fog_params.w);
+    let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
+    let ramp = clamp((wow_light.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
+    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
+    return select(1.0, ramp, fogged) * (1.0 - t * t);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The target-rect clip; `@builtin(position)` is the framebuffer pixel, a UI tile's atlas texel.
@@ -108,7 +122,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The hard farclip wall (the live `farclip`, 177 to 777 yd): the reference's far plane clips
     // effects and ours is farther, so every world shader discards. The fog ends by the farclip, so
     // this cuts only fog.
-    if (wow_light.fog_params.w > 0.0 && in.view_z > wow_light.fog_params.w) {
+    // tortoise: a far view's landmark burns on past the wall, where its near copy ends.
+    let past_wall = wow_params.fog.y > 1.5;
+    if (wow_light.fog_params.w > 0.0 && (in.view_z > wow_light.fog_params.w) != past_wall) {
         discard;
     }
     // Texture bytes × authored vertex colour in gamma space; `view.mip_bias` is the render-scale
@@ -141,7 +157,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // the blend; only its colour follows the per-blend policy in `wow_params.fog.x`.
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
         let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-        let factor = clamp((wow_light.fog_params.y - in.view_z) / denom, 0.0, 1.0);
+        var factor = clamp((wow_light.fog_params.y - in.view_z) / denom, 0.0, 1.0);
+        if (past_wall) {
+            factor = past_wall_visibility(in.view_z, wow_params.fog.z > 0.5);
+        }
         var fog_rgb = wow_light.fog_color.xyz;
         if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
         else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
@@ -150,7 +169,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
     // neutral under Mod2x, so this is the streaks' distance fade.
-    if (wow_params.fog.y > 0.5) {
+    if (wow_params.fog.y > 0.5 && !past_wall) {
         let denom = max(wow_params.fog.w - wow_params.fog.z, 0.001);
         let factor = clamp((wow_params.fog.w - in.view_z) / denom, 0.0, 1.0);
         rgb = mix(RAIN_FOG_GREY, rgb, factor);
