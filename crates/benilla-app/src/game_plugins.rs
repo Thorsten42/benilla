@@ -921,16 +921,17 @@ pub(crate) mod schedule_tests {
     }
 
     /// `PostUpdate`'s undeclared-order pairs on the declared graph; `GlobalTransform` and the
-    /// particle `EffectQuads` are most of it. Each material adds two, the names' the last: Bevy's
-    /// respecialization check reads the `Mesh3d` that `sync_straddle_twins` and `sync_zfill_twins`
-    /// write, on twins of their own that carry the world model's material.
+    /// particle `EffectQuads` are most of it. Each material adds two, the names' and the far
+    /// view's two the last: Bevy's respecialization check reads the `Mesh3d` that
+    /// `sync_straddle_twins` and `sync_zfill_twins` write, on twins of their own that carry the
+    /// world model's material.
     #[cfg(not(feature = "pfui"))]
-    const POST_UPDATE_CEILING: usize = 371;
+    const POST_UPDATE_CEILING: usize = 375;
     /// The pfUI build's: ClassicAPI's soft circles (`pfui::soft_target::circle::push_circles`)
     /// add twelve, a push into the effect stream after its clear, as the target's ring and every
     /// other effect writer push, each its own quads, and an image the first push adds.
     #[cfg(feature = "pfui")]
-    const POST_UPDATE_CEILING: usize = 384;
+    const POST_UPDATE_CEILING: usize = 388;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may

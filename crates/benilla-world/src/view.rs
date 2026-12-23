@@ -82,7 +82,13 @@ pub struct ViewDistance {
     /// tortoise: the `cliffDetail` CVar: steep terrain takes its textures from the side
     /// (`terrain.wgsl`), where the reference lays them straight down; off is the reference.
     pub cliff_detail: bool,
+    /// tortoise: the `horizonDistance` CVar, how far lit and coloured terrain is drawn past
+    /// `farclip` (`crate::far_view`), yards; 0, the reference, draws the flat `.wdl` hull there.
+    pub horizon: f32,
 }
+
+/// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
+const HORIZON_RANGE: std::ops::RangeInclusive<f32> = 1000.0..=8000.0;
 
 /// tortoise: the settable range of [`ViewDistance::environment`], from the reference's distances
 /// to four times them.
@@ -268,7 +274,8 @@ impl Plugin for MsaaSupportPlugin {
 /// The world camera's projection far plane in yards. Deviation: the reference projects the
 /// detailed world to `farclip` and the horizon to `horizonfarclip` (default 2112, floored at
 /// `farclip + 528`); ours has one far plane well beyond `farclip`, because the WDL ring draws in
-/// the same projection, and the detailed world ends at `farclip` by the wall.
+/// the same projection, and the detailed world ends at `farclip` by the wall. A far view moves it
+/// out ([`stamp_near_clip`]).
 pub const CAM_FAR: f32 = 3000.0;
 
 impl ViewDistance {
@@ -287,6 +294,16 @@ impl ViewDistance {
     /// tortoise: set the fog multiplier from a `fogDistance` write, clamped to its range.
     pub fn set_fog(&mut self, v: f32) {
         self.fog = v.clamp(*FOG_DISTANCE_RANGE.start(), *FOG_DISTANCE_RANGE.end());
+    }
+
+    /// tortoise: set the horizon from a `horizonDistance` write: 0 or less is the reference's hull,
+    /// anything else is held to [`HORIZON_RANGE`].
+    pub fn set_horizon(&mut self, v: f32) {
+        self.horizon = if v > 0.0 {
+            v.clamp(*HORIZON_RANGE.start(), *HORIZON_RANGE.end())
+        } else {
+            0.0
+        };
     }
 
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
@@ -317,7 +334,7 @@ impl Default for ViewDistance {
                     *ENVIRONMENT_DISTANCE_RANGE.end(),
                 )
             });
-        Self {
+        let mut view = Self {
             farclip,
             nearclip: NEARCLIP_DEFAULT,
             environment,
@@ -330,7 +347,16 @@ impl Default for ViewDistance {
                 }),
             // `$WOW_CLIFF_DETAIL=1` arms it for the session.
             cliff_detail: std::env::var("WOW_CLIFF_DETAIL").is_ok_and(|v| v == "1"),
+            horizon: 0.0,
+        };
+        // `$WOW_HORIZON_DISTANCE` (yd) opens the far view for the session.
+        if let Some(v) = std::env::var("WOW_HORIZON_DISTANCE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_horizon(v);
         }
+        view
     }
 }
 
@@ -363,21 +389,24 @@ pub struct WorldCamera;
 pub const NEARCLIP_DEFAULT: f32 = 0.1;
 
 /// The reference's `0x511bc0` near stamp: the live `nearclip` onto the world camera's projection
-/// every frame. The far plane is not stamped: ours is [`CAM_FAR`].
+/// every frame. The far plane is ours, [`CAM_FAR`], or past the far view's tiles while one is open.
 pub fn stamp_near_clip(
     view: Res<ViewDistance>,
+    horizon: Res<crate::far_view::Horizon>,
     mut cam: Query<&mut Projection, With<WorldCamera>>,
 ) {
+    let far = horizon.camera_far();
     for mut proj in &mut cam {
         // `&mut` marks the component changed even when the value is equal, so compare first.
         let Projection::Perspective(current) = proj.as_ref() else {
             continue;
         };
-        if current.near == view.nearclip {
+        if current.near == view.nearclip && current.far == far {
             continue;
         }
         if let Projection::Perspective(p) = &mut *proj {
             p.near = view.nearclip;
+            p.far = far;
         }
     }
 }
@@ -463,6 +492,7 @@ pub(crate) fn plugin(app: &mut App) {
     // runs inside the world-frame driver; initialized here too for a harness with only this plugin.
     app.init_resource::<ViewDistance>()
         .init_resource::<FovZoom>()
+        .init_resource::<crate::far_view::Horizon>()
         .add_systems(Update, stamp_world_fov)
         // After the frame's script calls, whose `nearclip` callback writes it.
         .add_systems(
@@ -541,6 +571,7 @@ mod tests {
     #[test]
     fn the_near_plane_follows_the_cvar_and_settles() {
         let mut app = App::new();
+        app.init_resource::<crate::far_view::Horizon>();
         app.add_systems(Update, stamp_near_clip);
         let cam = app
             .world_mut()
@@ -559,6 +590,7 @@ mod tests {
             environment: 1.0,
             fog: 1.0,
             cliff_detail: false,
+            horizon: 0.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {

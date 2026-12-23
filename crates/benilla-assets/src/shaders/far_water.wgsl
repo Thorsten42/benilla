@@ -1,0 +1,142 @@
+// tortoise: a far view's water (`benilla_world::far_view`), a tile's liquid as a few quads.
+// It continues `liquid.wgsl`'s ADT arm past the far-clip wall: the same combine over the same depth
+// swatch, colour and opacity, with the animated sheet at its mean, which is what its mips show from
+// here. It starts exactly at the wall, because two blended waters over each other would darken.
+//
+// Deviation (tortoise, the `horizonDistance` CVar): the reference draws no water past `farclip`,
+// because its horizon is an outline alone.
+
+#import bevy_pbr::{
+    mesh_functions,
+    forward_io::Vertex,
+    view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
+    mesh_view_bindings::view,
+}
+
+// The shared global light (`lighting::global_light`), mirrored up to the rows read here.
+struct WowLight {
+    light_ambient: vec4<f32>, // 0
+    light_diffuse: vec4<f32>, // 1
+    light_sun: vec4<f32>,     // 2 xyz = the sun's travel direction
+    light_spec: vec4<f32>,    // 3 rgb = the sheen's colour
+    fog_color: vec4<f32>,     // 4 w = enable (>0.5 ⇒ blend)
+    fog_params: vec4<f32>,    // 5 x = start yd; y = end yd; z = horizon yd; w = farclip wall
+    _sh: array<vec4<f32>, 7>, // 6-12
+    water_river: array<vec4<f32>, 2>, // 13-14 shallow, deep
+    water_ocean: array<vec4<f32>, 2>, // 15-16 shallow, deep
+};
+@group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> w: WowLight;
+
+// As in `far_tile.wgsl`.
+const FAR_DEPTH_PUSH: f32 = 0.999;
+const HAZE_KNEE: f32 = 1277.0;
+
+/// Water's own shininess (`lighting::WATER_SHININESS`).
+const SHININESS: f32 = 6.0;
+
+struct FarVsOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    // 0 river and lake, 1 ocean, 2 magma and slime, 3 the open sea, which has no detailed water
+    // inside the wall.
+    @location(1) @interpolate(flat) kind: f32,
+    // The mean texel of the liquid's animated sheet.
+    @location(2) @interpolate(flat) sheet: vec4<f32>,
+    // The depth coordinate, 0 at the shore to 1.
+    @location(3) depth: f32,
+}
+
+struct FarFsOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@vertex
+fn vertex(in: Vertex) -> FarVsOut {
+    var out: FarVsOut;
+    let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
+    out.world_position =
+        mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
+    out.clip_position = position_world_to_clip(out.world_position.xyz);
+    out.kind = in.uv.x;
+    out.depth = in.uv.y;
+#ifdef VERTEX_COLORS
+    out.sheet = in.color;
+#endif
+    return out;
+}
+
+// `liquid.wgsl`'s depth swatch.
+fn swatch_row(shallow: vec4<f32>, deep: vec4<f32>, i: f32, ocean: bool) -> vec4<f32> {
+    let c0 = vec4<f32>(round(shallow.rgb * 255.0), floor(shallow.w * 255.0));
+    let c1 = vec4<f32>(round(deep.rgb * 255.0), floor(deep.w * 255.0));
+    let row = c0 + floor(i * (c1 - c0) / 64.0);
+    if ocean && i >= 63.0 {
+        return vec4<f32>(floor(row.rgb * 0.9), 255.0) / 255.0;
+    }
+    return row / 255.0;
+}
+
+fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f32> {
+    let t = clamp(v * 64.0 - 0.5, 0.0, 63.0);
+    let i0 = floor(t);
+    return mix(
+        swatch_row(shallow, deep, i0, ocean),
+        swatch_row(shallow, deep, min(i0 + 1.0, 63.0), ocean),
+        t - i0,
+    );
+}
+
+/// `benilla_farview::ring::far_visibility`: the scene's own fog ramp up to the knee, the share of
+/// colour it leaves there easing out to nothing at the horizon.
+fn visibility(eye_z: f32) -> f32 {
+    let horizon = w.fog_params.z;
+    let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);
+    let denom = max(w.fog_params.y - w.fog_params.x, 0.001);
+    let ramp = clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
+    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
+    return ramp * (1.0 - t * t);
+}
+
+@fragment
+fn fragment(in: FarVsOut) -> FarFsOut {
+    let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
+    let wall = w.fog_params.w;
+    let open_sea = in.kind > 2.5;
+    if (wall > 0.0 && !open_sea && eye_z <= wall) {
+        discard;
+    }
+
+    var rgb = in.sheet.rgb;
+    var alpha = 1.0;
+    if (in.kind < 1.5 || open_sea) {
+        let to_light = -normalize(w.light_sun.xyz);
+        let primary = clamp(
+            w.light_ambient.rgb + w.light_diffuse.rgb * max(to_light.y, 0.0),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+        var swatch = swatch_at(w.water_river[0], w.water_river[1], in.depth, false);
+        if (in.kind > 0.5) {
+            swatch = swatch_at(w.water_ocean[0], w.water_ocean[1], in.depth, true);
+        }
+        alpha = swatch.w;
+        let to_view = normalize(view.world_position.xyz - in.world_position.xyz);
+        let half_v = normalize(to_light + to_view);
+        let sheen = w.light_spec.rgb * pow(max(half_v.y, 0.0), SHININESS);
+        rgb = primary * swatch.rgb + in.sheet.rgb + (sheen + vec3<f32>(0.25)) * in.sheet.a;
+    }
+
+    if (w.fog_color.w > 0.5) {
+        rgb = mix(w.fog_color.xyz, rgb, visibility(eye_z));
+    }
+
+    var out: FarFsOut;
+    out.color = vec4<f32>(rgb, alpha);
+    var depth = in.clip_position.z;
+    if (wall > 0.0 && !open_sea) {
+        depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);
+    }
+    out.depth = depth;
+    return out;
+}
