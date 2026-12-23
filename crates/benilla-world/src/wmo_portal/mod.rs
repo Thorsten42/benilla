@@ -1455,6 +1455,7 @@ mod tests {
             doodad_sets: Vec::new(),
             lights: Vec::new(),
             group_bounds: Vec::new(),
+            group_own_boxes: Vec::new(),
             group_footprints: Vec::new(),
             material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
