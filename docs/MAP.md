@@ -135,6 +135,7 @@
 
 ## WESL shaders (`crates/*/src/shaders/`, embedded)
 
+- `embedded://benilla_app/shaders/name_text.wesl`
 - `embedded://benilla_app/shaders/ui_gamma.wesl`
 - `embedded://benilla_app/shaders/ui_node_gamma.wesl`
 - `embedded://benilla_app/shaders/ui_quad.wesl`
