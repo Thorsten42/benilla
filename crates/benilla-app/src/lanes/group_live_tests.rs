@@ -558,3 +558,73 @@ fn a_held_members_name_answer_signals_once() {
         ["UNIT_NAME_UPDATE party1 Bob"]
     );
 }
+
+/// `SMSG_PARTY_MEMBER_STATS` for [`MATE`], its zone alone.
+#[cfg(feature = "pfui")]
+fn mate_zone(zone: u16) -> SessionEvent {
+    SessionEvent::PartyMemberStats {
+        guid: MATE,
+        full: false,
+        info: Box::new(PartyMemberStatsInfo {
+            zone: Some(zone),
+            ..Default::default()
+        }),
+    }
+}
+
+/// ClassicAPI's group events on the client's own roster: the list that seats us in a party joins
+/// (`GROUP_JOINED`, then `GROUP_FORMED`, ahead of the list's `PARTY_MEMBERS_CHANGED`), reading
+/// `IsInGroup` off the roster the list wrote; a stats packet that moves the member's zone raises
+/// `UNIT_AREA_CHANGED` for its token after the record's own signals, and one that keeps the zone
+/// raises none (`group/Membership.cpp`, `group/MemberEvents.cpp`).
+#[cfg(feature = "pfui")]
+#[test]
+fn the_layers_group_events_follow_the_roster_and_the_member_records() {
+    let mut app = client();
+    {
+        let script = app.world().non_send_resource::<UiScript>();
+        benilla_pfui::install(script).unwrap();
+        script
+            .run(
+                r#"
+                local f = CreateFrame("Frame")
+                for _, e in ipairs({"GROUP_JOINED", "GROUP_FORMED", "GROUP_LEFT",
+                                    "PARTY_MEMBERS_CHANGED", "UNIT_AREA_CHANGED"}) do
+                    f:RegisterEvent(e)
+                end
+                f:SetScript("OnEvent", function()
+                    local grouped = event == "GROUP_JOINED" and tostring(IsInGroup()) or ""
+                    table.insert(Seen, event .. ":" .. tostring(arg1) .. ":" .. grouped)
+                end)
+                "#,
+            )
+            .unwrap();
+    }
+    let seen = frame(&mut app, vec![party_list()]);
+    let seen: Vec<_> = seen
+        .iter()
+        .filter(|s| !s.starts_with("UNIT_HEALTH") && !s.starts_with("UNIT_MANA"))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "GROUP_JOINED:1:true",
+            "GROUP_FORMED:1:",
+            "PARTY_MEMBERS_CHANGED:nil:"
+        ]
+    );
+    let zone_lines = |seen: Vec<String>| -> Vec<String> {
+        seen.into_iter()
+            .filter(|s| s.starts_with("UNIT_AREA_CHANGED"))
+            .collect()
+    };
+    assert_eq!(
+        zone_lines(frame(&mut app, vec![mate_zone(12)])),
+        ["UNIT_AREA_CHANGED:party1:"]
+    );
+    assert!(zone_lines(frame(&mut app, vec![mate_zone(12), mate_hp(50)])).is_empty());
+    assert_eq!(
+        zone_lines(frame(&mut app, vec![mate_zone(40)])),
+        ["UNIT_AREA_CHANGED:party1:"]
+    );
+}

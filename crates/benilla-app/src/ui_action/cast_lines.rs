@@ -68,6 +68,17 @@ impl CastFailLines<'_, '_> {
         self.spells.as_deref()
     }
 
+    /// The player's combo points and the unit that holds them.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn combo(&self) -> (u8, u64) {
+        self.self_q.single().map_or((0, 0), |own| {
+            (
+                own.0.player_combo_points().unwrap_or(0),
+                own.0.player_combo_target(),
+            )
+        })
+    }
+
     /// `fail`'s line and its log line, `None` where the reference leaves before both now; an empty
     /// line shows nothing and still logs. A line whose item record is not cached waits on the
     /// record's answer ([`crate::items::RecordCallback::CastFailure`]).

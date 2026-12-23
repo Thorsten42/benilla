@@ -97,6 +97,9 @@ disjoint::disjoint_set! {
         pvp: crate::ui_unit::PvpSteps<'static>,
         /// The cast ladder and the targeting it reads.
         cast: crate::spell::ScriptCast<'static, 'static>,
+        /// ClassicAPI's spell clamp for a ground spell placed at the cursor.
+        #[cfg(feature = "pfui")]
+        ground_clamp: crate::pfui::clamp::GroundClamp<'static, 'static>,
         /// The action bar's presses, the chat's sends and emotes, and the social windows'.
         action: crate::ui_action::ActionPress<'static, 'static>,
         chat: crate::ui_chat::ChatSender<'static, 'static>,
@@ -936,13 +939,22 @@ impl ScriptCallHost<'_, '_> {
         passed: Option<u64>,
         may_pick: bool,
     ) {
-        let Some(owed) = self.appliers.attack().pick_attack_at(passed, may_pick) else {
-            return;
+        #[cfg(feature = "pfui")]
+        let soft = self.appliers.attack().soft_attack(passed);
+        #[cfg(not(feature = "pfui"))]
+        let soft: Option<Option<u64>> = None;
+        let target = match soft {
+            Some(settled) => settled,
+            None => {
+                let Some(owed) = self.appliers.attack().pick_attack_at(passed, may_pick) else {
+                    return;
+                };
+                self.appliers.cursor().bind_parked();
+                self.run_casts(script, at);
+                self.settle_selection(script, at, owed.into());
+                self.appliers.attack().settle_attack()
+            }
         };
-        self.appliers.cursor().bind_parked();
-        self.run_casts(script, at);
-        self.settle_selection(script, at, owed.into());
-        let target = self.appliers.attack().settle_attack();
         if let Some(guid) = target {
             // The toggle (`0x6131ce`): attacking, the stop signals in place; else the start.
             if self.appliers.attack().toggles_off() {
@@ -950,6 +962,36 @@ impl ScriptCallHost<'_, '_> {
             } else {
                 self.appliers.attack().start_attack(guid);
             }
+        }
+    }
+
+    /// `StartAttack([unit])`, the pfUI extension's ClassicAPI verb: [`Self::attack_at`]'s start leg
+    /// alone, at `target`, else the selection. An attack already running is left as it is, where
+    /// the toggle would stop it.
+    #[cfg(feature = "pfui")]
+    fn start_attack(
+        &mut self,
+        script: &mut UiScript,
+        at: &mut Signalled,
+        target: Option<u64>,
+        may_pick: bool,
+    ) {
+        if self.appliers.attack().toggles_off() {
+            return;
+        }
+        let settled = match self.appliers.attack().soft_attack(target) {
+            Some(settled) => settled,
+            None => {
+                let Some(owed) = self.appliers.attack().pick_attack_at(target, may_pick) else {
+                    return;
+                };
+                self.appliers.cursor().bind_parked();
+                self.settle_selection(script, at, owed.into());
+                self.appliers.attack().settle_attack()
+            }
+        };
+        if let Some(guid) = settled {
+            self.appliers.attack().start_attack(guid);
         }
     }
 
@@ -996,7 +1038,13 @@ impl ScriptCallHost<'_, '_> {
         };
         let appliers = &mut self.appliers;
         match step {
-            Some(PetStep::Order(send)) => appliers.pet_press().finish_press(send),
+            Some(PetStep::Order(send)) => {
+                #[cfg(feature = "nampower")]
+                let word = send.word();
+                appliers.pet_press().finish_press(send);
+                #[cfg(feature = "nampower")]
+                appliers.pet_press().keep_reaction(script, word);
+            }
             Some(PetStep::Cast(cast)) => {
                 crate::ui_pet::cast_pet_press(&mut appliers.cast(), cast);
                 self.run_casts(script, at);
@@ -1199,6 +1247,13 @@ impl CallHost for ScriptCallHost<'_, '_> {
     fn apply(&mut self, script: &mut UiScript, call: ScriptCall) -> Option<CallTail> {
         #[cfg(debug_assertions)]
         self.census_probe();
+        // Nampower's queue takes a cast its lane cannot start yet, and watches the attempt.
+        #[cfg(feature = "nampower")]
+        let call = crate::pfui::spell_queue::intercept(script, call, &self.appliers.cast())?;
+        #[cfg(all(feature = "pfui", not(feature = "nampower")))]
+        let call = crate::pfui::clicks::normalize_targets(call, &self.appliers.cast())?;
+        #[cfg(feature = "nampower")]
+        let attempt = crate::pfui::spell_queue::before(script, &call, &self.appliers.cast());
         let appliers = &mut self.appliers;
         // The gate's answer for this call, made where the Lua verb ran: its casts start only if
         // tag 2 passed there. The ladder reads it while this call applies.
@@ -1393,6 +1448,10 @@ impl CallHost for ScriptCallHost<'_, '_> {
             ScriptCall::Pet(call) => appliers.pet().apply(script, call),
             ScriptCall::Stable(StableCall::Close) => self.close_stable(script, &mut at),
             ScriptCall::Stable(call) => appliers.stable().apply(call),
+            #[cfg(feature = "pfui")]
+            ScriptCall::Session(benilla_ui::script::SessionRequest::SaveAddOns) => {
+                appliers.session().save_addons(script);
+            }
             ScriptCall::Session(request) => appliers.session().apply(request),
             ScriptCall::Tutorial(call) => appliers.tutorial().apply(script, call),
             ScriptCall::Bank(BankCall::Close) => self.close_bank(script, &mut at),
@@ -1433,6 +1492,7 @@ impl CallHost for ScriptCallHost<'_, '_> {
             }
             ScriptCall::Instance(InstanceCall::Reset) => appliers.instance().reset(),
             ScriptCall::Pvp(PvpCall::Toggle) => appliers.pvp().toggle(),
+            ScriptCall::Pvp(PvpCall::Set(on)) => appliers.pvp().set(on),
             ScriptCall::WornDisplay(set) => appliers.worn().set(set),
             ScriptCall::ActionBar(ActionBarCall::RefreshUsable) => {
                 self.refresh_usable_cache(script, &mut at);
@@ -1505,6 +1565,111 @@ impl CallHost for ScriptCallHost<'_, '_> {
                 let owed = self.appliers.drop_item().drop_on(script, &token);
                 self.feed_pet(script, &mut at, owed);
             }
+            // pfUI's frame actions: an item use at a unit, and the spell, macro and target steps.
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::Item { guid, target },
+            ) => {
+                if let Some(open) = appliers.item_use().pfui_use_item(script, guid, target) {
+                    tail = appliers.loot().open_item(script, open);
+                }
+            }
+            // ClassicAPI's macro verbs: the attack's legs alone, and an item placed at the cursor.
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::StartAttack {
+                    target,
+                    may_pick,
+                },
+            ) => self.start_attack(script, &mut at, target, may_pick),
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::StopAttack,
+            ) => self.stop_attack(script, &mut at),
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::ItemAtPoint { guid, point },
+            ) => {
+                // A reticle already up is replaced by this use's own.
+                appliers.cursor().stop_targeting();
+                if let Some(open) = appliers.item_use().pfui_use_item(script, guid, None) {
+                    tail = appliers.loot().open_item(script, open);
+                }
+                let mut cast = appliers.cast();
+                if let Some(spell) = cast.ladder.ground.spell() {
+                    crate::pfui::clicks::commit_ground_ladder(&mut cast.ladder, spell, point);
+                }
+            }
+            // An item at a unit: a ground-target use lands at its feet when asked, else its reticle
+            // stays up (`Spell::Placement::FinishAtUnit`).
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::ItemAtUnit {
+                    guid,
+                    unit,
+                    place_ground,
+                },
+            ) => {
+                if place_ground {
+                    appliers.cursor().stop_targeting();
+                }
+                if let Some(open) = appliers.item_use().pfui_use_item(script, guid, Some(unit)) {
+                    tail = appliers.loot().open_item(script, open);
+                }
+                if place_ground {
+                    let mut cast = appliers.cast();
+                    let point = cast
+                        .targeting
+                        .pfui_context(unit)
+                        .and_then(|ctx| ctx.range.target_pos)
+                        .map(benilla_assets::coords::bevy_to_wow);
+                    if let (Some(spell), Some(point)) = (cast.ladder.ground.spell(), point) {
+                        crate::pfui::clicks::commit_ground_ladder(&mut cast.ladder, spell, point);
+                    }
+                }
+            }
+            // A profession link clicked in chat: its window shows the linker's book.
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(
+                benilla_ui::script::pfui_host::attributes::ClickAction::OpenTradeLink {
+                    opener,
+                    guid,
+                    spells,
+                    rank,
+                    max_rank,
+                },
+            ) => {
+                let book = crate::ui_tradeskill::LinkedBook {
+                    spells,
+                    rank,
+                    max_rank,
+                };
+                if self
+                    .appliers
+                    .trade_skill()
+                    .open_link(script, opener, guid, book)
+                {
+                    self.at_point(script, &mut at);
+                }
+            }
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(action) => {
+                let action = match action {
+                    benilla_ui::script::pfui_host::attributes::ClickAction::GroundSpell {
+                        spell_id,
+                        point,
+                    } => benilla_ui::script::pfui_host::attributes::ClickAction::GroundSpell {
+                        spell_id,
+                        point: appliers.ground_clamp().clamp(script, spell_id, point),
+                    },
+                    action => action,
+                };
+                crate::pfui::clicks::apply(script, action, &mut appliers.cast());
+            }
+            // Cargo may unify the UI extension into a client that did not enable its plugin.
+            #[cfg(not(feature = "pfui"))]
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
         self.run_casts(script, &mut at);
         // A profession opener the call cast toggles its window inside the cast (`0x6e4c22`,
@@ -1530,7 +1695,22 @@ impl CallHost for ScriptCallHost<'_, '_> {
             // A held press passed tag 2 to be held, so the pick's tag 4 passes as well.
             match held.unit {
                 None => {
-                    if let Some(owed) = self.appliers.attack().pick_for_cast(held) {
+                    // ClassicAPI's `CastPick_h`: a swing spell with no unit takes the action
+                    // enemy from the melee resolve, which selects nothing.
+                    #[cfg(feature = "pfui")]
+                    let soft = (!held.on_self)
+                        .then(|| self.appliers.attack().soft_attack(None))
+                        .flatten();
+                    #[cfg(not(feature = "pfui"))]
+                    let soft: Option<Option<u64>> = None;
+                    if let Some(settled) = soft {
+                        if let Some(guid) = settled {
+                            let mut cast = self.appliers.cast();
+                            let ctx = cast.targeting.context_at_guid(guid);
+                            cast.ladder.resume_after_pick(held, &ctx);
+                            self.run_casts(script, &mut at);
+                        }
+                    } else if let Some(owed) = self.appliers.attack().pick_for_cast(held) {
                         self.settle_selection(script, &mut at, owed.into());
                         if self.appliers.attack().settle_attack().is_some() {
                             let mut cast = self.appliers.cast();
@@ -1559,7 +1739,14 @@ impl CallHost for ScriptCallHost<'_, '_> {
         if let Some(owed) = self.appliers.cast().ladder.take_unit_attack() {
             self.unit_attack_tail(script, &mut at, owed);
         }
+        // An extension's ground action commits its point once its cast's cursor is up.
+        #[cfg(feature = "pfui")]
+        crate::pfui::clicks::commit_owed_ground(script, &mut self.appliers.cast());
         self.run_casts(script, &mut at);
+        // Nampower reads the attempt once a press held at the attack pick has gone out, and
+        // before the call's reports are signalled.
+        #[cfg(feature = "nampower")]
+        let refused = crate::pfui::spell_queue::after(script, attempt, &self.appliers.cast());
         let appliers = &mut self.appliers;
         // Whatever casts next is the caller's: the engine's own, which asks no gate, or the call
         // whose signal point this call applied at.
@@ -1573,6 +1760,8 @@ impl CallHost for ScriptCallHost<'_, '_> {
         // event, `CURRENT_SPELL_CAST_CHANGED` at each of the attempt's signals, and the item gate's
         // confirm (`0x495d60`), all signalled below as the call returns, under its input events.
         let ready = self.appliers.reports().ready_since(script, at.mark);
+        #[cfg(feature = "nampower")]
+        let ready: Vec<_> = ready.into_iter().chain(refused).collect();
         self.commit_views(script);
         #[cfg(debug_assertions)]
         self.census_done();
@@ -1670,6 +1859,13 @@ impl<P: SystemParam + 'static> VmWith<'_, '_, P> {
     /// `P`, read or written outside any Lua.
     pub(crate) fn own(&mut self) -> SystemParamItem<'_, '_, P> {
         self.set.p0()
+    }
+
+    /// Read the VM without running Lua or lending the host: a system's cheap test whether it has
+    /// anything to do this frame.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn peek<R>(&self, f: impl FnOnce(Option<&UiScript>) -> R) -> R {
+        f(self.script.as_deref())
     }
 
     /// Run `f` on the VM with the host lent around all of it, as [`HostedVm::run`]; `P` waits
@@ -5277,6 +5473,8 @@ mod tests {
             flags: "",
             amount: 0,
             school: 0,
+            #[cfg(feature = "nampower")]
+            hit_info: 0,
         };
         {
             let log = f.app.world().resource::<crate::ui_chat::ChatLog>();
@@ -5397,6 +5595,10 @@ mod tests {
             unhosted.join("\n  ")
         );
     }
+
+    // Nampower's cast events around a deferred attack pick, on this module's frame.
+    #[cfg(feature = "nampower")]
+    include!("pfui/spell_queue_deferred_tests.rs");
 }
 
 #[cfg(test)]

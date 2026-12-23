@@ -9,7 +9,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_ui::script::live::LiveAsk;
-use benilla_ui::script::{AuctionCanQuery, AuctionDepositRate, AuctionItemRow, AuctionRowQuery};
+use benilla_ui::script::{
+    AuctionCanQuery, AuctionDepositRate, AuctionItemRow, AuctionRowQuery, AuctioneerQuery,
+};
 
 use super::{resolve_row, AuctionHouses, AuctionOpen};
 use crate::entities::ItemDisplays;
@@ -83,5 +85,8 @@ impl crate::script_calls::live::LiveFamily for AuctionLive<'_, '_> {
         ask.answer(|q: &AuctionRowQuery| self.row(q))
             || ask.answer(|_: &AuctionCanQuery| self.can_query())
             || ask.answer(|_: &AuctionDepositRate| self.deposit_rate())
+            || ask.answer(|_: &AuctioneerQuery| {
+                self.auction.as_deref().map(|a| a.auctioneer.is_some())
+            })
     }
 }

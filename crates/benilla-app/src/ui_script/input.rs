@@ -349,6 +349,9 @@ pub(super) fn feed_ui_input(
                 move_to(script, hover, at);
             }
             let mut verdict = crate::bindings::KeyVerdict::default();
+            // Nampower's key event, raised once the record is through.
+            #[cfg(feature = "nampower")]
+            let mut np_key = None;
             // The world frame's binding leg, unless the record's walk ran it.
             let mut leg = true;
             // Whose the record's press is: a hovered frame's, the interface's when it consumed the
@@ -380,6 +383,9 @@ pub(super) fn feed_ui_input(
                         // press goes to the frame holding a button, else the hover (`0x76637f`),
                         // and in freelook with none held to the world frame (`0x492bd9`); a
                         // release to the capture, or the world frame in freelook (`0x492be5`).
+                        // A ClassicAPI client's GLOBAL_MOUSE_DOWN/UP come first.
+                        #[cfg(feature = "pfui")]
+                        crate::pfui::input::global_mouse(script, name, down);
                         let target = script.mouse_button_to(at.x, at.y, name, down);
                         let took = target == PointerTarget::Ui;
                         if down {
@@ -429,6 +435,13 @@ pub(super) fn feed_ui_input(
                     // and the characters go to `char_input`, a walk of its own. A repeat goes to
                     // the frame that took the press instead (`0x766070`), a release likewise
                     // (`0x765fd0`).
+                    #[cfg(feature = "nampower")]
+                    {
+                        np_key = reaches_ui(ev, egui_keyboard).then(|| {
+                            let down = ev.state == ButtonState::Pressed;
+                            (ev.key_code, down, down && pressed.holds(ev.key_code))
+                        });
+                    }
                     let walk = if reaches_ui(ev, egui_keyboard) {
                         feed_key(
                             script,
@@ -478,6 +491,10 @@ pub(super) fn feed_ui_input(
                     reach(r, over_ui, released_to),
                     &layout,
                 );
+            }
+            #[cfg(feature = "nampower")]
+            if let Some((code, down, repeat)) = np_key {
+                crate::pfui::nampower_input::key(script, code, down, repeat, mods, &layout);
             }
             // The world's steps of a button record, or of one whose binding made a click step,
             // run before the next record: the walk returns to its driver here.
@@ -767,6 +784,19 @@ pub(crate) fn feed_key(
         // page never arrives.
         if let Some(text) = &ev.text {
             script.char_input(text);
+        }
+    }
+    // An arrow the box took ends its key-down; a ClassicAPI layer runs `OnArrowPressed` after it.
+    if walk == KeyWalk::Box {
+        let arrow = match ev.key_code {
+            KeyCode::ArrowLeft => Some("LEFT"),
+            KeyCode::ArrowRight => Some("RIGHT"),
+            KeyCode::ArrowUp => Some("UP"),
+            KeyCode::ArrowDown => Some("DOWN"),
+            _ => None,
+        };
+        if let Some(key) = arrow {
+            script.editbox_arrow_pressed(key, alt);
         }
     }
     walk

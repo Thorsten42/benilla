@@ -59,6 +59,11 @@ fn install_bar_model(
     ) {
         return Err(mlua::Error::runtime(crate::script::object::ERR_WRONG_TYPE));
     }
+    #[cfg(feature = "pfui")]
+    let previous = match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(KindState::StatusBar(sb)) => sb.bar,
+        _ => None,
+    };
     let changed = install_into_slot(
         model,
         h,
@@ -82,6 +87,15 @@ fn install_bar_model(
             .entry(rh)
             .or_default()
             .tex_coord_modifies_rect = true;
+    }
+    // A texture that is no longer the bar lays out whole again.
+    #[cfg(feature = "pfui")]
+    if let Some(old) = previous.filter(|old| changed && Some(*old) != incoming) {
+        if let Some(data) = model.region_data.get_mut(&old) {
+            if data.fill_cut.take().is_some() {
+                model.invalidate_region(old, true);
+            }
+        }
     }
     Ok(())
 }
@@ -146,6 +160,12 @@ pub(super) fn set_bar_path_model(
 /// texture's coordinates ([`StatusBarState::take_fill`]), replacing any the texture held, so an
 /// addon's `SetTexCoord` on the bar lasts until the next range, value, orientation or texture.
 pub(super) fn update(model: &mut Model, h: crate::widget::FrameHandle) {
+    // A ClassicAPI client lays the fill out as 4.3.4 does, in place of the crop.
+    #[cfg(feature = "pfui")]
+    if model.classicapi_fill_rects {
+        super::pfui_host::bar_fill::update(model, h);
+        return;
+    }
     let Some(KindState::StatusBar(sb)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) else {
         return;
     };

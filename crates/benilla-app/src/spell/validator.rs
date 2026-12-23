@@ -365,6 +365,47 @@ pub(crate) struct SpellInputs<'a> {
     /// The pet learn rung's answers for the unit at a guid and a taught spell, `None` when the
     /// guid names no unit (`0x609792` with mask 8).
     pub(crate) pet_learn: &'a dyn Fn(u64, u32) -> Option<PetLearn>,
+    /// The rungs ClassicAPI's auto-prepare may pass ([`AutoPrepare`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) auto: AutoPrepare,
+}
+
+/// ClassicAPI's `autoStand`, `autoDismount` and `autoUnshift` (`spell/AutoPrepare.cpp`, 4.3.4's
+/// `CanAutoStand`, `CanAutoDismount` and `CanAutoUnshift`): the caster check's stand, mount and
+/// form rungs pass when the cast path takes the state off before its packet. As a switch set it
+/// says what may pass; [`AutoPrepare::needed`] says what this cast takes off.
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AutoPrepare {
+    pub(crate) stand: bool,
+    pub(crate) dismount: bool,
+    pub(crate) unshift: bool,
+}
+
+#[cfg(feature = "pfui")]
+impl AutoPrepare {
+    /// The rungs that would refuse `spell` and that the switches let pass. Only a
+    /// `SPELL_FAILED_NOT_SHAPESHIFT` form refusal is ever passed, never `ONLY_SHAPESHIFT`.
+    pub(crate) fn needed(
+        self,
+        spell: Option<&SpellDisplay>,
+        caster: &CasterState,
+        form_is_stance: bool,
+    ) -> AutoPrepare {
+        let fields = caster.fields;
+        let attributes = spell.map_or(0, |d| d.attributes);
+        AutoPrepare {
+            stand: self.stand
+                && attributes & ATTR_ALLOW_WHILE_SITTING == 0
+                && caster.stand_state != 0,
+            dismount: self.dismount
+                && cast_mounted_refusal(fields.unit_mount_display_id() as i32 > 0, spell),
+            unshift: self.unshift
+                && spell
+                    .and_then(|d| d.form_refusal(fields.unit_shapeshift_form(), form_is_stance))
+                    == Some(benilla_formats::FormRefusal::NotShapeshift),
+        }
+    }
 }
 
 /// `SPELL_EFFECT_LEARN_SPELL` 36 (`0x6096c6`, `0x609767`).
@@ -500,6 +541,13 @@ pub(crate) fn caster_refusal(
     }
     let attributes = spell.map_or(0, |d| d.attributes);
     let mount_display = fields.unit_mount_display_id() as i32;
+    // ClassicAPI's auto-prepare: a rung its switch lets pass is the cast path's to take off.
+    #[cfg(feature = "pfui")]
+    let passed = inputs.auto.needed(spell, caster, inputs.form_is_stance);
+    #[cfg(feature = "pfui")]
+    let (pass_mount, pass_stand, pass_form) = (passed.dismount, passed.stand, passed.unshift);
+    #[cfg(not(feature = "pfui"))]
+    let (pass_mount, pass_stand, pass_form) = (false, false, false);
     if let Some(d) = spell {
         if interrupt_flag_requires(d, INTERRUPT_SHEATHING) && caster.sheathe_state == 0 {
             return Some(CasterRefusal::of(0x41));
@@ -509,10 +557,10 @@ pub(crate) fn caster_refusal(
             return Some(CasterRefusal::of(0x53));
         }
     }
-    if cast_mounted_refusal(mount_display > 0, spell) {
+    if cast_mounted_refusal(mount_display > 0, spell) && !pass_mount {
         return Some(CasterRefusal::of(0x39));
     }
-    if attributes & ATTR_ALLOW_WHILE_SITTING == 0 && caster.stand_state != 0 {
+    if attributes & ATTR_ALLOW_WHILE_SITTING == 0 && caster.stand_state != 0 && !pass_stand {
         return Some(CasterRefusal::of(0x3e));
     }
     if attributes & ATTR_DAYTIME_ONLY != 0 && !caster.daytime {
@@ -528,7 +576,10 @@ pub(crate) fn caster_refusal(
         return Some(CasterRefusal::of(0x2e));
     }
     let d = spell?;
-    if let Some(refusal) = d.form_refusal(fields.unit_shapeshift_form(), inputs.form_is_stance) {
+    if let Some(refusal) = d
+        .form_refusal(fields.unit_shapeshift_form(), inputs.form_is_stance)
+        .filter(|_| !pass_form)
+    {
         return Some(CasterRefusal::of(refusal.reason()));
     }
     if attributes & ATTR_ONLY_STEALTHED != 0 && !fields.unit_is_stealthed() {

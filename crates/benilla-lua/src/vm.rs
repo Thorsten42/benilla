@@ -6,8 +6,8 @@ use std::rc::Rc;
 use crate::heap::{FuncObj, Heap, LuaFunc, NativeFn, UpvalObj, UserObj};
 use crate::number::str2d;
 use crate::pools::Block;
-use crate::proto::{Arith, Cmp, Op, Proto, Reg, Rk, RK_CONST};
-use crate::value::{FuncRef, StrRef, TableRef, Value, V};
+use crate::proto::{Arith, Bytes, Cmp, Op, Proto, Reg, Rk, RK_CONST};
+use crate::value::{FuncRef, StrRef, TableRef, ThreadRef, Value, V};
 
 /// An error in flight: the error object, which `pcall` answers.
 #[derive(Clone, Copy, Debug)]
@@ -193,6 +193,11 @@ pub struct Vm {
     pub(crate) builtin_next: Value,
     pub globals: TableRef,
     pub registry: TableRef,
+    /// pfUI carry (ClassicAPI's `classes/ColorWatch.cpp`): the watcher of stores into
+    /// [`crate::table::Table::watched`] tables, a table of the global names that count and the
+    /// function called with the table and the key. Whoever sets it keeps both alive (the
+    /// registry); a store into the globals table under any other name calls nothing.
+    pub store_watch: Option<(TableRef, Value)>,
     pub names: Names,
     c_depth: u32,
     /// `L->size_ci`: frames fit while `frames.len() + 1 < ci_size`. The array doubles as calls
@@ -239,6 +244,8 @@ pub struct Vm {
     abort: Option<Rc<[u8]>>,
     /// Time charged to each chunk while profiling (`set_profiling`).
     pub profile: Option<Box<Profile>>,
+    /// The per-function profile ([`Vm::set_function_profile`]).
+    fprof: Option<Box<crate::fprof::FuncProfile>>,
     /// The embedding host's handle to its own state, which a host closure reads at each call
     /// instead of capturing it, so a cloned VM's closures reach the clone's host. Weak, so the
     /// host owning this VM makes no cycle.
@@ -249,6 +256,110 @@ pub struct Vm {
     /// `math.random`'s generator.
     pub(crate) rand: crate::lib_math::CrtRand,
     identity: crate::heap::Identity,
+    /// The coroutines running, each resumed by the one before it (the main state first, which
+    /// is none of them): the last one's stack and frames are the VM's own.
+    running: Vec<ThreadRef>,
+    /// The state of each resumer in `running`, the main state first: what each resume swapped
+    /// out, put back when its coroutine yields, returns or fails.
+    saved: Vec<ThreadState>,
+    /// `c_depth` inside the running coroutine's body: a yield is allowed only there, with no
+    /// host-level call between the body and the yield (5.0's `nCcalls` check in `lua_yield`).
+    co_depth: u32,
+    /// A yield in flight: the values it hands to the resume, at the top of the stack.
+    yielding: Option<usize>,
+}
+
+/// A coroutine's own state, 5.0's `lua_State` of a thread: kept in its object while it does not
+/// run, swapped with the VM's while it does. Its open upvalues are closed over their slots'
+/// values while it is swapped out, and reopened on their slots as it is swapped back in.
+#[derive(Clone, Default)]
+pub(crate) struct ThreadState {
+    stack: Vec<Value>,
+    top: usize,
+    frames: Vec<Frame>,
+    open: Vec<(usize, u32)>,
+    handlers: Vec<Option<Value>>,
+    clear_below: usize,
+    ci_size: usize,
+    stack_block: Block,
+    ci_block: Block,
+    /// The function profile's shadow of `frames`.
+    shadow: Vec<crate::fprof::Shadow>,
+}
+
+impl ThreadState {
+    /// A coroutine with `f` as its body, not yet resumed: `stack_init`'s stack and call records,
+    /// the body in the first slot.
+    fn new(heap: &mut Heap, f: Value) -> ThreadState {
+        let mut pools = heap.pools();
+        let (stack_block, ci_block) = (
+            pools.alloc(STACK_SLOT_BYTES * BASIC_STACK_SIZE),
+            pools.alloc(CI_BYTES * BASIC_CI_SIZE),
+        );
+        drop(pools);
+        heap.charge(STACK_SLOT_BYTES * BASIC_STACK_SIZE + CI_BYTES * BASIC_CI_SIZE);
+        let mut stack = vec![Value::Nil; BASIC_STACK_SIZE];
+        stack[0] = f;
+        ThreadState {
+            stack,
+            top: 1,
+            ci_size: BASIC_CI_SIZE,
+            stack_block,
+            ci_block,
+            ..Default::default()
+        }
+    }
+
+    /// What the collector reaches from it: its stack to the top, its frames' functions, its
+    /// handlers, its (closed while swapped out) open upvalues, and its blocks.
+    pub(crate) fn trace(
+        &self,
+        gray: &mut Vec<Value>,
+        upvals: &mut Vec<u32>,
+        tally: &mut crate::pools::Tally,
+    ) {
+        gray.extend_from_slice(&self.stack[..self.top]);
+        gray.extend(self.frames.iter().map(|f| Value::Func(f.func)));
+        gray.extend(self.handlers.iter().flatten().copied());
+        upvals.extend(self.open.iter().map(|&(_, u)| u));
+        tally.count(self.stack_block);
+        tally.count(self.ci_block);
+    }
+
+    /// Its stack and call records in the collector's count.
+    pub(crate) fn bytes(&self) -> usize {
+        STACK_SLOT_BYTES * self.stack.len() + CI_BYTES * self.ci_size
+    }
+
+    pub(crate) fn has_frames(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// 5.0's `lua_resume` asks `ci == base_ci` and the stack: no frame and nothing on the
+    /// stack is a coroutine that returned or failed.
+    fn dead(&self) -> bool {
+        self.frames.is_empty() && self.top == 0
+    }
+}
+
+/// A coroutine's state as `coroutine.status` names it (`CoStatus`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoStatus {
+    Running,
+    Suspended,
+    Normal,
+    Dead,
+}
+
+impl CoStatus {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            CoStatus::Running => "running",
+            CoStatus::Suspended => "suspended",
+            CoStatus::Normal => "normal",
+            CoStatus::Dead => "dead",
+        }
+    }
 }
 
 /// The host's way in: run the closure with the `&mut Vm` as the VM in effect.
@@ -475,6 +586,7 @@ impl Vm {
             builtin_next: Value::Nil,
             globals,
             registry,
+            store_watch: None,
             names,
             c_depth: 0,
             ci_size: BASIC_CI_SIZE,
@@ -494,10 +606,15 @@ impl Vm {
             in_hook: false,
             abort: None,
             profile: None,
+            fprof: None,
             host: None,
             reentry: None,
             rand: crate::lib_math::CrtRand::from_clock(),
             identity: Default::default(),
+            running: Vec::new(),
+            saved: Vec::new(),
+            co_depth: 0,
+            yielding: None,
         };
         vm.heap.charge(vm.state_bytes());
         // `stack_init` (`0x6f6bb8`, `0x6f6be4`); the two records are the system's (`mallocstate`
@@ -1271,6 +1388,18 @@ impl Vm {
         let mut reg = reg;
         for _ in 0..SETTABLE_TABLES {
             let tm = match t.unpack() {
+                // 3.80.2's frozen branch: never the raw store, the metatable's `__newindex` or
+                // the error.
+                V::Table(tr) if self.heap.table(tr).frozen => {
+                    let tm = match self.heap.table(tr).meta {
+                        Some(m) => self.heap.table(m).get(Value::Str(self.names.newindex)),
+                        None => Value::Nil,
+                    };
+                    if tm.is_nil() {
+                        return Err(self.rt_error(crate::table::FROZEN_ASSIGN));
+                    }
+                    tm
+                }
                 V::Table(tr) => {
                     let slot = match self.heap.table_mut(tr).slot_for(key) {
                         Ok(s) => s,
@@ -1287,6 +1416,9 @@ impl Vm {
                     };
                     if tm.is_nil() {
                         *self.heap.table_mut(tr).slot_mut(slot) = val;
+                        if self.heap.table(tr).watched {
+                            return self.watched_store(tr, key);
+                        }
                         return Ok(());
                     }
                     tm
@@ -1307,6 +1439,23 @@ impl Vm {
             reg = None;
         }
         Err(self.rt_error("loop in settable"))
+    }
+
+    /// pfUI carry (ClassicAPI's `classes/ColorWatch.cpp`): the call that follows a store into a
+    /// watched table, from inside the writer's assignment as a `__newindex` handler's would be,
+    /// so the writer's next statement sees what the watcher did. A store into the globals table
+    /// counts only under a watched name; the watcher's error is the assignment's.
+    #[cold]
+    #[inline(never)]
+    fn watched_store(&mut self, t: TableRef, key: Value) -> Result<(), LuaError> {
+        let Some((names, watcher)) = self.store_watch else {
+            return Ok(());
+        };
+        if t == self.globals && self.heap.table(names).get(key).is_nil() {
+            return Ok(());
+        }
+        self.call_value(watcher, &[Value::Table(t), key], 0)?;
+        Ok(())
     }
 
     /// The client's `Arith` (`0x6f9a80`). Numbers (and numeric strings) compute, `^` through the
@@ -1596,15 +1745,19 @@ impl Vm {
         self.clear_below = 0;
         if self.abort.take().is_some() {
             // One a panic carried past the host's last call.
-            self.hooked = self.hook.is_some() || self.profile.is_some();
+            self.hooked = self.wants_slow();
         }
         let mut r = self.call_at_inner(func_idx, nargs, nres);
         if let Some(p) = self.profile.as_mut() {
             p.close();
         }
+        // Back at the host: frames an error unwound leave the function profile.
+        if let Some(p) = self.fprof.as_mut() {
+            p.unwind(self.frames.len());
+        }
         // An abort ends here, at the host, even where a native caught it.
         if let Some(msg) = self.abort.take() {
-            self.hooked = self.hook.is_some() || self.profile.is_some();
+            self.hooked = self.wants_slow();
             let v = self.str(&msg);
             r = Err(LuaError { value: v });
         }
@@ -1698,6 +1851,9 @@ impl Vm {
         let r = match self.precall(func_idx, nargs, nres) {
             Ok(Called::Lua) => {
                 self.frames.last_mut().unwrap().boundary = true;
+                if self.hooked {
+                    self.fprof_enter(false);
+                }
                 self.execute()
             }
             Ok(Called::Done) => Ok(()),
@@ -1848,7 +2004,11 @@ impl Vm {
                 Ok(Called::Lua)
             }
             FuncObj::Native { .. } => {
-                self.call_native(fref, func_idx, nargs, nres)?;
+                if self.hooked && self.fprof.is_some() {
+                    self.call_native_profiled(fref, func_idx, nargs, nres)?;
+                } else {
+                    self.call_native(fref, func_idx, nargs, nres)?;
+                }
                 Ok(Called::Done)
             }
         }
@@ -1912,6 +2072,46 @@ impl Vm {
             self.poscall(func_idx, first, n, nres);
         }
         Ok(())
+    }
+
+    /// [`Vm::call_native`] with the function profile told of the call and its return. An error
+    /// leaves no return: the profile drops the frame at its next event.
+    #[cold]
+    #[inline(never)]
+    fn call_native_profiled(
+        &mut self,
+        fref: FuncRef,
+        func_idx: usize,
+        nargs: usize,
+        nres: i32,
+    ) -> Result<(), LuaError> {
+        let level = self.frames.len();
+        if let Some(p) = self.fprof.as_mut() {
+            p.call(fref, true, level, false);
+        }
+        self.call_native(fref, func_idx, nargs, nres)?;
+        self.fprof_leave(level);
+        Ok(())
+    }
+
+    /// The function profile is told the top frame was entered, by a call or (`tail`) a tail call.
+    #[cold]
+    #[inline(never)]
+    fn fprof_enter(&mut self, tail: bool) {
+        let level = self.frames.len() - 1;
+        let f = self.frames[level].func;
+        if let Some(p) = self.fprof.as_mut() {
+            p.call(f, false, level, tail);
+        }
+    }
+
+    /// The function profile is told the frame at `level` returned.
+    #[cold]
+    #[inline(never)]
+    fn fprof_leave(&mut self, level: usize) {
+        if let Some(p) = self.fprof.as_mut() {
+            p.ret(level);
+        }
     }
 
     /// 5.1's `tryfuncTM`: the value at `func_idx` is not a function, so its `__call` goes below
@@ -2023,6 +2223,25 @@ impl Vm {
         &self.stack[b..b + nargs]
     }
 
+    /// 5.0's `lua_concat` from a native: the top `n` values joined as `..` joins them
+    /// (`luaV_concat`, its metamethods and its unnamed type error included) and replaced by the
+    /// result; none pushes `""`, and one is left as it is.
+    pub fn concat_top(&mut self, n: usize) -> Result<(), LuaError> {
+        match n {
+            0 => {
+                let empty = self.str(b"");
+                self.push(empty);
+            }
+            1 => {}
+            _ => {
+                let first = self.top - n;
+                self.concat(first, self.top - 1)?;
+                self.top = first + 1;
+            }
+        }
+        Ok(())
+    }
+
     /// The running function's environment table (`getfenv(0)`'s answer for a native).
     pub fn current_env(&self) -> TableRef {
         let f = self.frames.last().unwrap().func;
@@ -2112,7 +2331,12 @@ impl Vm {
 
     pub fn remove_hook(&mut self) {
         self.hook = None;
-        self.hooked = self.profile.is_some() || self.abort.is_some();
+        self.hooked = self.wants_slow() || self.abort.is_some();
+    }
+
+    /// A hook or a profile wants the slow dispatch loop.
+    fn wants_slow(&self) -> bool {
+        self.hook.is_some() || self.profile.is_some() || self.fprof.is_some()
     }
 
     /// Raise `msg` past every protected call, to the host's call into the VM: no error handler
@@ -2141,7 +2365,25 @@ impl Vm {
         } else {
             self.profile = None;
         }
-        self.hooked = self.hook.is_some() || self.profile.is_some() || self.abort.is_some();
+        self.hooked = self.wants_slow() || self.abort.is_some();
+    }
+
+    /// Start or stop the per-function profile ([`crate::fprof`]): starting begins an empty one,
+    /// stopping drops it. On, every call runs through the slow dispatch loop, which tells it of
+    /// each call and return.
+    pub fn set_function_profile(&mut self, on: bool) {
+        self.fprof = on.then(Default::default);
+        self.hooked = self.wants_slow() || self.abort.is_some();
+    }
+
+    /// The per-function profile, while one is on.
+    pub fn function_profile(&self) -> Option<&crate::fprof::FuncProfile> {
+        self.fprof.as_deref()
+    }
+
+    /// The per-function profile, while one is on, to reset.
+    pub fn function_profile_mut(&mut self) -> Option<&mut crate::fprof::FuncProfile> {
+        self.fprof.as_deref_mut()
     }
 
     /// The running chunk changed: close the segment and open one for it.
@@ -2235,6 +2477,58 @@ impl Vm {
             }
         }
         None
+    }
+
+    /// The named locals active at level `level` (counted as [`Vm::frame_info`] counts) and its
+    /// function's upvalues, each in declaration order, as `lua_getlocal` and `lua_getupvalue`
+    /// read them. `None` for no such level, a native's and a tail call's.
+    #[allow(clippy::type_complexity)]
+    pub fn frame_variables(
+        &self,
+        level: usize,
+    ) -> Option<(Vec<(Bytes, Value)>, Vec<(Bytes, Value)>)> {
+        let mut lv = level as i64;
+        let mut i = self.frames.len();
+        let index = loop {
+            if i == 0 {
+                return None;
+            }
+            i -= 1;
+            if lv == 0 {
+                break i;
+            }
+            lv -= 1;
+            if !self.frames[i].proto.is_null() {
+                lv -= self.frames[i].tailcalls as i64;
+            }
+            if lv < 0 {
+                return None;
+            }
+        };
+        let f = &self.frames[index];
+        // SAFETY: a live frame's code is alive (see `Frame::proto`).
+        let p = unsafe { f.proto.as_ref() }?;
+        let pc = f.pc().saturating_sub(1) as u32;
+        let locals = p
+            .locvars
+            .iter()
+            .filter(|l| l.startpc <= pc && pc < l.endpc)
+            .map(|l| {
+                let slot = f.base as usize + l.reg as usize;
+                (
+                    l.name.clone(),
+                    self.stack.get(slot).copied().unwrap_or(Value::Nil),
+                )
+            })
+            .collect();
+        let upvalues = (0..p.upval_names.len())
+            .map(|k| {
+                // SAFETY: the frame's upvalue list holds one handle per upvalue of its code.
+                let u = unsafe { *f.upvals.add(k) };
+                (p.upval_names[k].clone(), self.read_upvalue(u))
+            })
+            .collect();
+        Some((locals, upvalues))
     }
 
     fn describe(&self, i: usize) -> FrameInfo {
@@ -2411,8 +2705,13 @@ impl Vm {
         }
     }
 
+    /// The main state's records, and the stack and call records of the state running and of
+    /// each resumer swapped out; a coroutine's own count is its object's.
     fn state_bytes(&self) -> usize {
-        STATE_BYTES + STACK_SLOT_BYTES * self.stack.len() + CI_BYTES * self.ci_size
+        STATE_BYTES
+            + STACK_SLOT_BYTES * self.stack.len()
+            + CI_BYTES * self.ci_size
+            + self.saved.iter().map(ThreadState::bytes).sum::<usize>()
     }
 
     /// 5.0's `luaC_checkGC`, at a safe point: every live value is on the stack or reachable.
@@ -2441,20 +2740,33 @@ impl Vm {
         // The generic `for` fast path compares against it by identity: a freed `next` whose id
         // a new function took would step a table without calling that function.
         roots.push(self.builtin_next);
-        let open: Vec<u32> = self.open.iter().map(|&(_, u)| u).collect();
+        let mut open: Vec<u32> = self.open.iter().map(|&(_, u)| u).collect();
+        // The resumers' states, swapped out, and the coroutines running.
+        let mut tally = crate::pools::Tally::default();
+        for st in &self.saved {
+            st.trace(&mut roots, &mut open, &mut tally);
+        }
+        roots.extend(self.running.iter().map(|&t| Value::Thread(t)));
         // Names live forever: the VM reads them by id, so a freed one would come back under
         // another.
         roots.extend(self.names.all().map(Value::Str));
         // A frame running code a hot reload replaced reads that code's constants and upvalues;
         // with no frame left, nothing runs it.
-        if self.frames.is_empty() {
+        if self.frames.is_empty() && self.saved.is_empty() && !self.heap.threads_hold_frames() {
             self.retired.clear();
         }
-        let fixed = [self.stack_block, self.ci_block];
+        let mut fixed = vec![self.stack_block, self.ci_block];
+        for st in &self.saved {
+            fixed.extend([st.stack_block, st.ci_block]);
+        }
         self.heap
             .collect(&roots, &open, &self.retired, self.names.mode, &fixed);
         self.heap.charge(self.state_bytes());
         self.heap.pace();
+        if let Some(p) = self.fprof.as_mut() {
+            let heap = &self.heap;
+            p.collected(self.frames.len(), |i| heap.func_live(FuncRef(i)));
+        }
         // The host closures it freed drop last, with no arena borrowed, as host code: their
         // captures' destructors may use the state.
         if !self.heap.freed_hosts.is_empty() {
@@ -2479,6 +2791,241 @@ impl Vm {
             Some(r) => r(self, &mut once),
             None => once(),
         }
+    }
+
+    // ── coroutines ───────────────────────────────────────────────────────────────────────────
+
+    /// `lua_newthread` with `f` as the body: a coroutine not yet resumed.
+    pub(crate) fn new_thread(&mut self, f: Value) -> ThreadRef {
+        let st = ThreadState::new(&mut self.heap, f);
+        self.heap.new_thread(st)
+    }
+
+    /// The coroutine running, `None` on the main state.
+    pub(crate) fn running_thread(&self) -> Option<ThreadRef> {
+        self.running.last().copied()
+    }
+
+    /// `CoStatus`: running, resumed another (normal), dead, or suspended (never resumed, or in
+    /// a yield).
+    pub(crate) fn co_status(&self, co: ThreadRef) -> CoStatus {
+        if self.running.last() == Some(&co) {
+            CoStatus::Running
+        } else if self.running.contains(&co) {
+            CoStatus::Normal
+        } else if self.heap.thread(co).state.dead() {
+            CoStatus::Dead
+        } else {
+            CoStatus::Suspended
+        }
+    }
+
+    /// Swap the VM's own state with `st`: the outgoing state's open upvalues close over their
+    /// slots' values, so a closure reached from the other side reads and writes them, and the
+    /// incoming state's reopen on their slots with what they hold now.
+    fn swap_state(&mut self, st: &mut ThreadState) {
+        for &(slot, u) in &self.open {
+            *self.heap.upval_mut(u) = UpvalObj::Closed(self.stack[slot]);
+        }
+        std::mem::swap(&mut self.stack, &mut st.stack);
+        std::mem::swap(&mut self.top, &mut st.top);
+        std::mem::swap(&mut self.frames, &mut st.frames);
+        std::mem::swap(&mut self.open, &mut st.open);
+        std::mem::swap(&mut self.handlers, &mut st.handlers);
+        std::mem::swap(&mut self.clear_below, &mut st.clear_below);
+        std::mem::swap(&mut self.ci_size, &mut st.ci_size);
+        std::mem::swap(&mut self.stack_block, &mut st.stack_block);
+        std::mem::swap(&mut self.ci_block, &mut st.ci_block);
+        self.ci_limit = self.ci_size - 1;
+        if let Some(p) = self.fprof.as_mut() {
+            p.switch(&mut st.shadow);
+        }
+        for &(slot, u) in &self.open {
+            if let UpvalObj::Closed(v) = self.heap.upval(u) {
+                self.stack[slot] = v;
+            }
+            *self.heap.upval_mut(u) = UpvalObj::Open(slot as u32);
+        }
+    }
+
+    /// 5.1's `auxresume` on 5.0's `lua_resume`: run `co` from where it stopped, handing it the
+    /// `nargs` values at the top of the stack (popped). `Ok(n)`: it yielded or returned `n`
+    /// values, now at the top of the stack. `Err(v)`: it could not be resumed, or its body
+    /// raised `v`, which ran no handler of the resumer's; it is dead then. An abort or a panic
+    /// passes through to the resumer.
+    pub(crate) fn resume(
+        &mut self,
+        co: ThreadRef,
+        nargs: usize,
+    ) -> Result<Result<usize, Value>, LuaError> {
+        let status = self.co_status(co);
+        if status != CoStatus::Suspended {
+            self.top -= nargs;
+            let msg = format!("cannot resume {} coroutine", status.name());
+            return Ok(Err(self.str(msg.as_bytes())));
+        }
+        let args: Vec<Value> = self.stack[self.top - nargs..self.top].to_vec();
+        self.top -= nargs;
+        let mut st = std::mem::take(&mut self.heap.thread_mut(co).state);
+        self.swap_state(&mut st);
+        self.saved.push(st);
+        self.running.push(co);
+        let fresh = self.frames.is_empty();
+        let co_depth = std::mem::replace(&mut self.co_depth, self.c_depth + 1);
+        if let Some(p) = self.fprof.as_mut() {
+            p.resumed();
+        }
+        let id = self.identity();
+        let run =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.co_enter(fresh, &args)));
+        if self.identity() != id {
+            if let Err(payload) = run {
+                std::panic::resume_unwind(payload)
+            }
+        }
+        self.co_depth = co_depth;
+        // What the body handed out: the values it yielded or returned, or its error.
+        let out: Result<Vec<Value>, Value> = match &run {
+            Ok(Ok(())) => {
+                let r = self.stack[..self.top].to_vec();
+                self.top = 0;
+                Ok(r)
+            }
+            Ok(Err(_)) if self.yielding.is_some() => {
+                let n = self.yielding.take().unwrap();
+                let r = self.stack[self.top - n..self.top].to_vec();
+                self.top -= n;
+                if let Some(p) = self.fprof.as_mut() {
+                    p.yielded();
+                }
+                Ok(r)
+            }
+            Ok(Err(e)) => Err(e.value),
+            Err(_) => Err(Value::Nil),
+        };
+        if out.is_err() || matches!(run, Ok(Ok(()))) {
+            // Returned or failed: 5.0's `lua_resume` goes back to `base_ci` and closes the
+            // pending upvalues; the coroutine is dead.
+            self.yielding = None;
+            self.close_upvals(0);
+            self.frames.clear();
+            self.handlers.clear();
+            self.clear_below = 0;
+            self.top = 0;
+            self.restore_stack_limit();
+            if let Some(p) = self.fprof.as_mut() {
+                p.unwind(0);
+            }
+        }
+        let mut st = self.saved.pop().expect("the resumer's state");
+        self.swap_state(&mut st);
+        self.heap.thread_mut(co).state = st;
+        self.running.pop();
+        let out = match run {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(_) if self.abort.is_some() => return Err(self.abort_error()),
+            Ok(_) => out,
+        };
+        Ok(match out {
+            Ok(vals) => {
+                self.ensure(self.top + vals.len() + 1);
+                self.stack[self.top..self.top + vals.len()].copy_from_slice(&vals);
+                self.top += vals.len();
+                Ok(vals.len())
+            }
+            Err(v) => Err(v),
+        })
+    }
+
+    /// Run the coroutine now swapped in: a new one's body is called with `args`; one in a yield
+    /// gets them as the yield's results and goes on from the instruction after its call.
+    fn co_enter(&mut self, fresh: bool, args: &[Value]) -> Result<(), LuaError> {
+        self.ensure(self.top + args.len() + 1);
+        self.stack[self.top..self.top + args.len()].copy_from_slice(args);
+        self.top += args.len();
+        if fresh {
+            return self.call_at_inner(0, args.len(), -1);
+        }
+        // The yield's own frame, a native's, returns the arguments as its results.
+        let level = self.frames.len() - 1;
+        let me = self.frames.pop().expect("the yield's frame");
+        if self.hooked {
+            self.fprof_leave(level);
+        }
+        let first = self.top - args.len();
+        self.poscall(me.func_idx(), first, args.len(), me.nresults);
+        // `OP_CALL` after a native: a fixed result count puts the top back at the frame's.
+        if me.nresults >= 0 {
+            let caller = self.frames.last().expect("the yield's caller");
+            self.top = caller.base() + caller.maxstack as usize;
+        }
+        let src = self.heap.cur_source;
+        self.c_depth += 1;
+        let r = if self.c_depth >= MAXCCALLS {
+            Err(self.rt_error("C stack overflow"))
+        } else {
+            self.execute()
+        };
+        self.c_depth -= 1;
+        if self.heap.cur_source != src {
+            self.heap.cur_source = src;
+            if self.hooked {
+                self.prof_switch();
+            }
+        }
+        r
+    }
+
+    /// Run `f` with the levels of coroutine `co` as the VM's own, as `lua_getstack` on another
+    /// thread reads them: its stack and frames swapped in, the state running set aside (and a
+    /// collector root) until `f` returns. `None` for the coroutine running, whose levels are the
+    /// VM's already, and for a dead one, which has none.
+    pub fn with_thread_levels<T>(
+        &mut self,
+        co: ThreadRef,
+        f: impl FnOnce(&mut Vm) -> T,
+    ) -> Option<T> {
+        // A coroutine that resumed another keeps its state with the resumers.
+        let slot = match self.running.iter().position(|&t| t == co) {
+            Some(p) if p + 1 == self.running.len() => return None,
+            Some(p) => Some(p + 1),
+            None if self.heap.thread(co).state.dead() => return None,
+            None => None,
+        };
+        let mut st = match slot {
+            Some(i) => std::mem::take(&mut self.saved[i]),
+            None => std::mem::take(&mut self.heap.thread_mut(co).state),
+        };
+        self.swap_state(&mut st);
+        self.saved.push(st);
+        let id = self.identity();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        if self.identity() != id {
+            if let Err(payload) = r {
+                std::panic::resume_unwind(payload)
+            }
+        }
+        let mut st = self.saved.pop().expect("the state set aside");
+        self.swap_state(&mut st);
+        match slot {
+            Some(i) => self.saved[i] = st,
+            None => self.heap.thread_mut(co).state = st,
+        }
+        match r {
+            Ok(v) => Some(v),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// 5.0's `lua_yield` from a native: the `n` values at the top go to the resume. Only the
+    /// body of a coroutine may yield, with no host-level call (a metamethod, `pcall`, an
+    /// iterator called by the `for`) between it and the yield.
+    pub(crate) fn yield_values(&mut self, n: usize) -> Result<usize, LuaError> {
+        if self.running.is_empty() || self.c_depth != self.co_depth {
+            return Err(self.rt_error("attempt to yield across metamethod/C-call boundary"));
+        }
+        self.yielding = Some(n);
+        Err(LuaError { value: Value::Nil })
     }
 
     // ── the interpreter ──────────────────────────────────────────────────────────────────────
@@ -2797,6 +3344,9 @@ impl Vm {
                     };
                     let func_idx = base - 1;
                     self.frames.truncate(fi);
+                    if SLOW && self.hooked {
+                        self.fprof_leave(fi);
+                    }
                     if nresults == 1 && n >= 1 {
                         // One result, the common call in an expression, into the callee's slot
                         // just below this frame's registers.
@@ -2948,7 +3498,12 @@ impl Vm {
                         let v = r!(a);
                         let key = kv!(kx);
                         let tab = self.heap.table_mut(env);
-                        if tab.meta.is_none() && tab.set_str(key, v).is_ok() {
+                        if tab.meta.is_none() && !tab.frozen && tab.set_str(key, v).is_ok() {
+                            // pfUI carry: a watched globals table's store, the name checked
+                            // out of line (ClassicAPI's `classes/ColorWatch.cpp`).
+                            if tab.watched {
+                                slow!(self.watched_store(env, key))?;
+                            }
                             continue;
                         }
                         slow!(self.setindex(Value::Table(env), key, v, None))?;
@@ -3012,7 +3567,9 @@ impl Vm {
                         let v = rk!(c);
                         if let Some(tr) = r!(a).as_table() {
                             let tab = self.heap.table_mut(tr);
-                            if tab.meta.is_none() {
+                            if tab.frozen || tab.watched {
+                                // The slow path's frozen branch, or its watched store.
+                            } else if tab.meta.is_none() {
                                 if tab.set_str(key, v).is_ok() {
                                     continue;
                                 }
@@ -3032,7 +3589,9 @@ impl Vm {
                         let v = rk!(c);
                         if let Some(tr) = r!(a).as_table() {
                             let tab = self.heap.table_mut(tr);
-                            if tab.meta.is_none() {
+                            if tab.frozen || tab.watched {
+                                // The slow path's frozen branch, or its watched store.
+                            } else if tab.meta.is_none() {
                                 if tab.set(key, v).is_ok() {
                                     continue;
                                 }
@@ -3122,6 +3681,30 @@ impl Vm {
                         }
                     }
                     Op::Not(a, b) => r!(a) = Value::Bool(!r!(b).truthy()),
+                    // pfUI carry (pfUI's 5.1 dialect): 5.1's `OP_MOD` on numbers, `a - floor(a
+                    // / b) * b`; 1.12 has no `__mod` to try first.
+                    Op::Mod(a, b, c) => {
+                        let (x, y) = (rk!(b), rk!(c));
+                        match (self.tonumber(x), self.tonumber(y)) {
+                            (Some(p), Some(q)) => r!(a) = Value::Num(p - (p / q).floor() * q),
+                            (None, _) => {
+                                return Err(self.type_error(x, rkreg!(b), "perform arithmetic on"))
+                            }
+                            _ => {
+                                return Err(self.type_error(y, rkreg!(c), "perform arithmetic on"))
+                            }
+                        }
+                    }
+                    // pfUI carry: 5.1's `OP_LEN`, a string's bytes or a table's border.
+                    Op::Len(a, b) => {
+                        let x = r!(b);
+                        let n = match x.unpack() {
+                            V::Str(s) => self.heap.str(s).len(),
+                            V::Table(t) => self.heap.table(t).length(),
+                            _ => return Err(self.type_error(x, Some(b as usize), "get length of")),
+                        };
+                        r!(a) = Value::Num(n as f64);
+                    }
                     Op::Concat(a, b, c) => {
                         self.top = base!() + maxstack!();
                         let b0 = base!();
@@ -3248,6 +3831,7 @@ impl Vm {
                                             seg = ip;
                                             seg_code = frame.proto;
                                             self.prof_switch();
+                                            self.fprof_enter(false);
                                         } else {
                                             seg = std::ptr::null();
                                         }
@@ -3257,7 +3841,11 @@ impl Vm {
                                 }
                             } else if self.frames.len() < self.ci_limit {
                                 // A native: `precall`'s native half, without its dispatch.
-                                self.call_native(f, func_idx, nargs, c as i32 - 1)?;
+                                if SLOW && self.fprof.is_some() {
+                                    self.call_native_profiled(f, func_idx, nargs, c as i32 - 1)?;
+                                } else {
+                                    self.call_native(f, func_idx, nargs, c as i32 - 1)?;
+                                }
                                 refresh!();
                                 if c != 0 {
                                     self.top = base!() + maxstack!();
@@ -3269,7 +3857,12 @@ impl Vm {
                         match self.precall(func_idx, nargs, c as i32 - 1)? {
                             // A function that needs its frames cleared runs in the slow loop.
                             Called::Lua if !SLOW && self.clear_below != 0 => return Ok(false),
-                            Called::Lua => continue 'frame,
+                            Called::Lua => {
+                                if SLOW && self.hooked {
+                                    self.fprof_enter(false);
+                                }
+                                continue 'frame;
+                            }
                             Called::Done => {
                                 refresh!();
                                 if c != 0 {
@@ -3358,6 +3951,9 @@ impl Vm {
                             new.tailcalls = me.tailcalls.saturating_add(1);
                             new.boundary = me.boundary;
                             self.frames.push(new);
+                            if self.hooked {
+                                self.fprof_enter(true);
+                            }
                             continue 'frame;
                         }
                         // The client's `OP_TAILCALL` makes the call where the function sits
@@ -3374,6 +3970,9 @@ impl Vm {
                                 // tail calls cannot overflow, a count no traceback reaches.
                                 f.tailcalls = me.tailcalls.saturating_add(1);
                                 f.boundary = me.boundary;
+                                if SLOW && self.hooked {
+                                    self.fprof_enter(true);
+                                }
                                 if !SLOW && self.clear_below != 0 {
                                     return Ok(false);
                                 }
@@ -3703,6 +4302,8 @@ fn symbexec(p: &Proto, lastpc: usize, reg: usize) -> Option<usize> {
             | Op::Mul(a, ..)
             | Op::Div(a, ..)
             | Op::Pow(a, ..)
+            | Op::Mod(a, ..)
+            | Op::Len(a, _)
             | Op::AddK(a, ..)
             | Op::SubK(a, ..)
             | Op::MulK(a, ..)

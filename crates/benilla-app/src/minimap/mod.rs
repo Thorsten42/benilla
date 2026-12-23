@@ -1156,6 +1156,7 @@ mod followed_facing_tests {
                     sequences: Vec::new(),
                     bbox: ([-0.01; 3], [0.01; 3]),
                     cameras: 0,
+                    motion: None,
                 },
             );
         }

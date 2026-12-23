@@ -273,8 +273,20 @@ impl ChatSender<'_, '_> {
         if let Some(tutorials) = self.tutorials.as_deref() {
             tutorials.acknowledge_now(crate::tutorial::id::CHATTING, &self.commands);
         }
+        // The layer's `%f` and raid-marker prefixes, written ahead of the stock pass (ClassicAPI's
+        // `chat/ChatTokens.cpp`).
+        #[cfg(feature = "pfui")]
+        let layer_text = benilla_ui::script::pfui_host::chat_tokens::rewrite(
+            script.lua(),
+            &send.text,
+            self.selection.guid.unwrap_or(0),
+            |guid| self.token_unit_name(guid),
+        );
+        #[cfg(not(feature = "pfui"))]
+        let layer_text: Option<String> = None;
+        let source = layer_text.as_deref().unwrap_or(&send.text);
         let mut text =
-            benilla_ui::script::expand_target_tokens(&send.text, || self.target_name(script));
+            benilla_ui::script::expand_target_tokens(source, || self.target_name(script));
         // A drunk player's text goes through `0x508680` (`0x49f614`-`0x49f656`), for every type
         // past the AFK arm, and the escape scan and the packet take its output (`0x49f65b`).
         let drunk = self
@@ -408,6 +420,31 @@ impl ChatSender<'_, '_> {
     /// the server's update marks again where a second `/afk` clears.
     fn player_flags(&self) -> u32 {
         self.player().map_or(0, |s| s.0.player_flags())
+    }
+
+    /// A unit's name as the token pass finds one, with no stand-in text: the unit the client
+    /// holds by its own name, a guid it does not hold by the player-name cache. The layer's
+    /// `%f` and marker prefixes read it (ClassicAPI's `chat/ChatTokens.cpp`).
+    #[cfg(feature = "pfui")]
+    fn token_unit_name(&self, guid: u64) -> Option<String> {
+        match self
+            .objects
+            .store(guid)
+            .filter(|s| super::super::combat::is_unit(s))
+        {
+            Some(unit) => self
+                .names
+                .resolve_unit(
+                    guid,
+                    Some(unit),
+                    crate::query_cache::Ask::New(&self.commands),
+                )
+                .map(str::to_owned),
+            None => self
+                .names
+                .resolve_player(guid, crate::query_cache::Ask::Read)
+                .map(str::to_owned),
+        }
     }
 
     /// The name `0x5083a0` puts for a token (`0x50844a`-`0x5084bc`): with a selection, a unit the

@@ -106,6 +106,10 @@ pub enum QuadContent {
         /// A `ModelFFX` (`0x46fa00`): the glue screens' scene, which the app's glue booth draws.
         ffx: bool,
     },
+    /// A ClassicAPI `ModelScene`'s paint (`model/Scene.cpp`'s `Paint`), which the app draws from
+    /// [`crate::script::UiScript::model_scenes`].
+    #[cfg(feature = "pfui")]
+    ModelScene { handle: crate::widget::FrameHandle },
     /// A playing `MovieFrame`'s picture, its draw callback's quad (`0x78d1a0`): placed on the
     /// whole window, not the frame's rect, from the movie's [`crate::script::MovieBitmap`]; the
     /// pixels are [`crate::script::UiScript::write_movie_rgba`]'s.
@@ -135,9 +139,11 @@ pub enum QuadContent {
         /// A live unit portrait's unit: the renderer samples the app's bake of it instead of
         /// `path` and `color`.
         portrait_unit: Option<String>,
-        /// Rotation about the centre, radians counterclockwise; always 0, since 1.12 registers
-        /// `SetRotation` on PlayerModel alone (`0x84f1fc`).
-        rotation: f32,
+        /// The texture drawn as other quads than its axis-aligned rect, each with its own
+        /// coordinates and colours; `None` draws the rect. Always `None` in a plain build: 1.12
+        /// moves no texture corner (`SetRotation` is PlayerModel's alone, `0x84f1fc`); the pfUI
+        /// layer's rotations, vertex offsets, lines and nine-slices write it.
+        shape: Option<Vec<ShapePiece>>,
         /// `SetDesaturated`: the texel draws as its luminance, then is tinted by `color`, since
         /// `SetItemButtonDesaturated` passes a dim tint with the flag.
         desaturated: bool,
@@ -194,7 +200,34 @@ pub enum QuadContent {
         /// line's (`0x788ce7`) or a SimpleHTML block's (`0x78b052`); `None` for other text, whose
         /// links are only text.
         link_owner: Option<crate::widget::FrameHandle>,
+        /// The glyphs turned about a point of their box: radians counter-clockwise, then the
+        /// point as fractions across and up the box. Always `None` in a plain build; the pfUI
+        /// layer's `FontString:SetRotation` writes it.
+        rotation: Option<[f32; 3]>,
     },
+}
+
+/// One drawn quad of a [`QuadContent::Texture`] shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapePiece {
+    /// The drawn corners `[TL, TR, BR, BL]`, in the extracted rect's units (y up).
+    pub corners: [[f32; 2]; 4],
+    /// The texture coordinates at those corners, in the same order, the texture's own already
+    /// composed in.
+    pub uv: [[f32; 2]; 4],
+    /// Colours multiplying the texture's tint at those corners (a gradient spread over the
+    /// pieces); `None` is white.
+    pub colors: Option<[[f32; 4]; 4]>,
+}
+
+impl ShapePiece {
+    /// Whether the corners form an upright rect, which the renderer draws as one (so a clip
+    /// still cuts it).
+    #[allow(clippy::float_cmp)]
+    pub fn is_upright(&self) -> bool {
+        let [tl, tr, br, bl] = self.corners;
+        tl[1] == tr[1] && bl[1] == br[1] && tl[0] == bl[0] && tr[0] == br[0]
+    }
 }
 
 /// A `FontString`'s horizontal justification (`justifyH`, `SetJustifyH`); CENTER by default.
@@ -389,6 +422,19 @@ pub struct ExtractedQuad {
     /// The owner's `effective_scale` (`0x76ac90`), already in `rect`; a `Text` quad's font and
     /// shadow offset must be scaled by it too.
     pub scale: f32,
+    /// The fade toward a clipping frame's edges the quad draws under; always `None` in a plain
+    /// build, where no frame fades what it draws.
+    pub fade: Option<AlphaFade>,
+}
+
+/// ClassicAPI's frame alpha gradient over a quad, with the pfUI layer on
+/// (`frame/AlphaGradient.cpp`): the nearest clipping frame's rect and how far its fade runs in
+/// from its left, top, right and bottom edges, in the rect's units (0 for no fade). What draws at
+/// an edge has no alpha, and full alpha that length in; the ramps multiply.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlphaFade {
+    pub rect: crate::layout::Rect,
+    pub lengths: [f32; 4],
 }
 
 /// A two-stop gradient (`SetGradientAlpha`/`SetGradient`, XML `<Gradient>`): the four-colour form
@@ -476,6 +522,12 @@ pub(crate) struct RegionData {
     /// XML `maxLines` (`0x7710b2`-`0x7710cd`, `+0x128`), 0 for none: the ellipsis truncate fits the
     /// text into that many lines, with or without a height (`0x771ec0`).
     pub(crate) max_lines: u32,
+    /// A ClassicAPI client's `SetWordWrap(false)` and XML `wordwrap="false"`
+    /// (`fontstring/WordWrap.cpp`): style bit `0x40`, which the text layer takes as flag `0x2`
+    /// (`0x44d4c0`), and on which the line layout (`0x5cdc20`) and the line count (`0x5c2070`)
+    /// stop after one line ([`Self::line_cap`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) no_word_wrap: bool,
     /// The client's dword at `CSimpleFontString+0x120`: bits 0-2 horizontal, 3-5 vertical, `0x212`
     /// from the constructor. A cleared axis answers `"UNKNOWN"` to the getter and draws centred.
     pub(crate) justify: crate::justify::Justify,
@@ -486,8 +538,18 @@ pub(crate) struct RegionData {
     /// flag scales the drawn rect by the coordinates' spans (`0x770570`, the extract's
     /// `modified_rect`).
     pub(crate) tex_coord_modifies_rect: bool,
-    /// Rotation about the centre, radians counterclockwise; always 0: 1.12 has no Texture setter.
-    pub(crate) rotation: f32,
+    /// ClassicAPI's status bar, with the pfUI layer on: the filled part of the bar as
+    /// `[x0, x1, y0, y1]` fractions from the bottom-left, which cut the bar texture's layout rect
+    /// (`pfui_host::bar_fill`), so a region anchored to it follows the fill's edge and an empty
+    /// bar's texture spans 0. 1.12 cuts only the vertices it draws (`0x7704c0`, `0x770670` copy
+    /// the rect out first) and keeps the rect whole.
+    #[cfg(feature = "pfui")]
+    pub(crate) fill_cut: Option<[f32; 4]>,
+    /// ClassicAPI's drawn-quad state, with the pfUI layer on: a rotation, vertex offsets, a
+    /// line's thickness, nine-slice margins ([`super::pfui_host::shape`]). 1.12 draws a texture
+    /// as its rect and a font string upright.
+    #[cfg(feature = "pfui")]
+    pub(crate) shape: Option<Box<super::pfui_host::shape::RegionShape>>,
     /// The font object this FontString follows (a FontString's `+0xd0`), a live link written only
     /// by [`script::font::link_region`](super::font::link_region): the font's groups land below
     /// and [`script::font::push`](super::font::push) brings each change.
@@ -629,6 +691,16 @@ impl MeasuredText {
 }
 
 impl RegionData {
+    /// The lines the text is cut to, 0 for none: its `maxLines`, or one for a string that does not
+    /// wrap (`pfui_host::text_metrics`).
+    pub(crate) fn line_cap(&self) -> u32 {
+        #[cfg(feature = "pfui")]
+        if self.no_word_wrap {
+            return 1;
+        }
+        self.max_lines
+    }
+
     /// Write the one vertex colour (`0x77f750`), which collapses a gradient's four (`0x77f87f`).
     /// With no colour yet, white at alpha 254 or more stores nothing (`0x77f766`-`0x77f77c`), so
     /// the slot keeps reading opaque white.
@@ -720,7 +792,7 @@ impl RegionData {
         self.font_shadow.map(|s| s.offset[0]).hash(&mut hasher);
         // The flag moves the wrap and `maxLines` the cut text the height is measured from.
         self.non_space_wrap.hash(&mut hasher);
-        self.max_lines.hash(&mut hasher);
+        self.line_cap().hash(&mut hasher);
         scale.to_bits().hash(&mut hasher);
         hasher.finish()
     }

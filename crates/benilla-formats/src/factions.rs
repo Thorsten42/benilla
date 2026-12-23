@@ -325,6 +325,11 @@ impl FactionCatalog {
         self.factions.get(&faction_id).filter(|f| f.rep_index >= 0)
     }
 
+    /// Any `Faction.dbc` row's identity, a header or a faction without a reputation slot too.
+    pub fn faction(&self, faction_id: u32) -> Option<&FactionInfo> {
+        self.factions.get(&faction_id)
+    }
+
     /// The localized name of a `Faction.dbc` id.
     pub fn faction_name(&self, faction_id: u32) -> Option<&str> {
         self.names.get(&faction_id).map(String::as_str)

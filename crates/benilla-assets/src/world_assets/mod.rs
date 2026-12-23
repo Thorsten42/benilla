@@ -158,6 +158,14 @@ fn decode_sprite_as(
             Some(file) => file.read(),
             None => chain.read_file(candidate).ok(),
         };
+        // ClassicAPI serves its built-in textures to every texture load, for a path no file
+        // answers ([`LooseFiles::classicapi_builtin`]); a name written with `/` finds none.
+        #[cfg(feature = "classicapi")]
+        let bytes = bytes.or_else(|| {
+            (open != LooseOpen::Archives)
+                .then(|| loose.classicapi_builtin(candidate))
+                .flatten()
+        });
         match bytes.map(|b| decode_candidate(candidate, &b, on_refusal)) {
             Some(Candidate::Pixels(width, height, rgba)) => return Some((width, height, rgba)),
             Some(Candidate::Next) | None => {}
@@ -235,6 +243,10 @@ impl SpriteProbe {
         let hits: Vec<Option<LooseFile>> = candidates.iter().map(|c| loose.find(c, open)).collect();
         candidates.iter().zip(hits).any(|(candidate, hit)| {
             let opens = hit.is_some() || chain.lock_recover().contains(candidate);
+            // ClassicAPI serves its built-in textures to every texture load, `SetTexture`'s
+            // included, for a path no file answers.
+            #[cfg(feature = "classicapi")]
+            let opens = opens || loose.classicapi_builtin_found(candidate);
             if !opens || !is_tga_name(candidate) {
                 return opens;
             }
@@ -463,6 +475,37 @@ impl LooseFiles {
         }
     }
 
+    /// ClassicAPI's built-in texture at game path `path`, for a path neither the loose files nor
+    /// the archives answer: its DLL embeds a few dozen textures newer clients have and serves each
+    /// at its game path when no file has it (`texture/Builtin.cpp`). Here they sit in the ClassicAPI
+    /// addon's `Textures` folder under the same path (`Textures\Interface\Buttons\…`), where the
+    /// addon's install puts them; an `Interface\AddOns\` path is never redirected.
+    #[cfg(feature = "classicapi")]
+    pub fn classicapi_builtin(&self, path: &str) -> Option<Vec<u8>> {
+        let norm = normalize_path(path);
+        if norm.starts_with(ADDONS_PREFIX) || path.contains('/') {
+            return None;
+        }
+        let root = self.addons.as_deref()?;
+        let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
+        std::fs::read(loose_addon_file(root, &candidate)?).ok()
+    }
+
+    /// Whether ClassicAPI's built-in texture at `path` is there ([`Self::classicapi_builtin`]),
+    /// without reading it.
+    #[cfg(feature = "classicapi")]
+    pub fn classicapi_builtin_found(&self, path: &str) -> bool {
+        let norm = normalize_path(path);
+        if norm.starts_with(ADDONS_PREFIX) || path.contains('/') {
+            return false;
+        }
+        let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
+        self.addons
+            .as_deref()
+            .and_then(|root| loose_addon_file(root, &candidate))
+            .is_some_and(|file| file.is_file())
+    }
+
     /// The loose file that answers an open of `path` with `open`, or `None` for the archives:
     /// the font open's bare name first ([`LooseOpen::BareNameFirst`]), then the whole name, an
     /// `Interface\AddOns\` one in the AddOns folder, which the install's index leaves out. A name
@@ -502,7 +545,12 @@ pub fn read_loose_or_chain(
 ) -> Option<Vec<u8>> {
     match loose.find(path, open) {
         Some(file) => file.read(),
-        None => chain.lock_recover().read(path).ok(),
+        None => {
+            let read = chain.lock_recover().read(path).ok();
+            #[cfg(feature = "classicapi")]
+            let read = read.or_else(|| loose.classicapi_builtin(path));
+            read
+        }
     }
 }
 
@@ -1132,6 +1180,92 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// ClassicAPI's built-in textures (`texture/Builtin.cpp`): a game path is read from the
+    /// ClassicAPI addon's `Textures` folder, its components matched without case; an addon path is
+    /// never redirected, a `/` spelling finds nothing, and with no AddOns folder there is none.
+    #[cfg(feature = "classicapi")]
+    #[test]
+    fn a_classicapi_builtin_texture_is_read_from_its_addons_textures_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "benilla-classicapi-builtin-test-{}",
+            std::process::id()
+        ));
+        let addons = root.join("AddOns");
+        let buttons = addons
+            .join("!!!ClassicAPI")
+            .join("Textures")
+            .join("Interface")
+            .join("Buttons");
+        std::fs::create_dir_all(&buttons).unwrap();
+        std::fs::write(buttons.join("MinimalScrollbarProportional.blp"), b"BLP2").unwrap();
+        let folder = LooseFiles {
+            addons: Some(addons.clone()),
+            install: None,
+        };
+        assert_eq!(
+            folder
+                .classicapi_builtin("INTERFACE\\Buttons\\minimalscrollbarproportional.blp")
+                .as_deref(),
+            Some(&b"BLP2"[..])
+        );
+        assert!(folder
+            .classicapi_builtin("Interface/Buttons/MinimalScrollbarProportional.blp")
+            .is_none());
+        assert!(folder
+            .classicapi_builtin(
+                "Interface\\AddOns\\Textures\\Interface\\Buttons\\MinimalScrollbarProportional.blp"
+            )
+            .is_none());
+        assert!(LooseFiles::default()
+            .classicapi_builtin("Interface\\Buttons\\MinimalScrollbarProportional.blp")
+            .is_none());
+        // `SetTexture`'s probe finds it too, by either spelling of the name's case.
+        assert!(
+            folder.classicapi_builtin_found("Interface\\Buttons\\MinimalScrollbarProportional.blp")
+        );
+        assert!(
+            folder.classicapi_builtin_found("INTERFACE\\BUTTONS\\minimalscrollbarproportional.BLP")
+        );
+        assert!(!folder.classicapi_builtin_found("Interface\\Buttons\\Missing.blp"));
+        assert!(
+            !folder.classicapi_builtin_found("Interface/Buttons/MinimalScrollbarProportional.blp")
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A texture load draws ClassicAPI's built-in texture for a game path no file answers, by
+    /// either extension asked; a `/` spelling and a plain addon path draw nothing.
+    #[cfg(feature = "classicapi")]
+    #[test]
+    fn a_texture_load_draws_a_classicapi_builtin_texture() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = Mutex::new(Chain::open(&data).expect("open the chain"));
+        let addons = Tree::new("builtin-draw");
+        let dir = addons
+            .0
+            .join("!!!ClassicAPI")
+            .join("Textures")
+            .join("Interface")
+            .join("DamageMeter");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("NoSuchClientArt.blp"), tiny_blp(16, 8, 9)).unwrap();
+        let loose = LooseFiles {
+            addons: Some(addons.0.clone()),
+            install: None,
+        };
+        let load = |path: &str| decode_texture(&chain, &loose, path, LooseOpen::Index);
+        for path in [
+            "Interface\\DamageMeter\\NoSuchClientArt",
+            "INTERFACE\\damagemeter\\nosuchclientart.tga",
+        ] {
+            let (w, h, rgba) = load(path).unwrap_or_else(|| panic!("{path} draws"));
+            assert_eq!((w, h, rgba[0]), (16, 8, 9), "{path}");
+            assert!(sprite_found(&chain, &loose, path), "{path}");
+        }
+        assert!(load("Interface/DamageMeter/NoSuchClientArt").is_none());
+        assert!(load("Interface\\DamageMeter\\Missing").is_none());
     }
 
     /// Against the real chain: a client file comes from the archive, an addon's own file from
