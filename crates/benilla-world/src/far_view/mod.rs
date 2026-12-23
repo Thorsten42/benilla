@@ -1,16 +1,18 @@
 //! tortoise: the far view. 1.12 ends the drawn world at `farclip` and shows the coarse `.wdl` hull
 //! past it in the flat fog colour ([`crate::wdl`]). With the `horizonDistance` CVar above 0 that
 //! band is terrain instead, lit, coloured and fogged like the ground it continues, reduced from
-//! the map's own ADT tiles (`benilla_farview`). At 0, the default, none of this runs.
+//! the map's own ADT tiles (`benilla_farview`), and on it stand the map's largest models and
+//! buildings, its landmarks. At 0, the default, none of this runs.
 //!
 //! Deviation (tortoise): the reference has no such view, because its horizon is that hull alone.
 
+mod objects;
 mod stream;
 mod workers;
 
 use bevy::prelude::*;
 
-use benilla_assets::materials::{FarTileMaterial, FarWaterMaterial};
+use benilla_assets::materials::{FarObjectMaterial, FarTileMaterial, FarWaterMaterial};
 use benilla_assets::WdtIndex;
 use benilla_farview::ring::RING_MARGIN;
 
@@ -34,6 +36,7 @@ impl Plugin for FarViewPlugin {
         // the next frame.
         app.add_plugins(MaterialPlugin::<FarTileMaterial>::default())
             .add_plugins(MaterialPlugin::<FarWaterMaterial>::default())
+            .add_plugins(MaterialPlugin::<FarObjectMaterial>::default())
             .init_resource::<Horizon>()
             .add_systems(First, decide_horizon);
         stream::add(app);
