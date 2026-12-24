@@ -255,7 +255,7 @@ fn build_light_data(
     // committed raw. Entries past the count stay stale; the count row guards every reader.
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
     fresh.mist = match mist.air() {
-        Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.y),
+        Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.to_array()),
         _ => [[0.0; 4]; air::ROWS],
     };
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q

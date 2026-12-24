@@ -47,6 +47,8 @@ struct FarVsOut {
     @location(2) @interpolate(flat) sheet: vec4<f32>,
     // The depth coordinate, 0 at the shore to 1.
     @location(3) depth: f32,
+    // How thick the mist's banks are before this corner (`air::banked`).
+    @location(4) bank: vec2<f32>,
 }
 
 struct FarFsOut {
@@ -66,6 +68,7 @@ fn vertex(in: Vertex) -> FarVsOut {
 #ifdef VERTEX_COLORS
     out.sheet = in.color;
 #endif
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -131,6 +134,7 @@ fn fragment(in: FarVsOut) -> FarFsOut {
                 in.world_position.xyz,
                 eye_z,
                 rgb,
+                in.bank,
             );
         } else {
             let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);

@@ -57,6 +57,8 @@ struct FarVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    // How thick the mist's banks are before this corner (`air::banked`).
+    @location(2) bank: vec2<f32>,
 }
 
 struct FarFsOut {
@@ -72,6 +74,7 @@ fn vertex(in: Vertex) -> FarVsOut {
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.uv = in.uv;
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -150,6 +153,7 @@ fn fragment(in: FarVsOut) -> FarFsOut {
                 in.world_position.xyz,
                 eye_z,
                 rgb,
+                in.bank,
             );
         } else {
             let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);

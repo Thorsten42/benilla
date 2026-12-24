@@ -77,6 +77,8 @@ struct LiquidVsOut {
     @location(5) vcolor: vec4<f32>,
     // `MeshTag` bit 30: the room's per-frame interior-fog gate, the reference's `[0xca7f00]`.
     @location(6) @interpolate(flat) room_fog: u32,
+    // tortoise: how thick the mist's banks are before this corner (`air::banked`).
+    @location(7) bank: vec2<f32>,
 }
 
 // Sun sheen (`secondary`): the Blinn highlight `light_spec.rgb · (N·H)^shininess`.
@@ -117,7 +119,7 @@ fn apply_scroll(uv: vec2<f32>) -> vec2<f32> {
 // (`0x6cf054`). Only the WMO geometry pass (`0x6b51d9`/`0x6b51ea`) and the WMO liquid pass
 // (`0x6b6323` to `0x6b6342`) submit block 2, under the room gate `[0xca7f00]`: `w.kind.z` is its
 // static half (`MOGI & 0x48`), `room_fog` the per-frame half.
-fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32) -> vec3<f32> {
+fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32, bank: vec2<f32>) -> vec3<f32> {
     var fog_color = wow_light.fog_color;
     var fog_span = wow_light.fog_params.xy;
     let in_room = w.kind.z > 0.5 && room_fog != 0u;
@@ -131,7 +133,7 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32) -> vec3<f32> {
     let eye_z = -(view.view_from_world * vec4<f32>(world_pos, 1.0)).z;
     if (wow_light.mist.state.x > 0.5 && !in_room) {
         let eye = view.world_position.xyz;
-        return air::seen(wow_light.mist, fog_color.xyz, eye, world_pos, eye_z, rgb);
+        return air::seen(wow_light.mist, fog_color.xyz, eye, world_pos, eye_z, rgb, bank);
     }
     return mix(fog_color.xyz, rgb, air::ramp(fog_span, eye_z));
 }
@@ -155,6 +157,8 @@ fn vertex(in: Vertex) -> LiquidVsOut {
     out.secondary_vtx = sun_sheen(out.world_normal, out.world_position.xyz);
     // ADT surfaces carry no `MeshTag`, so they take the scene fog.
     out.room_fog = mesh_functions::get_tag(in.instance_index) & 0x40000000u;
+    // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
+    out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -213,7 +217,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // Magma/slime: the sheet is the opaque body, unmodulated (the ADT vertex has no colour, the WMO
     // one is `0xffffffff`) and unlit (lighting off on both paths), but fogged.
     if (w.kind.x > 0.5) {
-        return vec4<f32>(apply_fog(detail.rgb, in.world_position.xyz, in.room_fog), 1.0);
+        return vec4<f32>(apply_fog(detail.rgb, in.world_position.xyz, in.room_fog, in.bank), 1.0);
     }
 
     // V, from the authored depth byte CPU-side: clamp(byte/42) on river/lake (LUT `0xc81768`,
@@ -238,7 +242,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // `0x85c2fc`), so the ripple adds to the pool's opacity rather than multiplying it.
         let body = clamp(in.vcolor.rgb + detail.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         return vec4<f32>(
-            apply_fog(body, in.world_position.xyz, in.room_fog),
+            apply_fog(body, in.world_position.xyz, in.room_fog, in.bank),
             clamp(vtx_alpha + detail.a, 0.0, 1.0),
         );
     }
@@ -262,7 +266,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         let rgb_ext = primary_ext + detail.rgb + in.secondary_vtx * detail.a;
         // Alpha is `fragment.color.primary` alone: the bound program bypasses the texture
         // environment, so the interior arm's `+ At` does not apply.
-        return vec4<f32>(apply_fog(rgb_ext, in.world_position.xyz, in.room_fog), vtx_alpha);
+        return vec4<f32>(apply_fog(rgb_ext, in.world_position.xyz, in.room_fog, in.bank), vtx_alpha);
     }
 
     // The ADT arm. `primary`: the lit white vertex.
@@ -286,7 +290,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // `colorTex.a`, over the same V as the colour: deeper water is more opaque.
     let alpha = swatch.w;
 
-    rgb = apply_fog(rgb, in.world_position.xyz, in.room_fog);
+    rgb = apply_fog(rgb, in.world_position.xyz, in.room_fog, in.bank);
 
     // Raw gamma out; alpha blends in gamma space like the reference's bytes.
     return vec4<f32>(rgb, alpha);
