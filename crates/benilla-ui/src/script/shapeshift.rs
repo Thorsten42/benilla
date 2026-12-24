@@ -126,6 +126,19 @@ fn form_spell(lua: &Lua, i: u32) -> Option<u32> {
     }
 }
 
+/// Every button's spell now, in button order: the host's list, else the copy's.
+#[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+pub(crate) fn form_spells(lua: &Lua) -> Vec<u32> {
+    ask(lua, &ShapeshiftList).unwrap_or_else(|| {
+        lua.app_data_ref::<Model>()
+            .expect("model app_data")
+            .shapeshift_forms
+            .iter()
+            .map(|f| f.view.spell_id)
+            .collect()
+    })
+}
+
 /// A cooldown in `GetTime` seconds: `(start, duration, enabled)`.
 type Seconds = (f64, f64, bool);
 

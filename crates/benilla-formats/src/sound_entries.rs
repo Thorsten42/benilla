@@ -99,6 +99,14 @@ impl SoundKitCatalog {
         self.underwater_bed
     }
 
+    /// The ids of the kits whose row loops ([`sound_kit_flags::LOOPING`]).
+    pub fn looping_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.kits
+            .iter()
+            .filter(|(_, kit)| kit.flags & sound_kit_flags::LOOPING != 0)
+            .map(|(id, _)| *id)
+    }
+
     pub fn len(&self) -> usize {
         self.kits.len()
     }

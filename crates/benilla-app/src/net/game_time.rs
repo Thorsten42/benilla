@@ -87,7 +87,7 @@ impl GameTime {
     }
 
     /// The rate in game minutes per real second.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pfui"))]
     pub(crate) fn scale(&self) -> f32 {
         self.scale
     }

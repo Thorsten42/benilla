@@ -24,6 +24,10 @@ use mlua::{Lua, MultiValue, Value};
 use super::binding_abi;
 use super::Model;
 
+#[cfg(feature = "pfui")]
+#[path = "pfui_host/reputation.rs"]
+pub(crate) mod pfui;
+
 /// The synthetic header key for factions the player moved to the inactive bucket.
 const KEY_INACTIVE: i64 = -1;
 
@@ -622,6 +626,50 @@ fn slot_of(lua: &Lua, model: &Model, faction: i64) -> Option<u32> {
         .filter(|&slot| slot < 64)
 }
 
+/// `SetFactionAtWar` asked for the opposite of `faction`'s war (`0x4d6994`-`0x4d69a3`): it refuses
+/// peace below -3000 (`0x4d5fe8`) and a faction with no slot, both silently, before its combat
+/// test; the rest is the call's.
+fn toggle_at_war_of(lua: &Lua, faction: i64) -> mlua::Result<()> {
+    let call = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let entry = read_entry(lua, &model, faction).entry;
+        let at_war = !entry.as_ref().is_some_and(|e| e.at_war);
+        // `GetFactionStanding` (`0x4d6370`), 0 for a faction with no slot.
+        let standing = entry.as_ref().map_or(0, |e| e.standing);
+        let floored = !at_war && standing < -3000;
+        entry
+            .map(|e| e.rep_list_id)
+            .filter(|&slot| slot < 64 && !floored)
+            .map(|rep_list_id| ReputationCall::AtWar {
+                rep_list_id,
+                at_war,
+            })
+    };
+    match call {
+        Some(call) => submit(lua, call),
+        None => Ok(()),
+    }
+}
+
+/// `0x4d60f0` for `faction`: with a slot below 64, the write, the send and the re-sort with its
+/// `UPDATE_FACTION`, all the call's.
+fn set_inactive_of(lua: &Lua, faction: i64, inactive: bool) -> mlua::Result<()> {
+    let slot = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        slot_of(lua, &model, faction)
+    };
+    match slot {
+        Some(rep_list_id) => submit(
+            lua,
+            ReputationCall::Inactive {
+                rep_list_id,
+                inactive,
+            },
+        ),
+        None => Ok(()),
+    }
+}
+
 /// `0x4d6400`: fold or unfold the header of the entry at a 1-based index into the whole list,
 /// found by the entry's key (`0x4d6425`-`0x4d6436`), then the sort; an index past the entries
 /// (`jae` at `0x4d6406`) or a row that is no header (`0x4d6413`) folds or unfolds every header
@@ -814,30 +862,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             // `is-number` else `Usage: FactionToggleAtWar(index)` (`0x84a2b8`, `0x4d6961`).
             let index = binding_abi::index_arg(lua, index, "Usage: FactionToggleAtWar(index)")?;
-            let call = {
+            let faction = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let faction = faction_at(&model, index);
-                (faction != 0)
-                    .then(|| {
-                        let entry = read_entry(lua, &model, faction).entry;
-                        let at_war = !entry.as_ref().is_some_and(|e| e.at_war);
-                        // `GetFactionStanding` (`0x4d6370`), 0 for a faction with no slot.
-                        let standing = entry.as_ref().map_or(0, |e| e.standing);
-                        let floored = !at_war && standing < -3000;
-                        let rep_list_id = entry
-                            .map(|e| e.rep_list_id)
-                            .filter(|&slot| slot < 64 && !floored)?;
-                        Some(ReputationCall::AtWar {
-                            rep_list_id,
-                            at_war,
-                        })
-                    })
-                    .flatten()
+                faction_at(&model, index)
             };
-            match call {
-                Some(call) => submit(lua, call),
-                None => Ok(()),
+            if faction == 0 {
+                return Ok(());
             }
+            toggle_at_war_of(lua, faction)
         })?,
     )?;
 
@@ -874,20 +906,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(move |lua, index: Value| {
                 // `is-number` else the usage (`0x84a2dc` at `0x4d69c1`, `0x84a300` at `0x4d6a11`).
                 let index = binding_abi::index_arg(lua, index, usage)?;
-                let slot = {
+                let faction = {
                     let model = lua.app_data_ref::<Model>().expect("model app_data");
-                    slot_of(lua, &model, faction_at(&model, index))
+                    faction_at(&model, index)
                 };
-                match slot {
-                    Some(rep_list_id) => submit(
-                        lua,
-                        ReputationCall::Inactive {
-                            rep_list_id,
-                            inactive,
-                        },
-                    ),
-                    None => Ok(()),
-                }
+                set_inactive_of(lua, faction, inactive)
             })?,
         )?;
     }

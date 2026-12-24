@@ -30,6 +30,10 @@ use crate::net::{GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 use crate::target::{Factions, RelUnit, Relations, Selection, UnitLookup};
 use benilla_protocol::messages::OwnerFallback;
 
+#[cfg(feature = "pfui")]
+#[path = "../pfui/click_target.rs"]
+mod pfui;
+
 /// `TARGET_FLAG_*` bits of the client's targeting flag word (`0xcecac0`).
 const TF_UNIT: u16 = 0x0002;
 const TF_UNIT_RAID: u16 = 0x0004;
@@ -400,12 +404,44 @@ pub(crate) struct CastTargeting<'w, 's> {
     bar_unit_outdoors: Option<Res<'w, crate::player::BarUnitOutdoors>>,
     /// The item cache the range's ranged-slot scale reads ([`super::with_ranged_slot`]).
     items: Option<Res<'w, crate::items::Items>>,
+    /// The soft-target feed's picks, for ClassicAPI's default spell target.
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 impl CastTargeting<'_, '_> {
     /// This frame's [`CastContext`].
     pub(crate) fn context(&self) -> CastContext<'_> {
         self.context_on(self.selection.target, self.selection.guid)
+    }
+
+    /// The context of a spell press that names no unit (`UseAction`, the spellbook, `CastSpell`,
+    /// `CastSpellByName`): the selection's, or the player's with `on_self`.
+    pub(crate) fn press_context(&self, spell_id: u32, on_self: bool) -> CastContext<'_> {
+        #[cfg(feature = "pfui")]
+        if let Some(ctx) = self.soft_cast_context(spell_id).filter(|_| !on_self) {
+            return ctx;
+        }
+        #[cfg(not(feature = "pfui"))]
+        let _ = spell_id;
+        self.context().self_bound(on_self)
+    }
+
+    /// ClassicAPI's SoftCast (`target/SoftCast.cpp`): the attempt takes the default spell target
+    /// in the selection's place, for its range test and its arm, when the arm binds that unit;
+    /// when it does not, the arm runs as 1.12's does, so the soft friend comes before
+    /// `autoSelfCast` and a spell that takes no unit is not touched.
+    #[cfg(feature = "pfui")]
+    fn soft_cast_context(&self, spell_id: u32) -> Option<CastContext<'_>> {
+        let def = self.spells.as_deref()?.catalog.get(spell_id)?;
+        let word = cast_target_mask(def);
+        if word == 0 {
+            return None;
+        }
+        let unit = self.soft.as_deref()?.cast_unit(def, self.selection.guid)?;
+        let ctx = self.context_at_guid(unit);
+        let is_self = Some(unit) == self.self_guid.0;
+        unit_can_target(Some(def), word, is_self, &ctx.rel).then_some(ctx)
     }
 
     /// The context for an attempt passed a unit's guid (`0x6e4b60`'s last argument, as

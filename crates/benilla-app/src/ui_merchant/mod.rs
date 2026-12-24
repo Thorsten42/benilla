@@ -240,7 +240,9 @@ fn resolve_buyback(
     let template = items.template(entry, 0, ask);
     // The name is the object's full name, `CGItem_C::GetFullName` (`0x4fb42a` → `0x5d8bc0`): the
     // record's with its random-property suffix, none on a wrapped item.
-    let property = obj.map_or(0, |o| crate::ui_items::object_link_numbers(o, template).1);
+    let (enchant, property, suffix_factor) = obj.map_or((0, 0, 0), |o| {
+        crate::ui_items::object_link_numbers(o, template)
+    });
     let name = template.map(|t| rolls.name(&t.name, property));
     let stats = template.map(|t| ItemStatsHead {
         quality: t.quality,
@@ -259,6 +261,9 @@ fn resolve_buyback(
     let texture = icons
         .and_then(|i| i.catalog.get(display_id))
         .and_then(|d| d.icon.clone());
+    let link = template.zip(name.as_deref()).map(|(t, name)| {
+        crate::ui_items::item_link_full(entry, enchant, property, suffix_factor, name, t.quality)
+    });
     MerchantItem {
         name,
         texture,
@@ -267,9 +272,10 @@ fn resolve_buyback(
         num_available: 0,
         item_id: entry,
         stats,
-        // No link: 1.12 has no `GetBuybackItemLink`, and the buyback click is a bare
-        // `BuybackItem(this:GetID())` (`MerchantFrame.lua:358-361`).
-        link: None,
+        // The object's link as `0x52ae00` builds it, for the layer's `GetBuybackItemLink`; 1.12
+        // has no getter for it, and the buyback click is a bare `BuybackItem(this:GetID())`
+        // (`MerchantFrame.lua:358-361`).
+        link,
         // No max stack: `GetMerchantItemMaxStack` indexes the merchant list, and a buyback row
         // is bought whole.
         max_stack: None,

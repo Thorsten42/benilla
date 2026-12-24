@@ -137,7 +137,7 @@ const CREATURE_TYPE_BEAST: u32 = 1;
 /// `GetUnitName` (`0x52fd98`). A charmer's line is pet for a beast, else minion (`0x52fd6b`); a
 /// creator's takes guardian or creation from its spell's first effect (`UNIT_CREATED_BY_SPELL`,
 /// `0x52fdd5`; `0x52fe04`-`0x52fe44`), else the same pet or minion choice.
-fn owner_title(
+pub(crate) fn owner_title(
     store: &ObjectStore,
     creature_type: u32,
     src: &TooltipSources<'_>,

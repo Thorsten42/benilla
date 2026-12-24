@@ -90,6 +90,72 @@ impl<'a> DrawClips<'a> {
 /// ctor's zero rect (`0x7690f6`–`0x769108`). One whose resolve failed after a good one keeps its
 /// last rect in the client, which the layout does not keep for a frame: zero here too.
 pub(super) fn hit_clip(model: &Model, h: FrameHandle) -> Option<Option<Rect>> {
+    let scroll = scroll_hit_clip(model, h)?;
+    #[cfg(feature = "pfui")]
+    return Some(both(scroll, children_clip(model, h)?));
+    #[cfg(not(feature = "pfui"))]
+    Some(scroll)
+}
+
+/// Two clips together: either alone, or their intersection.
+#[cfg(feature = "pfui")]
+pub(super) fn both(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(intersect_rect(a, b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// A ClassicAPI client's clip of frame `h`'s regions and its own draw (`frame/ClipChildren.cpp`):
+/// the hit rect of `h` when it clips, intersected with each clipping ancestor's; `Some(None)`
+/// under none, and `None` (nothing drawn, nothing hit) when one of them has no rect.
+#[cfg(feature = "pfui")]
+pub(super) fn children_clip(model: &Model, h: FrameHandle) -> Option<Option<Rect>> {
+    if model.clipping_frames == 0 {
+        return Some(None);
+    }
+    let mut clip: Option<Rect> = None;
+    let mut cur = Some(h);
+    while let Some(p) = cur {
+        let f = model.arena.frame(p)?;
+        if f.clips_children {
+            let r = hit_rect(model, p, model.frame_rect(p)?);
+            clip = Some(clip.map_or(r, |c| intersect_rect(c, r)));
+        }
+        cur = f.parent;
+    }
+    Some(clip)
+}
+
+/// The fade frame `h`'s draws take (`frame/AlphaGradient.cpp`): the nearest render node at or
+/// above it, a frame that clips its children or a scroll child, and only its own gradient, so a
+/// nested node without one stops an outer fade. Lengths in the root's units.
+#[cfg(feature = "pfui")]
+pub(super) fn children_fade(model: &Model, h: FrameHandle) -> Option<super::types::AlphaFade> {
+    let mut cur = Some(h);
+    while let Some(p) = cur {
+        let f = model.arena.frame(p)?;
+        let scroll_child = f.scroll_member
+            && f.parent
+                .and_then(|q| model.arena.frame(q))
+                .is_some_and(|pf| !pf.scroll_member);
+        if f.clips_children || scroll_child {
+            let lengths = f.alpha_fade?;
+            let rect = model.frame_rect(p)?;
+            let scale = f.effective_scale;
+            return Some(super::types::AlphaFade {
+                rect,
+                lengths: lengths.map(|l| l * scale),
+            });
+        }
+        cur = f.parent;
+    }
+    None
+}
+
+/// [`hit_clip`]'s ScrollFrame part, 1.12's.
+fn scroll_hit_clip(model: &Model, h: FrameHandle) -> Option<Option<Rect>> {
     let f = model.arena.frame(h)?;
     if !f.scroll_member {
         return Some(None);

@@ -1,4 +1,4 @@
-use mlua::{ObjectLike, Table};
+use mlua::Table;
 
 use crate::framexml::{self, Element};
 use crate::script::binding_abi::{s_str_to_float, s_str_to_int};
@@ -46,6 +46,11 @@ impl Loader<'_> {
         } else if is("ColorSelect") {
             self.colorselect_level(level, wrapper, self_name, dbg);
         }
+        // A ClassicAPI cooldown is a plain frame by its kind.
+        #[cfg(feature = "pfui")]
+        if is("Frame") {
+            crate::script::pfui_host::cooldown::load_xml(self.lua(), wrapper, level);
+        }
     }
 
     /// `<ScrollFrame>`'s part (`LoadXML 0x786bc0`): the level's first `<ScrollChild>` alone
@@ -68,7 +73,7 @@ impl Loader<'_> {
         let Some(child_wrapper) = self.materialize(child, Some(wrapper), self_name) else {
             return; // materialize already reported why
         };
-        if let Err(e) = wrapper.call_method::<()>("SetScrollChild", child_wrapper) {
+        if let Err(e) = self.method::<()>(wrapper, "SetScrollChild", child_wrapper) {
             self.report.fault(format!("{dbg}: <ScrollChild>: {e}"));
         }
     }
@@ -306,7 +311,8 @@ impl Loader<'_> {
         // level's label never survives an instance's element. A named one is created as a named
         // region, not aliased after `SetText`, so its `GetName()` answers.
         let bt_name = bt.name().map(|raw| framexml::resolve_name(raw, self_name));
-        match wrapper.call_method::<Table>(
+        match self.method::<Table>(
+            wrapper,
             "CreateFontString",
             (bt_name.clone(), Option::<String>::None),
         ) {
@@ -317,7 +323,7 @@ impl Loader<'_> {
                 .push(format!("{dbg}: ButtonText CreateFontString: {e}")),
         }
         self.call(wrapper, "SetText", label, dbg);
-        let Ok(region) = wrapper.call_method::<Table>("GetFontString", ()) else {
+        let Ok(region) = self.method::<Table>(wrapper, "GetFontString", ()) else {
             return;
         };
         // Clear, lay out, then the implicit step, as both reference legs do (`0x6f27f5`,
@@ -325,9 +331,23 @@ impl Loader<'_> {
         // `<NormalText>` the justify is the Normal font's, so the implicit anchor reads the ctor's
         // CENTER (`0x212`); the justify still reaches the paint (`0x784111`).
         self.call_region(&region, "ClearAllPoints", (), dbg);
+        #[cfg(feature = "pfui")]
+        {
+            crate::script::pfui_host::source_location::region_node(
+                self.lua,
+                &region,
+                bt,
+                &self.status_path(&self.path),
+            );
+            self.extended_region(&label_levels, &region, dbg);
+        }
         for level in &label_levels {
             self.load_fontstring_level(level, &region, self_name, font_attrs, false, dbg);
+            #[cfg(feature = "pfui")]
+            self.extended_region_node(level, &region, dbg);
         }
+        #[cfg(feature = "pfui")]
+        self.extended_region_loaded(&label_levels, &region, dbg);
         if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, &region) {
             self.report.fault(format!("{dbg}: implicit anchor: {e}"));
         }
@@ -378,8 +398,8 @@ impl Loader<'_> {
     /// A frame's `font=` that names no font: `%s %s: Couldn't find font object named %s`
     /// (`0x879bc8`) with the frame's type (vtable slot 7), its name or `<unnamed>`, and the value.
     fn report_font_miss(&mut self, el: &Element, wrapper: &Table, font: &str) {
-        let kind: String = wrapper
-            .call_method("GetObjectType", ())
+        let kind: String = self
+            .method(wrapper, "GetObjectType", ())
             .unwrap_or_else(|_| el.tag.clone());
         let name = self.object_name(wrapper);
         self.status_warning(format!(
@@ -660,8 +680,8 @@ impl Loader<'_> {
         // fails outright.
         if let Some(file) = level.attr("file").filter(|f| !f.is_empty()) {
             self.call(wrapper, "SetModel", file.to_string(), dbg);
-            let held = wrapper
-                .call_method::<Option<String>>("GetModel", ())
+            let held = self
+                .method::<Option<String>>(wrapper, "GetModel", ())
                 .ok()
                 .flatten()
                 .is_some_and(|m| !m.is_empty());

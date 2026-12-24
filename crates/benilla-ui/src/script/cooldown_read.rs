@@ -29,6 +29,16 @@ pub enum CooldownQuery {
 /// `(start_ms on the GetTime clock, duration_ms, enabled)`, the shape the snapshots push.
 pub type CooldownTriple = (i64, u32, bool);
 
+/// ClassicAPI's `isOnGCD` (`ReportsGlobalCooldown`): whether the cooldown `0x6e2ea0` reports for
+/// the spell is a live global leg's own start and length, on the player's list, or the pet's when
+/// `.1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlobalCooldownQuery(pub u32, pub bool);
+
+impl crate::script::live::LiveQuery for GlobalCooldownQuery {
+    type Answer = bool;
+}
+
 /// The query's own answer, `None` for its empty one: a cold spell's, or an item copy's that skips
 /// the query.
 impl crate::script::live::LiveQuery for CooldownQuery {

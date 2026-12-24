@@ -183,13 +183,14 @@ pub(super) fn message_text(lua: &mlua::Lua, v: &mlua::Value) -> Option<String> {
 /// reads the switch as it stands.
 pub(super) fn shown_text<'a>(
     european_numbers: bool,
+    plurals: Option<usize>,
     kind: &KindState,
     text: &'a str,
 ) -> std::borrow::Cow<'a, str> {
     if !matches!(kind, KindState::ScrollingMessage(_)) {
         return std::borrow::Cow::Borrowed(text);
     }
-    let text = crate::strings::expand_grammar_escapes(text);
+    let text = crate::strings::expand_grammar(text, plurals);
     if european_numbers {
         std::borrow::Cow::Owned(crate::strings::swap_number_separators(&text))
     } else {
@@ -511,6 +512,7 @@ impl UiScript {
         let model = &mut *model;
         let mut out = Vec::new();
         let european = model.european_numbers;
+        let plurals = model.plural_locale();
         let frames: Vec<(FrameHandle, Rect)> = model
             .frame_rects
             .iter()
@@ -563,7 +565,7 @@ impl UiScript {
             for (index, line) in lines.iter().enumerate() {
                 model.msg_lines_hashed += 1;
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                let text = shown_text(european, &frame.kind_state, &line.text);
+                let text = shown_text(european, plurals, &frame.kind_state, &line.text);
                 text.hash(&mut hasher);
                 font.path.hash(&mut hasher);
                 font.height.map(f32::to_bits).hash(&mut hasher);
@@ -670,6 +672,11 @@ impl UiScript {
                 KindState::ScrollingMessage(smf) => (
                     &smf.lines,
                     smf.lines.len().saturating_sub(1 + smf.scroll_offset()),
+                    // A ClassicAPI client's TOP insert mode hangs the lines from the top, the
+                    // first line's top on the frame's less the top inset, each next one under it.
+                    #[cfg(feature = "pfui")]
+                    smf.insert_top,
+                    #[cfg(not(feature = "pfui"))]
                     false,
                 ),
                 KindState::Message(mf) => (
@@ -733,8 +740,13 @@ impl UiScript {
                 clip: line_clip,
                 content: QuadContent::Text {
                     text: Some(
-                        shown_text(model.european_numbers, &frame.kind_state, &line.text)
-                            .into_owned(),
+                        shown_text(
+                            model.european_numbers,
+                            model.plural_locale(),
+                            &frame.kind_state,
+                            &line.text,
+                        )
+                        .into_owned(),
                     ),
                     color: Some([
                         f32::from(line.color[0]) / 255.0,
@@ -763,8 +775,10 @@ impl UiScript {
                     max_lines: 0,
                     // Only the scrolling class gives its lines link buttons (`0x788ce7`).
                     link_owner: reverse.then_some(fh),
+                    rotation: None,
                 },
                 scale: paint.scale,
+                fade: None,
             });
         }
         if reverse {
