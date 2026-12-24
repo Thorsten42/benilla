@@ -126,8 +126,9 @@ pub struct UnitState {
     /// `ChrClasses.dbc` field 2 for a player's class, 0-based (Strength 0, Agility 1), which
     /// `GetDamageBonusStat` (`0x48b520`) reads for the active player; `None` with no class row.
     pub damage_bonus_stat: Option<u32>,
-    /// `UnitSex`'s scale, 2 male and 3 female, from `UNIT_FIELD_BYTES_0` byte 2 (0 male, 1
-    /// female). The unfilled 0 answers 2, the reference's unresolved answer (`0x517f9f`).
+    /// `UnitSex`'s scale, 2 male, 3 female and 1 neither, from `UNIT_FIELD_BYTES_0` byte 2 (0 male,
+    /// 1 female, 2 neither). The unfilled 0 answers 2, the reference's unresolved answer
+    /// (`0x517f9f`).
     pub sex: u8,
     /// `UnitIsPlayer`: a player character by guid, whose tooltip level line shows race and class.
     pub is_player: bool,
