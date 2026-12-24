@@ -451,7 +451,7 @@ pub use quest_log::{
 };
 pub(crate) use region::{
     apply_texture_name, apply_wrap_attrs, implicit_creation_anchor_lua, install_loaded_texture,
-    load_blend_mode, load_texture_file, load_texture_name, load_xml_font_file,
+    load_blend_mode, load_texture_file, load_texture_name, load_xml_font_file, region_parent_name,
     texture_name_verdict, FileLoad,
 };
 pub use reputation::{
