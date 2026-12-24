@@ -109,6 +109,19 @@ fn push_at(at: crate::lanes::Stamp, log: &ChatLog, line: PendingCombat) {
 /// as "destroyed", `0x62c320`'s byte table: totems, summoned objects, guardians.
 const DESTROYED_EFFECTS: [u32; 10] = [50, 74, 87, 88, 89, 90, 104, 105, 106, 107];
 
+/// Whether the spell that created the unit summons it, by its first effect (`0x62c320`): such a
+/// unit is destroyed, a living one dies.
+pub(crate) fn is_summoned(
+    fields: &benilla_protocol::ObjectFields,
+    spells: Option<&crate::ui_action::Spells>,
+) -> bool {
+    fields
+        .unit_created_by_spell()
+        .filter(|&id| id != 0)
+        .and_then(|id| spells?.catalog.get(id))
+        .is_some_and(|d| DESTROYED_EFFECTS.contains(&d.effects[0]))
+}
+
 /// Bit 3 of a unit's `+0xc58`: an XP award named it (`0x60a0e6`, from `0x637f1d`). Only the unit's
 /// constructor clears the word (`0x5fae7a`), so the mark lives as long as the unit does,
 /// released and brought back included. The death line stands down for a marked unit
@@ -144,14 +157,7 @@ fn word_death(
     };
     let guid = e.guid;
     let class = ctx.classify(guid, &stores);
-    // A summoned thing is destroyed, a living one dies, by its creating spell's first effect.
-    let destroyed = store
-        .0
-        .unit_created_by_spell()
-        .filter(|&id| id != 0)
-        .and_then(|id| ctx.spells.as_ref()?.catalog.get(id))
-        .is_some_and(|d| DESTROYED_EFFECTS.contains(&d.effects[0]));
-    let family = match (class, destroyed) {
+    let family = match (class, is_summoned(&store.0, ctx.spells.as_deref())) {
         (UnitClass::Me, _) => super::UNITDIES,
         (_, true) => super::UNITDESTROYEDOTHER,
         (_, false) => super::UNITDIES,

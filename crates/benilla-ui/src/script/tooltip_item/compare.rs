@@ -23,7 +23,7 @@ fn offset_left(lua: &Lua, offset: Option<&Value>) -> Option<i32> {
 /// until `left` matches have passed; then run `SetInventoryItem` there with the header latch armed,
 /// as `0x536080` calls `0x52b650` with p4 = 0, p5 = 1. The number 1, or nil on a miss, which leaves
 /// the tooltip untouched.
-fn compare_against_worn(
+pub(super) fn compare_against_worn(
     lua: &Lua,
     this: &Table,
     h: crate::widget::FrameHandle,
@@ -57,6 +57,17 @@ fn compare_against_worn(
     let Some(slot) = found else {
         return Ok(Value::Nil);
     };
+    show_worn(lua, this, h, slot)
+}
+
+/// The worn item in `slot` under the "Currently Equipped" header, through `SetInventoryItem` with
+/// the header latch armed; the number 1.
+pub(super) fn show_worn(
+    lua: &Lua,
+    this: &Table,
+    h: crate::widget::FrameHandle,
+    slot: usize,
+) -> mlua::Result<Value> {
     {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         if let Ok(t) = crate::script::tooltip::tip_mut(&mut model, h) {
@@ -70,7 +81,7 @@ fn compare_against_worn(
 
 /// A compare's offered template; a miss asks with the tooltip as the answer's cookie (`0x5361ee`),
 /// so the answer rebuilds whatever item the tooltip keeps then.
-fn offered_view(
+pub(super) fn offered_view(
     lua: &Lua,
     h: crate::widget::FrameHandle,
     item_id: u32,
@@ -91,7 +102,7 @@ fn offered_view(
 
 /// An InventoryType's compare candidate slots, as `GetInventorySlotInfo` ids: the reference's
 /// mask table `0x809200[InventoryType]`.
-fn equip_slots_for(inventory_type: u32) -> &'static [u32] {
+pub(super) fn equip_slots_for(inventory_type: u32) -> &'static [u32] {
     match inventory_type {
         1 => &[1],             // head
         2 => &[2],             // neck

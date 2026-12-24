@@ -33,6 +33,15 @@ impl super::live::LiveQuery for AuctionCanQuery {
     type Answer = bool;
 }
 
+/// Whether an auctioneer session is open (`[0xb72600]` set), which the layer's
+/// `CanCancelAuction` tests first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuctioneerQuery;
+
+impl super::live::LiveQuery for AuctioneerQuery {
+    type Answer = bool;
+}
+
 /// The deposit rate of the house the session holds (`[0xb72600]`), its `AuctionHouse.dbc` row read
 /// at the call (`0x4ce179`-`0x4ce18e`), 0 with no row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +49,12 @@ pub struct AuctionDepositRate;
 
 impl super::live::LiveQuery for AuctionDepositRate {
     type Answer = u32;
+}
+
+/// The owner list's row at the 1-based `index`, as the layer's `CanCancelAuction` reads it.
+#[cfg(feature = "pfui")]
+pub(crate) fn owner_row(lua: &Lua, index: usize) -> Option<AuctionItemRow> {
+    live_row_at(lua, super::auction::OWNER, index)
 }
 
 /// The VM's row at the 1-based `index` of `list`, and the page it came from.

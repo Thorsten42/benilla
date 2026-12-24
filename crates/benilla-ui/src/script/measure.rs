@@ -39,6 +39,16 @@ pub trait TextMeasure {
         let _ = (req, max_pieces);
         None
     }
+
+    /// ClassicAPI's wrapped lines (`fontstring/Metrics.cpp`): `req`'s rows laid out in its wrap
+    /// width (its lines with none), cut at its line cap, and the widest row measured without the
+    /// whitespace a wrap consumed, in frame-local units. `None`, the default, has no layout to
+    /// give.
+    #[cfg(feature = "pfui")]
+    fn wrapped_rows(&mut self, req: &MeasureRequest) -> Option<(usize, f32)> {
+        let _ = req;
+        None
+    }
 }
 
 /// The installed [`TextMeasure`], shared by a state and its forks ([`super::UiScript::fork`]): a
@@ -60,6 +70,11 @@ impl TextMeasure for SharedMeasurer {
 
     fn piece_width(&mut self, req: &MeasureRequest, max_pieces: usize) -> Option<f32> {
         self.0.borrow_mut().piece_width(req, max_pieces)
+    }
+
+    #[cfg(feature = "pfui")]
+    fn wrapped_rows(&mut self, req: &MeasureRequest) -> Option<(usize, f32)> {
+        self.0.borrow_mut().wrapped_rows(req)
     }
 }
 

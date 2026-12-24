@@ -43,6 +43,8 @@ pub(super) fn wound(log: &ChatLog, guid: u64, amount: u32, flags: u32, school: u
         flags: wound_descriptor(amount, flags),
         amount,
         school,
+        #[cfg(feature = "nampower")]
+        hit_info: flags,
     });
 }
 
@@ -54,6 +56,8 @@ pub(super) fn heal(log: &ChatLog, guid: u64, amount: u32, crit: bool) {
         flags: wound_descriptor(amount, if crit { 0x80 } else { 0 }),
         amount,
         school: 0,
+        #[cfg(feature = "nampower")]
+        hit_info: if crit { 0x80 } else { 0 },
     });
 }
 
@@ -92,6 +96,8 @@ pub(crate) fn swing(
         flags: wound_descriptor(damage, hit_info),
         amount: damage,
         school,
+        #[cfg(feature = "nampower")]
+        hit_info,
     });
 }
 
@@ -123,6 +129,8 @@ pub(super) fn miss(log: &ChatLog, guid: u64, code: u8) {
             flags: "",
             amount: 0,
             school: 0,
+            #[cfg(feature = "nampower")]
+            hit_info: 0,
         });
     }
 }

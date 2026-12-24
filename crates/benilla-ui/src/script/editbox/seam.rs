@@ -141,7 +141,7 @@ impl UiScript {
         let Ok(h) = crate::script::object::frame_handle_of(lua, &t) else {
             return false;
         };
-        super::with_eb(lua, h, |eb| eb.add_history_line(line)).is_some()
+        super::add_history_line(lua, h, line).is_some()
     }
 }
 

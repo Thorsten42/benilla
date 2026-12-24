@@ -65,6 +65,7 @@ fn open_world_assets(mut commands: Commands, device: Res<RenderDevice>) {
         .unwrap_or(1);
     commands.insert_resource(RenderConfig { unload_budget });
 
+    benilla_assets::set_largest_texture_side(device.limits().max_texture_dimension_2d);
     match open_chain(&data) {
         Ok(chain) => commands.insert_resource(WorldAssets::open(chain, light_buf)),
         Err(e) => error!("failed to open client data: {e:#}"),

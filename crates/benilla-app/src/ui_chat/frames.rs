@@ -74,6 +74,13 @@ pub(crate) fn route(
     if kind == ChatEventKind::Whisper {
         script.queue_tutorial_trigger(crate::tutorial::id::REPLYING_TO_TELLS);
     }
+    // ClassicAPI's sender for the line's arg12 and `GetCurrentChatGUID`, for this fire alone
+    // (`Chat::EventArgs::SenderScope`).
+    #[cfg(feature = "pfui")]
+    let _sender = benilla_ui::script::pfui_host::chat_event::SenderScope::new(
+        script.lua(),
+        event.sender_guid,
+    );
     script.fire_event(event_name(kind), event.script_args());
 }
 

@@ -22,8 +22,8 @@ impl Loader<'_> {
             // A tag the frame's type has no slot for reports `Frame %s: Unknown script
             // element %s` (`0x878778`, `0x769f44`) and enables nothing; the name is looked up
             // first (`0x7025d5`) and the body compiled after (`0x70263a`).
-            let known = wrapper
-                .call_method::<mlua::Value>("HasScript", name.clone())
+            let known = self
+                .method::<mlua::Value>(wrapper, "HasScript", name.clone())
                 .is_ok_and(|v| !v.is_nil());
             if !known {
                 self.status_warning(format!("Frame {owner}: Unknown script element {name}"));
@@ -38,7 +38,23 @@ impl Loader<'_> {
             } else {
                 self.compile_handler(handler, &name, &owner, dbg)
             };
-            if let Err(e) = wrapper.call_method::<()>("SetScript", (name.clone(), func.clone())) {
+            // ClassicAPI's `method=` and `function=`, and `inherit=` over the levels before.
+            #[cfg(feature = "pfui")]
+            let func = match crate::script::pfui_host::xml::handler(
+                self.lua,
+                scripts,
+                handler,
+                wrapper,
+                func,
+                self.defining,
+            ) {
+                Ok(func) => func,
+                Err(e) => {
+                    self.report.fault(format!("{dbg}: <{name}>: {e}"));
+                    continue;
+                }
+            };
+            if let Err(e) = self.method::<()>(wrapper, "SetScript", (name.clone(), func.clone())) {
                 self.report
                     .fault(format!("{dbg}: SetScript(\"{name}\"): {e}"));
                 continue;
@@ -69,6 +85,16 @@ impl Loader<'_> {
                 // A cleared `OnLoad` also unsets a template's, or the caller would fire it.
                 *onload = func;
             }
+            // A ClassicAPI frame type's handler leaves the slot for the frame's own.
+            #[cfg(feature = "pfui")]
+            if self.defining {
+                let order = handler.attr("intrinsicOrder");
+                if let Err(e) = crate::script::pfui_host::script_bindings::capture(
+                    self.lua, wrapper, &name, order,
+                ) {
+                    self.report.fault(format!("{dbg}: <{name}>: {e}"));
+                }
+            }
         }
     }
 
@@ -91,12 +117,22 @@ impl Loader<'_> {
         if body.is_empty() {
             return None;
         }
-        let compiled = self
-            .lua()
-            .load(body)
-            .set_name(format!("{owner}:{name}"))
-            .set_mode(mlua::ChunkMode::Text)
-            .into_function();
+        let engines = || {
+            self.lua()
+                .load(body)
+                .set_name(format!("{owner}:{name}"))
+                .set_mode(mlua::ChunkMode::Text)
+                .into_function()
+        };
+        // pfUI carry: a ClassicAPI client's body may name its arguments.
+        #[cfg(feature = "pfui")]
+        let compiled = if crate::script::pfui_host::installed(self.lua()).unwrap_or(false) {
+            crate::script::pfui_host::handler_names::compile(self.lua(), handler, owner)
+        } else {
+            engines()
+        };
+        #[cfg(not(feature = "pfui"))]
+        let compiled = engines();
         let f = match compiled {
             Ok(f) => f,
             Err(_) => match crate::script::object::broken_handler(self.lua()) {
@@ -120,6 +156,21 @@ impl Loader<'_> {
         }
     }
 
+    /// Call a method of `object`. A ClassicAPI mixin has put its functions on the object by now,
+    /// and that client's loader calls the engine's.
+    pub(super) fn method<R: mlua::FromLuaMulti>(
+        &self,
+        object: &Table,
+        name: &str,
+        args: impl mlua::IntoLuaMulti,
+    ) -> mlua::Result<R> {
+        #[cfg(feature = "pfui")]
+        if crate::script::pfui_host::xml::active(self.lua) {
+            return crate::script::pfui_host::own_methods::call(self.lua, object, name, args);
+        }
+        object.call_method(name, args)
+    }
+
     /// Call a frame-wrapper method, recording (not propagating) any error.
     pub(super) fn call(
         &mut self,
@@ -128,7 +179,7 @@ impl Loader<'_> {
         args: impl mlua::IntoLuaMulti,
         dbg: &str,
     ) {
-        if let Err(e) = wrapper.call_method::<()>(method, args) {
+        if let Err(e) = self.method::<()>(wrapper, method, args) {
             self.report.fault(format!("{dbg}: {method}: {e}"));
         }
     }
@@ -176,7 +227,7 @@ impl Loader<'_> {
         args: impl mlua::IntoLuaMulti,
         dbg: &str,
     ) {
-        if let Err(e) = region.call_method::<()>(method, args) {
+        if let Err(e) = self.method::<()>(region, method, args) {
             self.report.fault(format!("{dbg}: region {method}: {e}"));
         }
     }

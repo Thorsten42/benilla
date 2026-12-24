@@ -984,6 +984,14 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // "0" is the first character. It mirrors
     // [`crate::glue_session::roster::Roster::pending_index`].
     same(crate::glue_session::roster::CVAR_LAST_CHARACTER, "0"),
+    // ClassicAPI's `lastCharacterGuid` (`charlist/Order.cpp`, "Last character selected's guid"),
+    // registered on the glue pass beside the index.
+    #[cfg(feature = "pfui")]
+    ours(
+        crate::pfui::character_order::LAST_GUID_CVAR,
+        "",
+        "ClassicAPI's: the last character's GUID, so the remembered character survives a reorder",
+    ),
     // The four user agreements the login screen walks (`0x402db6`, `0x402dd9`, `0x402dfc`,
     // `0x402e1f`; "0" `0x82e570`, category 4): "Status of the TOS" (`0x82e8e4`), "... the EULA"
     // (`0x82e8c8`), "... the Scanning notice" (`0x82e89c`) and "... the Contest notice"

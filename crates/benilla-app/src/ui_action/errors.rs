@@ -647,12 +647,16 @@ const ATTACK_FLAG_REFUSALS: [(u32, &str); 4] = [
 /// Phase A of the attack-start validator `0x612df0`, the actor's own eligibility: the first
 /// failing gate raises its `ERR_ATTACK_*` line and returns `true`, and no packet is sent. The
 /// actor is the player for Attack (`0x6131aa`) and the pet for the pet bar (`0x4bd40d`).
+/// `dismount_ok` passes the mount rung, as ClassicAPI's `autoDismount` does for the player
+/// (`spell/AutoPrepare.cpp`, `MountDisplayForAction`); the start then dismounts in reach
+/// ([`crate::creature_anim::AttackSeam::prepares_attack`]). Never for the pet.
 pub(crate) fn attack_actor_refusal(
     actor: Option<&ObjectStore>,
     self_guid: Option<u64>,
+    dismount_ok: bool,
     errors: &UiErrorKeys,
 ) -> bool {
-    let Some(key) = attack_actor_blocked(actor, self_guid) else {
+    let Some(key) = attack_actor_blocked(actor, self_guid, dismount_ok) else {
         return false;
     };
     debug!("attack refused locally by the actor's own state — {key}");
@@ -666,6 +670,7 @@ pub(crate) fn attack_actor_refusal(
 fn attack_actor_blocked(
     actor: Option<&ObjectStore>,
     self_guid: Option<u64>,
+    dismount_ok: bool,
 ) -> Option<&'static str> {
     // An unresolved actor skips the chain, as in the reference (`0x4bd403`), though the pet bar's
     // own gate (`0x4bd1f2`) never lets an unresolved pet reach it.
@@ -684,7 +689,7 @@ fn attack_actor_blocked(
         .find(|(bit, _)| fields.unit_flags() & bit != 0)
     {
         key
-    } else if fields.unit_mount_display_id() > 0 {
+    } else if fields.unit_mount_display_id() > 0 && !dismount_ok {
         "ERR_ATTACK_MOUNTED"
     } else {
         return None;
@@ -997,9 +1002,22 @@ mod attack_actor_tests {
         ObjectStore(ObjectFields::from_pairs(&all))
     }
 
+    /// ClassicAPI's `autoDismount` passes the player's mount rung (`MountDisplayForAction`);
+    /// every rung before it still refuses.
+    #[test]
+    fn the_mount_rung_passes_when_the_start_may_dismount() {
+        let errors = UiErrorKeys::default();
+        let mounted = actor(&[(MOUNT, 2402)]);
+        assert!(attack_actor_refusal(Some(&mounted), None, false, &errors));
+        let errors = UiErrorKeys::default();
+        assert!(!attack_actor_refusal(Some(&mounted), None, true, &errors));
+        let dead = actor(&[(MOUNT, 2402), (HEALTH, 0)]);
+        assert!(attack_actor_refusal(Some(&dead), None, true, &errors));
+    }
+
     fn refusal(store: Option<&ObjectStore>, self_guid: Option<u64>) -> Option<&'static str> {
         let errors = UiErrorKeys::default();
-        let refused = attack_actor_refusal(store, self_guid, &errors);
+        let refused = attack_actor_refusal(store, self_guid, false, &errors);
         assert_eq!(
             refused,
             !errors.is_empty(),

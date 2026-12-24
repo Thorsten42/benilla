@@ -33,6 +33,10 @@ pub(crate) struct PetPress<'w, 's> {
     ui_errors: Res<'w, crate::ui_action::UiErrorKeys>,
     pick: crate::target::AttackPick<'w, 's>,
     seam: crate::creature_anim::AttackSeam<'w, 's>,
+    /// The soft-target feed's picks: under the pfUI extension a press with no unit given takes
+    /// `AnyTarget` where 1.12 takes the selection (ClassicAPI's `target/AnyTargetFallback.cpp`).
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 /// A press that passed everything ahead of its packet.
@@ -50,6 +54,11 @@ impl PetSend {
     /// packet.
     pub(crate) fn signals(&self) -> bool {
         self.signals
+    }
+
+    #[cfg(feature = "nampower")]
+    pub(crate) fn word(&self) -> u32 {
+        self.packed
     }
 }
 
@@ -149,7 +158,12 @@ impl PetPress<'_, '_> {
         press: crate::spell::UnitPress,
     ) -> Option<crate::target::Owed> {
         let actor = self.pet.store(press.caster);
-        if crate::ui_action::attack_actor_refusal(actor, self.pet.self_guid.0, &self.ui_errors) {
+        if crate::ui_action::attack_actor_refusal(
+            actor,
+            self.pet.self_guid.0,
+            false,
+            &self.ui_errors,
+        ) {
             return None;
         }
         Some(
@@ -182,7 +196,12 @@ impl PetPress<'_, '_> {
     /// which jumps past the send (`0x4bd414`).
     pub(crate) fn pick_attack(&mut self, attack: &PetAttack) -> Option<crate::target::Owed> {
         let actor = self.pet.store(attack.pet_guid);
-        if crate::ui_action::attack_actor_refusal(actor, self.pet.self_guid.0, &self.ui_errors) {
+        if crate::ui_action::attack_actor_refusal(
+            actor,
+            self.pet.self_guid.0,
+            false,
+            &self.ui_errors,
+        ) {
             debug!(
                 "ui_pet: slot {} refused by the attack validator — no packet",
                 attack.slot
@@ -234,6 +253,16 @@ impl PetPress<'_, '_> {
         Some((send, possessing))
     }
 
+    /// A reaction's order kept for the next greater demon, after its send.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn keep_reaction(&self, script: &mut benilla_ui::script::UiScript, word: u32) {
+        if let Some(slot) = crate::pfui::nampower_pet::reaction_slot(word) {
+            let pet = self.pet.store(self.bar.spells.pet_guid);
+            let display = pet.and_then(|pet| pet.0.unit_displayid());
+            crate::pfui::nampower_pet::save(script, display, slot, word);
+        }
+    }
+
     /// The second half of a press: its `CMSG_PET_ACTION`.
     pub(crate) fn finish_press(&mut self, send: PetSend) {
         let _ = self.commands.0.send(ClientCommand::PetAction {
@@ -248,7 +277,10 @@ impl PetPress<'_, '_> {
     /// (`0x4b34af`), so a missing player leaves it.
     pub(crate) fn spell_target(&self, on_self: bool) -> u64 {
         let caster = if on_self { self.pet.self_guid.0 } else { None };
-        caster.or(self.selection.guid).unwrap_or(0)
+        let aimed = caster.or(self.selection.guid);
+        #[cfg(feature = "pfui")]
+        let aimed = aimed.or_else(|| self.soft.as_deref()?.any_target(None));
+        aimed.unwrap_or(0)
     }
 
     /// `PetAttack` and the other one-shot orders, as their slot's packed word. A slot press and
@@ -276,6 +308,8 @@ impl PetPress<'_, '_> {
         entry: PetActionEntry,
         passed: Option<u64>,
     ) -> Option<PetStep> {
+        #[cfg(feature = "pfui")]
+        let passed = passed.or_else(|| self.soft.as_deref()?.any_target(self.selection.guid));
         let Self {
             bar,
             selection,

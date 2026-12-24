@@ -118,6 +118,8 @@ impl super::live::LiveQuery for InspectHonorNow {
 pub enum PvpCall {
     /// `TogglePVP()` (`0x48d700`): the empty `CMSG_TOGGLE_PVP` (`0x48d736`), one per call.
     Toggle,
+    /// ClassicAPI's `SetPVP(state)` (`pvp/Flag.cpp`): `CMSG_TOGGLE_PVP` with its state byte.
+    Set(bool),
 }
 
 impl super::UiScript {

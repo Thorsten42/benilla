@@ -128,6 +128,28 @@ pub(crate) fn build_pages(
     }
 }
 
+/// The points the player has spent in each of its class's tabs, in tab order: `GetTalentTabInfo`'s
+/// third returns, for a reader outside a script call.
+#[cfg(feature = "pfui")]
+pub(crate) fn points_by_tab(
+    talents: &Talents,
+    known: &BTreeSet<u32>,
+    lines: Option<&crate::ui_spellbook::SkillLines>,
+    race: u8,
+    class: u8,
+) -> Vec<u32> {
+    let catalog = &talents.catalog;
+    let known = Known {
+        spells: known,
+        lines: lines.map(|l| &l.catalog),
+    };
+    catalog
+        .tabs_for_class(race, class)
+        .into_iter()
+        .map(|tab| tab_spent(catalog, tab.id, known))
+        .collect()
+}
+
 /// A tab's points spent (`+4`): the ranks of its talents off the known spells.
 fn tab_spent(catalog: &TalentCatalog, tab_id: u32, known: Known<'_>) -> u32 {
     catalog
@@ -187,6 +209,7 @@ fn talent_view(
             tier: p.row + 1,
             column: p.col + 1,
             learnable,
+            rank: need,
         });
         if !learnable && rank == 0 {
             all_met = false;
@@ -237,6 +260,7 @@ fn talent_view(
         exceptional: t.exceptional,
         meets_prereq,
         prereqs,
+        ranks: t.ranks[..max_rank as usize].to_vec(),
         display_spell,
         next_spell,
         reqs,

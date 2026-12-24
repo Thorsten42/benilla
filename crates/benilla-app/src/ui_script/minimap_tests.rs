@@ -107,6 +107,7 @@ fn tracking_frame_follows_get_tracking_texture_across_player_auras_changed() {
         name: Some("Find Minerals".into()),
         icon: Some("Interface\\Icons\\Trade_Mining".into()),
         cancelable: true,
+        ..Default::default()
     }));
     s.fire_event("PLAYER_AURAS_CHANGED", vec![]);
     assert!(vis(&s), "a live tracking texture shows the icon");
@@ -457,6 +458,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
             sequences: vec![seq(127, 1333, false), seq(0, 833, true), seq(1, 333, false)],
             bbox: ([0.0; 3], [0.0; 3]),
             cameras: 0,
+            motion: None,
         },
     );
     assert!(
@@ -659,6 +661,7 @@ fn the_stock_minimaps_arrows_are_its_children_s_panes_above_its_own_draw() {
             }],
             bbox: ([-0.0127, -0.0118, 0.0], [0.0135, 0.0145, 0.0]),
             cameras: 0,
+            motion: None,
         },
     );
     s.set_model_facts(
@@ -673,6 +676,7 @@ fn the_stock_minimaps_arrows_are_its_children_s_panes_above_its_own_draw() {
                 .collect(),
             bbox: ([-0.025, -0.025, 0.0], [0.025, 0.025, 0.0]),
             cameras: 0,
+            motion: None,
         },
     );
     s.centre_minimap_player_arrows();
