@@ -26,6 +26,10 @@ mod backdrop;
 #[cfg(feature = "pfui")]
 mod extended;
 mod geometry;
+#[cfg(feature = "pfui")]
+pub(crate) mod line;
+#[cfg(feature = "pfui")]
+mod masks;
 mod regions;
 mod scripts;
 mod widgets;
@@ -736,6 +740,13 @@ impl Loader<'_> {
             #[cfg(feature = "pfui")]
             defined: false,
         }
+    }
+
+    /// What a line's or a mask's node inherits ahead of it, for what its texture's load does not read
+    /// ([`framexml::Templates::listed_levels`]).
+    #[cfg(feature = "pfui")]
+    pub(super) fn listed_levels(&self, node: &Element) -> Vec<std::rc::Rc<Element>> {
+        self.model().framexml_templates.borrow().listed_levels(node)
     }
 
     /// [`Self::levels`] of a frame. A ClassicAPI client's `inherits` is a list, and the definition of

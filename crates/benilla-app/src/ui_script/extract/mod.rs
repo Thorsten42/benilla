@@ -12,6 +12,7 @@ use crate::ui_text::UiFontAtlas;
 use benilla_assets::WorldAssets;
 
 mod colorselect;
+mod shaped;
 mod text;
 mod thin_edge;
 
@@ -1479,8 +1480,19 @@ fn convert_plain(
             circular,
             portrait_unit,
             shape,
+            masks,
             desaturated,
         } => {
+            let seat = shaped::Seat { s, h, dpi };
+            #[cfg(feature = "pfui")]
+            let masks = shaped::masks(masks, seat, |path, wrap| {
+                sprite_for_wrap(&mut **assets.as_mut()?, path, wrap, images)
+            });
+            // A mask's file stands in for the circle too.
+            #[cfg(feature = "pfui")]
+            let circular = circular && !masks.as_ref().is_some_and(|m| m.file);
+            #[cfg(not(feature = "pfui"))]
+            let _ = masks;
             // A live unit portrait (`SetPortraitTexture(region, unit)`): the model bake, a 2D
             // stand-in for a unit the client does not hold, or no image, which draws nothing.
             if let Some(token) = &portrait_unit {
@@ -1506,7 +1518,7 @@ fn convert_plain(
                 let Some(handle) = handle else {
                     return;
                 };
-                out.push(UiQuad {
+                let quad = UiQuad {
                     rect,
                     z_key: eq.z,
                     texture: Some(handle),
@@ -1523,8 +1535,11 @@ fn convert_plain(
                     circular,
                     premultiplied,
                     clip,
+                    #[cfg(feature = "pfui")]
+                    masks,
                     ..default()
-                });
+                };
+                shaped::push(out, quad, shape, seat, |_| None);
                 return;
             }
             // An unset texture region (no file, no colour, as a cleared icon) draws nothing.
@@ -1584,11 +1599,13 @@ fn convert_plain(
                 _ => None,
             };
             // A crop's magnified edge would filter in the neighbouring atlas cell.
-            let uv_clamp = handle
+            let size = handle
                 .as_ref()
                 .and_then(|h| images.get(h))
-                .map(|img| img.texture_descriptor.size)
-                .and_then(|sz| uv_clamp_window(&uv, (sz.width, sz.height)));
+                .map(|img| img.texture_descriptor.size);
+            let window =
+                |uv: &UvRect| size.and_then(|sz| uv_clamp_window(uv, (sz.width, sz.height)));
+            let uv_clamp = window(&uv);
             // A pathless Texture region is a solid color; a textured one tints by it.
             let mut color = color.unwrap_or([1.0, 1.0, 1.0, 1.0]);
             color[3] *= eq.alpha;
@@ -1599,50 +1616,7 @@ fn convert_plain(
             // folds the frame alpha into every vertex's byte.
             let corner_colors =
                 gradient.map(|corners| corners.map(|v| std::array::from_fn(|i| v[i] * color[i])));
-            // A shaped texture (the pfUI layer's rotations, vertex offsets, lines and slices)
-            // draws its pieces, each with its own corners, coordinates and colours.
-            if let Some(pieces) = shape {
-                // One window for them all: pieces that meet in the texture filter across the seam.
-                let uv_clamp = handle
-                    .as_ref()
-                    .and_then(|h| images.get(h))
-                    .map(|img| img.texture_descriptor.size)
-                    .and_then(|sz| uv_clamp_window(&uv_bounds(&pieces), (sz.width, sz.height)));
-                for piece in pieces {
-                    let to_screen = |[x, y]: [f32; 2]| Vec2::new(x * s, h - y * s);
-                    let screen = piece.corners.map(to_screen);
-                    let uv = UvRect::from_corners(piece.uv);
-                    let corner_colors = piece
-                        .colors
-                        .map(|corners| corners.map(|v| std::array::from_fn(|i| v[i] * color[i])));
-                    let bounds = screen
-                        .iter()
-                        .fold(Rect::from_corners(screen[0], screen[0]), |r, &p| {
-                            r.union_point(p)
-                        });
-                    let upright = piece.is_upright();
-                    out.push(UiQuad {
-                        rect: if upright {
-                            thin_edge::seat(Rect::from_corners(screen[0], screen[2]), dpi)
-                        } else {
-                            bounds
-                        },
-                        z_key: eq.z,
-                        texture: handle.clone(),
-                        uv,
-                        uv_clamp,
-                        color,
-                        corner_colors,
-                        blend,
-                        clip,
-                        corners: (!upright).then_some(screen),
-                        desaturated,
-                        ..default()
-                    });
-                }
-                return;
-            }
-            out.push(UiQuad {
+            let quad = UiQuad {
                 rect,
                 z_key: eq.z,
                 texture: handle,
@@ -1653,8 +1627,11 @@ fn convert_plain(
                 blend,
                 clip,
                 desaturated,
+                #[cfg(feature = "pfui")]
+                masks,
                 ..default()
-            });
+            };
+            shaped::push(out, quad, shape, seat, window);
         }
         // The colour picker's hue disc, a generated image drawn at full value ([`colorselect`]).
         QuadContent::ColorWheel => {

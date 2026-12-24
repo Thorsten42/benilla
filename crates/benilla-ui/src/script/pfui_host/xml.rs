@@ -1,9 +1,8 @@
 //! The FrameXML a ClassicAPI client reads beyond 1.12's, in pfUI's VM: `mixin` and `<KeyValues>`, a
 //! script's `method=`, `function=` and `inherit=`, frame types an XML defines (`<EventFrame>`,
-//! `CreateFrame("DropdownButton")`), `inherits` lists, `CreateFrame`'s id, `relativeKey` and a
-//! mask's `<MaskedTextures>`; the attributes of one node are `frame_attributes` and
-//! `region_attributes`. The loader calls each hook; in a VM the extension is not installed in,
-//! every hook does nothing.
+//! `CreateFrame("DropdownButton")`), `inherits` lists, `CreateFrame`'s id and `relativeKey`; the
+//! attributes of one node are `frame_attributes` and `region_attributes`. The loader calls each
+//! hook; in a VM the extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
 use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
@@ -409,57 +408,6 @@ pub(crate) fn apply_key_values(
         }
         let value = key_value(lua, kind, value.unwrap_or(""))?;
         object.set(key_value_read, value)?;
-    }
-    Ok(())
-}
-
-/// A `<MaskTexture>`'s `<MaskedTextures>`, bound once the whole `<Layers>` node is built, so a
-/// mask can name a texture of a later layer; a template's ahead of the element's own. `target`,
-/// a global name whose leading `$parent` is the parent frame's name, wins over `childKey`, a
-/// path from the mask's parent frame with its keys joined by dots, where a `$parent` part steps
-/// up to that object's parent (`xml/Layers.cpp`).
-pub(crate) fn bind_masked(
-    lua: &Lua,
-    levels: &[&Element],
-    mask: &Table,
-    frame: &Table,
-    parent_name: &str,
-) -> mlua::Result<()> {
-    if !active(lua) {
-        return Ok(());
-    }
-    let entries = levels
-        .iter()
-        .flat_map(|level| &level.children)
-        .filter(|child| child.tag.eq_ignore_ascii_case("MaskedTextures"))
-        .flat_map(|list| &list.children)
-        .filter(|child| child.tag.eq_ignore_ascii_case("MaskedTexture"));
-    for entry in entries {
-        let masked: Value = if let Some(target) = entry.attr("target") {
-            lua.globals()
-                .get(crate::framexml::resolve_name(target, parent_name))?
-        } else if let Some(path) = entry.attr("childKey") {
-            let mut at = Value::Table(frame.clone());
-            for key in path.split('.') {
-                let Value::Table(object) = at else {
-                    at = Value::Nil;
-                    break;
-                };
-                at = if key.eq_ignore_ascii_case("$parent") {
-                    object.call_method("GetParent", ())?
-                } else {
-                    object.get(key)?
-                };
-            }
-            at
-        } else {
-            continue;
-        };
-        if let Value::Table(masked) = masked {
-            if masked.get::<Value>("AddMaskTexture")?.is_function() {
-                masked.call_method::<()>("AddMaskTexture", mask.clone())?;
-            }
-        }
     }
     Ok(())
 }

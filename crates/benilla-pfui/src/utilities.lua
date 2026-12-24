@@ -5,6 +5,7 @@
 -- Follows ClassicAPI's `baselib/Mixin.cpp`, `color/Util.cpp`, `glue/Session.cpp`,
 -- `sharedxml/{CallbackRegistry,ProxyUtil}.cpp`, `player/LoginStatus.cpp`, `table/Wipe.cpp` and
 -- `voicechat/Tts.cpp`.
+local pendingError = ...
 -- The VM's legacy vararg table retains its argument count, including trailing nils.
 function SafePack(...) return arg end
 
@@ -29,12 +30,14 @@ local function copyInto(object, list, from)
 end
 function Mixin(...)
   if arg.n == 0 or not allTables(arg, 1) then
-    error('Usage: local outObject = Mixin(object, ...)', 0)
+    error(pendingError(nil, nil, 'Usage: local outObject = Mixin(object, ...)'), 0)
   end
   return copyInto(arg[1], arg, 2)
 end
 function CreateFromMixins(...)
-  if not allTables(arg, 1) then error('Usage: local object = CreateFromMixins(...)', 0) end
+  if not allTables(arg, 1) then
+    error(pendingError(nil, nil, 'Usage: local object = CreateFromMixins(...)'), 0)
+  end
   return copyInto({}, arg, 1)
 end
 

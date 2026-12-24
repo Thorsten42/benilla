@@ -412,6 +412,7 @@ pub(crate) fn emit(
                 circular: false,
                 portrait_unit: None,
                 shape: Some(strip.pieces),
+                masks: None,
                 desaturated: false,
             },
             clip,

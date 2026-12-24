@@ -387,6 +387,15 @@ impl Templates {
         out
     }
 
+    /// The templates an element's `inherits` list names, each one's own ahead of it; a name that is
+    /// missing or inherits itself is passed over.
+    #[cfg(feature = "pfui")]
+    pub fn listed_levels(&self, element: &Element) -> Vec<std::rc::Rc<Element>> {
+        let mut out = FrameLevels::default();
+        self.list_levels(element, &|_| true, &mut Vec::new(), &mut out);
+        out.inherited
+    }
+
     #[cfg(feature = "pfui")]
     fn list_levels(
         &self,

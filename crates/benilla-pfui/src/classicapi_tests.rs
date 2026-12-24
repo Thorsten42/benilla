@@ -4107,9 +4107,9 @@ fn the_utilities_follow_classicapis_rules() {
         local target = setmetatable({}, { __newindex = function() seen = seen + 1 end })
         assert(Mixin(target, { a = 1 }, { a = 2, b = 3 }) == target)
         assert(rawget(target, 'a') == 2 and rawget(target, 'b') == 3 and seen == 0)
-        fails('Usage: local outObject = Mixin(object, ...)', Mixin)
-        fails('Usage: local outObject = Mixin(object, ...)', Mixin, {}, 5)
-        fails('Usage: local object = CreateFromMixins(...)', CreateFromMixins, {}, 'x')
+        fails('Usage: local outObject = Mixin(object, ...)\nNo Lua Taint', Mixin)
+        fails('Usage: local outObject = Mixin(object, ...)\nNo Lua Taint', Mixin, {}, 5)
+        fails('Usage: local object = CreateFromMixins(...)\nNo Lua Taint', CreateFromMixins, {}, 'x')
         assert(next(CreateFromMixins()) == nil and CreateFromMixins({ x = 1 }).x == 1)
         -- Colour codes round to the nearest byte, read raw numeric fields, alpha 1 by default.
         assert(C_ColorUtil.GenerateTextColorCode({ r = 0.5, g = 1, b = 0 }) == 'ff80ff00')

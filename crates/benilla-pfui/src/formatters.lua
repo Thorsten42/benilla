@@ -342,7 +342,7 @@ local function checkAbbreviation(bp, method)
   elseif not (bp.fractionDivisor > 0) then
     message = "Invalid Fraction Divisor - must be greater than zero and finite"
   end
-  if message then error("AbbreviatedNumberFormatter:" .. method .. "(): " .. message, 0) end
+  if message then error(shared.pendingError("AbbreviatedNumberFormatter", method, message), 0) end
 end
 function Abbreviated:AddBreakpoint(bp)
   local usage = "self:AddBreakpoint(breakpoint)"

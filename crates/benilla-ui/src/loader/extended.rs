@@ -9,7 +9,7 @@ use crate::framexml::Element;
 use crate::script::pfui_host::{frame_attributes, region_attributes, xml};
 
 impl Loader<'_> {
-    fn extended(&mut self, dbg: &str, done: mlua::Result<()>) {
+    pub(super) fn extended(&mut self, dbg: &str, done: mlua::Result<()>) {
         if let Err(e) = done {
             self.report.fault(format!("{dbg}: {e}"));
         }

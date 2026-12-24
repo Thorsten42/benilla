@@ -320,10 +320,22 @@ impl UiScript {
                     {
                         continue;
                     }
+                    // ClassicAPI's: a mask is never drawn, and a line with an end that has no place
+                    // is drawn nowhere.
+                    #[cfg(feature = "pfui")]
+                    if super::pfui_host::mask::is_mask(&model, rh) {
+                        continue;
+                    }
+                    #[cfg(feature = "pfui")]
+                    let keeps = !super::pfui_host::line::is_line(data);
+                    #[cfg(not(feature = "pfui"))]
+                    let keeps = true;
                     if !bar_fill && !thumb_fill && !color_thumb {
-                        rect = model
-                            .region_rect(rh)
-                            .or_else(|| (!is_text).then(|| model.region_kept_rect(rh)).flatten());
+                        rect = model.region_rect(rh).or_else(|| {
+                            (!is_text && keeps)
+                                .then(|| model.region_kept_rect(rh))
+                                .flatten()
+                        });
                     }
                     // A ClassicAPI bar texture draws its fill rect, off 1.12's crop.
                     #[cfg(feature = "pfui")]
@@ -411,14 +423,15 @@ impl UiScript {
                         let has_texture = has_path || fill.is_some();
                         let wrap = data.tex.wrap();
                         #[cfg(feature = "pfui")]
-                        let shape = super::pfui_host::shape::pieces(
-                            &model,
-                            data,
-                            rect,
-                            owner_frame.map_or(1.0, |f| f.effective_scale),
-                        );
+                        let (shape, masks) = {
+                            let scale = owner_frame.map_or(1.0, |f| f.effective_scale);
+                            (
+                                super::pfui_host::shape::pieces(&model, data, rect, scale),
+                                super::pfui_host::mask::drawn(&model, data, rect, scale),
+                            )
+                        };
                         #[cfg(not(feature = "pfui"))]
-                        let shape = None;
+                        let (shape, masks) = (None, None);
                         QuadContent::Texture {
                             path: data.tex.path().clone(),
                             color: has_texture
@@ -452,6 +465,7 @@ impl UiScript {
                             circular: data.circular,
                             portrait_unit: data.portrait_unit.clone(),
                             shape,
+                            masks,
                             // Real art only: a solid here is a tint on a white texel, where the
                             // reference's is a texel block it would grey. No stock caller
                             // desaturates a solid.
@@ -592,7 +606,7 @@ fn texture_color(fill: Option<[f32; 4]>, vertex: Option<[f32; 4]>) -> Option<[f3
 /// layout (`0x7706ad`) and coordinate change (`0x770498`): from the bottom-left, the width times
 /// `|URx − ULx|` and the height times `|LLy − ULy|`. A StatusBar's bar texture carries the flag
 /// (`0x783220`), so its fill coordinates also cut its rect.
-fn modified_rect(r: Rect, tex_coords: Option<TexCoords>) -> Rect {
+pub(super) fn modified_rect(r: Rect, tex_coords: Option<TexCoords>) -> Rect {
     let (across, down) = match tex_coords {
         None => (1.0, 1.0),
         Some(TexCoords::Rect([l, rt, t, b])) => ((rt - l).abs(), (b - t).abs()),

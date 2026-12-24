@@ -42,8 +42,8 @@ local function point(p)
   return out
 end
 local function tooMany(method, count, class)
-  error((class or "LuaCurveObject") .. ":" .. method .. "(): attempted to assign too many points to a curve (expected no more than "
-    .. count .. " points)", 0)
+  error(shared.pendingError(class or "LuaCurveObject", method,
+    "attempted to assign too many points to a curve (expected no more than " .. count .. " points)"), 0)
 end
 
 function Curve:GetType() return self.type end
@@ -79,8 +79,8 @@ end
 function Curve:RemovePoint(index)
   index = tonumber(index)
   if not index or not self.points[index] then
-    error("LuaCurveObject:RemovePoint(): attempted to remove an invalid curve point (index "
-      .. string.format("%u", math.max((index or 1) - 1, 0)) .. " out of range)", 0)
+    error(shared.pendingError("LuaCurveObject", "RemovePoint", "attempted to remove an invalid curve point (index "
+      .. string.format("%u", math.max((index or 1) - 1, 0)) .. " out of range)"), 0)
   end
   table.remove(self.points, index)
 end
@@ -236,8 +236,8 @@ end
 function ColorCurve:RemovePoint(index)
   index = tonumber(index)
   if not index or not self.points[index] then
-    error(CLASS .. ":RemovePoint(): attempted to remove an invalid curve point (index "
-      .. string.format("%u", math.max((index or 1) - 1, 0)) .. " out of range)", 0)
+    error(shared.pendingError(CLASS, "RemovePoint", "attempted to remove an invalid curve point (index "
+      .. string.format("%u", math.max((index or 1) - 1, 0)) .. " out of range)"), 0)
   end
   table.remove(self.points, index)
 end

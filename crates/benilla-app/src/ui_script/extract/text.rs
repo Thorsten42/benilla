@@ -178,6 +178,8 @@ pub(super) fn emit(
                 rotation: 0.0,
                 mask: None,
                 corners: None,
+                #[cfg(feature = "pfui")]
+                masks: None,
             });
         }
     }
@@ -387,6 +389,8 @@ pub(super) fn emit(
                 rotation: 0.0,
                 mask: None,
                 corners: None,
+                #[cfg(feature = "pfui")]
+                masks: None,
             });
         }
     }

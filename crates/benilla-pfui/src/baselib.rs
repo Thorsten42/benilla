@@ -150,8 +150,9 @@ pub fn set_loose_texture_probe(
 pub(super) const SHARED: &str = "benilla.pfui.shared";
 
 /// The functions ClassicAPI registers in both states (`both_states.lua`, `curves.lua`,
-/// `formatters.lua`), over one private table: the host's answers (`border`, `loose_texture`,
-/// `tick_elapsed`, `defaultAbbreviations`) and what the chunks leave for the rest of the layer
+/// `formatters.lua`), over one private table: the host's answers (`border`, `pendingError`,
+/// `loose_texture`, `tick_elapsed`, `defaultAbbreviations`) and what the chunks leave for the rest of
+/// the layer
 /// (`cursor_pass`, `isFormatter`, `format`, `isCurve`, `evaluateCurve`). The abbreviated
 /// formatter's defaults are `numbers.lua`'s: the global the game state has, or in a state without
 /// it the chunk run in a table of its own, so the glue state gains no `localization/Numbers.cpp`
@@ -195,6 +196,10 @@ pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
     install_coroutines(lua)?;
     let shared = lua.create_table()?;
     shared.set("border", lua.create_native("border", border)?)?;
+    shared.set(
+        "pendingError",
+        benilla_ui::script::pfui_host::client_errors::pending(lua)?,
+    )?;
     shared.set(
         "loose_texture",
         lua.create_function(|lua, path: String| {

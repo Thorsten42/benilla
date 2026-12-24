@@ -3,13 +3,9 @@
 //! `SetVertexOffset` then moves each one (the two compose, in that order); a font string's
 //! `SetRotation` turns its glyphs about a point of their box, its measure and anchors upright; a
 //! `Line` (`frame:CreateLine`) draws the quad around the segment between its endpoints, its
-//! thickness wide; and a texture's nine-slice margins cut it into pieces whose corners keep their
-//! image size while the middle stretches or, tiled, repeats.
-//!
-//! A line's endpoints are the region's own anchors: `TOPLEFT` at the start and `BOTTOMRIGHT` at
-//! the end (`benilla-pfui`'s `SetStartPoint`/`SetEndPoint`), as the DLL anchors the line's two
-//! corners to its endpoint frames, so the rect's top-left is the start and its bottom-right the
-//! end, unnormalized.
+//! thickness wide ([`super::line`]); and a texture's nine-slice margins cut it into pieces whose
+//! corners keep their image size while the middle stretches or, tiled, repeats. The state also
+//! holds what cuts a texture ([`super::mask`]).
 //!
 //! The extract reads the state at each pass ([`pieces`], [`text_rotation`]) in the root's units
 //! (script units at scale 1), where a region's local unit is its effective scale; the renderer
@@ -19,8 +15,6 @@
 
 // Deviation: a turned string's link spans stay upright, because the app tests a link's hover
 // against an upright rect.
-// Deviation: a line's rect is its endpoints unnormalized, so `GetLeft` can read more than
-// `GetRight` (the DLL swaps them), because the line keeps its endpoints as its own anchors.
 // Deviation: `GetCorners` answers the region's own script units, y up; the DLL answers its
 // internal layout space, because benilla keeps no corner array.
 // Deviation: `GetGlyphVerts` answers the string's rect turned, not its glyphs' corners, because the
@@ -34,6 +28,9 @@ use crate::script::types::{RegionData, ShapePiece, TexCoords};
 use crate::script::Model;
 use mlua::{Lua, MultiValue, Table, Value};
 
+use super::line::LineState;
+use super::mask::Masks;
+
 /// Registry key of the table `modern_widgets.lua` takes.
 pub const SHAPE_ENGINE: &str = "benilla.pfui.shape_engine";
 
@@ -46,8 +43,6 @@ const TR: usize = 3;
 const LINE_EPSILON: f32 = 1.0 / 4_194_304.0;
 /// The most pieces a tiled texture lays out before it draws stretched (`kMaxQuads`).
 const MAX_PIECES: f64 = 4096.0;
-/// A line's thickness when made, in script units (`PixelToInternal(4.0f)`).
-const LINE_THICKNESS: f32 = 4.0;
 
 /// One region's drawn-quad state ([`RegionData::shape`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +55,10 @@ pub(crate) struct RegionShape {
     pub(crate) offsets: [[f32; 2]; 4],
     /// The region is a `Line`.
     pub(crate) line: Option<LineState>,
+    /// The region is a `MaskTexture`.
+    pub(crate) is_mask: bool,
+    /// What cuts the texture.
+    pub(crate) masks: Masks,
     /// Nine-slice margins and mode, present once either was set.
     pub(crate) slice: Option<SliceState>,
 }
@@ -71,6 +70,8 @@ impl Default for RegionShape {
             pivot: [0.5, 0.5],
             offsets: [[0.0; 2]; 4],
             line: None,
+            is_mask: false,
+            masks: Masks::default(),
             slice: None,
         }
     }
@@ -85,15 +86,6 @@ impl RegionShape {
     fn transformed(&self) -> bool {
         self.angle != 0.0 || self.offset()
     }
-}
-
-/// A line's widths, in script units.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LineState {
-    /// Drawn across the segment, times the region's scale.
-    pub(crate) thickness: f32,
-    /// Added to the drawn width for the mouse, never scaled.
-    pub(crate) hit: f32,
 }
 
 /// A texture's slice block (`Slice.cpp`'s `State`).
@@ -120,7 +112,7 @@ fn base_uv(coords: Option<TexCoords>) -> [[f32; 2]; 4] {
     }
 }
 
-/// The rect's corners `[TL, TR, BR, BL]`, unnormalized (a line's start is its top-left).
+/// The rect's corners `[TL, TR, BR, BL]`.
 fn rect_corners(r: Rect) -> [[f32; 2]; 4] {
     [
         [r.left, r.top],
@@ -145,11 +137,11 @@ fn transformed_corners(shape: &RegionShape, r: Rect, k: f32) -> [[f32; 2]; 4] {
     [at(tl, TL), at(tr, TR), at(br, BR), at(bl, BL)]
 }
 
-/// A line's corners `[TL, TR, BR, BL]`: the segment from the rect's top-left to its bottom-right
-/// widened by half the thickness along its left normal, so the texture's u runs from the start;
-/// each offset then moves its corner along the line (x) and to its right (+y) (`WriteQuad`).
-fn line_corners(shape: &RegionShape, line: LineState, r: Rect, k: f32) -> [[f32; 2]; 4] {
-    let (sx, sy, ex, ey) = (r.left, r.top, r.right, r.bottom);
+/// A line's corners `[TL, TR, BR, BL]`: the segment widened by half the thickness along its left
+/// normal, so the texture's u runs from the start; each offset then moves its corner along the line
+/// (x) and to its right (+y) (`WriteQuad`).
+fn line_corners(shape: &RegionShape, line: &LineState, r: Rect, k: f32) -> [[f32; 2]; 4] {
+    let [[sx, sy], [ex, ey]] = line.segment(r);
     let (dx, dy) = (ex - sx, ey - sy);
     let len2 = dx * dx + dy * dy;
     let len = len2.sqrt();
@@ -182,6 +174,19 @@ fn line_corners(shape: &RegionShape, line: LineState, r: Rect, k: f32) -> [[f32;
     ]
 }
 
+/// The corners `[TL, TR, BR, BL]` the texture draws to, `r` its rect and `k` root units to a local
+/// one: a line's, a turned or offset texture's, else the rect's.
+pub(super) fn drawn_corners(data: &RegionData, r: Rect, k: f32) -> [[f32; 2]; 4] {
+    match data.shape.as_deref() {
+        Some(shape) => match &shape.line {
+            Some(line) => line_corners(shape, line, r, k),
+            None if shape.transformed() => transformed_corners(shape, r, k),
+            None => rect_corners(r),
+        },
+        None => rect_corners(r),
+    }
+}
+
 /// The quads the texture draws instead of its rect, `None` for the rect itself: `rect` in the
 /// root's units, `scale` the region's effective scale (one local unit in root units).
 pub(crate) fn pieces(
@@ -194,11 +199,7 @@ pub(crate) fn pieces(
     let r = rect?;
     let uv = base_uv(data.tex_coords);
     let colors = data.gradient.map(|g| g.vertex_colors());
-    let corners = match shape.line {
-        Some(line) => line_corners(shape, line, r, scale),
-        None if shape.transformed() => transformed_corners(shape, r, scale),
-        None => rect_corners(r),
-    };
+    let corners = drawn_corners(data, r, scale);
     // A texture repeating its file draws unsliced (`Grid`: `Texture::Wrap::Tiles`).
     if let Some(slice) = shape.slice.filter(|_| !data.tex.wrap()) {
         if let Some(cut) = slice_pieces(model, data, slice, corners, uv, colors, scale) {
@@ -475,12 +476,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some((r, scale)) = local_rect(lua, &texture)? else {
                 return Ok(numbers([0.0; 12]));
             };
-            let drawn = read(lua, &texture, |s| match s.line {
-                Some(line) => line_corners(s, line, r, scale),
-                None if s.transformed() => transformed_corners(s, r, scale),
-                None => rect_corners(r),
-            })?;
-            let [tl, tr, br, bl] = drawn;
+            let rh = region_handle_of(lua, &texture)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let data = model.region_data.get(&rh);
+            let [tl, tr, br, bl] =
+                data.map_or_else(|| rect_corners(r), |d| drawn_corners(d, r, scale));
             let local = |v: f32| f64::from(v / scale);
             Ok(numbers(
                 [bl, tl, br, tr]
@@ -500,10 +500,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let [tl, tr, br, bl] = read(lua, &fs, |s| {
                 let turned = RegionShape {
-                    offsets: [[0.0; 2]; 4],
-                    line: None,
-                    slice: None,
-                    ..s.clone()
+                    angle: s.angle,
+                    pivot: s.pivot,
+                    ..RegionShape::default()
                 };
                 transformed_corners(&turned, r, scale)
             })?;
@@ -535,72 +534,6 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some((w, h)) => numbers([f64::from(w), f64::from(h)]),
                 None => MultiValue::new(),
             })
-        })?,
-    )?;
-    // `makeLine(texture)`: the region becomes a line, 4 units thick.
-    engine.set(
-        "makeLine",
-        lua.create_function(|lua, texture: Table| {
-            edit(lua, &texture, |s| {
-                s.line.get_or_insert(LineState {
-                    thickness: LINE_THICKNESS,
-                    hit: 0.0,
-                });
-            })
-        })?,
-    )?;
-    engine.set(
-        "isLine",
-        lua.create_function(|lua, region: Table| read(lua, &region, |s| s.line.is_some()))?,
-    )?;
-    // `setThickness(line, value, hit)` and `thickness(line, hit)`.
-    engine.set(
-        "setThickness",
-        lua.create_function(|lua, (line, value, hit): (Table, f32, bool)| {
-            edit(lua, &line, |s| {
-                if let Some(l) = s.line.as_mut() {
-                    if hit {
-                        l.hit = value;
-                    } else {
-                        l.thickness = value;
-                    }
-                }
-            })
-        })?,
-    )?;
-    engine.set(
-        "thickness",
-        lua.create_function(|lua, (line, hit): (Table, bool)| {
-            read(lua, &line, |s| {
-                s.line.map(|l| if hit { l.hit } else { l.thickness })
-            })
-        })?,
-    )?;
-    // `lineOver(line, x, y)`: the cursor, in script units at scale 1, inside the rectangle
-    // around the segment, `(L + T) / 2` along it from its middle and `T / 2` across, with `T`
-    // the thickness times the scale plus the hit thickness (`Script_IsMouseOver`).
-    engine.set(
-        "lineOver",
-        lua.create_function(|lua, (line, px, py): (Table, f32, f32)| {
-            let Some(state) = read(lua, &line, |s| s.line)? else {
-                return Ok(false);
-            };
-            let Some((r, scale)) = local_rect(lua, &line)? else {
-                return Ok(false);
-            };
-            let (dx, dy) = (r.right - r.left, r.bottom - r.top);
-            let len = (dx * dx + dy * dy).sqrt();
-            let (tx, ty) = if len > 0.0 {
-                (dx / len, dy / len)
-            } else {
-                (1.0, 0.0)
-            };
-            let rx = px - (r.left + r.right) * 0.5;
-            let ry = py - (r.top + r.bottom) * 0.5;
-            let along = rx * tx + ry * ty;
-            let across = ry * tx - rx * ty;
-            let t = state.thickness * scale + state.hit;
-            Ok(along.abs() <= (len + t) * 0.5 && across.abs() <= t * 0.5)
         })?,
     )?;
     // `setSlice(texture, l, t, r, b)` and `setSliceMode(texture, mode)` make the block;
@@ -685,12 +618,9 @@ mod tests {
     #[test]
     fn a_line_widens_along_its_left_normal_with_u_from_the_start() {
         let shape = RegionShape::default();
-        let line = LineState {
-            thickness: 4.0,
-            hit: 0.0,
-        };
+        let line = LineState::default();
         // Start (0, 0) at the top-left, end (10, 0): the quad's top edge is 2 above.
-        let got = line_corners(&shape, line, rect(0.0, 0.0, 10.0, 0.0), 1.0);
+        let got = line_corners(&shape, &line, rect(0.0, 0.0, 10.0, 0.0), 1.0);
         assert!(
             close(got, [[0.0, 2.0], [10.0, 2.0], [10.0, -2.0], [0.0, -2.0]]),
             "{got:?}"
@@ -698,7 +628,7 @@ mod tests {
         // An offset moves along the line in x and to its right in +y.
         let mut shifted = shape;
         shifted.offsets[TL] = [1.0, 1.0];
-        let got = line_corners(&shifted, line, rect(0.0, 0.0, 10.0, 0.0), 1.0);
+        let got = line_corners(&shifted, &line, rect(0.0, 0.0, 10.0, 0.0), 1.0);
         assert!(
             (got[0][0] - 1.0).abs() < 1e-4 && (got[0][1] - 1.0).abs() < 1e-4,
             "{got:?}"

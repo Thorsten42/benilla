@@ -46,6 +46,8 @@ pub(super) struct WarmLanes<'w> {
     pub(super) images: ResMut<'w, Assets<Image>>,
     /// For the minimap interior composite's tile material, through its production builder.
     ui_quads: ResMut<'w, Assets<crate::ui_pass::UiQuadMaterial>>,
+    #[cfg(feature = "pfui")]
+    masked_quads: ResMut<'w, Assets<crate::ui_pass::masked::MaskedQuadMaterial>>,
 }
 
 /// A portrait booth camera and its layer. Booths run `Msaa::Off`, so each model pipeline has a
@@ -596,6 +598,19 @@ pub(super) fn spawn_menagerie(
     // A real stand-in texture: an unresolved `#[texture]` handle returns `RetryNextUpdate`, and a
     // rig that never prepares warms nothing.
     let tile_tex = lanes.images.add(Image::default());
+    // The pfUI layer's masked textures, whose first one shows in play.
+    #[cfg(feature = "pfui")]
+    {
+        let (material, mesh) = crate::ui_pass::masked::MaskedQuadMaterial::sample(tile_tex.clone());
+        commands.spawn((
+            Mesh2d(meshes.add(mesh)),
+            MeshMaterial2d(lanes.masked_quads.add(material)),
+            Transform::from_scale(Vec3::splat(0.001)),
+            crate::ui_pass::ui_render_layers(),
+            WarmRig,
+        ));
+        count += 1;
+    }
     commands.spawn((
         Mesh2d(meshes.add(crate::ui_pass::tile_quad_mesh())),
         MeshMaterial2d(

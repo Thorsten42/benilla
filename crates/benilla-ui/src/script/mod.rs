@@ -521,7 +521,8 @@ pub(crate) use types::{monochrome_flag, FontMask, MeasuredText, RegionData};
 pub use types::{
     AlphaFade, BlendMode, EditAction, EditBoxAdvanceRequest, EditBoxTextUi, EditOutcome, EditUnit,
     ExtractedQuad, FontObject, FontShadow, Gradient, JustifyH, JustifyV, LineMeasureRequest,
-    MeasureRequest, Outline, QuadContent, ScriptValue, ShapePiece, TexCoords, TextShadow,
+    MaskPiece, MeasureRequest, Outline, QuadContent, ScriptValue, ShapePiece, TexCoords,
+    TextShadow, TextureMasks,
 };
 pub use unit::by_name::{
     self, HeldCandidatesQuery, LiveCandidate, LiveCandidates, NameCandidate, SeatedSelection,

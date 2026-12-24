@@ -235,11 +235,7 @@ fn count(model: &mut Model, rh: RegionHandle, size: [f32; 2], atlas: AtlasRepeat
     }) else {
         return;
     };
-    let size = data
-        .shape
-        .as_deref()
-        .and_then(|shape| Some([size[0].hypot(size[1]), shape.line?.thickness]))
-        .unwrap_or(size);
+    let size = super::line::tile_size(model, rh).unwrap_or(size);
     let mut coords = data
         .tex_coords
         .unwrap_or(TexCoords::Rect([0.0, 1.0, 0.0, 1.0]));

@@ -1398,13 +1398,12 @@ end
 function Group:GetIgnoreFramerateThrottle() return has(S[self].flags, IGNORE_THROTTLE) end
 function Group:GetAnimations() return unpack(S[self].animations) end
 
-local function pending(message) return message .. '\nNo Lua Taint' end
 -- The template a CreateAnimation or CreateControlPoint names, which has to be there before the
 -- object is made.
 local function checkTemplate(self, method, template)
   if template and not tables.animationXml.exists(template) then
-    error((S[self].name and (S[self].name .. ':') or '') .. method .. '(): ' ..
-      pending('Couldn\'t find inherited node "' .. template .. '"'), 0)
+    error(tables.pendingError(S[self].name, method,
+      'Couldn\'t find inherited node "' .. template .. '"'), 0)
   end
 end
 
@@ -1547,7 +1546,8 @@ function Anim:SetParent(parent, order)
       local shown = '<unnamed>'
       if isOurs(parent) then shown = displayName(parent) elseif parent.GetName then
         shown = regionName(parent) end
-      raise(pending('Invalid object for SetParent() call. (' .. shown .. ')'))
+      error(tables.pendingError(name, 'SetParent',
+        'Invalid object for SetParent() call. (' .. shown .. ')'), 0)
     end
     group = parent
   elseif isString(parent) then
@@ -1555,7 +1555,8 @@ function Anim:SetParent(parent, order)
     if isA(object, GroupClass) then group = object end
     if not group then raise('Couldn\'t find object named \'' .. tostring(parent) .. '\'') end
   else
-    raise(pending('Invalid object for SetParent() call. (<unnamed>)'))
+    error(tables.pendingError(name, 'SetParent',
+      'Invalid object for SetParent() call. (<unnamed>)'), 0)
   end
   local old = S[self].order
   local value = old
@@ -1574,8 +1575,7 @@ function Anim:SetTarget(target)
   if type(target) ~= 'table' then fail(2, 'SetTarget', usage) end
   if isOurs(target) or not isRegion(target) then
     local shown = isOurs(target) and displayName(target) or regionName(target)
-    error((S[self].name and (S[self].name .. ':') or '') .. 'SetTarget(): ' ..
-      pending('Error setting target ' .. shown), 0)
+    error(tables.pendingError(S[self].name, 'SetTarget', 'Error setting target ' .. shown), 0)
   end
   local a = S[self]
   a.targetName, a.targetKey, a.target = nil, nil, target
@@ -2019,7 +2019,8 @@ function Point:SetParent(parent, order)
       local shown = '<unnamed>'
       if isOurs(parent) then shown = displayName(parent) elseif parent.GetName then
         shown = regionName(parent) end
-      raise(pending('Invalid object for SetParent() call. (' .. shown .. ')'))
+      error(tables.pendingError(name, 'SetParent',
+        'Invalid object for SetParent() call. (' .. shown .. ')'), 0)
     end
     path = parent
   elseif isString(parent) then
@@ -2027,7 +2028,8 @@ function Point:SetParent(parent, order)
     if isA(object, KINDS.Path) then path = object end
     if not path then raise('Couldn\'t find object named \'' .. tostring(parent) .. '\'') end
   else
-    raise(pending('Invalid object for SetParent() call. (<unnamed>)'))
+    error(tables.pendingError(name, 'SetParent',
+      'Invalid object for SetParent() call. (<unnamed>)'), 0)
   end
   local p = S[self]
   local old = p.order

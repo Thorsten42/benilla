@@ -2217,6 +2217,11 @@ impl Model {
 
     /// `0x768060(1)` on region `rh`'s layout object.
     pub(crate) fn defer_region(&mut self, rh: RegionHandle) {
+        // A ClassicAPI mask cuts its textures while it is hidden, so it always has its place.
+        #[cfg(feature = "pfui")]
+        if super::pfui_host::mask::is_mask(self, rh) {
+            return;
+        }
         let Some(r) = self.arena.region_mut(rh) else {
             return;
         };

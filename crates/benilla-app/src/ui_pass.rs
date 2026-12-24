@@ -30,6 +30,9 @@ use bevy::shader::ShaderRef;
 use bevy::sprite_render::{Material2d, Material2dKey, Material2dPlugin};
 use bevy::window::PrimaryWindow;
 
+#[cfg(feature = "pfui")]
+pub(crate) mod masked;
+
 /// One `(u, v)` per screen corner, in [`Run::push_quad`]'s winding (top-left, top-right,
 /// bottom-right, bottom-left), not a `(min, max)` rect: a `<TexCoords>` with `left > right` (the
 /// PlayerFrame ring) must stay mirrored, and a backdrop top or bottom edge maps atlas u to screen
@@ -119,6 +122,9 @@ pub(crate) struct UiQuad {
     /// which should still bound them, and unmoved by `rotation`; `clip` cuts them
     /// ([`clip_corners`]).
     pub corners: Option<[Vec2; 4]>,
+    /// The pfUI layer's texture masks.
+    #[cfg(feature = "pfui")]
+    pub masks: Option<std::sync::Arc<masked::QuadMasks>>,
 }
 
 /// A screen-anchored alpha mask over a [`UiQuad`].
@@ -153,6 +159,8 @@ impl Default for UiQuad {
             rotation: 0.0,
             mask: None,
             corners: None,
+            #[cfg(feature = "pfui")]
+            masks: None,
         }
     }
 }
@@ -415,6 +423,8 @@ impl Plugin for PlayerUiPlugin {
             .add_systems(Update, clear_ui_overlays.before(UiQuadAppend))
             .add_systems(Update, rebuild_ui_mesh.after(UiQuadAppend))
             .add_systems(Last, count_material_events);
+        #[cfg(feature = "pfui")]
+        app.add_plugins(Material2dPlugin::<masked::MaskedQuadMaterial>::default());
     }
 }
 
@@ -581,6 +591,8 @@ struct Run {
     alpha_test: Option<f32>,
     mask: Option<UiQuadMask>,
     uv_clamp: Option<[f32; 4]>,
+    #[cfg(feature = "pfui")]
+    masks: Option<std::sync::Arc<masked::QuadMasks>>,
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
@@ -600,6 +612,8 @@ impl Run {
             alpha_test: q.alpha_test,
             mask: q.mask.clone(),
             uv_clamp: q.uv_clamp,
+            #[cfg(feature = "pfui")]
+            masks: q.masks.clone(),
             positions: Vec::new(),
             uvs: Vec::new(),
             colors: Vec::new(),
@@ -727,6 +741,8 @@ struct BatchPools {
     bound: Vec<Option<AssetId<UiQuadMaterial>>>,
     /// Per slot: the batch entity's [`MeshTag`], the run's one colour ([`tint_tag`]).
     tags: Vec<Option<u32>>,
+    #[cfg(feature = "pfui")]
+    masked: masked::MaskedBatches,
 }
 
 /// Rebuilds a material may go unused before the cache drops it.
@@ -839,14 +855,26 @@ fn retire_batches(pools: &mut BatchPools, commands: &mut Commands) {
     // content must not skip the respawn when the UI returns.
     pools.stored.clear();
     pools.offsets.clear();
+    #[cfg(feature = "pfui")]
+    pools.masked.finish(commands);
 }
 
 /// The two asset stores [`rebuild_ui_mesh`] writes and the image-removal stream its material
 /// cache hears, bundled under clippy's argument ceiling.
+#[cfg(not(feature = "pfui"))]
 type RebuildStores<'w, 's> = (
     ResMut<'w, Assets<Mesh>>,
     ResMut<'w, Assets<UiQuadMaterial>>,
     MessageReader<'w, 's, AssetEvent<Image>>,
+);
+
+/// The same with the pfUI layer's masked material.
+#[cfg(feature = "pfui")]
+type RebuildStores<'w, 's> = (
+    ResMut<'w, Assets<Mesh>>,
+    ResMut<'w, Assets<UiQuadMaterial>>,
+    MessageReader<'w, 's, AssetEvent<Image>>,
+    ResMut<'w, Assets<masked::MaskedQuadMaterial>>,
 );
 
 fn ui_mesh_frozen() -> bool {
@@ -920,6 +948,8 @@ fn rebuild_ui_mesh(
         for id in over {
             stores.1.get_mut(id);
         }
+        #[cfg(feature = "pfui")]
+        pools.masked.images_replaced(&replaced, &mut stores.3);
     }
     // The meter is off unless asked (the hover recorder, `WOW_UI_COST=1`): one bool test.
     let cost_on = cost_wanted.0 || crate::ui_script::extract::ui_cost_enabled();
@@ -1065,6 +1095,8 @@ fn rebuild_ui_mesh(
                 && r.mask == q.mask
                 && r.uv_clamp == q.uv_clamp
         });
+        #[cfg(feature = "pfui")]
+        let same_run = same_run && runs.last().is_some_and(|r| r.masks == q.masks);
         if !same_run {
             runs.push(Run::new(texture, q));
         }
@@ -1096,6 +1128,14 @@ fn rebuild_ui_mesh(
         }
         let z = -450.0 + (i as f32 / run_count) * 900.0;
         let scale = window.scale_factor();
+        #[cfg(feature = "pfui")]
+        if run.masks.is_some() {
+            let to_device = |p: Vec2| Vec2::new(p.x * scale * stretch, p.y * scale);
+            pools
+                .masked
+                .draw(run, z, to_device, meshes, &mut stores.3, &mut commands);
+            continue;
+        }
         let (mask_rect, mask) = match &run.mask {
             // The mask is tested in the target's device px, where the stretch has landed.
             Some(m) => (
@@ -1306,6 +1346,8 @@ fn rebuild_ui_mesh(
     pools.meshes.truncate(used);
     pools.stored.truncate(used);
     pools.offsets.truncate(used);
+    #[cfg(feature = "pfui")]
+    pools.masked.finish(&mut commands);
     if cost_on {
         let us_write = lap();
         *mesh_cost = UiMeshCost {
@@ -1326,7 +1368,7 @@ mod tests {
     use super::*;
 
     /// The rebuild in isolation: real resources, no renderer.
-    fn rebuild_app() -> App {
+    pub(super) fn rebuild_app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
             .init_asset::<Mesh>()
@@ -1338,6 +1380,8 @@ mod tests {
             .init_resource::<crate::ui_script::UiCostWanted>()
             .insert_resource(UiWhiteTexture(Handle::default()))
             .add_systems(Update, rebuild_ui_mesh);
+        #[cfg(feature = "pfui")]
+        app.init_asset::<masked::MaskedQuadMaterial>();
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         let mut quads = app.world_mut().resource_mut::<UiQuads>();
         quads.quads.push(UiQuad {

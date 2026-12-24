@@ -379,7 +379,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .exec()?;
     lua.load(include_str!("utilities.lua"))
         .set_name("@benilla-pfui/utilities.lua")
-        .exec()?;
+        .call::<()>(benilla_ui::script::pfui_host::client_errors::pending(lua)?)?;
     lua.load(include_str!("numbers.lua"))
         .set_name("@benilla-pfui/numbers.lua")
         .exec()?;
@@ -1070,6 +1070,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         })?,
     )?;
     tables.set("animationXml", benilla_ui::loader::animations::host(lua)?)?;
+    tables.set(
+        "pendingError",
+        benilla_ui::script::pfui_host::client_errors::pending(lua)?,
+    )?;
     lua.load(include_str!("animations.lua"))
         .set_name("@benilla-pfui/animations.lua")
         .call::<()>((
@@ -1630,6 +1634,8 @@ mod click_script_tests;
 mod cooldown_tests;
 #[cfg(test)]
 mod flag_argument_tests;
+#[cfg(test)]
+mod line_mask_tests;
 #[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]

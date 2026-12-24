@@ -11,6 +11,8 @@ use crate::script::object::{decode_id, frame_meta_for};
 use crate::script::{Model, REG_FONTSTRING_METHODS, REG_TEXTURE_METHODS, REG_TITLE_METHODS};
 use crate::widget::RegionKind;
 
+use super::region_types::RegionType;
+
 /// `name` in the method table of `object`'s type, a base's included.
 pub(crate) fn find(lua: &Lua, object: &Table, name: &str) -> mlua::Result<Option<Function>> {
     let method: Value = match methods(lua, object)? {
@@ -36,15 +38,19 @@ fn methods(lua: &Lua, object: &Table) -> mlua::Result<Option<Table>> {
     let Ok(id) = decode_id(object) else {
         return class();
     };
-    let (frame, region) = {
+    let (frame, region, further) = {
         let model = lua.app_data_ref::<Model>().expect("model");
         let frame = model.id_to_frame.get(&id);
         let region = model.id_to_region.get(&id);
         (
             frame.map(|&h| model.arena.frame(h).map(|f| f.kind)),
             region.and_then(|&rh| Some(model.arena.region(rh)?.kind)),
+            region.and_then(|&rh| RegionType::of(&model, rh)),
         )
     };
+    if let Some(further) = further {
+        return further.methods(lua).map(Some);
+    }
     if let Some(kind) = frame {
         return frame_meta_for(lua, kind)?.raw_get("__index").map(Some);
     }

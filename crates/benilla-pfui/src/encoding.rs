@@ -25,8 +25,9 @@ fn arg_error(n: usize, function: &str, message: &str) -> mlua::Error {
 }
 
 /// `Args::Raise`: a body's failure, prefixed with its function, with the taint line.
-fn raise(function: &str, message: &str) -> mlua::Error {
-    mlua::Error::runtime(format!("{function}(): {message}\nNo Lua Taint"))
+fn raise(lua: &Lua, function: &str, message: &str) -> mlua::Error {
+    let errors = benilla_ui::script::pfui_host::client_errors::pending_error;
+    errors(lua, None, Some(function), message)
 }
 
 fn type_name(value: Option<&Value>) -> &'static str {
@@ -1470,12 +1471,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             match result {
                 Ok(out) => lua.create_string(out),
                 Err(Inflate::TooLarge) => Err(raise(
+                    lua,
                     "DecompressString",
                     &format!(
                         "internal decompression size limit reached (cannot exceed {DECOMPRESS_LIMIT} bytes)"
                     ),
                 )),
-                Err(Inflate::Corrupt) => Err(raise("DecompressString", "internal decompression error")),
+                Err(Inflate::Corrupt) => Err(raise(
+                    lua,
+                    "DecompressString",
+                    "internal decompression error",
+                )),
             }
         })?,
     )?;
@@ -1550,6 +1556,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let end = src.iter().position(|b| *b == 0).unwrap_or(src.len());
             let out = decode_hex(&src[..end]).ok_or_else(|| {
                 raise(
+                    lua,
                     "DecodeHex",
                     "attempted to decode a string that does not have an even number of bytes",
                 )

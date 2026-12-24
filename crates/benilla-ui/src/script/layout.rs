@@ -213,6 +213,10 @@ pub(super) fn content_span(
     data: &RegionData,
     probe: Option<&crate::script::TextureSizeProbe>,
 ) -> Option<(f32, f32)> {
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::line::is_line(data) {
+        return None;
+    }
     if data.tex.fill().is_some() {
         return Some((SOLID_TEXTURE_TEXELS, SOLID_TEXTURE_TEXELS));
     }
@@ -1640,6 +1644,8 @@ impl UiScript {
                     continue;
                 };
                 let rect = Rect::new(bottom, left, top, right);
+                #[cfg(feature = "pfui")]
+                let rect = super::pfui_host::line::upright(data, rect);
                 #[cfg(feature = "pfui")]
                 let rect = data.fill_cut.map_or(rect, |cut| cut_to_fill(rect, cut));
                 // The keep test, as for a frame: the same `0x768d20` resolves regions.

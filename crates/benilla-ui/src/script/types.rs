@@ -144,6 +144,9 @@ pub enum QuadContent {
         /// moves no texture corner (`SetRotation` is PlayerModel's alone, `0x84f1fc`); the pfUI
         /// layer's rotations, vertex offsets, lines and nine-slices write it.
         shape: Option<Vec<ShapePiece>>,
+        /// What cuts the texture, whatever quads it draws as. Always `None` in a plain build; the
+        /// pfUI layer's `SetMask` and mask textures write it.
+        masks: Option<TextureMasks>,
         /// `SetDesaturated`: the texel draws as its luminance, then is tinted by `color`, since
         /// `SetItemButtonDesaturated` passes a dim tint with the flag.
         desaturated: bool,
@@ -205,6 +208,28 @@ pub enum QuadContent {
         /// layer's `FontString:SetRotation` writes it.
         rotation: Option<[f32; 3]>,
     },
+}
+
+/// The images that cut a [`QuadContent::Texture`]: at each point the texture's colour and alpha
+/// times theirs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureMasks {
+    pub pieces: Vec<MaskPiece>,
+    /// The first piece's alpha takes the place of the texture's own, and its colour counts for
+    /// nothing.
+    pub file: bool,
+}
+
+/// One image of a [`TextureMasks`], which its edges continue outside of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskPiece {
+    /// The image, or `color` alone.
+    pub path: Option<String>,
+    pub color: Option<[f32; 4]>,
+    /// The image repeats outside of its corners.
+    pub wrap: bool,
+    /// Where its bottom left, bottom right and top left lie, in the extracted rect's units (y up).
+    pub corners: [[f32; 2]; 3],
 }
 
 /// One drawn quad of a [`QuadContent::Texture`] shape.
@@ -546,8 +571,8 @@ pub(crate) struct RegionData {
     #[cfg(feature = "pfui")]
     pub(crate) fill_cut: Option<[f32; 4]>,
     /// ClassicAPI's drawn-quad state, with the pfUI layer on: a rotation, vertex offsets, a
-    /// line's thickness, nine-slice margins ([`super::pfui_host::shape`]). 1.12 draws a texture
-    /// as its rect and a font string upright.
+    /// line's thickness, nine-slice margins, masks ([`super::pfui_host::shape`]). 1.12 draws a
+    /// texture as its rect and a font string upright.
     #[cfg(feature = "pfui")]
     pub(crate) shape: Option<Box<super::pfui_host::shape::RegionShape>>,
     /// The font object this FontString follows (a FontString's `+0xd0`), a live link written only
