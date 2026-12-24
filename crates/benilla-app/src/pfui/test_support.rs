@@ -57,7 +57,16 @@ pub(crate) fn fixture() -> (App, crossbeam_channel::Receiver<crate::net::ClientC
     // The host's CVar table, as `setup_script` seeds it: an unregistered name raises.
     script.register_cvars(crate::cvars::registered_pairs());
     benilla_pfui::install(&script).unwrap();
-    benilla_pfui::spell::Catalog(Default::default())
+    let records = [HEAL, OTHER].map(|id| {
+        (
+            id,
+            benilla_pfui::spell::Spell {
+                name: format!("Heal{id}"),
+                ..Default::default()
+            },
+        )
+    });
+    benilla_pfui::spell::Catalog(records.into())
         .install(script.lua())
         .unwrap();
     script.set_unit_guids(&UnitGuids {
