@@ -348,9 +348,14 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let rows = benilla_formats::load_race_creature_types(&mut chain).expect("ChrRaces walk");
-        // tortoise: Turtle WoW's chain carries ten rows (Goblin 9, High Elf 10).
-        assert_eq!(rows.len(), 10, "ChrRaces.dbc row count");
-        for race in 0..=u8::MAX {
+        // tortoise: Turtle WoW's chain carries ten rows (Goblin 9, High Elf 10), the stock one
+        // nine. The High Elf's answer does not wait for its row.
+        assert!(
+            matches!(rows.len(), 9 | 10),
+            "ChrRaces.dbc has {} rows",
+            rows.len()
+        );
+        for race in (0..=u8::MAX).filter(|race| *race != 10 || rows.len() == 10) {
             assert_eq!(
                 race_creature_type(race),
                 rows.get(&race).copied().unwrap_or(0),
