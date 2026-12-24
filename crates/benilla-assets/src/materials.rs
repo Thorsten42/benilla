@@ -30,6 +30,9 @@ pub fn register_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/liquid.wesl");
 }
 
+/// tortoise: the shared fog function's source, for the tests that hold every world shader to it.
+pub const AIR_WGSL: &str = include_str!("shaders/air.wesl");
+
 /// The WDL far-band shader's source, for the tests that live beside the renderer (`wdl.rs`).
 pub const WDL_WGSL: &str = include_str!("shaders/wdl.wesl");
 
