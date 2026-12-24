@@ -51,7 +51,7 @@ pub(super) fn register(app: &mut App) {
     app.add_systems(
         Update,
         feed.in_set(crate::ui_script::UiFeed)
-            .after(super::spells::SpellSnapshots)
+            .after(crate::ui_unit::UnitFeed)
             .after(super::casts::CastFeed)
             .run_if(crate::ui_script::ingame_ui_up),
     );
@@ -105,7 +105,7 @@ fn receive(
 }
 /// Nampower's `UNIT_DIED` hook, after the death line `0x62c160` for `guid`.
 pub(crate) fn unit_died(world: &mut World, guid: u64) {
-    let Some(script) = world.get_non_send_resource::<UiScript>() else {
+    let Some(script) = world.get_non_send::<UiScript>() else {
         return;
     };
     if api::installed(script.lua()) {
