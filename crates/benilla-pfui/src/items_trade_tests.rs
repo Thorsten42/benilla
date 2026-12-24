@@ -94,7 +94,25 @@ fn bag_slot_flags_round_trip_through_their_cvars() {
     script
         .run(
             r#"
-            assert(LE_BAG_FILTER_FLAG_JUNK and NUM_LE_BAG_FILTER_FLAGS)
+            -- The older numbering, 1 to 5 and no bits, unlike Enum.BagSlotFlags.
+            assert(LE_BAG_FILTER_FLAG_IGNORE_CLEANUP == 1 and LE_BAG_FILTER_FLAG_EQUIPMENT == 2)
+            assert(LE_BAG_FILTER_FLAG_CONSUMABLES == 3 and LE_BAG_FILTER_FLAG_TRADE_GOODS == 4)
+            assert(LE_BAG_FILTER_FLAG_JUNK == 5 and NUM_LE_BAG_FILTER_FLAGS == 5)
+            assert(Enum.BagSlotFlags.ClassJunk == 16 and Enum.BagSlotFlags.ExpansionLegacy == 512)
+            local told = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("BAG_SLOT_FLAGS_UPDATED")
+            f:RegisterEvent("BANK_BAG_SLOT_FLAGS_UPDATED")
+            f:SetScript("OnEvent", function() table.insert(told, event .. arg1) end)
+            C_Container.SetBagSlotFlag(5, Enum.BagSlotFlags.ClassJunk, true)
+            C_Container.SetBagSlotFlag(5, Enum.BagSlotFlags.ClassJunk, true)
+            C_Container.SetBagSlotFlag(11, Enum.BagSlotFlags.ClassJunk, true)
+            assert(table.concat(told, " ") == "BANK_BAG_SLOT_FLAGS_UPDATED5", table.concat(told, " "))
+            assert(C_Container.IsBagSlotFlagEnabledOnOtherBankBags(5, LE_BAG_FILTER_FLAG_JUNK) == true)
+            assert(C_Container.IsBagSlotFlagEnabledOnOtherBankBags(1, LE_BAG_FILTER_FLAG_JUNK) == false)
+            C_Container.SetBagSlotFlag(2, Enum.BagSlotFlags.ClassJunk, true)
+            assert(told[2] == "BAG_SLOT_FLAGS_UPDATED2", told[2])
+            C_Container.SetBagSlotFlag(2, Enum.BagSlotFlags.ClassJunk, false)
             assert(C_Container.GetBagSlotFlag(1, LE_BAG_FILTER_FLAG_JUNK) == false)
             C_Container.SetBagSlotFlag(1, LE_BAG_FILTER_FLAG_JUNK, true)
             assert(C_Container.GetBagSlotFlag(1, LE_BAG_FILTER_FLAG_JUNK) == true)

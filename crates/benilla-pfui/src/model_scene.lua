@@ -48,6 +48,10 @@ local byId = {}
 local function scene(frame)
   local st = scenes[frame]
   if st then return st end
+  if type(frame) ~= 'table' or type(frame.GetObjectType) ~= 'function'
+    or frame:GetObjectType() ~= 'ModelScene' then
+    SO.wrongSelf(frame)
+  end
   st = {
     frame = frame, actors = {},
     position = { 0, 0, 0 }, forward = { 1, 0, 0 }, right = { 0, 1, 0 }, up = { 0, 0, 1 },
@@ -816,8 +820,11 @@ end)
 -- Actor methods
 ---------------------------------------------------------------------------------------------------
 
--- The actor's state, or nil for anything but an actor (the method then does nothing).
-local function state(actor) if isActor(actor) then return S[actor] end end
+-- The actor's state; anything but an actor raises, as the engine's own methods do.
+local function state(actor)
+  if not isActor(actor) then SO.wrongSelf(actor) end
+  return S[actor]
+end
 
 ---------------------------------------------------------------------------------------------------
 -- Spell effects and reactions (ClassicAPI extensions, for replays)
@@ -1053,7 +1060,6 @@ do
   -- The kit joins the ones shown, its effects the model's own: they go with the model.
   function A:ApplySpellVisualKit(kitID, oneShot)
     local a = state(self)
-    if not a then return end
     numbers('ApplySpellVisualKit', USAGE_APPLY_KIT, 2, kitID)
     local id = truncate(tonumber(kitID))
     -- A number past the ID's 32 bits (an infinity too) names no record.
@@ -1088,7 +1094,7 @@ do
 
   -- PlaySound's `willPlay, soundHandle`, at the actor.
   function A:PlaySound(soundKitID)
-    if not state(self) then return end
+    state(self)
     numbers('PlaySound', 'Usage: self:PlaySound(soundKitID)', 2, soundKitID)
     local willPlay, handle = playSound(truncate(tonumber(soundKitID)))
     return willPlay and true or false, willPlay and handle or nil
@@ -1179,7 +1185,6 @@ do
   -- animation picks the animation again unless the actor already plays it.
   function A:AddAuraVisual(spellID)
     local a = state(self)
-    if not a then return end
     numbers('AddAuraVisual', 'Usage: self:AddAuraVisual(spellID)', 2, spellID)
     local id = truncate(tonumber(spellID))
     for _, aura in ipairs(a.auras) do
@@ -1202,7 +1207,6 @@ do
   -- own back, then the kits still on it apply theirs.
   function A:RemoveAuraVisual(spellID)
     local a = state(self)
-    if not a then return end
     local id = type(spellID) == 'number' and truncate(spellID) or nil
     local colored = false
     local i = 1
@@ -1420,7 +1424,6 @@ do
   -- is no victim.
   function A:PlaySwing(victim, result, critical, offHand)
     local a = state(self)
-    if not a then return end
     if victim ~= nil then
       if not isActor(victim) then fail(2, 'PlaySwing', USAGE_SWING) end
       if sceneOf(victim) ~= sceneOf(self) then victim = nil end
@@ -2137,7 +2140,6 @@ do
   -- of another scene left out), or the caster; its cast ID, or nothing.
   function A:PlaySpellVisual(spellID, target, castTime, channelTime)
     local a = state(self)
-    if not a then return end
     numbers('PlaySpellVisual', USAGE_PLAY, 2, spellID)
     local others = {}
     if type(target) == 'table' and not C.isObject(target) then
@@ -2170,7 +2172,7 @@ do
     'Usage: self:PlaySpellVisualAtPoint(spellID, x, y, z [, castTimeMs [, channelTimeMs]])'
   -- The cast from the actor at a point of the scene; its cast ID, or nothing.
   function A:PlaySpellVisualAtPoint(spellID, x, y, z, castTime, channelTime)
-    if not state(self) then return end
+    state(self)
     numbers('PlaySpellVisualAtPoint', USAGE_POINT, 2, spellID, x, y, z)
     if castTime ~= nil then numbers('PlaySpellVisualAtPoint', USAGE_POINT, 6, castTime) end
     if channelTime ~= nil then numbers('PlaySpellVisualAtPoint', USAGE_POINT, 7, channelTime) end
@@ -2183,7 +2185,7 @@ do
 
   -- The precasts and channels end: the cast's, or every one.
   function A:StopSpellVisual(castID)
-    if not state(self) then return end
+    state(self)
     C.stop(self, true, isNumber(castID) and C.u32(truncate(tonumber(castID))) or 0)
   end
 
@@ -2191,7 +2193,7 @@ do
   -- The spell's area model (its visual's C.impact model, when the visual has an area) as the actor's
   -- model, sized to the radius once loaded; false for a spell without one.
   function A:SetModelBySpellArea(spellID, radius, areaType)
-    if not state(self) then return end
+    state(self)
     if not isNumber(spellID) or not isNumber(radius) or not (tonumber(radius) > 0) then
       fail(isNumber(spellID) and 3 or 2, 'SetModelBySpellArea', USAGE_AREA)
     end
@@ -2212,7 +2214,7 @@ end
 local USAGE_DISPLAY = 'Usage: local success = self:SetModelByCreatureDisplayID(creatureDisplayID [, '
   .. 'useActivePlayerCustomizations])'
 function A:SetModelByCreatureDisplayID(display)
-  if not state(self) then return end
+  state(self)
   local id = integer(display, 2, 'SetModelByCreatureDisplayID', USAGE_DISPLAY)
   if id < 0 then id = id + 4294967296 end
   return showDisplay(self, id)
@@ -2222,7 +2224,7 @@ end
 -- refuses a path that makes no model; here any other path is taken, and a file that does not
 -- exist never loads.
 function A:SetModelByPath(path)
-  if not state(self) then return end
+  state(self)
   if not isString(path) then
     fail(2, 'SetModelByPath', 'Usage: local success = self:SetModelByPath(asset [, useMips])')
   end
@@ -2239,7 +2241,6 @@ local USAGE_UNIT = 'Usage: local success = self:SetModelByUnit(unit [, sheatheWe
 -- leaves the old one. A creature's copy shows the unit as it looks, its weapons included.
 function A:SetModelByUnit(unit, sheathe, autoDress, hideWeapons)
   local a = state(self)
-  if not a then return end
   if not isString(unit) then fail(2, 'SetModelByUnit', USAGE_UNIT) end
   a.sheathed = sheathe and true or false
   a.autoDress = autoDress == nil or autoDress ~= false
@@ -2249,7 +2250,7 @@ function A:SetModelByUnit(unit, sheathe, autoDress, hideWeapons)
 end
 
 function A:SetModelByUnitCreatureDisplayID(unit)
-  if not state(self) then return end
+  state(self)
   if not isString(unit) then
     fail(2, 'SetModelByUnitCreatureDisplayID',
       'Usage: local success = self:SetModelByUnitCreatureDisplayID(unit)')
@@ -2267,7 +2268,7 @@ end
 
 -- The scene exists only in the world, where no glue list is loaded: false.
 function A:SetPlayerModelFromGlues(index, _, _, _, _, race)
-  if not state(self) then return end
+  state(self)
   local usage = 'Usage: local success = self:SetPlayerModelFromGlues([characterIndex, sheatheWeapons, '
     .. 'autoDress, hideWeapons, usePlayerNativeForm, customRaceID])'
   if index ~= nil then integer(index, 2, 'SetPlayerModelFromGlues', usage) end
@@ -2278,23 +2279,22 @@ end
 function A:ClearModel() if state(self) then clearModel(self) end end
 function A:IsLoaded()
   local a = state(self)
-  if a then return a.loaded and true or false end
+  return a.loaded and true or false
 end
 function A:GetModelPath()
   local a = state(self)
-  if a then return a.model and a.model.path or '' end
+  return a.model and a.model.path or ''
 end
 
 function A:SetPosition(x, y, z)
   local a = state(self)
-  if not a then return end
   numbers('SetPosition', 'Usage: self:SetPosition(position)', 2, x, y, z)
   a.position = { tonumber(x), tonumber(y), tonumber(z) }
   if a.mover then Mover.putDown(self) end
 end
 function A:GetPosition()
   local a = state(self)
-  if a then return a.position[1], a.position[2], a.position[3] end
+  return a.position[1], a.position[2], a.position[3]
 end
 
 -- The one-number setters: a finite number.
@@ -2302,7 +2302,6 @@ local function floatSetter(field, method, clamp)
   local usage = 'Usage: self:' .. method .. '(' .. field .. ')'
   return function(actor, value)
     local a = state(actor)
-    if not a then return end
     value = number(value, 2, method, usage)
     if clamp then value = clamp(value) end
     a[field] = value
@@ -2311,13 +2310,12 @@ end
 local function floatGetter(field)
   return function(actor)
     local a = state(actor)
-    if a then return a[field] end
+    return a[field]
   end
 end
 -- With the mover, the facing a server sets (MSG_MOVE_SET_FACING, which ends a MoveTo).
 function A:SetYaw(yaw)
   local a = state(self)
-  if not a then return end
   a.yaw = number(yaw, 2, 'SetYaw', 'Usage: self:SetYaw(yaw)')
   if a.mover then
     Mover.advance(self)
@@ -2338,14 +2336,12 @@ A.GetDesaturation = floatGetter('desaturation')
 local function unit(v) if v < 0 then return 0 elseif v > 1 then return 1 end return v end
 function A:SetAlpha(alpha)
   local a = state(self)
-  if not a then return end
   a.alpha = unit(number(alpha, 2, 'SetAlpha', 'Usage: self:SetAlpha(alpha)'))
   a.kitAlpha = nil
 end
 -- Deviation: the strength is kept and published; the renderer draws the model in full colour.
 function A:SetDesaturation(strength)
   local a = state(self)
-  if not a then return end
   a.desaturation = unit(number(strength, 2, 'SetDesaturation', 'Usage: self:SetDesaturation(strength)'))
 end
 
@@ -2355,7 +2351,7 @@ function A:SetUseCenterForOrigin(x, y, z)
 end
 function A:IsUsingCenterForOrigin()
   local a = state(self)
-  if a then return a.useCenter[1], a.useCenter[2], a.useCenter[3] end
+  return a.useCenter[1], a.useCenter[2], a.useCenter[3]
 end
 
 -- Six numbers, bottom then top, in the file's coordinates; six nils before the file has loaded or
@@ -2382,24 +2378,21 @@ activeBox = function(a)
 end
 function A:GetActiveBoundingBox()
   local a = state(self)
-  if not a then return end
   if not a.loaded then return pushBox(nil) end
   return pushBox(activeBox(a))
 end
 function A:GetMaxBoundingBox()
   local a = state(self)
-  if not a then return end
   return pushBox(a.loaded and a.facts.box)
 end
 function A:SetPreferModelCollisionBounds(prefer)
   local a = state(self)
-  if not a then return end
   a.preferCollision = bool(prefer, 2, 'SetPreferModelCollisionBounds',
     'Usage: self:SetPreferModelCollisionBounds(preferCollisionBounds)')
 end
 function A:IsPreferringModelCollisionBounds()
   local a = state(self)
-  if a then return a.preferCollision end
+  return a.preferCollision
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2413,7 +2406,6 @@ do
   -- down, facing as the actor; false drops it, and the twist with it.
   function A:SetMovementEnabled(enabled)
     local a = state(self)
-    if not a then return end
     if not enabled then
       if a.mover then
         host.moverFree(a.mover)
@@ -2431,7 +2423,7 @@ do
   end
   function A:IsMovementEnabled()
     local a = state(self)
-    if a then return a.mover ~= nil end
+    return a.mover ~= nil
   end
 
   -- A movement command at the body's tick. The script stands in for the server, so a command is a
@@ -2488,7 +2480,6 @@ do
   -- done at once, then the animation picked again (UpdateBaseAnimation 0x005FD9E0).
   function A:MoveTo(x, y, z, facing)
     local a = state(self)
-    if not a then return end
     numbers('MoveTo', 'Usage: self:MoveTo(x, y, z [, facing])', 2, x, y, z)
     if not a.mover then return end
     advance(self)
@@ -2505,7 +2496,6 @@ do
   -- ends, then the launch (0x006179C0) and its Fall. False without the mover.
   function A:KnockBack(fromX, fromY, horizontal, vertical)
     local a = state(self)
-    if not a then return end
     numbers('KnockBack', 'Usage: self:KnockBack(fromX, fromY, horizontalSpeed, verticalSpeed)', 2,
       fromX, fromY, horizontal, vertical)
     if not a.mover then return false end
@@ -2530,16 +2520,15 @@ do
   end
   function A:IsWalking()
     local a = state(self)
-    if a then return a.mover ~= nil and has(bodyOf(a).flags, FLAG.WALK) end
+    return a.mover ~= nil and has(bodyOf(a).flags, FLAG.WALK)
   end
   function A:IsSwimming()
     local a = state(self)
-    if a then return a.mover ~= nil and has(bodyOf(a).flags, FLAG.SWIMMING) end
+    return a.mover ~= nil and has(bodyOf(a).flags, FLAG.SWIMMING)
   end
   -- In the air: true and how fast it rises (negative falling); else false.
   function A:IsFalling()
     local a = state(self)
-    if not a then return end
     local b = a.mover and bodyOf(a)
     if not b or not has(b.flags, FLAG.FALLING) then return false end
     return true, -b.fallSpeedNow
@@ -2554,7 +2543,6 @@ do
   -- keeps the speed it started with.
   function A:SetMovementSpeed(name, speed)
     local a = state(self)
-    if not a then return end
     local which = speedName(name)
     if not which then fail(2, 'SetMovementSpeed', USAGE_SET_SPEED) end
     if not (isNumber(speed) and tonumber(speed) > 0) then fail(3, 'SetMovementSpeed', USAGE_SET_SPEED) end
@@ -2564,7 +2552,6 @@ do
   end
   function A:GetMovementSpeed(name)
     local a = state(self)
-    if not a then return end
     local which = speedName(name)
     if not which then
       fail(2, 'GetMovementSpeed', 'Usage: self:GetMovementSpeed("walk", "run", "runBack", "swim", '
@@ -2583,7 +2570,6 @@ do
   local PIVOT = { lift = 7 / 72, min = 5 / 6, max = 15, nearDistance = 1.8315 }
   function A:GetCameraPivotHeight(distance)
     local a = state(self)
-    if not a then return end
     numbers('GetCameraPivotHeight', 'Usage: self:GetCameraPivotHeight(distance)', 2, distance)
     if not (a.model and a.loaded) then return end
     local facts, scale = a.facts, a.scale
@@ -2626,11 +2612,11 @@ function A:Hide() if state(self) then setShown(self, false) end end
 function A:SetShown(shown) if state(self) then setShown(self, shown and true or false) end end
 function A:IsShown()
   local a = state(self)
-  if a then return a.shown end
+  return a.shown
 end
 function A:IsVisible()
   local a = state(self)
-  if a then return a.shown and sceneOf(self):IsVisible() and true or false end
+  return a.shown and sceneOf(self):IsVisible() and true or false
 end
 
 -- A loaded model shown at an alpha of 0.01 or more fades over 2 seconds of the scene's clock;
@@ -2647,13 +2633,12 @@ function A:FadeOut()
 end
 function A:IsFadingOut()
   local a = state(self)
-  if a then return a.fadingOut and true or false end
+  return a.fadingOut and true or false
 end
 
 -- An animation ID read as a uint16; one at or past 1866 changes nothing.
 function A:SetAnimation(animation, variation, speed, offset)
   local a = state(self)
-  if not a then return end
   if not isNumber(animation) then
     methodError(SO.displayName(self), 'SetAnimation', 'Invalid animation type used')
   end
@@ -2672,19 +2657,17 @@ function A:SetAnimation(animation, variation, speed, offset)
 end
 function A:GetAnimation()
   local a = state(self)
-  if a then return a.animation end
+  return a.animation
 end
 -- Retail pushes the variation unsigned: -1 reads 4294967295.
 function A:GetAnimationVariation()
   local a = state(self)
-  if not a then return end
   if a.variation < 0 then return a.variation + 4294967296 end
   return a.variation
 end
 -- Deviation: kept for the next animation; the renderer starts every animation at once.
 function A:SetAnimationBlendOperation(blend)
   local a = state(self)
-  if not a then return end
   local usage = 'Usage: self:SetAnimationBlendOperation(blendOp)'
   if not isNumber(blend) then fail(2, 'SetAnimationBlendOperation', usage) end
   local v = truncate(tonumber(blend))
@@ -2693,13 +2676,12 @@ function A:SetAnimationBlendOperation(blend)
 end
 function A:GetAnimationBlendOperation()
   local a = state(self)
-  if a then return a.blend end
+  return a.blend
 end
 
 -- The pause is the model's: an actor without one does not change.
 function A:SetPaused(paused, affectsGlobalPause)
   local a = state(self)
-  if not a then return end
   paused = bool(paused, 2, 'SetPaused', 'Usage: self:SetPaused(paused [, affectsGlobalPause])')
   if not a.model then return end
   a.paused = paused
@@ -2707,7 +2689,6 @@ function A:SetPaused(paused, affectsGlobalPause)
 end
 function A:GetPaused()
   local a = state(self)
-  if not a then return end
   return a.model ~= nil and a.paused, a.model ~= nil and a.globalPaused
 end
 
@@ -2715,7 +2696,6 @@ end
 -- loaded.
 function A:SetSpellVisualKit(kit, oneShot)
   local a = state(self)
-  if not a then return end
   local id = 0
   if kit ~= nil then
     id = integer(kit, 2, 'SetSpellVisualKit', 'Usage: self:SetSpellVisualKit([spellVisualKitID, oneShot])')
@@ -2725,18 +2705,17 @@ function A:SetSpellVisualKit(kit, oneShot)
 end
 function A:GetSpellVisualKit()
   local a = state(self)
-  if a then return a.spellVisualKit end
+  return a.spellVisualKit
 end
 -- 1.12 has no animation kits: the kit is read and nothing plays.
 function A:PlayAnimationKit(kit)
-  if not state(self) then return end
+  state(self)
   integer(kit, 2, 'PlayAnimationKit', 'Usage: self:PlayAnimationKit(animationKit [, isLooping])')
 end
 function A:StopAnimationKit() state(self) end
 -- 1.12 units have no sheathe categories: every hand takes its own sheath point.
 function A:UseUnitSheatheCategory(use)
   local a = state(self)
-  if not a then return end
   a.useUnitSheatheCategory = bool(use, 2, 'UseUnitSheatheCategory',
     'Usage: self:UseUnitSheatheCategory(useCategory)')
 end
@@ -2826,7 +2805,7 @@ end
 
 -- A GameObjectDisplayInfo's model; a display without one, or a map object, leaves the old model.
 function A:SetModelByGameObjectDisplayID(display)
-  if not state(self) then return end
+  state(self)
   numbers('SetModelByGameObjectDisplayID',
     'Usage: self:SetModelByGameObjectDisplayID(gameObjectDisplayID)', 2, display)
   local id = truncate(tonumber(display))
@@ -2842,7 +2821,6 @@ end
 -- is destroyed first; any other change goes straight to the end state.
 function A:SetGameObjectState(goState, previous)
   local a = state(self)
-  if not a then return end
   numbers('SetGameObjectState', 'Usage: self:SetGameObjectState(state [, previousState])', 2, goState)
   previous = isNumber(previous) and truncate(tonumber(previous)) or -1
   goState = truncate(tonumber(goState))
@@ -2872,7 +2850,7 @@ local function flag(field, method, usage)
     if a then a[field] = bool(value, 2, method, usage) end
   end, function(actor)
     local a = state(actor)
-    if a then return a[field] end
+    return a[field]
   end
 end
 -- Deviation: kept and read back; the actor has no transmog appearances to choose among (1.12
@@ -2891,7 +2869,6 @@ function A:ResetNextHandSlot() end
 -- animations ask.
 function A:SetCreatureID(creatureID)
   local a = state(self)
-  if not a then return end
   numbers('SetCreatureID', 'Usage: self:SetCreatureID(creatureID)', 2, creatureID)
   local id = truncate(tonumber(creatureID))
   a.creatureID = id > 0 and id or 0
@@ -2912,13 +2889,12 @@ function A:SetPlayAnimationSounds(enabled)
 end
 function A:GetPlayAnimationSounds()
   local a = state(self)
-  if a then return a.playAnimationSounds end
+  return a.playAnimationSounds
 end
 
 -- The mount's CreatureDisplayInfo scale (1 for a file); the rider is checked, not read.
 function A:CalculateMountScale(rider)
   local a = state(self)
-  if not a then return end
   if not isActor(rider) then
     fail(2, 'CalculateMountScale', 'Usage: local scale = self:CalculateMountScale(rider)')
   end
@@ -2935,7 +2911,6 @@ local HIGHLIGHT_KINDS = { target = 1, mouseover = 2 }
 -- SetHighlight 0x614550); the renderer adds it through the model shader's highlight bit.
 function A:SetHighlight(kind, highlighted)
   local a = state(self)
-  if not a then return end
   local bit = type(kind) == 'string' and HIGHLIGHT_KINDS[kind]
   if not bit then
     fail(2, 'SetHighlight', 'Usage: self:SetHighlight("target" or "mouseover", highlighted)')
@@ -2949,7 +2924,6 @@ function A:SetHighlight(kind, highlighted)
 end
 function A:IsHighlighted(kind)
   local a = state(self)
-  if not a then return end
   local bit = type(kind) == 'string' and HIGHLIGHT_KINDS[kind]
   if bit then return mod(floor(a.highlightBits / bit), 2) == 1 end
   return a.highlightBits ~= 0
@@ -2967,7 +2941,6 @@ end
 -- Deviation: the name stands where the scene last drew its point, a frame behind the pose.
 function A:SetNameText(text, r, g, b)
   local a = state(self)
-  if not a then return end
   local usage = 'Usage: self:SetNameText(text [, colorR, colorG, colorB])'
   if not isString(text) then fail(2, 'SetNameText', usage) end
   local colored = isNumber(r)
@@ -3002,7 +2975,6 @@ end
 -- (UnitSelectionRamp) is not applied.
 function A:SetSelectionCircle(r, g, b, alpha)
   local a = state(self)
-  if not a then return end
   numbers('SetSelectionCircle', 'Usage: self:SetSelectionCircle(colorR, colorG, colorB [, a])', 2,
     r, g, b)
   a.selection = { nameByte(r), nameByte(g), nameByte(b), isNumber(alpha) and nameByte(alpha) or 255 }
@@ -3025,7 +2997,6 @@ local RETICLE_RADIUS = 1.3888889
 -- world's ground-target reticle (0x004837B0).
 function A:SetGroundReticle(radius, valid)
   local a = state(self)
-  if not a then return end
   local r = tonumber(radius)
   if not (r and r >= 0) then
     fail(2, 'SetGroundReticle', 'Usage: self:SetGroundReticle(radius [, valid])')
@@ -3052,7 +3023,7 @@ function A:SetShadowShown(shown)
 end
 function A:IsShadowShown()
   local a = state(self)
-  if a then return a.shadowShown end
+  return a.shadowShown
 end
 ---------------------------------------------------------------------------------------------------
 -- Attachments: a mount's seat (`Mount`, 0x00607A00) and ClassicAPI's attach on any point
@@ -3106,7 +3077,7 @@ end
 -- clearing the rider's. 1.12 seats only a rider of the same scene whose model the mount can hold.
 local USAGE_MOUNT = 'Usage: local success = self:AttachToMount(rider, animation [, spellKitVisualID])'
 function A:AttachToMount(rider, animation, kit)
-  if not state(self) then return end
+  state(self)
   riderArg(rider, 'AttachToMount', USAGE_MOUNT)
   numbers('AttachToMount', USAGE_MOUNT, 3, animation)
   local anim = truncate(tonumber(animation))
@@ -3139,7 +3110,7 @@ end
 -- parent's model lacks hangs the child at the parent's origin.
 local USAGE_ATTACH = 'Usage: self:AttachToActor(parent, attachmentID)'
 function A:AttachToActor(parent, attachment)
-  if not state(self) then return end
+  state(self)
   if not isActor(parent) then fail(2, 'AttachToActor', USAGE_ATTACH) end
   numbers('AttachToActor', USAGE_ATTACH, 3, attachment)
   local attached = sceneOf(parent) == sceneOf(self) and canAttach(self, parent)
@@ -3149,7 +3120,6 @@ end
 
 function A:DetachFromActor()
   local a = state(self)
-  if not a then return end
   local attached = a.model ~= nil and a.seat ~= nil
   if attached then a.seat = nil end
   return attached
@@ -3172,7 +3142,6 @@ end
 -- file has loaded; nothing before.
 function A:GetAttachmentPosition(id)
   local a = state(self)
-  if not a then return end
   numbers('GetAttachmentPosition', 'Usage: self:GetAttachmentPosition(attachmentID)', 2, id)
   if not chainLoaded(self) then return end
   return host.attachmentPoint(sceneOf(self), a.id, u32(truncate(tonumber(id))))
@@ -3222,7 +3191,6 @@ end
 
 function A:IsGeoReady()
   local a = state(self)
-  if not a then return end
   return a.model ~= nil and host.geoReady(sceneOf(self), a.id) and true or false
 end
 
@@ -3442,7 +3410,7 @@ end
 -- Deviation: an enchant link ("enchant:") tries on nothing (the item its trade spell makes is
 -- not resolved); it reads as not equippable.
 function A:TryOn(link, hand, enchant)
-  if not state(self) then return end
+  state(self)
   local item, ench = 0, 0
   if type(link) == 'number' then
     item = truncate(link)
@@ -3466,7 +3434,7 @@ function A:TryOn(link, hand, enchant)
 end
 
 function A:SetItemTransmogInfo(info, slots)
-  if not state(self) then return end
+  state(self)
   if type(info) ~= 'table' then
     fail(2, 'SetItemTransmogInfo', 'Usage: local result = self:SetItemTransmogInfo(transmogInfo [, '
       .. 'inventorySlots, ignoreChildItems])')
@@ -3497,7 +3465,6 @@ end
 
 function A:GetItemTransmogInfo(slot)
   local a = state(self)
-  if not a then return end
   slot = integer(slot, 2, 'GetItemTransmogInfo',
     'Usage: local itemTransmogInfo = self:GetItemTransmogInfo(inventorySlots)')
   if not a.model or slot < 1 or slot > 19 then return end
@@ -3508,7 +3475,6 @@ end
 
 function A:GetItemTransmogInfoList()
   local a = state(self)
-  if not a then return end
   local list = {}
   for slot = 1, 19 do
     local w = a.worn[slot] or { 0, 0 }
@@ -3525,7 +3491,6 @@ end
 
 function A:UndressSlot(slot)
   local a = state(self)
-  if not a then return end
   numbers('UndressSlot', 'Usage: self:UndressSlot(inventorySlots)', 2, slot)
   slot = truncate(tonumber(slot))
   if slot == 18 or not a.model or not dresses(a) or slot < 1 or slot > 19 then return end
@@ -3547,7 +3512,6 @@ end
 -- The player's own piece of one slot, on the player's copy.
 function A:DressPlayerSlot(slot)
   local a = state(self)
-  if not a then return end
   numbers('DressPlayerSlot', 'Usage: self:DressPlayerSlot(invSlot)', 2, slot)
   slot = truncate(tonumber(slot))
   if not (a.body and a.body.me) or slot == 18 or slot < 1 or slot > 19 then return end
@@ -3565,7 +3529,6 @@ end
 local function slotAllowed(method, usage)
   return function(actor, slot)
     local a = state(actor)
-    if not a then return end
     numbers(method, usage, 2, slot)
     slot = truncate(tonumber(slot))
     return a.model ~= nil and ARMOR_SLOTS[slot] == true and dresses(a)
@@ -3576,7 +3539,7 @@ A.IsSlotVisible = slotAllowed('IsSlotVisible', 'Usage: local visible = self:IsSl
 
 -- A race's body with these appearance bytes, wearing nothing.
 function A:SetModelByCharacterAppearance(appearance)
-  if not state(self) then return end
+  state(self)
   if type(appearance) ~= 'table' then
     fail(2, 'SetModelByCharacterAppearance',
       'Usage: local success = self:SetModelByCharacterAppearance(appearance)')
@@ -3601,7 +3564,6 @@ end
 
 function A:SetSheathed(sheathed, hidden)
   local a = state(self)
-  if not a then return end
   a.sheathed = bool(sheathed, 2, 'SetSheathed', 'Usage: self:SetSheathed(sheathed [, hidden])')
   a.hideWeapons = hidden ~= nil and (hidden and true or false) or false
   a.rangedDrawn = false
@@ -3609,12 +3571,11 @@ function A:SetSheathed(sheathed, hidden)
 end
 function A:GetSheathed()
   local a = state(self)
-  if a then return a.sheathed end
+  return a.sheathed
 end
 -- 2 draws the ranged weapon; 1 sheathes, anything else draws the melee pair.
 function A:SetSheatheState(sheatheState)
   local a = state(self)
-  if not a then return end
   numbers('SetSheatheState', 'Usage: self:SetSheatheState(state)', 2, sheatheState)
   local v = truncate(tonumber(sheatheState))
   if v == 2 then
@@ -3626,7 +3587,6 @@ function A:SetSheatheState(sheatheState)
 end
 function A:SetSheathedCategory(slots, category)
   local a = state(self)
-  if not a then return end
   local usage = 'Usage: self:SetSheathedCategory(inventorySlots, category)'
   numbers('SetSheathedCategory', usage, 2, slots, category)
   local c = truncate(tonumber(category))
@@ -3639,7 +3599,6 @@ end
 -- Deviation: drawn on a character body only.
 function A:SetHeldItem(slot, display, _, _, invType)
   local a = state(self)
-  if not a then return end
   numbers('SetHeldItem', 'Usage: self:SetHeldItem(inventorySlot [, itemDisplayID, itemClass, '
     .. 'itemSubclass, inventoryType, sheatheType])', 2, slot)
   slot = truncate(tonumber(slot))
@@ -3674,7 +3633,6 @@ do
   end
   function A:SetPortraitTexture(texture)
     local a = state(self)
-    if not a then return end
     if not isTexture(texture) then fail(2, 'SetPortraitTexture', USAGE) end
     a.portraits = a.portraits or setmetatable({}, { __mode = 'k' })
     local t = token(a)

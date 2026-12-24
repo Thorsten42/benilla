@@ -1,8 +1,10 @@
 //! `equipmentset/Action.cpp`: a set placed, picked up and used on the action bar, what each does
 //! with whatever else the cursor holds, and the events a slot raises.
 
+use benilla_ui::script::pfui_host::items::{set_instances, Instance};
 use benilla_ui::script::{
-    ActionSlot, ContainerSlot, ContainerState, SpellBookState, SpellSlotView, UiScript, UnitState,
+    ActionSlot, ContainerMove, ContainerSlot, ContainerState, ItemCall, ItemTemplateView,
+    SpellBookState, SpellSlotView, UiScript, UnitState, EQUIPMENT_BAG,
 };
 
 /// Fireball (133) in slot 1 and in the book, ten silver in the purse, the sets `First` (1) and
@@ -90,6 +92,111 @@ fn a_set_on_the_cursor_shows_the_grid_as_a_macro_does() {
         text(&script, "return Took()"),
         "HIDEGRID nil slot=133 cursor=nil; CURSOR_UPDATE nil slot=133 cursor=nil"
     );
+}
+
+/// `C_Item.EquipItemByName(item, dstSlot)` swaps with the slot as named (`item/Swap.cpp`), whether
+/// or not the item fits it; an unbound bind-on-equip item asks first, one whose record is on its
+/// way waits, and what the cursor held is back in its bag before any of them.
+#[test]
+fn an_item_is_swapped_into_the_slot_named() {
+    let mut script = stage();
+    let item = |item_id: u32, guid: u64, name: &str| ContainerSlot {
+        item_id,
+        guid,
+        count: 1,
+        link: Some(format!("|cffffffff|Hitem:{item_id}:0:0:0|h[{name}]|h|r")),
+        ..Default::default()
+    };
+    script.set_container(
+        0,
+        Some(ContainerState {
+            num_slots: 16,
+            slots: [
+                (1, item(871, 0x11, "Flurry Axe")),
+                (2, item(872, 0x12, "Rockslicer")),
+                (3, item(873, 0x13, "Unknown Blade")),
+            ]
+            .into(),
+            ..Default::default()
+        }),
+    );
+    let held = |slot: u32, item_id: u32, guid: u64| {
+        let instance = Instance {
+            guid,
+            item_id,
+            count: 1,
+            uses: 0,
+            bound: false,
+            name: None,
+        };
+        ((0, slot), instance)
+    };
+    set_instances(
+        script.lua(),
+        [held(1, 871, 0x11), held(2, 872, 0x12), held(3, 873, 0x13)],
+    );
+    for (id, bonding, item_set) in [(871, 0, 0), (872, 2, 41)] {
+        script.set_item_template(
+            id,
+            ItemTemplateView {
+                bonding,
+                item_set,
+                ..Default::default()
+            },
+        );
+    }
+    let to = |src_slot: u32, dst_slot: u32| ContainerMove {
+        src_bag: 0,
+        src_slot,
+        dst_bag: EQUIPMENT_BAG,
+        dst_slot,
+        count: None,
+    };
+    let mut equip = |args: &str| -> (Vec<ItemCall>, bool) {
+        script
+            .run(&format!(
+                "PickupContainerItem(0, 1) C_Item.EquipItemByName({args})"
+            ))
+            .unwrap();
+        (script.take_item_calls(), script.cursor_item().is_some())
+    };
+    assert_eq!(
+        equip("871, 17"),
+        (vec![ItemCall::Move(to(1, 17))], false),
+        "the off hand it does not fit too: the server answers"
+    );
+    assert_eq!(
+        equip("'flurry axe', 16.9"),
+        (vec![ItemCall::Move(to(1, 16))], false)
+    );
+    assert_eq!(
+        equip("872, 16"),
+        (vec![ItemCall::SwapAsk(to(2, 16))], false)
+    );
+    assert_eq!(
+        equip("{ bagID = 0, slotIndex = 3 }, '16'"),
+        (
+            vec![ItemCall::SwapWait {
+                mv: to(3, 16),
+                entry: 873
+            }],
+            false
+        )
+    );
+    assert_eq!(equip("871, 20"), (Vec::new(), false), "a slot that is none");
+    assert_eq!(equip("999, 16"), (Vec::new(), false), "an item not carried");
+    // The set an item belongs to (`item/Set.cpp`): nothing for one of no set, nor before its
+    // record is here.
+    script
+        .run(
+            r#"
+        assert(C_Item.GetItemSetID({ bagID = 0, slotIndex = 2 }) == 41)
+        assert(C_Item.GetItemSetIDByID(872) == 41 and C_Item.GetItemSetIDByID("item:872") == 41)
+        assert(select('#', C_Item.GetItemSetIDByID(871)) == 0)
+        assert(select('#', C_Item.GetItemSetIDByID(873)) == 0)
+    "#,
+        )
+        .unwrap();
 }
 
 /// The clear a set's pickup starts with lets go of the item the cursor held, as every setter's but

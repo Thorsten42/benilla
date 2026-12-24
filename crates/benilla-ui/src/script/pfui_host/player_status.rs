@@ -274,7 +274,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             } else {
                 held_unit(lua, guid)
             };
-            // `UnitState::sex` is on `UnitSex`'s scale, its unfilled 0 that function's 2.
+            // Deviation: a creature with neither sex answers `UnitSex`'s 1, because ClassicAPI's
+            // 4 (the byte plus 2) is a value its documentation, which says "the same as UnitSex",
+            // does not know. An unfilled 0 is that function's 2.
             nothing_or(lua, state.map(|s| if s.sex == 0 { 2 } else { s.sex }))
         })?,
     )?;

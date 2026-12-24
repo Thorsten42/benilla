@@ -1,6 +1,8 @@
 use super::*;
 use crate::nampower_records::set_files;
-use benilla_ui::script::{CallHost, CallTail, PartyRequest, ScriptCall, UiScript, UnitGuids};
+use benilla_ui::script::{
+    CallHost, CallTail, CastView, CastViewNow, PartyRequest, ScriptCall, UiScript, UnitGuids,
+};
 
 /// `Spell.dbc` rows by ID: attributes, attributesEx, first implicit target, first aura.
 const SPELLS: [(u32, u32, u32, u32, u32); 5] = [
@@ -52,6 +54,7 @@ fn vm() -> UiScript {
 struct Host {
     checked: Vec<(u32, u64)>,
     marks: Vec<(u64, u8)>,
+    cast: CastView,
 }
 
 impl CallHost for Host {
@@ -65,6 +68,7 @@ impl CallHost for Host {
     fn read_live(&mut self, ask: &mut live::LiveAsk<'_>) -> bool {
         ask.answer(|_: &query::RaidBoard| Some([0, 0, 2, 0, 0, 0, 0, 1]))
             || ask.answer(|_: &query::StrikePending| Some(true))
+            || ask.answer(|_: &CastViewNow| Some(self.cast))
             || ask.answer(|q: &query::RangeCheck| {
                 self.checked.push((q.spell, q.target));
                 Some(q.target == 2)
@@ -92,6 +96,49 @@ fn a_range_check_measures_unit_spells_alone() {
         .unwrap();
     });
     assert_eq!(host.checked, [(116, 2), (116, 1)]);
+}
+
+/// `GetCurrentCastingInfo`: the slot's, the cursor's and the repeating spell, then whether the
+/// player casts, channels, has a strike waiting and attacks.
+#[test]
+fn the_casting_info_names_the_three_spells_and_the_four_states() {
+    use benilla_ui::script::pfui_host::casts::{set_casts, Cast};
+    let (mut vm, mut host) = (vm(), Host::default());
+    let mut info = |host: &mut Host, channel: Option<bool>| -> String {
+        let cast = channel.map(|channel| {
+            let cast = Cast {
+                spell_id: 116,
+                name: "Frostbolt".into(),
+                rank: String::new(),
+                icon: None,
+                cast_item: 0,
+                created_item: 0,
+                start_ms: 0.0,
+                end_ms: 3000.0,
+                tradeskill: false,
+                cast_guid: String::new(),
+                delay_ms: 0,
+                channel,
+                silenceable: true,
+            };
+            (1, cast)
+        });
+        set_casts(vm.lua(), cast);
+        vm.hosted(host, |vm| {
+            vm.eval("return table.concat({GetCurrentCastingInfo()}, ' ')")
+                .unwrap()
+        })
+    };
+    assert_eq!(info(&mut host, None), "0 0 0 0 0 1 0");
+    host.cast = CastView {
+        slot: Some(116),
+        targeting: Some(587),
+        auto_repeat: Some(75),
+        attacking: true,
+        ..Default::default()
+    };
+    assert_eq!(info(&mut host, Some(false)), "116 587 75 1 0 1 1");
+    assert_eq!(info(&mut host, Some(true)), "116 587 75 0 1 1 1");
 }
 
 #[test]

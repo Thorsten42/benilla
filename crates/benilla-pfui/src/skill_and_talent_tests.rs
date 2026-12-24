@@ -130,7 +130,7 @@ fn read(path: &str) -> Option<Vec<u8>> {
     };
     Some(match path {
         "DBFilesClient/SkillLineAbility.dbc" => abilities().bytes(),
-        // German is the fourth locale column; a line without it shows the English name.
+        // German is the fourth locale column; a line without it has no name there.
         "DBFilesClient/SkillLine.dbc" => Dbc::new(22)
             .row(&[(0, 237)], &[(3, "Arcane"), (6, "Arkan")])
             .row(&[(0, 6)], &[(3, "Frost")])
@@ -290,10 +290,12 @@ fn a_spells_skill_line_is_the_players() {
              assert(C_SpellBook.GetSkillLineName(5) == nil and C_SpellBook.GetSkillLineName({}) == nil)",
         )
         .unwrap();
-    let names: String = stage_in("deDE")
-        .eval("return C_SpellBook.GetSkillLineName(8) .. C_SpellBook.GetSkillLineName(6)")
+    stage_in("deDE")
+        .run(
+            "assert(C_SpellBook.GetSkillLineName(8) == 'Feuer')
+             assert(C_SpellBook.GetSkillLineName(6) == nil, 'no name in the client\\'s language')",
+        )
         .unwrap();
-    assert_eq!(names, "FeuerFrost", "the client's language, else English");
 }
 
 /// `GetSkillLineRank`: rank, maximum and the permanent bonus of a line the player has.

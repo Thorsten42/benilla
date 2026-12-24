@@ -1376,14 +1376,15 @@ fn a_macro_slot_stands_for_its_spell() {
             ..Default::default()
         }),
     );
+    script.tick(1.0);
     super::school_lockout(script.lua(), 0, 4.0);
-    script.tick(0.1);
+    script.tick(0.5);
     script
         .run(
             r#"
         assert(C_ActionBar.GetSpell(5) == 133, tostring(C_ActionBar.GetSpell(5)))
         local info = C_ActionBar.GetActionLossOfControlCooldownInfo(5)
-        assert(info.isActive and info.duration == 4, tostring(info.duration))
+        assert(info.isActive and info.startTime == 1 and info.duration == 4, tostring(info.duration))
         assert(C_ActionBar.GetActionLossOfControlCooldownDuration(5):GetTotalDuration() == 4)
         -- An empty slot has a table of zeros, a slot past the bars nothing at all.
         assert(C_ActionBar.GetActionLossOfControlCooldownInfo("6").isActive == false)

@@ -39,7 +39,7 @@ fn a_wrapper_around_the_layers_own_function_does_not_call_itself() {
 /// Rust's side of the layer reads the same view.
 #[test]
 fn the_layers_natives_keep_the_stock_getters_too() {
-    let mut script = frozen();
+    let script = frozen();
     script.run("function UnitMana() return -7 end").unwrap();
     let mana: benilla_ui::mlua::Function = own_globals::get(script.lua(), "UnitMana").unwrap();
     assert_eq!(mana.call::<i64>("player").unwrap(), 0);
@@ -50,7 +50,7 @@ fn the_layers_natives_keep_the_stock_getters_too() {
 /// layer's own variables written at a call.
 #[test]
 fn everything_but_the_frozen_functions_is_read_at_the_call() {
-    let mut script = frozen();
+    let script = frozen();
     script
         .run(
             r#"RAID_CLASS_COLORS = { MAGE = { r = 1 } }
@@ -69,7 +69,7 @@ fn everything_but_the_frozen_functions_is_read_at_the_call() {
 /// `frame/Attributes.cpp` calls the stock verbs by name, so a hook on `TargetUnit` hears a click.
 #[test]
 fn a_click_attribute_goes_through_the_global_verb() {
-    let mut script = frozen();
+    let script = frozen();
     script
         .run(
             r#"function TargetUnit(unit) hit = unit end

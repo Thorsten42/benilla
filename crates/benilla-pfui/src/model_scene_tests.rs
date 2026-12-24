@@ -745,7 +745,17 @@ fn an_actors_other_commands_answer_as_the_mover_takes_them() {
         assert(b:StopStrafing() == false, "in the air a stop waits")
         assert(b:StartPitchingUp() == false and b:StartPitchingDown() == false)
         assert(b:StopPitching() == false)
-        assert(b:StopAnimationKit() == nil and not pcall(b.StopAnimationKit, {}))
+        assert(select('#', b:StopAnimationKit()) == 0)
+        -- A method called on something else raises the engine's own errors.
+        local function fails(text, f, ...)
+          local ok, err = pcall(f, unpack(arg))
+          assert(not ok and err == text, tostring(err))
+        end
+        fails("Attempt to find 'this' in non-table object (used '.' instead of ':' ?)", b.GetAnimation)
+        fails("Attempt to find 'this' in non-framescript object", b.StopAnimationKit, {})
+        fails("Wrong object type for member function", b.SetAlpha, S, 1)
+        fails("Wrong object type for member function", S.GetCameraPosition, CreateFrame("Frame"))
+        fails("Wrong object type for member function", S.CreateActor, b)
     "#,
         )
         .unwrap();

@@ -1381,10 +1381,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     }
     lua.set_named_registry_value(benilla_ui::script::pfui_host::RESERVED_EVENTS, reserved)?;
     benilla_ui::script::pfui_host::registered::hide_frames_since(lua, first_frame);
-    #[cfg(test)]
-    if std::env::var_os("LAYER_FREEZE").is_some() {
-        benilla_ui::script::pfui_host::own_globals::freeze(lua)?;
-    }
     lua.set_named_registry_value(INSTALLED, true)
 }
 
@@ -1662,6 +1658,8 @@ mod runner_tests;
 mod script_argument_tests;
 #[cfg(test)]
 mod skill_and_talent_tests;
+#[cfg(test)]
+mod small_getters_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]

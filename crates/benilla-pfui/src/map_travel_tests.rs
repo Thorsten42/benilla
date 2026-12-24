@@ -306,12 +306,13 @@ fn interact_reaches_game_objects_and_corpses() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
-/// The taxi map's catalog readers: every path, a path's points in index order, and the route a
-/// slot would fly, the direct hop or the search's chain, nothing for the current node.
+/// The taxi map's catalog readers: every path, a path's points in index order, the route a slot
+/// would fly, the direct hop or the search's chain, nothing for the current node, and the open
+/// map's nodes under the catalog's names.
 #[test]
 fn taxi_paths_points_and_routes_read_the_catalog_and_the_slot() {
-    use super::taxi::{Catalog, Path, Point, TaxiSlot, TaxiSlotQuery};
-    use benilla_ui::script::{TaxiMapHead, TaxiMapQuery};
+    use super::taxi::{Catalog, Node, Path, Point, TaxiSlot, TaxiSlotQuery};
+    use benilla_ui::script::{TaxiMapHead, TaxiMapQuery, TaxiNodeQuery, TaxiNodeType, TaxiUiNode};
 
     struct Master;
     impl CallHost for Master {
@@ -324,6 +325,17 @@ fn taxi_paths_points_and_routes_read_the_catalog_and_the_slot() {
                     art: None,
                     nodes: 3,
                 })
+            }) || ask.answer(|q: &TaxiNodeQuery| {
+                Some(Some(TaxiUiNode {
+                    name: format!("Shown {}", q.0),
+                    node_type: [
+                        TaxiNodeType::Current,
+                        TaxiNodeType::Reachable,
+                        TaxiNodeType::Distant,
+                    ][q.0],
+                    pos: (0.25, 0.75),
+                    ..Default::default()
+                }))
             }) || ask.answer(|q: &TaxiSlotQuery| {
                 Some(Some(match q.0 {
                     0 => TaxiSlot {
@@ -374,10 +386,32 @@ fn taxi_paths_points_and_routes_read_the_catalog_and_the_slot() {
             },
         ],
     );
+    catalog.nodes.insert(
+        27,
+        Node {
+            map: 1,
+            pos: [0.0; 3],
+            name: "Rut'theran Village, Teldrassil".into(),
+            mount_horde: 0,
+            mount_alliance: 0,
+        },
+    );
     catalog.install(script.lua()).unwrap();
+    script
+        .run(
+            "Vector2DMixin = {}
+             assert(next(C_TaxiMap.GetAllTaxiNodes()) == nil, 'no map open')",
+        )
+        .unwrap();
     script.hosted(&mut Master, |s| {
         s.run(
             r#"
+            local nodes = C_TaxiMap.GetAllTaxiNodes(1439)
+            assert(table.getn(nodes) == 3 and nodes[1].slotIndex == 1 and nodes[3].slotIndex == 3)
+            assert(nodes[1].name == "Shown 0" and nodes[2].name == "Rut'theran Village, Teldrassil")
+            assert(nodes[1].nodeID == 26 and nodes[2].nodeID == 27 and nodes[3].nodeID == 49)
+            assert(nodes[1].state == 0 and nodes[2].state == 1 and nodes[3].state == 2)
+            assert(nodes[2].position.x == 0.25 and nodes[2].position.y == 0.75)
             local paths = C_TaxiMap.GetTaxiPaths()
             assert(table.getn(paths) == 1 and paths[1].pathID == 183)
             assert(paths[1].fromNodeID == 49 and paths[1].toNodeID == 26 and paths[1].cost == 120)

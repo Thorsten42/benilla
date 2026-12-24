@@ -1227,8 +1227,7 @@ fn a_cvar_that_moved_fires_cvar_update_by_name_once_at_the_next_frame_with_its_v
 
 #[test]
 fn the_combat_log_keeps_its_entries_for_the_retention_cvar_dropping_one_per_new_entry() {
-    let script = extended();
-    let lua = script.lua();
+    let mut script = extended();
     script
         .run(
             r#"
@@ -1239,27 +1238,22 @@ fn the_combat_log_keeps_its_entries_for_the_retention_cvar_dropping_one_per_new_
         assert(GetCVar("combatLogRetentionTime") == "10", GetCVar("combatLogRetentionTime"))
         assert(CombatLogGetRetentionTime() == 10)
         CombatLogClearEntries()
-        GetTime = function() return 100 end
     "#,
         )
         .unwrap();
-    let at = |t: f64| {
-        script
-            .run(&format!("GetTime = function() return {t} end"))
-            .unwrap();
+    let hit = |script: &mut UiScript, now: f64| {
+        script.set_now(now);
+        super::combat_log::record(script.lua(), combat_event("SPELL_DAMAGE", 1, 0x511, 1));
     };
-    for t in [100.0, 101.0, 102.0] {
-        at(t);
-        super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    for now in [100.0, 101.0, 102.0] {
+        hit(&mut script, now);
     }
     // 9 s past the oldest keeps it; 10 s drops it, one per new entry.
-    at(109.0);
-    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    hit(&mut script, 109.0);
     script
         .run("assert(CombatLogGetNumEntries(true) == 4, CombatLogGetNumEntries(true))")
         .unwrap();
-    at(130.0);
-    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    hit(&mut script, 130.0);
     script
         .run(
             r#"
@@ -1270,7 +1264,7 @@ fn the_combat_log_keeps_its_entries_for_the_retention_cvar_dropping_one_per_new_
     "#,
         )
         .unwrap();
-    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, 0x511, 1));
+    hit(&mut script, 130.0);
     script
         .run("assert(CombatLogGetNumEntries(true) == 4, CombatLogGetNumEntries(true))")
         .unwrap();

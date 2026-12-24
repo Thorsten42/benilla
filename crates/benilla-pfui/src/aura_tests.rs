@@ -246,18 +246,24 @@ fn player_duration_packets_remain_authoritative_and_sources_resolve_through_focu
 
 #[test]
 fn a_player_auras_duration_is_what_was_left_when_its_expiry_was_first_read() {
-    let script = fixture();
+    let mut script = fixture();
     let mut buff = aura(0, 1126, true, false);
     // No host to ask here: the getters fall back to the snapshot's expiry.
     buff.state.expiration_time = 1900.0;
     auras::set_auras(script.lua(), 3, Some(vec![buff.clone()]));
+    script.set_now(100.0);
     script
         .run(
             r#"
-        GetTime = function() return 100 end
         local _, _, _, _, duration, expiration = C_UnitAuras.UnitAuraBySlot("player", 0)
         assert(duration == 1800 and expiration == 1900, tostring(duration))
-        GetTime = function() return 400 end
+    "#,
+        )
+        .unwrap();
+    script.set_now(400.0);
+    script
+        .run(
+            r#"
         local data = C_UnitAuras.GetAuraDataByIndex("player", 1, "HELPFUL")
         assert(data.duration == 1800 and data.expirationTime == 1900, tostring(data.duration))
     "#,

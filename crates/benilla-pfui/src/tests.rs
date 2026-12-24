@@ -4270,6 +4270,7 @@ fn equipment_buttons_use_the_real_swap_queue_and_refuse_locked_items() {
         },
     );
     script.set_container(0, Some(bag.clone()));
+    script.set_item_template(38, Default::default());
     // The lock is the item's own now, by guid.
     script.lock_item(0x4000_0000_0000_0026);
     script

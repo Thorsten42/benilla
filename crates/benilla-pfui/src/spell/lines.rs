@@ -94,9 +94,11 @@ impl Catalog {
         catalog.abilities = abilities.into_iter().map(|(_, a)| a).collect();
         let lines = rows_as_stored(read, "SkillLine")?;
         for row in lines.records() {
-            catalog
-                .lines
-                .insert(number(row, 0)?, localized(&lines, row, 3, locale)?);
+            // A name the client's language lacks reads as none (`DBC::LocalizedString`).
+            let name = localized(&lines, row, 3, locale)?;
+            if !name.is_empty() {
+                catalog.lines.insert(number(row, 0)?, name);
+            }
         }
         if let Ok(mechanics) = rows_as_stored(read, "SpellMechanic") {
             for row in mechanics.records() {

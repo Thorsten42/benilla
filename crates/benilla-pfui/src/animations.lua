@@ -302,6 +302,15 @@ tables.scriptObject = {
   class = class, finish = finish, newObject = newObject, isA = isA, isOurs = isOurs, S = S,
   Base = Base, scriptSlot = scriptSlot, displayName = displayName, run = run,
   hasScript = hasScript, fail = fail, number = number, integer = integer, bool = bool,
+  -- The engine's errors for a method called on something else (`ResolveTypedObject`).
+  wrongSelf = function(v)
+    if type(v) ~= 'table' then
+      error("Attempt to find 'this' in non-table object (used '.' instead of ':' ?)", 0)
+    elseif not isOurs(v) and rawget(v, 0) == nil then
+      error("Attempt to find 'this' in non-framescript object", 0)
+    end
+    error('Wrong object type for member function', 0)
+  end,
 }
 
 -- Regions ----------------------------------------------------------------------------------------
