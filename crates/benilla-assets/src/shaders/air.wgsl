@@ -41,7 +41,8 @@ struct Layer {
     scatter: vec4<f32>,
     // Its colour away from the sun. w of the far one = its exponent per yard of height.
     shade: vec4<f32>,
-    // What the light adds towards the sun.
+    // What the light adds towards the sun. w of the far one = its exponent per yard the eye stands
+    // over what it looks at.
     light: vec4<f32>,
 };
 
@@ -50,7 +51,8 @@ struct Layer {
 /// low sheet. All zero, it is off.
 struct Air {
     // x = on (>0.5); y = the yards before the eye's plane where the world begins to fade into the
-    // sky behind it, z = one over the yards that takes.
+    // sky behind it, z = one over the yards that takes; w = how far the layers' base sinks to a
+    // surface that lies under it, 0 to 1.
     state: vec4<f32>,
     // xyz = the unit vector to the sun or the moon; w = the mist before the open sky as a distance.
     toward: vec4<f32>,
@@ -68,12 +70,23 @@ struct Air {
 /// The least a way rises for the mist: on a level one two heights' difference has no digits left.
 const LEAST_RISE: f32 = 0.25;
 
-/// The mean share of its full thickness a layer has along a way that rises by `rise` from the eye;
+/// How much of a layer lies under the height `y` over its base, in yards of its full thickness;
 /// `lie` is `high` or `low`.
-fn mean_share(lie: vec4<f32>, rise: f32) -> f32 {
-    let end = lie.x + rise;
-    let under = min(end, 0.0) + lie.y * (1.0 - exp2(max(end, 0.0) * lie.w));
-    return (under - lie.z) / rise;
+fn stacked(lie: vec4<f32>, y: f32) -> f32 {
+    return min(y, 0.0) + lie.y * (1.0 - exp2(max(y, 0.0) * lie.w));
+}
+
+/// How far the layers' base sinks for a way that ends `end` yards over it: mist lies on the land,
+/// so under a hill the base is the lowland one looks down on, not the valley floor at the eye.
+fn sunk(a: Air, lie: vec4<f32>, rise: f32) -> f32 {
+    return max(-(lie.x + rise), 0.0) * a.state.w;
+}
+
+/// The mean share of its full thickness a layer has along a way that rises by `rise` from the eye,
+/// its base `down` yards lower than `lie` has it.
+fn mean_share(lie: vec4<f32>, rise: f32, down: f32) -> f32 {
+    let under = select(lie.z, stacked(lie, lie.x + down), down > 0.0);
+    return (stacked(lie, lie.x + rise + down) - under) / rise;
 }
 
 /// A layer's colour where the way to the surface and the way to the sun enclose the cosine `lit`.
@@ -92,14 +105,18 @@ fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>) -> vec4<f32> {
     let len = max(length(way), 0.001);
     let lit = dot(way, a.toward.xyz) / len;
     let rise = select(way.y, LEAST_RISE, abs(way.y) < LEAST_RISE);
-    let share = mean_share(a.high, rise);
+    let down = sunk(a, a.high, rise);
+    let share = mean_share(a.high, rise, down);
     var out = behind;
     // The two that begin farther out: the far one, and the glow before it.
     if (len > min(a.start.y, a.start.z)) {
         // The far one thins out so slowly that the middle of its way stands for the whole.
         let beyond = max(len - a.start.z, 0.0);
-        let middle = max(a.high.x + way.y * (1.0 - 0.5 * beyond / len), 0.0);
-        let far = a.depth.z * beyond * exp2(middle * a.layer[2].shade.w);
+        let middle = max(a.high.x + down + way.y * (1.0 - 0.5 * beyond / len), 0.0);
+        // It also thins the higher the eye stands over what it looks at: from a hill one sees the
+        // land below, while a level way and one up to the mountains keep all of it.
+        let over = max(-way.y, 0.0) * a.layer[2].light.w;
+        let far = a.depth.z * beyond * exp2(middle * a.layer[2].shade.w + over);
         let glow = a.depth.y * max(len - a.start.y, 0.0) * share;
         out = laid(out, a.layer[2], lit, far);
         out = laid(out, a.layer[1], lit, glow);
@@ -109,7 +126,8 @@ fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>) -> vec4<f32> {
     var near = colour(a.layer[0], lit);
     var limit = a.layer[0].scatter.w;
     if (a.depth.w < 0.0) {
-        let sheet = a.depth.w * max(len - a.start.w, 0.0) * mean_share(a.low, rise);
+        let sheet = a.depth.w * max(len - a.start.w, 0.0)
+            * mean_share(a.low, rise, sunk(a, a.low, rise));
         depth += sheet;
         let part = sheet / min(depth, -0.000001);
         near = mix(near, colour(a.layer[3], lit), part);
