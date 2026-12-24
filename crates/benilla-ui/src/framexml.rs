@@ -336,6 +336,16 @@ impl Templates {
         out
     }
 
+    /// The `parent=` a frame's build reads (`0x6ee390`-`0x6ee3c2`): the node's own, else the first
+    /// up its `inherits` chain. A present one ends the walk, an empty one with no name.
+    pub fn parent_of(&self, element: &Element) -> Option<String> {
+        element.attr("parent").map(str::to_string).or_else(|| {
+            let chain = self.inherited_levels(element);
+            let named = chain.iter().rev().find_map(|t| t.attr("parent"));
+            named.map(str::to_string)
+        })
+    }
+
     /// A ClassicAPI list, `inherits="A, B"`: each name's own levels in the list's order, for the
     /// extension's VM; `None` for an `inherits` that is no list.
     #[cfg(feature = "pfui")]

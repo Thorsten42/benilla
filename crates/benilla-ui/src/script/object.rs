@@ -1027,6 +1027,13 @@ pub(super) fn create_frame(
     let frame_kind = registered_frame_kind(lua, &kind)
         .ok_or_else(|| mlua::Error::runtime(format!("CreateFrame: Unknown frame type '{kind}'")))?;
 
+    // With no parent given, the template's `parent=` is the frame's: a given one puts an empty
+    // `parent` on the node (`0x706232`, `0x70623b`), which ends the builder's walk for one.
+    let parent_handle = match (parent_handle, template.as_deref()) {
+        (None, Some(template)) => template_parent(lua, template)?,
+        (given, _) => given,
+    };
+
     // A leading `$parent` in the name expands as in XML: `CreateFrame` sets `name=` on a synthetic
     // node (`0x70622d`) for the XML builder `0x6ee280`, so the name reaches `SetName` (`0x76c650`),
     // whose `0x76c691` call expands it against the parent's first named ancestor.
@@ -1113,6 +1120,27 @@ pub(super) fn create_frame(
         }
     }
     Ok(wrapper)
+}
+
+/// The frame the `parent=` of a `CreateFrame` template names, looked up in `_G` as the XML build
+/// looks it up (`0x6ee3e8`). A name that is no frame leaves the new one parentless (`0x6ee3ef`), its
+/// line lost with the build's status (`0x7062af`).
+fn template_parent(lua: &Lua, template: &str) -> mlua::Result<Option<FrameHandle>> {
+    let named = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let templates = model.framexml_templates.borrow();
+        templates.parent_of(&crate::framexml::inherits_node("Frame", template))
+    };
+    let Some(name) = named.filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    let Value::Table(wrapper) = lua.globals().get::<Value>(name)? else {
+        return Ok(None);
+    };
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    Ok(decode_id(&wrapper)
+        .ok()
+        .and_then(|id| model.id_to_frame.get(&id).copied()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
