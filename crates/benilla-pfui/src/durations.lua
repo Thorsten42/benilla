@@ -605,15 +605,15 @@ function statusbar:SetValue(value, interpolation)
   setEase(self, interpolationArg(interpolation), from)
 end
 -- The interpolation applies only when the range changed and the bar keeps a value. A timer ends
--- here with no value and no OnValueChanged (`frame/MinMaxChanged.cpp`); the DLL's
--- OnMinMaxChanged script, which may set one there, is phase D7's.
+-- here with no value and no OnValueChanged (`frame/MinMaxChanged.cpp`): the timer goes, the engine
+-- stores the range and runs OnMinMaxChanged, which may set a value or a timer again. Bad arguments
+-- raise the engine's usage first and leave the timer.
 function statusbar:SetMinMaxValues(min, max, interpolation)
   local state = barState[self]
   if state and state.timer then
+    if tonumber(min) == nil or tonumber(max) == nil then native.SetMinMaxValues(self, min, max) end
+    barState[self] = nil
     engine.end_timer(self, min, max)
-    state.timer, state.easing = nil, false
-    eraseIfIdle(self)
-    if barState[self] then engine.set_display(self, target(self, state)) end
     return
   end
   local from = drawn(self)

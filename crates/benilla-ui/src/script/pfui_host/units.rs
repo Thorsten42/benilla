@@ -1,8 +1,9 @@
 //! Additional unit metadata belongs to the extension, separate from the stock token resolver.
 //!
 //! Follows ClassicAPI's `unit/Power.cpp`, `unit/Flags.cpp`, `unit/Range.cpp`, `unit/Identity.cpp`,
-//! `unit/CreatureType.cpp`, `unit/Pet.cpp`, `unit/SubName.cpp`, `unit/State.cpp`, `unit/Sheath.cpp`,
-//! `unit/ShapeshiftForm.cpp`, `spell/Info.cpp`, `group/Info.cpp`, `combatlog/BossCreatures.cpp`.
+//! `unit/CreatureType.cpp`, `unit/Level.cpp`, `unit/Pet.cpp`, `unit/SubName.cpp`, `unit/State.cpp`,
+//! `unit/Sheath.cpp`, `unit/ShapeshiftForm.cpp`, `spell/Info.cpp`, `group/Info.cpp`,
+//! `combatlog/BossCreatures.cpp`.
 
 use super::unit_position::{UnitCombatReachQuery, UnitPositionQuery};
 use crate::script::live::ask;
@@ -35,6 +36,26 @@ struct Metadata {
     bosses: Vec<u64>,
     /// The creature IDs addons named bosses (`C_InstanceEncounter`), in the order added.
     boss_creatures: Vec<u32>,
+}
+
+/// The level of the character that enters the world, from its row of the character list.
+struct SelectedLevel(u32);
+
+/// Tell a fresh VM the level of the character it loads for.
+pub fn select_level(lua: &Lua, level: u32) {
+    lua.set_app_data(SelectedLevel(level));
+}
+
+/// `UnitLevel("player")` while addons load: the player has no object yet, and the character's own
+/// level answers, as its name, race and class do. The stock client answers 0.
+pub(crate) fn level_before_the_object(lua: &Lua, token: Option<&str>) -> Option<i64> {
+    if !token?.eq_ignore_ascii_case("player") {
+        return None;
+    }
+    let level = lua.app_data_ref::<SelectedLevel>()?.0;
+    let in_world = crate::script::unit::read_object(lua, "player", |u, _| u.has_object);
+    let layer = lua.app_data_ref::<Model>()?.classicapi;
+    (layer && in_world != Some(true)).then_some(i64::from(level))
 }
 
 /// Attach before installing the extension in a fresh VM. Only the owning session shares it.

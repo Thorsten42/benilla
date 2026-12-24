@@ -1003,6 +1003,16 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                     })?,
                 )?;
                 host.set(
+                    "tooltip_texture",
+                    lua.create_function(
+                        |lua, (tooltip, line, texture): (mlua::Table, mlua::Table, mlua::Table)| {
+                            benilla_ui::script::pfui_host::tooltip_layout::pin_texture(
+                                lua, &tooltip, &line, &texture,
+                            )
+                        },
+                    )?,
+                )?;
+                host.set(
                     "pane_model",
                     lua.create_function(|lua, pane: mlua::Table| {
                         let m =
@@ -1017,6 +1027,12 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         lua.set_named_registry_value(
             benilla_ui::script::pfui_host::tooltip_layout::TEXTURE_CLEAR,
             clear,
+        )?;
+    }
+    if let mlua::Value::Function(grow) = tables.get::<mlua::Value>("tooltipLineGrowth")? {
+        lua.set_named_registry_value(
+            benilla_ui::script::pfui_host::tooltip_layout::LINE_GROWTH,
+            grow,
         )?;
     }
     tables.set("containers", containers)?;
@@ -1611,6 +1627,8 @@ mod animation_xml_tests;
 #[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]
+mod model_scripts_tests;
+#[cfg(test)]
 mod region_input_tests;
 #[cfg(test)]
 mod script_argument_tests;
@@ -1618,6 +1636,12 @@ mod script_argument_tests;
 mod surface_tests;
 #[cfg(test)]
 mod texture_wrap_tests;
+#[cfg(test)]
+mod tooltip_change_tests;
+#[cfg(test)]
+mod tooltip_lines_tests;
+#[cfg(test)]
+mod tooltip_script_tests;
 #[cfg(test)]
 mod widgets_d7_tests;
 #[cfg(test)]

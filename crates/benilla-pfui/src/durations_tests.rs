@@ -185,9 +185,27 @@ fn timer_bars_fill_from_their_duration_and_report_no_value() {
       assert(bar:GetTimerDuration())
       bar:SetValue(50)
       assert(bar:GetTimerDuration() and bar:GetValue() == 0, "SetValue changes nothing on a timer bar")
+      -- Bad arguments leave the timer; a good range ends it before its script, which runs for
+      -- the range the bar had too.
+      assert(not pcall(bar.SetMinMaxValues, bar, 5) and bar:GetTimerDuration())
+      ranges = 0
+      bar:SetScript("OnMinMaxChanged", function(self, min, max)
+        assert(min == 0 and max == 100 and self:GetTimerDuration() == nil)
+        ranges = ranges + 1
+      end)
+      bar:SetMinMaxValues(0, 100)
+      assert(ranges == 1 and changed == 0)
+      bar:SetScript("OnMinMaxChanged", nil)
+      bar:SetTimerDuration(span)
       bar:SetMinMaxValues(5, 100)
       assert(bar:GetTimerDuration() == nil and bar:GetValue() == 5, "the timer ends at the new minimum")
       assert(changed == 0, "the end writes the value raw, with no OnValueChanged")
+      -- A value the script sets is the bar's, its own OnValueChanged the only one.
+      bar:SetTimerDuration(span)
+      bar:SetScript("OnMinMaxChanged", function(self) self:SetValue(40) end)
+      bar:SetMinMaxValues(0, 100)
+      assert(bar:GetValue() == 40 and changed == 1, changed)
+      bar:SetScript("OnMinMaxChanged", nil)
       bar:SetMinMaxValues(0, 100)
       bar:SetValue(50)
     "#,

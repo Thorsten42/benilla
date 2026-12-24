@@ -651,10 +651,10 @@ end
 -- argument that is neither a string nor a number.
 -- Deviation: a collective name counts whatever follows it, because the DLL puts its five names
 -- behind every argument, so a nil in between keeps them from 1.12's method.
-local registerForClicks = button.RegisterForClicks
+local registerForClicks = tables.button.RegisterForClicks
 local CLICK_BUTTONS = { 'LeftButton', 'MiddleButton', 'RightButton', 'Button4', 'Button5' }
 local COLLECTIVE = { anyup = 'Up', anydown = 'Down' }
-function button:RegisterForClicks(...)
+function tables.button:RegisterForClicks(...)
   local names, n = {}, 0
   for i = 1, arg.n do
     local name = arg[i]
@@ -913,7 +913,22 @@ function tooltip:AddTexture(path)
   tex:SetTexture(path)
   tex:Show()
   table.insert(placed, n)
+  host.tooltip_texture(self, line, tex)
   return true
+end
+-- The pair after a tooltip's last one, called by the engine's line writer as a line is about to
+-- take that last pair (`tooltip/LinePool.cpp`): named and anchored as the template's, each in the
+-- font object of the text over it, hidden until a line is written.
+tables.tooltipLineGrowth = function(self, name, above, aboveRight, n)
+  local left = self:CreateFontString(name .. "TextLeft" .. n, "ARTWORK")
+  left:SetFontObject(above:GetFontObject())
+  left:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, LINE_GAP)
+  left:Hide()
+  local right = self:CreateFontString(name .. "TextRight" .. n, "ARTWORK")
+  right:SetFontObject(aboveRight:GetFontObject())
+  right:SetPoint("RIGHT", left, "LEFT", 40, 0)
+  right:Hide()
+  self:AddFontStrings(left, right)
 end
 tables.tooltipTextureClear = function(self)
   local placed = tipTextures[self]

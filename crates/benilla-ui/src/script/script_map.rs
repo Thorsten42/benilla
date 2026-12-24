@@ -51,6 +51,16 @@ const EDIT_BOX: [&str; 10] = [
 /// TabardModel.
 const MODEL: [&str; 2] = ["OnUpdateModel", "OnAnimFinished"];
 
+/// pfUI's build: those two with ClassicAPI's `OnModelLoaded` and `OnAnimStarted`, which its VM
+/// runs ([`crate::script::pfui_host::model_scripts`]).
+#[cfg(feature = "pfui")]
+const MODEL_PFUI: [&str; 4] = [
+    "OnUpdateModel",
+    "OnAnimFinished",
+    "OnModelLoaded",
+    "OnAnimStarted",
+];
+
 /// The ScrollFrame's (`0x786c40`).
 const SCROLL_FRAME: [&str; 3] = [
     "OnHorizontalScroll",
@@ -73,6 +83,11 @@ const SCROLLING_MESSAGE: [&str; 4] = [
 /// The Slider's (`0x789750`) and the StatusBar's (`0x7830d0`).
 const VALUE: [&str; 1] = ["OnValueChanged"];
 
+/// pfUI's build: those two with ClassicAPI's `OnMinMaxChanged`, which its VM runs
+/// ([`crate::script::pfui_host::min_max`]).
+#[cfg(feature = "pfui")]
+const VALUE_PFUI: [&str; 2] = ["OnValueChanged", "OnMinMaxChanged"];
+
 /// The ColorSelect's (`0x78b4f0`).
 const COLOR_SELECT: [&str; 1] = ["OnColorSelect"];
 
@@ -93,12 +108,14 @@ const TOOLTIP: [&str; 3] = [
 /// pfUI's build: the GameTooltip's with ClassicAPI's tooltip scripts, which its VM fires
 /// ([`crate::script::pfui_host::tooltip_subjects`]).
 #[cfg(feature = "pfui")]
-const TOOLTIP_PFUI: [&str; 7] = [
+const TOOLTIP_PFUI: [&str; 9] = [
     "OnTooltipSetDefaultAnchor",
     "OnTooltipCleared",
     "OnTooltipAddMoney",
     "OnTooltipSetItem",
+    "OnTooltipSetSpell",
     "OnTooltipSetUnit",
+    "OnTooltipSetGameObject",
     "OnTooltipSetEquipmentSet",
     "OnTooltipSetFrameStack",
 ];
@@ -108,14 +125,29 @@ fn added(kind: FrameKind) -> &'static [&'static str] {
     match kind {
         FrameKind::Button | FrameKind::LootButton | FrameKind::CheckButton => &BUTTON,
         FrameKind::EditBox => &EDIT_BOX,
+        #[cfg(not(feature = "pfui"))]
         FrameKind::Model
         | FrameKind::PlayerModel
         | FrameKind::DressUpModel
         | FrameKind::TabardModel => &MODEL,
+        #[cfg(feature = "pfui")]
+        FrameKind::Model
+        | FrameKind::PlayerModel
+        | FrameKind::DressUpModel
+        | FrameKind::TabardModel => {
+            let _ = MODEL;
+            &MODEL_PFUI
+        }
         FrameKind::ScrollFrame => &SCROLL_FRAME,
         FrameKind::SimpleHtml => &HYPERLINKS,
         FrameKind::ScrollingMessageFrame => &SCROLLING_MESSAGE,
+        #[cfg(not(feature = "pfui"))]
         FrameKind::Slider | FrameKind::StatusBar => &VALUE,
+        #[cfg(feature = "pfui")]
+        FrameKind::Slider | FrameKind::StatusBar => {
+            let _ = VALUE;
+            &VALUE_PFUI
+        }
         FrameKind::ColorSelect => &COLOR_SELECT,
         FrameKind::MovieFrame => &MOVIE,
         #[cfg(not(feature = "pfui"))]

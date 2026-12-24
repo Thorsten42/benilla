@@ -38,24 +38,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // A timer's end through `SetMinMaxValues(min, max)` (ClassicAPI's `frame/MinMaxChanged.cpp`):
-    // the binding's argument errors first, then the range stored with no value re-applied, so no
-    // `OnValueChanged`, and the value at the minimum with none held.
+    // A timer's end through `SetMinMaxValues(min, max)`, its timer gone already
+    // ([`super::min_max::end_timer`]).
     engine.set(
         "end_timer",
         lua.create_function(|lua, (bar, min, max): (Table, Value, Value)| {
             let line = "SetMinMaxValues(min, max)";
             let min = crate::script::binding_abi::method_number(lua, &bar, min, line)? as f32;
             let max = crate::script::binding_abi::method_number(lua, &bar, max, line)? as f32;
-            let handle = frame_handle_of(lua, &bar)?;
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            if let Some(KindState::StatusBar(state)) = model
-                .arena
-                .frame_mut(handle)
-                .map(|frame| &mut frame.kind_state)
-            {
-                state.end_timer(min, max);
-            }
+            super::min_max::end_timer(lua, frame_handle_of(lua, &bar)?, min, max);
             Ok(())
         })?,
     )?;

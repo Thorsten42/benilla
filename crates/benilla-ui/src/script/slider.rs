@@ -130,8 +130,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let max = binding_abi::method_number(lua, &this, max, line)? as f32;
             // A reversed pair is kept, not swapped (`0x789580`). A held value re-clamps and fires
             // on a move; a fresh slider with no value yet fires nothing (bit 2).
-            let changed = with_slider(lua, &this, |s| s.set_min_max(min, max))?;
-            fire_value_changed(lua, &this, changed)
+            set_range(lua, &this, min, max)
         })?,
     )?;
     m.set(
@@ -164,8 +163,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (this, step): (Table, Value)| {
             with_slider(lua, &this, |_| ())?;
             let step = binding_abi::method_number(lua, &this, step, "SetValueStep(value)")? as f32;
-            let changed = with_slider(lua, &this, |s| s.set_value_step(step))?;
-            fire_value_changed(lua, &this, changed)
+            match with_slider(lua, &this, |s| s.store_step(step))? {
+                Some((min, max)) => set_range(lua, &this, min, max),
+                None => Ok(()),
+            }
         })?,
     )?;
     m.set(
@@ -237,6 +238,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.set_named_registry_value(REG_SLIDER_METHODS, m)?;
     Ok(())
+}
+
+/// `CSimpleSlider::SetMinMaxValues` (`0x7898f0`), and `OnValueChanged` where the held value moves.
+fn set_range(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::Result<()> {
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::min_max::set_range(lua, this, min, max)? {
+        return Ok(());
+    }
+    let changed = with_slider(lua, this, |s| s.set_min_max(min, max))?;
+    fire_value_changed(lua, this, changed)
 }
 
 /// Fire `OnValueChanged` (slot `+0x330`) when `changed` carries a new value, outside any model

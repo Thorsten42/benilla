@@ -11,17 +11,21 @@
 //!   `countInvisibleLetters` sets it. The caret and `GetNumLetters` count as before.
 //! - `IsInIMECompositionMode()`: 1 while an input method composes into the box, else nil.
 //!
+//! And the box keeps its history as retail does: a line equal to the newest one is not added
+//! again, though the next Up starts at the newest line as after any add. Only the newest line is
+//! compared, letter case included.
+//!
 //! Deviation: `IsInIMECompositionMode` is always nil and `OnCharComposition` never runs: the
 //! host hands the box committed characters only, never an input method's composition.
 //!
 //! Follows ClassicAPI's `editbox/Methods.cpp`, `editbox/CountInvisibleLetters.cpp`,
-//! `editbox/Ime.cpp`.
+//! `editbox/History.cpp`, `editbox/Ime.cpp`.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
-use crate::widget::KindState;
+use crate::widget::{FrameHandle, KindState};
 
 /// Run `f` over the box's state; a frame that is no EditBox reads `None`.
 fn with_box<T>(
@@ -35,6 +39,17 @@ fn with_box<T>(
         Some(KindState::EditBox(eb)) => Some(f(eb)),
         _ => None,
     })
+}
+
+/// Whether a layer VM keeps `line` out of box `h`'s history, as its newest line again
+/// (`editbox/History.cpp`, `IsNewest`). The stock client adds it.
+pub(crate) fn repeats_newest(lua: &Lua, h: FrameHandle, line: &str) -> bool {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    model.classicapi
+        && match model.arena.frame(h).map(|f| &f.kind_state) {
+            Some(KindState::EditBox(eb)) => eb.history.last().is_some_and(|newest| newest == line),
+            _ => false,
+        }
 }
 
 /// `ColorByte`: a number clamped to 0..1 and truncated to a byte, `absent` for a non-number.

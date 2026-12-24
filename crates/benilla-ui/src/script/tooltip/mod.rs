@@ -588,6 +588,8 @@ pub(super) fn append_line(
     }
     let wrap = wrap && right_empty;
     let h = frame_handle_of(lua, this)?;
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_layout::grow_lines(lua, this, h)?;
     let (cap, have) = with_tip(lua, this, |t| (t.left_lines.len(), t.num_lines))?;
     // A full line array adds nothing (`0x530291`).
     if have >= cap {

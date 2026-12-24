@@ -246,6 +246,19 @@ fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
 
 /// [`render_unit`] over `subject`.
 fn render_subject(lua: &Lua, this: &Table, subject: Subject<'_>) -> mlua::Result<bool> {
+    let shown = render_lines(lua, this, subject)?;
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::fire_set(
+        lua,
+        frame_handle_of(lua, this)?,
+        "OnTooltipSetUnit",
+        Vec::new(),
+    );
+    Ok(shown)
+}
+
+/// [`render_subject`]'s body.
+fn render_lines(lua: &Lua, this: &Table, subject: Subject<'_>) -> mlua::Result<bool> {
     let h = frame_handle_of(lua, this)?;
     // A unit is its object, found by guid (`0x52a021`); guid 0 finds none.
     let (unit, viewer, req, me) = {
@@ -532,8 +545,8 @@ fn seed_bar_at(lua: &Lua, h: FrameHandle, health: u32, max_health: u32) -> Optio
         let fires = super::statusbar::set_health(&mut model, bar, max_health as f32, health as f32);
         (bar, fires)
     };
-    for value in fires.into_iter().flatten() {
-        super::statusbar::fire_engine_value_changed(lua, bar, value);
+    for fire in fires.into_iter().flatten() {
+        super::statusbar::run_fire(lua, bar, fire);
     }
     Some(bar)
 }
@@ -871,7 +884,7 @@ fn build_plate_in(
 /// (`0x52aa6c`, `0x52aa76`); else the guid kept (`0x52aa8c`), the backdrop tinted, the record's
 /// name in gold (`0x52aac0`), the handler's and the lock lines, and the show (`0x52acfa`).
 fn build_object_in(lua: &Lua, h: FrameHandle, id: u32, guid: u64) -> bool {
-    build_plate_in(lua, h, id, |lua, this, h| {
+    let shown = build_plate_in(lua, h, id, |lua, this, h| {
         let plate = super::live::ask(lua, &ObjectPlateQuery(guid)).flatten();
         let Some(plate) = plate else {
             return Ok(Some(false));
@@ -885,7 +898,10 @@ fn build_object_in(lua: &Lua, h: FrameHandle, id: u32, guid: u64) -> bool {
             }
         }
         Ok(Some(true))
-    })
+    });
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::fire_set(lua, h, "OnTooltipSetGameObject", Vec::new());
+    shown
 }
 
 /// A game object's tooltip as the mouseover shows it, without the publish, for ClassicAPI's

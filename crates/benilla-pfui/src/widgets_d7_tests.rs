@@ -2,7 +2,7 @@
 //! and fonts, templates, cooldown edges, frame and region flags, script arguments, edit boxes,
 //! message frames, sliders, tooltips, and the XML attributes that set them.
 
-use benilla_ui::script::{MeasureRequest, TextMeasure, UiScript};
+use benilla_ui::script::{EditAction, EditUnit, MeasureRequest, TextMeasure, UiScript};
 
 fn extended() -> UiScript {
     let mut script = UiScript::new().unwrap();
@@ -305,6 +305,186 @@ fn an_edit_box_keeps_its_highlight_history_and_letter_count() {
     "#,
         )
         .unwrap();
+}
+
+/// A line equal to the newest is not kept twice, though the next Up starts at the newest again
+/// (`editbox/History.cpp`): only the newest line is compared, letter case included. The stock
+/// client keeps every line.
+#[test]
+fn an_edit_box_keeps_a_repeated_newest_line_once() {
+    const UP: EditAction = EditAction::Move {
+        unit: EditUnit::Row,
+        back: true,
+        extend: false,
+    };
+    let recalled = |mut script: UiScript| {
+        script
+            .run(
+                r#"
+            local e = CreateFrame("EditBox", "Sent")
+            e:SetHistoryLines(32)
+            for _, line in ipairs({ "one", "two", "one", "one", "ONE" }) do e:AddHistoryLine(line) end
+            e:SetFocus()
+        "#,
+            )
+            .unwrap();
+        let mut walked = Vec::new();
+        for _ in 0..5 {
+            script.editbox_action(UP);
+            walked.push(script.eval::<String>("return Sent:GetText()").unwrap());
+        }
+        // A repeated line leaves the browse as any add does.
+        script.run("Sent:AddHistoryLine('ONE')").unwrap();
+        script.editbox_action(UP);
+        walked.push(script.eval::<String>("return Sent:GetText()").unwrap());
+        walked.join(" ")
+    };
+    assert_eq!(recalled(extended()), "ONE one two one one ONE");
+    assert_eq!(
+        recalled(UiScript::new().unwrap()),
+        "ONE one one two one ONE"
+    );
+}
+
+/// `OnMinMaxChanged(min, max)` (`frame/MinMaxChanged.cpp`): a new range is stored, the script runs
+/// with the old value still held, and then the value is applied again, which a bar reports every
+/// time and a slider where it moves. The range that is set already runs no script.
+#[test]
+fn a_new_range_runs_its_script_before_the_value_is_applied_again() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        function watch(f)
+          f:SetScript("OnMinMaxChanged", function(self, min, max)
+            assert(self == this and min == arg1 and max == arg2)
+            table.insert(Log, string.format("range %g %g at %g", min, max, self:GetValue()))
+          end)
+          f:SetScript("OnValueChanged", function() table.insert(Log, string.format("value %g", arg1)) end)
+          return f
+        end
+        function log()
+          local s = table.concat(Log, ", ")
+          Log = {}
+          return s
+        end
+    "#,
+        )
+        .unwrap();
+    let steps = |kind: &str, steps: &[(&str, &str)]| {
+        script
+            .run(&format!("F = watch(CreateFrame('{kind}'))"))
+            .unwrap();
+        assert!(script
+            .eval::<bool>("return F:HasScript('onminmaxchanged') == 1")
+            .unwrap());
+        for (call, ran) in steps {
+            script.run(&format!("F:{call}")).unwrap();
+            assert_eq!(
+                script.eval::<String>("return log()").unwrap(),
+                *ran,
+                "{kind}: {call}"
+            );
+        }
+    };
+    steps(
+        "StatusBar",
+        &[
+            ("SetMinMaxValues(0, 10)", "range 0 10 at 0"),
+            ("SetValue(8)", "value 8"),
+            ("SetMinMaxValues(0, 10)", "value 8"),
+            ("SetMinMaxValues(0, 5)", "range 0 5 at 8, value 5"),
+            ("SetMinMaxValues(0, 20)", "range 0 20 at 5, value 5"),
+            // A minimum above the maximum is the maximum, here and in the test.
+            ("SetMinMaxValues(9, 3)", "range 3 3 at 5, value 3"),
+            ("SetMinMaxValues(7, 3)", "value 3"),
+        ],
+    );
+    steps(
+        "Slider",
+        &[
+            ("SetMinMaxValues(0, 10)", "range 0 10 at 0"),
+            ("SetValue(8)", "value 8"),
+            ("SetMinMaxValues(0, 10)", ""),
+            ("SetMinMaxValues(0, 10.0000001)", ""),
+            ("SetMinMaxValues(0, 20)", "range 0 20 at 8"),
+            ("SetValueStep(5)", "value 10"),
+            ("SetMinMaxValues(0, 5)", "range 0 5 at 10, value 5"),
+        ],
+    );
+    // A value the script sets is applied once, and an XML range runs the level's script.
+    load(
+        &script,
+        r#"<Ui><StatusBar name="Ranged" minValue="0" maxValue="7" defaultValue="3"><Scripts>
+          <OnMinMaxChanged>table.insert(Log, "xml " .. arg1 .. " " .. arg2)</OnMinMaxChanged>
+          <OnValueChanged>table.insert(Log, "value " .. arg1)</OnValueChanged>
+        </Scripts></StatusBar></Ui>"#,
+    );
+    script
+        .run(
+            r#"
+        local s = log()
+        assert(s == "xml 0 7, value 3", s)
+        local bar = watch(CreateFrame("StatusBar"))
+        bar:SetScript("OnMinMaxChanged", function(self, min, max) self:SetValue(max) end)
+        bar:SetMinMaxValues(0, 4)
+        s = log()
+        assert(s == "value 4" and bar:GetValue() == 4, s)
+    "#,
+        )
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// The bars the engine writes run it too: the tooltip's health bar, on its first unit and where
+/// the maximum moves.
+#[test]
+fn the_tooltips_health_bar_reports_a_new_maximum() {
+    use benilla_ui::script::{UnitGuids, UnitState};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 1,
+        target: 5,
+        held: [(1, 0), (5, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    let unit = |health, max_health| UnitState {
+        guid: 5,
+        name: Some("Wolf".into()),
+        exists: true,
+        has_object: true,
+        health,
+        max_health,
+        ..Default::default()
+    };
+    script
+        .run(
+            r#"
+        UIParent = CreateFrame("Frame", "UIParent")
+        local tip = CreateFrame("GameTooltip", "HealthTip", UIParent, "TestTooltipTemplate")
+        local bar = CreateFrame("StatusBar", "HealthTipStatusBar", tip)
+        Log = {}
+        bar:SetScript("OnMinMaxChanged", function() table.insert(Log, "max " .. arg2) end)
+        bar:SetScript("OnValueChanged", function() table.insert(Log, "value " .. arg1) end)
+        function show()
+          tip:SetOwner(UIParent, "ANCHOR_NONE")
+          tip:SetUnit("target")
+          local s = table.concat(Log, ", ")
+          Log = {}
+          return s
+        end
+    "#,
+        )
+        .unwrap();
+    for (health, max, ran) in [
+        (20, 50, "max 50, value 20"),
+        (20, 50, "value 20"),
+        (30, 60, "max 60, value 20, value 30"),
+    ] {
+        script.set_unit("target", Some(unit(health, max)));
+        assert_eq!(script.eval::<String>("return show()").unwrap(), ran);
+    }
 }
 
 #[test]

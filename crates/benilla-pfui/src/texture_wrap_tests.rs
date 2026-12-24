@@ -27,7 +27,8 @@ const FRAME: &str = r#"
     t:SetAllPoints(f)
 "#;
 
-/// Whether the image `path` draws repeating, and its coordinates' edges: left, right, top, bottom.
+/// Whether the image `path` draws repeating, and its coordinates' edges: left, right, top, bottom,
+/// to a thousandth (a rect's length went through the layout's units).
 fn drawn(script: &UiScript, path: &str) -> (bool, [f32; 4]) {
     script
         .extract()
@@ -38,7 +39,10 @@ fn drawn(script: &UiScript, path: &str) -> (bool, [f32; 4]) {
                 wrap,
                 tex_coords,
                 ..
-            } if p == path => Some((wrap, tex_coords.map_or([0.0, 1.0, 0.0, 1.0], |c| c.edges()))),
+            } if p == path => {
+                let edges = tex_coords.map_or([0.0, 1.0, 0.0, 1.0], |c| c.edges());
+                Some((wrap, edges.map(|v| (v * 1000.0).round() / 1000.0)))
+            }
             _ => None,
         })
         .unwrap_or_else(|| panic!("{path} is not drawn"))
@@ -125,6 +129,7 @@ fn a_tiled_axis_counts_every_corner_that_is_not_zero() {
             r#"
       function corners()
         local c = { t:GetTexCoord() }
+        for i, v in ipairs(c) do c[i] = math.floor(v * 1000 + 0.5) / 1000 end
         return table.concat(c, " ")
       end
       t:SetTexture("A")

@@ -22,6 +22,7 @@ use crate::order::DrawLayer;
 use crate::widget::{FrameHandle, FrameKind, KindState, RegionHandle, RegionKind};
 
 use super::model::Model;
+use super::statusbar::BarFire;
 use super::UiScript;
 use super::{BlendMode, FontShadow, JustifyV, RegionData, TexCoords};
 
@@ -361,7 +362,7 @@ struct SyncEffects(Vec<Effect>);
 
 enum Effect {
     Shown(FrameHandle, bool),
-    Value(FrameHandle, f32),
+    Bar(FrameHandle, BarFire),
 }
 
 impl SyncEffects {
@@ -369,9 +370,9 @@ impl SyncEffects {
         self.0.push(Effect::Shown(frame, shown));
     }
 
-    fn values(&mut self, bar: FrameHandle, fires: impl IntoIterator<Item = Option<f32>>) {
+    fn fires(&mut self, bar: FrameHandle, fires: impl IntoIterator<Item = Option<BarFire>>) {
         self.0
-            .extend(fires.into_iter().flatten().map(|v| Effect::Value(bar, v)));
+            .extend(fires.into_iter().flatten().map(|f| Effect::Bar(bar, f)));
     }
 
     /// Run them, each a full transition or handler.
@@ -379,7 +380,7 @@ impl SyncEffects {
         for effect in self.0 {
             match effect {
                 Effect::Shown(frame, shown) => super::visibility::set_shown(lua, frame, shown),
-                Effect::Value(bar, v) => super::statusbar::fire_engine_value_changed(lua, bar, v),
+                Effect::Bar(bar, fire) => super::statusbar::run_fire(lua, bar, fire),
             }
         }
     }
@@ -568,6 +569,12 @@ impl UiScript {
     pub(super) fn bar_watch(&mut self, bar: FrameHandle, health: f32, max: f32) {
         let lua = self.lua();
         for write in [BarWrite::Range(max), BarWrite::Value(health)] {
+            #[cfg(feature = "pfui")]
+            if matches!(write, BarWrite::Range(max)
+                if super::pfui_host::min_max::write_range(lua, bar, 0.0, max))
+            {
+                continue;
+            }
             let fired = {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 match model.arena.frame_mut(bar).map(|f| &mut f.kind_state) {
@@ -1273,7 +1280,7 @@ impl Plate {
         p.bar_unit = key;
         p.bar_watched_at = binds;
         let fires = super::statusbar::set_health(model, bar, unit.max_health, unit.health);
-        effects.values(bar, fires);
+        effects.fires(bar, fires);
 
         // The lit boost is the frame's to set again ([`Self::frame`]).
         if let Some(fill) = fill {

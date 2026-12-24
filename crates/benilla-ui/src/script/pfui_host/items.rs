@@ -315,10 +315,14 @@ pub(crate) fn located_item(lua: &Lua, call: &str, value: &Value) -> mlua::Result
 /// The random suffix `Item::Arg::Resolve` reads: in a string holding `item:`, the number after the
 /// second colon past the id (`id:enchant:suffix`), the walk stopping at a link's `|`; 0 otherwise.
 fn arg_suffix(value: &Value) -> i32 {
-    let Value::String(text) = value else {
-        return 0;
-    };
-    let text = text.to_string_lossy();
+    match value {
+        Value::String(text) => link_suffix(&text.to_string_lossy()),
+        _ => 0,
+    }
+}
+
+/// The random suffix in `text`, an item link or string; 0 for none.
+pub(crate) fn link_suffix(text: &str) -> i32 {
     let Some((_, tail)) = text.split_once("item:") else {
         return 0;
     };

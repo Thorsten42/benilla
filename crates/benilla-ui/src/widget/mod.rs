@@ -146,6 +146,8 @@ pub use kinds::{
     TOOLTIP_COLUMN_GAP, TOOLTIP_FADE_SECS, TOOLTIP_LINE_GAP, TOOLTIP_PLATE_PAD, TOOLTIP_WRAP_WIDTH,
     TURN_HOLD_MS,
 };
+#[cfg(feature = "pfui")]
+pub use kinds::{ModelEvents, ModelScript};
 
 // ── Frame and Region nodes ───────────────────────────────────────────────────────────────────
 

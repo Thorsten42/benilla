@@ -345,6 +345,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.app_data_mut::<Model>()
                 .expect("model app_data")
                 .set_pane_model(h, path);
+            #[cfg(feature = "pfui")]
+            super::pfui_host::model_scripts::run(lua);
             Ok(())
         })?,
     )?;
@@ -789,6 +791,8 @@ impl crate::script::UiScript {
         let KindState::Model(m) = &mut f.kind_state else {
             return;
         };
+        #[cfg(feature = "pfui")]
+        m.close_copy();
         let built = m.character.as_mut().is_some_and(|c| c.copy_built(build));
         if built {
             m.path = None;
@@ -886,7 +890,13 @@ impl crate::script::UiScript {
             .collect();
         for h in handles {
             if let Some(KindState::Model(m)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+                #[cfg(feature = "pfui")]
+                let streamed = m.pending_seed;
                 m.seed_from_facts(&facts);
+                #[cfg(feature = "pfui")]
+                if streamed {
+                    m.raise_streamed(&facts);
+                }
             }
             model.apply_implicit_rect(h);
         }

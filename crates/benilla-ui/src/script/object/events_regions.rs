@@ -329,6 +329,10 @@ fn set_script(lua: &Lua, this: &Table, name: &str, func: Option<Function>) -> ml
                     }
                     "OnSizeChanged" => model.on_size_changed_frames.push(h),
                     "OnUpdateModel" => model.on_update_model_frames.push(h),
+                    #[cfg(feature = "pfui")]
+                    "OnModelLoaded" | "OnAnimStarted" => {
+                        crate::script::pfui_host::model_scripts::listen(&mut model, h, kind, true);
+                    }
                     _ => {}
                 }
             }
@@ -349,6 +353,12 @@ fn set_script(lua: &Lua, this: &Table, name: &str, func: Option<Function>) -> ml
                             model.on_size_changed_frames.retain(|&x| x != h);
                         }
                         "OnUpdateModel" => model.on_update_model_frames.retain(|&x| x != h),
+                        #[cfg(feature = "pfui")]
+                        "OnModelLoaded" | "OnAnimStarted" => {
+                            crate::script::pfui_host::model_scripts::listen(
+                                &mut model, h, kind, false,
+                            );
+                        }
                         _ => {}
                     }
                 }

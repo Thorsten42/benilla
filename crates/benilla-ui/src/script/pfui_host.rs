@@ -73,6 +73,7 @@ pub mod macro_verbs;
 pub mod maps;
 mod merchant;
 pub(crate) mod message_history;
+pub(crate) mod min_max;
 pub mod mirror_timers;
 mod model_animation;
 mod model_camera;
@@ -80,6 +81,7 @@ mod model_display;
 mod model_keep;
 mod model_kits;
 pub mod model_scene;
+pub(crate) mod model_scripts;
 pub mod modifier_keys;
 pub mod monitors;
 pub(crate) mod motion_focus;
@@ -239,6 +241,7 @@ pub(super) fn run_timers(lua: &Lua) {
 pub const FRAME_HEAD_PASS: &str = "benilla.pfui.frame_head_pass";
 
 pub(super) fn run_frame_head(lua: &Lua, elapsed: f32) {
+    model_scripts::run(lua);
     let Ok(Some(pass)) = lua.named_registry_value::<Option<Function>>(FRAME_HEAD_PASS) else {
         return;
     };

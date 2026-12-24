@@ -170,16 +170,11 @@ local function isEquipped(set, snapshot)
   return true
 end
 
--- `Data::SetsContainingItem`: the names of the sets that saved the very item in a bag slot (by
--- GUID, so a second copy does not count), in set order, one hit per set.
-function bridge.setsHolding(bag, slot)
+-- `Data::SetsContainingItem`: the names of the sets that saved the very item (by GUID, so a second
+-- copy does not count), in set order, one hit per set.
+local function setsWith(guid)
   local names, data = {}, storage()
-  if not data then return names end
-  local guid
-  for _, item in ipairs(rows()) do
-    if item.bag == bag and item.slot == slot then guid = item.guid break end
-  end
-  if not guid then return names end
+  if not data or not guid then return names end
   for _, set in ipairs(data.sets) do
     for i = 1, SLOTS do
       if set.items[i] == guid then names[#names + 1] = set.name break end
@@ -188,21 +183,17 @@ function bridge.setsHolding(bag, slot)
   return names
 end
 
--- `Tooltip::AfterItemBuild`'s `Text::SetList` for the item a tooltip setter drew: a bag slot, or
--- the player's own inventory slot (worn, or the main bank's). Nil for none.
--- Deviation: the DLL reads the GUID every item builder stores, so an item in the trade window, the
--- mail or the auction slot names its sets too; here only the bag and inventory setters do.
-function bridge.setListFor(verb, a, b)
-  local bag, slot
-  if verb == 'SetBagItem' then
-    bag, slot = tonumber(a), tonumber(b)
-  elseif verb == 'SetInventoryItem' and type(a) == 'string' and UnitIsUnit(a, 'player') then
-    local id = tonumber(b)
-    if id and id >= 1 and id <= SLOTS then bag, slot = EQUIPPED, id
-    elseif id and id >= 40 and id <= 63 then bag, slot = -1, id - 39 end
+-- The sets of the item in a bag slot.
+function bridge.setsHolding(bag, slot)
+  for _, item in ipairs(rows()) do
+    if item.bag == bag and item.slot == slot then return setsWith(item.guid) end
   end
-  if not bag or not slot then return end
-  local names = bridge.setsHolding(bag, slot)
+  return {}
+end
+
+-- `Tooltip::AfterItemBuild`'s `Text::SetList` for the item object a tooltip drew. Nil for none.
+function bridge.setListFor(guid)
+  local names = setsWith(guid)
   if table.getn(names) == 0 then return end
   local delimiter = PLAYER_LIST_DELIMITER
   return table.concat(names, type(delimiter) == 'string' and delimiter or ', ')

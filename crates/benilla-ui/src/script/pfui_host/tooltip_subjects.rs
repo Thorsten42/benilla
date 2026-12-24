@@ -6,8 +6,14 @@
 //!
 //! `GameTooltip:IsEquippedItem()` answers whether the item shown is in an equipped slot.
 //!
+//! Each builder's end runs the tooltip's script of it ([`fire_set`]): `OnTooltipSetItem` with the
+//! GUID of the item object drawn, `OnTooltipSetSpell`, `OnTooltipSetUnit` and
+//! `OnTooltipSetGameObject`, whoever asked for the build: a setter, the world's hover, a refresh
+//! of the unit shown or an item record's arrival.
+//!
 //! Follows ClassicAPI's `item/Tooltip.cpp`, `unit/Tooltip.cpp`, `spell/Tooltip.cpp`,
-//! `gameobject/Tooltip.cpp`, `tooltip/CompareItem.cpp`.
+//! `gameobject/Tooltip.cpp`, `tooltip/CompareItem.cpp`, `tooltip/SetEvents.cpp`,
+//! `equipmentset/Tooltip.cpp`.
 
 use crate::script::{object::frame_handle_of, tooltip::REG_TOOLTIP_METHODS, Model};
 use crate::widget::{FrameHandle, KindState};
@@ -40,6 +46,9 @@ struct Subjects {
     spells: HashMap<FrameHandle, u32>,
     pending: Vec<(FrameHandle, Option<Item>)>,
     epoch: u64,
+    /// A tooltip script is running (`g_firing`), or the worn item of a comparison is being drawn
+    /// (`g_suppress`): a build then runs no script.
+    quiet: bool,
 }
 
 pub(crate) fn clear(lua: &Lua, handle: FrameHandle) -> u64 {
@@ -83,15 +92,33 @@ pub(crate) fn resume(lua: &Lua, handle: FrameHandle, epoch: u64) {
     }
 }
 
+/// The item builder's end (`BuildItem_h`): the line of the equipment sets that saved the item
+/// object `guid`, then `OnTooltipSetItem` with that GUID, nil for a row or a link, which has none.
+pub(crate) fn item_built(
+    lua: &Lua,
+    this: &Table,
+    handle: FrameHandle,
+    guid: Option<u64>,
+) -> mlua::Result<()> {
+    if lua.app_data_ref::<Subjects>().is_none() {
+        return Ok(());
+    }
+    let guid = match guid.filter(|guid| *guid != 0) {
+        Some(guid) => Value::String(lua.create_string(format!("0x{guid:016X}"))?),
+        None => Value::Nil,
+    };
+    // A build that waits for its record drew nothing; its rebuild comes back through here.
+    if !guid.is_nil() && has_lines(lua, handle) {
+        set_line(lua, this, guid.clone())?;
+    }
+    fire_set(lua, handle, "OnTooltipSetItem", vec![guid]);
+    Ok(())
+}
+
 /// ClassicAPI's line after an item build (`equipmentset/Tooltip.cpp`'s `AfterItemBuild`): the
 /// equipment sets that saved the item, in white after `EQUIPMENT_SETS`, unless
 /// `dontShowEquipmentSetsOnItems`.
-fn set_line(
-    lua: &Lua,
-    this: &Table,
-    verb: &str,
-    (a, b): (Option<Value>, Option<Value>),
-) -> mlua::Result<()> {
+fn set_line(lua: &Lua, this: &Table, guid: Value) -> mlua::Result<()> {
     let hidden = crate::script::cvars::cvar_text(lua, "dontShowEquipmentSetsOnItems")
         .is_some_and(|v| v.trim().parse::<f64>().unwrap_or(0.0) != 0.0);
     if hidden {
@@ -103,7 +130,7 @@ fn set_line(
     let Ok(list) = bridge.get::<Function>("setListFor") else {
         return Ok(());
     };
-    let Some(list) = list.call::<Option<String>>((verb, a, b))? else {
+    let Some(list) = list.call::<Option<String>>(guid)? else {
         return Ok(());
     };
     let format = lua
@@ -115,14 +142,25 @@ fn set_line(
         .call::<()>((this.clone(), line, 1.0, 0.82, 0.0, true))
 }
 
-fn shown_item(lua: &Lua, handle: FrameHandle) -> Option<Item> {
+fn has_lines(lua: &Lua, handle: FrameHandle) -> bool {
     let model = lua.app_data_ref::<Model>().expect("model");
-    if !matches!(model.arena.frame(handle).map(|f| &f.kind_state), Some(KindState::Tooltip(t)) if t.num_lines > 0)
-    {
+    matches!(model.arena.frame(handle).map(|f| &f.kind_state), Some(KindState::Tooltip(t)) if t.num_lines > 0)
+}
+
+fn shown_item(lua: &Lua, handle: FrameHandle) -> Option<Item> {
+    if !has_lines(lua, handle) {
         return None;
     }
     lua.app_data_ref::<Subjects>()
         .and_then(|s| s.items.get(&handle).cloned())
+}
+
+/// The entry of the item the tooltip `handle` shows, with the random suffix of an item object:
+/// `None` in its place for a link or a row, which stores the entry alone.
+pub(crate) fn shown_entry(lua: &Lua, handle: FrameHandle) -> Option<(u32, Option<i32>)> {
+    let item = shown_item(lua, handle)?;
+    let suffix = item.link.as_deref().map(super::items::link_suffix);
+    Some((item.id, suffix))
 }
 
 fn number(args: &MultiValue, index: usize) -> Option<usize> {
@@ -328,14 +366,34 @@ fn subject(lua: &Lua, verb: &str, args: &MultiValue) -> mlua::Result<Option<Item
     Ok(Some(Item { id, name, link }))
 }
 
-/// Fire one of ClassicAPI's tooltip scripts on `handle`, its error recorded.
-pub(super) fn fire_set(lua: &Lua, handle: FrameHandle, script: &str) {
+/// Run one of ClassicAPI's tooltip scripts on `handle` (`FireScript`), its error recorded. A build
+/// a script makes runs none, and neither does one inside [`quietly`]; a stock client has none.
+pub(crate) fn fire_set(lua: &Lua, handle: FrameHandle, script: &str, args: Vec<Value>) {
+    match lua.app_data_mut::<Subjects>() {
+        Some(mut subjects) if !subjects.quiet => subjects.quiet = true,
+        _ => return,
+    }
     let id = lua.app_data_mut::<Model>().expect("model").frame_id(handle);
-    if let Err(e) = crate::script::event::fire_widget_handler(lua, id, script, Vec::new()) {
+    if let Err(e) = crate::script::event::fire_widget_handler(lua, id, script, args) {
         lua.app_data_mut::<Model>()
             .expect("model")
             .record_lua_error(&e);
     }
+    set_quiet(lua, false);
+}
+
+fn set_quiet(lua: &Lua, quiet: bool) -> bool {
+    lua.app_data_mut::<Subjects>()
+        .map_or(quiet, |mut s| std::mem::replace(&mut s.quiet, quiet))
+}
+
+/// Run `build` without the tooltip scripts (`Suppressor`): the worn item under a comparison's
+/// header is not the item the player pointed at.
+pub(crate) fn quietly<T>(lua: &Lua, build: impl FnOnce() -> T) -> T {
+    let before = set_quiet(lua, true);
+    let built = build();
+    set_quiet(lua, before);
+    built
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -344,15 +402,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let original: Function = methods.get("SetUnit")?;
     methods.set(
         "SetUnit",
-        lua.create_function(move |lua, args: MultiValue| {
-            let this = args.front().cloned();
-            let result = super::units::call(lua, &original, args)?;
-            // ClassicAPI's `OnTooltipSetUnit`, once the unit is drawn.
-            if let Some(Value::Table(this)) = this {
-                fire_set(lua, frame_handle_of(lua, &this)?, "OnTooltipSetUnit");
-            }
-            Ok(result)
-        })?,
+        lua.create_function(move |lua, args: MultiValue| super::units::call(lua, &original, args))?,
     )?;
     for verb in [
         "SetBagItem",
@@ -396,19 +446,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .expect("subjects")
                     .pending
                     .push((handle, item));
-                let place = (args.get(1).cloned(), args.get(2).cloned());
                 let result = original.call::<MultiValue>(args);
                 lua.app_data_mut::<Subjects>()
                     .expect("subjects")
                     .pending
                     .pop();
-                if result.is_ok() && shown_item(lua, handle).is_some() {
-                    set_line(lua, &this, verb, place)?;
-                }
-                // ClassicAPI's `OnTooltipSetItem`, once the setter drew an item.
-                if result.is_ok() && shown_item(lua, handle).is_some() {
-                    fire_set(lua, handle, "OnTooltipSetItem");
-                }
                 result
             })?,
         )?;

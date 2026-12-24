@@ -136,7 +136,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "fire_equipment_set",
         lua.create_function(|lua, this: Table| {
             let h = crate::script::object::frame_handle_of(lua, &this)?;
-            super::super::tooltip_subjects::fire_set(lua, h, "OnTooltipSetEquipmentSet");
+            super::super::tooltip_subjects::fire_set(
+                lua,
+                h,
+                "OnTooltipSetEquipmentSet",
+                Vec::new(),
+            );
             Ok(())
         })?,
     )?;

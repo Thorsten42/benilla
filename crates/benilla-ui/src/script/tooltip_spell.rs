@@ -640,6 +640,8 @@ pub(super) fn set_spell_with_talent(
 ) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     clear(lua, h);
+    #[cfg(feature = "pfui")]
+    let spell_builder = talent.exceptional;
     if talent.next_desc.is_none() {
         super::talent::ask_next_rank(lua, talent.next_spell);
     }
@@ -658,6 +660,10 @@ pub(super) fn set_spell_with_talent(
         }
     }
     super::tooltip::show_or_hide_empty(lua, h);
+    #[cfg(feature = "pfui")]
+    if spell_builder {
+        super::pfui_host::tooltip_subjects::fire_set(lua, h, "OnTooltipSetSpell", Vec::new());
+    }
     Ok(())
 }
 
@@ -836,6 +842,8 @@ fn fill_spell(
         }
     };
     super::tooltip::show_or_hide_empty(lua, h);
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::fire_set(lua, h, "OnTooltipSetSpell", Vec::new());
     Ok(live)
 }
 

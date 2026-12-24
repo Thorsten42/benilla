@@ -374,6 +374,13 @@ pub(crate) struct Model {
     pub(crate) on_size_changed_frames: Vec<FrameHandle>,
     /// Frames with an `OnUpdateModel` script, fired as a visible model pane paints (`0x76d1a0`).
     pub(crate) on_update_model_frames: Vec<FrameHandle>,
+    /// Model panes with an `OnModelLoaded` or `OnAnimStarted` handler, kept by `SetScript`
+    /// ([`super::pfui_host::model_scripts`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) model_listeners: Vec<FrameHandle>,
+    /// Those handlers are running.
+    #[cfg(feature = "pfui")]
+    pub(crate) model_scripts_run: bool,
     /// Per model file, a pane clock's sequences and bounds, read by the host off the `MD20`.
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
     /// Model files still waiting for their facts, for the host to load; one per key.
@@ -1544,6 +1551,10 @@ impl Model {
             on_update_joins: 0,
             on_size_changed_frames: Vec::new(),
             on_update_model_frames: Vec::new(),
+            #[cfg(feature = "pfui")]
+            model_listeners: Vec::new(),
+            #[cfg(feature = "pfui")]
+            model_scripts_run: false,
             model_facts: HashMap::new(),
             model_facts_wanted: Vec::new(),
             model_instances: 0,
