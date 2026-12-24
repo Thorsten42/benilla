@@ -121,6 +121,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     fn chain_of(lua: &Lua, this: &Table) -> mlua::Result<&'static [&'static str]> {
         let h = frame_handle_of(lua, this)?;
         let model = lua.app_data_ref::<Model>().expect("model");
+        #[cfg(feature = "pfui")]
+        if let Some(kind) = model.layer_types.get(&h) {
+            return Ok(kind.chain());
+        }
         Ok(model
             .arena
             .frame(h)

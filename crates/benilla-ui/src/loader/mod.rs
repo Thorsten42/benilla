@@ -183,11 +183,18 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
         };
         #[cfg(not(feature = "pfui"))]
         let names = [template];
-        for name in names {
+        for &name in &names {
             let Some(el) = templates.get(name) else {
                 continue;
             };
             any_resolved = true;
+            // A ClassicAPI cooldown reads the stock indicator's template in its own way.
+            #[cfg(feature = "pfui")]
+            if names.contains(&"Cooldown")
+                && crate::script::pfui_host::cooldown::is_stock_template(el)
+            {
+                continue;
+            }
             let tag = &el.tag;
             if tag.eq_ignore_ascii_case("Texture") || tag.eq_ignore_ascii_case("FontString") {
                 notes.push(format!(
@@ -1086,6 +1093,10 @@ impl Loader<'_> {
         dbg: &str,
         onload: &mut Option<Function>,
     ) {
+        #[cfg(feature = "pfui")]
+        let in_place = crate::script::pfui_host::cooldown::level_in_place(self.lua, wrapper, level);
+        #[cfg(feature = "pfui")]
+        let level = in_place.as_ref().unwrap_or(level);
         self.apply_geometry(level, wrapper, false, parent_name, dbg);
         self.apply_level_flags(level, wrapper, dbg);
         for child in &level.children {

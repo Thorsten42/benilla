@@ -115,8 +115,9 @@ pub(crate) struct UiQuad {
     /// A screen-anchored alpha mask (the minimap's `MinimapMask.blp` circle), so a tile panning
     /// under the fixed circle masks correctly; outside [`UiQuadMask::rect`] the fragment drops.
     pub mask: Option<UiQuadMask>,
-    /// Explicit screen corners (y-down px) drawn as the fan `(0,1,2)(0,2,3)` (the cooldown pie's
-    /// wedge), bypassing `rotation`, `clip` and `rect`, which should still bound them.
+    /// Explicit screen corners (y-down px) drawn as the fan `(0,1,2)(0,2,3)` in place of `rect`,
+    /// which should still bound them, and unmoved by `rotation`; `clip` cuts them
+    /// ([`clip_corners`]).
     pub corners: Option<[Vec2; 4]>,
 }
 
@@ -523,6 +524,52 @@ pub(crate) fn clip_quad(
     Some((clipped, new_uv, new_colors))
 }
 
+/// A vertex of the pass: its place on the screen, its texture coordinates and its colour.
+type Corner = (Vec2, Vec2, [f32; 4]);
+
+/// What `clip` leaves of a quad drawn by its corners: a convex polygon for each of its two
+/// triangles, the coordinates and colours blended along a cut edge as the triangle blends them.
+/// `None` when the clip cuts nothing.
+fn clip_corners(quad: &[Corner; 4], clip: Rect) -> Option<Vec<Vec<Corner>>> {
+    if quad.iter().all(|&(p, ..)| clip.contains(p)) {
+        return None;
+    }
+    let [a, b, c, d] = *quad;
+    let left = [[a, b, c], [a, c, d]]
+        .into_iter()
+        .map(|triangle| clip_polygon(triangle.to_vec(), clip))
+        .filter(|polygon| polygon.len() > 2)
+        .collect();
+    Some(left)
+}
+
+fn clip_polygon(mut polygon: Vec<Corner>, clip: Rect) -> Vec<Corner> {
+    // How far a point is inside each side.
+    let sides: [fn(Vec2, Rect) -> f32; 4] = [
+        |p, clip| p.x - clip.min.x,
+        |p, clip| clip.max.x - p.x,
+        |p, clip| p.y - clip.min.y,
+        |p, clip| clip.max.y - p.y,
+    ];
+    for inside in sides {
+        let mut kept = Vec::with_capacity(polygon.len() + 1);
+        for (i, &a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (from, to) = (inside(a.0, clip), inside(b.0, clip));
+            if from >= 0.0 {
+                kept.push(a);
+            }
+            if from * to < 0.0 {
+                let t = from / (from - to);
+                let color = std::array::from_fn(|k| a.2[k] + (b.2[k] - a.2[k]) * t);
+                kept.push((a.0.lerp(b.0, t), a.1.lerp(b.1, t), color));
+            }
+        }
+        polygon = kept;
+    }
+    polygon
+}
+
 /// One run: contiguous quads, in `z_key` order, sharing a texture and every material flag.
 struct Run {
     texture: Handle<Image>,
@@ -597,15 +644,23 @@ impl Run {
         colors: [[f32; 4]; 4],
         to_world: impl Fn(Vec2) -> Vec2,
     ) {
+        let quad: [Corner; 4] = std::array::from_fn(|k| (corners[k].0, corners[k].1, colors[k]));
+        self.push_fan(&quad, to_world);
+    }
+
+    /// Append a convex polygon as the fan about its first corner.
+    fn push_fan(&mut self, corners: &[Corner], to_world: impl Fn(Vec2) -> Vec2) {
         let base = self.positions.len() as u32;
-        for ((p, t), color) in corners.into_iter().zip(colors) {
+        for &(p, t, color) in corners {
             let w = to_world(p);
             self.positions.push([w.x, w.y, 0.0]);
             self.uvs.push([t.x, t.y]);
             self.colors.push(color);
         }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        for k in 2..corners.len() as u32 {
+            self.indices
+                .extend_from_slice(&[base, base + k - 1, base + k]);
+        }
     }
 }
 
@@ -978,7 +1033,15 @@ fn rebuild_ui_mesh(
     // never pushed and does not break a run.
     let mut runs: Vec<Run> = Vec::new();
     for q in sorted {
-        // Explicit corners (the cooldown pie's wedge) are exact: no clip, rotation or reprojection.
+        // Explicit corners take no rotation, and a clip cuts them as triangles.
+        let quad = q.corners.map(|c| -> [Corner; 4] {
+            let colors = q.vertex_colors();
+            std::array::from_fn(|k| (c[k], Vec2::from(q.uv.corners[k]), colors[k]))
+        });
+        let cut = quad.as_ref().and_then(|quad| clip_corners(quad, q.clip?));
+        if cut.as_ref().is_some_and(Vec::is_empty) {
+            continue;
+        }
         let plain = if q.corners.is_none() {
             match q.clip {
                 Some(clip) => match clip_quad(q.rect, q.uv, q.vertex_colors(), clip) {
@@ -1006,24 +1069,17 @@ fn rebuild_ui_mesh(
             runs.push(Run::new(texture, q));
         }
         let run = runs.last_mut().unwrap();
-        match (q.corners, plain) {
-            (Some(c), _) => {
-                let [tl, tr, br, bl] = q.uv.corners;
-                run.push_corners(
-                    [
-                        (c[0], Vec2::from(tl)),
-                        (c[1], Vec2::from(tr)),
-                        (c[2], Vec2::from(br)),
-                        (c[3], Vec2::from(bl)),
-                    ],
-                    q.vertex_colors(),
-                    to_world,
-                );
+        match (quad, cut, plain) {
+            (Some(_), Some(polygons), _) => {
+                for polygon in &polygons {
+                    run.push_fan(polygon, to_world);
+                }
             }
-            (None, Some((rect, uv, colors))) => {
+            (Some(quad), None, _) => run.push_fan(&quad, to_world),
+            (None, _, Some((rect, uv, colors))) => {
                 run.push_quad(rect, uv, colors, q.rotation, to_world);
             }
-            (None, None) => unreachable!("plain is Some when corners is None"),
+            (None, _, None) => unreachable!("plain is Some when corners is None"),
         }
     }
 
@@ -1949,5 +2005,82 @@ mod tests {
         assert_eq!(crect, clip);
         let quarter = [1.0, 0.0, 0.0, 0.75];
         assert_eq!(colors, [quarter, quarter, bottom, bottom]);
+    }
+
+    /// A diamond over (0, 0) to (100, 100), its texture upright over those bounds, its red falling
+    /// to the right.
+    fn diamond() -> [Corner; 4] {
+        [(50.0, 0.0), (100.0, 50.0), (50.0, 100.0), (0.0, 50.0)].map(|(x, y): (f32, f32)| {
+            let at = Vec2::new(x, y);
+            (at, at / 100.0, [1.0 - x / 100.0, 0.0, 0.0, 1.0])
+        })
+    }
+
+    /// What a clip leaves of a quad drawn by its corners covers the part inside it, each new
+    /// corner with the coordinates and the colour the quad had there.
+    #[test]
+    fn a_clip_cuts_a_quad_drawn_by_its_corners() {
+        let area = |polygon: &Vec<Corner>| -> f32 {
+            let n = polygon.len();
+            let twice = (0..n).map(|i| polygon[i].0.perp_dot(polygon[(i + 1) % n].0));
+            twice.sum::<f32>().abs() / 2.0
+        };
+        let whole = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert!(clip_corners(&diamond(), whole).is_none(), "nothing to cut");
+        for (clip, want) in [
+            // The left tip, a side cut from the middle, a corner that reaches one side, a window
+            // inside, and a clip beside the diamond's side but within its bounds.
+            (Rect::new(0.0, 0.0, 25.0, 100.0), 625.0),
+            (Rect::new(50.0, 0.0, 200.0, 200.0), 2500.0),
+            (Rect::new(60.0, 60.0, 200.0, 200.0), 450.0),
+            (Rect::new(40.0, 40.0, 60.0, 60.0), 400.0),
+            (Rect::new(0.0, 0.0, 20.0, 20.0), 0.0),
+            (Rect::new(200.0, 0.0, 300.0, 100.0), 0.0),
+        ] {
+            let left = clip_corners(&diamond(), clip).expect("cut");
+            let got: f32 = left.iter().map(area).sum();
+            assert!((got - want).abs() < 0.1, "{clip:?}: {got}");
+            for &(at, uv, color) in left.iter().flatten() {
+                assert!(clip.inflate(1e-3).contains(at), "{clip:?}: {at}");
+                assert!((uv - at / 100.0).length() < 1e-4, "{clip:?}: {uv} at {at}");
+                assert!((color[0] - (1.0 - at.x / 100.0)).abs() < 1e-4, "{color:?}");
+            }
+        }
+    }
+
+    /// The cut parts reach the mesh as triangles, and a quad cut away starts no run.
+    #[test]
+    fn a_cut_quad_is_meshed_and_one_cut_away_is_not() {
+        let mut app = rebuild_app();
+        let turned = |clip| UiQuad {
+            rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+            corners: Some(diamond().map(|(at, ..)| at)),
+            clip,
+            ..default()
+        };
+        let mut show = |quads: Vec<UiQuad>| -> Option<(usize, usize)> {
+            let mut q = app.world_mut().resource_mut::<UiQuads>();
+            q.quads = quads;
+            q.dirty = true;
+            app.update();
+            // A run that is not drawn has no batch: the rebuild despawns it.
+            let mesh = app
+                .world_mut()
+                .query_filtered::<&Mesh2d, With<UiQuadBatch>>()
+                .iter(app.world())
+                .next()?
+                .0
+                .clone();
+            let mesh = app.world().resource::<Assets<Mesh>>().get(&mesh)?;
+            Some((mesh.count_vertices(), mesh.indices()?.len()))
+        };
+        assert_eq!(show(vec![turned(None)]), Some((4, 6)));
+        // A corner cut off leaves the triangle it was on with four corners.
+        let clip = Some(Rect::new(0.0, 10.0, 100.0, 100.0));
+        let (vertices, indices) = show(vec![turned(clip)]).expect("drawn");
+        assert_eq!(indices % 3, 0);
+        assert!(vertices > 4 && indices > 6, "{vertices} {indices}");
+        let away = Some(Rect::new(0.0, 0.0, 20.0, 20.0));
+        assert_eq!(show(vec![turned(away)]), None);
     }
 }

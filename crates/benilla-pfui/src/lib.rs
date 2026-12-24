@@ -318,7 +318,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "C_UIColor",
         "C_CVar",
         "C_Texture",
-        "BenillaCooldownMixin",
         "CombatLogGetCurrentEventInfo",
         "IsPlayerSpell",
         "IsChatAFK",
@@ -1186,9 +1185,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     })?)?;
     resurrect::install(lua)?;
     player_events::install(lua)?;
-    lua.load(include_str!("cooldown.lua"))
-        .set_name("@benilla-pfui/cooldown.lua")
-        .call::<()>(run_script)?;
+    benilla_ui::script::pfui_host::cooldown::install(
+        lua,
+        lua.named_registry_value(baselib::SHARED)?,
+    )?;
     character_cvars::install(lua)?;
     lua.load(include_str!("classicapi_cvars.lua"))
         .set_name("@benilla-pfui/classicapi_cvars.lua")
@@ -1516,10 +1516,10 @@ pub fn install_class_names<'a>(
     lua.globals().set("LOCALIZED_CLASS_NAMES_MALE", table)
 }
 
-/// The frame types a ClassicAPI client adds that this layer builds from 1.12 ones: `Cooldown` is
-/// the indicator model with the modern methods.
+/// The frame types a ClassicAPI client adds, each a `Frame` with the host's hand in it
+/// (`pfui_host::extra_scripts::made_as`).
 const INTRINSICS: &str = r#"<Ui>
-  <Model name="Cooldown" inherits="CooldownFrameTemplate" mixin="BenillaCooldownMixin" intrinsic="true"/>
+  <Frame name="Cooldown" intrinsic="true"/>
   <Frame name="ModelScene" mixin="BenillaModelSceneMixin" intrinsic="true"/>
 </Ui>"#;
 
@@ -1636,6 +1636,8 @@ mod records_tests;
 mod animation_xml_tests;
 #[cfg(test)]
 mod click_script_tests;
+#[cfg(test)]
+mod cooldown_tests;
 #[cfg(test)]
 mod flag_argument_tests;
 #[cfg(test)]

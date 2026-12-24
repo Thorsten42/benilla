@@ -3697,14 +3697,9 @@ SO.finish(Actor)
 ---------------------------------------------------------------------------------------------------
 
 -- A ClassicAPI client has the type itself; here the frame is built as a Frame with this mixin
--- (lib.rs INTRINSICS). Retail's IsObjectType("Model") is false, so is this one.
+-- (lib.rs INTRINSICS).
 BenillaModelSceneMixin = {}
 local M = BenillaModelSceneMixin
-function M:GetObjectType() return 'ModelScene' end
-function M:IsObjectType(kind)
-  if type(kind) == 'string' and strlower(kind) == 'modelscene' then return true end
-  return getmetatable(self).__index.IsObjectType(self, kind)
-end
 local function isScene(v) return type(v) == 'table' and v.CreateActor == M.CreateActor end
 
 -- An `<Actor>` template: its chain's mixins and key values, then the named node's attributes and

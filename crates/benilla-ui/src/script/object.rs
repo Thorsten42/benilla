@@ -20,6 +20,8 @@ use crate::widget::{FrameHandle, FrameKind, KindState};
 // The frame method clusters, split out for size.
 pub(crate) mod anchor_args;
 mod events_regions;
+#[cfg(feature = "pfui")]
+pub(super) use events_regions::new_region;
 pub(crate) use events_regions::{broken_handler, xml_title_region};
 mod frame_state;
 mod layout_methods;
@@ -836,23 +838,28 @@ fn frame_meta_for(lua: &Lua, kind: Option<FrameKind>) -> mlua::Result<Table> {
     let mut below = frame_methods.clone();
     for reg in chain.iter().rev() {
         let own: Table = lua.named_registry_value(reg)?;
-        let link = lua.create_table()?;
-        link.set("__index", below)?;
-        // ClassicAPI calls `__index`, a function in the reference (`0x7020b0`).
-        #[cfg(feature = "pfui")]
-        link.set(
-            "__call",
-            lua.create_function(|_, (methods, _, key): (Table, Value, Value)| {
-                methods.get::<Value>(key)
-            })?,
-        )?;
-        own.set_metatable(Some(link))?;
+        link_methods(lua, &own, below)?;
         below = own;
     }
     let meta = lua.create_table()?;
     meta.set("__index", below)?;
     metas.raw_set(key, meta.clone())?;
     Ok(meta)
+}
+
+/// Send what `own`, a class's method table, lacks on to `below`, its base's.
+pub(super) fn link_methods(lua: &Lua, own: &Table, below: Table) -> mlua::Result<()> {
+    let link = lua.create_table()?;
+    link.set("__index", below)?;
+    // ClassicAPI calls `__index`, a function in the reference (`0x7020b0`).
+    #[cfg(feature = "pfui")]
+    link.set(
+        "__call",
+        lua.create_function(|_, (methods, _, key): (Table, Value, Value)| {
+            methods.get::<Value>(key)
+        })?,
+    )?;
+    own.set_metatable(Some(link))
 }
 
 /// The registry keys of a kind's own method tables in the client's lookup order (`CheckButton`'s

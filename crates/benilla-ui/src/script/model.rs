@@ -1023,6 +1023,9 @@ pub(crate) struct Model {
     /// The frames of ClassicAPI's own types, which have scripts of their own.
     #[cfg(feature = "pfui")]
     pub(crate) layer_types: HashMap<FrameHandle, super::pfui_host::extra_scripts::LayerType>,
+    /// The state of each `Cooldown` frame, which the update walk steps.
+    #[cfg(feature = "pfui")]
+    pub(crate) cooldowns: HashMap<FrameHandle, super::pfui_host::cooldown::Cooldown>,
     /// How many frames were ever set to clip their children (`frame/ClipChildren.cpp`): while 0,
     /// the draw and the hit test skip the clip walk.
     #[cfg(feature = "pfui")]
@@ -1822,6 +1825,8 @@ impl Model {
             classicapi: false,
             #[cfg(feature = "pfui")]
             layer_types: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cooldowns: HashMap::new(),
             #[cfg(feature = "pfui")]
             clipping_frames: 0,
             #[cfg(feature = "pfui")]

@@ -2,7 +2,8 @@
 -- formatter (`C_StringUtil.CreateNumericRuleFormatter`), the abbreviated number formatter and the
 -- seconds formatter, with the enums they read. The chunk takes the layer's private table and
 -- leaves `isFormatter` and `format` in it for the duration objects, which format through any of
--- the three, and reads `isCurve`/`evaluateCurve` there, which `curves.lua` leaves.
+-- the three, `formatterOf` and `baseFormatter` for the cooldowns' countdowns, and reads
+-- `isCurve`/`evaluateCurve` there, which `curves.lua` leaves.
 -- Follows ClassicAPI's `text/NumericFormatter.cpp`, `text/AbbreviatedNumberFormatter.cpp` and
 -- `text/SecondsFormatter.cpp`.
 local shared = ...
@@ -37,8 +38,11 @@ end
 local NEAREST, UP, DOWN = 0, 1, 2
 local breakpointsOf = setmetatable({}, { __mode = "k" })
 local addressOf = setmetatable({}, { __mode = "k" })
--- Which class a formatter is: "rule", "abbreviated" or "seconds"; each answers FormatNumber.
+-- Which class a formatter is: "rule", "abbreviated", "seconds" or "base"; each answers
+-- FormatNumber.
 local kindOf = setmetatable({}, { __mode = "k" })
+-- The formatter behind each object of the base class.
+local formatterOfBase = setmetatable({}, { __mode = "k" })
 
 -- `Snap`: r = fmod(x, step); Nearest adds a step when r >= step / 2, Up when r > 0, Down never,
 -- and each takes r off, so a negative value moves toward zero.
@@ -231,6 +235,7 @@ local formatAbbreviated, formatSeconds
 -- Any formatter's text for a finite value, or false and the format error (`Format`: the class's
 -- own FormatValue).
 local function formatAny(formatter, n)
+  formatter = formatterOfBase[formatter] or formatter
   local kind = kindOf[formatter]
   if kind == "abbreviated" then return true, formatAbbreviated(breakpointsOf[formatter], n) end
   if kind == "seconds" then return true, formatSeconds(formatter, n) end
@@ -249,6 +254,28 @@ end
 
 C_StringUtil = C_StringUtil or {}
 function C_StringUtil.CreateNumericRuleFormatter() return newFormatter() end
+
+-- The base class: FormatNumber alone, over a formatter of any other (`PushBase`). A new object
+-- each time, equal to the others of the same formatter.
+local Base = { FormatNumber = Formatter.FormatNumber }
+local BaseMeta = {
+  __index = Base,
+  __newindex = function(self, key, value)
+    if Base[key] ~= nil then error("Attempted to assign to read-only key " .. tostring(key), 0) end
+    rawset(self, key, value)
+  end,
+  __eq = function(a, b) return formatterOfBase[a] == formatterOfBase[b] end,
+  __tostring = function(self) return "NumericFormatter: " .. (addressOf[self] or "?") end,
+  __metatable = false,
+}
+local function newBase(formatter)
+  formatter = formatterOfBase[formatter] or formatter
+  local base = setmetatable({}, BaseMeta)
+  formatterOfBase[base] = formatter
+  addressOf[base] = addressOf[formatter]
+  kindOf[base] = "base"
+  return base
+end
 
 -- The abbreviated number formatter (`text/AbbreviatedNumberFormatter.cpp`, 3.80.2's): breakpoints
 -- of `breakpoint, abbreviation, significandDivisor, fractionDivisor, abbreviationIsGlobal`, kept
@@ -771,3 +798,6 @@ intervalSetter("SetMinInterval", "minInterval")
 
 shared.isFormatter = function(value) return kindOf[value] ~= nil end
 shared.format = formatAny
+-- The formatter behind an object of any class, or nil, and a new object of the base class.
+shared.formatterOf = function(value) return formatterOfBase[value] or (kindOf[value] and value) or nil end
+shared.baseFormatter = newBase

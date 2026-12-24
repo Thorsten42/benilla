@@ -221,8 +221,8 @@ pub struct ShapePiece {
 }
 
 impl ShapePiece {
-    /// Whether the corners form an upright rect, which the renderer draws as one (so a clip
-    /// still cuts it).
+    /// Whether the corners form an upright rect, which the renderer draws as one: seated on a
+    /// pixel row when it is thin, and batched with its neighbours.
     #[allow(clippy::float_cmp)]
     pub fn is_upright(&self) -> bool {
         let [tl, tr, br, bl] = self.corners;

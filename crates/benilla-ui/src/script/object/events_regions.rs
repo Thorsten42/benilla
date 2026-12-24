@@ -477,6 +477,17 @@ pub(crate) fn xml_title_region(lua: &Lua, this: &Table) -> mlua::Result<Table> {
     Ok(wrapper)
 }
 
+/// An unnamed region of `this` on `layer`, as an engine frame's constructor makes its own.
+#[cfg(feature = "pfui")]
+pub(in crate::script) fn new_region(
+    lua: &Lua,
+    this: &Table,
+    kind: RegionKind,
+    layer: &str,
+) -> mlua::Result<Table> {
+    create_region(lua, this, kind, None, Some(layer.to_string()))
+}
+
 fn create_region(
     lua: &Lua,
     this: &Table,

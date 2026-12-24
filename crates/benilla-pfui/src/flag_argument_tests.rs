@@ -101,6 +101,8 @@ fn an_atlas_takes_its_size_by_a_flag() {
         ("useAtlasSize=\"off\"", false),
     ] {
         // The size an atlas gives shows in the texture's own; one without keeps the one it has.
+        // A new frame takes no global that is set.
+        script.run("Holder = nil").unwrap();
         let doc = benilla_ui::framexml::parse(&format!(
             r#"<Ui><Frame name="Holder"><Layers><Layer>
                <Texture parentKey="Icon" atlas="gem" {attribute}>
@@ -111,7 +113,8 @@ fn an_atlas_takes_its_size_by_a_flag() {
         .expect("parses");
         let report = benilla_ui::loader::load(&script, &doc, &|_| None);
         assert!(report.errors.is_empty(), "load: {:?}", report.errors);
-        let own: bool = script.eval("return Holder.Icon:GetWidth() ~= 3").unwrap();
-        assert_eq!(own, expected, "{attribute}");
+        let width: f32 = script.eval("return Holder.Icon:GetWidth()").unwrap();
+        let expected = if expected { 20.0 } else { 3.0 };
+        assert!((width - expected).abs() < 0.01, "{attribute}: {width}");
     }
 }

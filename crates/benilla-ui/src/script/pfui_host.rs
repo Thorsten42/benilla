@@ -36,6 +36,8 @@ pub mod chat_event;
 pub mod chat_name_colors;
 pub mod chat_tokens;
 pub(crate) mod click_events;
+pub mod cooldown;
+mod cooldown_sweep;
 mod cursor;
 pub mod data_loads;
 mod descriptors;

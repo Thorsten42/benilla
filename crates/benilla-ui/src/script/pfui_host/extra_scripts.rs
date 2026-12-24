@@ -40,7 +40,7 @@ const TOOLTIP: [&str; 6] = [
     "OnTooltipSetFrameStack",
 ];
 
-/// A frame type of ClassicAPI's own, which here is an engine type with an intrinsic template.
+/// A frame type of ClassicAPI's own, which here is a `Frame` with an intrinsic template.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LayerType {
     Cooldown,
@@ -54,18 +54,33 @@ impl LayerType {
             LayerType::ModelScene => &["OnActorEnter", "OnActorLeave"],
         }
     }
+
+    /// The type names it answers to, its own first.
+    pub(crate) fn chain(self) -> &'static [&'static str] {
+        match self {
+            LayerType::Cooldown => &["Cooldown", "Frame", "Region"],
+            LayerType::ModelScene => &["ModelScene", "Frame", "Region"],
+        }
+    }
 }
 
 /// `object` is made from the intrinsic template `name`.
-pub(super) fn made_as(lua: &Lua, object: &Table, name: &str) {
+pub(super) fn made_as(lua: &Lua, object: &Table, name: &str) -> mlua::Result<()> {
     let kind = match name {
         "Cooldown" => LayerType::Cooldown,
         "ModelScene" => LayerType::ModelScene,
-        _ => return,
+        _ => return Ok(()),
     };
-    if let Ok(h) = frame_handle_of(lua, object) {
-        let mut model = lua.app_data_mut::<Model>().expect("model");
-        model.layer_types.insert(h, kind);
+    let Ok(h) = frame_handle_of(lua, object) else {
+        return Ok(());
+    };
+    lua.app_data_mut::<Model>()
+        .expect("model")
+        .layer_types
+        .insert(h, kind);
+    match kind {
+        LayerType::Cooldown => super::cooldown::made(lua, object, h),
+        LayerType::ModelScene => Ok(()),
     }
 }
 

@@ -18,6 +18,8 @@ use benilla_formats::{
 pub use benilla_formats::{LooseFile, LooseIndex, LooseIndexCell, LooseOpen};
 
 /// BLP and RGBA to `Image` helpers, re-exported.
+#[cfg(feature = "classicapi")]
+mod cooldown_edge;
 mod images;
 pub use images::*;
 
@@ -479,16 +481,20 @@ impl LooseFiles {
     /// the archives answer: its DLL embeds a few dozen textures newer clients have and serves each
     /// at its game path when no file has it (`texture/Builtin.cpp`). Here they sit in the ClassicAPI
     /// addon's `Textures` folder under the same path (`Textures\Interface\Buttons\…`), where the
-    /// addon's install puts them; an `Interface\AddOns\` path is never redirected.
+    /// addon's install puts them; an `Interface\AddOns\` path is never redirected. One of them is
+    /// no file ([`cooldown_edge`]).
     #[cfg(feature = "classicapi")]
     pub fn classicapi_builtin(&self, path: &str) -> Option<Vec<u8>> {
         let norm = normalize_path(path);
         if norm.starts_with(ADDONS_PREFIX) || path.contains('/') {
             return None;
         }
-        let root = self.addons.as_deref()?;
         let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
-        std::fs::read(loose_addon_file(root, &candidate)?).ok()
+        self.addons
+            .as_deref()
+            .and_then(|root| loose_addon_file(root, &candidate))
+            .and_then(|file| std::fs::read(file).ok())
+            .or_else(|| (norm == cooldown_edge::PATH).then(cooldown_edge::file))
     }
 
     /// Whether ClassicAPI's built-in texture at `path` is there ([`Self::classicapi_builtin`]),
@@ -504,6 +510,7 @@ impl LooseFiles {
             .as_deref()
             .and_then(|root| loose_addon_file(root, &candidate))
             .is_some_and(|file| file.is_file())
+            || norm == cooldown_edge::PATH
     }
 
     /// The loose file that answers an open of `path` with `open`, or `None` for the archives:
@@ -1231,6 +1238,21 @@ mod tests {
         assert!(!folder.classicapi_builtin_found("Interface\\Buttons\\Missing.blp"));
         assert!(
             !folder.classicapi_builtin_found("Interface/Buttons/MinimalScrollbarProportional.blp")
+        );
+        // The cooldown's edge is there with no file, and a file of its name wins.
+        let edge = "Interface\\Cooldown\\edge.blp";
+        for loose in [&folder, &LooseFiles::default()] {
+            assert!(loose.classicapi_builtin_found(edge));
+            assert!(loose
+                .classicapi_builtin(edge)
+                .is_some_and(|b| b.len() > 1024));
+        }
+        let cooldown = buttons.with_file_name("Cooldown");
+        std::fs::create_dir_all(&cooldown).unwrap();
+        std::fs::write(cooldown.join("Edge.blp"), b"BLP2").unwrap();
+        assert_eq!(
+            folder.classicapi_builtin(edge).as_deref(),
+            Some(&b"BLP2"[..])
         );
         std::fs::remove_dir_all(&root).ok();
     }

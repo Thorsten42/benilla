@@ -144,6 +144,9 @@ impl UiScript {
                         .model_scenes
                         .retain(|&h, _| model.arena.frame(h).is_some());
                     sc.plates.extend(scenes.iter().copied());
+                    let (arena, cooldowns) = (&model.arena, &mut model.cooldowns);
+                    cooldowns.retain(|&h, _| arena.frame(h).is_some());
+                    sc.plates.extend(cooldowns.keys().copied());
                 }
                 for &h in model
                     .on_update_frames
@@ -182,7 +185,7 @@ impl UiScript {
                 (None, Some(_)) => sc.dynamic.pop().map(|HeapEntry(p, h)| (p, h)),
                 (None, None) => None,
             } {
-                let (on_update, kind_update, fire_scroll_only, (anim, scene)) = {
+                let (on_update, kind_update, fire_scroll_only, (anim, scene, cooldown)) = {
                     let mut model = self.model_mut();
                     let Some(f) = model.arena.frame(h) else {
                         continue;
@@ -204,8 +207,8 @@ impl UiScript {
                     // With no `OnUpdate`, a kind whose update has nothing to do is passed here,
                     // under this borrow; the status bar's fill runs here in full.
                     let mut fire_scroll_only = false;
-                    // A frame with animation groups or a scene takes its kind's update in full,
-                    // then their step.
+                    // A frame with animation groups, a scene or a cooldown takes its kind's update
+                    // in full, then their step.
                     #[cfg(feature = "pfui")]
                     let anim = (here && model.anim_frames.contains(&h)).then(|| model.frame_id(h));
                     #[cfg(not(feature = "pfui"))]
@@ -215,7 +218,11 @@ impl UiScript {
                         (here && model.scene_frames.contains(&h)).then(|| model.frame_id(h));
                     #[cfg(not(feature = "pfui"))]
                     let scene: Option<u32> = None;
-                    if !on_update && anim.is_none() && scene.is_none() {
+                    #[cfg(feature = "pfui")]
+                    let cooldown = here && model.cooldowns.contains_key(&h);
+                    #[cfg(not(feature = "pfui"))]
+                    let cooldown = false;
+                    if !on_update && anim.is_none() && scene.is_none() && !cooldown {
                         let idle = match kind_update {
                             Some(KindUpdate::StatusBar) => {
                                 statusbar::update(&mut model, h);
@@ -246,7 +253,7 @@ impl UiScript {
                         on_update.then(|| model.frame_id(h)),
                         (!fire_scroll_only).then_some(kind_update).flatten(),
                         fire_scroll_only,
-                        (anim, scene),
+                        (anim, scene, cooldown),
                     )
                 };
                 if on_update.is_none()
@@ -254,6 +261,7 @@ impl UiScript {
                     && !fire_scroll_only
                     && anim.is_none()
                     && scene.is_none()
+                    && !cooldown
                 {
                     continue;
                 }
@@ -283,8 +291,15 @@ impl UiScript {
                         self.push_error(e);
                     }
                 }
+                // A ClassicAPI cooldown's sweep and its numbers.
+                #[cfg(feature = "pfui")]
+                if cooldown {
+                    if let Err(e) = super::pfui_host::cooldown::step(&self.lua, h) {
+                        self.push_error(e);
+                    }
+                }
                 #[cfg(not(feature = "pfui"))]
-                let _ = (anim, scene);
+                let _ = (anim, scene, cooldown);
                 let mut model = self.model_mut();
                 for linked in model.arena.take_linked() {
                     links += 1;

@@ -509,6 +509,11 @@ impl UiScript {
                 scale,
                 fade,
             });
+            // A ClassicAPI cooldown adds its sweep, its edge or its flash.
+            #[cfg(feature = "pfui")]
+            if let (ZTarget::Frame(fh), Some(fr)) = (target, rect) {
+                super::pfui_host::cooldown::emit(&model, fh, fr, zkey, (clip, fade), &mut out);
+            }
             // A ScrollingMessageFrame adds one Text quad per visible ring line, stacked bottom-up
             // with each line's fade alpha; the ring lives in its kind state, not in FontStrings.
             if let (ZTarget::Frame(fh), Some(fr)) = (target, rect) {

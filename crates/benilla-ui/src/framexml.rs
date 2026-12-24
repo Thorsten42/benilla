@@ -131,6 +131,17 @@ impl Element {
         }
     }
 
+    /// An element of these attributes and nothing in it.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn bare(tag: &str, attrs: &[(&str, &str)]) -> Element {
+        let mut node = inherits_node(tag, "");
+        node.attrs = attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        node
+    }
+
     /// This node as an instance of the intrinsic template `intrinsic` of type `base`: the
     /// intrinsic first in its `inherits`, then its own.
     #[cfg(feature = "pfui")]

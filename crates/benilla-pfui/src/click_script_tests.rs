@@ -372,10 +372,6 @@ fn each_frame_type_has_the_dlls_scripts() {
     for (kind, own) in types {
         for name in every.iter().copied().chain(common) {
             let has = common.contains(&name) || own.split(' ').any(|s| s == name);
-            // Our Cooldown still stands on a Model.
-            if kind == "Cooldown" && !has {
-                continue;
-            }
             let got: bool = script
                 .eval(&format!(
                     "Kinds = Kinds or {{}}

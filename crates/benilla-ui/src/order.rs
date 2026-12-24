@@ -312,6 +312,15 @@ impl ZKey {
         self.with_entry(layer, BatchRank::Text, 0, 0)
     }
 
+    /// The key for a texture a frame draws itself at `layer`, as ClassicAPI's cooldowns do: its
+    /// frame slot moved into its region band after the layer's textures.
+    #[cfg(feature = "pfui")]
+    #[inline]
+    #[must_use]
+    pub const fn own_quad(self, layer: DrawLayer) -> ZKey {
+        self.with_entry(layer, BatchRank::Quad, i8::MAX, (DECL_CAP - 1) as u16)
+    }
+
     /// The key for a frame's render callback at `layer`: its frame slot moved into its region band
     /// with the callback rank, after every texture and font string of the layer, as `0x76fb00`
     /// drains a layer batch's callbacks last. A `Model` frame's scene registers for ARTWORK

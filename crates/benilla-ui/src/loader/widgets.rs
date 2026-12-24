@@ -46,6 +46,11 @@ impl Loader<'_> {
         } else if is("ColorSelect") {
             self.colorselect_level(level, wrapper, self_name, dbg);
         }
+        // A ClassicAPI cooldown is a plain frame by its kind.
+        #[cfg(feature = "pfui")]
+        if is("Frame") {
+            crate::script::pfui_host::cooldown::load_xml(self.lua(), wrapper, level);
+        }
     }
 
     /// `<ScrollFrame>`'s part (`LoadXML 0x786bc0`): the level's first `<ScrollChild>` alone

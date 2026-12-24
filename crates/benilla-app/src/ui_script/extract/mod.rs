@@ -175,6 +175,18 @@ fn uv_clamp_window(uv: &UvRect, size: (u32, u32)) -> Option<[f32; 4]> {
     any.then_some(out)
 }
 
+/// The least upright cell that holds the coordinates of all of a texture's pieces.
+fn uv_bounds(pieces: &[benilla_ui::script::ShapePiece]) -> UvRect {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for uv in pieces.iter().flat_map(|piece| piece.uv) {
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(uv[axis]);
+            hi[axis] = hi[axis].max(uv[axis]);
+        }
+    }
+    UvRect::from_corners([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]])
+}
+
 /// Log why the extract gate did not skip: the input that differed, or the first entry that moved.
 fn report_gate_miss(
     script: &UiScript,
@@ -1590,15 +1602,16 @@ fn convert_plain(
             // A shaped texture (the pfUI layer's rotations, vertex offsets, lines and slices)
             // draws its pieces, each with its own corners, coordinates and colours.
             if let Some(pieces) = shape {
-                let size = handle
+                // One window for them all: pieces that meet in the texture filter across the seam.
+                let uv_clamp = handle
                     .as_ref()
                     .and_then(|h| images.get(h))
-                    .map(|img| img.texture_descriptor.size);
+                    .map(|img| img.texture_descriptor.size)
+                    .and_then(|sz| uv_clamp_window(&uv_bounds(&pieces), (sz.width, sz.height)));
                 for piece in pieces {
                     let to_screen = |[x, y]: [f32; 2]| Vec2::new(x * s, h - y * s);
                     let screen = piece.corners.map(to_screen);
                     let uv = UvRect::from_corners(piece.uv);
-                    let uv_clamp = size.and_then(|sz| uv_clamp_window(&uv, (sz.width, sz.height)));
                     let corner_colors = piece
                         .colors
                         .map(|corners| corners.map(|v| std::array::from_fn(|i| v[i] * color[i])));
@@ -1621,8 +1634,7 @@ fn convert_plain(
                         color,
                         corner_colors,
                         blend,
-                        // The pass clips upright quads only (`pfui_host::shape`).
-                        clip: clip.filter(|_| upright),
+                        clip,
                         corners: (!upright).then_some(screen),
                         desaturated,
                         ..default()
@@ -1742,7 +1754,7 @@ fn convert_plain(
                 link_spans,
             );
             if let Some(turn) = rotation {
-                turn_glyphs(&mut out[first..], turn);
+                turn_glyphs(&mut out[first..], turn, clip);
             }
         }
         // A ClassicAPI `ModelScene` draws its actors in a booth of its own
@@ -1779,9 +1791,9 @@ fn convert_plain(
 
 /// A font string's glyph quads turned about a point of their box: `[radians counter-clockwise,
 /// fraction across, fraction up]` (the pfUI layer's `FontString:SetRotation`), each quad drawn by
-/// its corners, uncut by a clip (the pass clips upright quads only) and with its link spans
-/// upright (`pfui_host::shape`).
-fn turn_glyphs(quads: &mut [UiQuad], [angle, across, up]: [f32; 3]) {
+/// its corners and cut by `clip`, the string's scroll frame's, its link spans upright
+/// (`pfui_host::shape`).
+fn turn_glyphs(quads: &mut [UiQuad], [angle, across, up]: [f32; 3], clip: Option<Rect>) {
     let corners = |q: &UiQuad| {
         q.corners.unwrap_or([
             q.rect.min,
@@ -1815,7 +1827,7 @@ fn turn_glyphs(quads: &mut [UiQuad], [angle, across, up]: [f32; 3]) {
                 r.union_point(p)
             });
         q.corners = Some(turned);
-        q.clip = None;
+        q.clip = clip;
     }
 }
 
@@ -1906,6 +1918,24 @@ mod uv_clamp_tests {
         assert!(
             w[1] > w[3],
             "v spans the whole texture, so it reads as OFF: {w:?}"
+        );
+    }
+
+    /// Pieces that meet inside the texture share one window, so a filter reads across their seam.
+    #[test]
+    fn a_shapes_pieces_share_one_window() {
+        let piece = |[u0, u1, v0, v1]: [f32; 4]| benilla_ui::script::ShapePiece {
+            corners: [[0.0; 2]; 4],
+            uv: UvRect::from_tex_coords([u0, u1, v0, v1]).corners,
+            colors: None,
+        };
+        let halves = [piece([0.0, 0.5, 0.0, 1.0]), piece([0.5, 1.0, 0.0, 1.0])];
+        assert!(uv_clamp_window(&super::uv_bounds(&halves), (64, 64)).is_none());
+        let cell = [piece([0.25, 0.5, 0.0, 0.5]), piece([0.5, 0.75, 0.0, 0.5])];
+        let half = 0.5 / 64.0;
+        assert_eq!(
+            uv_clamp_window(&super::uv_bounds(&cell), (64, 64)),
+            Some([0.25 + half, half, 0.75 - half, 0.5 - half])
         );
     }
 
@@ -2044,6 +2074,48 @@ mod clip_plumb_tests {
                 && (clip.max - want.max).abs().max_element() < 1e-3,
             "dial 0.5 moves nothing outside UIParent: {clip:?}"
         );
+    }
+
+    /// A ClassicAPI cooldown in the scroll child: its sweep and a turned texture come out by their
+    /// corners, each with the scroll frame's clip for the pass to cut them by.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_turned_quad_carries_its_clip_too() {
+        let mut app = app_with_scrolled_marker();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            benilla_pfui::install(script).unwrap();
+            script
+                .run(
+                    r#"
+                local cd = CreateFrame("Cooldown", nil, Child)
+                cd:SetPoint("TOPLEFT", 0, -150); cd:SetWidth(100); cd:SetHeight(100)
+                cd:SetSwipeTexture("", 0, 0, 1, 1)
+                cd:SetDrawBling(false)
+                cd:SetCooldownDuration(1000)
+                cd:SetCooldown(1, 3)
+                local turned = Child:CreateTexture(nil, "OVERLAY")
+                turned:SetTexture(0, 1, 0)
+                turned:SetPoint("TOPLEFT", 150, -150); turned:SetWidth(100); turned:SetHeight(100)
+                turned:SetRotation(0.5)
+            "#,
+                )
+                .unwrap();
+        }
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .tick(2.0);
+        app.update();
+        let quads = &app.world().resource::<UiQuads>().quads;
+        for (name, color) in [("sweep", [0.0, 0.0, 1.0]), ("turned", [0.0, 1.0, 0.0])] {
+            let of_color: Vec<&UiQuad> = quads.iter().filter(|q| q.color[..3] == color).collect();
+            assert!(!of_color.is_empty(), "{name}: not drawn");
+            for q in of_color {
+                assert!(q.corners.is_some(), "{name}: by its corners");
+                let clip = q.clip.expect("clipped");
+                assert!((clip.max.y - 300.0).abs() < 1e-3, "{name}: {clip:?}");
+            }
+        }
     }
 
     #[test]

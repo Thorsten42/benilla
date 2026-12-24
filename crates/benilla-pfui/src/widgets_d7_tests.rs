@@ -168,32 +168,6 @@ fn templates_are_listed_and_found_without_case() {
 }
 
 #[test]
-fn a_cooldowns_rotation_and_edge_scale_are_kept() {
-    let script = extended();
-    script
-        .run(
-            r#"
-        local cd = CreateFrame("Model")
-        for k, v in pairs(BenillaCooldownMixin) do cd[k] = v end
-        assert(cd:GetRotation() == 0)
-        cd:SetRotation(1.5)
-        assert(cd:GetRotation() == 1.5)
-        assert(not pcall(cd.SetRotation, cd, "x"))
-        assert(math.abs(cd:GetEdgeScale() - 1 / cd:GetEffectiveScale()) < 1e-6)
-        cd:SetEdgeScale(2)
-        assert(math.abs(cd:GetEdgeScale() - 2) < 1e-6)
-        cd:SetEdgeScale(0)
-        assert(math.abs(cd:GetEdgeScale() - 0.001) < 1e-9)
-        cd:SetUseCircularEdge(true)
-        assert(cd:GetEdgeScale() == 1)
-        cd:SetUseCircularEdge()
-        assert(math.abs(cd:GetEdgeScale() - 1.41421356) < 1e-6)
-    "#,
-        )
-        .unwrap();
-}
-
-#[test]
 fn a_frame_using_its_parents_level_stays_on_it() {
     let script = extended();
     load(

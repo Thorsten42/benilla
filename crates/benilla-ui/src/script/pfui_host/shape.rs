@@ -17,9 +17,8 @@
 //!
 //! Follows ClassicAPI's `texture/Transform.cpp`, `texture/Line.cpp`, `texture/Slice.cpp`.
 
-// Deviation: a turned texture piece or font string draws uncut by a scroll frame's or a clipping
-// parent's rect, and a turned string's link spans stay upright, because benilla's pass clips
-// upright quads only (an upright piece, a slice of an unturned texture, is still cut).
+// Deviation: a turned string's link spans stay upright, because the app tests a link's hover
+// against an upright rect.
 // Deviation: a line's rect is its endpoints unnormalized, so `GetLeft` can read more than
 // `GetRight` (the DLL swaps them), because the line keeps its endpoints as its own anchors.
 // Deviation: `GetCorners` answers the region's own script units, y up; the DLL answers its

@@ -252,7 +252,7 @@ pub(crate) fn apply_mixins<'a>(
     let owner = || display_name(object);
     for level in levels {
         if level.attr_is_true("intrinsic") {
-            super::extra_scripts::made_as(lua, object, level.name().unwrap_or_default());
+            super::extra_scripts::made_as(lua, object, level.name().unwrap_or_default())?;
         }
         let Some(list) = level.attr("mixin") else {
             continue;
