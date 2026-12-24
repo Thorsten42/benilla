@@ -61,24 +61,15 @@ fn c_spell<R: mlua::FromLuaMulti>(
 
 /// `ComputeUsability`: `(usable, noMana)` for an item ID, `(false, false)` with no player, an
 /// uncached record or none carried.
-fn usability(lua: &Lua, id: Option<u32>) -> mlua::Result<(bool, bool)> {
-    let Some(id) = id else {
-        return Ok((false, false));
+fn usability(lua: &Lua, id: Option<u32>) -> (bool, bool) {
+    let Some(id) = id.filter(|&id| cached(lua, Some(id), false).is_some()) else {
+        return (false, false);
     };
-    if cached(lua, Some(id), false).is_none() {
-        return Ok((false, false));
+    let count = super::carried(lua, id, false, false);
+    if count == 0 {
+        return (false, false);
     }
-    // `C_Item.GetItemCount`: the DLL registers no global of that name.
-    let count: f64 = lua
-        .globals()
-        .get::<Table>("C_Item")?
-        .get::<Function>("GetItemCount")?
-        .call::<Option<f64>>(id)?
-        .unwrap_or(0.0);
-    if count <= 0.0 {
-        return Ok((false, false));
-    }
-    Ok(crate::script::live::ask(lua, &ItemUsableQuery(id, count as u32)).unwrap_or((false, false)))
+    crate::script::live::ask(lua, &ItemUsableQuery(id, count)).unwrap_or((false, false))
 }
 
 /// `PushAccumTable`: the sums into `table` (a new one when not a table); nothing while a record
@@ -146,13 +137,13 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
     globals.set(
         "IsUsableItem",
         lua.create_function(|lua, item: Value| {
-            let (usable, no_mana) = usability(lua, id(lua, item)?)?;
+            let (usable, no_mana) = usability(lua, id(lua, item)?);
             Ok(MultiValue::from_vec(vec![flag(usable), flag(no_mana)]))
         })?,
     )?;
     api.set(
         "IsUsableItem",
-        lua.create_function(|lua, item: Value| usability(lua, id(lua, item)?))?,
+        lua.create_function(|lua, item: Value| Ok(usability(lua, id(lua, item)?)))?,
     )?;
     // The use spell has a range, as `SpellHasRange` reads it.
     let has_range = |lua: &Lua, item: Value| -> mlua::Result<bool> {

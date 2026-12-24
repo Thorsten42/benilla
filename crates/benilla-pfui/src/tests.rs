@@ -7039,7 +7039,9 @@ fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
         -- An uncached record counts the stacks: whether the item spends charges is the record's.
         assert(C_Item.GetItemCount('WAND OF THE OWL',true,true)==6)
         assert(C_Item.GetItemCount('Wand')==0)
-        assert(C_Item.GetItemCount(10,1,nil)==6, "any true value takes the bank")
+        assert(C_Item.GetItemCount(10,1,nil)==6, "a flag reads as the engine reads one")
+        assert(C_Item.GetItemCount(10,0)==3 and C_Item.GetItemCount(10,'0')==3)
+        assert(C_Item.GetItemCount(10,'off')==3 and C_Item.GetItemCount(10,'on')==6)
         assert(C_Container.GetContainerItemCharges(0,1)==100)
         assert(C_Container.GetContainerItemCharges(0,2)==nil)
     "#,
@@ -7054,8 +7056,9 @@ fn item_counts_include_cold_bank_objects_charges_and_suffixed_names() {
             ..Default::default()
         },
     );
+    // The charges are the carried ones, whatever the bank flag says.
     script
-        .run("assert(C_Item.GetItemCount('item:10',true,true)==156)")
+        .run("assert(C_Item.GetItemCount('item:10',true,true)==150)")
         .unwrap();
     set_instances(script.lua(), []);
     script

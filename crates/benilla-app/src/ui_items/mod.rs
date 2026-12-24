@@ -438,12 +438,18 @@ pub(crate) fn action_count(
     template: Option<&benilla_protocol::ItemInfo>,
 ) -> u32 {
     if template.is_some_and(benilla_protocol::ItemInfo::has_finite_charges) {
-        sum_of(store, objects, entry, InventoryScope::DEFAULT, |fields| {
-            fields.item_spell_charges(0).unwrap_or(0).unsigned_abs()
-        })
+        charges_of(store, objects, entry)
     } else {
         count_of(store, objects, entry, InventoryScope::DEFAULT)
     }
+}
+
+/// The sum of each copy of `entry`'s absolute `ITEM_FIELD_SPELL_CHARGES[0]` at mask 0
+/// ([`InventoryScope::DEFAULT`]): `0x622180`.
+fn charges_of(store: &ObjectFields, objects: &(impl ItemObjects + ?Sized), entry: u32) -> u32 {
+    sum_of(store, objects, entry, InventoryScope::DEFAULT, |fields| {
+        fields.item_spell_charges(0).unwrap_or(0).unsigned_abs()
+    })
 }
 
 /// Every entry's stack count in one walk at mask 0 ([`InventoryScope::DEFAULT`]): [`count_of`] for

@@ -214,6 +214,10 @@ impl Bags<'_, '_, '_> {
     fn answer_held(&self, me: &ObjectFields, ask: &mut LiveAsk<'_>) -> bool {
         let objects = self.stores.item_objects(&self.objects);
         let objects: &dyn ItemObjects = &objects;
+        #[cfg(feature = "pfui")]
+        if self.answer_carried(me, objects, ask) {
+            return true;
+        }
         ask.answer(|q: &BagSlotQuery| {
             Some(self.held(me, objects, q.bag).and_then(|h| {
                 let i = usize::try_from(q.slot.checked_sub(1)?).ok()?;
@@ -253,6 +257,48 @@ impl Bags<'_, '_, '_> {
             || ask.answer(|_: &WornKeysQuery| Some(crate::ui_char::worn_keys(me, objects)))
             || ask
                 .answer(|_: &WeaponEnchantQuery| Some(crate::ui_char::weapon_enchants(me, objects)))
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl Bags<'_, '_, '_> {
+    /// The ClassicAPI layer's counts and name search over the inventory walk
+    /// ([`super::walk_inventory`]).
+    fn answer_carried(
+        &self,
+        me: &ObjectFields,
+        objects: &dyn ItemObjects,
+        ask: &mut LiveAsk<'_>,
+    ) -> bool {
+        use super::{charges_of, count_of, walk_inventory, InventoryScope};
+        use benilla_ui::script::pfui_host::items::{CarriedCountQuery, CarriedNameQuery};
+        let scope = |bank: bool| {
+            if bank {
+                InventoryScope::QUEST_ITEMS
+            } else {
+                InventoryScope::DEFAULT
+            }
+        };
+        ask.answer(|q: &CarriedCountQuery| {
+            Some(if q.charges {
+                charges_of(me, objects, q.item)
+            } else {
+                count_of(me, objects, q.item, scope(q.bank))
+            })
+        }) || ask.answer(|q: &CarriedNameQuery| {
+            Some(walk_inventory(me, objects, scope(q.bank), |_, _, guid| {
+                let fields = objects.object(guid)?;
+                let entry = fields.object_entry().filter(|&entry| entry != 0)?;
+                let record = self.items.template(entry, guid, Ask::Read)?;
+                crate::items::item_display_name(
+                    &record.name,
+                    fields.item_random_properties_id() as i32,
+                    self.rolls.get().props,
+                )
+                .eq_ignore_ascii_case(&q.name)
+                .then_some(entry)
+            }))
+        })
     }
 }
 
@@ -309,6 +355,10 @@ pub(crate) fn eval_with_bags<T: benilla_ui::mlua::FromLuaMulti>(
 #[cfg(test)]
 #[path = "bags_cooldown_tests.rs"]
 mod cooldown_tests;
+
+#[cfg(all(test, feature = "pfui"))]
+#[path = "bags_count_tests.rs"]
+mod count_tests;
 
 #[cfg(test)]
 #[path = "bags_link_tests.rs"]

@@ -674,33 +674,26 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
     )?;
 
     // CastCount.cpp: the fewest casts the carried reagents allow, 0 with no reagents.
-    let casts = {
-        let r = records.clone();
-        move |lua: &Lua, id: u32| -> mlua::Result<i64> {
-            let Some(spell) = r.get(&id) else {
-                return Ok(0);
-            };
-            // `C_Item.GetItemCount`: the DLL registers no global of that name.
-            let count: Function = lua.globals().get::<Table>("C_Item")?.get("GetItemCount")?;
-            let mut least: Option<i64> = None;
-            for &(item, need) in &spell.reagents {
-                if item == 0 || need == 0 {
-                    continue;
-                }
-                let held = count.call::<Option<i64>>(item)?.unwrap_or(0);
-                let possible = held / i64::from(need);
-                least = Some(least.map_or(possible, |l| l.min(possible)));
-            }
-            Ok(least.unwrap_or(0))
-        }
-    };
+    let r = records.clone();
+    let casts: Rc<dyn Fn(&Lua, u32) -> u32> = Rc::new(move |lua, id| {
+        r.get(&id).map_or(0, |spell| {
+            spell
+                .reagents
+                .iter()
+                .filter(|&&(item, need)| item != 0 && need != 0)
+                .map(|&(item, need)| pfui_host::items::carried(lua, item, false, false) / need)
+                .min()
+                .unwrap_or(0)
+        })
+    });
+    lua.set_app_data(pfui_host::items::ReagentCasts(casts.clone()));
     let f = casts.clone();
     set(
         &api,
         "GetSpellCastCount",
         lua.create_function(move |lua, id: Value| {
             let id = super::resolved(lua, &id)?.unwrap_or(0);
-            f(lua, id)
+            Ok(f(lua, id))
         })?,
     )?;
     set(
@@ -708,7 +701,7 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
         "GetSpellBookItemCastCount",
         lua.create_function(move |lua, (slot, bank): (Value, Value)| {
             let id = book_item_spell(lua, &slot, &bank)?;
-            casts(lua, id)
+            Ok(casts(lua, id))
         })?,
     )?;
 

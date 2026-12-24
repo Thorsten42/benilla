@@ -3,7 +3,7 @@
 //! Follows ClassicAPI's `frame/Attributes.cpp`.
 
 use crate::script::{Model, ScriptCall};
-use mlua::{Function, Lua, MultiValue, Table};
+use mlua::{Function, Lua, MultiValue};
 
 #[cfg(feature = "nampower")]
 mod nampower;

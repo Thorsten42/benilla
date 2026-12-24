@@ -1,10 +1,14 @@
 //! Queries and operations over the stock item cache and inventory-operation queue.
 //!
-//! Follows ClassicAPI's `item/Info.cpp`, `item/Quality.cpp`, `item/InventoryType.cpp`.
+//! Follows ClassicAPI's `item/Info.cpp`, `item/Quality.cpp`, `item/InventoryType.cpp`,
+//! `item/Count.cpp`.
 
+use crate::script::binding_abi::bool_or_default;
+use crate::script::live::{ask, LiveQuery};
 use crate::script::{ContainerMove, ItemTemplateView, Model};
 use mlua::{Lua, MultiValue, Value};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[path = "equipment.rs"]
 mod equipment;
@@ -134,19 +138,114 @@ pub fn use_object(lua: &Lua, guid: u64, target: u64) -> mlua::Result<()> {
     )
 }
 
+/// How many of `item` the player holds, as the engine's inventory walk counts them (`0x622130`):
+/// the worn items, the bags themselves, the backpack, the keyring and the bags' contents, the
+/// bank's too with `bank`, broken items skipped. With `charges`, the copies' absolute first-spell
+/// charges summed instead (`0x622180`), the bank never.
+#[derive(Clone, Copy, Debug)]
+pub struct CarriedCountQuery {
+    pub item: u32,
+    pub bank: bool,
+    pub charges: bool,
+}
+
+impl LiveQuery for CarriedCountQuery {
+    type Answer = u32;
+}
+
+/// The ID of the first item the same walk meets whose name, its random suffix included, is
+/// `name` in any case (`Item::Location::IDForName`).
+#[derive(Clone, Debug)]
+pub struct CarriedNameQuery {
+    pub name: String,
+    pub bank: bool,
+}
+
+impl LiveQuery for CarriedNameQuery {
+    type Answer = Option<u32>;
+}
+
+/// Whether container `bag` is the bank's.
+fn is_bank(bag: i64) -> bool {
+    bag == -1 || (5..=10).contains(&bag)
+}
+
+/// [`CarriedCountQuery`] asked, off the last snapshot with no host to ask.
+pub fn carried(lua: &Lua, item: u32, bank: bool, charges: bool) -> u32 {
+    let query = CarriedCountQuery {
+        item,
+        bank,
+        charges,
+    };
+    ask(lua, &query).unwrap_or_else(|| {
+        lua.app_data_ref::<Extras>().map_or(0, |extras| {
+            extras
+                .instances
+                .iter()
+                .filter(|((bag, _), held)| {
+                    held.item_id == item && (bank && !charges || !is_bank(*bag))
+                })
+                .map(|(_, held)| if charges { held.uses } else { held.count })
+                .sum()
+        })
+    })
+}
+
+/// [`CarriedNameQuery`] asked, off the last snapshot with no host to ask.
+fn carried_named(lua: &Lua, name: &str, bank: bool) -> Option<u32> {
+    let query = CarriedNameQuery {
+        name: name.to_string(),
+        bank,
+    };
+    ask(lua, &query).unwrap_or_else(|| {
+        let extras = lua.app_data_ref::<Extras>()?;
+        extras
+            .instances
+            .iter()
+            .filter(|((bag, _), held)| {
+                (bank || !is_bank(*bag))
+                    && held
+                        .name
+                        .as_deref()
+                        .is_some_and(|own| own.eq_ignore_ascii_case(name))
+            })
+            .min_by_key(|(place, _)| **place)
+            .map(|(_, held)| held.item_id)
+    })
+}
+
 /// The item ID of a carried item named `name`, any case (Nampower's `FindPlayerItem(0, name)`):
 /// worn, in the bags, the bank or the keyring.
 pub fn carried_id_by_name(lua: &Lua, name: &str) -> Option<u32> {
-    let extras = lua.app_data_ref::<Extras>()?;
-    extras
-        .instances
-        .values()
-        .find(|item| {
-            item.name
-                .as_deref()
-                .is_some_and(|own| own.eq_ignore_ascii_case(name))
-        })
-        .map(|item| item.item_id)
+    carried_named(lua, name, true)
+}
+
+/// How often the carried reagents of a spell allow it (`Spell::CastCount::ForSpell`), 0 for a
+/// spell that needs none; the crate that holds the spell records sets it.
+#[derive(Clone)]
+pub struct ReagentCasts(pub Rc<dyn Fn(&Lua, u32) -> u32>);
+
+/// `CountUses` for `item_id`, of which `total` are carried: an unstackable item whose first use
+/// spell spends its charges counts the charges carried, and one whose use spell needs reagents
+/// the casts they allow.
+fn uses_left(lua: &Lua, item_id: u32, total: u32) -> u32 {
+    let Some(record) = cached(lua, Some(item_id), false).filter(|record| record.stackable <= 1)
+    else {
+        return total;
+    };
+    let left = if record.use_spell_charges < 0 {
+        carried(lua, item_id, false, true)
+    } else {
+        total
+    };
+    let casts = lua.app_data_ref::<ReagentCasts>().map(|c| c.0.clone());
+    match (casts, record.use_spell) {
+        (Some(casts), Some(spell)) => match casts(lua, spell) {
+            0 => left,
+            casts => casts,
+        },
+        _ => left,
+    }
 }
 
 /// Publish wire-only metadata before the stock template-arrival event.
@@ -199,15 +298,17 @@ pub fn spell_ids(lua: &Lua, item_id: u32) -> Vec<u32> {
 /// ClassicAPI's `GetItemSpell` lookup (`item/Spell.cpp`): the on-use (trigger 0) spell of the
 /// item an id, an `item:` string or a link names; nothing for an item without one. An uncached
 /// item answers nothing and is asked for.
-/// Deviation: a name finds the carried item (bags 0-4, then the equipped slots), any case, as the
-/// function's documentation says and ClassicAPI's castsequence relies on; the DLL's
-/// `ResolveItemID` drops a name (`CLASSICAPI-FINDINGS.md` 5).
+/// Deviation: a name finds the carried item, in any case, because the function's documentation
+/// says so and ClassicAPI's castsequence relies on it; the DLL's `ResolveItemID` drops a name
+/// (`CLASSICAPI-FINDINGS.md` 5).
 pub fn use_spell(lua: &Lua, item: Value) -> mlua::Result<Option<u32>> {
     let name = match &item {
         Value::String(text) => Some(text.to_string_lossy()),
         _ => None,
     };
-    let Some(id) = id(lua, item)?.or_else(|| name.and_then(|name| carried(lua, &name))) else {
+    let Some(id) =
+        id(lua, item)?.or_else(|| name.and_then(|name| carried_named(lua, &name, false)))
+    else {
         return Ok(None);
     };
     let Some(record) = cached(lua, Some(id), true) else {
@@ -218,28 +319,6 @@ pub fn use_spell(lua: &Lua, item: Value) -> mlua::Result<Option<u32>> {
     Ok(record
         .use_spell
         .or_else(|| extras.use_spells.get(&id).copied()))
-}
-
-/// The id of the first carried item whose display name is `name`, any case: bags 0-4 in slot
-/// order, then the equipped slots.
-fn carried(lua: &Lua, name: &str) -> Option<u32> {
-    let extras = lua.app_data_ref::<Extras>()?;
-    let bags = (0..=4).chain([crate::script::EQUIPMENT_BAG]);
-    bags.flat_map(|bag| {
-        let mut slots: Vec<_> = extras
-            .instances
-            .iter()
-            .filter(|((b, _), _)| *b == bag)
-            .collect();
-        slots.sort_by_key(|((_, slot), _)| *slot);
-        slots
-    })
-    .find(|(_, item)| {
-        item.name
-            .as_deref()
-            .is_some_and(|have| have.to_lowercase() == name.to_lowercase())
-    })
-    .map(|(_, item)| item.item_id)
 }
 
 /// An item's level and bag family: the side table where the host published them, else the
@@ -561,63 +640,30 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
     // `item/Count.cpp`: the stacks of the item an id, an `item:` string or a link names, else of
-    // the first carried item whose name matches (`IDForName`), the bank too with a true second
-    // argument. With a true third, an unstackable item whose use spell spends its charges
-    // (negative `SpellCharges`) counts the charges left.
-    // Deviation: the third argument's reagent override (`Spell::CastCount::ForSpell`, the casts the
-    // carried reagents of the use spell allow) is not applied; the spell's reagents reach the
-    // layer with `C_Spell.GetSpellCastCount` (`FINAL.md` D2).
+    // the first carried item with that name; the bank with the second flag, the uses left with the
+    // third ([`uses_left`]). Both are the engine's loose flags.
     api.set(
         "GetItemCount",
-        lua.create_function(|lua, (input, bank, uses): (Value, Value, Value)| {
-            let truthy = |value: &Value| !matches!(value, Value::Nil | Value::Boolean(false));
-            let (bank, uses) = (truthy(&bank), truthy(&uses));
+        lua.create_function(|lua, args: MultiValue| {
+            let bank = bool_or_default(args.get(1), false);
+            let uses = bool_or_default(args.get(2), false);
+            let input = args.front().cloned().unwrap_or(Value::Nil);
             let name = match &input {
                 Value::String(text) => Some(text.to_string_lossy()),
                 _ => None,
             };
-            let item_id = id(lua, input)?;
-            let extras = lua.app_data_ref::<Extras>().expect("pfUI item state");
-            let mut held: Vec<_> = extras
-                .instances
-                .iter()
-                .filter(|((bag, _), _)| bank || !(*bag == -1 || (5..=10).contains(bag)))
-                .collect();
-            held.sort_by_key(|(place, _)| **place);
-            let item_id = item_id.or_else(|| {
+            let item_id = id(lua, input)?.or_else(|| {
                 let name = name.filter(|name| !name.contains("item:"))?;
-                held.iter()
-                    .find(|(_, item)| {
-                        item.name
-                            .as_deref()
-                            .is_some_and(|own| own.eq_ignore_ascii_case(&name))
-                    })
-                    .map(|(_, item)| item.item_id)
+                carried_named(lua, &name, bank)
             });
             let Some(item_id) = item_id else {
-                return Ok(0u64);
+                return Ok(0);
             };
-            let held: Vec<_> = held
-                .into_iter()
-                .filter(|(_, item)| item.item_id == item_id)
-                .map(|(_, item)| item)
-                .collect();
-            let total: u64 = held.iter().map(|item| u64::from(item.count)).sum();
-            if total == 0 || !uses {
-                return Ok(total);
-            }
-            drop(extras);
-            Ok(match cached(lua, Some(item_id), false) {
-                Some(record) if record.stackable <= 1 && record.use_spell_charges < 0 => {
-                    let extras = lua.app_data_ref::<Extras>().expect("pfUI item state");
-                    extras
-                        .instances
-                        .values()
-                        .filter(|item| item.item_id == item_id)
-                        .map(|item| u64::from(item.uses))
-                        .sum()
-                }
-                _ => total,
+            let total = carried(lua, item_id, bank, false);
+            Ok(if total != 0 && uses {
+                uses_left(lua, item_id, total)
+            } else {
+                total
             })
         })?,
     )?;
