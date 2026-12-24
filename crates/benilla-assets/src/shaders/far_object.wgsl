@@ -181,7 +181,8 @@ fn fragment(in: FarVsOut) -> FarFsOut {
             rgb = rgb * haze.w + select(haze.rgb, none, glows);
         } else {
             let fog = select(w.fog_color.xyz, none, glows);
-            rgb = mix(fog, rgb, air::far_visibility(w.fog_params, eye_z));
+            let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);
+            rgb = mix(fog, rgb, air::far_visibility(w.fog_params, eye_z, along));
         }
     }
 
