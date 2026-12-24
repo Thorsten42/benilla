@@ -12,7 +12,8 @@ use benilla_formats::{
 };
 
 use crate::colour::{self, MISSING};
-use crate::landmark::{self, EffectSize, FarCopy, Heights, Kind, Landmark, Texel};
+use crate::gate::{self, Group, When};
+use crate::landmark::{self, EffectSize, FarCopy, Heights, Kind, Landmark, Part, Texel};
 use crate::ring::TileId;
 use crate::{bake, FarTile, LayerPalette, Want};
 
@@ -66,38 +67,53 @@ impl Baker {
                 .read(path)
                 .with_context(|| format!("reading {path}"))
         };
-        let mut effect = EffectSize::default();
-        let batches = match kind {
+        let mut copy = FarCopy::default();
+        // What the copy is made of, by when it is drawn.
+        let sets = match kind {
             Kind::Model => {
                 let dir = file.rfind('\\').map_or("", |at| &file[..at]);
                 let bytes = read(file)?;
                 // A model with a broken emitter table keeps its body, as it does up close.
-                effect =
+                copy.effect =
                     EffectSize::largest(&parse_m2_particle_emitters(&bytes).unwrap_or_default());
-                parse_m2_render_submeshes(&bytes, dir, &[])
-                    .with_context(|| format!("parsing {file}"))?
+                let batches = parse_m2_render_submeshes(&bytes, dir, &[])
+                    .with_context(|| format!("parsing {file}"))?;
+                vec![(When::Always, batches)]
             }
             Kind::Building => {
                 let root =
                     parse_wmo_root(&read(file)?).with_context(|| format!("parsing {file}"))?;
                 let stem = file.strip_suffix(".wmo").unwrap_or(file);
-                let mut batches = Vec::new();
-                for group in 0..root.group_count() {
-                    // A group that is missing or broken leaves a hole, as it does up close.
-                    let Ok(bytes) = self.chain.read(&format!("{stem}_{group:03}.wmo")) else {
-                        continue;
-                    };
-                    let room =
-                        wmo_group_header(&bytes).is_some_and(|h| h.flags & UNDER_THE_SKY == 0);
-                    if !room {
-                        batches.extend(wmo_group_submeshes(&bytes, &root).unwrap_or_default());
+                // A group that is missing or broken leaves a hole, as it does up close.
+                let groups: Vec<Group> = (0..root.group_count())
+                    .filter_map(|number| {
+                        let bytes = self.chain.read(&format!("{stem}_{number:03}.wmo")).ok()?;
+                        let header = wmo_group_header(&bytes)?;
+                        (header.flags & UNDER_THE_SKY != 0).then(|| Group {
+                            number,
+                            header,
+                            batches: wmo_group_submeshes(&bytes, &root).unwrap_or_default(),
+                        })
+                    })
+                    .collect();
+                let (when, gate) = gate::cast(&groups, root.portals());
+                copy.gate = gate;
+                let mut sets =
+                    [When::Always, When::Through, When::Otherwise].map(|when| (when, Vec::new()));
+                for (group, when) in groups.into_iter().zip(when) {
+                    if let Some((_, set)) = sets.iter_mut().find(|(w, _)| Some(*w) == when) {
+                        set.extend(group.batches);
                     }
                 }
-                batches
+                Vec::from(sets)
             }
         };
-        let parts = landmark::far_copy(kind, &batches, &mut |name| self.texel(name));
-        Ok(FarCopy { parts, effect })
+        for (when, batches) in sets {
+            let parts = landmark::far_copy(kind, &batches, &mut |name| self.texel(name));
+            copy.parts
+                .extend(parts.into_iter().map(|part| Part { when, ..part }));
+        }
+        Ok(copy)
     }
 
     /// What a far copy's texture holds, read once.
