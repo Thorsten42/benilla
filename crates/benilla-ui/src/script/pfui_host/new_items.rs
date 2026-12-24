@@ -126,11 +126,7 @@ pub fn push(lua: &Lua, player: u64, bag: u8, slot: u32, item_id: u32) {
         stacks: Vec::new(),
     };
     if slot == STACKED_SLOT {
-        let Some(extras) = lua.app_data_ref::<Extras>() else {
-            return;
-        };
-        pending.stacks = extras
-            .instances
+        pending.stacks = super::carried_objects(lua)
             .iter()
             .filter(|((at, _), item)| in_inventory(bag, *at) && item.item_id == item_id)
             .map(|(_, item)| (item.guid, item.count))
@@ -239,14 +235,8 @@ fn slot_item(lua: &Lua, usage: &str, bag: Value, slot: Value) -> mlua::Result<Op
     if bag == EQUIPMENT_BAG || slot1 < 1 {
         return Ok(None);
     }
-    Ok(lua
-        .app_data_ref::<Extras>()
-        .and_then(|extras| {
-            extras
-                .instances
-                .get(&(bag, slot1 as u32))
-                .map(|item| item.guid)
-        })
+    Ok(super::object_at(lua, bag, slot1 as u32)
+        .map(|item| item.guid)
         .filter(|guid| *guid != 0))
 }
 

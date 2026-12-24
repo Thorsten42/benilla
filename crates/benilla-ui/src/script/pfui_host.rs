@@ -633,8 +633,8 @@ pub fn book_slot(lua: &Lua, pet: bool, index: usize) -> Option<super::SpellSlotV
 /// ClassicAPI's `FindSpellbookSlot` book for a spell ID: true when the player's book lacks it and
 /// the pet's holds it, the books as they stand at the call.
 pub fn pet_book_spell(lua: &Lua, spell: u32) -> bool {
-    !player_book(lua).slots.iter().any(|s| s.spell_id == spell)
-        && pet_book(lua).slots.iter().any(|s| s.spell_id == spell)
+    pet_book(lua).slots.iter().any(|s| s.spell_id == spell)
+        && !player_book(lua).slots.iter().any(|s| s.spell_id == spell)
 }
 
 /// `Spell::Usable::ComputePet` (`spell/Usable.cpp`), the pet branch of the bar's usable compute
@@ -644,6 +644,16 @@ pub fn pet_book_spell(lua: &Lua, spell: u32) -> bool {
 pub struct PetSpellUsableQuery(pub u32);
 
 impl super::live::LiveQuery for PetSpellUsableQuery {
+    type Answer = (bool, bool);
+}
+
+/// `Spell::Usable::Compute` (`spell/Usable.cpp`), the player's branch of the bar's usable compute
+/// (`0x4e5050`): `(usable, noMana)` for a spell as of the call; `(false, false)` for one the player
+/// does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpellUsableQuery(pub u32);
+
+impl super::live::LiveQuery for SpellUsableQuery {
     type Answer = (bool, bool);
 }
 

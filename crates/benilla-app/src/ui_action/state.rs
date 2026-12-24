@@ -1206,29 +1206,58 @@ impl ActionWalk<'_, '_> {
 }
 
 impl ActionWalk<'_, '_> {
+    /// [`benilla_ui::script::pfui_host::SpellUsableQuery`]'s answer for a spell the player knows:
+    /// the spell arm of the usable compute, as a bar slot holding it reads.
+    #[cfg(feature = "pfui")]
+    fn player_spell_usable(&self, spell: u32) -> (bool, bool) {
+        let Some(spells) = self.spells.as_deref() else {
+            return (false, false);
+        };
+        let Some(d) = spells.catalog.get(spell) else {
+            return (false, false);
+        };
+        self.usable_as_player(|ctx| {
+            usable::spell_usable(spell, d, spells, ctx, &self.objects, &self.items)
+        })
+        .unwrap_or_default()
+    }
+
     /// [`benilla_ui::script::pfui_host::ItemUsableQuery`]'s answer: the item arm of the usable
     /// compute for `entry` with `count` held, as a bar slot holding it reads, its record peeked.
     #[cfg(feature = "pfui")]
     fn item_usable(&self, entry: u32, count: u32) -> (bool, bool) {
+        let Some(template) = self.items.template(entry, 0, Ask::Read) else {
+            return (false, false);
+        };
+        self.usable_as_player(|ctx| {
+            usable::item_usable(
+                entry,
+                template.use_spell.as_ref(),
+                count > 0,
+                ctx,
+                self.spells.as_deref(),
+                &self.objects,
+                &self.items,
+            )
+        })
+        .unwrap_or_default()
+    }
+
+    /// `f` over what the usable compute reads of the player as of here; `None` with no player.
+    #[cfg(feature = "pfui")]
+    fn usable_as_player<T>(&self, f: impl FnOnce(&usable::UsableCtx) -> T) -> Option<T> {
         let Self {
             cooldowns,
             targeting,
-            spells,
             cast_state,
             objects,
             views,
             relations,
-            items,
             sub_classes,
             ..
         } = self;
         let (spell_mods, own_control, skill_lines) = cast_state;
-        let Some(store) = objects.player().and_then(|e| views.get(e).ok()) else {
-            return (false, false);
-        };
-        let Some(template) = items.template(entry, 0, Ask::Read) else {
-            return (false, false);
-        };
+        let store = objects.player().and_then(|e| views.get(e).ok())?;
         let stacks = stack_counts(&store.0, &views.item_objects(objects));
         let me_entity = objects.player();
         let selection = &targeting.selection;
@@ -1249,15 +1278,7 @@ impl ActionWalk<'_, '_> {
             sub_classes: sub_classes.as_deref().map(|s| &s.0),
             auto_unshift: self.auto_unshift_for(store),
         };
-        usable::item_usable(
-            entry,
-            template.use_spell.as_ref(),
-            count > 0,
-            &ctx,
-            spells.as_deref(),
-            objects,
-            items,
-        )
+        Some(f(&ctx))
     }
 }
 
@@ -1266,6 +1287,13 @@ impl crate::script_calls::live::LiveFamily for ActionStates<'_, '_> {
         #[cfg(feature = "pfui")]
         if ask.answer(|q: &benilla_ui::script::pfui_host::PetSpellUsableQuery| {
             Some(self.walk.pet_spell_usable(q.0))
+        }) || ask.answer(|q: &benilla_ui::script::pfui_host::SpellUsableQuery| {
+            let known = self.actions.spells.contains(&q.0);
+            Some(if known {
+                self.walk.player_spell_usable(q.0)
+            } else {
+                (false, false)
+            })
         }) || ask.answer(|q: &benilla_ui::script::pfui_host::ItemUsableQuery| {
             Some(self.walk.item_usable(q.0, q.1))
         }) {

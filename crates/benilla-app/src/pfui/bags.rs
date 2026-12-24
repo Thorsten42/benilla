@@ -2,10 +2,14 @@
 //! relocated items locked through the engine's own lock (`0x495400`), which the slot watchers clear
 //! as the server answers.
 
+use crate::items::{Items, RandomProperties};
 use crate::net::NetHandlerApp;
+use crate::query_cache::Ask;
+use crate::ui_items::ItemObjects;
 use benilla_pfui::bags::{Executor, Slot};
-use benilla_protocol::{SessionEvent, SessionEventKind};
-use benilla_ui::script::{pfui_host::items, UiScript};
+use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
+use benilla_ui::script::pfui_host::items::{self, Instance};
+use benilla_ui::script::{UiScript, EQUIPMENT_BAG};
 use bevy::prelude::*;
 
 pub(super) fn register(app: &mut App) {
@@ -40,6 +44,86 @@ fn item_push(In(event): In<SessionEvent>, script: Option<NonSend<UiScript>>) {
             p.item_entry,
         );
     }
+}
+
+/// The bags [`carried`] walks: the worn slots, the keyring, the vault, the backpack, the bags and
+/// the bank's.
+const BAGS: [i64; 14] = [EQUIPMENT_BAG, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/// The object the player holds in `slot` (1-based) of `bag`, as the layer's item getters read it;
+/// `None` for an empty slot or an object not streamed yet.
+pub(crate) fn object_at(
+    player: &ObjectFields,
+    objects: &dyn ItemObjects,
+    items: &Items,
+    props: Option<&RandomProperties>,
+    bag: i64,
+    slot: u32,
+) -> Option<Instance> {
+    let slot0 = u8::try_from(slot.checked_sub(1)?).ok()?;
+    if u32::from(slot0) >= slots(player, objects, bag) {
+        return None;
+    }
+    let guid = crate::ui_items::slot_guid(player, bag, slot0, objects)?;
+    let item = objects.object(guid)?;
+    let item_id = item.object_entry().unwrap_or(0);
+    let count = item.item_stack_count().unwrap_or(1);
+    let charges = item.item_spell_charges(0).unwrap_or(0);
+    let name = items.template(item_id, 0, Ask::Read).map(|record| {
+        let suffix = item.item_random_properties_id() as i32;
+        crate::items::item_display_name(&record.name, suffix, props)
+    });
+    Some(Instance {
+        guid,
+        item_id,
+        count,
+        name,
+        bound: item.item_flags().is_some_and(|flags| flags & 0x1 != 0),
+        uses: count.saturating_mul(if charges < 0 {
+            charges.unsigned_abs()
+        } else {
+            1
+        }),
+    })
+}
+
+/// How many slots of `bag` the layer reads.
+fn slots(player: &ObjectFields, objects: &dyn ItemObjects, bag: i64) -> u32 {
+    match bag {
+        EQUIPMENT_BAG => 19,
+        -2 | 0 => 16,
+        -1 => 24,
+        1..=10 => {
+            let guid = if bag <= 4 {
+                player.player_inv_slot(19 + bag as u8 - 1)
+            } else {
+                player.player_bank_bag_slot(bag as u8 - 5)
+            };
+            guid.and_then(|guid| objects.object(guid))
+                .and_then(|bag| bag.container_num_slots())
+                .unwrap_or(0)
+                .min(255)
+        }
+        _ => 0,
+    }
+}
+
+/// Every object the player holds, by place ([`object_at`]).
+pub(crate) fn carried(
+    player: &ObjectFields,
+    objects: &dyn ItemObjects,
+    items: &Items,
+    props: Option<&RandomProperties>,
+) -> Vec<((i64, u32), Instance)> {
+    let places = BAGS
+        .into_iter()
+        .flat_map(|bag| (1..=slots(player, objects, bag)).map(move |slot| (bag, slot)));
+    places
+        .filter_map(|(bag, slot)| {
+            let item = object_at(player, objects, items, props, bag, slot)?;
+            Some(((bag, slot), item))
+        })
+        .collect()
 }
 
 /// The host state the drain reads.

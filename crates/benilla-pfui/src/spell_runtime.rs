@@ -67,8 +67,8 @@ pub fn set_range_query(lua: &Lua, range: Option<RangeQuery>) {
 }
 
 /// `Spell::Usable::Compute`: `(usable, noMana)` for spell `id`. A pet-book slot (`pet`) takes the
-/// pet's path (`ComputePet`), asked at the call; a spell the player's book lacks and the pet's
-/// holds does too; any other the player's verdict, which the feed holds for the known spells only.
+/// pet's path (`ComputePet`); a spell the player's book lacks and the pet's holds does too; any
+/// other the player's verdict. Both are asked at the call, the feed's row where no host is lent.
 pub(crate) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
     if pet || benilla_ui::script::pfui_host::pet_book_spell(lua, id) {
         return benilla_ui::script::live::ask(
@@ -77,12 +77,14 @@ pub(crate) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
         )
         .unwrap_or((false, false));
     }
-    lua.app_data_ref::<Runtime>()
-        .expect("spell runtime")
-        .usable
-        .get(&id)
-        .copied()
-        .unwrap_or((false, false))
+    benilla_ui::script::live::ask(lua, &pfui_host::SpellUsableQuery(id)).unwrap_or_else(|| {
+        lua.app_data_ref::<Runtime>()
+            .expect("spell runtime")
+            .usable
+            .get(&id)
+            .copied()
+            .unwrap_or((false, false))
+    })
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -94,10 +96,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(id) = units::spell_identifier(lua, input)? else {
                 return Ok(None);
             };
-            let state = lua.app_data_ref::<Runtime>().expect("spell runtime");
-            let Some(cost) = state.costs.get(&id) else {
+            let row = lua
+                .app_data_ref::<Runtime>()
+                .expect("spell runtime")
+                .costs
+                .get(&id)
+                .copied();
+            let Some(mut cost) = row else {
                 return Ok(None);
             };
+            // The player's cost as of the call; the fed row's where no host is lent.
+            if let Some(now) = pfui_host::spell_effective::spell_effective(lua, id) {
+                cost.amount = u32::try_from(now.cost).unwrap_or(0);
+            }
             // The engine's cost is stored (rage in tenths); the getter shows it on the display
             // scale, `0x6e7130`'s table.
             let divisor = match cost.kind {

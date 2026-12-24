@@ -2,7 +2,7 @@
 //!
 //! Follows ClassicAPI's `equipmentset/Api.cpp`, `equipmentset/Action.cpp`.
 
-use super::{Extras, Model};
+use super::Model;
 use crate::script::{ContainerMove, ScriptValue, EQUIPMENT_BAG};
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -75,10 +75,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     bridge.set(
         "snapshot",
         lua.create_function(|lua, ()| {
-            let extras = lua.app_data_ref::<Extras>().expect("items");
+            let held = super::carried_objects(lua);
             let model = lua.app_data_ref::<Model>().expect("model");
             let snapshot = lua.create_table()?;
-            for (&(bag, slot), item) in &extras.instances {
+            for ((bag, slot), item) in held {
                 let Some(code) = location(bag, slot) else {
                     continue;
                 };
@@ -120,12 +120,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 {
                     return Ok(false);
                 }
-                let held = lua
-                    .app_data_ref::<Extras>()
-                    .expect("items")
-                    .instances
-                    .get(&(src_bag, src_slot))
-                    .is_some_and(|item| item.guid != 0);
+                let held =
+                    super::object_at(lua, src_bag, src_slot).is_some_and(|item| item.guid != 0);
                 if !held || location(src_bag, src_slot).is_none() {
                     return Ok(false);
                 }

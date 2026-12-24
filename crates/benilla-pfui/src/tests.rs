@@ -1231,6 +1231,7 @@ fn focus_power_events_report_only_the_resource_that_changed() {
         )
         .unwrap();
     script.set_unit_guids(&UnitGuids {
+        player: 3,
         target: 5,
         pet: 5,
         ..Default::default()

@@ -38,10 +38,15 @@ pub(in crate::script) fn unit_lost(lua: &Lua, now: Option<u64>) {
     if !super::xml::active(lua) || published(lua).quiet {
         return;
     }
-    if now.is_some_and(|guid| focus::state(lua, guid).is_some()) {
+    if now.is_some_and(|guid| in_view(lua, guid).is_some()) {
         return;
     }
     super::fire_pfui_event(lua, "UPDATE_MOUSEOVER_UNIT", Vec::new());
+}
+
+/// The unit `guid` while the client holds its object.
+fn in_view(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
+    focus::state(lua, guid).filter(|state| state.has_object)
 }
 
 fn published(lua: &Lua) -> Published {
@@ -87,7 +92,7 @@ pub fn set(lua: &Lua, guid: Option<u64>) -> bool {
     let mut now = published(lua);
     now.set = guid;
     // A unit in view replaces the old one in one publisher call: no loss in between.
-    now.quiet = guid.is_some_and(|guid| focus::state(lua, guid).is_some());
+    now.quiet = guid.is_some_and(|guid| in_view(lua, guid).is_some());
     lua.set_app_data(now);
     // The publisher shows the unit again even when it names the same one.
     mouseover::publish(lua, None);
@@ -99,7 +104,7 @@ pub fn set(lua: &Lua, guid: Option<u64>) -> bool {
         return false;
     };
     mouseover::publish(lua, Some(guid));
-    let Some(state) = focus::state(lua, guid) else {
+    let Some(state) = in_view(lua, guid) else {
         return true;
     };
     let target = focus::target_of(lua, guid);

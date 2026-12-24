@@ -1,10 +1,64 @@
-//! Extra unit tokens read the same held-unit projection as stock target chains.
+//! Extra unit tokens read the same held-unit projection as stock target chains: the frame's feed of
+//! it, whose changes raise the layer's own events, and the getters' answers at the call.
 
+use crate::pfui::units as built;
+use benilla_protocol::ObjectFields;
+use benilla_ui::script::live::LiveAsk;
+use benilla_ui::script::pfui_host::player_stats::{CastSpeedQuery, SchoolDamageQuery};
 use benilla_ui::script::{pfui_host::units, UiScript};
 use bevy::prelude::*;
 
 pub(crate) fn register(app: &mut App) {
     app.add_systems(Update, feed.in_set(crate::pfui::InputSnapshots));
+}
+
+/// A unit's traits, `creature_type` as the engine resolves it.
+fn traits(creature_type: u32, fields: &ObjectFields) -> units::Traits {
+    units::Traits {
+        creature_type,
+        created_by_spell: fields.unit_created_by_spell().unwrap_or(0),
+        minion_owner: fields
+            .unit_charmed_by()
+            .or_else(|| fields.unit_created_by())
+            .unwrap_or(0),
+    }
+}
+
+impl super::live::UnitFeedLive<'_, '_> {
+    /// The layer's questions about a held unit, off its object as of here.
+    pub(super) fn answer_layer(&self, ask: &mut LiveAsk<'_>) -> bool {
+        let fields = |guid| self.held(guid).map(|(_, store)| &store.0);
+        ask.answer(|q: &units::RawUnitQuery| Some(fields(q.0).map(built::raw)))
+            || ask.answer(|q: &units::PowerQuery| {
+                Some(fields(q.0).and_then(|fields| built::power(q.0, fields)))
+            })
+            || ask.answer(|q: &units::TraitsQuery| {
+                let names = self.state.names.as_deref()?;
+                let types = self.state.tables.types(names);
+                let unit = self.held(q.0);
+                Some(unit.map(|(_, store)| traits(types.of(store), &store.0)))
+            })
+            || ask.answer(|q: &units::CreatureEntryQuery| {
+                Some(fields(q.0).and_then(|fields| built::entry(q.0, fields)))
+            })
+            || ask.answer(|q: &units::MarkedUnitQuery| {
+                let board = &self.state.group.as_deref()?.raid_targets;
+                let marked = usize::from(q.0)
+                    .checked_sub(1)
+                    .and_then(|mark| board.get(mark).copied())
+                    .filter(|guid| *guid != 0);
+                Some(marked.filter(|guid| self.held(*guid).is_some()))
+            })
+            || ask.answer(|_: &SchoolDamageQuery| {
+                Some(
+                    self.player()
+                        .map_or([0; 7], |(_, store)| built::school_damage(&store.0)),
+                )
+            })
+            || ask.answer(|q: &CastSpeedQuery| {
+                Some(fields(q.0).and_then(|fields| fields.unit_mod_cast_speed()))
+            })
+    }
 }
 
 fn feed(
@@ -61,20 +115,7 @@ fn feed(
         stores
             .iter()
             .filter(|(_, store)| store.is_unit())
-            .map(|(guid, store)| {
-                (
-                    guid.0,
-                    units::Traits {
-                        creature_type: held.types.of(&store),
-                        created_by_spell: store.0.unit_created_by_spell().unwrap_or(0),
-                        minion_owner: store
-                            .0
-                            .unit_charmed_by()
-                            .or_else(|| store.0.unit_created_by())
-                            .unwrap_or(0),
-                    },
-                )
-            }),
+            .map(|(guid, store)| (guid.0, traits(held.types.of(&store), &store.0))),
     );
     units::set_unit_states(
         script.lua(),

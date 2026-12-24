@@ -206,7 +206,7 @@ fn direct_item_api_bypasses_vendor_bank_and_equip_modes() {
 fn item_request_resolves_its_guid_at_the_new_slot() {
     let (mut app, rx) = fixture(false);
     // The item moved before the call: the call finds it where it is, as it applies.
-    set_slots(&mut app, OTHER_ITEM, ITEM);
+    set_slots(&mut app, 0, ITEM);
     run(&mut app, "C_Item.UseItemByName(12345,'player')");
     assert_eq!(uses(&rx), vec![(255, 24, 1, UseItemTarget::Unit(3))]);
 }
@@ -223,7 +223,7 @@ fn missing_target_item_or_pending_slot_refuses_before_a_bind_prompt() {
                     .0
                     .remove(&4);
             }
-            1 => set_slots(&mut app, 0, OTHER_ITEM),
+            1 => set_slots(&mut app, 0, 0),
             _ => app
                 .world_mut()
                 .non_send_resource_mut::<UiScript>()

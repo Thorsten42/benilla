@@ -230,8 +230,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitSpellTargetClass",
         lua.create_function(|lua, unit: Value| {
             let usage = "Usage: local classFilename = UnitSpellTargetClass(unit)";
-            // Deviation: the DLL falls back to the name cache's class for a player it does not
-            // hold; the layer reads the units it holds alone.
+            // A player out of view answers by the name cache's class.
             Ok(shown_arg(lua, unit, usage)?
                 .and_then(|target| super::units::class_file_of(lua, target)))
         })?,
@@ -444,12 +443,11 @@ pub fn sent(
     ]
 }
 
-/// Raise `UNIT_SPELLCAST_SENT` with [`sent`]'s arguments, its `target` the first token naming the
-/// cast's unit target as the event goes out, "" for none.
+/// Raise `UNIT_SPELLCAST_SENT` with [`sent`]'s arguments, its `target` the token `UnitTokenFromGUID`
+/// finds for the cast's unit target as the event goes out, "" for none.
 pub fn raise_sent(lua: &Lua, target: Option<u64>, mut args: Vec<ScriptValue>) {
     super::run_hosted(lua, move |lua| {
-        let token =
-            target.and_then(|guid| super::units::event_tokens(lua, guid).into_iter().next());
+        let token = target.and_then(|guid| super::units::token_from_guid(lua, guid));
         if let (Some(token), Some(at)) = (token, args.get_mut(1)) {
             *at = ScriptValue::Str(token);
         }

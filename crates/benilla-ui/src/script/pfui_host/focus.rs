@@ -4,7 +4,8 @@
 //! Follows ClassicAPI's `unit/Focus.cpp`.
 
 use super::{Metadata, Model, UnitState};
-use crate::script::{ScriptCall, SelectionRequest};
+use crate::script::live::ask;
+use crate::script::{ScriptCall, SelectionRequest, UnitStateAnswer, UnitStateQuery};
 
 #[path = "unit_events.rs"]
 mod events;
@@ -155,11 +156,13 @@ fn family(lua: &Lua, token: &str) -> Option<Option<u64>> {
             .ok()
             .filter(|index| (1..=8).contains(index));
         let guid = index.and_then(|index| {
-            lua.app_data_ref::<Metadata>()?
-                .states
-                .values()
-                .find(|state| state.has_object && state.raid_target == index)
-                .map(|state| state.guid)
+            ask(lua, &super::MarkedUnitQuery(index)).unwrap_or_else(|| {
+                lua.app_data_ref::<Metadata>()?
+                    .states
+                    .values()
+                    .find(|state| state.has_object && state.raid_target == index)
+                    .map(|state| state.guid)
+            })
         });
         (guid, &rest[digits..])
     } else {
@@ -173,10 +176,9 @@ fn family(lua: &Lua, token: &str) -> Option<Option<u64>> {
     {
         return Some(None);
     }
-    let metadata = lua.app_data_ref::<Metadata>()?;
     while !suffix.is_empty() {
         guid = guid
-            .and_then(|guid| metadata.targets.get(&guid).copied())
+            .map(|guid| target_of(lua, guid))
             .filter(|guid| *guid != 0);
         suffix = &suffix[6..];
     }
@@ -289,7 +291,25 @@ pub(super) fn focus(lua: &Lua, guid: Option<u64>) {
     }
 }
 
+/// The unit `guid` as of the call ([`super::unit_state`]): the lent host's reading, as the stock
+/// getters take it, and the feed's row where no host is lent.
 pub(in crate::script) fn state(lua: &Lua, guid: u64) -> Option<UnitState> {
+    let query = UnitStateQuery {
+        guid,
+        player: false,
+    };
+    match ask(lua, &query) {
+        Some(UnitStateAnswer::Held(state)) => Some(state),
+        Some(UnitStateAnswer::Unheld(state)) => {
+            (state.exists || state.name.is_some()).then_some(state)
+        }
+        None => fed(lua, guid),
+    }
+}
+
+/// The unit `guid` as the frame's feed left it, which the changes that raise the layer's own
+/// events are told by.
+fn fed(lua: &Lua, guid: u64) -> Option<UnitState> {
     if let Some(state) = lua.app_data_ref::<Metadata>()?.states.get(&guid) {
         return Some(state.clone());
     }
@@ -302,8 +322,15 @@ pub(in crate::script) fn state(lua: &Lua, guid: u64) -> Option<UnitState> {
         .or_else(|| model.units_by_guid.get(&guid).cloned())
 }
 
-/// The unit `guid`'s target, 0 for none or a unit not fed.
+/// The unit `guid`'s target as of the call, 0 for none or a unit not held.
 pub(in crate::script) fn target_of(lua: &Lua, guid: u64) -> u64 {
+    let mut live = None;
+    crate::script::host::read_host(lua, |host| {
+        host.read_unit_tokens(&mut |objects| live = Some(objects.target_of(guid)))
+    });
+    if let Some(target) = live {
+        return target.unwrap_or(0);
+    }
     lua.app_data_ref::<Metadata>()
         .and_then(|metadata| metadata.targets.get(&guid).copied())
         .unwrap_or(0)
@@ -793,8 +820,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 _ => None,
             };
+            // Whatever the token names, a group member out of view included.
             let guid = super::super::auras::unit_guid(lua, token.as_deref().unwrap_or("target"))
-                .filter(|guid| state(lua, *guid).is_some_and(|state| state.exists));
+                .filter(|guid| *guid != 0);
             focus(lua, guid);
             Ok(())
         })?,

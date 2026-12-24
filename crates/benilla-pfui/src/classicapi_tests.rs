@@ -2688,6 +2688,8 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
     script.set_unit_guids(&UnitGuids {
         player: 3,
         target: 7,
+        mouseover: 9,
+        held: std::collections::HashMap::from([(9, 0)]),
         ..Default::default()
     });
     let cast = |spell_id, own: &str| casts::Cast {
@@ -2722,6 +2724,7 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
     );
     casts::raise_sent(script.lua(), Some(7), args.clone());
     casts::raise_sent(script.lua(), None, args.clone());
+    casts::raise_sent(script.lua(), Some(9), args.clone());
     let ScriptValue::Str(minted) = args[2].clone() else {
         panic!("castGUID: {args:?}")
     };
@@ -2729,7 +2732,8 @@ fn a_send_mints_the_cast_guid_its_cast_then_shows() {
     script
         .run(&format!(
             r#"assert(SENT[1] == "player:target:{minted}", SENT[1])
-            assert(SENT[2] == "player::{minted}", SENT[2])"#
+            assert(SENT[2] == "player::{minted}", SENT[2])
+            assert(SENT[3] == "player:mouseover:{minted}", SENT[3])"#
         ))
         .unwrap();
     // `BuildCastGuid`: `Cast-3-0-0-0-<spellID>-<castUID>`.
@@ -3297,6 +3301,8 @@ fn soft_target_tokens_and_events_follow_the_hosts_picks() {
         .run(
             r#"assert(UnitGUID("softenemy") == "0x0000000000000009", tostring(UnitGUID("softenemy")))
         assert(UnitGUID("softinteract") == "0x000000000000000B" and UnitGUID("softfriend") == nil)
+        assert(UnitTokenFromGUID("0x0000000000000009") == "softenemy", tostring(UnitTokenFromGUID("0x0000000000000009")))
+        assert(UnitTokenFromGUID("0x000000000000000B") == "softinteract")
         assert(UnitGUID("anyenemy") == "0x0000000000000007" and UnitGUID("anyinteract") == "0x000000000000000B")
         assert(UnitExists("softenemy"))
         local got = table.concat(SEEN, " ")
@@ -3601,6 +3607,7 @@ fn the_encounter_engages_bosses_from_the_combat_log_and_ends_on_a_wipe_or_a_kill
             r#"assert(ENGAGES == 2, ENGAGES)
         assert(UnitGUID("boss1") == "0xF130003039000001", tostring(UnitGUID("boss1")))
         assert(UnitGUID("boss2") == "0xF130000309000002", tostring(UnitGUID("boss2")))
+        assert(UnitTokenFromGUID(UnitGUID("boss2")) == "boss2", tostring(UnitTokenFromGUID(UnitGUID("boss2"))))
         assert(UnitGUID("boss3") == nil)"#,
         )
         .unwrap();

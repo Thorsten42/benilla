@@ -42,12 +42,10 @@ pub(super) fn instance_item_id(lua: &Lua, input: Value) -> mlua::Result<Option<u
     let Some(guid) = instance(lua, input)? else {
         return Ok(None);
     };
-    let extras = lua.app_data_ref::<Extras>().expect("items");
-    Ok(extras
-        .instances
-        .values()
-        .find(|item| item.guid == guid)
-        .map(|item| item.item_id)
+    Ok(carried_objects(lua)
+        .into_iter()
+        .find(|(_, item)| item.guid == guid)
+        .map(|(_, item)| item.item_id)
         .filter(|id| *id > 0))
 }
 
@@ -119,6 +117,48 @@ pub struct Instance {
     pub name: Option<String>,
     /// `ITEM_FIELD_FLAGS & 1`, soulbound (ClassicAPI's `ITEM_FLAG_SOULBOUND`).
     pub bound: bool,
+}
+
+/// The object in a slot as of the call, `None` for an empty one: `bag` in the Lua numbering, a worn
+/// slot's [`EQUIPMENT_BAG`](crate::script::EQUIPMENT_BAG). An event's handler runs ahead of the
+/// frame's feed of [`Extras::instances`], which answers where no host is lent.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotObjectQuery {
+    pub bag: i64,
+    pub slot: u32,
+}
+
+impl LiveQuery for SlotObjectQuery {
+    type Answer = Option<Instance>;
+}
+
+/// Every object the player holds, by place, as of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct CarriedObjectsQuery;
+
+impl LiveQuery for CarriedObjectsQuery {
+    type Answer = Vec<((i64, u32), Instance)>;
+}
+
+/// [`SlotObjectQuery`] asked.
+fn object_at(lua: &Lua, bag: i64, slot: u32) -> Option<Instance> {
+    ask(lua, &SlotObjectQuery { bag, slot }).unwrap_or_else(|| {
+        lua.app_data_ref::<Extras>()?
+            .instances
+            .get(&(bag, slot))
+            .cloned()
+    })
+}
+
+/// [`CarriedObjectsQuery`] asked.
+pub(super) fn carried_objects(lua: &Lua) -> Vec<((i64, u32), Instance)> {
+    ask(lua, &CarriedObjectsQuery).unwrap_or_else(|| {
+        lua.app_data_ref::<Extras>()
+            .map_or_else(Vec::new, |extras| {
+                let held = extras.instances.iter();
+                held.map(|(place, item)| (*place, item.clone())).collect()
+            })
+    })
 }
 
 /// Whether a banker is open.
@@ -478,9 +518,8 @@ fn bag_family(lua: &Lua, id: u32) -> u32 {
 /// The item in a bag slot (Lua bag numbering): its id, whether it is soulbound, and its display
 /// name.
 pub(crate) fn bag_slot(lua: &Lua, bag: i64, slot: u32) -> Option<(u32, bool, Option<String>)> {
-    let extras = lua.app_data_ref::<Extras>()?;
-    let item = extras.instances.get(&(bag, slot))?;
-    Some((item.item_id, item.bound, item.name.clone()))
+    let item = object_at(lua, bag, slot)?;
+    Some((item.item_id, item.bound, item.name))
 }
 
 /// The cached record of the item an argument names (as [`id`] reads it), never asked for: the
@@ -966,11 +1005,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let bag = i64::from(crate::script::binding_abi::number_arg(lua, bag, usage)?);
             let slot = u32::try_from(crate::script::binding_abi::number_arg(lua, slot, usage)?)
                 .unwrap_or(0);
-            // The item object's own count and charges; a slot whose object has not been fed yet
-            // counts one use per item.
-            let uses = lua
-                .app_data_ref::<Extras>()
-                .and_then(|extras| extras.instances.get(&(bag, slot)).map(|item| item.uses))
+            // The item object's own count and charges; a slot whose object is not held counts one
+            // use per item.
+            let uses = object_at(lua, bag, slot)
+                .map(|item| item.uses)
                 .or(held.map(|held| held.count));
             Ok(returns(uses.map(|uses| Value::Integer(i64::from(uses)))))
         })?,

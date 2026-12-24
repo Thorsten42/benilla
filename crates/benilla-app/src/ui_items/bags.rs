@@ -263,7 +263,7 @@ impl Bags<'_, '_, '_> {
 #[cfg(feature = "pfui")]
 impl Bags<'_, '_, '_> {
     /// The ClassicAPI layer's counts and name search over the inventory walk
-    /// ([`super::walk_inventory`]).
+    /// ([`super::walk_inventory`]), and its item objects by place.
     fn answer_carried(
         &self,
         me: &ObjectFields,
@@ -271,7 +271,11 @@ impl Bags<'_, '_, '_> {
         ask: &mut LiveAsk<'_>,
     ) -> bool {
         use super::{charges_of, count_of, walk_inventory, InventoryScope};
-        use benilla_ui::script::pfui_host::items::{CarriedCountQuery, CarriedNameQuery};
+        use crate::pfui::bags::{carried, object_at};
+        use benilla_ui::script::pfui_host::items::{
+            CarriedCountQuery, CarriedNameQuery, CarriedObjectsQuery, SlotObjectQuery,
+        };
+        let props = self.rolls.get().props;
         let scope = |bank: bool| {
             if bank {
                 InventoryScope::QUEST_ITEMS
@@ -298,7 +302,9 @@ impl Bags<'_, '_, '_> {
                 .eq_ignore_ascii_case(&q.name)
                 .then_some(entry)
             }))
-        })
+        }) || ask.answer(|q: &SlotObjectQuery| {
+            Some(object_at(me, objects, &self.items, props, q.bag, q.slot))
+        }) || ask.answer(|_: &CarriedObjectsQuery| Some(carried(me, objects, &self.items, props)))
     }
 }
 

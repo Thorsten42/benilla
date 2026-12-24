@@ -150,7 +150,7 @@ fn identity(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
     if guid != super::units::own_guid(lua) {
         return held_unit(lua, guid);
     }
-    if let Some(state) = super::units::unit_state(lua, guid) {
+    if let Some(state) = held_unit(lua, guid) {
         return Some(state);
     }
     let record = lua.app_data_ref::<Model>()?.player_record.clone();

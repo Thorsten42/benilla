@@ -11,11 +11,9 @@ fn junk(lua: &Lua) -> Vec<(i64, u32, u64)> {
     if !crate::script::merchant::head(lua, &model).open {
         return vec![];
     }
-    let extras = lua.app_data_ref::<super::items::Extras>().expect("items");
-    let mut result: Vec<_> = extras
-        .instances
-        .iter()
-        .filter_map(|(&(bag, slot), item)| {
+    let mut result: Vec<_> = super::items::carried_objects(lua)
+        .into_iter()
+        .filter_map(|((bag, slot), item)| {
             if !(0..=4).contains(&bag) {
                 return None;
             }

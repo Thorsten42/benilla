@@ -1,5 +1,6 @@
 //! Feed visible template identities and the complete known-spell set, including hidden talents.
 
+use benilla_protocol::ObjectFields;
 use benilla_ui::script::{pfui_host::units, UiScript};
 use bevy::prelude::*;
 
@@ -78,21 +79,7 @@ fn feed(
     let player = self_q.single().ok();
     benilla_ui::script::pfui_host::player_stats::set_damage(
         script.lua(),
-        std::array::from_fn(|school| {
-            player.map_or(0, |store| {
-                i64::from(
-                    store
-                        .0
-                        .player_mod_damage_done_pos(school as u8)
-                        .unwrap_or(0),
-                ) + i64::from(
-                    store
-                        .0
-                        .player_mod_damage_done_neg(school as u8)
-                        .unwrap_or(0),
-                )
-            })
-        }),
+        player.map_or([0; 7], |store| school_damage(&store.0)),
     );
     if fresh || actions.is_changed() {
         units::set_known_spells(script.lua(), actions.spells.iter().copied());
@@ -119,93 +106,87 @@ fn feed(
         }
     }
     if fresh || had_removed || objects.iter().any(|(_, object)| object.is_changed()) {
-        // UpdateFields_1_12_1.h: UNIT_MOD_CAST_SPEED follows UNIT_FIELD_BYTES_1 (138).
-        benilla_ui::script::pfui_host::player_stats::set_cast_speeds(
-            script.lua(),
-            objects.iter().filter_map(|(guid, object)| {
-                object
-                    .is_unit()
-                    .then(|| {
-                        object
-                            .0
-                            .raw_fields()
-                            .take_while(|(index, _)| *index <= 139)
-                            .find_map(|(index, bits)| {
-                                (index == 139).then_some((guid.0, f32::from_bits(bits)))
-                            })
-                    })
-                    .flatten()
-            }),
-        );
-        units::set_raw_units(
-            script.lua(),
+        let units = || {
             objects
                 .iter()
                 .filter(|(_, object)| object.is_unit())
-                .map(|(guid, object)| {
-                    let base = benilla_protocol::messages::field::FIELD_UNIT_AURAAPPLICATIONS;
-                    let mut words = [0u32; 12];
-                    for (index, word) in object.0.raw_fields() {
-                        if (base..base + 12).contains(&index) {
-                            words[(index - base) as usize] = word;
-                        }
-                    }
-                    (
-                        guid.0,
-                        units::RawUnit {
-                            health: object.0.unit_health(),
-                            form: object.0.unit_shapeshift_form(),
-                            mount_display: object.0.unit_mount_display_id(),
-                            sheath: object.0.unit_sheath_state().unwrap_or(0),
-                            stealthed: object.0.unit_is_stealthed(),
-                            stand_state: object.0.unit_stand_state(),
-                            channel_spell: object.0.unit_channel_spell(),
-                            channel_object: object.0.unit_channel_object().unwrap_or(0),
-                            auras: (0..benilla_protocol::messages::UNIT_AURA_SLOTS)
-                                .map(|slot| object.0.unit_aura(slot).map_or(0, |a| a.spell_id))
-                                .collect(),
-                            applications: (0u16..48)
-                                .map(|slot| {
-                                    let word = words[(slot / 4) as usize];
-                                    ((word >> ((slot % 4) * 8)) & 255) as u8
-                                })
-                                .collect(),
-                        },
-                    )
-                }),
+                .map(|(guid, object)| (guid.0, &object.into_inner().0))
+        };
+        benilla_ui::script::pfui_host::player_stats::set_cast_speeds(
+            script.lua(),
+            units().filter_map(|(guid, fields)| Some((guid, fields.unit_mod_cast_speed()?))),
+        );
+        units::set_raw_units(
+            script.lua(),
+            units().map(|(guid, fields)| (guid, raw(fields))),
         );
         units::set_creature_ids(
             script.lua(),
-            objects.iter().filter_map(|(guid, object)| {
-                let high = guid.0 >> 48;
-                (high == 0xf130 || high == 0xf140)
-                    .then(|| object.0.object_entry().map(|id| (guid.0, id)))
-                    .flatten()
-            }),
+            units().filter_map(|(guid, fields)| Some((guid, entry(guid, fields)?))),
         );
         units::set_powers(
             script.lua(),
-            objects.iter().filter_map(|(guid, object)| {
-                let high = guid.0 >> 48;
-                if high != 0 && high != 0xf130 && high != 0xf140 {
-                    return None;
-                }
-                object.0.unit_bytes_0().map(|_| {
-                    (
-                        guid.0,
-                        units::Power {
-                            kind: object.0.unit_power_type(),
-                            current: std::array::from_fn(|index| object.0.unit_power(index as u8)),
-                            maximum: std::array::from_fn(|index| {
-                                object.0.unit_max_power(index as u8)
-                            }),
-                        },
-                    )
-                })
-            }),
+            units().filter_map(|(guid, fields)| Some((guid, power(guid, fields)?))),
         );
     }
     *memo.get(&script) = true;
+}
+
+/// A unit's descriptor fields as the layer's getters read them.
+pub(crate) fn raw(fields: &ObjectFields) -> units::RawUnit {
+    let base = benilla_protocol::messages::field::FIELD_UNIT_AURAAPPLICATIONS;
+    let mut applications = vec![0; 48];
+    for (index, word) in fields
+        .raw_fields()
+        .skip_while(|(index, _)| *index < base)
+        .take_while(|(index, _)| *index < base + 12)
+    {
+        let first = usize::from(index - base) * 4;
+        applications[first..first + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    units::RawUnit {
+        health: fields.unit_health(),
+        form: fields.unit_shapeshift_form(),
+        mount_display: fields.unit_mount_display_id(),
+        sheath: fields.unit_sheath_state().unwrap_or(0),
+        stealthed: fields.unit_is_stealthed(),
+        stand_state: fields.unit_stand_state(),
+        channel_spell: fields.unit_channel_spell(),
+        channel_object: fields.unit_channel_object().unwrap_or(0),
+        auras: (0..benilla_protocol::messages::UNIT_AURA_SLOTS)
+            .map(|slot| fields.unit_aura(slot).map_or(0, |aura| aura.spell_id))
+            .collect(),
+        applications,
+    }
+}
+
+/// A creature's or pet's template off its object, `None` for any other unit.
+pub(crate) fn entry(guid: u64, fields: &ObjectFields) -> Option<u32> {
+    matches!(guid >> 48, 0xf130 | 0xf140)
+        .then(|| fields.object_entry())
+        .flatten()
+}
+
+/// The powers of a player, a creature or a pet; `None` before its block arrived.
+pub(crate) fn power(guid: u64, fields: &ObjectFields) -> Option<units::Power> {
+    if !matches!(guid >> 48, 0 | 0xf130 | 0xf140) {
+        return None;
+    }
+    fields.unit_bytes_0()?;
+    Some(units::Power {
+        kind: fields.unit_power_type(),
+        current: std::array::from_fn(|index| fields.unit_power(index as u8)),
+        maximum: std::array::from_fn(|index| fields.unit_max_power(index as u8)),
+    })
+}
+
+/// The player's flat damage bonus of the seven schools, positive and negative summed.
+pub(crate) fn school_damage(fields: &ObjectFields) -> [i64; 7] {
+    std::array::from_fn(|school| {
+        let school = school as u8;
+        i64::from(fields.player_mod_damage_done_pos(school).unwrap_or(0))
+            + i64::from(fields.player_mod_damage_done_neg(school).unwrap_or(0))
+    })
 }
 
 #[cfg(test)]

@@ -2,8 +2,26 @@
 //!
 //! Follows ClassicAPI's `unit/SpellHaste.cpp`, `unit/Speed.cpp`, `spell/BonusDamage.cpp`.
 
+use crate::script::live::{ask, LiveQuery};
 use mlua::{Lua, Value};
 use std::collections::HashMap;
+
+/// The player's `PLAYER_FIELD_MOD_DAMAGE_DONE` of the seven schools, positive and negative summed,
+/// as of the call: an event's handler runs ahead of the frame's feed of [`Stats`].
+#[derive(Clone, Copy, Debug)]
+pub struct SchoolDamageQuery;
+
+impl LiveQuery for SchoolDamageQuery {
+    type Answer = [i64; 7];
+}
+
+/// `UNIT_MOD_CAST_SPEED` of the unit held under the guid as of the call, `None` for none held.
+#[derive(Clone, Copy, Debug)]
+pub struct CastSpeedQuery(pub u64);
+
+impl LiveQuery for CastSpeedQuery {
+    type Answer = Option<f32>;
+}
 
 #[derive(Default)]
 struct Stats {
@@ -91,7 +109,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(index) = usize::try_from(school - 1).ok().filter(|i| *i < 7) else {
                 return Err(mlua::Error::runtime("Usage: GetSpellBonusDamage(school)"));
             };
-            Ok(lua.app_data_ref::<Stats>().expect("player stats").damage[index])
+            let damage = ask(lua, &SchoolDamageQuery)
+                .unwrap_or_else(|| lua.app_data_ref::<Stats>().expect("player stats").damage);
+            Ok(damage[index])
         })?,
     )?;
     // ClassicAPI's `GetSpellBonusHealing()` (`spell/BonusDamage.cpp`): the derived healing bonus,
@@ -115,10 +135,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .ok()
                     .flatten()
             });
-            let stats = lua.app_data_ref::<Stats>().expect("player stats");
             let speed = guid
-                .and_then(|guid| stats.cast_speeds.get(&guid))
-                .copied()
+                .and_then(|guid| {
+                    ask(lua, &CastSpeedQuery(guid)).unwrap_or_else(|| {
+                        let stats = lua.app_data_ref::<Stats>().expect("player stats");
+                        stats.cast_speeds.get(&guid).copied()
+                    })
+                })
                 .filter(|speed| speed.is_finite() && *speed > 0.0);
             Ok(speed.map_or(0.0, |speed| (1.0 / f64::from(speed) - 1.0) * 100.0))
         })?,

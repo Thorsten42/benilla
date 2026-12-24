@@ -7,7 +7,7 @@
 
 use super::own_globals;
 use super::unit_position::{UnitCombatReachQuery, UnitPositionQuery};
-use crate::script::live::ask;
+use crate::script::live::{ask, LiveQuery};
 use crate::script::{Model, UnitState};
 use mlua::{Lua, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -129,7 +129,7 @@ pub fn announce_restored_focus(lua: &Lua) {
 /// Values from the engine's creature-type resolver and UNIT_CREATED_BY_SPELL descriptor, and
 /// ClassicAPI's `OwnerGuid` (`unit/Pet.cpp`): `UNIT_FIELD_CHARMEDBY`, else `UNIT_FIELD_CREATEDBY`,
 /// else 0.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Traits {
     pub creature_type: u32,
     pub created_by_spell: u32,
@@ -140,6 +140,50 @@ pub fn set_traits(lua: &Lua, units: impl IntoIterator<Item = (u64, Traits)>) {
     if let Some(mut metadata) = lua.app_data_mut::<Metadata>() {
         metadata.traits = units.into_iter().collect();
     }
+}
+
+/// The descriptor fields [`raw_unit`] reads of the unit held under the guid as of the call, `None`
+/// for none held.
+///
+/// An engine event runs its handlers as its packet lands, ahead of the frame's feed of
+/// [`Metadata`], so this and its kin below ask the lent host; the feed's rows answer where none is.
+#[derive(Clone, Copy, Debug)]
+pub struct RawUnitQuery(pub u64);
+
+impl LiveQuery for RawUnitQuery {
+    type Answer = Option<RawUnit>;
+}
+
+/// The powers of the unit held under the guid as of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct PowerQuery(pub u64);
+
+impl LiveQuery for PowerQuery {
+    type Answer = Option<Power>;
+}
+
+/// The [`Traits`] of the unit held under the guid as of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct TraitsQuery(pub u64);
+
+impl LiveQuery for TraitsQuery {
+    type Answer = Option<Traits>;
+}
+
+/// The creature template of the unit held under the guid as of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct CreatureEntryQuery(pub u64);
+
+impl LiveQuery for CreatureEntryQuery {
+    type Answer = Option<u32>;
+}
+
+/// The held unit the raid mark (1 to 8) is on as of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct MarkedUnitQuery(pub u8);
+
+impl LiveQuery for MarkedUnitQuery {
+    type Answer = Option<u64>;
 }
 
 #[derive(Clone)]
@@ -182,10 +226,9 @@ pub fn own_guid(lua: &Lua) -> u64 {
         .unwrap_or(0)
 }
 
-/// The player's real descriptor snapshot for extension-owned form, mount and stealth helpers.
+/// The player's own descriptor fields ([`raw_unit`]), for the mount, sheath and stealth helpers.
 pub fn player_raw(lua: &Lua) -> Option<RawUnit> {
-    let player = lua.app_data_ref::<Model>()?.unit_guids.player;
-    lua.app_data_ref::<Metadata>()?.raw.get(&player).cloned()
+    raw_unit(lua, player_guid(lua))
 }
 
 /// The active player's form byte (`UNIT_FIELD_BYTES_1` byte 2) as it stands at the call, as
@@ -193,7 +236,7 @@ pub fn player_raw(lua: &Lua) -> Option<RawUnit> {
 #[derive(Clone, Copy, Debug)]
 pub struct PlayerFormQuery;
 
-impl crate::script::live::LiveQuery for PlayerFormQuery {
+impl LiveQuery for PlayerFormQuery {
     type Answer = Option<u8>;
 }
 
@@ -313,16 +356,9 @@ pub fn class_file_of(lua: &Lua, guid: u64) -> Option<String> {
     focus::state(lua, guid)?.class_file
 }
 
-/// The name the client holds for the unit `guid`: a nearby unit's, else a token's.
+/// The name the client holds for the unit `guid`, a player's out of view the name cache's.
 pub fn name_of(lua: &Lua, guid: u64) -> Option<String> {
-    let held = lua
-        .app_data_ref::<Metadata>()
-        .and_then(|metadata| metadata.states.get(&guid)?.name.clone());
-    held.or_else(|| {
-        let token = token_from_guid(lua, guid)?;
-        let model = lua.app_data_ref::<Model>()?;
-        crate::script::unit::view(lua, &model, &token).and_then(|unit| unit.name.clone())
-    })
+    focus::state(lua, guid)?.name
 }
 
 pub fn custom_guid(lua: &Lua, token: &str) -> Option<Option<u64>> {
@@ -427,20 +463,36 @@ pub(super) fn call(
     focus::call(lua, original, args)
 }
 
-/// The ClassicAPI reverse-lookup order, re-evaluated against the current token snapshots.
+/// The first token that names `wanted` now, in the order of `Unit::Identity::TokenFromGUID`
+/// (`unit/Identity.cpp`): the player, the pet, the group and its pets, the plates, the bosses, then
+/// the single tokens. A target's target, a mark and a totem are not among them.
 pub fn token_from_guid(lua: &Lua, wanted: u64) -> Option<String> {
+    const SINGLE: [&str; 7] = [
+        "target",
+        "focus",
+        "npc",
+        "mouseover",
+        "softenemy",
+        "softfriend",
+        "softinteract",
+    ];
     if wanted == 0 {
         return None;
     }
-    let mut tokens = vec!["player".into(), "pet".into()];
-    for (prefix, count) in [("party", 4), ("partypet", 4), ("raid", 40), ("raidpet", 40)] {
-        tokens.extend((1..=count).map(|index| format!("{prefix}{index}")));
+    let names = |token: &str| guid(lua, token).ok().flatten() == Some(wanted);
+    if names("player") {
+        return Some("player".into());
     }
-    tokens.extend(super::super::nameplate::pfui::all_tokens(lua));
-    tokens.extend(["target", "focus", "npc", "mouseover"].map(String::from));
-    tokens
+    let in_group =
+        |token: &String| token == "pet" || token.starts_with("party") || token.starts_with("raid");
+    if let Some(token) = stock_tokens(lua, wanted).into_iter().find(in_group) {
+        return Some(token);
+    }
+    super::super::nameplate::pfui::all_tokens(lua)
         .into_iter()
-        .find(|token| guid(lua, token).ok().flatten() == Some(wanted))
+        .chain((1..=5).map(|index| format!("boss{index}")))
+        .chain(SINGLE.map(String::from))
+        .find(|token| names(token))
 }
 
 /// ClassicAPI's `Spell::Arg::Resolve` with `NameToSpellID` (`spell/Arg.cpp`): a number (or a
@@ -796,17 +848,32 @@ pub fn set_known_spells(lua: &Lua, spells: impl IntoIterator<Item = u32>) {
 }
 
 pub fn knows_spell(lua: &Lua, spell: u32) -> bool {
-    lua.app_data_ref::<Metadata>()
-        .is_some_and(|metadata| metadata.known_spells.contains(&spell))
+    ask(lua, &crate::script::KnowsSpellQuery(spell)).unwrap_or_else(|| {
+        lua.app_data_ref::<Metadata>()
+            .is_some_and(|metadata| metadata.known_spells.contains(&spell))
+    })
 }
 
+/// Every spell the player knows as of the call, the talents and hidden ones included.
+#[derive(Clone, Copy, Debug)]
+pub struct KnownSpellsQuery;
+
+impl LiveQuery for KnownSpellsQuery {
+    type Answer = BTreeSet<u32>;
+}
+
+/// [`KnownSpellsQuery`] asked, in ascending order.
 pub fn known_spells(lua: &Lua) -> Vec<u32> {
-    lua.app_data_ref::<Metadata>()
-        .map(|metadata| metadata.known_spells.iter().copied().collect())
-        .unwrap_or_default()
+    let known = ask(lua, &KnownSpellsQuery).unwrap_or_else(|| {
+        lua.app_data_ref::<Metadata>()
+            .map(|metadata| metadata.known_spells.clone())
+            .unwrap_or_default()
+    });
+    known.into_iter().collect()
 }
 
-/// The unit `guid`'s state as the getters read it, `None` for a guid the client knows nothing of.
+/// The unit `guid`'s state as of the call, `None` for a guid the client knows nothing of: a unit out
+/// of view (no [`UnitState::has_object`]) reads the group's record of it, else the name cache's.
 pub fn unit_state(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
     focus::state(lua, guid)
 }
@@ -824,9 +891,39 @@ pub fn player_move_flags(lua: &Lua) -> u32 {
         .map_or(0, |metadata| metadata.player_move_flags)
 }
 
-/// The held unit `guid`'s descriptor snapshot, `None` for a unit not in view.
+/// The held unit `guid`'s descriptor fields now, `None` for a unit not in view.
 pub fn raw_unit(lua: &Lua, guid: u64) -> Option<RawUnit> {
-    lua.app_data_ref::<Metadata>()?.raw.get(&guid).cloned()
+    ask(lua, &RawUnitQuery(guid))
+        .unwrap_or_else(|| lua.app_data_ref::<Metadata>()?.raw.get(&guid).cloned())
+}
+
+/// The held unit `guid`'s powers now, `None` for a unit not in view.
+fn power_of(lua: &Lua, guid: u64) -> Option<Power> {
+    ask(lua, &PowerQuery(guid))
+        .unwrap_or_else(|| lua.app_data_ref::<Metadata>()?.powers.get(&guid).cloned())
+}
+
+/// Whether `guid` is the player's pet now.
+fn is_pet(lua: &Lua, guid: Option<u64>) -> bool {
+    guid.is_some_and(|guid| guid != 0) && super::auras::unit_guid(lua, "pet") == guid
+}
+
+/// The held unit `guid`'s traits now, `None` for a unit not in view.
+fn traits_of(lua: &Lua, guid: u64) -> Option<Traits> {
+    ask(lua, &TraitsQuery(guid))
+        .unwrap_or_else(|| lua.app_data_ref::<Metadata>()?.traits.get(&guid).copied())
+}
+
+/// The held creature or pet `guid`'s template now, `None` for a unit not in view.
+fn entry_of(lua: &Lua, guid: u64) -> Option<u32> {
+    ask(lua, &CreatureEntryQuery(guid))
+        .unwrap_or_else(|| {
+            lua.app_data_ref::<Metadata>()?
+                .creatures
+                .get(&guid)
+                .copied()
+        })
+        .filter(|id| *id != 0)
 }
 
 /// What the damage meter reads of a unit beside the combat log's own name and flags
@@ -895,9 +992,7 @@ pub fn unknown_name(lua: &Lua) -> String {
 
 /// The unit `guid`'s owner (`OwnerGuid`: the charmer, else the creator), 0 for none or not held.
 pub fn owner_guid(lua: &Lua, guid: u64) -> u64 {
-    lua.app_data_ref::<Metadata>()
-        .and_then(|metadata| metadata.traits.get(&guid).map(|t| t.minion_owner))
-        .unwrap_or(0)
+    traits_of(lua, guid).map_or(0, |traits| traits.minion_owner)
 }
 
 /// `Unit::CreatureID::ForGuid`: a creature's or pet's template, the held instance's entry first,
@@ -907,10 +1002,7 @@ pub fn creature_id_of_guid(lua: &Lua, guid: u64) -> u32 {
     if high != 0xf130 && high != 0xf140 {
         return 0;
     }
-    if let Some(id) = lua
-        .app_data_ref::<Metadata>()
-        .and_then(|data| data.creatures.get(&guid).copied())
-    {
+    if let Some(id) = entry_of(lua, guid) {
         return id;
     }
     if high == 0xf140 {
@@ -937,10 +1029,7 @@ pub fn creature_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
     if high != 0xf130 && high != 0xf140 {
         return Ok(None);
     }
-    if let Some(id) = lua
-        .app_data_ref::<Metadata>()
-        .and_then(|data| data.creatures.get(&guid).copied())
-    {
+    if let Some(id) = entry_of(lua, guid) {
         return Ok(Some(id));
     }
     // A pet's identifier encodes its owner-side pet number, not its creature template.
@@ -1019,13 +1108,7 @@ fn display_power_type(lua: &Lua, token: &str) -> mlua::Result<i64> {
 /// `UnitHasPowerType`'s answer for `kind` on the unit `token` names.
 fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
     let guid = super::auras::unit_guid(lua, token);
-    let power = lua
-        .app_data_ref::<Metadata>()
-        .and_then(|metadata| guid.and_then(|guid| metadata.powers.get(&guid)).cloned());
-    let (player, pet) = {
-        let model = lua.app_data_ref::<Model>().expect("model");
-        (model.unit_guids.player, model.unit_guids.pet)
-    };
+    let power = guid.and_then(|guid| power_of(lua, guid));
     let Some(power) = power else {
         // Out of view: a group member's one power, as the roster holds it.
         let exists: Option<bool> = own_globals::call(lua, "UnitExists", token)?;
@@ -1035,8 +1118,8 @@ fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
         return Ok(display_power_type(lua, token)? == kind);
     };
     let display = power_type_of_slot(power.kind);
-    let is_player = guid == Some(player) && player != 0;
-    let is_pet = pet != 0 && guid == Some(pet);
+    let is_player = guid == Some(player_guid(lua));
+    let is_pet = is_pet(lua, guid);
     let has_slot = if kind == TYPE_COMBO_POINTS {
         if !is_player {
             return Ok(false);
@@ -1067,17 +1150,11 @@ fn unit_power(
     maximum: bool,
 ) -> mlua::Result<u32> {
     let guid = super::auras::unit_guid(lua, token);
-    let power = lua
-        .app_data_ref::<Metadata>()
-        .and_then(|metadata| guid.and_then(|guid| metadata.powers.get(&guid)).cloned());
-    let (player, pet) = {
-        let model = lua.app_data_ref::<Model>().expect("model");
-        (model.unit_guids.player, model.unit_guids.pet)
-    };
+    let power = guid.and_then(|guid| power_of(lua, guid));
     if let Some(power) = power {
         let display = power_type_of_slot(power.kind);
         let kind = kind.unwrap_or(display);
-        let is_player = guid == Some(player) && player != 0;
+        let is_player = guid == Some(player_guid(lua));
         if kind == TYPE_COMBO_POINTS {
             if !is_player {
                 return Ok(0);
@@ -1096,8 +1173,7 @@ fn unit_power(
         let Some(slot) = power_slot_of_type(kind) else {
             return Ok(0);
         };
-        let gated = !maximum && kind != display && !is_player && !(pet != 0 && guid == Some(pet));
-        if gated {
+        if !maximum && kind != display && !is_player && !is_pet(lua, guid) {
             return Ok(0);
         }
         let value = if maximum {
@@ -1446,10 +1522,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Err(error) if creature_type => return Err(error),
                     Err(_) => return Ok(mlua::MultiValue::from_vec(vec![Value::Nil])),
                 };
-                let guid = super::auras::unit_guid(lua, &token);
-                let metadata = lua.app_data_ref::<Metadata>().expect("unit metadata");
-                let value = guid
-                    .and_then(|guid| metadata.traits.get(&guid))
+                let value = super::auras::unit_guid(lua, &token)
+                    .and_then(|guid| traits_of(lua, guid))
                     .map(|traits| {
                         if creature_type {
                             traits.creature_type
@@ -1493,10 +1567,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(state) = focus::state(lua, guid) else {
                 return Ok(false);
             };
-            let owner = lua
-                .app_data_ref::<Metadata>()
-                .and_then(|metadata| metadata.traits.get(&guid).map(|t| t.minion_owner))
-                .unwrap_or(0);
+            let owner = owner_guid(lua, guid);
             let player_guid = |guid: u64| guid != 0 && guid >> 48 == 0;
             Ok(player_guid(owner) || (state.player_controlled && !state.is_player))
         })?,
@@ -1509,9 +1580,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetUnitField",
         lua.create_function(|lua, (token, field): (String, String)| {
-            let guid = super::auras::unit_guid(lua, &token);
-            let metadata = lua.app_data_ref::<Metadata>().expect("unit metadata");
-            let Some(raw) = guid.and_then(|guid| metadata.raw.get(&guid)) else {
+            let Some(raw) =
+                super::auras::unit_guid(lua, &token).and_then(|guid| raw_unit(lua, guid))
+            else {
                 return Ok(Value::Nil);
             };
             match field.as_str() {

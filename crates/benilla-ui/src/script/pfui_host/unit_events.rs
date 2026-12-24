@@ -6,7 +6,7 @@
 //!
 //! Follows ClassicAPI's `unit/TokenEvents.cpp`, `frame/GuidEvent.cpp`.
 
-use super::{state, UnitState};
+use super::{fed, UnitState};
 use mlua::Lua;
 use std::collections::{BTreeMap, HashMap};
 
@@ -119,7 +119,7 @@ fn engine_token_events(lua: &Lua, before: &Before) {
 pub(super) fn dispatch(lua: &Lua, before: &Before) {
     engine_token_events(lua, before);
     for (token, guid) in super::super::layer_tokens(lua) {
-        let after = state(lua, guid);
+        let after = fed(lua, guid);
         let target = lua
             .app_data_ref::<super::Metadata>()
             .and_then(|data| data.targets.get(&guid).copied());
@@ -147,7 +147,7 @@ pub(super) fn guid_snapshot(lua: &Lua) -> GuidSnapshot {
             let target = lua
                 .app_data_ref::<super::Metadata>()
                 .and_then(|data| data.targets.get(&guid).copied());
-            (guid, (state(lua, guid), target))
+            (guid, (fed(lua, guid), target))
         })
         .collect()
 }

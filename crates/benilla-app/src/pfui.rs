@@ -8,7 +8,7 @@ pub(crate) mod alpha_fade;
 pub(crate) mod area_loot;
 mod attention;
 pub(crate) mod autocomplete;
-mod bags;
+pub(crate) mod bags;
 pub(crate) mod casts;
 mod catalogs;
 pub(crate) mod character_cvars;
@@ -249,7 +249,10 @@ fn track_window_pixels(
     }
 }
 
-/// Extension snapshots are visible before stock unit events dispatch to addons.
+/// The layer's once-a-frame copies of the world, taken after the frame's packets have fired their
+/// events: what the layer raises its own events off, and what a getter reads where no host is lent.
+/// A getter with the host lent asks the world itself (`benilla_ui::script::live`), so an event's
+/// handler reads the state its own packet left.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InputSnapshots;
 
@@ -423,7 +426,6 @@ fn feed_inventory(
     let Some(script) = script else {
         return;
     };
-    let mut instances = Vec::new();
     benilla_ui::script::pfui_host::items::observe_equipment_guids(
         script.lua(),
         std::array::from_fn(|slot| {
@@ -434,78 +436,11 @@ fn feed_inventory(
                 .unwrap_or(0)
         }),
     );
-    if let Ok(player) = self_q.single() {
-        for bag in [
-            benilla_ui::script::EQUIPMENT_BAG,
-            -2,
-            -1,
-            0,
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9,
-            10,
-        ] {
-            let slots = match bag {
-                benilla_ui::script::EQUIPMENT_BAG => 19,
-                -2 | 0 => 16,
-                -1 => 24,
-                _ => {
-                    let bag_guid = if bag <= 4 {
-                        player.0.player_inv_slot(19 + bag as u8 - 1)
-                    } else {
-                        player.0.player_bank_bag_slot(bag as u8 - 5)
-                    };
-                    bag_guid
-                        .and_then(|g| objects.object(g))
-                        .and_then(|o| o.container_num_slots())
-                        .unwrap_or(0)
-                        .min(255)
-                }
-            };
-            for slot0 in 0..slots as u8 {
-                let Some(guid) = crate::ui_items::slot_guid(&player.0, bag, slot0, &objects) else {
-                    continue;
-                };
-                let Some(item) = objects.object(guid) else {
-                    continue;
-                };
-                let item_id = item.object_entry().unwrap_or(0);
-                let count = item.item_stack_count().unwrap_or(1);
-                let charges = item.item_spell_charges(0).unwrap_or(0);
-                let name = items
-                    .template(item_id, 0, crate::query_cache::Ask::Read)
-                    .map(|t| {
-                        crate::items::item_display_name(
-                            &t.name,
-                            item.item_random_properties_id() as i32,
-                            props.as_deref(),
-                        )
-                    });
-                instances.push((
-                    (bag, u32::from(slot0) + 1),
-                    benilla_ui::script::pfui_host::items::Instance {
-                        guid,
-                        item_id,
-                        count,
-                        name,
-                        bound: item.item_flags().is_some_and(|f| f & 0x1 != 0),
-                        uses: count.saturating_mul(if charges < 0 {
-                            charges.unsigned_abs()
-                        } else {
-                            1
-                        }),
-                    },
-                ));
-            }
-        }
-    }
-    benilla_ui::script::pfui_host::items::set_instances(script.lua(), instances);
+    let held = self_q
+        .single()
+        .map(|player| bags::carried(&player.0, &objects, &items, props.as_deref()))
+        .unwrap_or_default();
+    benilla_ui::script::pfui_host::items::set_instances(script.lua(), held);
 }
 
 /// Queue `calls` for the host under the input events running now: made while it applies another

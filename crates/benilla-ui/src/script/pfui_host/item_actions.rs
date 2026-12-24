@@ -2,7 +2,7 @@
 //!
 //! Follows ClassicAPI's `item/Use.cpp` and `item/Location.cpp`.
 
-use super::{id, Extras, Model};
+use super::{id, Model};
 use crate::script::{pfui_host::attributes::ClickAction, ScriptCall};
 use mlua::{Lua, Table, Value};
 
@@ -31,7 +31,7 @@ pub(in crate::script::pfui_host) fn instance(lua: &Lua, input: Value) -> mlua::R
         Some(found) => found,
         None => {
             let entry = id(lua, input)?;
-            let extras = lua.app_data_ref::<Extras>().expect("items");
+            let held = super::carried_objects(lua);
             let model = lua.app_data_ref::<Model>().expect("model");
             let matches = |item: &super::Instance| {
                 if let Some(entry) = entry {
@@ -48,14 +48,12 @@ pub(in crate::script::pfui_host) fn instance(lua: &Lua, input: Value) -> mlua::R
                     .zip(name)
                     .is_some_and(|(wanted, name)| wanted.eq_ignore_ascii_case(name))
             };
-            extras
-                .instances
-                .iter()
+            held.iter()
                 .filter(|((bag, slot), item)| {
                     (0..=4).contains(bag) && *slot > 0 && item.guid != 0 && matches(item)
                 })
                 .min_by_key(|((bag, slot), _)| (*bag, *slot))
-                .map(|(&(bag, slot), item)| (bag, slot, item.guid))
+                .map(|&((bag, slot), ref item)| (bag, slot, item.guid))
         }
     };
     let Some((bag, slot, guid)) = found else {
