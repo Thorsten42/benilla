@@ -450,6 +450,44 @@ impl Creatures {
         Some((meshes, cards))
     }
 
+    /// The blend records of [`Self::display_mirror`]'s parts, in its order, which a translucent
+    /// copy draws through; `None` for a batch without a blend twin.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn display_fades(
+        &self,
+        display_id: u32,
+    ) -> Vec<Option<benilla_world::model_fade::FadeMaterials>> {
+        let parts = self
+            .models
+            .get(&display_id)
+            .and_then(|m| m.parts.as_deref());
+        parts
+            .into_iter()
+            .flatten()
+            .filter(|p| p.billboard.is_none())
+            .map(|p| {
+                Some(benilla_world::model_fade::FadeMaterials {
+                    cutout: p.material.clone(),
+                    blend: p.fade_blend.clone()?,
+                    bake_blend: None,
+                    zfill: p.zfill.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// The look ClassicAPI dresses a display in (`Model::DisplayInfo::DressRecord`): its extra
+    /// record, when that names a baked atlas. `None` for any other display, or before its model is
+    /// asked for.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn npc_look(&self, display_id: u32) -> Option<&benilla_formats::NpcAppearance> {
+        self.models
+            .get(&display_id)?
+            .npc_appearance
+            .as_ref()
+            .filter(|npc| npc.bake_name.is_some())
+    }
+
     /// A built display's rig, for the booth to pose a fresh instance at Stand as the reference's
     /// bake does (`0x524f60`), not the unit's live pose; a WMO display's skeleton is empty.
     pub(crate) fn display_rig(&self, display_id: u32) -> Option<DisplayRig<'_>> {
@@ -803,10 +841,11 @@ impl Plugin for EntitiesPlugin {
                 // The glue screens' character and pet assemble in their own stage, ahead of
                 // `Update` (`attach::glue_stage`).
                 update_display_models.in_set(DisplayBuildSet),
-                // The dressing room's preview, assembled from the display built just above, then
-                // the ClassicAPI scenes' dressed actors the same way.
-                (build_dressup_preview, build_scene_outfits).chain(),
-                attach_entity_visuals,
+                // The dressing room's preview, assembled from the display built just above.
+                build_dressup_preview,
+                // The ClassicAPI scenes' dressed actors the same way: neither waits for the
+                // other's commands, so one barrier behind them serves both.
+                (attach_entity_visuals, build_scene_outfits).chain_ignore_deferred(),
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 resolve_wmo_gameobject_props,
                 spawn_wmo_gameobject_props,
@@ -1484,7 +1523,7 @@ mod world_unit_tests {
 }
 
 #[cfg(test)]
-mod display_mirror_tests {
+pub(crate) mod display_mirror_tests {
     use super::*;
     use crate::portrait::PortraitSeat;
 
@@ -1534,6 +1573,31 @@ mod display_mirror_tests {
         c
     }
 
+    /// A creature display of two batches, and an NPC's of the same in a baked look.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn creature_and_npc(creature: u32, npc: u32) -> Creatures {
+        let built = || {
+            let mut dm = crate::entities::display::empty_shell();
+            dm.parts = Some(vec![part(None), part(None)]);
+            dm
+        };
+        let mut c = creatures(creature, built());
+        let mut dressed = built();
+        dressed.npc_appearance = Some(benilla_formats::NpcAppearance {
+            race: 1,
+            sex: 0,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            equipment: [0; 10],
+            bake_name: Some("CreatureDisplayExtra-00196.blp".into()),
+        });
+        c.models.insert(npc, dressed);
+        c
+    }
+
     #[test]
     fn a_display_mirror_carries_every_batch_and_splits_the_camera_facing_ones() {
         let mut dm = crate::entities::display::empty_shell();
@@ -1569,6 +1633,27 @@ mod display_mirror_tests {
         let c = creatures(4449, crate::entities::display::empty_shell());
         assert!(c.display_mirror(4449).is_none(), "parts not built yet");
         assert!(c.display_mirror(1).is_none(), "unknown display");
+    }
+
+    /// The blend records run in the plain batches' order, so a part never fades as another; a batch
+    /// without a blend twin has none.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_display_mirrors_blend_records_follow_its_parts() {
+        let twin = |n: u128| Handle::from(bevy::asset::uuid::Uuid::from_u128(n));
+        let mut faded = part(None);
+        faded.material = twin(1);
+        faded.fade_blend = Some(twin(2));
+        let mut dm = crate::entities::display::empty_shell();
+        dm.parts = Some(vec![part(None), part(Some(17)), faded]);
+        let c = creatures(4449, dm);
+
+        let fades = c.display_fades(4449);
+        assert_eq!(fades.len(), c.display_mirror(4449).unwrap().0.len());
+        assert!(fades[0].is_none(), "no blend twin, no record");
+        let last = fades[1].as_ref().expect("the batch behind the card");
+        assert_eq!((&last.cutout, &last.blend), (&twin(1), &twin(2)));
+        assert!(c.display_fades(1).is_empty(), "unknown display");
     }
 }
 

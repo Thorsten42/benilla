@@ -1211,3 +1211,33 @@ fn a_kept_copy_is_drawn_again_through_its_camera_when_shown() {
     );
     assert!(ortho_leg(&mut h, pane), "through the camera it was given");
 }
+
+/// A creature's stand-in takes its parts here; an NPC's is left empty for the dresser
+/// (`entities::attach::build_scene_outfits`), or its bare batches would draw over the dressed ones.
+#[cfg(feature = "pfui")]
+#[test]
+fn an_npc_stand_in_is_left_to_the_dresser() {
+    const HORSE: u32 = 229;
+    const NPC: u32 = 1485;
+    let creatures = crate::entities::display_mirror_tests::creature_and_npc(HORSE, NPC);
+    let mut world = World::new();
+    let mut stand = |display| {
+        let mut slot = None;
+        for _ in 0..2 {
+            sync_stand_in(
+                &mut world.commands(),
+                &mut slot,
+                Some(display),
+                Some(&creatures),
+            );
+            world.flush();
+        }
+        let stand_in = slot.expect("the subject has a stand-in");
+        let kids = world
+            .get::<Children>(stand_in.entity)
+            .map_or(0, |c| c.len());
+        (stand_in.built, kids)
+    };
+    assert_eq!(stand(HORSE), (true, 2), "its two batches, once");
+    assert_eq!(stand(NPC), (true, 0));
+}

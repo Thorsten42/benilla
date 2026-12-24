@@ -73,6 +73,8 @@ pub(crate) use light::{material_variant, VariantLane};
 use light::{studio_light, BoothLight};
 mod panes;
 #[cfg(feature = "pfui")]
+pub(crate) use panes::insert_fades;
+#[cfg(feature = "pfui")]
 pub(crate) use panes::scenes::{SceneRequest, SceneRequests};
 pub(crate) use panes::{PaneDisplays, PaneRequest, PaneRequests};
 #[cfg(test)]

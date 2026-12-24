@@ -1053,19 +1053,45 @@ pub(super) fn sync_stand_in(
     let Some(stand_in) = slot.as_mut().filter(|s| !s.built) else {
         return;
     };
+    // An NPC's look is hung dressed, by `entities::attach::build_scene_outfits`; the copy waits
+    // for its parts.
+    #[cfg(feature = "pfui")]
+    if creatures.is_some_and(|c| c.npc_look(stand_in.display).is_some()) {
+        stand_in.built = true;
+        return;
+    }
     // `None` while the display's model loads.
     let Some((parts, cards)) = creatures.and_then(|c| c.display_mirror(stand_in.display)) else {
         return;
     };
+    #[cfg(feature = "pfui")]
+    let mut fades = creatures
+        .map(|c| c.display_fades(stand_in.display))
+        .unwrap_or_default()
+        .into_iter();
     commands.entity(stand_in.entity).with_children(|kids| {
         for part in parts {
-            kids.spawn((Transform::default(), Visibility::Inherited, part));
+            let _kid = kids.spawn((Transform::default(), Visibility::Inherited, part));
+            #[cfg(feature = "pfui")]
+            insert_fades(_kid, fades.next().flatten());
         }
         for card in cards {
             kids.spawn((Transform::default(), Visibility::Inherited, card));
         }
     });
     stand_in.built = true;
+}
+
+/// Give a stand-in's part its blend record, as a live unit's part carries one: a translucent copy
+/// draws through it ([`fade_twins`]).
+#[cfg(feature = "pfui")]
+pub(crate) fn insert_fades(
+    mut kid: EntityCommands,
+    fades: Option<benilla_world::model_fade::FadeMaterials>,
+) {
+    if let Some(fades) = fades {
+        kid.insert(fades);
+    }
 }
 
 /// Keep a booth's item stand-in on the item its subject names: the record is asked once while it

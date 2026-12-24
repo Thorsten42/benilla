@@ -12,6 +12,11 @@ use benilla_protocol::{
 use bevy::prelude::*;
 
 use crate::net::{CharPick, CharRequest};
+#[cfg(feature = "pfui")]
+use crate::portrait::{
+    insert_fades, PortraitBillboard, PortraitEffects, PortraitPart, PortraitRider, PortraitSeat,
+    PortraitStandIn,
+};
 use crate::portrait::{
     BoothTwins, DressUpBake, DressUpLook, DressUpPreview, GhostKit, GlueLook, GluePetBake,
     GluePreview, GluePreviewBake, PetLook, PreviewBillboard, PreviewEffects, PreviewPart,
@@ -88,6 +93,9 @@ pub(in crate::entities) struct PreviewSpec {
     /// ClassicAPI's `SetSheathed(true)` on a dressing-room pane: the main, off and ranged items'
     /// `SheatheType`, each hung at its sheath point (`0x47a070`); `None` holds them in hand.
     pub(in crate::entities) held_sheath: Option<[u8; 3]>,
+    /// The baked atlas an NPC display's extra record names, worn in place of the composite.
+    #[cfg(feature = "pfui")]
+    pub(in crate::entities) baked: Option<String>,
 }
 
 /// What [`assemble`] produced: a preview bake's content, in the booth's shape.
@@ -214,6 +222,8 @@ pub(in crate::entities) fn build_glue_preview(
         // The select build skips the ranged slot (`0x472bfe`).
         ranged_in_hand: false,
         held_sheath: None,
+        #[cfg(feature = "pfui")]
+        baked: None,
     };
     let Some(a) = assemble(
         &spec,
@@ -348,6 +358,8 @@ pub(in crate::entities) fn build_dressup_preview(
         // a ranged weapon only while ranged-drawn, so `crate::ui_dressup` leaves a worn one out.
         ranged_in_hand: true,
         held_sheath: look.held_sheath,
+        #[cfg(feature = "pfui")]
+        baked: None,
     };
     let Some(a) = assemble(
         &spec,
@@ -394,6 +406,9 @@ pub(in crate::entities) fn build_dressup_preview(
 /// the dressing room's look is: the race's body with the appearance bytes and the worn pieces,
 /// weapons in hand. A bake no actor wears any more goes; one whose item model is still loading
 /// retries next frame.
+///
+/// The stand-ins of humanoid NPC displays ([`PortraitStandIn`]) are dressed here too, by
+/// [`npc_spec`]: `portrait::panes::sync_stand_in` hangs a bare creature's parts alone.
 #[cfg(feature = "pfui")]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::entities) fn build_scene_outfits(
@@ -407,9 +422,11 @@ pub(in crate::entities) fn build_scene_outfits(
     mut skin_composites: ResMut<SkinComposites>,
     asset_server: Res<AssetServer>,
     mut mats: benilla_world::model_render::M2BatchMaterials,
+    stand_ins: Query<(Entity, &PortraitStandIn), Without<Children>>,
+    mut commands: Commands,
 ) {
     let outfits = &mut *outfits;
-    if outfits.wanted.is_empty() && outfits.bakes.is_empty() {
+    if outfits.wanted.is_empty() && outfits.bakes.is_empty() && stand_ins.is_empty() {
         return;
     }
     let wanted = &outfits.wanted;
@@ -442,6 +459,7 @@ pub(in crate::entities) fn build_scene_outfits(
             flags: 0,
             ranged_in_hand: true,
             held_sheath: None,
+            baked: None,
         };
         let Some(a) = assemble(
             &spec,
@@ -471,6 +489,123 @@ pub(in crate::entities) fn build_scene_outfits(
         };
         outfits.bakes.push((want, bake));
     }
+    for (stand_in, &PortraitStandIn(display_id)) in &stand_ins {
+        let Some(spec) = creatures
+            .npc_look(display_id)
+            .and_then(|npc| npc_spec(display_id, npc))
+        else {
+            continue; // a bare creature, or a display still unknown
+        };
+        let Some(look) = assemble(
+            &spec,
+            &mut PreviewCtx {
+                creatures,
+                characters: characters.as_deref(),
+                displays: displays.as_deref_mut(),
+                glows: glows.as_deref_mut(),
+                sections: sections.as_deref(),
+                images: &mut images,
+                skin_composites: &mut skin_composites,
+                asset_server: &asset_server,
+                mats: &mut mats,
+            },
+        ) else {
+            continue; // the body or a worn model is still loading
+        };
+        hang_look(&mut commands, stand_in, look);
+    }
+}
+
+/// An NPC display's look as ClassicAPI dresses it (`Model::DisplayInfo::CreateDresser`): the extra
+/// record's body in its baked atlas with the ten pieces it wears, and no weapon, which only a live
+/// unit's fields name. `None` for a record without an atlas, which the engine's own dresser leaves
+/// as it is (`0x5fb200`).
+#[cfg(feature = "pfui")]
+fn npc_spec(display_id: u32, npc: &benilla_formats::NpcAppearance) -> Option<PreviewSpec> {
+    let baked = npc.bake_name.clone()?;
+    let mut equipment = [CharEnumItem::default(); 19];
+    let slots = [ENUM_HELM, ENUM_SHOULDER].into_iter().chain(ENUM_BODYSLOTS);
+    for (slot, worn) in slots.zip(npc.equipment) {
+        equipment[slot].display_id = worn;
+    }
+    Some(PreviewSpec {
+        display_id,
+        race: npc.race,
+        sex: npc.sex.min(1),
+        skin: npc.skin,
+        face: npc.face,
+        hair_style: npc.hair_style,
+        hair_color: npc.hair_color,
+        facial_hair: npc.facial_hair,
+        equipment,
+        emblem: None,
+        flags: 0,
+        ranged_in_hand: false,
+        held_sheath: None,
+        baked: Some(baked),
+    })
+}
+
+/// Hang an assembled look under `stand_in` for a booth to mirror, as the world hangs a unit's.
+#[cfg(feature = "pfui")]
+fn hang_look(commands: &mut Commands, stand_in: Entity, look: Assembled) {
+    let at = || (Transform::default(), Visibility::Inherited);
+    commands.entity(stand_in).with_children(|kids| {
+        for p in look.parts {
+            let fades = p.twins.fades(&p.material);
+            let part = PortraitPart {
+                static_mesh: p.static_mesh,
+                skinned_mesh: p.skinned_mesh,
+                material: p.material,
+            };
+            insert_fades(kids.spawn((at(), part)), fades);
+        }
+        for r in look.riders {
+            let fades = r.twins.fades(&r.material);
+            let rider = PortraitRider {
+                static_mesh: r.mesh,
+                material: r.material,
+                bone: r.bone,
+                offset: r.offset,
+                attach: None,
+            };
+            insert_fades(kids.spawn((at(), rider)), fades);
+        }
+        for b in look.billboards {
+            kids.spawn((
+                at(),
+                PortraitBillboard {
+                    mesh: b.mesh,
+                    material: b.material,
+                    bone: b.bone,
+                    seat: PortraitSeat::Rider(b.offset),
+                    kind: b.kind,
+                    attach: None,
+                },
+            ));
+        }
+        for fx in look.effects {
+            kids.spawn((
+                at(),
+                PortraitEffects {
+                    bone: fx.bone,
+                    attach: None,
+                    offset: fx.offset,
+                    emitters: fx.emitters,
+                    rig: fx.rig,
+                },
+            ));
+        }
+    });
+}
+
+/// The atlas a spec's body wears: the one an NPC display names, else its own composite.
+fn spec_body(spec: &PreviewSpec) -> BodySkin {
+    #[cfg(feature = "pfui")]
+    if let Some(name) = &spec.baked {
+        return BodySkin::Baked(name.clone());
+    }
+    BodySkin::Composite { face: spec.face }
 }
 
 /// The character-select ghost's `SpellVisualKit` row, hard-coded as in the reference: `0x47280f`
@@ -609,7 +744,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
         hair_style: spec.hair_style,
         hair_color: spec.hair_color,
         facial_hair: spec.facial_hair,
-        body: BodySkin::Composite { face: spec.face },
+        body: spec_body(spec),
     };
     let bodyslots = ENUM_BODYSLOTS.map(|slot| equipment[slot].display_id);
     let cloak = if flags & CHARACTER_FLAG_HIDE_CLOAK != 0 {
@@ -1464,6 +1599,153 @@ mod tests {
                 assert!(slot < 19, "inv {inv} → slot {slot} out of range");
             }
         }
+    }
+
+    /// The extra record's ten columns, head to tabard, land in the slots the assembler reads; a
+    /// record without a baked atlas is left bare.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn an_npc_record_wears_its_columns_and_its_atlas() {
+        let mut npc = benilla_formats::NpcAppearance {
+            race: 1,
+            sex: 0,
+            skin: 7,
+            face: 3,
+            hair_style: 3,
+            hair_color: 8,
+            facial_hair: 5,
+            equipment: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            bake_name: Some("CreatureDisplayExtra-00196.blp".into()),
+        };
+        let spec = npc_spec(1485, &npc).expect("a baked record dresses");
+        assert_eq!(spec.equipment[ENUM_HELM].display_id, 11);
+        assert_eq!(spec.equipment[ENUM_SHOULDER].display_id, 12);
+        assert_eq!(
+            ENUM_BODYSLOTS.map(|slot| spec.equipment[slot].display_id),
+            [13, 14, 15, 16, 17, 18, 19, 20],
+        );
+        assert_eq!(spec.equipment[ENUM_CLOAK].display_id, 0, "no cloak column");
+        assert!(
+            ENUM_HELD
+                .iter()
+                .all(|&slot| spec.equipment[slot].display_id == 0),
+            "and no weapon column"
+        );
+        assert!(
+            matches!(spec_body(&spec), BodySkin::Baked(name) if name == "CreatureDisplayExtra-00196.blp"),
+            "the atlas the record names, never a composite"
+        );
+        npc.bake_name = None;
+        assert!(npc_spec(1485, &npc).is_none());
+    }
+
+    /// A humanoid NPC's stand-in gets its parts, its helm at the head's attach point and the blend
+    /// records a translucent copy needs, once; a creature's is left to `sync_stand_in`, and a
+    /// display still loading waits.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn an_npc_stand_in_is_hung_dressed() {
+        use super::super::super::display::empty_shell;
+        const NPC: u32 = 1485;
+        const HORSE: u32 = 229;
+        const LOADING: u32 = 1486;
+        const HELM: u32 = 11;
+        let npc = benilla_formats::NpcAppearance {
+            race: 1,
+            sex: 0,
+            skin: 7,
+            face: 3,
+            hair_style: 3,
+            hair_color: 8,
+            facial_hair: 5,
+            equipment: [HELM, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            bake_name: Some("CreatureDisplayExtra-00196.blp".into()),
+        };
+        let mut meshes = Assets::<Mesh>::default();
+        let mut batch = || {
+            let mut part = super::super::arrival_tests::body_part();
+            part.mesh = meshes.add(Cuboid::default());
+            part
+        };
+        let mut body = empty_shell();
+        body.parts = Some(vec![batch(), batch()]);
+        body.attachments = vec![benilla_assets::ModelAttachment {
+            id: attach_id::HELM,
+            bone: 9,
+            offset: Vec3::Y,
+        }];
+        body.npc_appearance = Some(npc.clone());
+        let mut horse = empty_shell();
+        horse.parts = Some(vec![batch()]);
+        let mut loading = empty_shell();
+        loading.npc_appearance = Some(npc);
+        let mut helm = empty_shell();
+        helm.parts = Some(vec![batch()]);
+        let helm_mesh = helm.parts.as_ref().unwrap()[0].mesh.clone();
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        );
+        displays
+            .models
+            .insert((HELM, ItemModelKind::Helm { race: 1, sex: 0 }), helm);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<WowModelMaterial>()
+            .init_resource::<crate::portrait::SceneOutfits>()
+            .init_resource::<SkinComposites>()
+            .init_resource::<benilla_world::model_render::ModelMaterials>()
+            .insert_resource(displays)
+            .insert_resource(Creatures {
+                catalog: Default::default(),
+                models: std::collections::HashMap::from([
+                    (NPC, body),
+                    (HORSE, horse),
+                    (LOADING, loading),
+                ]),
+            })
+            .add_systems(Update, build_scene_outfits);
+        let stand = |app: &mut App, display| {
+            app.world_mut()
+                .spawn((PortraitStandIn(display), Transform::default()))
+                .id()
+        };
+        let (npc, horse, loading) = (
+            stand(&mut app, NPC),
+            stand(&mut app, HORSE),
+            stand(&mut app, LOADING),
+        );
+        app.update();
+        app.update();
+
+        let world = app.world();
+        let kids = |e: Entity| -> Vec<Entity> {
+            world
+                .get::<Children>(e)
+                .map(|c| c.iter().collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(kids(npc).len(), 3, "two body batches and the helm, once");
+        let parts: Vec<_> = kids(npc)
+            .into_iter()
+            .filter(|&e| world.get::<PortraitPart>(e).is_some())
+            .collect();
+        assert_eq!(parts.len(), 2);
+        assert!(
+            parts.iter().all(|&e| world
+                .get::<benilla_world::model_fade::FadeMaterials>(e)
+                .is_some()),
+            "each with its blend record"
+        );
+        let rider = kids(npc)
+            .into_iter()
+            .find_map(|e| world.get::<PortraitRider>(e))
+            .expect("the helm rides");
+        assert_eq!((rider.bone, rider.offset), (9, Vec3::Y));
+        assert_eq!(rider.static_mesh, helm_mesh);
+        assert!(kids(horse).is_empty(), "a creature's parts are not ours");
+        assert!(kids(loading).is_empty(), "a body still loading waits");
     }
 
     /// The mannequin skips the ranged slot (`0x472bfe`); the dressing room hands a bow (15) to the
