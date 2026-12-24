@@ -1700,6 +1700,29 @@ fn the_extended_rows_name_the_original_values() {
         s.take_cvar_changes(),
         vec![("fogDistance".to_string(), "2.5".to_string())]
     );
+    // tortoise: the two fog rows read as one pair, the new fog and under it the original's
+    // distance, which is dead while the new fog is on, a staged value counted.
+    let label = |s: &UiScript, row: &str| {
+        s.eval::<String>(&format!("return {body}{row}Label:GetText()"))
+            .unwrap()
+    };
+    assert_eq!(label(&s, "RowMist"), "Fog");
+    assert_eq!(label(&s, "RowFogDistance"), "Classic Fog Distance");
+    let live = |s: &UiScript| {
+        s.eval::<bool>(&format!(
+            "return {body}RowFogDistanceControlSliderThumb:IsShown() and true or false"
+        ))
+        .unwrap()
+    };
+    assert!(live(&s), "the original's fog is drawn while Fog is at 0%");
+    s.run(&format!("{body}RowMistControlSlider:SetValue(1)"))
+        .unwrap();
+    assert_eq!(text(&s, "RowMist"), "100%");
+    assert!(!live(&s), "a staged Fog takes the original fog's place");
+    s.run(&format!("{body}RowMistControlSlider:SetValue(0)"))
+        .unwrap();
+    assert!(live(&s));
+    assert!(s.take_cvar_changes().is_empty());
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -2555,9 +2578,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         checked += 1;
     }
     // 91 rows less the three untipped below; eleven of the 88 carry a `BENILLA_` key (seven of
-    // them tortoise's: HD Patches, Horizon Distance, Fog Distance, Mist, Environment Distance,
-    // Ground Cover Density, Cliff Detail), and a dropdown row is checked on the key it wears at
-    // rest.
+    // them tortoise's: HD Patches, Horizon Distance, Fog, Classic Fog Distance, Environment
+    // Distance, Ground Cover Density, Cliff Detail), and a dropdown row is checked on the key it
+    // wears at rest.
     assert_eq!(checked, 88, "every tipped row carries a live key");
     assert_eq!(
         untipped,
