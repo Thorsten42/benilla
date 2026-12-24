@@ -65,106 +65,80 @@ pub(in crate::script::pfui_host) fn instance(lua: &Lua, input: Value) -> mlua::R
     Ok((!super::equipment::locked(lua, &model, bag, slot)).then_some(guid))
 }
 
-/// A frame's `item` action: the item at `unit` (the selection when `None`); a unit naming nobody
-/// drops the use.
-pub(in crate::script::pfui_host) fn request_use(
-    lua: &Lua,
-    item: Value,
-    unit: Option<String>,
-) -> mlua::Result<()> {
-    let Some(guid) = instance(lua, item)? else {
-        return Ok(());
-    };
-    let target = if let Some(unit) = unit {
-        let Some(guid) = super::super::units::guid(lua, &unit)? else {
-            return Ok(());
-        };
-        Some(guid)
-    } else {
-        None
-    };
-    crate::script::calls::submit(
-        lua,
-        ScriptCall::PfuiClick(ClickAction::Item { guid, target }),
-    )?;
-    Ok(())
-}
-
 /// `Item::Use::UseAtCursor`: the item used and a ground-target use placed at `point`, the ground
-/// under the cursor; whether there was ground to place it on.
+/// under the cursor; whether it landed there.
 pub(in crate::script::pfui_host) fn use_at_cursor(
     lua: &Lua,
     guid: u64,
     point: Option<[f32; 3]>,
 ) -> mlua::Result<bool> {
+    let landed = super::super::placement::submit(
+        lua,
+        ScriptCall::PfuiClick(ClickAction::ItemAtPoint { guid, point }),
+    )?;
+    Ok(landed == Some(true))
+}
+
+/// `C_Item.UseItemByName` and a frame's `item` action (`UseItemString`): the item used; "cursor"
+/// places a ground-target use at the cursor, a unit takes the use with a ground effect at its feet,
+/// and a string naming no unit is no target.
+pub(in crate::script::pfui_host) fn use_by_name(
+    lua: &Lua,
+    item: Value,
+    unit: Option<String>,
+) -> mlua::Result<()> {
+    if super::super::placement::is_cursor(unit.as_deref()) {
+        if let Some(guid) = instance(lua, item)? {
+            use_at_cursor(lua, guid, super::super::macro_verbs::cursor_point(lua))?;
+        }
+        return Ok(());
+    }
+    // The target chain resolves as the call applies, after an earlier selection call.
+    let chain = unit
+        .as_deref()
+        .and_then(|unit| match crate::script::parse_unit_token(unit) {
+            crate::script::UnitTokenParse::Unit {
+                base: crate::script::UnitBase::Target,
+                hops,
+            } => Some(hops),
+            _ => None,
+        });
+    // A token naming nobody is no target (`GuidForToken` answers 0; it never raises).
+    let target = match (&unit, chain) {
+        (Some(unit), None) => super::super::units::guid(lua, unit).ok().flatten(),
+        _ => None,
+    };
+    let Some(guid) = instance(lua, item)? else {
+        return Ok(());
+    };
     crate::script::calls::submit(
         lua,
-        ScriptCall::PfuiClick(match point {
-            Some(point) => ClickAction::ItemAtPoint { guid, point },
-            None => ClickAction::Item { guid, target: None },
+        ScriptCall::PfuiClick(match (chain, target) {
+            (Some(hops), _) => ClickAction::TargetItem { guid, hops },
+            (None, Some(unit)) => ClickAction::ItemAtUnit {
+                guid,
+                unit,
+                place_ground: true,
+            },
+            // No target: `0x5d8d00` with a zero GUID, as the DLL calls it. The host's use keeps the
+            // selection as the arm's candidate, never passed as the guid (the stock bag click
+            // passes it, `0x4fa163`), so the arm reads the selection where it reaches it
+            // (`0x6e539f`), as it does for a zero guid.
+            (None, None) => ClickAction::Item { guid, target: None },
         }),
-    )?;
-    Ok(point.is_some())
+    )
 }
 
 pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
-    // `C_Item.UseItemByName(item [, unit])`: the item used; "cursor" places a ground-target use at
-    // the cursor, a unit token takes the use with a ground effect at its feet, and anything else
-    // (a string naming no unit, a non-string) is no target. Returns nothing.
+    // `C_Item.UseItemByName(item [, unit])`: returns nothing.
     api.set(
         "UseItemByName",
         lua.create_function(|lua, (item, unit): (Value, Value)| {
-            // `IsString`: a number reads as its string too.
-            let unit = match &unit {
-                Value::String(_) | Value::Integer(_) | Value::Number(_) => lua
-                    .coerce_string(unit)?
-                    .map(|token| token.to_string_lossy().to_string()),
-                _ => None,
-            };
-            if unit
-                .as_deref()
-                .is_some_and(|unit| unit.eq_ignore_ascii_case("cursor"))
-            {
-                if let Some(guid) = instance(lua, item)? {
-                    use_at_cursor(lua, guid, super::super::macro_verbs::cursor_point(lua))?;
-                }
-                return Ok(());
-            }
-            // The target chain resolves as the call applies, after an earlier selection call.
-            let chain =
-                unit.as_deref()
-                    .and_then(|unit| match crate::script::parse_unit_token(unit) {
-                        crate::script::UnitTokenParse::Unit {
-                            base: crate::script::UnitBase::Target,
-                            hops,
-                        } => Some(hops),
-                        _ => None,
-                    });
-            // A token naming nobody is no target (`GuidForToken` answers 0; it never raises).
-            let target = match (&unit, chain) {
-                (Some(unit), None) => super::super::units::guid(lua, unit).ok().flatten(),
-                _ => None,
-            };
-            let Some(guid) = instance(lua, item)? else {
-                return Ok(());
-            };
-            crate::script::calls::submit(
+            use_by_name(
                 lua,
-                ScriptCall::PfuiClick(match (chain, target) {
-                    (Some(hops), _) => ClickAction::TargetItem { guid, hops },
-                    (None, Some(unit)) => ClickAction::ItemAtUnit {
-                        guid,
-                        unit,
-                        place_ground: true,
-                    },
-                    // No target: `0x5d8d00` with a zero GUID, as the DLL calls it. The host's use
-                    // keeps the selection as the arm's candidate, never passed as the guid (the
-                    // stock bag click passes it, `0x4fa163`), so the arm reads the selection where
-                    // it reaches it (`0x6e539f`), as it does for a zero guid.
-                    (None, None) => ClickAction::Item { guid, target: None },
-                }),
-            )?;
-            Ok(())
+                item,
+                crate::script::binding_abi::optional_string(lua, &unit),
+            )
         })?,
     )
 }

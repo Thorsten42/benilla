@@ -89,6 +89,7 @@ pub(crate) mod mouse_button;
 pub mod mouse_pass;
 mod nearest;
 pub(crate) mod override_bindings;
+pub mod placement;
 pub mod player_info;
 pub mod player_stats;
 pub mod player_status;

@@ -2,15 +2,18 @@
 //!
 //! Follows Nampower's `spellcast.cpp` (`Spell_C_CastSpellHook`), `castqueue.h` and `main.cpp`
 //! (`InSpellQueueWindow`, `EffectiveCastEndMs`, `processQueues`). Its hook stands on the engine's
-//! one cast function, so an item's use spell takes the queue as a spell does ([`item_press`]).
+//! one cast function, so an item's use spell takes the queue as a spell does ([`item_press`]), and
+//! a press that switches something off in its dispatcher never reaches it.
 //! Deviation: a ground spell or item waiting in the queue shows its reticle only once it goes out
 //! with the pointer on nothing; Nampower raises it for the wait. The cast lands where the pointer
-//! is at that moment, as there.
+//! is at that moment, as there, but one an addon aimed itself (at a unit's feet, or where the
+//! cursor was) keeps its aim, because Nampower's click at the pointer replaces the ground the
+//! macro named.
 
 use benilla_pfui::nampower as api;
 use benilla_ui::script::{
     pfui_host::{
-        attributes::{ClickAction, QueuePolicy},
+        attributes::{ClickAction, Finish, QueuePolicy},
         casts::Cast,
     },
     ScriptCall, ScriptValue as V, UiScript,
@@ -354,10 +357,16 @@ fn spell(script: &UiScript, call: &ScriptCall) -> Option<(u32, bool, Option<u64>
     match call {
         ScriptCall::CastSpell {
             spell_id, on_self, ..
-        } => Some((*spell_id, *on_self, None)),
-        ScriptCall::PfuiClick(ClickAction::Spell { spell_id, target }) => {
-            Some((*spell_id, false, *target))
         }
+        | ScriptCall::PfuiClick(ClickAction::TryCast { spell_id, on_self }) => {
+            Some((*spell_id, *on_self, None))
+        }
+        ScriptCall::PfuiClick(
+            ClickAction::Spell { spell_id, target }
+            | ClickAction::CastAt {
+                spell_id, target, ..
+            },
+        ) => Some((*spell_id, false, Some(*target))),
         ScriptCall::PfuiClick(ClickAction::GroundSpell { spell_id, .. }) => {
             Some((*spell_id, false, None))
         }
@@ -458,8 +467,30 @@ pub(crate) fn intercept(
     if !retryable(def) {
         return Some(call);
     }
+    let me = cast.targeting.self_store.iter().next();
+    if !matches!(policy, QueuePolicy::Release { .. }) {
+        // Nampower's hooks on the dispatchers (`CGSpellBook_CastSpell`, `UseAction`).
+        match reticle_press(script, ladder, id, def) {
+            Reticle::Other => {}
+            Reticle::Blocks => return None,
+            Reticle::Click(point) => {
+                return point.map(|point| {
+                    ScriptCall::PfuiClick(ClickAction::GroundSpell {
+                        spell_id: id,
+                        point: Some(point),
+                        quick: true,
+                    })
+                })
+            }
+        }
+        // The dispatchers' own forks stand ahead of the cast function the queue hooks.
+        let bar = matches!(call, ScriptCall::UseAction(_));
+        if super::clicks::switches_off(ladder, me, id, bar) {
+            return Some(call);
+        }
+    }
     let press = Press {
-        me: cast.targeting.self_store.iter().next(),
+        me,
         spell: id,
         lane: lane(id, def),
         ground: ground(def),
@@ -473,39 +504,88 @@ pub(crate) fn intercept(
     match weigh(script, ladder, def, &press) {
         Verdict::Drop => None,
         Verdict::Send => {
-            let aimed = target.is_some()
-                || matches!(call, ScriptCall::PfuiClick(ClickAction::GroundSpell { .. }));
-            // The second press of a ground spell whose reticle is up (`CGSpellBook_CastSpell` and
-            // `UseAction`, hooked).
-            let twice = ladder.ground.spell() == Some(id)
-                && api::cvar(script.lua(), "NP_QuickcastOnDoubleCast") != 0.0;
-            let point = quickcast(script, def, twice).filter(|_| !aimed);
-            Some(match point {
+            // A cast an addon aimed itself keeps its aim.
+            let aimed = matches!(
+                call,
+                ScriptCall::PfuiClick(
+                    ClickAction::GroundSpell { .. }
+                        | ClickAction::Spell { .. }
+                        | ClickAction::CastAt {
+                            finish: Finish::Place,
+                            ..
+                        }
+                )
+            );
+            Some(match quickcast(script, def).filter(|_| !aimed) {
                 Some(point) => ScriptCall::PfuiClick(ClickAction::GroundSpell {
                     spell_id: id,
-                    point,
+                    point: Some(point),
+                    quick: true,
                 }),
                 None => call,
             })
         }
         Verdict::Queue(wait) => {
-            let call = match (call, target) {
-                (call @ ScriptCall::PfuiClick(ClickAction::GroundSpell { .. }), _) => call,
-                (_, Some(target)) => ScriptCall::PfuiClick(ClickAction::Spell {
-                    spell_id: id,
-                    target: Some(target),
-                }),
+            let call = match call {
+                // A cast at a unit or at ground the cursor was on keeps its target.
+                ScriptCall::PfuiClick(
+                    ClickAction::Spell { .. }
+                    | ClickAction::CastAt { .. }
+                    | ClickAction::GroundSpell { point: Some(_), .. },
+                ) => call,
                 // A press that names nobody goes at the selection it finds as it is released, as
-                // Nampower keeps its guid 0. The queue releases it itself, outside the verb's gate.
-                (_, None) => ScriptCall::CastSpell {
+                // Nampower keeps its guid 0, and past the dispatchers' forks, as it calls the cast
+                // function itself.
+                _ => ScriptCall::PfuiClick(ClickAction::TryCast {
                     spell_id: id,
                     on_self,
-                    may_cast: true,
-                },
+                }),
             };
             push(script, def, &press, call, None, wait);
             None
         }
+    }
+}
+
+/// What a press finds while a ground reticle is up (`NP_QuickcastOnDoubleCast`).
+enum Reticle {
+    /// Nothing that concerns it.
+    Other,
+    /// Nothing happens: a cast or a channel runs, which the press would interrupt.
+    Blocks,
+    /// The second press of the reticle's own spell: a click at the pointer, or over nothing no
+    /// step at all.
+    Click(Option<[f32; 3]>),
+}
+
+/// A book or bar press of `spell` with a ground reticle up, or one a queued cast shows there. A
+/// guardian's reticle always waits for its own click, and its second press takes it down.
+fn reticle_press(
+    script: &UiScript,
+    ladder: &crate::spell::CastLadder,
+    spell: u32,
+    def: &benilla_formats::SpellDisplay,
+) -> Reticle {
+    let lua = script.lua();
+    let queued = || {
+        lua.app_data_ref::<State>().is_some_and(|state| {
+            let ground = |q: &Queued| q.ground;
+            state.queued.as_ref().is_some_and(ground) || state.non_gcd.iter().any(ground)
+        })
+    };
+    let own = ladder.ground.spell() == Some(spell);
+    if api::cvar(lua, "NP_QuickcastOnDoubleCast") == 0.0
+        || !(ladder.ground.wants(crate::spell::TargetingWants::Location) || queued())
+    {
+        return Reticle::Other;
+    }
+    let now = api::now(lua);
+    if channel_left(script, now) > 0.0 || cast_left(script, ladder, now) > 0.0 {
+        Reticle::Blocks
+    } else if own && !guardian(def) {
+        Reticle::Click(pointer(script))
+    } else {
+        Reticle::Other
     }
 }
 
@@ -535,10 +615,8 @@ pub(crate) fn item_press(
         (state.policy, state.item_call.take())
     };
     let target = ctx.selection_guid;
-    let call = named.unwrap_or(ScriptCall::PfuiClick(ClickAction::Item {
-        guid,
-        target: None,
-    }));
+    let plain = ScriptCall::PfuiClick(ClickAction::Item { guid, target: None });
+    let call = named.unwrap_or_else(|| plain.clone());
     let placed = matches!(
         call,
         ScriptCall::PfuiClick(
@@ -577,12 +655,17 @@ pub(crate) fn item_press(
     match verdict {
         Verdict::Drop => true,
         Verdict::Queue(wait) => {
+            let call = match call {
+                // With no ground under the cursor it lands where the pointer is by then.
+                ScriptCall::PfuiClick(ClickAction::ItemAtPoint { point: None, .. }) => plain,
+                call => call,
+            };
             push(script, def, &press, call, Some(item), wait);
             true
         }
         Verdict::Send => {
-            if let Some(point) = quickcast(script, def, false).filter(|_| !placed) {
-                super::clicks::owe_ground(script, spell, point);
+            if let Some(point) = quickcast(script, def).filter(|_| !placed) {
+                super::clicks::owe_item_click(script, ladder, guid, point);
             }
             let attempt = Attempt {
                 target: target.unwrap_or(0),
@@ -618,24 +701,30 @@ fn ground_canceled(script: &UiScript, policy: QueuePolicy) -> bool {
 }
 
 /// The point a ground cast going out lands at with no click (`Spell_C_TargetSpell`'s hook): the
-/// pointer's, for `twice` or `NP_QuickcastTargetingSpells`, and for any the queue releases. A
-/// summoned guardian always waits for its click.
-fn quickcast(
-    script: &UiScript,
-    def: &benilla_formats::SpellDisplay,
-    twice: bool,
-) -> Option<[f32; 3]> {
-    const SUMMON_GUARDIAN: u32 = 42;
-    let lua = script.lua();
-    let on = |name| api::cvar(lua, name) != 0.0;
+/// pointer's, for `NP_QuickcastTargetingSpells`, and for any the queue releases. A summoned
+/// guardian always waits for its click.
+fn quickcast(script: &UiScript, def: &benilla_formats::SpellDisplay) -> Option<[f32; 3]> {
+    let on = |name| api::cvar(script.lua(), name) != 0.0;
     let wanted = ground(def)
-        && def.effects[0] != SUMMON_GUARDIAN
-        && (twice
-            || on("NP_QuickcastTargetingSpells")
+        && !guardian(def)
+        && (on("NP_QuickcastTargetingSpells")
             || (releasing(script) && on("NP_QueueTargetingSpells")));
-    let point = lua.app_data_ref::<PickPoint>().and_then(|pick| pick.0);
+    pointer(script).filter(|_| wanted)
+}
+
+/// `SPELL_EFFECT_SUMMON_GUARDIAN` as the first effect.
+fn guardian(def: &benilla_formats::SpellDisplay) -> bool {
+    def.effects[0] == 42
+}
+
+/// The ground under the pointer, in wire coordinates.
+fn pointer(script: &UiScript) -> Option<[f32; 3]> {
+    let point = script
+        .lua()
+        .app_data_ref::<PickPoint>()
+        .and_then(|pick| pick.0);
     point
-        .filter(|point| wanted && point.is_finite())
+        .filter(|point| point.is_finite())
         .map(benilla_assets::coords::bevy_to_wow)
 }
 

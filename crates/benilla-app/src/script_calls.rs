@@ -1257,7 +1257,14 @@ impl CallHost for ScriptCallHost<'_, '_> {
         let appliers = &mut self.appliers;
         // The gate's answer for this call, made where the Lua verb ran: its casts start only if
         // tag 2 passed there. The ladder reads it while this call applies.
-        let outer_permit = appliers.cast().ladder.permit(call.may_cast());
+        let may_cast = match &call {
+            #[cfg(feature = "pfui")]
+            ScriptCall::PfuiClick(_) => {
+                benilla_ui::script::pfui_host::placement::may_cast(script.lua())
+            }
+            call => call.may_cast(),
+        };
+        let outer_permit = appliers.cast().ladder.permit(may_cast);
         // The call's casts wait at each signal ahead of a later send for its points.
         let outer_park = appliers.cast().ladder.arm_park(true);
         let mut at = Signalled {
@@ -1592,12 +1599,9 @@ impl CallHost for ScriptCallHost<'_, '_> {
             ) => {
                 // A reticle already up is replaced by this use's own.
                 appliers.cursor().stop_targeting();
+                crate::pfui::clicks::owe_item_at_cursor(script, &appliers.cast(), guid, point);
                 if let Some(open) = appliers.item_use().pfui_use_item(script, guid, None) {
                     tail = appliers.loot().open_item(script, open);
-                }
-                let mut cast = appliers.cast();
-                if let Some(spell) = cast.ladder.ground.spell() {
-                    crate::pfui::clicks::commit_ground_ladder(&mut cast.ladder, spell, point);
                 }
             }
             // An item at a unit: a ground-target use lands at its feet when asked, else its reticle
@@ -1613,19 +1617,15 @@ impl CallHost for ScriptCallHost<'_, '_> {
                 if place_ground {
                     appliers.cursor().stop_targeting();
                 }
+                crate::pfui::clicks::owe_item_at_unit(
+                    script,
+                    &appliers.cast(),
+                    guid,
+                    unit,
+                    place_ground,
+                );
                 if let Some(open) = appliers.item_use().pfui_use_item(script, guid, Some(unit)) {
                     tail = appliers.loot().open_item(script, open);
-                }
-                if place_ground {
-                    let mut cast = appliers.cast();
-                    let point = cast
-                        .targeting
-                        .pfui_context(unit)
-                        .and_then(|ctx| ctx.range.target_pos)
-                        .map(benilla_assets::coords::bevy_to_wow);
-                    if let (Some(spell), Some(point)) = (cast.ladder.ground.spell(), point) {
-                        crate::pfui::clicks::commit_ground_ladder(&mut cast.ladder, spell, point);
-                    }
                 }
             }
             // A profession link clicked in chat: its window shows the linker's book.
@@ -1654,16 +1654,6 @@ impl CallHost for ScriptCallHost<'_, '_> {
             }
             #[cfg(feature = "pfui")]
             ScriptCall::PfuiClick(action) => {
-                let action = match action {
-                    benilla_ui::script::pfui_host::attributes::ClickAction::GroundSpell {
-                        spell_id,
-                        point,
-                    } => benilla_ui::script::pfui_host::attributes::ClickAction::GroundSpell {
-                        spell_id,
-                        point: appliers.ground_clamp().clamp(script, spell_id, point),
-                    },
-                    action => action,
-                };
                 crate::pfui::clicks::apply(script, action, &mut appliers.cast());
             }
             // Cargo may unify the UI extension into a client that did not enable its plugin.
@@ -1671,6 +1661,9 @@ impl CallHost for ScriptCallHost<'_, '_> {
             #[allow(unreachable_patterns)]
             _ => {}
         }
+        // Where the press puts the targeting cursor its cast brings up.
+        #[cfg(feature = "pfui")]
+        let aim = crate::pfui::clicks::take_aim(script);
         self.run_casts(script, &mut at);
         // A profession opener the call cast toggles its window inside the cast (`0x6e4c22`,
         // `0x6e4c34`), whose signals' listeners run before the call goes on.
@@ -1739,9 +1732,14 @@ impl CallHost for ScriptCallHost<'_, '_> {
         if let Some(owed) = self.appliers.cast().ladder.take_unit_attack() {
             self.unit_attack_tail(script, &mut at, owed);
         }
-        // An extension's ground action commits its point once its cast's cursor is up.
         #[cfg(feature = "pfui")]
-        crate::pfui::clicks::commit_owed_ground(script, &mut self.appliers.cast());
+        if let Some(mut aim) = aim {
+            let to_clamp = aim.to_clamp(&self.appliers.cast());
+            if let Some((spell, point)) = to_clamp {
+                aim.clamped(self.appliers.ground_clamp().clamp(script, spell, point));
+            }
+            crate::pfui::clicks::settle(script, &mut self.appliers.cast(), &aim);
+        }
         self.run_casts(script, &mut at);
         // Nampower reads the attempt once a press held at the attack pick has gone out, and
         // before the call's reports are signalled.

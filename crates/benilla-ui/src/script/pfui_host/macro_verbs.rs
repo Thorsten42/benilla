@@ -2,11 +2,17 @@
 //! macro conditions (`Util\MacroOptions.lua`): unit tokens told from names, a unit found by its
 //! name, a spell or item at a unit or at the cursor, the cast that never toggles off, and the
 //! attack's start and stop legs.
+//!
+//! Follows ClassicAPI's `spell/AtUnit.cpp`, `spell/AtCursor.cpp`, `spell/CastByID.cpp`,
+//! `spell/CastNoToggle.cpp`, `item/UseAtUnit.cpp`, `item/UseAtCursor.cpp` and `combat/Attack.cpp`.
 
-use super::attributes::ClickAction;
+use super::attributes::{ClickAction, Finish};
+use super::placement;
+use crate::script::binding_abi::optional_string;
+use crate::script::live::ask;
 use crate::script::protected::{self, Tag};
 use crate::script::{parse_unit_token, ScriptCall, UnitTokenParse};
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 /// The world point under the cursor in wire coordinates, as the client's pick last left it: where
 /// `C_Spell.CastAtCursor` and `C_Item.UseAtCursor` place a ground-target effect.
@@ -98,8 +104,28 @@ fn places_ground(value: &Value) -> bool {
     !matches!(value, Value::Boolean(false))
 }
 
+/// What a verb's aim argument leaves of the targeting cursor ([`places_ground`]).
+fn finish(place: &Value) -> Finish {
+    if places_ground(place) {
+        Finish::Place
+    } else {
+        Finish::HoldGround
+    }
+}
+
+/// Whether a verb's spell argument is one at all: a number or a string.
+fn names_spell(spell: &Value) -> bool {
+    matches!(
+        spell,
+        Value::String(_) | Value::Integer(_) | Value::Number(_)
+    )
+}
+
 /// Whether the player's own self-aura toggle of a spell is on (the engine's
-/// `IsToggleAuraActive`: the spell's cancelable aura or its form), asked at the call.
+/// `IsToggleAuraActive 0x4b36f0`: the spell's cancelable aura under an active icon), asked at the
+/// call. Deviation: the player's form counts as its spell's toggle too, because a warrior stance has
+/// no active icon: the DLL's `CastSpellNoToggle` answers false in the very stance it is asked for,
+/// which its own notes count as on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpellToggleQuery(pub u32);
 
@@ -115,35 +141,6 @@ fn submit(lua: &Lua, action: ClickAction) -> mlua::Result<()> {
 /// raises `Unknown unit name`, as the engine's resolver does.
 fn unit_guid(lua: &Lua, unit: &str) -> mlua::Result<Option<u64>> {
     super::units::guid(lua, unit)
-}
-
-/// `C_Spell.CastAtUnit` and `CastSpellByID`'s shared body: whether the cast went to the host.
-fn cast_at(
-    lua: &Lua,
-    spell: Value,
-    unit: Option<String>,
-    place_ground: bool,
-) -> mlua::Result<bool> {
-    let Some(spell_id) = super::units::spell_identifier(lua, spell)? else {
-        return Ok(false);
-    };
-    let target = match unit {
-        Some(unit) => match unit_guid(lua, &unit)? {
-            Some(guid) => Some(guid),
-            None => return Ok(false),
-        },
-        None => None,
-    };
-    submit(
-        lua,
-        ClickAction::CastAt {
-            spell_id,
-            target,
-            place_ground,
-            no_toggle: false,
-        },
-    )?;
-    Ok(true)
 }
 
 /// `NameMatches`: `name` up to a `(` (spaces before it dropped), any case, against the
@@ -192,16 +189,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // `CastSpellNoToggle(spell [, unit [, placeGroundSpell]])` (`spell/CastNoToggle.cpp`): no
-    // cast while an auto-repeat runs (true when it is this spell's, false for another's) or the
-    // spell's self-aura is on (true); else the cast, a number by its name (the highest rank),
-    // at the unit when one is named. It returns whether a toggle is on after the call.
-    // Deviation: the cast applies after the call returns, so an auto-repeat it starts reads off
-    // and the call returns false; the DLL dispatches inside the call and reads it on.
+    // `CastSpellNoToggle(spell [, unit [, placeGroundSpell]])`: no cast while an auto-repeat runs
+    // (true when it is this spell's, false for another's) or the spell's self-aura is on (true);
+    // else the cast, a number by its name (the highest rank), at the unit when one is named, else
+    // as `CastSpellByName`. Whether a toggle is on after it: an auto-repeat it started reads on.
     globals.set(
         "CastSpellNoToggle",
         lua.create_function(|lua, (spell, unit, place): (Value, Value, Value)| {
-            let ground = places_ground(&place);
             let (name, requested) = match spell {
                 Value::Integer(_) | Value::Number(_) => {
                     let id = lua.coerce_number(spell)?.unwrap_or(0.0) as i64;
@@ -239,18 +233,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     ))
                 }
             };
-            let named = super::spell_named(lua, &name).filter(|spell| !spell.pet);
-            let auto_repeat = crate::script::action::cast_view(lua).auto_repeat;
-            if let Some(active) = auto_repeat {
+            let auto_repeat = || crate::script::action::cast_view(lua).auto_repeat;
+            if let Some(active) = auto_repeat() {
                 return Ok(match requested {
                     Some(id) => active == id,
                     None => spell_name_matches(lua, &name, active)?,
                 });
             }
-            let Some(spell_id) = named.map(|spell| spell.spell_id) else {
-                return Ok(false);
+            let named = super::spell_named(lua, &name);
+            let toggled = || {
+                named.is_some_and(|spell| {
+                    !spell.pet && ask(lua, &SpellToggleQuery(spell.spell_id)).unwrap_or(false)
+                })
             };
-            if crate::script::live::ask(lua, &SpellToggleQuery(spell_id)).unwrap_or(false) {
+            if toggled() {
                 return Ok(true);
             }
             let target = match unit {
@@ -262,16 +258,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 _ => None,
             };
-            submit(
-                lua,
-                ClickAction::CastAt {
-                    spell_id,
-                    target,
-                    place_ground: ground,
-                    no_toggle: true,
-                },
-            )?;
-            Ok(false)
+            placement::cast_at(lua, named, target, finish(&place))?;
+            Ok(auto_repeat().is_some() || toggled())
         })?,
     )?;
     // `StartAttack([unit])`: a name or a token naming nobody falls back to the selection.
@@ -297,39 +285,34 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let items: Table = globals.get("C_Item")?;
     // `C_Item.UseAtUnit(item, unit [, placeGroundSpell])`: the item used at the unit, a
     // ground-target item placed at its feet unless the third argument is an explicit false, which
-    // leaves its reticle up. False for a non-string unit, a unit naming nobody, or no item.
-    // Deviation: true once the use is handed to the host; the engine's verdict (a refused use, a
-    // unit out of view or one the item's spell will not take) comes after the call.
+    // leaves its reticle up. False for a non-string unit, a unit naming nobody or out of view, no
+    // item, a use refused or queued, and a unit the item's spell does not take.
     items.set(
         "UseAtUnit",
-        lua.create_function(|lua, (item, unit, place): (Value, Value, Option<Value>)| {
-            let unit = match &unit {
-                Value::String(_) | Value::Integer(_) | Value::Number(_) => lua
-                    .coerce_string(unit)?
-                    .map(|token| token.to_string_lossy().to_string()),
-                _ => None,
-            };
-            let Some(unit) = unit else {
+        lua.create_function(|lua, (item, unit, place): (Value, Value, Value)| {
+            let Some(unit) = optional_string(lua, &unit) else {
                 return Ok(false);
             };
-            let Some(target) = unit_guid(lua, &unit)? else {
+            let Some(unit) = unit_guid(lua, &unit)?.filter(|unit| placement::held(lua, *unit))
+            else {
                 return Ok(false);
             };
             let Some(guid) = super::items::instance(lua, item)? else {
                 return Ok(false);
             };
-            submit(
+            let used = placement::submit(
                 lua,
-                ClickAction::ItemAtUnit {
+                ScriptCall::PfuiClick(ClickAction::ItemAtUnit {
                     guid,
-                    unit: target,
-                    place_ground: places_ground(&place.unwrap_or(Value::Nil)),
-                },
+                    unit,
+                    place_ground: places_ground(&place),
+                }),
             )?;
-            Ok(true)
+            Ok(used != Some(false))
         })?,
     )?;
     // `C_Item.UseAtCursor(item)`: the item used, a ground-target use placed at the cursor's ground.
+    // Whether it landed there.
     items.set(
         "UseAtCursor",
         lua.create_function(|lua, item: Value| {
@@ -344,99 +327,76 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 /// `C_Spell.CastAtUnit` and `C_Spell.CastAtCursor`, once the spell catalog has made `C_Spell`.
 pub fn install_spell_verbs(lua: &Lua) -> mlua::Result<()> {
-    // ClassicAPI's `CastSpellByID(spellID [, target])` (`spell/CastByID.cpp`): that exact rank from
-    // the player's book or the pet's, at the current target, at the unit `target` names, or with
-    // "cursor" at the cursor. A spell neither book holds, or a target that names no unit, returns
-    // nothing; a dispatched cast returns true.
+    // `CastSpellByID(spellID [, target])`: that exact rank from the player's book or the pet's, at
+    // the current target, at the unit `target` names, or with "cursor" at the cursor. A spell
+    // neither book holds and a target that names no unit in view return nothing; a dispatched cast
+    // returns true.
     lua.globals().set(
         "CastSpellByID",
-        lua.create_function(|lua, (spell, target): (Value, Option<String>)| {
-            let Some(id) = lua
-                .coerce_integer(spell)?
-                .and_then(|id| u32::try_from(id).ok())
-                .filter(|id| *id > 0)
-            else {
+        lua.create_function(|lua, (spell, target): (Value, Value)| {
+            let Some(id) = lua.coerce_number(spell)? else {
                 return Err(mlua::Error::runtime(
                     "Usage: CastSpellByID(spellID[, target])",
                 ));
             };
-            let in_book = super::player_book(lua)
-                .slots
-                .iter()
-                .any(|s| s.spell_id == id)
-                || super::pet_book(lua).slots.iter().any(|s| s.spell_id == id);
-            if !in_book {
-                return Ok(Value::Nil);
-            }
-            if target
-                .as_deref()
-                .is_some_and(|t| t.eq_ignore_ascii_case("cursor"))
-            {
-                let point = cursor_point(lua);
-                submit(
-                    lua,
-                    match point {
-                        Some(point) => ClickAction::GroundSpell {
-                            spell_id: id,
-                            point,
-                        },
-                        None => ClickAction::CastAt {
-                            spell_id: id,
-                            target: None,
-                            place_ground: false,
-                            no_toggle: false,
-                        },
-                    },
-                )?;
-                return Ok(Value::Boolean(true));
-            }
-            let placed = target.is_some();
-            Ok(
-                if cast_at(lua, Value::Integer(i64::from(id)), target, placed)? {
-                    Value::Boolean(true)
+            let returned = |cast: bool| {
+                if cast {
+                    MultiValue::from_vec(vec![Value::Boolean(true)])
                 } else {
-                    Value::Nil
+                    MultiValue::new()
+                }
+            };
+            if id as i64 == 0 {
+                return Ok(returned(false));
+            }
+            let spell = placement::by_id(lua, id);
+            let target = optional_string(lua, &target).filter(|target| !target.is_empty());
+            if placement::is_cursor(target.as_deref()) {
+                placement::cast_at_cursor(lua, spell)?;
+                return Ok(returned(spell.is_some()));
+            }
+            let target = match target {
+                Some(unit) => match unit_guid(lua, &unit)? {
+                    Some(guid) => Some(guid),
+                    None => return Ok(returned(false)),
                 },
-            )
+                None => None,
+            };
+            Ok(returned(placement::cast_at(
+                lua,
+                spell,
+                target,
+                Finish::Place,
+            )?))
         })?,
     )?;
     let spells: Table = lua.globals().get("C_Spell")?;
+    // `C_Spell.CastAtUnit(spell, unit [, placeGroundSpell])`: a ground-target spell lands at the
+    // unit's feet, or with an explicit false keeps its reticle for the player's click. Whether the
+    // spell went out at the unit.
     spells.set(
         "CastAtUnit",
-        lua.create_function(|lua, (spell, unit, place): (Value, Value, Option<Value>)| {
-            let Value::String(unit) = unit else {
+        lua.create_function(|lua, (spell, unit, place): (Value, Value, Value)| {
+            let Some(unit) = optional_string(lua, &unit).filter(|_| names_spell(&spell)) else {
                 return Ok(false);
             };
-            cast_at(
-                lua,
-                spell,
-                Some(unit.to_string_lossy().to_string()),
-                places_ground(&place.unwrap_or(Value::Nil)),
-            )
+            let Some(guid) = unit_guid(lua, &unit)? else {
+                return Ok(false);
+            };
+            let spell = placement::book_spell(lua, spell)?;
+            placement::cast_at(lua, spell, Some(guid), finish(&place))
         })?,
     )?;
     // `C_Spell.CastAtCursor(spell)`: a ground-target spell placed at the cursor's ground; any
-    // other spell is cast as it would be. Whether the cursor had ground to place it on.
+    // other spell is cast as it would be. Whether it landed on that ground.
     spells.set(
         "CastAtCursor",
         lua.create_function(|lua, spell: Value| {
-            let Some(spell_id) = super::units::spell_identifier(lua, spell)? else {
+            if !names_spell(&spell) {
                 return Ok(false);
-            };
-            let point = cursor_point(lua);
-            submit(
-                lua,
-                match point {
-                    Some(point) => ClickAction::GroundSpell { spell_id, point },
-                    None => ClickAction::CastAt {
-                        spell_id,
-                        target: None,
-                        place_ground: false,
-                        no_toggle: false,
-                    },
-                },
-            )?;
-            Ok(point.is_some())
+            }
+            let spell = placement::book_spell(lua, spell)?;
+            placement::cast_at_cursor(lua, spell)
         })?,
     )?;
     Ok(())

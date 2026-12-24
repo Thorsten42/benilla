@@ -36,7 +36,7 @@ fn queue(lua: &Lua, id: u32, pet: bool, unit: Value, policy: &str) -> mlua::Resu
             } else {
                 ClickAction::Spell {
                     spell_id: id,
-                    target: Some(guid),
+                    target: guid,
                 }
             })
         }

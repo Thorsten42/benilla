@@ -142,10 +142,16 @@ fn a_unit_naming_nobody_is_no_target_and_cursor_places_at_the_cursor() {
         assert_eq!(script.take_script_calls(), item(None), "{unit}");
     }
     let mut script = fixture();
+    let at_cursor = |point| {
+        vec![ScriptCall::PfuiClick(ClickAction::ItemAtPoint {
+            guid: 0x4000000000000001,
+            point,
+        })]
+    };
     script.run("C_Item.UseItemByName(12345,'CURSOR')").unwrap();
     assert_eq!(
         script.take_script_calls(),
-        item(None),
+        at_cursor(None),
         "no ground under the cursor"
     );
     benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(
@@ -154,13 +160,7 @@ fn a_unit_naming_nobody_is_no_target_and_cursor_places_at_the_cursor() {
         None,
     );
     script.run("C_Item.UseItemByName(12345,'cursor')").unwrap();
-    assert_eq!(
-        script.take_script_calls(),
-        vec![ScriptCall::PfuiClick(ClickAction::ItemAtPoint {
-            guid: 0x4000000000000001,
-            point: [1.0, 2.0, 3.0],
-        })]
-    );
+    assert_eq!(script.take_script_calls(), at_cursor(Some([1.0, 2.0, 3.0])));
     // `C_Item.UseAtUnit`: only an explicit false leaves the reticle; no unit is false.
     for (args, place) in [
         ("'player'", true),
@@ -224,11 +224,24 @@ fn invalid_missing_bank_and_locked_items_cannot_invent_an_item_use() {
 fn item_clicks_capture_the_frame_unit_and_keep_the_documented_bag_click_path() {
     let mut script = fixture();
     script.run("button=CreateFrame('Button');button:SetAttribute('type','item');button:SetAttribute('unit','player');button:SetAttribute('item',12345);button:Click('LeftButton')").unwrap();
+    // As `UseItemByName` (`UseItemString`): a ground effect lands at the unit's feet, and a unit
+    // naming nobody is no target.
+    assert_eq!(
+        script.take_script_calls(),
+        vec![ScriptCall::PfuiClick(ClickAction::ItemAtUnit {
+            guid: 0x4000000000000001,
+            unit: 3,
+            place_ground: true,
+        })]
+    );
+    script
+        .run("button:SetAttribute('unit','party3');button:Click('LeftButton')")
+        .unwrap();
     assert_eq!(
         script.take_script_calls(),
         vec![ScriptCall::PfuiClick(ClickAction::Item {
             guid: 0x4000000000000001,
-            target: Some(3)
+            target: None,
         })]
     );
     for attributes in ["button:SetAttribute('item','0 1')", "button:SetAttribute('item',nil);button:SetAttribute('bag',0);button:SetAttribute('slot',1)"] {

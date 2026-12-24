@@ -21,6 +21,17 @@ pub enum QueuePolicy {
     },
 }
 
+/// What becomes of the targeting cursor a cast at a unit leaves up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// A ground spell lands at the unit's feet; any other cursor comes down.
+    Place,
+    /// A ground spell's reticle stays for the player's click; any other cursor comes down.
+    HoldGround,
+    /// It stays, as a cast by hand leaves it.
+    Keep,
+}
+
 /// Extension-owned actions share the engine's queue with target, cast and macro calls.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClickAction {
@@ -50,14 +61,24 @@ pub enum ClickAction {
         spell_id: u32,
         target: u64,
     },
+    /// Nampower's cast at a unit; a ground spell lands at the unit's feet.
     Spell {
         spell_id: u32,
-        target: Option<u64>,
+        target: u64,
     },
-    /// A quickcast's terrain hit, in wire coordinates, retained while queued.
+    /// A cast that named no unit, as Nampower's queue releases it: the engine's cast function
+    /// alone, past the toggles its press went through, at the selection or the caster.
+    TryCast {
+        spell_id: u32,
+        on_self: bool,
+    },
+    /// The spell cast and its reticle placed at `point`, the ground under the cursor in wire
+    /// coordinates; with none there it fails as not possible here. `quick`: Nampower's quickcast,
+    /// a click for a reticle that is already up, which no range clamp moves.
     GroundSpell {
         spell_id: u32,
-        point: [f32; 3],
+        point: Option<[f32; 3]>,
+        quick: bool,
     },
     Item {
         guid: u64,
@@ -86,14 +107,11 @@ pub enum ClickAction {
         named: bool,
         button: Option<String>,
     },
-    /// `C_Spell.CastAtUnit` and `CastSpellNoToggle`: the spell at `target`, else as the stock cast
-    /// aims. A ground-target spell lands at the unit's feet when `place_ground`, else its reticle
-    /// stays up; `no_toggle` leaves an active aura, form or auto-repeat of the spell running.
+    /// The spell through the cast dispatcher (`0x4b3300`) with `target` in the selection's place.
     CastAt {
         spell_id: u32,
-        target: Option<u64>,
-        place_ground: bool,
-        no_toggle: bool,
+        target: u64,
+        finish: Finish,
     },
     /// `StartAttack`: the attack's start leg alone, at `target`, else the selection; an attack
     /// already running is left alone.
@@ -103,11 +121,11 @@ pub enum ClickAction {
     },
     /// `StopAttack`: the attack's stop leg alone.
     StopAttack,
-    /// `C_Item.UseAtCursor`: the item used, a ground-target use placed at `point` (wire
-    /// coordinates).
+    /// `C_Item.UseAtCursor`: the item used, a ground-target use placed at `point`, as
+    /// [`Self::GroundSpell`] places its reticle.
     ItemAtPoint {
         guid: u64,
-        point: [f32; 3],
+        point: Option<[f32; 3]>,
     },
     /// A profession link clicked in chat: `opener`'s window shows the linker `guid`'s `spells`
     /// at its `rank` and `max_rank` in place of the player's book.
@@ -134,23 +152,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     actions.set(
         "spell",
         lua.create_function(|lua, (spell, unit): (mlua::Value, Option<String>)| {
-            let Some(spell_id) = super::units::spell_identifier(lua, spell)? else {
-                return Ok(false);
-            };
             let Some(target) = target(lua, unit)? else {
                 return Ok(false);
             };
-            crate::script::calls::submit(
-                lua,
-                ScriptCall::PfuiClick(ClickAction::Spell { spell_id, target }),
-            )?;
-            Ok(true)
+            let spell = super::placement::book_spell(lua, spell)?;
+            super::placement::cast_at(lua, spell, target, Finish::Place)
         })?,
     )?;
     actions.set(
         "item",
         lua.create_function(|lua, (item, unit): (mlua::Value, Option<String>)| {
-            super::items::request_use(lua, item, unit)
+            super::items::use_by_name(lua, item, unit)
         })?,
     )?;
     actions.set(

@@ -1,12 +1,13 @@
-//! The engine half of ClassicAPI's macro slash commands: what each verb hands the host.
+//! The engine half of ClassicAPI's macro slash commands: what each verb hands the host, and what
+//! it makes of the host's word on the cast.
 
 use benilla_ui::script::{
     pfui_host::{
-        attributes::ClickAction,
+        attributes::{ClickAction, Finish},
         items::{self, Instance},
-        macro_verbs, units,
+        macro_verbs, placement, units,
     },
-    ScriptCall, UiScript, UnitGuids, UnitState,
+    CallHost, CallTail, ScriptCall, SpellBookState, SpellSlotView, UiScript, UnitGuids, UnitState,
 };
 
 fn fixture() -> UiScript {
@@ -19,6 +20,16 @@ fn fixture() -> UiScript {
     script.set_unit_guids(&UnitGuids {
         player: 3,
         target: 4,
+        ..Default::default()
+    });
+    let slot = |spell_id, name: &str| SpellSlotView {
+        spell_id,
+        name: name.into(),
+        rank: Some("Rank 1".into()),
+        ..Default::default()
+    };
+    script.set_spellbook(SpellBookState {
+        slots: vec![slot(133, "Fireball"), slot(2120, "Flamestrike")],
         ..Default::default()
     });
     let unit = |guid: u64, name: &str| {
@@ -85,9 +96,11 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
             r#"
         assert(C_Spell.CastAtUnit(133, "target") == true)
         assert(C_Spell.CastAtUnit(133, "player", false) == true)
-        assert(C_Spell.CastAtUnit(133, "party1") == false)
+        assert(C_Spell.CastAtUnit("Fireball", "party1") == false)
         assert(C_Spell.CastAtUnit(133, "nobody") == false)
-        assert(C_Spell.CastAtCursor(133) == false)
+        assert(C_Spell.CastAtUnit(9999, "target") == false, "a spell no book holds")
+        assert(C_Spell.CastAtUnit({}, "target") == false and C_Spell.CastAtUnit(133) == false)
+        assert(C_Spell.CastAtCursor(2120) == false)
         StartAttack("target")
         StartAttack("Feral")
         StopAttack()
@@ -96,21 +109,27 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
     "#,
         )
         .unwrap();
-    let cast = |target, place_ground, no_toggle| {
+    let cast = |target, finish| {
         ScriptCall::PfuiClick(ClickAction::CastAt {
             spell_id: 133,
             target,
-            place_ground,
-            no_toggle,
+            finish,
+        })
+    };
+    let at_cursor = |point| {
+        ScriptCall::PfuiClick(ClickAction::GroundSpell {
+            spell_id: 2120,
+            point,
+            quick: false,
         })
     };
     let calls = script.take_script_calls();
     assert_eq!(
         calls[..3],
         [
-            cast(Some(4), true, false),
-            cast(Some(3), false, false),
-            cast(None, false, false),
+            cast(4, Finish::Place),
+            cast(3, Finish::HoldGround),
+            at_cursor(None),
         ]
     );
     assert!(matches!(
@@ -135,24 +154,73 @@ fn the_macro_verbs_hand_the_host_their_casts_attacks_and_uses() {
         ]
     );
 
-    // With ground under the cursor, the `AtCursor` verbs place there.
+    // With ground under the cursor, the `AtCursor` verbs place there; with no host nothing lands.
     macro_verbs::set_cursor_point(script.lua(), Some([1.0, 2.0, 3.0]), None);
     script
-        .run("assert(C_Spell.CastAtCursor(133) and C_Item.UseAtCursor(12345))")
+        .run("assert(not C_Spell.CastAtCursor('Flamestrike') and not C_Item.UseAtCursor(12345))")
         .unwrap();
     assert_eq!(
         script.take_script_calls(),
         [
-            ScriptCall::PfuiClick(ClickAction::GroundSpell {
-                spell_id: 133,
-                point: [1.0, 2.0, 3.0],
-            }),
+            at_cursor(Some([1.0, 2.0, 3.0])),
             ScriptCall::PfuiClick(ClickAction::ItemAtPoint {
                 guid: 0x4000000000000001,
-                point: [1.0, 2.0, 3.0],
+                point: Some([1.0, 2.0, 3.0]),
             }),
         ]
     );
+}
+
+/// A host that settles the targeting cursor of every call as told.
+struct Settles {
+    landed: Option<bool>,
+    calls: Vec<ScriptCall>,
+}
+
+impl CallHost for Settles {
+    fn apply(&mut self, script: &mut UiScript, call: ScriptCall) -> Option<CallTail> {
+        placement::settled(script.lua(), self.landed);
+        self.calls.push(call);
+        None
+    }
+}
+
+/// The verbs' answers (`spell/Placement.cpp`, `item/Use.cpp`): at a unit a cast is true but for a
+/// cursor the unit did not take, at the cursor it is true only once it landed.
+#[test]
+fn a_verb_answers_whether_its_cast_landed() {
+    let mut script = fixture();
+    macro_verbs::set_cursor_point(script.lua(), Some([1.0, 2.0, 3.0]), None);
+    for (landed, at_unit, at_cursor) in [
+        (None, "true", "false"),
+        (Some(true), "true", "true"),
+        (Some(false), "false", "false"),
+    ] {
+        let mut host = Settles {
+            landed,
+            calls: Vec::new(),
+        };
+        let answers: String = script.hosted(&mut host, |s| {
+            s.eval(
+                r#"return table.concat({
+            tostring(C_Spell.CastAtUnit(133, "target")),
+            tostring(C_Item.UseAtUnit(12345, "target")),
+            tostring(C_Spell.CastAtCursor(2120)),
+            tostring(C_Item.UseAtCursor(12345)),
+            tostring(CastSpellByID(133, "target")),
+            tostring(CastSpellByID(2120, "cursor")),
+        }, " ")"#,
+            )
+            .unwrap()
+        });
+        let by_id = if landed == Some(false) { "nil" } else { "true" };
+        assert_eq!(
+            answers,
+            format!("{at_unit} {at_unit} {at_cursor} {at_cursor} {by_id} true"),
+            "{landed:?}"
+        );
+        assert_eq!(host.calls.len(), 6);
+    }
 }
 
 #[test]

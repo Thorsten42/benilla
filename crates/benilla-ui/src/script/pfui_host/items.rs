@@ -30,7 +30,7 @@ pub(super) use container_slots::free_general_slot;
 
 #[path = "item_predicates.rs"]
 mod predicates;
-pub(super) use actions::{instance, request_use, use_at_cursor};
+pub(super) use actions::{instance, use_at_cursor, use_by_name};
 pub(super) use predicates::{find_by_arg, Place as FoundPlace};
 
 /// The item id of the carried item `input` names ([`instance`]), `None` with none.

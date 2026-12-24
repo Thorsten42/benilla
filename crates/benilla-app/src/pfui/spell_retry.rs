@@ -41,9 +41,9 @@ fn bound_call(a: &Attempt, cast: &crate::spell::ScriptCast) -> Option<ScriptCall
         return Some(a.call.clone());
     }
     let ctx = match &a.call {
-        ScriptCall::PfuiClick(ClickAction::Spell {
-            target: Some(guid), ..
-        }) => cast.targeting.pfui_context(*guid)?,
+        ScriptCall::PfuiClick(
+            ClickAction::Spell { target, .. } | ClickAction::CastAt { target, .. },
+        ) => cast.targeting.pfui_context(*target)?,
         _ => cast.targeting.context().self_bound(a.on_self),
     };
     let def = cast.ladder.spells.as_ref()?.catalog.get(a.spell)?;
@@ -51,7 +51,8 @@ fn bound_call(a: &Attempt, cast: &crate::spell::ScriptCast) -> Option<ScriptCall
         let point = ctx.range.target_pos.filter(|p| p.is_finite())?;
         return Some(ScriptCall::PfuiClick(ClickAction::GroundSpell {
             spell_id: a.spell,
-            point: benilla_assets::coords::bevy_to_wow(point),
+            point: Some(benilla_assets::coords::bevy_to_wow(point)),
+            quick: false,
         }));
     }
     // As the attempt's own candidates (`crate::spell::cast_send`), the caster the active player.
@@ -80,14 +81,13 @@ fn bound_call(a: &Attempt, cast: &crate::spell::ScriptCast) -> Option<ScriptCall
         },
     };
     match resolve_cast_target(Some(def), &candidates, ctx.auto_self_cast, &ctx.rel) {
-        CastWireTarget::SelfImplicit => Some(ScriptCall::CastSpell {
+        CastWireTarget::SelfImplicit => Some(ScriptCall::PfuiClick(ClickAction::TryCast {
             spell_id: a.spell,
             on_self: true,
-            may_cast: true,
-        }),
+        })),
         CastWireTarget::Unit(guid) => Some(ScriptCall::PfuiClick(ClickAction::Spell {
             spell_id: a.spell,
-            target: Some(guid),
+            target: guid,
         })),
         _ => None, // Item/GO/manual-cursor sends do not belong to this spell-only subset.
     }

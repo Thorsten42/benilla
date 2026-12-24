@@ -2,7 +2,6 @@
 //! the spell finder, the pet bar and the stable, the macro body and runner, the typed and override
 //! bindings with their direct actions).
 
-use benilla_ui::script::pfui_host::attributes::ClickAction;
 use benilla_ui::script::{
     ActionSlot, PetActionView, ScriptCall, ShapeshiftFormView, SpellBookState, SpellSlotView,
     StableState, UiScript, UnitGuids,
@@ -181,12 +180,11 @@ fn typed_bindings_write_their_commands_and_keys_run_the_direct_actions() {
     assert!(s.execute_binding("SPELL Fireball", false).unwrap());
     assert_eq!(
         s.take_script_calls(),
-        vec![ScriptCall::PfuiClick(ClickAction::CastAt {
+        vec![ScriptCall::CastSpell {
             spell_id: 133,
-            target: None,
-            place_ground: false,
-            no_toggle: false,
-        })]
+            on_self: false,
+            may_cast: true,
+        }]
     );
     assert!(s
         .execute_binding("CLICK TestButton:LeftButton", true)

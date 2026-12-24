@@ -1793,10 +1793,10 @@ fn override_bindings_stand_in_front_of_the_saved_ones() {
 /// ClassicAPI's `CastSpellNoToggle` (`spell/CastNoToggle.cpp`): a running auto-repeat answers
 /// without a cast (true for its own spell, by ID or by name up to a rank, false for another's), a
 /// number casts by its name at the highest rank, a non-name argument raises, and a cast returns
-/// false (the toggle comes on only once the cast applies).
+/// whether a toggle is on after it.
 #[test]
 fn cast_spell_no_toggle_follows_the_dlls_checks() {
-    use benilla_ui::script::{pfui_host::attributes::ClickAction, CastView, ScriptCall};
+    use benilla_ui::script::{CastView, ScriptCall};
     let mut script = extended();
     book(&mut script);
     script
@@ -1811,12 +1811,11 @@ fn cast_spell_no_toggle_follows_the_dlls_checks() {
         .unwrap();
     assert_eq!(
         script.take_script_calls(),
-        vec![ScriptCall::PfuiClick(ClickAction::CastAt {
+        vec![ScriptCall::CastSpell {
             spell_id: 143,
-            target: None,
-            place_ground: true,
-            no_toggle: true,
-        })]
+            on_self: false,
+            may_cast: true,
+        }]
     );
     script.set_cast_view(CastView {
         auto_repeat: Some(143),

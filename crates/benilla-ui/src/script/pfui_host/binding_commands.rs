@@ -18,7 +18,7 @@
 
 use mlua::{Function, Lua, Table, Value};
 
-use super::attributes::ClickAction;
+use super::attributes::{ClickAction, Finish};
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
 use crate::script::ScriptCall;
@@ -65,19 +65,10 @@ fn cast_spell(lua: &Lua, name: &str) -> mlua::Result<()> {
     if name.is_empty() {
         return Ok(());
     }
-    let Some(spell) = super::spell_named(lua, name) else {
-        return Ok(());
-    };
+    let spell = super::spell_named(lua, name);
     let target = modified_target(lua)?;
-    crate::script::calls::submit(
-        lua,
-        ScriptCall::PfuiClick(ClickAction::CastAt {
-            spell_id: spell.spell_id,
-            target,
-            place_ground: false,
-            no_toggle: false,
-        }),
-    )
+    super::placement::cast_at(lua, spell, target, Finish::Keep)?;
+    Ok(())
 }
 
 fn use_item(lua: &Lua, name: &str) -> mlua::Result<()> {

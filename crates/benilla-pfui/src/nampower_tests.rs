@@ -275,7 +275,7 @@ fn queue_overloads_keep_each_calls_policy_book_rank_and_unit() {
             wrapped(
                 ScriptCall::PfuiClick(ClickAction::Spell {
                     spell_id: 2052,
-                    target: Some(3)
+                    target: 3
                 }),
                 QueuePolicy::Never
             ),
@@ -324,7 +324,7 @@ fn queue_overloads_keep_each_calls_policy_book_rank_and_unit() {
             },
             ScriptCall::PfuiClick(ClickAction::Spell {
                 spell_id: 2050,
-                target: Some(3)
+                target: 3
             }),
             ScriptCall::PfuiClick(ClickAction::PetSpell {
                 spell_id: 16827,
@@ -451,7 +451,7 @@ fn named_unit_casts_bind_guid_and_unknown_units_never_fall_back_to_selection() {
         script.take_script_calls(),
         vec![ScriptCall::PfuiClick(ClickAction::Spell {
             spell_id: 2050,
-            target: Some(3)
+            target: 3
         })]
     );
     script.run("CastSpellByName('Lesser Heal',1)").unwrap();

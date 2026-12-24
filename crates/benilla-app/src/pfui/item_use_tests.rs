@@ -341,6 +341,102 @@ fn a_target_chain_naming_nobody_still_uses_the_item() {
     );
 }
 
+/// Where [`ground_item`]'s unit 4 stands, in wire coordinates.
+const FEET: UseItemTarget = UseItemTarget::Dest([7.0, -1.0, 5.0]);
+
+/// [`fixture`]'s item with a spell cast on the ground, and unit 4 selected at [`FEET`].
+fn ground_item() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+    let (mut app, rx) = fixture(false);
+    let world = app.world_mut();
+    let unit = world.resource::<crate::net::GuidIndex>().0[&4];
+    world
+        .entity_mut(unit)
+        .insert(Transform::from_xyz(1.0, 5.0, -7.0));
+    let spell = benilla_formats::SpellDisplay {
+        name: "Bomb".into(),
+        targets: 0x40,
+        ..Default::default()
+    };
+    world.resource_mut::<crate::ui_action::Spells>().catalog =
+        benilla_formats::SpellCatalog::from_displays([(2050, spell)].into());
+    (app, rx)
+}
+
+fn reticle(app: &App) -> bool {
+    app.world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active()
+}
+
+/// A ground-target use goes out as the item's own, at the unit's feet or on the ground under the
+/// cursor, whichever verb or frame action made it.
+#[test]
+fn a_ground_item_lands_at_the_units_feet_or_under_the_cursor() {
+    const PRESS: &str = "press=function(unit) local b=CreateFrame('Button');\
+        b:SetAttribute('type','item');b:SetAttribute('item','Test item');\
+        b:SetAttribute('unit',unit);b:Click('LeftButton') end";
+    let under = [3.0, 2.0, 1.0];
+    for (lua, dest) in [
+        ("assert(C_Item.UseAtUnit(12345,'target')==true)", FEET),
+        ("C_Item.UseItemByName(12345,'target')", FEET),
+        ("press('target')", FEET),
+        (
+            "assert(C_Item.UseAtCursor(12345)==true)",
+            UseItemTarget::Dest(under),
+        ),
+        (
+            "C_Item.UseItemByName(12345,'cursor')",
+            UseItemTarget::Dest(under),
+        ),
+        ("press('cursor')", UseItemTarget::Dest(under)),
+    ] {
+        let (mut app, rx) = ground_item();
+        benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(
+            app.world().non_send_resource::<UiScript>().lua(),
+            Some(under),
+            None,
+        );
+        run(&mut app, PRESS);
+        run(&mut app, lua);
+        assert_eq!(uses(&rx), [(255, 23, 1, dest)], "{lua}");
+        assert!(!reticle(&app), "{lua}");
+    }
+}
+
+/// An explicit false leaves the item's reticle for the player's click.
+#[test]
+fn a_held_ground_item_waits_for_the_players_click() {
+    let (mut app, rx) = ground_item();
+    run(
+        &mut app,
+        "assert(C_Item.UseAtUnit(12345,'target',false)==true)",
+    );
+    assert!(uses(&rx).is_empty());
+    assert!(reticle(&app));
+}
+
+/// The use primitive `0x5d8d00` answers for its own cast alone: an item that asks to bind first
+/// and one that opens its pages were not used at the unit.
+#[test]
+fn a_use_that_casts_nothing_answers_false() {
+    let (mut app, rx) = fixture(false);
+    run(&mut app, "assert(C_Item.UseAtUnit(12345,'target')==true)");
+    assert_eq!(uses(&rx), [(255, 23, 1, UseItemTarget::Unit(4))]);
+
+    let (mut app, rx) = fixture(true);
+    run(&mut app, "assert(C_Item.UseAtUnit(12345,'target')==false)");
+    assert!(uses(&rx).is_empty());
+
+    let (mut app, rx) = fixture(false);
+    let mut book = crate::items::test_template("Test item");
+    book.page_text = 7;
+    app.world_mut()
+        .resource_mut::<Items>()
+        .insert_template(ENTRY, Some(book));
+    run(&mut app, "assert(C_Item.UseAtUnit(12345,'target')==false)");
+    assert!(uses(&rx).is_empty());
+}
+
 #[cfg(feature = "nampower")]
 mod queue {
     use super::*;
@@ -410,6 +506,21 @@ mod queue {
                 &format!("assert(#seen==1 and seen[1][3]==12345, [[{press}]]..#seen)"),
             );
         }
+    }
+
+    /// A held use has cast nothing yet, so the verb answers false; the release places it at the
+    /// unit all the same.
+    #[test]
+    fn a_queued_ground_item_still_lands_at_the_units_feet() {
+        let (mut app, rx) = ground_item();
+        casting(&app, Some(300.0));
+        run(&mut app, "assert(C_Item.UseAtUnit(12345,'target')==false)");
+        assert!(uses(&rx).is_empty());
+        assert!(!reticle(&app));
+        casting(&app, None);
+        run(&mut app, "");
+        assert_eq!(uses(&rx), [(255, 23, 1, FEET)]);
+        assert!(!reticle(&app));
     }
 
     /// The bind question is asked at the press; the queue's release does not ask again.

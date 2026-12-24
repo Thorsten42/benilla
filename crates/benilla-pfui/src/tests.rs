@@ -5682,7 +5682,8 @@ fn shapeshift_id_reads_player_descriptor_instead_of_stance_bar_index() {
 #[test]
 fn frame_spell_and_macro_actions_capture_guid_without_changing_selection() {
     use benilla_ui::script::{
-        pfui_host::attributes::ClickAction, ScriptCall, SpellBookState, SpellSlotView, UnitGuids,
+        pfui_host::attributes::{ClickAction, Finish},
+        ScriptCall, SpellBookState, SpellSlotView, UnitGuids,
     };
     let mut script = extended();
     script.set_unit_guids(&UnitGuids {
@@ -5735,18 +5736,21 @@ fn frame_spell_and_macro_actions_capture_guid_without_changing_selection() {
     assert_eq!(
         script.take_script_calls(),
         vec![
-            ScriptCall::PfuiClick(ClickAction::Spell {
+            ScriptCall::PfuiClick(ClickAction::CastAt {
                 spell_id: 101,
-                target: Some(4)
+                target: 4,
+                finish: Finish::Place,
             }),
-            ScriptCall::PfuiClick(ClickAction::Spell {
+            ScriptCall::PfuiClick(ClickAction::CastAt {
                 spell_id: 100,
-                target: Some(4)
+                target: 4,
+                finish: Finish::Place,
             }),
-            ScriptCall::PfuiClick(ClickAction::Spell {
+            ScriptCall::CastSpell {
                 spell_id: 100,
-                target: None
-            }),
+                on_self: false,
+                may_cast: true,
+            },
             ScriptCall::PfuiClick(ClickAction::Macro {
                 input: "Named".into(),
                 named: true,
