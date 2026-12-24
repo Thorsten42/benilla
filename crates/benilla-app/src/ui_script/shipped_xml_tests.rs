@@ -1578,16 +1578,12 @@ fn the_stock_video_options_window_loads_hidden_and_owns_its_own_name() {
              return sl:GetMinMaxValues()",
         )
         .expect("our Terrain Distance row's bounds");
-    assert_eq!(
-        (lo, hi),
-        (
-            s.eval::<f64>("return OptionsFrameSliders[2].minValue")
-                .unwrap(),
-            s.eval::<f64>("return OptionsFrameSliders[2].maxValue")
-                .unwrap()
-        ),
-        "our row is built from the REFERENCE's row 2, not from a transcription of it"
-    );
+    // tortoise: from the reference's own nearest to 3.3.5's farthest, past the 777 of its row 2.
+    let stock: (f64, f64) = s
+        .eval("return OptionsFrameSliders[2].minValue, OptionsFrameSliders[2].maxValue")
+        .unwrap();
+    assert_eq!((lo, hi), (stock.0, 1277.0));
+    assert_eq!(stock.1, 777.0);
 
     // The display verbs, at the shapes their consumers read.
     let res: Vec<String> = s
