@@ -68,7 +68,8 @@ pub enum OwnerTitleKind {
 }
 
 impl OwnerTitleKind {
-    fn key(self) -> &'static str {
+    /// The global string that words the line, `%s` for the owner's name.
+    pub fn key(self) -> &'static str {
         match self {
             OwnerTitleKind::Pet => "UNITNAME_TITLE_PET",
             OwnerTitleKind::Minion => "UNITNAME_TITLE_MINION",
@@ -245,6 +246,19 @@ fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
 
 /// [`render_unit`] over `subject`.
 fn render_subject(lua: &Lua, this: &Table, subject: Subject<'_>) -> mlua::Result<bool> {
+    let shown = render_lines(lua, this, subject)?;
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::fire_set(
+        lua,
+        frame_handle_of(lua, this)?,
+        "OnTooltipSetUnit",
+        Vec::new(),
+    );
+    Ok(shown)
+}
+
+/// [`render_subject`]'s body.
+fn render_lines(lua: &Lua, this: &Table, subject: Subject<'_>) -> mlua::Result<bool> {
     let h = frame_handle_of(lua, this)?;
     // A unit is its object, found by guid (`0x52a021`); guid 0 finds none.
     let (unit, viewer, req, me) = {
@@ -263,12 +277,23 @@ fn render_subject(lua: &Lua, this: &Table, subject: Subject<'_>) -> mlua::Result
         (unit, viewer, req, model.unit_guids.player)
     };
     let player_level = crate::script::ReqRead::head(&req).level;
+    // The token the build binds: the one given, or on a rebuild of the unit shown, the one it had.
+    let token = match subject {
+        Subject::Token(token) => Some(token.to_string()),
+        Subject::Guid(guid) => {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            match model.arena.frame(h).map(|f| &f.kind_state) {
+                Some(KindState::Tooltip(t)) if t.unit_guid == Some(guid) => t.unit_token.clone(),
+                _ => None,
+            }
+        }
+    };
     clear(lua, h);
     let Some(u) = unit else {
         super::visibility::set_shown(lua, h, false);
         return Ok(false);
     };
-    set_subject(lua, h, u.guid, u.has_object);
+    set_subject(lua, h, u.guid, token, u.has_object);
     if let Some(bar) = seed_bar(lua, h, &u) {
         super::visibility::set_shown(lua, bar, true);
     }
@@ -406,11 +431,12 @@ fn keyed_line(lua: &Lua, this: &Table, key: &str, color: [f32; 4]) -> mlua::Resu
 /// status bar (`0x52a07f`-`0x52a0a8`) and the object manager holds the unit: the registration
 /// looks the object up and links nothing without it (`0x467e70` at `0x467e86`, `0x467e8f`), as
 /// for a party member its record alone shows.
-fn set_subject(lua: &Lua, h: FrameHandle, guid: u64, held: bool) {
+fn set_subject(lua: &Lua, h: FrameHandle, guid: u64, token: Option<String>, held: bool) {
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     if let Some(f) = model.arena.frame_mut(h) {
         if let KindState::Tooltip(t) = &mut f.kind_state {
             t.unit_guid = Some(guid);
+            t.unit_token = token;
         }
     }
     if held && super::tooltip::status_bar(&model, h).is_some() {
@@ -519,8 +545,8 @@ fn seed_bar_at(lua: &Lua, h: FrameHandle, health: u32, max_health: u32) -> Optio
         let fires = super::statusbar::set_health(&mut model, bar, max_health as f32, health as f32);
         (bar, fires)
     };
-    for value in fires.into_iter().flatten() {
-        super::statusbar::fire_engine_value_changed(lua, bar, value);
+    for fire in fires.into_iter().flatten() {
+        super::statusbar::run_fire(lua, bar, fire);
     }
     Some(bar)
 }
@@ -574,36 +600,7 @@ impl super::UiScript {
     /// fire `UPDATE_MOUSEOVER_UNIT`. Call on a hover-target change; the render's show returns a
     /// fading plate to full alpha. `false` when there is no tooltip frame or no such unit.
     pub fn world_tooltip_unit(&mut self, token: &str) -> bool {
-        let id = {
-            let mut model = self.model_mut();
-            let Some(h) = model.arena.lookup("GameTooltip") else {
-                return false;
-            };
-            model.frame_id(h)
-        };
-        if let Err(e) =
-            super::event::fire_widget_handler(&self.lua, id, "OnTooltipSetDefaultAnchor", vec![])
-        {
-            self.push_error(e);
-        }
-        let wrapper = match super::object::frame_wrapper(&self.lua, id) {
-            Ok(w) => w,
-            Err(e) => {
-                self.push_error(e);
-                return false;
-            }
-        };
-        let shown = match render_unit(&self.lua, &wrapper, token) {
-            Ok(s) => s,
-            Err(e) => {
-                self.push_error(e);
-                false
-            }
-        };
-        if shown {
-            self.fire_event("UPDATE_MOUSEOVER_UNIT", vec![]);
-        }
-        shown
+        show_world_unit(&self.lua, token)
     }
 
     /// Show the world-mouseover GameObject tooltip from given content: the backdrop tinted, the
@@ -674,21 +671,7 @@ impl super::UiScript {
     /// (`0x52aa6c`, `0x52aa76`); else the guid kept (`0x52aa8c`), the backdrop tinted, the record's
     /// name in gold (`0x52aac0`), the handler's and the lock lines, and the show (`0x52acfa`).
     fn build_object(&mut self, h: FrameHandle, id: u32, guid: u64) -> bool {
-        self.build_plate(h, id, |lua, this, h| {
-            let plate = super::live::ask(lua, &ObjectPlateQuery(guid)).flatten();
-            let Some(plate) = plate else {
-                return Ok(Some(false));
-            };
-            with_tip(lua, h, |t| t.object_guid = Some(guid));
-            tint_object_backdrop(lua, h);
-            append_line(lua, this, (plate.name, GOLD), None, false)?;
-            for (text, tint) in &plate.lines {
-                if let Some(line) = text.line(lua) {
-                    append_line(lua, this, (line, tint_colour(*tint)), None, false)?;
-                }
-            }
-            Ok(Some(true))
-        })
+        build_object_in(&self.lua, h, id, guid)
     }
 
     /// `CGTooltip::BuildCorpse` (`0x52aef0`) over `guid`, as the host reads it at the call
@@ -731,20 +714,7 @@ impl super::UiScript {
     /// Seat `GameTooltip` as a world plate, the cursor or the default-anchor script; `None` without
     /// `GameTooltip` or `UIParent`.
     fn seat_world_plate(&mut self, cursor: bool) -> Option<(FrameHandle, u32)> {
-        let (h, id, root) = {
-            let mut model = self.model_mut();
-            let h = model.arena.lookup("GameTooltip")?;
-            let root = model.arena.lookup("UIParent")?;
-            (h, model.frame_id(h), model.frame_id(root))
-        };
-        if cursor {
-            set_owner_core(&self.lua, h, Some(root), TooltipAnchor::Cursor, 0.0, 0.0);
-        } else if let Err(e) =
-            super::event::fire_widget_handler(&self.lua, id, "OnTooltipSetDefaultAnchor", vec![])
-        {
-            self.push_error(e);
-        }
-        Some((h, id))
+        seat_world_plate_in(&self.lua, cursor)
     }
 
     /// A world builder's run on the tooltip `h`: the clear (`0x530050`), then `fill`, whose
@@ -756,30 +726,9 @@ impl super::UiScript {
         id: u32,
         fill: impl FnOnce(&Lua, &Table, FrameHandle) -> mlua::Result<Option<bool>>,
     ) -> bool {
-        let wrapper = match super::object::frame_wrapper(&self.lua, id) {
-            Ok(w) => w,
-            Err(e) => {
-                self.push_error(e);
-                return false;
-            }
-        };
-        clear(&self.lua, h);
-        match fill(&self.lua, &wrapper, h) {
-            Ok(Some(true)) => {
-                show_or_hide_empty(&self.lua, h);
-                true
-            }
-            Ok(Some(false)) => {
-                super::visibility::set_shown(&self.lua, h, false);
-                false
-            }
-            Ok(None) => false,
-            Err(e) => {
-                self.push_error(e);
-                false
-            }
-        }
+        build_plate_in(&self.lua, h, id, fill)
     }
+
     /// Show the minimap blip tooltip, from `Minimap`'s own hover probe `0x4eb0c0`: owned by
     /// `Minimap` itself (`0x4eb19c` keeps `this + 0x24`, pushed at `0x4eb57d`) in mode 6,
     /// `ANCHOR_CURSOR` (`0x4eb587`), so the tooltip's own update keeps it on the cursor; `text`, the
@@ -836,4 +785,152 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+/// [`UiScript::world_tooltip_unit`] on the VM itself.
+pub(super) fn show_world_unit(lua: &Lua, token: &str) -> bool {
+    let id = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        let Some(h) = model.arena.lookup("GameTooltip") else {
+            return false;
+        };
+        model.frame_id(h)
+    };
+    if let Err(e) = super::event::fire_widget_handler(lua, id, "OnTooltipSetDefaultAnchor", vec![])
+    {
+        record_error(lua, e);
+    }
+    let wrapper = match super::object::frame_wrapper(lua, id) {
+        Ok(w) => w,
+        Err(e) => {
+            record_error(lua, e);
+            return false;
+        }
+    };
+    let shown = match render_unit(lua, &wrapper, token) {
+        Ok(s) => s,
+        Err(e) => {
+            record_error(lua, e);
+            false
+        }
+    };
+    if shown {
+        super::tick::fire_event_into(lua, "UPDATE_MOUSEOVER_UNIT", vec![]);
+    }
+    shown
+}
+
+fn record_error(lua: &Lua, e: mlua::Error) {
+    if let Some(mut model) = lua.app_data_mut::<Model>() {
+        model.record_lua_error(&e);
+    }
+}
+
+/// Seat `GameTooltip` as a world plate, the cursor or the default-anchor script; `None` without
+/// `GameTooltip` or `UIParent`.
+fn seat_world_plate_in(lua: &Lua, cursor: bool) -> Option<(FrameHandle, u32)> {
+    let (h, id, root) = {
+        let mut model = lua.app_data_mut::<Model>()?;
+        let h = model.arena.lookup("GameTooltip")?;
+        let root = model.arena.lookup("UIParent")?;
+        (h, model.frame_id(h), model.frame_id(root))
+    };
+    if cursor {
+        set_owner_core(lua, h, Some(root), TooltipAnchor::Cursor, 0.0, 0.0);
+    } else if let Err(e) =
+        super::event::fire_widget_handler(lua, id, "OnTooltipSetDefaultAnchor", vec![])
+    {
+        record_error(lua, e);
+    }
+    Some((h, id))
+}
+
+/// A world builder's run on the tooltip `h`: the clear (`0x530050`), then `fill`, whose
+/// `Some(true)` ends in the show of what it holds, `Some(false)` in the hide of a builder that
+/// found no object (slot `0x84`), and `None` in neither. Whether it shows.
+fn build_plate_in(
+    lua: &Lua,
+    h: FrameHandle,
+    id: u32,
+    fill: impl FnOnce(&Lua, &Table, FrameHandle) -> mlua::Result<Option<bool>>,
+) -> bool {
+    let wrapper = match super::object::frame_wrapper(lua, id) {
+        Ok(w) => w,
+        Err(e) => {
+            record_error(lua, e);
+            return false;
+        }
+    };
+    clear(lua, h);
+    match fill(lua, &wrapper, h) {
+        Ok(Some(true)) => {
+            show_or_hide_empty(lua, h);
+            true
+        }
+        Ok(Some(false)) => {
+            super::visibility::set_shown(lua, h, false);
+            false
+        }
+        Ok(None) => false,
+        Err(e) => {
+            record_error(lua, e);
+            false
+        }
+    }
+}
+
+/// `CGTooltip::BuildGameObject` (`0x52aa20`) over `guid`, as the host reads it at the call
+/// ([`ObjectPlateQuery`]): the clear (`0x52aa40`); no game object hides the tooltip
+/// (`0x52aa6c`, `0x52aa76`); else the guid kept (`0x52aa8c`), the backdrop tinted, the record's
+/// name in gold (`0x52aac0`), the handler's and the lock lines, and the show (`0x52acfa`).
+fn build_object_in(lua: &Lua, h: FrameHandle, id: u32, guid: u64) -> bool {
+    let shown = build_plate_in(lua, h, id, |lua, this, h| {
+        let plate = super::live::ask(lua, &ObjectPlateQuery(guid)).flatten();
+        let Some(plate) = plate else {
+            return Ok(Some(false));
+        };
+        with_tip(lua, h, |t| t.object_guid = Some(guid));
+        tint_object_backdrop(lua, h);
+        append_line(lua, this, (plate.name, GOLD), None, false)?;
+        for (text, tint) in &plate.lines {
+            if let Some(line) = text.line(lua) {
+                append_line(lua, this, (line, tint_colour(*tint)), None, false)?;
+            }
+        }
+        Ok(Some(true))
+    });
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::fire_set(lua, h, "OnTooltipSetGameObject", Vec::new());
+    shown
+}
+
+/// A game object's tooltip as the mouseover shows it, without the publish, for ClassicAPI's
+/// soft-target tooltip (`target/SoftTargetTooltip.cpp`'s `Show`): seated at the cursor when
+/// `cursor`, else by `OnTooltipSetDefaultAnchor`, then the game object builder. Whether it shows.
+#[cfg(feature = "pfui")]
+pub(crate) fn object_tooltip(lua: &Lua, guid: u64, cursor: bool) -> bool {
+    let Some((h, id)) = seat_world_plate_in(lua, cursor) else {
+        return false;
+    };
+    build_object_in(lua, h, id, guid)
+}
+
+/// A unit's tooltip as the mouseover shows it, for `token`, without the publish and without
+/// `UPDATE_MOUSEOVER_UNIT` (the soft-target tooltip runs the builder alone): seated by
+/// `OnTooltipSetDefaultAnchor`, then `GameTooltip:SetUnit(token)`, through the layer's own
+/// `SetUnit`, which is how a soft token reaches the stock builder. Whether the call ran.
+/// Deviation: the builder binds the token the layer lends a soft unit for a stock verb
+/// (`mouseover`), so `GameTooltip:GetUnit` names that, where the DLL binds `softenemy`,
+/// `softfriend` or `softinteract`.
+#[cfg(feature = "pfui")]
+pub(crate) fn unit_tooltip(lua: &Lua, token: &str) -> bool {
+    let Some((_, id)) = seat_world_plate_in(lua, false) else {
+        return false;
+    };
+    let run = || -> mlua::Result<()> {
+        let wrapper = super::object::frame_wrapper(lua, id)?;
+        let set_unit: mlua::Function = wrapper.get("SetUnit")?;
+        set_unit.call::<()>((wrapper, token))
+    };
+    run().map_err(|e| record_error(lua, e)).is_ok()
 }

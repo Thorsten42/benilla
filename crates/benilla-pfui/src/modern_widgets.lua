@@ -1,0 +1,1335 @@
+-- Widget methods a ClassicAPI client adds to 1.12's, which its Lua addon and pfUI call. A flag
+-- this engine does not draw is kept, so its getter answers.
+-- Follows ClassicAPI's files named at each method (`frame/Modern.cpp` and the rest of `frame/`,
+-- `texture/`, `fontstring/Metrics.cpp`, `statusbar/`, `slider/`, `model/Camera.cpp`).
+local tables, tileEngine, textEngine, shapeEngine, host = ...
+-- Each table takes a method only where it has none: a native one stays.
+local function adding(target)
+  return setmetatable({}, {
+    __index = target,
+    __newindex = function(_, name, func)
+      if target[name] == nil then rawset(target, name, func) end
+    end,
+  })
+end
+local frame, button = adding(tables.frame), adding(tables.button)
+local editbox, slider = adding(tables.editbox), adding(tables.slider)
+local statusbar, texture = adding(tables.statusbar), adding(tables.texture)
+local fontstring, model = adding(tables.fontstring), adding(tables.model)
+local regions = {frame, texture, fontstring, adding(tables.title), adding(tables.region)}
+
+-- ClassicAPI calls a frame's __index, which the reference has as a function and this client as
+-- the method table, so a table at the end of a chain answers a call. The rest get it from
+-- frame_meta_for, whose links replace any metatable set here.
+local callable = {__call = function(methods, _, key) return methods[key] end}
+for _, name in ipairs({"frame", "texture", "fontstring", "title", "region"}) do
+  setmetatable(tables[name], callable)
+end
+
+local state = setmetatable({}, {__mode = "k"})
+local function flags(object)
+  local own = state[object]
+  if not own then own = {}; state[object] = own end
+  return own
+end
+local function setter(name)
+  return function(self, value) flags(self)[name] = value end
+end
+local function getter(name, default)
+  return function(self)
+    local value = flags(self)[name]
+    if value == nil then return default end
+    return value
+  end
+end
+
+-- Regions: the rect, one point by name, and the cursor over it.
+-- `GetRect()` (`frame/Modern.cpp`): left and bottom from the edge getters, the unscaled extents;
+-- nothing for a region with no resolved rect.
+local function rect(self)
+  local left = self:GetLeft()
+  if left == nil then return end
+  return left, self:GetBottom(), self:GetUnscaledWidth(), self:GetUnscaledHeight()
+end
+local function points(self)
+  local list = {}
+  for i = 1, self:GetNumPoints() do
+    local point, relative, relativePoint, x, y = self:GetPoint(i)
+    list[i] = {point, relative, relativePoint, x, y}
+  end
+  return list
+end
+local region = {}
+region.GetRect = rect
+-- `GetScaledRect()`: the rect times the effective scale, nothing without one.
+function region:GetScaledRect()
+  local left, bottom, width, height = rect(self)
+  if left == nil then return end
+  local scale = self:GetEffectiveScale()
+  return left * scale, bottom * scale, width * scale, height * scale
+end
+-- Per-point anchors (`frame/Points.cpp`). A point name is one of the nine, in any case, else the
+-- method's usage error with the region's name.
+local POINTS = {
+  TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true, RIGHT = true,
+  BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true,
+}
+local function displayName(self) return self:GetName() or '<unnamed>' end
+local function pointArg(self, name, usage)
+  name = type(name) == 'number' and tostring(name) or name
+  local point = type(name) == 'string' and string.upper(name)
+  if not (point and POINTS[point]) then
+    error(string.format(usage, displayName(self)), 0)
+  end
+  return point
+end
+-- `IsRectValid()`: true exactly when GetLeft answers a number.
+function region:IsRectValid() return self:GetLeft() ~= nil end
+-- `GetPointByName(point)`: GetPoint's returns for that anchor, nothing when it has none.
+function region:GetPointByName(name)
+  local point = pointArg(self, name, 'Usage: %s:GetPointByName("point")')
+  for _, p in ipairs(points(self)) do
+    if p[1] == point then return p[1], p[2], p[3], p[4], p[5] end
+  end
+end
+-- `ClearPoint(point)`: drops that anchor, the others kept.
+function region:ClearPoint(name)
+  local point = pointArg(self, name, 'Usage: %s:ClearPoint("point")')
+  local kept, found = {}, false
+  for _, p in ipairs(points(self)) do
+    if p[1] == point then found = true else tinsert(kept, p) end
+  end
+  if not found then return end
+  self:ClearAllPoints()
+  for _, p in ipairs(kept) do self:SetPoint(p[1], p[2], p[3], p[4], p[5]) end
+end
+-- `AdjustPointsOffset(x, y)`: every anchor re-set with its offset moved; `ClearPointsOffset()`:
+-- every offset 0.
+function region:AdjustPointsOffset(dx, dy)
+  if tonumber(dx) == nil or tonumber(dy) == nil then
+    error(string.format('Usage: %s:AdjustPointsOffset(x, y)', displayName(self)), 0)
+  end
+  dx, dy = tonumber(dx), tonumber(dy)
+  for _, p in ipairs(points(self)) do
+    self:SetPoint(p[1], p[2], p[3], (p[4] or 0) + dx, (p[5] or 0) + dy)
+  end
+end
+function region:ClearPointsOffset()
+  for _, p in ipairs(points(self)) do self:SetPoint(p[1], p[2], p[3], 0, 0) end
+end
+-- Parent keys (`frame/ParentKey.cpp`): the string key the parent's table holds the region under,
+-- found by a raw walk of that table, an upper-case key over a lower-case one.
+local function startsUpper(key) return string.find(key, '^[A-Z]') ~= nil end
+local function findKey(self)
+  local parent = self:GetParent()
+  if type(parent) ~= 'table' then return nil end
+  local found
+  local key, value = next(parent)
+  while key ~= nil do
+    if type(key) == 'string' and value == self and (not found or (startsUpper(key) and not startsUpper(found))) then
+      found = key
+    end
+    key, value = next(parent, key)
+  end
+  return found
+end
+local function clearKeys(self)
+  local parent = self:GetParent()
+  if type(parent) ~= 'table' then return end
+  local key = findKey(self)
+  while key do
+    parent[key] = nil
+    key = findKey(self)
+  end
+end
+function region:GetParentKey() return findKey(self) end
+-- `SetParentKey(parentKey [, clearOtherKeys])`: parent[parentKey] = self (its __newindex runs);
+-- an empty key or no parent writes nothing.
+function region:SetParentKey(key, clearOthers)
+  if type(key) ~= 'string' and type(key) ~= 'number' then
+    error('Usage: self:SetParentKey(parentKey [, clearOtherKeys])', 0)
+  end
+  key = tostring(key)
+  if clearOthers then clearKeys(self) end
+  local parent = self:GetParent()
+  if key == '' or parent == nil then return end
+  parent[key] = self
+end
+function region:ClearParentKey() clearKeys(self) end
+-- `GetDebugName([preferParentKey])` (`frame/DebugName.cpp`): the global name (unless
+-- `preferParentKey` and a parent), else the parent's debug name and the key, or the table's
+-- address in lower-case hex; "Parent, Name" for a named region with no key; the address alone
+-- with no parent; "" under a parent whose name is "".
+local function address(object) return (string.gsub(tostring(object), '^%a+: 0?x?', '')) end
+function region:GetDebugName(preferKey)
+  preferKey = preferKey and true or false
+  local name, parent = self:GetName(), self:GetParent()
+  if name and (not preferKey or parent == nil) then return name end
+  local key = findKey(self)
+  local hasKey = key ~= nil
+  if not hasKey then key = string.lower(address(self)) end
+  if parent == nil then return key end
+  local parentName = parent.GetDebugName and parent:GetDebugName(preferKey) or address(parent)
+  if parentName == '' then return '' end
+  if not hasKey and name then return parentName .. ', ' .. name end
+  return parentName .. '.' .. key
+end
+-- `IsMouseOver([top, bottom, left, right])`: the cursor strictly inside the rect, each edge moved by
+-- its offset (a non-number is 0); false with no rect. The cursor is divided by the effective
+-- scale, as the edges are.
+function region:IsMouseOver(top, bottom, left, right)
+  local x0, x1, y1, y0 = self:GetLeft(), self:GetRight(), self:GetTop(), self:GetBottom()
+  local scale = self:GetEffectiveScale()
+  if not (x0 and x1 and y1 and y0) or scale == 0 then return false end
+  local x, y = GetCursorPosition()
+  x, y = x / scale, y / scale
+  x0, x1 = x0 + (tonumber(left) or 0), x1 + (tonumber(right) or 0)
+  y0, y1 = y0 + (tonumber(bottom) or 0), y1 + (tonumber(top) or 0)
+  return x > x0 and x < x1 and y > y0 and y < y1
+end
+for _, methods in ipairs(regions) do
+  for name, func in pairs(region) do methods[name] = func end
+end
+-- `texture:GetScale()` / `GetEffectiveScale()` and the font string pair: a region carries no
+-- scale of its own, so 1, and its layout scale is its frame's effective scale. IsMouseOver and
+-- GetScaledRect read it.
+for _, methods in ipairs({texture, fontstring}) do
+  function methods:GetScale()
+    if type(self) ~= 'table' then return end
+    return 1
+  end
+  function methods:GetEffectiveScale()
+    if type(self) ~= 'table' then return end
+    local parent = self:GetParent()
+    return parent and parent.GetEffectiveScale and parent:GetEffectiveScale() or 1
+  end
+end
+
+-- Frames.
+-- `looseFlag(count, value, default)`: the engine's own flag reader.
+local looseFlag = host.flag
+local function flagSetter(name, default)
+  return function(self, ...) flags(self)[name] = looseFlag(arg.n, arg[1], default) end
+end
+local function boolGetter(name)
+  return function(self) return flags(self)[name] and true or false end
+end
+-- A setter whose value is required: none or nil raises its usage error.
+local function required(usage, count, value)
+  if count < 1 or value == nil then error(usage, 0) end
+end
+-- `SetClampRectInsets(left, right, top, bottom)` (`frame/ClampRectInsets.cpp`): four numbers, all
+-- zero clears them; `GetClampRectInsets()` answers them, zeros when unset. A clamped frame's
+-- screen clamp keeps its rect grown by them on screen (the host's layout).
+function frame:SetClampRectInsets(left, right, top, bottom)
+  left, right, top, bottom = tonumber(left), tonumber(right), tonumber(top), tonumber(bottom)
+  if not (left and right and top and bottom) then
+    error('Usage: frame:SetClampRectInsets(left, right, top, bottom)', 0)
+  end
+  if left == 0 and right == 0 and top == 0 and bottom == 0 then
+    flags(self).clampInsets = nil
+  else
+    flags(self).clampInsets = {left, right, top, bottom}
+  end
+  host.clamp_insets(self, left, right, top, bottom)
+end
+function frame:GetClampRectInsets()
+  local insets = flags(self).clampInsets or {0, 0, 0, 0}
+  return insets[1], insets[2], insets[3], insets[4]
+end
+-- `SetClipsChildren(clips)` (`frame/ClipChildren.cpp`): a value is required, read as a Lua
+-- boolean. A clipping frame's regions and every frame under it draw and take the mouse only
+-- inside its hit rect, intersected with each clipping ancestor's (the engine's clip).
+function frame:SetClipsChildren(...)
+  required('Usage: self:SetClipsChildren(clipsChildren)', arg.n, arg[1])
+  flags(self).clips = arg[1] and true or false
+  host.clips_children(self, flags(self).clips)
+end
+frame.DoesClipChildren = boolGetter("clips")
+-- `SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])`: SetMinResize, and SetMaxResize
+-- when both maxima are numbers.
+function frame:SetResizeBounds(minWidth, minHeight, maxWidth, maxHeight)
+  if tonumber(minWidth) == nil or tonumber(minHeight) == nil then
+    error('Usage: frame:SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])', 0)
+  end
+  self:SetMinResize(tonumber(minWidth), tonumber(minHeight))
+  if tonumber(maxWidth) ~= nil and tonumber(maxHeight) ~= nil then
+    self:SetMaxResize(tonumber(maxWidth), tonumber(maxHeight))
+  end
+end
+-- `GetBoundsRect()` (`frame/BoundsRect.cpp`, 4.3.4's walk): the smallest rect holding the frame,
+-- its shown regions and, through its shown children, theirs, a scroll frame's scroll child left
+-- out; in the frame's own units, nothing when the rect is empty. The walk starts from
+-- {FLT_MAX, FLT_MAX, 0, 0} in screen units.
+local FLT_MAX = 3.4028234663852886e38
+local function grow(object, scale, box)
+  local left, right = object:GetLeft(), object:GetRight()
+  local top, bottom = object:GetTop(), object:GetBottom()
+  if not (left and right and top and bottom) then return end
+  left, right, top, bottom = left * scale, right * scale, top * scale, bottom * scale
+  if left < box[1] then box[1] = left end
+  if right > box[3] then box[3] = right end
+  if bottom < box[2] then box[2] = bottom end
+  if top > box[4] then box[4] = top end
+end
+local function addBounds(self, box)
+  local scale = self:GetEffectiveScale()
+  grow(self, scale, box)
+  for _, region in ipairs({self:GetRegions()}) do
+    if region:IsShown() then grow(region, scale, box) end
+  end
+  local scrollChild = self:IsObjectType('ScrollFrame') and self:GetScrollChild()
+  for _, child in ipairs({self:GetChildren()}) do
+    if child ~= scrollChild and child:IsShown() then addBounds(child, box) end
+  end
+end
+function frame:GetBoundsRect()
+  local box = {FLT_MAX, FLT_MAX, 0, 0}
+  addBounds(self, box)
+  if not (box[4] > box[2] and box[3] > box[1]) then return end
+  local scale = self:GetEffectiveScale()
+  return box[1] / scale, box[2] / scale, (box[3] - box[1]) / scale, (box[4] - box[2]) / scale
+end
+-- `SetAlphaGradient(index, gradient)` (`frame/AlphaGradient.cpp`): an index in int range and a
+-- table with finite `x` and `y`; indices 0 and 1 store their vector, any other only marks the
+-- frame. `ClearAlphaGradient()` drops it, `HasAlphaGradient()` answers whether one is set. Index
+-- 0's x and y fade in from the left and top edges, index 1's from the right and bottom, in the
+-- frame's own units; it draws while the frame clips its children or is a scroll child.
+local GRADIENT_USAGE = 'Usage: self:SetAlphaGradient(index, gradient)'
+local function component(value)
+  value = tonumber(value)
+  if value and value == value and value >= -FLT_MAX and value <= FLT_MAX then return value end
+end
+function frame:SetAlphaGradient(...)
+  required(GRADIENT_USAGE, arg.n, arg[1])
+  local index = tonumber(arg[1])
+  if not (index and index >= -2147483648 and index <= 2147483647) then
+    error('outside of expected range -2147483648 to 2147483647 - ' .. GRADIENT_USAGE, 0)
+  end
+  local gradient = arg[2]
+  local x = type(gradient) == 'table' and component(gradient.x)
+  local y = type(gradient) == 'table' and component(gradient.y)
+  if not (x and y) then error(GRADIENT_USAGE, 0) end
+  local own = flags(self)
+  own.gradient = own.gradient or {}
+  index = index < 0 and math.ceil(index) or math.floor(index)
+  if index == 0 or index == 1 then own.gradient[index] = {x = x, y = y} end
+  local g0, g1 = own.gradient[0] or {x = 0, y = 0}, own.gradient[1] or {x = 0, y = 0}
+  host.alpha_fade(self, g0.x, g0.y, g1.x, g1.y)
+end
+function frame:ClearAlphaGradient()
+  flags(self).gradient = nil
+  host.alpha_fade(self, nil, 0, 0, 0)
+end
+function frame:HasAlphaGradient() return flags(self).gradient ~= nil end
+-- Textures' desaturation amount (`texture/Desaturation.cpp`): clamped to 0..1, NaN 0, kept in
+-- 255ths with any amount above 0 at least one; the engine's flag is on for any level.
+-- Deviation: the engine's desaturation is on or off, so a partial amount draws fully grey (D8).
+local function desaturate(self, amount)
+  if amount ~= amount or amount < 0 then amount = 0 elseif amount > 1 then amount = 1 end
+  local level = math.floor(amount * 255 + 0.5)
+  if level == 0 and amount > 0 then level = 1 end
+  self:SetDesaturated(level > 0)
+  flags(self).desaturation = level
+end
+-- `DesaturateHierarchy(desaturation [, excludeRoot])` (`frame/DesaturateHierarchy.cpp`): the
+-- amount on every texture of the frame (unless `excludeRoot`) and of every frame under it. The
+-- amount is a finite number in float range.
+local DESATURATE_USAGE = 'Usage: self:DesaturateHierarchy(desaturation [, excludeRoot])'
+local function desaturateTree(self, amount, regions)
+  if regions then
+    for _, region in ipairs({self:GetRegions()}) do
+      if region:IsObjectType('Texture') then desaturate(region, amount) end
+    end
+  end
+  for _, child in ipairs({self:GetChildren()}) do desaturateTree(child, amount, true) end
+end
+function frame:DesaturateHierarchy(...)
+  required(DESATURATE_USAGE, arg.n, arg[1])
+  local amount = tonumber(arg[1])
+  if amount and amount ~= amount or amount == 1 / 0 or amount == -1 / 0 then
+    error('must be a finite number - ' .. DESATURATE_USAGE, 0)
+  end
+  if not amount or amount < -FLT_MAX or amount > FLT_MAX then
+    error(string.format('outside of expected range %e to %e - ', -FLT_MAX, FLT_MAX) .. DESATURATE_USAGE, 0)
+  end
+  desaturateTree(self, amount, not arg[2])
+end
+-- `SetPropagateKeyboardInput([propagate])` (`frame/KeyboardPropagation.cpp`): no argument clears
+-- it. The frame's key and char scripts run and the key walk goes on below it
+-- (`pfui_host::input_flags`).
+function frame:SetPropagateKeyboardInput(...)
+  local on = looseFlag(arg.n, arg[1], false)
+  flags(self).propagateKeys = on
+  host.propagates_keys(self, on and true or false)
+end
+frame.GetPropagateKeyboardInput = boolGetter("propagateKeys")
+-- `SetDontSavePosition([dontSave])` (`frame/DontSavePosition.cpp`): no argument sets it; the
+-- getter answers 1 or nil. The layout-cache writer skips a frame that has it (the host's).
+function frame:SetDontSavePosition(...)
+  local on = looseFlag(arg.n, arg[1], true)
+  flags(self).dontSave = on
+  host.dont_save_position(self, on and true or false)
+end
+function frame:GetDontSavePosition() if flags(self).dontSave then return 1 end end
+
+-- Buttons.
+-- `SetEnabled(enabled)` (`frame/SetEnabled.cpp`): Enable or Disable by the value's truth.
+function button:SetEnabled(on)
+  if on then self:Enable() else self:Disable() end
+end
+-- `RegisterForMouse([button1, ...])` (`frame/MouseRegistration.cpp`): names a button's presses
+-- and releases ("LeftButtonDown", "Button3Up", "AnyUp", any case); each call replaces the last and
+-- no argument registers nothing. Any other argument raises the usage error. A press or release
+-- not registered skips the button's slot (`pfui_host::input_flags`).
+function button:RegisterForMouse(...)
+  for i = 1, arg.n do
+    if type(arg[i]) ~= 'string' or not host.mouse_name_mask(arg[i]) then
+      error('Usage: self:RegisterForMouse([button1, ...])', 0)
+    end
+  end
+  host.register_for_mouse(self, unpack(arg, 1, arg.n))
+end
+-- `RegisterForClicks("AnyUp" | "AnyDown" | ...)` (`frame/ClickMask.cpp`): each of the two names
+-- stands for the five buttons' releases or presses, which 1.12's method knows one by one and
+-- without which the button is left with no click at all. As there, the list ends at the first
+-- argument that is neither a string nor a number.
+-- Deviation: a collective name counts whatever follows it, because the DLL puts its five names
+-- behind every argument, so a nil in between keeps them from 1.12's method.
+local registerForClicks = tables.button.RegisterForClicks
+local CLICK_BUTTONS = { 'LeftButton', 'MiddleButton', 'RightButton', 'Button4', 'Button5' }
+local COLLECTIVE = { anyup = 'Up', anydown = 'Down' }
+function tables.button:RegisterForClicks(...)
+  local names, n = {}, 0
+  for i = 1, arg.n do
+    local name = arg[i]
+    if type(name) ~= 'string' and type(name) ~= 'number' then break end
+    local half = COLLECTIVE[string.lower(name)]
+    if half then
+      for _, side in ipairs(CLICK_BUTTONS) do n = n + 1; names[n] = side .. half end
+    else
+      n = n + 1; names[n] = name
+    end
+  end
+  return registerForClicks(self, unpack(names, 1, n))
+end
+-- `SetMotionScriptsWhileDisabled([enabled])` (`frame/MotionScriptsWhileDisabled.cpp`): no
+-- argument clears it. A disabled button runs its bare OnEnter and OnLeave
+-- (`pfui_host::input_flags`).
+function button:SetMotionScriptsWhileDisabled(...)
+  local on = looseFlag(arg.n, arg[1], false)
+  flags(self).motionWhileDisabled = on
+  host.motion_while_disabled(self, on and true or false)
+end
+button.GetMotionScriptsWhileDisabled = boolGetter("motionWhileDisabled")
+button.SetNormalFontObject = button.SetTextFontObject
+button.GetNormalFontObject = button.GetTextFontObject
+
+-- ClassicAPI's atlas state textures (frame/StateAtlas.cpp): Button's normal, pushed, disabled and
+-- highlight setters and CheckButton's checked ones take an atlas name as retail does. The
+-- engine's setter loads the atlas's file, laying the texture over the button and setting its
+-- blend mode as for any path, then that texture takes the atlas. Any other argument goes to the
+-- engine's setter unchanged. `Set{Normal,Pushed,Disabled,Highlight}Atlas(atlas [, blendMode])`
+-- take the same path with the atlas required; a name no atlas has changes nothing.
+local function atlasNamed(name)
+  return type(name) == "string" and C_Texture and C_Texture.GetAtlasInfo(name)
+end
+local function stateAtlas(methods, setName, getName, atlasName)
+  local set, get = methods[setName], methods[getName]
+  if not set or not get then return end
+  local function apply(self, info, extra)
+    set(self, info.filename, extra)
+    local made = get(self)
+    if type(made) == "table" and made.SetAtlas then made:SetAtlas(info.elementName) end
+  end
+  rawset(methods, setName, function(self, asset, extra, ...)
+    local info = atlasNamed(asset)
+    if not info then return set(self, asset, extra, unpack(arg, 1, arg.n)) end
+    apply(self, info, extra)
+  end)
+  if atlasName then
+    local usage = "Usage: self:" .. atlasName .. "(atlas" .. (setName == "SetHighlightTexture"
+      and " [, blendMode])" or ")")
+    rawset(methods, atlasName, function(self, name, blendMode)
+      if type(name) ~= "string" and type(name) ~= "number" then error(usage, 0) end
+      local info = atlasNamed(tostring(name))
+      if info then apply(self, info, blendMode) end
+    end)
+  end
+end
+stateAtlas(tables.button, "SetNormalTexture", "GetNormalTexture", "SetNormalAtlas")
+stateAtlas(tables.button, "SetPushedTexture", "GetPushedTexture", "SetPushedAtlas")
+stateAtlas(tables.button, "SetDisabledTexture", "GetDisabledTexture", "SetDisabledAtlas")
+stateAtlas(tables.button, "SetHighlightTexture", "GetHighlightTexture", "SetHighlightAtlas")
+stateAtlas(tables.checkbutton, "SetCheckedTexture", "GetCheckedTexture")
+stateAtlas(tables.checkbutton, "SetDisabledCheckedTexture", "GetDisabledCheckedTexture")
+
+-- Edit boxes and sliders (`editbox/Enable.cpp`, `slider/Enable.cpp`): enabled is a flag; a
+-- disable first drops an edit box's focus, and a disabled slider takes a press as a plain frame.
+for _, methods in ipairs({editbox, slider}) do
+  function methods:Enable()
+    flags(self).disabled = false
+    if self.SetStepsPerPage then host.slider_disabled(self, false) end
+  end
+  function methods:Disable()
+    flags(self).disabled = true
+    if self.ClearFocus then self:ClearFocus() end
+    if self.SetStepsPerPage then host.slider_disabled(self, true) end
+  end
+  function methods:IsEnabled() return not flags(self).disabled end
+  function methods:SetEnabled(on) if on then self:Enable() else self:Disable() end end
+end
+-- ClassicAPI's `editBox:HasText()`: whether the box holds any text.
+function editbox:HasText() return (self:GetText() or "") ~= "" end
+-- ClassicAPI's `slider:SetObeyStepOnDrag(obey)` / `GetObeyStepOnDrag()` (slider/Value.cpp): true
+-- from creation; a nil or missing value is a usage error. False lets a drag land between steps.
+function slider:SetObeyStepOnDrag(obey)
+  if obey == nil then
+    error("Usage: " .. (self:GetName() or self:GetObjectType()) .. ":SetObeyStepOnDrag(obeyStepOnDrag)", 0)
+  end
+  flags(self).obeyStepOnDrag = obey and true or false
+  host.slider_obey_step(self, obey and true or false)
+end
+function slider:GetObeyStepOnDrag()
+  local obey = flags(self).obeyStepOnDrag
+  if obey == nil then return true end
+  return obey
+end
+
+-- Font strings (`fontstring/Metrics.cpp`).
+-- `GetUnboundedStringWidth()`: the unwrapped width, which `GetStringWidth` answers here.
+fontstring.GetUnboundedStringWidth = fontstring.GetStringWidth
+-- `GetStringHeight()`: the text's laid-out height, wrapped in its width and cut at its line cap.
+function fontstring:GetStringHeight() return textEngine.stringHeight(self) end
+-- `IsTruncated()`: whether the drawn text was cut short: the line cap or no-wrap cut rows off, or
+-- the laid-out text is taller than the string.
+-- Deviation: read from the measure, not from the drawn string; a row cut by `nonspacewrap` being
+-- off reads false (D7).
+function fontstring:IsTruncated()
+  if textEngine.numLines(self) < textEngine.uncappedLines(self) then return true end
+  local height = self:GetHeight()
+  return height ~= nil and height > 0 and textEngine.stringHeight(self) > height + 0.5
+end
+-- `SetMaxLines(maxLines)`: the string's own line cap, which the XML `maxLines` sets and the
+-- ellipsis fit reads; a non-number or one not above 0 is none, any other truncated.
+function fontstring:SetMaxLines(n)
+  n = tonumber(n)
+  textEngine.setMaxLines(self, n and n > 0 and math.floor(math.min(n, 4294967295)) or 0)
+end
+function fontstring:GetMaxLines() return textEngine.maxLines(self) end
+-- `GetNumLines()`: 0 for no text, else the laid-out rows, cut at the line cap.
+function fontstring:GetNumLines() return textEngine.numLines(self) end
+-- `GetWrappedWidth()`: the widest laid-out row, less the whitespace a wrap consumed.
+function fontstring:GetWrappedWidth() return textEngine.wrappedWidth(self) end
+-- `GetLineHeight()`: the height one line is drawn at, in whole pixels of the screen, the spacing
+-- not included.
+function fontstring:GetLineHeight() return textEngine.lineHeight(self) end
+-- `GetFieldSize()`: the bytes of text the string holds, its XML `bytes` less the terminator's, or
+-- infinity when it names none.
+function fontstring:GetFieldSize() return textEngine.fieldSize(self) end
+-- `SetWordWrap([wrap])` / `CanWordWrap()` (`fontstring/WordWrap.cpp`): none is on, nil off; the
+-- getter answers 1 or nil. Off, the text is cut to its first line (`pfui_host::text_metrics`).
+function fontstring:SetWordWrap(...)
+  textEngine.setWordWrap(self, looseFlag(arg.n, arg[1], true) and true or false)
+end
+function fontstring:CanWordWrap()
+  if textEngine.canWordWrap(self) then return 1 end
+end
+-- `SetTextToFit([text])`: SetText, then the width set to the unbounded width, none for no text.
+function fontstring:SetTextToFit(...)
+  self:SetText(unpack(arg, 1, arg.n))
+  self:SetWidth(self:GetStringWidth())
+end
+
+-- Status bars (`statusbar/Fill.cpp`, `statusbar/BarTexture.cpp`): the modes go to the engine,
+-- which lays the fill out from them (`pfui_host::bar_fill`).
+local function barMode(self)
+  local own = flags(self)
+  host.bar_fill(self, own.reverseFill and true or false, own.rotatesTexture and true or false,
+    own.fillStyle or 0)
+end
+-- `SetReverseFill([reverse])` / `SetRotatesTexture([rotates])`: flags read loosely, no argument
+-- clearing them.
+function statusbar:SetReverseFill(...)
+  flags(self).reverseFill = looseFlag(arg.n, arg[1], false)
+  barMode(self)
+end
+statusbar.GetReverseFill = boolGetter("reverseFill")
+function statusbar:SetRotatesTexture(...)
+  flags(self).rotatesTexture = looseFlag(arg.n, arg[1], false)
+  barMode(self)
+end
+statusbar.GetRotatesTexture = boolGetter("rotatesTexture")
+-- `SetFillStyle(fillStyle)`: an integer from 0 to 3 or one of retail's names in any case;
+-- `GetFillStyle()` answers the number, 0 (Standard) by default.
+local FILL_STYLES = {STANDARD = 0, STANDARD_NO_RANGE_FILL = 1, CENTER = 2, REVERSE = 3}
+function statusbar:SetFillStyle(style)
+  local value
+  if type(style) == 'number' then
+    if style >= 0 and style <= 3 and style == math.floor(style) then value = style end
+  elseif type(style) == 'string' then
+    value = FILL_STYLES[string.upper(style)]
+  end
+  if not value then error(string.format('Usage: %s:SetFillStyle(fillStyle)', displayName(self)), 0) end
+  flags(self).fillStyle = value
+  barMode(self)
+end
+function statusbar:GetFillStyle() return flags(self).fillStyle or 0 end
+-- `SetColorFill(r, g, b [, a])`: the bar texture filled with a solid colour through the
+-- texture's own `SetTexture(r, g, b, a)`; a bar with none gets one in ARTWORK over the whole bar.
+function statusbar:SetColorFill(r, g, b, a)
+  if tonumber(r) == nil or tonumber(g) == nil or tonumber(b) == nil then
+    error(string.format('Usage: %s:SetColorFill(r, g, b [, a])', displayName(self)), 0)
+  end
+  local bar = self:GetStatusBarTexture()
+  if not bar then
+    bar = self:CreateTexture(nil, 'ARTWORK')
+    bar:SetAllPoints(self)
+    self:SetStatusBarTexture(bar)
+  end
+  bar:SetTexture(r, g, b, a)
+end
+-- The bar texture's desaturation; a bar with none answers 0 and false.
+function statusbar:SetStatusBarDesaturated(on)
+  local bar = self:GetStatusBarTexture()
+  if bar then desaturate(bar, on and 1 or 0) end
+end
+function statusbar:SetStatusBarDesaturation(amount)
+  if tonumber(amount) == nil then
+    error(string.format('Usage: %s:SetStatusBarDesaturation(desaturation)', displayName(self)), 0)
+  end
+  local bar = self:GetStatusBarTexture()
+  if bar then desaturate(bar, tonumber(amount)) end
+end
+function statusbar:GetStatusBarDesaturation()
+  local bar = self:GetStatusBarTexture()
+  return bar and bar:GetDesaturation() or 0
+end
+function statusbar:IsStatusBarDesaturated() return self:GetStatusBarDesaturation() > 0 end
+
+-- `GameTooltip:SetItemByID(itemID)` (`item/Tooltip.cpp`): the item's hyperlink tooltip, the record
+-- asked for first when it is not cached (its landing signals GET_ITEM_INFO_RECEIVED); an ID that
+-- truncates to 0 or less shows nothing.
+local tooltip = adding(tables.tooltip)
+function tooltip:SetItemByID(itemID)
+  if type(self) ~= "table" or tonumber(itemID) == nil then
+    error("Usage: GameTooltip:SetItemByID(itemID)", 0)
+  end
+  itemID = tonumber(itemID)
+  itemID = itemID < 0 and math.ceil(itemID) or math.floor(itemID)
+  if itemID <= 0 then return end
+  if C_Item and C_Item.GetItemInventoryTypeByID then C_Item.GetItemInventoryTypeByID(itemID) end
+  return self:SetHyperlink("item:" .. itemID .. ":0:0:0:0:0:0:0")
+end
+-- `GameTooltip:AddTexture(texture)` (`tooltip/AddTexture.cpp`): 1.12's own texture routine
+-- (`0x5303d0`), which nothing in the client calls. It takes the next of the template's
+-- `<name>Texture1..3` and, for the last line N: anchors line N's TOPLEFT to line N-1's BOTTOMLEFT
+-- at the texture's width and the template's gap, the texture's RIGHT to line N's LEFT, and line
+-- N+1, when the tooltip has one, back to line N at minus the width; then sets the file and shows
+-- the texture. Each anchor replaces the line's, so a texture on a line with one, or on the line
+-- under one, is refused, as are the first line and a fourth texture. Answers whether it placed
+-- one. The clear (`tooltipTextureClear`, run by the engine's tooltip clear) hides them and anchors
+-- each textured line and the one under it back at the gap (`tooltip/Clear.cpp`).
+local LINE_GAP = -2
+local tipTextures = setmetatable({}, {__mode = "k"})
+local function tipLine(self, n)
+  local name = self:GetName()
+  return name and _G[name .. "TextLeft" .. n]
+end
+function tooltip:AddTexture(path)
+  if type(path) ~= "string" then error('Usage: GameTooltip:AddTexture("texture")', 0) end
+  local placed = tipTextures[self] or {}
+  tipTextures[self] = placed
+  local count = table.getn(placed)
+  local n = self:NumLines()
+  if n < 2 or count >= 3 then return false end
+  for _, at in ipairs(placed) do
+    if at == n or at + 1 == n then return false end
+  end
+  local name = self:GetName()
+  local tex = name and _G[name .. "Texture" .. (count + 1)]
+  local line, above = tipLine(self, n), tipLine(self, n - 1)
+  if type(tex) ~= "table" or not line or not above then return false end
+  local width = tex:GetWidth()
+  line:SetPoint("TOPLEFT", above, "BOTTOMLEFT", width, LINE_GAP)
+  tex:ClearAllPoints()
+  tex:SetPoint("RIGHT", line, "LEFT")
+  local below = tipLine(self, n + 1)
+  if below then below:SetPoint("TOPLEFT", line, "BOTTOMLEFT", -width, LINE_GAP) end
+  tex:SetTexture(path)
+  tex:Show()
+  table.insert(placed, n)
+  host.tooltip_texture(self, line, tex)
+  return true
+end
+-- The pair after a tooltip's last one, called by the engine's line writer as a line is about to
+-- take that last pair (`tooltip/LinePool.cpp`): named and anchored as the template's, each in the
+-- font object of the text over it, hidden until a line is written.
+tables.tooltipLineGrowth = function(self, name, above, aboveRight, n)
+  local left = self:CreateFontString(name .. "TextLeft" .. n, "ARTWORK")
+  left:SetFontObject(above:GetFontObject())
+  left:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, LINE_GAP)
+  left:Hide()
+  local right = self:CreateFontString(name .. "TextRight" .. n, "ARTWORK")
+  right:SetFontObject(aboveRight:GetFontObject())
+  right:SetPoint("RIGHT", left, "LEFT", 40, 0)
+  right:Hide()
+  self:AddFontStrings(left, right)
+end
+tables.tooltipTextureClear = function(self)
+  local placed = tipTextures[self]
+  if not placed or table.getn(placed) == 0 then return end
+  tipTextures[self] = nil
+  local name = self:GetName()
+  for i, n in ipairs(placed) do
+    local tex = name and _G[name .. "Texture" .. i]
+    if type(tex) == "table" then tex:Hide() end
+    local line, above, below = tipLine(self, n), tipLine(self, n - 1), tipLine(self, n + 1)
+    if line and above then line:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, LINE_GAP) end
+    if line and below then below:SetPoint("TOPLEFT", line, "BOTTOMLEFT", 0, LINE_GAP) end
+  end
+end
+-- `GameTooltip:SetInventoryItemByID(itemID)`: the worn instance of the item (its enchant and
+-- suffix), the lowest of slots 1-19 that holds it, through `SetInventoryItem("player", slot)`;
+-- nothing when it is not worn.
+function tooltip:SetInventoryItemByID(itemID)
+  if type(self) ~= "table" or tonumber(itemID) == nil then
+    error("Usage: GameTooltip:SetInventoryItemByID(itemID)", 0)
+  end
+  itemID = tonumber(itemID)
+  itemID = itemID < 0 and math.ceil(itemID) or math.floor(itemID)
+  if itemID <= 0 then return end
+  for slot = 1, 19 do
+    local link = GetInventoryItemLink("player", slot)
+    local _, _, id = link and string.find(link, "item:(%d+)")
+    if tonumber(id) == itemID then return self:SetInventoryItem("player", slot) end
+  end
+end
+-- `GameTooltip:SetItemByGUID(itemGUID)`: the item object's own link (enchant and suffix) as a
+-- hyperlink tooltip; nothing for a GUID that names no item.
+-- Deviation: the GUID resolves as `C_Item`'s locations do, among the worn items and the bags (the
+-- bank's while the banker is open); the DLL finds any item object the client has loaded.
+function tooltip:SetItemByGUID(itemGUID)
+  if type(self) ~= "table" or type(itemGUID) ~= "string" then
+    error("Usage: GameTooltip:SetItemByGUID(itemGUID)", 0)
+  end
+  local ok, link = pcall(C_Item.GetItemLink, itemGUID)
+  local _, _, payload = ok and link and string.find(link, "|H(item:[^|]+)|h")
+  if not payload then return end
+  return self:SetHyperlink(payload)
+end
+
+-- Textures.
+-- `SetDesaturation(amount)` (`texture/Desaturation.cpp`): a number (not a numeric string);
+-- `GetDesaturation()` answers the level in 255ths, 1 for the engine's own flag, 0 with none. The
+-- engine's `SetDesaturated` sets the flag alone, so it drops a kept level. `IsDesaturated()`
+-- answers true or false, for any amount above 0, where the engine's answers 1 or nil.
+function texture:SetDesaturation(amount)
+  if type(amount) ~= 'number' then error('Usage: self:SetDesaturation(desaturation)', 0) end
+  desaturate(self, amount)
+end
+function texture:GetDesaturation()
+  if not self:IsDesaturated() then return 0 end
+  return (flags(self).desaturation or 255) / 255
+end
+do
+  local native = tables.texture.SetDesaturated
+  if native then
+    rawset(tables.texture, 'SetDesaturated', function(self, ...)
+      flags(self).desaturation = nil
+      return native(self, unpack(arg, 1, arg.n))
+    end)
+  end
+  local isDesaturated = tables.texture.IsDesaturated
+  if isDesaturated then
+    rawset(tables.texture, 'IsDesaturated', function(self) return isDesaturated(self) and true or false end)
+  end
+end
+-- Tiling repeats the image at its own size, one image pixel to one unit of the texture's size:
+-- its file loads repeating, and the tiled axis's coordinates are the repeat count, taken when the
+-- axis starts to tile and once a frame as the size changes (`pfui_host::tiling`).
+local tiled = setmetatable({}, {__mode = "k"})
+local function span(low, high, size)
+  if low and high then return high - low end
+  return size
+end
+-- `tileEngine.atlasRepeat(texture)` is `engine.lua`'s, which keeps the atlases.
+local function countTiles(self)
+  local w = span(self:GetLeft(), self:GetRight(), self:GetWidth())
+  local h = span(self:GetBottom(), self:GetTop(), self:GetHeight())
+  if w and h then tileEngine.count(self, w, h, tileEngine.atlasRepeat(self)) end
+end
+local function setTile(self, axis, tiling)
+  local own = flags(self)
+  own[axis] = tiling and true or false
+  local across, down = own.horizTile or false, own.vertTile or false
+  tileEngine.tile(self, across, down, tileEngine.atlasRepeat(self))
+  if across or down then tiled[self] = true; countTiles(self) else tiled[self] = nil end
+end
+-- `SetHorizTile([tiling])` / `SetVertTile([tiling])` (`texture/Tile.cpp`): the flag read loosely,
+-- no argument clearing it.
+function texture:SetHorizTile(...) setTile(self, "horizTile", looseFlag(arg.n, arg[1], false)) end
+texture.GetHorizTile = boolGetter("horizTile")
+function texture:SetVertTile(...) setTile(self, "vertTile", looseFlag(arg.n, arg[1], false)) end
+texture.GetVertTile = boolGetter("vertTile")
+-- Retail's pixel-snapping switches (ClassicAPI `texture/Snapping.cpp`): 1.12 draws every texture
+-- where its rect falls, so what they turn off is already off. Accepted and ignored, no getter.
+function texture:SetSnapToPixelGrid() end
+function texture:SetTexelSnappingBias() end
+local function tilePass()
+  for tex in pairs(tiled) do
+    if tex:IsVisible() then countTiles(tex) end
+  end
+end
+-- The argument error a method raises (`luaL_argerror` on a method call counts from the first
+-- argument after self).
+local function argFail(slot, method, usage)
+  error('bad argument #' .. (slot - 1) .. ' to `' .. method .. "' (" .. usage .. ')', 0)
+end
+local function trunc(n) if n < 0 then return math.ceil(n) end return math.floor(n) end
+
+-- Corner transforms (`texture/Transform.cpp`): `SetRotation(radians [, cx, cy])` turns a
+-- texture's drawn corners counter-clockwise about a pivot across and up its rect (the pivot set
+-- before, from the centre, unless both are given); `SetVertexOffset(vertexIndex, x, y)` then
+-- moves one corner in the texture's own units, +y up. A font string turns its glyphs, its
+-- measure and anchors upright. A rotation, offsets and pivot that move nothing are dropped.
+local VERTEX_SLOTS = { [1] = 1, [2] = 0, [3] = 3, [4] = 2 }
+local function rotate(self, usage, angle, cx, cy)
+  angle = tonumber(angle)
+  if not angle then error(usage, 0) end
+  cx, cy = tonumber(cx), tonumber(cy)
+  if cx and cy then shapeEngine.setRotation(self, angle, cx, cy)
+  else shapeEngine.setRotation(self, angle) end
+end
+function texture:SetRotation(angle, cx, cy)
+  rotate(self, 'Usage: texture:SetRotation(angle [, cx, cy])', angle, cx, cy)
+end
+function fontstring:SetRotation(angle, cx, cy)
+  rotate(self, 'Usage: fontstring:SetRotation(angle [, cx, cy])', angle, cx, cy)
+end
+function texture:GetRotation() return shapeEngine.rotation(self) end
+fontstring.GetRotation = texture.GetRotation
+local function vertexSlot(index)
+  index = tonumber(index)
+  return index and VERTEX_SLOTS[trunc(index)]
+end
+function texture:SetVertexOffset(index, x, y)
+  local slot = vertexSlot(index)
+  if not slot then error('Usage: texture:SetVertexOffset(vertexIndex, offsetX, offsetY)', 0) end
+  shapeEngine.setVertexOffset(self, slot, tonumber(x) or 0, tonumber(y) or 0)
+end
+function texture:GetVertexOffset(index)
+  local slot = vertexSlot(index)
+  if not slot then error('Usage: texture:GetVertexOffset(vertexIndex)', 0) end
+  return shapeEngine.vertexOffset(self, slot)
+end
+function texture:GetCorners() return shapeEngine.corners(self) end
+function fontstring:GetGlyphVerts() return shapeEngine.glyphBox(self) end
+
+-- Nine-slice (`texture/Slice.cpp`): `SetTextureSliceMargins(left, top, right, bottom)` in image
+-- pixels from the coordinates' edges, each a number from 0 to 2^32 - 1, truncated, and
+-- `SetTextureSliceMode(mode)`, the number cast to a byte, at most 1 (Tiled). Either makes the
+-- texture's slice block, which the getters read (nothing without one) and `ClearTextureSlice`
+-- frees. An axis drawn no larger than its image is not cut; margins of 0 draw it whole.
+local MARGINS_USAGE = 'Usage: self:SetTextureSliceMargins(left, top, right, bottom)'
+local MODE_USAGE = 'Usage: self:SetTextureSliceMode(sliceMode)'
+function texture:SetTextureSliceMargins(...)
+  local margins = {}
+  for i = 1, 4 do
+    local v = tonumber(arg[i]) or -1
+    if not (v >= 0 and v <= 4294967295) then argFail(1 + i, 'SetTextureSliceMargins', MARGINS_USAGE) end
+    margins[i] = math.floor(v)
+  end
+  shapeEngine.setSlice(self, margins[1], margins[2], margins[3], margins[4])
+end
+function texture:GetTextureSliceMargins()
+  local l, t, r, b = shapeEngine.slice(self)
+  if l then return l, t, r, b end
+end
+function texture:SetTextureSliceMode(value)
+  local v = tonumber(value)
+  if not v then argFail(2, 'SetTextureSliceMode', MODE_USAGE) end
+  local whole = (v > -2147483649 and v < 2147483648) and trunc(v) or -2147483648
+  local mode = math.mod(whole, 256)
+  if mode < 0 then mode = mode + 256 end
+  if mode > 1 then argFail(2, 'SetTextureSliceMode', MODE_USAGE) end
+  shapeEngine.setSliceMode(self, mode)
+end
+function texture:GetTextureSliceMode()
+  local _, _, _, _, mode = shapeEngine.slice(self)
+  if mode then return mode end
+end
+function texture:ClearTextureSlice() shapeEngine.clearSlice(self) end
+
+-- `SetSpriteSheetCell(cell, numRows, numColumns [, cellWidth, cellHeight])`
+-- (`texture/SpriteSheet.cpp`): the coordinates of one cell of an even grid, counted from 1 left
+-- to right, then down; a cell outside the grid or an empty grid changes nothing. The cell size
+-- arguments are ignored.
+function texture:SetSpriteSheetCell(cell, rows, columns)
+  cell, rows, columns = tonumber(cell), tonumber(rows), tonumber(columns)
+  if not (cell and rows and columns) then
+    error('Usage: texture:SetSpriteSheetCell(cell, numRows, numColumns)', 0)
+  end
+  cell, rows, columns = trunc(cell), trunc(rows), trunc(columns)
+  if rows <= 0 or columns <= 0 or cell < 1 or cell > rows * columns then return end
+  local index = cell - 1
+  local width, height = 1 / columns, 1 / rows
+  local left = math.mod(index, columns) * width
+  local top = math.floor(index / columns) * height
+  self:SetTexCoord(left, left + width, top, top + height)
+end
+
+-- `IsDesaturateSupported()` (`texture/Desaturation.cpp`): 1, the renderer greys any texture.
+function IsDesaturateSupported() return 1 end
+
+-- `SetPoint("point")`: the parent's same point, no offset.
+for _, methods in ipairs({tables.frame, tables.texture, tables.fontstring}) do
+  local setPoint = methods.SetPoint
+  methods.SetPoint = function(self, ...)
+    if select("#", ...) == 1 and type((...)) == "string" then
+      local point = ...
+      return setPoint(self, point, self:GetParent(), point, 0, 0)
+    end
+    return setPoint(self, ...)
+  end
+end
+
+-- OnEnable and OnDisable (`editbox/Enable.cpp`, `slider/Enable.cpp`): an edit box and a slider run
+-- one on every call. A button's are the engine's (`button_enabled`).
+local runScript = host.run_script
+for _, methods in ipairs({tables.editbox, tables.slider}) do
+  local enable, disable = methods.Enable, methods.Disable
+  methods.Enable = function(self)
+    enable(self)
+    runScript(self, "OnEnable")
+  end
+  methods.Disable = function(self)
+    disable(self)
+    runScript(self, "OnDisable")
+  end
+end
+
+-- ClassicAPI's DressUpModel methods (model/DressUp.cpp) over the dressing room: what the pane
+-- wears in an inventory slot (the item ID as the appearance), auto-dress, sheathing, the
+-- TryOn result and the quiet try-on of an ItemTransmogInfo, and the OnDressModel script.
+-- A pane wears its unit's visible items when it is dressed (the helm and cloak only while shown),
+-- then each item tried on in its slot; Undress and UndressSlot take them off.
+-- An item tried on before its record is cached takes its slot when the record lands
+-- (GET_ITEM_INFO_RECEIVED), with its own OnDressModel, as the engine's try-on callback does.
+-- GetItemTransmogInfo reads what the shown pane wears from the dressing room, the engine's lane
+-- choice included; the slots kept here from the verbs stand in with no room to ask.
+-- OnDressModel runs once per slot step, after the verb: a build with auto-dress two per armor
+-- slot it fills and one per hand, Undress the 12 component slots and each hand that held an
+-- item, UndressSlot one, an armor try-on two, a held one each detach (the room's lanes before
+-- and after the call) and its install, a sheathing change both hands and each held item again.
+-- Deviation: a try-on whose record lands later runs OnDressModel once, not once per step; the
+-- room lands it in the host, after which the lanes it changed are no longer known.
+-- Deviation: TryOn's hand and enchant arguments are not applied: the room picks the lane by the
+-- worker's own rule (0x5048e8) and draws no enchant glow on a try-on; a recipe is not swapped
+-- for the item it makes; an item that names nothing shows ERR_NOT_EQUIPPABLE in UIErrorsFrame
+-- directly, with no UI_ERROR_MESSAGE.
+do
+  local dressup = adding(tables.dressupmodel)
+  local worn = setmetatable({}, {__mode = "k"})
+  local paneUnit = setmetatable({}, {__mode = "k"})
+  local pending = setmetatable({}, {__mode = "k"})
+  local manual = setmetatable({}, {__mode = "k"})
+  local sheath = setmetatable({}, {__mode = "k"})
+  local VISIBLE = { 1, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19 }
+  local ARMOR = { [1] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true, [8] = true,
+    [9] = true, [10] = true, [15] = true, [19] = true }
+  local COMPONENT_SLOTS = 12
+  local SLOT_OF = {
+    INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4, INVTYPE_CHEST = 5,
+    INVTYPE_ROBE = 5, INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8, INVTYPE_WRIST = 9,
+    INVTYPE_HAND = 10, INVTYPE_FINGER = 11, INVTYPE_TRINKET = 13, INVTYPE_CLOAK = 15,
+    INVTYPE_WEAPON = 16, INVTYPE_2HWEAPON = 16, INVTYPE_WEAPONMAINHAND = 16, INVTYPE_SHIELD = 17,
+    INVTYPE_WEAPONOFFHAND = 17, INVTYPE_HOLDABLE = 17, INVTYPE_RANGED = 18, INVTYPE_RANGEDRIGHT = 18,
+    INVTYPE_THROWN = 18, INVTYPE_RELIC = 18, INVTYPE_TABARD = 19,
+  }
+  -- Outfit::ArmOf: the armor arm (a component slot), the held arm, else nothing to show.
+  local HELD = { INVTYPE_WEAPON = true, INVTYPE_2HWEAPON = true, INVTYPE_WEAPONMAINHAND = true,
+    INVTYPE_SHIELD = true, INVTYPE_WEAPONOFFHAND = true, INVTYPE_HOLDABLE = true,
+    INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true, INVTYPE_THROWN = true }
+  local SUCCESS, NOT_EQUIPPABLE, DATA_PENDING = 0, 2, 3
+
+  local function dressFromUnit(self)
+    pending[self] = nil
+    local slots, unit = {}, paneUnit[self] or "player"
+    for _, slot in ipairs(VISIBLE) do
+      local id = GetInventoryItemID and GetInventoryItemID(unit, slot)
+      if (slot == 1 and ShowingHelm and not ShowingHelm()) or (slot == 15 and ShowingCloak and not ShowingCloak()) then
+        id = nil
+      end
+      slots[slot] = id
+    end
+    worn[self] = slots
+  end
+  local function itemOf(item)
+    if type(item) == "number" then return math.floor(item) end
+    if type(item) ~= "string" then return nil end
+    local _, _, id = string.find(item, "item:(%d+)")
+    if id then return tonumber(id) end
+    if tonumber(item) then return math.floor(tonumber(item)) end
+    local _, link = GetItemInfo(item)
+    if link then
+      _, _, id = string.find(link, "item:(%d+)")
+      return tonumber(id)
+    end
+  end
+  local function slotsOf(self)
+    if not worn[self] then dressFromUnit(self) end
+    return worn[self]
+  end
+  -- What the pane wears by slot: the room's answer, else the slots kept here.
+  local function wearing(self)
+    local room = host.dressup_worn()
+    if room then return room end
+    local out, slots = {}, slotsOf(self)
+    for slot = 1, 19 do out[slot] = slots[slot] or 0 end
+    return out
+  end
+  local function steps(self, n)
+    for _ = 1, n do runScript(self, "OnDressModel") end
+  end
+  -- A build's steps with auto-dress: two per armor slot it fills, one per hand.
+  local function buildSteps(self)
+    local has = host.pane_model(self)
+    if not has then return 0 end
+    local n, now = 0, wearing(self)
+    for slot = 1, 19 do
+      if (now[slot] or 0) ~= 0 then
+        if ARMOR[slot] then n = n + 2 elseif slot == 16 or slot == 17 then n = n + 1 end
+      end
+    end
+    return n
+  end
+  -- TryOn's result (the worker's gates, TryOnResult): an uncached record is pending, an armor
+  -- piece needs a character model, a held one any model.
+  local function result(self, id)
+    local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+    if not name then return DATA_PENDING end
+    local has, _, armor = host.pane_model(self)
+    if not has then return NOT_EQUIPPABLE end
+    local slot = SLOT_OF[equipLoc or ""]
+    if HELD[equipLoc or ""] then return SUCCESS end
+    if slot and ARMOR[slot] then return armor and SUCCESS or NOT_EQUIPPABLE end
+    return NOT_EQUIPPABLE
+  end
+  -- Puts item `id` in its slot; false while its record is not cached.
+  local function wear(self, id)
+    local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+    if not name then return false end
+    local slot = SLOT_OF[equipLoc or ""]
+    if not slot then return true end
+    local slots = slotsOf(self)
+    slots[slot] = id
+    if equipLoc == "INVTYPE_2HWEAPON" then slots[17] = nil end
+    return true
+  end
+
+  local nativeDress, nativeUndress = tables.dressupmodel.Dress, tables.dressupmodel.Undress
+  local nativeUndressSlot, nativeTryOn = tables.dressupmodel.UndressSlot, tables.dressupmodel.TryOn
+  for _, name in ipairs({ "SetUnit", "RefreshUnit" }) do
+    -- PlayerModel's own verbs, which a DressUpModel reaches by the chain.
+    local native = tables.dressupmodel[name] or (tables.playermodel or {})[name]
+    if native then
+      rawset(tables.dressupmodel, name, function(self, unit, a2, a3)
+        if name == "SetUnit" and type(unit) == "string" then paneUnit[self] = unit end
+        local r1 = native(self, unit, a2, a3)
+        if manual[self] then
+          -- Auto-dress off: the build is undressed at once, with no slot steps.
+          if nativeUndress then nativeUndress(self) end
+          worn[self], pending[self] = {}, nil
+          return r1
+        end
+        dressFromUnit(self)
+        steps(self, buildSteps(self))
+        return r1
+      end)
+    end
+  end
+  if nativeDress then
+    rawset(tables.dressupmodel, "Dress", function(self)
+      local r1 = nativeDress(self)
+      dressFromUnit(self)
+      steps(self, buildSteps(self))
+      return r1
+    end)
+  end
+  if nativeUndress then
+    rawset(tables.dressupmodel, "Undress", function(self)
+      local has = host.pane_model(self)
+      local before = wearing(self)
+      local r1 = nativeUndress(self)
+      worn[self], pending[self] = {}, nil
+      if has then
+        local n = COMPONENT_SLOTS
+        if (before[16] or 0) ~= 0 then n = n + 1 end
+        if (before[17] or 0) ~= 0 then n = n + 1 end
+        steps(self, n)
+      end
+      return r1
+    end)
+  end
+  if nativeUndressSlot then
+    rawset(tables.dressupmodel, "UndressSlot", function(self, slot)
+      local has, _, armor = host.pane_model(self)
+      local r1 = nativeUndressSlot(self, slot)
+      slot = tonumber(slot) and math.floor(tonumber(slot))
+      if slot ~= slot then slot = nil end
+      if slot then slotsOf(self)[slot] = nil end
+      if has and armor and (slot == 16 or slot == 17 or ARMOR[slot]) then steps(self, 1) end
+      return r1
+    end)
+  end
+  -- The worker on item `id`, then its steps; the result is read before any OnDressModel runs.
+  local function tryOn(self, id, quiet)
+    local name, _, _, _, _, _, _, equipLoc = GetItemInfo(id)
+    if quiet and name and not SLOT_OF[equipLoc or ""] then
+      return NOT_EQUIPPABLE -- a quiet try-on skips the worker's ERR_NOT_EQUIPPABLE
+    end
+    local before = wearing(self)
+    nativeTryOn(self, id)
+    local res = result(self, id)
+    if not wear(self, id) then
+      pending[self] = pending[self] or {}
+      table.insert(pending[self], id)
+    end
+    local n = 0
+    if res == SUCCESS and HELD[equipLoc or ""] then
+      local now = wearing(self)
+      n = 1
+      for _, lane in ipairs({ 16, 17 }) do
+        if (before[lane] or 0) ~= 0 and (now[lane] or 0) ~= before[lane] then n = n + 1 end
+      end
+    elseif res == SUCCESS then
+      n = 2
+    end
+    steps(self, n)
+    return res
+  end
+  if nativeTryOn then
+    rawset(tables.dressupmodel, "TryOn", function(self, item)
+      local id = itemOf(item)
+      if not id or id <= 0 then
+        nativeTryOn(self, 0)
+        if UIErrorsFrame and ERR_NOT_EQUIPPABLE then UIErrorsFrame:AddMessage(ERR_NOT_EQUIPPABLE, 1.0, 0.1, 0.1, 1.0) end
+        return NOT_EQUIPPABLE
+      end
+      return tryOn(self, id, false)
+    end)
+  end
+  local landing = CreateFrame("Frame")
+  landing:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+  landing:SetScript("OnEvent", function()
+    local id = tonumber(arg1)
+    for pane, waiting in pairs(pending) do
+      for i = table.getn(waiting), 1, -1 do
+        if waiting[i] == id and wear(pane, id) then
+          table.remove(waiting, i)
+          steps(pane, 1)
+        end
+      end
+    end
+  end)
+
+  local function info(id, enchant)
+    id = id or Constants.Transmog.NoTransmogID
+    if ItemTransmogInfoMixin and CreateAndInitFromMixin then
+      return CreateAndInitFromMixin(ItemTransmogInfoMixin, id, 0, enchant or 0)
+    end
+    return { appearanceID = id, secondaryAppearanceID = 0, illusionID = enchant or 0 }
+  end
+  local function wornIn(self, slot)
+    local id = wearing(self)[slot]
+    if id == 0 then id = nil end
+    return id
+  end
+  -- Nothing while the pane has no model, and for a slot outside 1 to 19.
+  function dressup:GetItemTransmogInfo(slot)
+    slot = tonumber(slot)
+    if not slot then error("Usage: " .. displayName(self) .. ":GetItemTransmogInfo(inventorySlot)", 0) end
+    slot = trunc(slot)
+    if not host.pane_model(self) or slot < 1 or slot > 19 then return end
+    return info(wornIn(self, slot))
+  end
+  function dressup:GetItemTransmogInfoList()
+    local list = {}
+    for slot = 1, 19 do list[slot] = info(wornIn(self, slot)) end
+    return list
+  end
+  function dressup:SetItemTransmogInfo(transmog)
+    if type(transmog) ~= "table" then
+      error("Usage: local result = self:SetItemTransmogInfo(itemTransmogInfo [, inventorySlot, ignoreChildItems])", 0)
+    end
+    local id = tonumber(transmog.appearanceID) or 0
+    if id <= 0 then return NOT_EQUIPPABLE end
+    return tryOn(self, math.floor(id), true)
+  end
+  function dressup:SetAutoDress(enabled)
+    manual[self] = not enabled or nil
+  end
+  function dressup:GetAutoDress()
+    return not manual[self]
+  end
+  -- SetSheathed: on a change, both hands are cleared and each held item hung again.
+  function dressup:SetSheathed(sheathed, hide)
+    sheathed, hide = sheathed and true or false, hide and true or false
+    local old = sheath[self] or {}
+    local has = host.pane_model(self)
+    local n = 0
+    if has and (sheathed ~= (old.sheathed or false) or hide ~= (old.hide or false)) then
+      local now = wearing(self)
+      n = 2
+      if (now[16] or 0) ~= 0 then n = n + 1 end
+      if (now[17] or 0) ~= 0 then n = n + 1 end
+    end
+    sheath[self] = { sheathed = sheathed, hide = hide }
+    host.dressup_sheathe(sheathed, hide)
+    steps(self, n)
+  end
+  function dressup:GetSheathed()
+    return (sheath[self] or {}).sheathed or false
+  end
+end
+
+-- A ScrollingMessageFrame's scroll offset (`scrollingmessageframe/Scroll.cpp`): lines away from
+-- the newest message, 0 to one less than the messages it holds. `GetScrollOffset` is the engine's
+-- GetCurrentScroll; `SetScrollOffset` moves there with the engine's own ScrollToOffset, which is
+-- 1.12's `SetScrollFromBottom` (`0x788700`); `ScrollByAmount` steps ScrollUp or ScrollDown, which
+-- stop once the oldest message shows, and an amount that takes no step re-arms the fade in place.
+local smf = tables.scrollingmessageframe
+local function scrollTarget(self, name, value)
+  if tonumber(value) == nil then
+    error(string.format('Usage: %s:%s', displayName(self), name), 0)
+  end
+  value = tonumber(value)
+  local max = self:GetMaxScrollRange()
+  if value >= 0 then
+    if value < max then return math.floor(value) end
+    return max
+  end
+  return 0
+end
+function smf:GetScrollOffset() return self:GetCurrentScroll() end
+function smf:GetMaxScrollRange() return math.max(0, self:GetNumMessages() - 1) end
+function smf:ScrollByAmount(amount)
+  if tonumber(amount) == nil then scrollTarget(self, 'ScrollByAmount(amount)', amount) end
+  local offset = self:GetCurrentScroll()
+  local steps = scrollTarget(self, 'ScrollByAmount(amount)', offset + tonumber(amount)) - offset
+  if steps == 0 then self:SetScrollFromBottom(offset) end
+  while steps > 0 and not self:AtTop() do
+    self:ScrollUp()
+    steps = steps - 1
+  end
+  while steps < 0 and not self:AtBottom() do
+    self:ScrollDown()
+    steps = steps + 1
+  end
+end
+function smf:SetScrollOffset(offset)
+  offset = scrollTarget(self, 'SetScrollOffset(offset)', offset)
+  if offset ~= self:GetCurrentScroll() then self:SetScrollFromBottom(offset) end
+end
+
+-- The protected-frame queries (`frame/Protection.cpp`): 1.12 has no protected frames and no taint,
+-- so each answers what 4.3.4's does for an unprotected frame in untainted code: IsProtected nil,
+-- nil; CanChangeProtectedState and CanChangeAttribute 1; AllowAttributeChanges nothing.
+for _, methods in ipairs(regions) do
+  methods.IsProtected = function(self) return nil, nil end
+  methods.CanChangeProtectedState = function(self) return 1 end
+end
+function frame:CanChangeAttribute() return 1 end
+function frame:AllowAttributeChanges() end
+
+-- `GetFontHeight()` and `SetFontHeight(height)` on font strings and fonts
+-- (`fontstring/FontHeight.cpp`): the height GetFont answers second, and SetFont with the current
+-- file and flags; a non-number is the usage error, a string with no font "Font not set". A font
+-- string's `GetFontHeight([calculated])` answers the height it is drawn at unless `calculated` is
+-- false.
+-- Deviation: `calculated` left out is true and a height of 0 changes nothing, because that is what
+-- the DLL documents; its reader takes an absent `calculated` as false, and its SetFont of height 0
+-- frees a string's font.
+local function fontHeightPair(methods, drawn)
+  if not methods then return end
+  methods = adding(methods)
+  function methods:GetFontHeight(calculated)
+    if drawn and calculated ~= false then return drawn(self) end
+    local _, height = self:GetFont()
+    return height
+  end
+  function methods:SetFontHeight(height)
+    if tonumber(height) == nil then
+      error('Usage: ' .. displayName(self) .. ':SetFontHeight(height)', 0)
+    end
+    local file, _, fontFlags = self:GetFont()
+    if type(file) ~= 'string' then
+      error(displayName(self) .. ':SetFontHeight(): Font not set', 0)
+    end
+    height = tonumber(height)
+    if height ~= 0 then self:SetFont(file, height, fontFlags) end
+  end
+end
+fontHeightPair(tables.fontstring, textEngine.lineHeight)
+fontHeightPair(tables.font)
+
+-- Font strings' alpha gradient (`fontstring/AlphaGradient.cpp`), the engine's own fade.
+-- `SetAlphaGradient(start, length)`: both numbers in int range, truncated, the length at least 1;
+-- answers whether `start` is inside the text. `GetAlphaGradient()`: the stored pair as 16-bit
+-- values, -1 and 0 until one is set; `ClearAlphaGradient()` drops the fade and draws the text
+-- again.
+do
+  local usage = 'Usage: local isWithinText = self:SetAlphaGradient(start, length)'
+  local function int(value)
+    if value == nil then error(usage, 0) end
+    local n = tonumber(value)
+    if not (n and n >= -2147483648 and n <= 2147483647) then
+      error('outside of expected range -2147483648 to 2147483647 - ' .. usage, 0)
+    end
+    return trunc(n)
+  end
+  local native = tables.fontstring.SetAlphaGradient
+  function tables.fontstring:SetAlphaGradient(start, length)
+    start, length = int(start), int(length)
+    if length < 1 then
+      local name = self:GetName()
+      error((name and name .. ':' or '') .. 'SetAlphaGradient(): length must be greater than 0', 0)
+    end
+    return native(self, start, length) == 1
+  end
+end
+function fontstring:GetAlphaGradient() return textEngine.alphaGradient(self) end
+function fontstring:ClearAlphaGradient() textEngine.clearAlphaGradient(self) end
+
+-- `SetIndentedWordWrap([indent])` / `GetIndentedWordWrap()` (`fontstring/IndentedWordWrap.cpp`)
+-- on font strings and on the font of fonts, edit boxes and message frames: the engine's loose
+-- flag, none meaning on; the getter answers 1 or nil. A SimpleHTML keeps one per text type, named
+-- by an optional "h1", "h2", "h3" or "p" first ("p" otherwise); its flag is read from the same
+-- first argument, as the DLL reads both there.
+-- Deviation: kept, not applied: wrapped lines start at the left edge (D7).
+local HTML_TYPES = {h1 = true, h2 = true, h3 = true, p = true}
+local function indentKey(html, kind)
+  if not html then return 'indented' end
+  kind = type(kind) == 'string' and string.lower(kind)
+  return 'indented_' .. (HTML_TYPES[kind] and kind or 'p')
+end
+local function indentedPair(methods, html)
+  if not methods then return end
+  methods = adding(methods)
+  function methods:SetIndentedWordWrap(...)
+    flags(self)[indentKey(html, arg[1])] = looseFlag(arg.n, arg[1], true)
+  end
+  function methods:GetIndentedWordWrap(kind)
+    if flags(self)[indentKey(html, kind)] then return 1 end
+    return nil
+  end
+end
+indentedPair(tables.fontstring)
+indentedPair(tables.font)
+indentedPair(tables.editbox)
+indentedPair(tables.messageframe)
+indentedPair(tables.scrollingmessageframe)
+indentedPair(tables.simplehtml, true)
+
+return tilePass

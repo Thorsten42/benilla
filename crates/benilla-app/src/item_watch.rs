@@ -145,6 +145,10 @@ pub(crate) enum BagEvent {
     BankSlots,
     /// `BAG_OPEN` (`0x4f9434`, `0x4f9469`), `SMSG_OPEN_CONTAINER`'s ([`BagCache::opens`]).
     Open(i64),
+    /// ClassicAPI's `BAG_UPDATE(0)` for a bank main slot whose item changed (its
+    /// `bag/BankUpdate.cpp`), signalled only on a VM the layer is in.
+    #[cfg(feature = "pfui")]
+    BankRaise,
 }
 
 /// One run of an item watcher's callback, readied at its packet: the notice our item's readers act
@@ -684,6 +688,13 @@ where
                     }
                     if (39..=68).contains(&seat) {
                         run.bags.push(BagEvent::BankSlots);
+                    }
+                    // A ClassicAPI client raises the player's `BAG_UPDATE(0)` for a bank main
+                    // slot whose item changed, as later clients do (its `bag/BankUpdate.cpp`);
+                    // 1.12's bag watchers skip seats 39-62.
+                    #[cfg(feature = "pfui")]
+                    if (39..=62).contains(&seat) && was != now {
+                        run.bags.push(BagEvent::BankRaise);
                     }
                     out.push((at, run));
                 }
@@ -1529,11 +1540,25 @@ mod tests {
         );
     }
 
-    /// A run's unlocks and bag events alone, for the goldens below.
+    /// A run's unlocks and bag events alone, for the goldens below: the reference's, so without
+    /// the pfUI layer's bank raise, which has its own assertion.
     fn bag_steps(runs: &[Run]) -> Vec<(Vec<Unlock>, Vec<BagEvent>)> {
         runs.iter()
-            .map(|r| (r.unlocks.clone(), r.bags.clone()))
+            .map(|r| {
+                let bags = r.bags.iter().copied().filter(|e| !layer_event(e)).collect();
+                (r.unlocks.clone(), bags)
+            })
             .collect()
+    }
+
+    fn layer_event(event: &BagEvent) -> bool {
+        #[cfg(feature = "pfui")]
+        return matches!(event, BagEvent::BankRaise);
+        #[cfg(not(feature = "pfui"))]
+        {
+            let _ = event;
+            false
+        }
     }
 
     /// The inventory watcher `0x5ddcf0` runs ahead of the seat watchers at one seat (`0x5dd8a0`
@@ -1560,6 +1585,13 @@ mod tests {
             ]
         );
         assert_eq!(runs[2].notice, None, "the inventory watcher has no notice");
+        // ClassicAPI's bank raise rides the bank seat's run, behind the bank's own event.
+        #[cfg(feature = "pfui")]
+        assert_eq!(
+            runs[1].bags,
+            [BagEvent::BankSlots, BagEvent::BankRaise],
+            "a changed bank main slot"
+        );
         // Emptied: no unlock, the events still.
         let runs = w.runs(ME, &[seat(23, 0), seat(40, 0)].concat());
         assert_eq!(

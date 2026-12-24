@@ -126,6 +126,9 @@ pub(super) fn base_hide(lua: &Lua, h: FrameHandle) {
         super::object::cancel_on_hide(&mut model, h);
         leave_mouse_index(&mut model, h)
     };
+    // ClassicAPI's press and hover are lists, which the frame leaves too.
+    #[cfg(feature = "pfui")]
+    let left = super::pfui_host::motion_focus::removed(lua, h, left);
     if let Some(script) = left {
         super::mouseover::leave(lua, h, script);
     }
@@ -201,6 +204,8 @@ pub(super) fn set_mouse_enabled(lua: &Lua, h: FrameHandle, enabled: bool) {
         }
         leave_mouse_index(&mut model, h)
     };
+    #[cfg(feature = "pfui")]
+    let left = super::pfui_host::motion_focus::removed(lua, h, left);
     if let Some(script) = left {
         super::mouseover::leave(lua, h, script);
     }
@@ -220,7 +225,7 @@ fn leave_mouse_index(model: &mut Model, h: FrameHandle) -> Option<Option<u32>> {
 /// capture alone, so the press this frame took reaches no one: no `OnMouseUp`, no click, and no
 /// world click, since the world hook `0x492b50` sends a release to the world only in freelook.
 /// The button stays held until its release, which then finds nothing.
-fn drop_capture(model: &mut Model, h: FrameHandle) {
+pub(super) fn drop_capture(model: &mut Model, h: FrameHandle) {
     if model.mouse_capture == Some(h) {
         model.mouse_capture = None;
     }
@@ -261,6 +266,9 @@ fn leave_if_hovered(model: &mut Model, h: FrameHandle) -> Option<Option<u32>> {
 /// in its load window (`0x76b260`/`0x76b290`), and the EditBox's overrides then take or drop the
 /// focus (`0x77a750`/`0x77a780`, base first).
 fn notify(lua: &Lua, h: FrameHandle, visible: bool) {
+    // ClassicAPI's region scripts and input: the frame's shown regions start or stop drawing.
+    #[cfg(feature = "pfui")]
+    super::pfui_host::region_input::frame_visibility(lua, h, visible);
     let id = {
         let mut model = model_mut(lua);
         match model.arena.frame(h) {
@@ -303,6 +311,12 @@ pub(crate) fn set_load_window(lua: &Lua, wrapper: &Table, open: bool) {
         let roots = model.load_end_roots(h);
         (owed && model.resolve_fires(&roots)).then_some(roots)
     };
+    // pfUI carry: ClassicAPI's `xml/PostLoad.cpp` ends the deferral through the layout queue,
+    // as the later clients do, so a frame that loads visible gets its `OnSizeChanged` at the
+    // next resolve, after its children's and its own `OnLoad`; a getter still resolves it at
+    // the read.
+    #[cfg(feature = "pfui")]
+    let roots = roots.filter(|_| !crate::script::pfui_host::xml::active(lua));
     if let Some(roots) = roots {
         resolve_and_fire(lua, roots);
     }

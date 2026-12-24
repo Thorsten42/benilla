@@ -126,6 +126,26 @@ impl LiveQuery for StableQuery {
     type Answer = StableView;
 }
 
+/// `IsAtStableMaster`'s question: the stable master's cell (`[0xb72240]`) is set now, from its
+/// list to its close.
+pub struct StableMasterQuery;
+
+impl LiveQuery for StableMasterQuery {
+    type Answer = bool;
+}
+
+/// The stable window is open now: the host's cell, else whether the VM holds a list.
+#[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+pub(crate) fn is_open(lua: &Lua) -> bool {
+    ask(lua, &StableMasterQuery).unwrap_or_else(|| {
+        lua.app_data_ref::<Model>()
+            .expect("model app_data")
+            .stable
+            .state
+            .is_some()
+    })
+}
+
 /// The stable now: the host's, else the VM's copy, the last signalled list's.
 fn view(lua: &Lua, model: &Model) -> StableView {
     let query = StableQuery {

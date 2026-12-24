@@ -98,6 +98,10 @@ pub(super) fn emit(
         alpha_gradient: style.alpha_gradient,
         non_space_wrap: style.non_space_wrap,
         max_lines: style.max_lines,
+        // The string's effective scale, ClassicAPI's extra icon factor ([`FontSpec::layout_scale`]):
+        // the frame's, as the measure takes it (`measure_request`), never the window's seam, or
+        // an icon draws wider than the box measured for it and the text is cut behind "...".
+        layout_scale: host.font_scale,
     };
     // A single-line editbox's region holds its window (`0x77d858`), drawn from the line origin,
     // unwrapped and cut at the box edge, focused or not; the focused box's selection goes behind
@@ -174,8 +178,17 @@ pub(super) fn emit(
                 rotation: 0.0,
                 mask: None,
                 corners: None,
+                #[cfg(feature = "pfui")]
+                masks: None,
             });
         }
+    }
+    // The focused EditBox shows inline-texture markup raw, as an unfocused one does.
+    #[cfg(feature = "pfui")]
+    let raw = ebox.map(|_| benilla_ui::script::pfui_host::inline_texture::raw(draw_text));
+    #[cfg(feature = "pfui")]
+    if let Some(raw) = raw.as_deref() {
+        draw_text = raw;
     }
     // A region FontString whose wrapped text needs more lines than its rect holds draws
     // `prefix + "..."` (`CSimpleFontString` `0x771ec0`); an editbox never truncates and a message
@@ -234,6 +247,12 @@ pub(super) fn emit(
             shadow_spec,
             seat,
         );
+        // An inline texture casts no shadow.
+        #[cfg(feature = "pfui")]
+        {
+            let e = atlas.lock();
+            sq.retain(|q| !e.inline.owns(q));
+        }
         for q in &mut sq {
             // Markup tints ride the fill only; the alpha is [`shadow_alpha`].
             q.color = [
@@ -370,6 +389,8 @@ pub(super) fn emit(
                 rotation: 0.0,
                 mask: None,
                 corners: None,
+                #[cfg(feature = "pfui")]
+                masks: None,
             });
         }
     }

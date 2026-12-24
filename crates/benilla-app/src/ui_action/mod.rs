@@ -56,7 +56,8 @@ pub(crate) use spell_slots::SpellSlots;
 mod weapon_icon;
 
 pub(crate) use cast_fail::report_reaches_pop;
-#[cfg(test)]
+// The pfUI extension's combat log names a failed cast by its text too.
+#[cfg(any(test, feature = "pfui"))]
 pub(crate) use cast_fail::CAST_FAIL_KEYS;
 #[cfg(test)]
 pub(crate) use errors::fire_ui_error_lane;
@@ -64,6 +65,8 @@ pub(crate) use errors::{
     attack_actor_refusal, keyed_line, keyed_line_s, reagent_totem_refusal, show_messages, show_now,
     ui_error_text, CastFail, Caster, FillArg, MessageSink, Shown, UiError, UiErrorKeys,
 };
+#[cfg(feature = "pfui")]
+pub(crate) use weapon_icon::auto_attack_icon;
 pub(crate) use weapon_icon::{melee_auto_attack_icon, ranged_weapon_icon, substitutes_weapon_icon};
 
 /// `Attack`, the auto-attack pseudo-spell: it toggles melee rather than casting. The use path

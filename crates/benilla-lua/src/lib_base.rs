@@ -3,7 +3,7 @@
 
 use crate::api::{c_int, R};
 use crate::heap::FuncObj;
-use crate::value::{Value, V};
+use crate::value::{StrRef, Value, V};
 use crate::vm::Vm;
 
 /// The client's base array (`0x811e28`), its 36 functions set as globals in the array's order
@@ -105,6 +105,9 @@ fn setmetatable(vm: &mut Vm, nargs: usize) -> R<usize> {
         V::Table(m) if nargs >= 2 => Some(m),
         _ => return Err(vm.arg_error(2, "nil or table expected")),
     };
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_METATABLE));
+    }
     if !vm.metafield(Value::Table(t), b"__metatable").is_nil() {
         return Err(vm.error_at(1, "cannot change a protected metatable"));
     }
@@ -147,6 +150,15 @@ fn env_of(vm: &Vm, f: Value) -> crate::value::TableRef {
 
 /// 5.0's `aux_getfenv` (`0x702ba0`): the environment's raw `__fenv` field, nil when it has none.
 fn protected_env(vm: &mut Vm, env: crate::value::TableRef) -> Value {
+    // pfUI carry (pfUI's 5.1 dialect): 5.1 reads the stand-in off the environment's metatable,
+    // a raw `__environment` (`luaL_getmetafield`), and nothing off the environment itself.
+    if vm.heap.pfui_lua51() {
+        let Some(meta) = vm.heap.table(env).meta else {
+            return Value::Nil;
+        };
+        let k = vm.str(b"__environment");
+        return vm.heap.table(meta).get(k);
+    }
     let k = vm.str(b"__fenv");
     vm.heap.table(env).get(k)
 }
@@ -170,8 +182,12 @@ fn getfenv(vm: &mut Vm, nargs: usize) -> R<usize> {
 fn setfenv(vm: &mut Vm, nargs: usize) -> R<usize> {
     let t = vm.check_table(nargs, 2)?;
     let f = getfunc(vm, nargs)?;
+    // pfUI carry (pfUI's 5.1 dialect): 5.1's `luaB_setfenv` has no protection check (the
+    // stand-in only hides the environment from `getfenv`), names an "object" in its refusal and
+    // answers the function it changed, so `setfenv(loadstring(src), env)` is a value.
+    let lua51 = vm.heap.pfui_lua51();
     let env = env_of(vm, f);
-    if !protected_env(vm, env).is_nil() {
+    if !lua51 && !protected_env(vm, env).is_nil() {
         return Err(vm.error_at(1, "`setfenv' cannot change a protected environment"));
     }
     let first = vm.arg(nargs, 0);
@@ -182,10 +198,18 @@ fn setfenv(vm: &mut Vm, nargs: usize) -> R<usize> {
     match f.unpack() {
         V::Func(fr) => {
             if !vm.set_function_env(fr, t) {
-                return Err(vm.error_at(1, "`setfenv' cannot change environment of given function"));
+                let text = if lua51 {
+                    "'setfenv' cannot change environment of given object"
+                } else {
+                    "`setfenv' cannot change environment of given function"
+                };
+                return Err(vm.error_at(1, text));
             }
         }
         _ => unreachable!("getfunc answers a function"),
+    }
+    if lua51 {
+        return Ok(vm.ret1(f));
     }
     Ok(0)
 }
@@ -306,6 +330,7 @@ fn address(v: Value) -> u32 {
         V::Table(r) => (1u32, r.0),
         V::Func(r) => (2, r.0),
         V::User(r) => (3, r.0),
+        V::Thread(r) => (4, r.0),
         V::Light(p) => return p as u32,
         _ => (0, 0),
     };
@@ -368,19 +393,65 @@ fn checkint(vm: &Vm, v: Value) -> i32 {
 /// `luaL_getn` (`0x6f5050`): `t.n` if `checkint` takes it, else the size `setn` remembered, else
 /// a count to the first nil.
 pub fn getn(vm: &mut Vm, t: crate::value::TableRef) -> usize {
-    let n = checkint(vm, vm.heap.table(t).get(Value::Str(vm.names.n)));
-    if n >= 0 {
-        return n as usize;
+    let own = vm.heap.table(t).get(Value::Str(vm.names.n));
+    let n = match checkint(vm, own) {
+        n if n >= 0 => n,
+        _ => match vm.heap.table(t).setn.filter(|&n| n >= 0) {
+            Some(n) => n,
+            None => return vm.heap.table(t).border(),
+        },
+    };
+    if n > 0 && vm.heap.pfui_lua51() && own.as_num().is_none() {
+        return current_size(vm, t, n) as usize;
     }
-    if let Some(n) = vm.heap.table(t).setn.filter(|&n| n >= 0) {
-        return n as usize;
+    n as usize
+}
+
+/// pfUI carry (pfUI's 5.1 dialect; ClassicAPI's `table/Length.cpp`): the size of `t`, whose
+/// remembered one is `n`. A library written for both versions takes such a state for 5.1 and no
+/// longer calls `table.setn` once it has emptied a table, so `n` may count elements that are gone.
+/// If `t[n]` is nil the size is a border below it, as 5.1's `#` finds one, and nothing is written
+/// back. `n` stands all the same when `t` holds its values weakly, where the collector took the
+/// last one, and when `table.insert(t, nil)` put that nil there after an element
+/// ([`crate::table::Table::nil_append`]); a number in `t.n` is a vararg's count and never comes here.
+fn current_size(vm: &Vm, t: crate::value::TableRef, n: i32) -> i32 {
+    let table = vm.heap.table(t);
+    if !table.get_int(n).is_nil() {
+        return n;
     }
-    vm.heap.table(t).border()
+    let weak_values = table.meta.is_some_and(|meta| {
+        match vm.heap.table(meta).get(Value::Str(vm.names.mode)).unpack() {
+            V::Str(mode) => vm.heap.str(mode).contains(&b'v'),
+            _ => false,
+        }
+    });
+    if weak_values {
+        return n;
+    }
+    let follows_an_element = n == 1 || !table.get_int(n - 1).is_nil();
+    if follows_an_element && table.nil_append == n {
+        return n;
+    }
+    let (mut full, mut empty) = (0, n);
+    while empty - full > 1 {
+        let middle = full + (empty - full) / 2;
+        if table.get_int(middle).is_nil() {
+            empty = middle;
+        } else {
+            full = middle;
+        }
+    }
+    full
 }
 
 /// `luaL_setn` (`0x6f4ea0`): into `t.n`, as a number, when `checkint` takes the one there, else the
 /// remembered size; either keeps a negative size as given.
 pub fn setn(vm: &mut Vm, t: crate::value::TableRef, n: i32) {
+    // A frozen table keeps its size, so the element write that follows raises with nothing
+    // changed.
+    if vm.heap.table(t).frozen {
+        return;
+    }
     let key = Value::Str(vm.names.n);
     if checkint(vm, vm.heap.table(t).get(key)) >= 0 {
         vm.heap
@@ -430,6 +501,9 @@ fn rawset(vm: &mut Vm, nargs: usize) -> R<usize> {
     let t = vm.check_table(nargs, 1)?;
     let k = vm.check_any(nargs, 2)?;
     let v = vm.check_any(nargs, 3)?;
+    if vm.heap.table(t).frozen {
+        return Err(vm.rt_error(crate::table::FROZEN_ASSIGN));
+    }
     if let Err(e) = vm.heap.table_mut(t).set(k, v) {
         return Err(vm.rt_error(e.message()));
     }
@@ -458,12 +532,15 @@ fn pcall(vm: &mut Vm, nargs: usize) -> R<usize> {
 
 fn xpcall(vm: &mut Vm, nargs: usize) -> R<usize> {
     vm.check_any(nargs, 2)?;
-    let f = vm.arg(nargs, 0);
     let h = vm.arg(nargs, 1);
     let func_idx = vm.top - nargs;
-    vm.top = func_idx;
-    vm.push(f);
-    match vm.pcall_at(func_idx, 0, -1, Some(h)) {
+    // 1.12 drops what follows the handler. pfUI carry (pfUI's 5.1 dialect; ClassicAPI's
+    // `baselib/XPCall.cpp`): the function takes it as its arguments.
+    let given = if vm.heap.pfui_lua51() { nargs - 2 } else { 0 };
+    vm.stack
+        .copy_within(func_idx + 2..func_idx + 2 + given, func_idx + 1);
+    vm.top = func_idx + 1 + given;
+    match vm.pcall_at(func_idx, given, -1, Some(h)) {
         Ok(()) => {
             let n = vm.top - func_idx;
             vm.ensure(vm.top + 1);
@@ -485,9 +562,39 @@ fn xpcall(vm: &mut Vm, nargs: usize) -> R<usize> {
 /// past `0x3fffff` KB, a negative count among them, the threshold is `0xffffffff` bytes; a count
 /// the quadword cannot hold, a NaN or an infinity, is 0. A count at the threshold collects.
 fn collectgarbage(vm: &mut Vm, nargs: usize) -> R<usize> {
+    if vm.heap.pfui_lua51() {
+        if let V::Str(option) = vm.arg(nargs, 0).unpack() {
+            return collect_option(vm, option);
+        }
+    }
     let kb = c_int(vm.opt_number(nargs, 1, 0.0)?) as u32;
     vm.set_gc_threshold(kb);
     Ok(0)
+}
+
+/// pfUI carry (pfUI's 5.1 dialect; ClassicAPI's `baselib/CollectGarbage.cpp`): 5.1's options on
+/// 5.0's collector. `"count"` is `gcinfo`'s first number; `"collect"` collects now and answers 0;
+/// `"step"` says its cycle is done, as a loop over it waits for; the switches 5.0 has none of
+/// answer 0.
+fn collect_option(vm: &mut Vm, option: StrRef) -> R<usize> {
+    let name = vm.heap.str(option);
+    let name = name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())].to_vec();
+    let answer = match name.as_slice() {
+        b"count" => Value::Num((vm.heap.bytes() >> 10) as f64),
+        b"collect" => {
+            vm.set_gc_threshold(0);
+            Value::Num(0.0)
+        }
+        b"step" => Value::Bool(true),
+        b"stop" | b"restart" | b"setpause" | b"setstepmul" => Value::Num(0.0),
+        _ => {
+            let mut message = b"bad argument #1 to 'collectgarbage' (invalid option '".to_vec();
+            message.extend_from_slice(&name);
+            message.extend_from_slice(b"')");
+            return Err(vm.error_at_bytes(1, &message));
+        }
+    };
+    Ok(vm.ret1(answer))
 }
 
 /// 1.12's `gcinfo()` (`0x703200`): live and threshold kilobytes.

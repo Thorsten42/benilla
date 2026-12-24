@@ -191,10 +191,11 @@ impl super::UiScript {
 /// `Couldn't open %s` (`0x846ff4`) at severity 2 and loading goes on, never reaching the Lua
 /// error handler.
 pub(crate) fn record_load_failure(lua: &Lua, msg: &str) {
-    lua.app_data_mut::<Model>()
-        .expect("model app_data set")
-        .diagnostics
-        .record(DiagnosticKind::Load, msg);
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data set");
+    model.diagnostics.record(DiagnosticKind::Load, msg);
+    // A file that failed while an addon loads marks it (`C_AddOns.DoesAddOnHaveLoadError`).
+    #[cfg(feature = "pfui")]
+    super::pfui_host::addon_load::mark(&mut model);
 }
 
 /// Retain a warning its caller, holding `&Lua`, has already logged; `Model::record_warning` also

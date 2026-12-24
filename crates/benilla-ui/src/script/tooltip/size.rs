@@ -43,6 +43,8 @@ pub(in crate::script) fn size_tooltip(model: &mut Model, h: FrameHandle) {
         })
         .collect();
     let (min_width, padding, anchor, (x, y)) = (t.min_width, t.padding, t.anchor, t.owner_offset);
+    #[cfg(feature = "pfui")]
+    let textures = t.textures.clone();
     let mut pending = false;
     // The sizer works in layout units throughout: each constant and the minimum width through the
     // setter steps (`0x41ad70`, `0x41ae60`), each font string through its size slots (`+0x1c`,
@@ -71,6 +73,11 @@ pub(in crate::script) fn size_tooltip(model: &mut Model, h: FrameHandle) {
         // The reference adds a third width, a texture `AddTexture` (`0x5303d0`) pinned to this
         // line (`0x530723`-`0x530755`, `+0x34c` keyed by `+0x358`); nothing calls it, so its count
         // (`+0x364`) stays the 0 the constructor and the clear write (`0x529313`, `0x5301cf`).
+        // ClassicAPI's method of that name does call it.
+        #[cfg(feature = "pfui")]
+        if let Some(&(_, texture)) = textures.iter().find(|(line, _)| *line == left) {
+            w = (crate::script::region::virtual_slot(model, texture).0 + f64::from(w)) as f32;
+        }
         // `fcomp; test ah,5; jp` (`0x53075b`): only a larger number replaces, never a NaN.
         if widest < w {
             widest = w;

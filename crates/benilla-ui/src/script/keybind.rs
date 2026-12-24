@@ -157,9 +157,25 @@ pub(crate) struct KeybindState {
     /// moves [`Self::generation`] alone.
     signal_owed: bool,
     requests: Vec<KeybindRequest>,
+    /// ClassicAPI's modified clicks, which every set holds beside its keys.
+    #[cfg(feature = "pfui")]
+    pub(super) clicks: super::pfui_host::modified_clicks::ModifiedClicks,
 }
 
 impl KeybindState {
+    /// Move the generation with no change to the table, for a layer over it the dispatch reads
+    /// (ClassicAPI's override bindings).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn bump(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Whether `command` is a declared command.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn knows(&self, command: &str) -> bool {
+        self.by_name.contains_key(&command.to_ascii_uppercase())
+    }
+
     /// A verb's change, signalled in place: `UPDATE_BINDINGS` (`0x182`) before the verb returns.
     fn signal(model: &mut Model) {
         model.raise("UPDATE_BINDINGS", Vec::new());
@@ -301,6 +317,13 @@ impl KeybindState {
         };
         self.live = list.clone();
         self.generation += 1;
+        // The modified clicks of the set the keys came from.
+        #[cfg(feature = "pfui")]
+        self.clicks.load(match set {
+            2 if self.stored[1].is_some() => 2,
+            1 | 2 if self.stored[0].is_some() => 1,
+            _ => 0,
+        });
     }
 
     /// `SaveBindings(which)`: store the live table as set `which` and make it current. Saving the
@@ -310,6 +333,8 @@ impl KeybindState {
             return;
         }
         self.stored[(which - 1) as usize] = Some(self.live.clone());
+        #[cfg(feature = "pfui")]
+        self.clicks.save(which);
         if which == 1 {
             self.stored[1] = None;
         }
@@ -414,9 +439,21 @@ impl super::UiScript {
         model.keybinds.signal_owed = true;
     }
 
+    /// Whether a key bound to `command` has a binding under ClassicAPI's dispatch: a direct action
+    /// or a declared command (4.3.4's `GetKeyBinding`).
+    #[cfg(feature = "pfui")]
+    pub fn binding_command_runs(&self, command: &str) -> bool {
+        super::pfui_host::binding_commands::is_direct(command)
+            || self.model_ref().keybinds.knows(command)
+    }
+
     /// The live keys as `(chord, command)` in bind order, for dispatch.
     pub fn binding_keys(&self) -> Vec<KeyBinding> {
-        self.model_mut().keybinds.live.clone()
+        let live = self.model_mut().keybinds.live.clone();
+        // A ClassicAPI client's override bindings stand in front of the saved ones.
+        #[cfg(feature = "pfui")]
+        let live = super::pfui_host::override_bindings::overlay(self.lua(), live);
+        live
     }
 
     /// The live table as `(command, chords)`: every declared command in registration order, then

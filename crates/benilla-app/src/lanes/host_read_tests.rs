@@ -62,22 +62,53 @@ const BETWEEN_THE_DISPATCH_AND_THE_DRAIN: &[(&str, &[&str], &str)] = &[];
 /// held to its systems' access by the same test.
 #[rustfmt::skip]
 const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
-    ("::net::motion::facing::drive_display_facing", &["Commands net::motion::spline::Spline",
+    #[cfg(feature = "nampower")]
+    ("::pfui::spell_queue::release", &["creature_anim::AttackStopInFlight",
+        "spell::cast_send::CastPark", "spell::cast_send::HeldForPick",
+        "spell::cast_send::ScriptCastPermit",
+        "spell::cast_send::unit_caster::UnitAttackOwed", "spell::cooldowns::Cooldowns",
+        "spell::inflight::AutoRepeatActive", "spell::inflight::PendingCast",
+        "spell::inflight::QueuedMeleeSpell", "spell::targeting::SpellTargeting",
+        "ui_loot::LootLatch", "ui_pet::PetBar", "ui_tradeskill::TradeSkillOpens"],
+        "Nampower's queue releases its casts at frame time, on the client's tick, not inside \
+         a packet"),
+    #[cfg(feature = "pfui")]
+    ("::pfui::soft_target::feed", &["pfui::soft_target::Reselects"],
+        "ClassicAPI's soft-target driver (`target/SoftUnit.cpp`) runs in its world tick, in the \
+         frame pass after the packets; the count is the setter's own, which the driver only \
+         compares with the frame before's"),
+    #[cfg(feature = "pfui")]
+    ("::pfui::session_events::feed", &["pfui::session_events::FactionSignal"],
+        "takes the `UNIT_FACTION(\"player\")` the reputation handlers owe \
+         (`faction/UnitFactionPolyfill.cpp`) and fires it once; the flag is a note between the \
+         handlers and this feed, which no call and no listener reads"),
+    #[cfg(feature = "pfui")]
+    ("::pfui::area_loot::feed", &["ui_loot::LootLatch"],
+        "ClassicAPI's loot requests and corpse walk (`loot/Request.cpp`, `Scan.cpp`) send and \
+         hold the loot target in its world tick, drained at the UI render root's tail \
+         (`tick/WorldTick.cpp`), in the frame pass after the packets (`0x420d6a` after \
+         `0x420d55`)"),
+    #[cfg(feature = "pfui")]
+    ("::ui_quest_log::drop_quest_events", &["ui_quest_log::QuestLog"],
+        "drops the quest log's events, run only while no in-game interface is up, so no \
+         listener exists; the records the gossip getter reads stay"),
+    ("::net::motion::facing::drive_display_facing", &[#[cfg(feature = "pfui")] "Commands net::ActiveMover", "Commands net::motion::spline::Spline",
         "Transform"],
         "turns the units' models toward their facing; unit movement is \
          frame time, which the reference runs after the packets (`0x420d63` after `0x420d55`)"),
-    ("::net::motion::spline::ground_clamp_creatures", &["Transform",
+    ("::net::motion::spline::ground_clamp_creatures", &[#[cfg(feature = "pfui")] "Commands Sensor", "Transform",
         "net::motion::remote::RemoteMotion"],
         "settles the creatures on the ground, and a re-grounded mover's state with them; unit \
          movement is frame time, which the reference runs after the packets (`0x420d63` after \
          `0x420d55`)"),
-    ("::net::motion::remote::extrapolate_remote_units", &["Commands net::motion::spline::Spline",
-        "Transform", "net::motion::remote::RemoteMotion"],
+    ("::net::motion::remote::extrapolate_remote_units", &[#[cfg(feature = "pfui")] "Commands Sensor", #[cfg(feature = "pfui")] "Commands net::ActiveMover",
+        "Commands net::motion::spline::Spline", "Transform",
+        "net::motion::remote::RemoteMotion"],
         "dead-reckons the remote players between their packets in the movement tick (event 5's \
          `0x616800` → `0x615b10`), frame time, which the reference runs after the packets \
          (`0x420d63` after `0x420d55`); a due packet seats its unit in the handler \
          (`0x7c6420` at `0x618dfc`)"),
-    ("::transport::compose_riders", &["Commands net::Embodied", "Transform",
+    ("::transport::compose_riders", &[#[cfg(feature = "pfui")] "Commands Sensor", "Commands net::Embodied", "Transform",
         "net::motion::remote::RemoteMotion"],
         "carries the riders with their decks, which move in the movement tick (event 5's \
          `0x616800` → `0x630970`), frame time, which the reference runs after the packets \
@@ -85,13 +116,13 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
          (`0x5f1f10` → `0x7c4930`); a packet seats its rider in the handler (`0x618b30` → \
          `0x7c6900`, at `0x618e07`); a lift's carrier push (`0x6343b0`) takes a blocked rider \
          off in the same tick"),
-    ("::net::motion::remote::drain_pending_moves", &["Commands net::motion::spline::Spline",
+    ("::net::motion::remote::drain_pending_moves", &[#[cfg(feature = "pfui")] "Commands net::ActiveMover", "Commands net::motion::spline::Spline",
         "net::motion::remote::MoveTick", "net::motion::remote::RemoteMotion"],
         "fires the relayed moves queued past their arrival in the movement tick (event 5's \
          `0x616800` → `0x615b10` → `0x616620` → `0x615c30`), then stamps the clock the next \
          frame's arrivals are due by (`0x616846`), frame time, which the reference runs after \
          the packets (`0x420d63` after `0x420d55`)"),
-    ("::Collider>", &["ColliderTrees"],
+    ("::Collider>", &[#[cfg(feature = "pfui")] "ColliderAabb", "ColliderTrees"],
         "refits the collision world's trees to the colliders frame time moved, the decks among \
          them, which the reference moves in the movement tick (event 5's `0x616800` → \
          `0x630970`), after the packets (`0x420d63` after `0x420d55`): a due arrival's catch-up \
@@ -108,7 +139,7 @@ const AFTER_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &str)] = &[
     ("::transport::ground_deck_riders", &["Transform", "net::motion::remote::RemoteMotion"],
         "settles the riders on their decks; unit movement is \
          frame time, which the reference runs after the packets (`0x420d63` after `0x420d55`)"),
-    ("::transport::tick_transports", &["Transform"],
+    ("::transport::tick_transports", &[#[cfg(feature = "pfui")] "Position", #[cfg(feature = "pfui")] "Rotation", "Transform"],
         "moves the transports along their paths; unit movement is \
          frame time, which the reference runs after the packets (`0x420d63` after `0x420d55`)"),
     ("::ui_action::cooldown_lane::drop_cooldown_log<benilla_app::spell::cooldowns::Cooldowns>",
