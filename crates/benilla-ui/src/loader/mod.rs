@@ -770,16 +770,7 @@ impl Loader<'_> {
         //      `None`: no attribute, or an empty one. `Some(None)`: a miss, parentless and logged.
         //      The walk is silent: a missing template is the load's to log, after `CreateFrame`
         //      (`0x769861`, inside slot 8).
-        let parent_attr: Option<String> = raw.attr("parent").map(str::to_string).or_else(|| {
-            let model = self.model();
-            let templates = model.framexml_templates.borrow();
-            let chain = templates.inherited_levels(raw);
-            chain
-                .iter()
-                .rev()
-                .find_map(|n| n.attr("parent"))
-                .map(str::to_string)
-        });
+        let parent_attr = self.model().framexml_templates.borrow().parent_of(raw);
         let attr_parent: Option<Option<Table>> = parent_attr
             .as_deref()
             .filter(|name| !name.is_empty())
