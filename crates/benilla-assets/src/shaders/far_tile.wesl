@@ -148,7 +148,8 @@ fn shade(in: FarVsOut) -> FarFsOut {
                 rgb,
             );
         } else {
-            rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z));
+            let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);
+            rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z, along));
         }
     }
 
