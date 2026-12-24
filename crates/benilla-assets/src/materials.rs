@@ -420,7 +420,7 @@ pub struct FarTileExt {
     /// picture is, whose pixels are dark there.
     #[texture(105, visibility(fragment))]
     pub glow: Handle<Image>,
-    #[storage(90, read_only, buffer, visibility(fragment))]
+    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
 }
 
@@ -449,7 +449,7 @@ pub type FarWaterMaterial = ExtendedMaterial<StandardMaterial, FarWaterExt>;
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 pub struct FarWaterExt {
     /// The shared global light: the zone's water colours, its light and its fog.
-    #[storage(90, read_only, buffer, visibility(fragment))]
+    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
 }
 

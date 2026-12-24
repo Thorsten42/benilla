@@ -695,6 +695,7 @@ mod tests {
             cliff_detail: false,
             horizon: 0.0,
             mist: 0.0,
+            drift: 1.0,
         }
     }
 
