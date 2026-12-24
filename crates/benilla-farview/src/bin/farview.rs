@@ -155,7 +155,7 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
     let start = Instant::now();
     let mut rows = Vec::new();
     for (&(kind, file), &(count, shaded)) in &files {
-        let FarCopy { parts, effect } = baker.far_copy(kind, file).unwrap_or_else(|e| {
+        let FarCopy { parts, effect, .. } = baker.far_copy(kind, file).unwrap_or_else(|e| {
             println!("unreadable: {file}: {e:#}");
             FarCopy::default()
         });
@@ -164,8 +164,9 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
             .iter()
             .map(|p| {
                 format!(
-                    "{:7} triangles  {:?}{}{}  {}",
+                    "{:7} triangles  {:?} {:?}{}{}  {}",
                     p.indices.len() / 3,
+                    p.when,
                     p.draw.blend,
                     if p.draw.two_sided { " two-sided" } else { "" },
                     if p.draw.unlit { " unlit" } else { "" },
