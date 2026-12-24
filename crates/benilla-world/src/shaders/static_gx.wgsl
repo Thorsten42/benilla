@@ -5,6 +5,7 @@
 // and must stay in sync: naga_oil cannot import functions that use another module's bindings.
 
 #import bevy_render::view::View
+#import benilla::air
 
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -354,9 +355,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         fog_span = wow_light.wmo_fog_params.xy;
     }
     if (fog_color.w > 0.5 && (in.word & WORD_FOG_OFF) == 0u) {
-        let denom = max(fog_span.y - fog_span.x, 0.001);
-        let factor = clamp((fog_span.y - eye_z) / denom, 0.0, 1.0);
-        rgb = mix(fog_color.xyz, rgb, factor);
+        rgb = mix(fog_color.xyz, rgb, air::ramp(fog_span, eye_z));
     }
     // Gamma-space output; alpha pinned 1.0, every draw here is opaque.
     return vec4<f32>(rgb, 1.0);
