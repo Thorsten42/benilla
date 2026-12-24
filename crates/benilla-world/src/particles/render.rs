@@ -838,10 +838,10 @@ mod tests {
         assert_eq!(fog_rows()[EffectFog::Rain.slot() as usize].y, 1.0);
 
         let effect = include_str!("../shaders/wow_effect.wgsl");
-        assert!(effect.contains("air::far_visibility(wow_light.fog_params, in.view_z)"));
-        assert!(effect.contains("air::closing(wow_light.fog_params, in.view_z)"));
+        assert!(effect.contains("air::far_visibility(wow_light.fog_params, in.view_z, along)"));
+        assert!(effect.contains("air::closing(wow_light.fog_params, in.view_z, along)"));
         assert!(benilla_assets::materials::FAR_OBJECT_WGSL
-            .contains("air::far_visibility(w.fog_params, eye_z)"));
+            .contains("air::far_visibility(w.fog_params, eye_z, along)"));
         // One plane cuts both: a near effect ends where its far one begins.
         assert!(effect.contains("(in.view_z > wow_light.fog_params.w) != past_wall"));
     }

@@ -157,9 +157,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // does not reach fades out over the last of the way to the horizon alone.
         let fogged = !past_wall || wow_params.fog.z > 0.5;
         if (past_wall) {
+            let along = air::along(in.from_eye, in.view_z);
             factor = select(
-                air::closing(wow_light.fog_params, in.view_z),
-                air::far_visibility(wow_light.fog_params, in.view_z),
+                air::closing(wow_light.fog_params, in.view_z, along),
+                air::far_visibility(wow_light.fog_params, in.view_z, along),
                 fogged,
             );
         }
