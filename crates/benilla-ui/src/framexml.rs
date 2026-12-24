@@ -222,6 +222,16 @@ impl Templates {
         out
     }
 
+    /// The `parent=` a frame's build reads (`0x6ee390`-`0x6ee3c2`): the node's own, else the first
+    /// up its `inherits` chain. A present one ends the walk, an empty one with no name.
+    pub fn parent_of(&self, element: &Element) -> Option<String> {
+        element.attr("parent").map(str::to_string).or_else(|| {
+            let chain = self.inherited_levels(element);
+            let named = chain.iter().rev().find_map(|t| t.attr("parent"));
+            named.map(str::to_string)
+        })
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(&name.to_ascii_lowercase())
     }

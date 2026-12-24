@@ -181,6 +181,51 @@ fn a_comma_list_is_one_name_and_a_single_name_still_chains() {
     );
 }
 
+/// `CreateFrame` sets an empty `parent` on its node only when it was given one (`0x706232`), so a
+/// call without one takes the first `parent=` up the template's chain, an empty one naming none.
+#[test]
+fn a_templates_parent_is_the_frames_when_the_call_gives_none() {
+    let mut s = script();
+    register(
+        &s,
+        r#"<Ui>
+             <Frame name="Host" frameStrata="HIGH" frameLevel="5"/>
+             <Frame name="Other"/>
+             <Frame name="Hosted" virtual="true" parent="Host"/>
+             <Frame name="Derived" virtual="true" inherits="Hosted"/>
+             <Frame name="Freed" virtual="true" inherits="Hosted" parent=""/>
+             <Frame name="Lost" virtual="true" parent="NoSuchFrame"/>
+           </Ui>"#,
+    );
+    let parent = |s: &mut UiScript, call: &str| {
+        s.eval::<Option<String>>(&format!(
+            "local f = CreateFrame({call}); return f:GetParent() and f:GetParent():GetName()"
+        ))
+        .unwrap()
+    };
+
+    let host = Some("Host".to_string());
+    assert_eq!(parent(&mut s, r#""Frame", nil, nil, "Hosted""#), host);
+    assert_eq!(parent(&mut s, r#""Frame", nil, nil, "Derived""#), host);
+    assert_eq!(
+        parent(&mut s, r#""Frame", nil, Other, "Derived""#),
+        Some("Other".into()),
+        "a given parent wins"
+    );
+    assert_eq!(parent(&mut s, r#""Frame", nil, nil, "Freed""#), None);
+    assert_eq!(parent(&mut s, r#""Frame", nil, nil, "Lost""#), None);
+
+    // It is the frame's parent as a given one is: its stratum and level, and `$parent`'s name.
+    s.run(r#"CreateFrame("Frame", "$parentKid", nil, "Hosted")"#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<(String, i64)>("return HostKid:GetFrameStrata(), HostKid:GetFrameLevel()")
+            .unwrap(),
+        ("HIGH".into(), 6)
+    );
+    assert!(s.take_errors().is_empty());
+}
+
 /// The lookup folds ASCII case: `SStrHash` (`0x64b3f0`) uppercases before hashing, so a mis-cased
 /// name lands in the same bucket, and the compare is `SStrCmpI`.
 #[test]
