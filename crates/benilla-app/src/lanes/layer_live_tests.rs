@@ -254,3 +254,91 @@ fn a_member_out_of_view_can_be_focused_and_is_read_off_the_groups_record() {
         hosted(&mut app, &format!("FocusUnit('party1') return {read}"));
     assert_eq!(seen, ("held".into(), 60, 80, 15, "on".into()));
 }
+
+/// A catalog of `spells` by ID and name.
+fn known_spells(app: &mut App, spells: &[(u32, &str)]) {
+    let mut known = crate::ui_action::Spells::empty_for_tests();
+    let rows = spells.iter().map(|&(id, name)| {
+        let row = benilla_formats::SpellDisplay {
+            id,
+            name: name.into(),
+            // What `UnitBuff` answers first.
+            icon: Some(format!("Interface\\Icons\\{name}")),
+            ..Default::default()
+        };
+        (id, row)
+    });
+    known.catalog = benilla_formats::SpellCatalog::from_displays(rows.collect());
+    app.insert_resource(known);
+}
+
+const BUFFS: &str = r#"(function(unit)
+    local s = ""
+    for i = 1, 40 do
+        local a = C_UnitAuras.GetAuraDataByIndex(unit, i, "HELPFUL")
+        if not a then return s .. "." end
+        s = s .. a.name .. (a.auraInstanceID and '#' or '')
+    end
+end)"#;
+
+/// Two packets of one frame move the auras of the player and of the target: each `UNIT_AURA`
+/// reads what its own packet left, as `UnitBuff` does, with instance IDs.
+#[test]
+fn a_handler_reads_the_auras_as_its_own_packet_left_them() {
+    // `UNIT_FIELD_FLAGS` with the bit that lets `UnitBuff` list an enemy's buffs, `UNIT_FIELD_AURA`,
+    // and the flags of the first eight slots.
+    const VISIBLE: (u16, u32) = (46, 0x0800_0000);
+    const AURA: u16 = 47;
+    const FLAGS: u16 = 95;
+    for (guid, token) in [(ME, "player"), (WOLF, "target")] {
+        let read = format!("{BUFFS}('{token}'), UnitBuff('{token}', 1) and 1 or 0");
+        let mut app = layer_client("UNIT_AURA", &read);
+        known_spells(&mut app, &[(1126, "Mark"), (17, "Shield")]);
+        let wears = |first, second| {
+            values(
+                guid,
+                &[VISIBLE, (AURA, first), (AURA + 1, second), (FLAGS, 0x99)],
+            )
+        };
+        let mut seen = heard(&mut app, vec![wears(1126, 17), wears(0, 17), wears(0, 0)]);
+        // The first packet also turns the visible bit on, which raises the event once more.
+        seen.dedup();
+        let want = ["Mark#Shield#. 1", "Shield#. 1", ". 0"].map(|line| format!("{token} {line}"));
+        assert_eq!(seen[..3], want, "{seen:?}");
+    }
+}
+
+/// A member out of view wears what the group's record lists, with no instance ID, and the
+/// record's next word replaces it.
+#[test]
+fn a_member_out_of_view_wears_the_records_auras() {
+    let mut app = layer_client("PARTY_MEMBERS_CHANGED", "1");
+    known_spells(&mut app, &[(1126, "Mark"), (17, "Shield")]);
+    let stats = |auras| SessionEvent::PartyMemberStats {
+        guid: MATE,
+        full: true,
+        info: Box::new(PartyMemberStatsInfo {
+            status: Some(member_status::ONLINE),
+            auras: Some(auras),
+            ..Default::default()
+        }),
+    };
+    let mate = GroupMemberEntry {
+        name: "Mate".into(),
+        guid: MATE,
+        status: member_status::ONLINE,
+        flags: 0,
+    };
+    let list = SessionEvent::GroupList {
+        group_type: 0,
+        own_flags: 0,
+        members: vec![mate],
+        leader: ME,
+        loot: None,
+    };
+    let read = format!("return {BUFFS}('party1')");
+    frame(&mut app, vec![list, stats(vec![(0, 1126), (1, 17)])]);
+    assert_eq!(hosted::<String>(&mut app, &read), "MarkShield.");
+    frame(&mut app, vec![stats(vec![(1, 17)])]);
+    assert_eq!(hosted::<String>(&mut app, &read), "Shield.");
+}

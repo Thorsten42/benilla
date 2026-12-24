@@ -1055,7 +1055,9 @@ impl crate::script_calls::live::LiveFamily for AuraLive<'_, '_> {
             |q: &benilla_ui::script::pfui_host::auras::AuraKnowledgeQuery| {
                 Some(self.views.knowledge(q.spell, q.helpful))
             },
-        ) {
+        ) || ask
+            .answer(|q: &benilla_ui::script::pfui_host::auras::UnitAurasQuery| Some(self.worn(q.0)))
+        {
             return true;
         }
         ask.answer(|q: &benilla_ui::script::PlayerBuffExpiry| {

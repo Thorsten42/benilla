@@ -2825,7 +2825,7 @@ fn aura_instance_ids_follow_the_slot_and_name_the_aura() {
 }
 
 /// ClassicAPI's `UNIT_AURA_DELTA(unit, updateInfo)` (`aura/Delta.cpp`): a unit's first list is a
-/// full update with its IDs added; a restack is an update of the same ID; a replaced or lost aura
+/// full update with no IDs; a restack is an update of the same ID; a replaced or lost aura
 /// is removed; each per token naming the unit and to the frames that registered its GUID.
 #[test]
 fn unit_aura_delta_reports_instance_changes() {
@@ -2864,6 +2864,9 @@ fn unit_aura_delta_reports_instance_changes() {
         "#)
         .unwrap();
     auras::set_auras(script.lua(), 5, Some(vec![aura(0, 201, 1)]));
+    let first: u32 = script
+        .eval("return C_UnitAuras.GetAuraDataByIndex('target', 1).auraInstanceID")
+        .unwrap();
     script.set_now(1.0);
     auras::set_auras(script.lua(), 5, Some(vec![aura(0, 201, 2)]));
     script.set_now(2.0);
@@ -2872,17 +2875,8 @@ fn unit_aura_delta_reports_instance_changes() {
     let ids: Vec<&str> = log.split(';').collect();
     assert_eq!(ids.len(), 6, "{log}");
     // The GUID's listeners take each delta after the token's (ClassicAPI's `FireValues`).
-    assert!(ids[1].starts_with("0x0000000000000005 true +"), "{log}");
-    assert!(
-        ids[0].starts_with("target true +") && ids[0].ends_with(" ~- --"),
-        "{log}"
-    );
-    let first = ids[0]
-        .trim_start_matches("target true +")
-        .split(' ')
-        .next()
-        .unwrap()
-        .to_string();
+    assert_eq!(ids[1], "0x0000000000000005 true +- ~- --", "{log}");
+    assert_eq!(ids[0], "target true +- ~- --", "{log}");
     assert_eq!(ids[2], format!("target false +- ~{first} --"));
     assert!(
         ids[4].starts_with("target false +") && ids[4].ends_with(&format!(" ~- -{first}")),

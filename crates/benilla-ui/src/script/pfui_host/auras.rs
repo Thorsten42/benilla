@@ -6,7 +6,7 @@ use crate::script::{AuraState, Model};
 use mlua::{Lua, MultiValue, Table, Value};
 use std::collections::HashMap;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Aura {
     /// The actual zero-based UNIT_FIELD_AURA slot; never the display-list position.
     pub slot: u8,
@@ -52,6 +52,8 @@ struct Extras {
     /// Each unit's aura instances by slot: the spell the slot held and the ID it was given
     /// (ClassicAPI's `aura/Instance.cpp`).
     instances: HashMap<u64, HashMap<u8, (u32, u32)>>,
+    /// Each unit's instance changes since the last `UNIT_AURA_DELTA`.
+    pending: HashMap<u64, Delta>,
     /// The last instance ID given out; IDs start at 1.
     last_instance: u32,
     /// What `Aura::Source` says of each unit's slots, as the host last published it.
@@ -82,69 +84,82 @@ fn attribute(aura: &mut Aura, source: Option<&Source>, player: bool) {
     }
 }
 
-/// ClassicAPI's aura instance IDs: a slot's record follows its aura. A new spell in the slot ends
-/// the old instance and starts one with a fresh ID; the same aura with new stacks or timing keeps
-/// its ID; a unit whose list goes away is forgotten, and one seen again is given new IDs.
-fn sync_instances(extras: &mut Extras, guid: u64, auras: Option<&[Aura]>) -> Delta {
-    let Some(auras) = auras else {
-        let removed = extras
-            .instances
-            .remove(&guid)
-            .map(|old| old.values().map(|&(_, id)| id).collect())
-            .unwrap_or_default();
-        return Delta {
-            removed,
+/// ClassicAPI's aura instance IDs (`aura/Instance.cpp`): a slot's record follows its aura. A new
+/// spell in the slot ends the old instance and starts one with a fresh ID; the same aura with new
+/// stacks or timing keeps its ID. Run by a getter too, off the slots it reads, so an ID stands from
+/// the first read on; what a sync changes waits in [`Extras::pending`] for the frame's
+/// `UNIT_AURA_DELTA`. A unit's first sight is news (`full`) from the feed, not from a getter, whose
+/// caller is reading the auras right now.
+fn sync_instances(extras: &mut Extras, guid: u64, auras: &[Aura], news: bool) {
+    let first = !extras.instances.contains_key(&guid);
+    let mut old = extras.instances.remove(&guid).unwrap_or_default();
+    let pending = extras.pending.entry(guid).or_default();
+    if first && news {
+        *pending = Delta {
+            full: true,
             ..Delta::default()
         };
-    };
-    let first = !extras.instances.contains_key(&guid);
-    let old = extras.instances.remove(&guid).unwrap_or_default();
-    let previous = extras.by_guid.get(&guid);
-    let mut delta = Delta {
-        full: first,
-        ..Delta::default()
-    };
+    }
     let mut new = HashMap::with_capacity(auras.len());
     for aura in auras {
         let spell = aura.state.spell_id;
         let id = match old.get(&aura.slot) {
             Some(&(held, id)) if held == spell => {
-                // The same instance: an update when its stacks or timing moved.
-                let before = previous.and_then(|list| {
-                    list.iter()
-                        .find(|a| a.slot == aura.slot && a.state.spell_id == spell)
-                });
-                if before.is_some_and(|b| {
-                    b.state.count != aura.state.count
-                        || b.state.duration != aura.state.duration
-                        || b.state.expiration_time != aura.state.expiration_time
-                }) {
-                    delta.updated.push(id);
-                }
+                old.remove(&aura.slot);
                 id
             }
             _ => {
                 extras.last_instance = extras.last_instance.wrapping_add(1).max(1);
-                delta.added.push(extras.last_instance);
+                if !first {
+                    pending.add(extras.last_instance);
+                }
                 extras.last_instance
             }
         };
         new.insert(aura.slot, (spell, id));
     }
-    let kept: std::collections::HashSet<u32> = new.values().map(|&(_, id)| id).collect();
-    delta.removed = old
-        .values()
-        .map(|&(_, id)| id)
-        .filter(|id| !kept.contains(id))
-        .collect();
+    for (_, id) in old.into_values() {
+        pending.remove(id);
+    }
     extras.instances.insert(guid, new);
-    delta
+}
+
+/// Forgets a unit whose list went away: one seen again is given new IDs.
+fn forget_instances(extras: &mut Extras, guid: u64) {
+    if let Some(old) = extras.instances.remove(&guid) {
+        let pending = extras.pending.entry(guid).or_default();
+        for (_, id) in old.into_values() {
+            pending.remove(id);
+        }
+    }
+}
+
+/// The feed's half of an update: the instances of `auras` whose stacks or timing moved since the
+/// feed before it.
+fn note_updates(extras: &mut Extras, guid: u64, auras: &[Aura]) {
+    let (Some(previous), Some(held)) = (extras.by_guid.get(&guid), extras.instances.get(&guid))
+    else {
+        return;
+    };
+    let pending = extras.pending.entry(guid).or_default();
+    for aura in auras {
+        let moved = previous.iter().any(|old| {
+            old.slot == aura.slot
+                && old.state.spell_id == aura.state.spell_id
+                && (old.state.count != aura.state.count
+                    || old.state.duration != aura.state.duration
+                    || old.state.expiration_time != aura.state.expiration_time)
+        });
+        if let (true, Some(&(_, id))) = (moved, held.get(&aura.slot)) {
+            pending.update(id);
+        }
+    }
 }
 
 /// One unit's aura change as ClassicAPI's `UNIT_AURA_DELTA` reports it (`aura/Delta.cpp`).
 #[derive(Default)]
 struct Delta {
-    /// The unit was seen for the first time: its IDs are news.
+    /// The unit was seen for the first time: its IDs are news, and the lists stay empty.
     full: bool,
     added: Vec<u32>,
     updated: Vec<u32>,
@@ -154,6 +169,32 @@ struct Delta {
 impl Delta {
     fn is_empty(&self) -> bool {
         !self.full && self.added.is_empty() && self.updated.is_empty() && self.removed.is_empty()
+    }
+
+    fn add(&mut self, id: u32) {
+        if !self.full {
+            self.added.push(id);
+        }
+    }
+
+    /// An added aura is not also reported as updated.
+    fn update(&mut self, id: u32) {
+        if !self.full && !self.added.contains(&id) && !self.updated.contains(&id) {
+            self.updated.push(id);
+        }
+    }
+
+    /// An aura added and removed before the event is never reported.
+    fn remove(&mut self, id: u32) {
+        if self.full {
+            return;
+        }
+        if let Some(at) = self.added.iter().position(|added| *added == id) {
+            self.added.remove(at);
+            return;
+        }
+        self.updated.retain(|updated| *updated != id);
+        self.removed.push(id);
     }
 }
 
@@ -206,6 +247,9 @@ fn instance_id(lua: &Lua, guid: u64, slot: u8, spell: u32) -> Option<u32> {
 /// read it.
 pub(crate) fn by_instance(lua: &Lua, token: &str, id: u32) -> Option<Aura> {
     let guid = unit_guid(lua, token)?;
+    if !worn(lua, guid).1 {
+        return None;
+    }
     let slot = {
         let extras = lua.app_data_ref::<Extras>()?;
         extras
@@ -221,10 +265,7 @@ pub(crate) fn by_instance(lua: &Lua, token: &str, id: u32) -> Option<Aura> {
 /// Whether `token` names a unit whose auras the layer holds, the DLL's live object
 /// (`Game::ResolveUnitToken`); a member out of view has none.
 pub(crate) fn held(lua: &Lua, token: &str) -> bool {
-    unit_guid(lua, token).is_some_and(|guid| {
-        lua.app_data_ref::<Extras>()
-            .is_some_and(|extras| extras.by_guid.contains_key(&guid))
-    })
+    unit_guid(lua, token).is_some_and(|guid| worn(lua, guid).1)
 }
 
 /// Whether `filter` selects `aura` on `token`, by the list's own rules; a filter naming neither
@@ -241,6 +282,13 @@ pub(crate) fn selects(lua: &Lua, token: &str, aura: &Aura, filter: &str) -> bool
 /// the full duration is what was left when a new expiry was first read (the application's packet,
 /// unless the first read came later). An observed cast's duration stays.
 fn player_timing(lua: &Lua, mut aura: Aura) -> Aura {
+    // An aura that lasts until cancelled has no time, whatever its slot's last stamp says
+    // (`PlayerBuffUntilCancelled`).
+    if aura.state.until_cancelled {
+        aura.state.duration = 0.0;
+        aura.state.expiration_time = 0.0;
+        return aura;
+    }
     let expiry =
         crate::script::live::ask(lua, &crate::script::PlayerBuffExpiry { slot: aura.slot })
             .unwrap_or(aura.state.expiration_time);
@@ -380,12 +428,15 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
                         })
                     })
                 });
-        let delta = sync_instances(&mut extras, guid, auras.as_deref());
         if let Some(auras) = auras {
+            sync_instances(&mut extras, guid, &auras, true);
+            note_updates(&mut extras, guid, &auras);
             extras.by_guid.insert(guid, auras);
         } else {
+            forget_instances(&mut extras, guid);
             extras.by_guid.remove(&guid);
         }
+        let delta = extras.pending.remove(&guid).unwrap_or_default();
         (changed, timing_changed, delta)
     } else {
         (false, false, Delta::default())
@@ -401,6 +452,53 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
     raise_delta(lua, guid, delta);
 }
 
+/// The auras of the unit `.0` as of the call, as `UnitBuff` finds them: ClassicAPI's getters walk
+/// the unit's descriptor, or the group record of a member out of view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitAurasQuery(pub u64);
+
+/// [`UnitAurasQuery`]'s answer, each aura with no caster and no timing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Worn {
+    /// The unit's object.
+    Object(Vec<Aura>),
+    /// No object: a group record's, none without one. They have no instance IDs.
+    Record(Vec<Aura>),
+}
+
+impl crate::script::live::LiveQuery for UnitAurasQuery {
+    type Answer = Worn;
+}
+
+/// The auras `guid` wears now and whether its object is in view: the host's at the call, with
+/// each slot's caster and timing from its source; the feed's rows where no host is lent.
+fn worn(lua: &Lua, guid: u64) -> (Vec<Aura>, bool) {
+    let live = crate::script::live::ask(lua, &UnitAurasQuery(guid));
+    let player = lua
+        .app_data_ref::<Model>()
+        .is_some_and(|m| m.unit_guids.player == guid);
+    let Some(mut extras) = lua.app_data_mut::<Extras>() else {
+        return (Vec::new(), false);
+    };
+    let (mut auras, object) = match live {
+        Some(Worn::Object(auras)) => (auras, true),
+        Some(Worn::Record(auras)) => (auras, false),
+        None => {
+            let fed = extras.by_guid.get(&guid).cloned();
+            let object = fed.is_some();
+            return (fed.unwrap_or_default(), object);
+        }
+    };
+    let sources = extras.sources.get(&guid);
+    for aura in &mut auras {
+        attribute(aura, sources.and_then(|s| s.get(&aura.slot)), player);
+    }
+    if object {
+        sync_instances(&mut extras, guid, &auras, false);
+    }
+    (auras, object)
+}
+
 /// The GUID `token` names, itself a GUID string or any unit token; none for no unit.
 pub fn unit_guid(lua: &Lua, token: &str) -> Option<u64> {
     super::units::guid(lua, token).ok().flatten()
@@ -408,9 +506,7 @@ pub fn unit_guid(lua: &Lua, token: &str) -> Option<u64> {
 
 /// The auras a unit wears, by GUID.
 pub(crate) fn of_guid(lua: &Lua, guid: u64) -> Vec<Aura> {
-    lua.app_data_ref::<Extras>()
-        .and_then(|extras| extras.by_guid.get(&guid).cloned())
-        .unwrap_or_default()
+    worn(lua, guid).0
 }
 
 /// `Data::ParseFilter` (`aura/Data.cpp`): the range words, and the match words, a later one
@@ -520,12 +616,7 @@ pub(crate) fn list(lua: &Lua, token: &str, filter: Option<&str>) -> Vec<Aura> {
     let Some(guid) = unit_guid(lua, token) else {
         return Vec::new();
     };
-    let Some(extras) = lua.app_data_ref::<Extras>() else {
-        return Vec::new();
-    };
-    let Some(auras) = extras.by_guid.get(&guid) else {
-        return Vec::new();
-    };
+    let auras = worn(lua, guid).0;
     let model = lua.app_data_ref::<Model>().expect("model");
     let player = guid == model.unit_guids.player;
     let parsed = ParsedFilter::parse(filter.unwrap_or("HELPFUL"));
@@ -564,7 +655,7 @@ pub(crate) fn list(lua: &Lua, token: &str, filter: Option<&str>) -> Vec<Aura> {
             aura.slot,
         )
     });
-    drop((model, extras));
+    drop(model);
     if player {
         result = result
             .into_iter()
@@ -585,13 +676,10 @@ pub fn player_harmful_slots(lua: &Lua) -> Vec<u8> {
 
 fn slot(lua: &Lua, token: &str, slot: i64) -> Option<Aura> {
     let guid = unit_guid(lua, token)?;
-    let aura = lua
-        .app_data_ref::<Extras>()?
-        .by_guid
-        .get(&guid)?
-        .iter()
-        .find(|aura| i64::from(aura.slot) == slot)
-        .cloned()?;
+    let aura = worn(lua, guid)
+        .0
+        .into_iter()
+        .find(|aura| i64::from(aura.slot) == slot)?;
     let player = lua
         .app_data_ref::<Model>()
         .is_some_and(|model| model.unit_guids.player == guid);

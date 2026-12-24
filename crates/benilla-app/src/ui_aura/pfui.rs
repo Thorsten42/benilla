@@ -69,6 +69,71 @@ fn feed_visible(
     });
 }
 
+impl super::AuraLive<'_, '_> {
+    /// `guid`'s auras off its descriptor as of here, else off the group record of a member or
+    /// their pet; an empty record's for neither.
+    pub(super) fn worn(&self, guid: u64) -> auras::Worn {
+        let spells = self.views.spells.as_deref();
+        let catalog = spells.map(|spells| &spells.catalog);
+        let store = self
+            .stores
+            .by_guid(guid, self.objects.store(guid))
+            .filter(|store| store.is_unit());
+        if let Some(store) = store {
+            if self.relations.me_guid() == Some(guid) {
+                let mut slots = Vec::new();
+                super::rebuild(&mut slots, store, catalog, 0.0);
+                let list = super::player_list(&slots, catalog, spells.map(|s| &s.durations));
+                return auras::Worn::Object(player_auras(&slots, &list, catalog));
+            }
+            let inputs: Vec<_> =
+                super::other_unit_inputs(store, catalog, super::RaidFilter::default(), None)
+                    .collect();
+            let list = super::aura_list(catalog, &inputs);
+            return auras::Worn::Object(unit_auras(&inputs, &list, catalog));
+        }
+        let Some(group) = self.group.as_deref() else {
+            return auras::Worn::Record(Vec::new());
+        };
+        let records = self.stores.records(&group.stats);
+        let ctx = super::AuraReadCtx {
+            catalog,
+            raid: super::RaidFilter::default(),
+            vision: None,
+        };
+        let slots = crate::ui_party::roster_aura_slots_in(records, guid);
+        let inputs: Vec<_> = super::record_slots(slots, ctx)
+            .map(|aura| super::AuraInput::of(&aura))
+            .collect();
+        let list = super::aura_list(catalog, &inputs);
+        auras::Worn::Record(unit_auras(&inputs, &list, catalog))
+    }
+}
+
+fn player_auras(
+    slots: &[super::CachedAura],
+    list: &[AuraState],
+    catalog: Option<&SpellCatalog>,
+) -> Vec<Aura> {
+    slots
+        .iter()
+        .zip(list)
+        .map(|(raw, state)| project(raw.slot, raw.flags, state, catalog))
+        .collect()
+}
+
+fn unit_auras(
+    slots: &[super::AuraInput],
+    list: &[AuraState],
+    catalog: Option<&SpellCatalog>,
+) -> Vec<Aura> {
+    slots
+        .iter()
+        .zip(list)
+        .map(|(raw, state)| project(raw.slot, raw.flags, state, catalog))
+        .collect()
+}
+
 pub(super) fn player(
     script: &UiScript,
     slots: &[super::CachedAura],
@@ -76,17 +141,7 @@ pub(super) fn player(
     catalog: Option<&SpellCatalog>,
 ) {
     let guid = benilla_ui::script::pfui_host::units::player_guid(script.lua());
-    auras::set_auras(
-        script.lua(),
-        guid,
-        Some(
-            slots
-                .iter()
-                .zip(list)
-                .map(|(raw, state)| project(raw.slot, raw.flags, state, catalog))
-                .collect(),
-        ),
-    );
+    auras::set_auras(script.lua(), guid, Some(player_auras(slots, list, catalog)));
 }
 
 pub(super) fn unit(
@@ -96,17 +151,7 @@ pub(super) fn unit(
     list: &[AuraState],
     catalog: Option<&SpellCatalog>,
 ) {
-    auras::set_auras(
-        script.lua(),
-        guid,
-        Some(
-            slots
-                .iter()
-                .zip(list)
-                .map(|(raw, state)| project(raw.slot, raw.flags, state, catalog))
-                .collect(),
-        ),
-    );
+    auras::set_auras(script.lua(), guid, Some(unit_auras(slots, list, catalog)));
 }
 
 /// The `CROWD_CONTROL` filter's verdict on a spell (ClassicAPI's `spell/CrowdControl.cpp`): the aura
