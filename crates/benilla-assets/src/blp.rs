@@ -9,7 +9,8 @@ use bevy::reflect::TypePath;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use serde::{Deserialize, Serialize};
 
-use benilla_formats::{blp_bytes_to_native_chain, blp_to_rgba, tga_texture_size, BlpMipChain};
+use crate::texture_size::tga_size;
+use benilla_formats::{blp_bytes_to_native_chain, blp_to_rgba, BlpMipChain};
 
 use crate::gpu_blp::{for_upload, UploadChain};
 use crate::minimap_grid::{cut_padding, GridTile};
@@ -65,11 +66,11 @@ impl AssetLoader for BlpImageLoader {
         let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
         // The reader hands over the first candidate of `TextureCreate`'s chain that opens
         // (`0x449d90`), which is a `.tga` where no `.blp` is there or the name asked for it.
-        if !bytes.starts_with(b"BLP") && tga_texture_size(&bytes).is_some() {
+        if !bytes.starts_with(b"BLP") && tga_size(&bytes).is_some() {
             // A model's texture keeps the levels the files beside it hold (`0x4493a0`).
             let mut mip_files = Vec::new();
             if settings.variant == BlpVariant::WorldArt {
-                let (w, h) = tga_texture_size(&bytes).unwrap_or((1, 1));
+                let (w, h) = tga_size(&bytes).unwrap_or((1, 1));
                 let stem = crate::tga_stem(&ctx.path().path().to_string_lossy());
                 for n in 1..benilla_formats::full_mip_count(w, h) as u32 {
                     let name = crate::tga_chain::mip_file_name(&stem, n);

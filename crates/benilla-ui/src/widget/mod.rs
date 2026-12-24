@@ -128,21 +128,26 @@ impl<T> Arena<T> {
 
 mod kinds;
 pub(crate) use kinds::ButtonFonts;
+#[cfg(feature = "pfui")]
+pub use kinds::FillMode;
 pub use kinds::{
     minimap_radius_yd, model_key, pane_clock_step_ms, slider_fraction, slider_grab,
     slider_set_value, ArmedSequence, ButtonState, ButtonVisualState, CharacterPane,
     ColorSelectState, CopyCamera, EditAction, EditBoxState, EditOutcome, EditUnit, FrameKind,
     InsertMode, InstalledCamera, KindState, KindUpdate, MessageFrameState, MessageLine, MinimapArt,
     MinimapArtSlot, MinimapState, MinimapStatics, ModelFileFacts, ModelFog, ModelLight,
-    ModelPlayHead, ModelState, PaneArm, PaneCopy, RegionKind, ScrollFrameState,
-    ScrollingMessageState, SequenceFacts, ShownWrites, SliderState, StatusBarState, TooltipAnchor,
-    TooltipState, Viewport, ANIM_SHUFFLE_LEFT, ANIM_SHUFFLE_RIGHT, ANIM_STAND, MINIMAP_ARROW_SCALE,
+    ModelMotionFacts, ModelPlayHead, ModelState, PaneArm, PaneCopy, PaneHold, PaneItem, PaneKit,
+    PaneRest, PaneZoom, RegionKind, ScrollFrameState, ScrollingMessageState, SequenceFacts,
+    ShownWrites, SliderState, StatusBarState, TooltipAnchor, TooltipState, Viewport,
+    ANIM_SHUFFLE_LEFT, ANIM_SHUFFLE_RIGHT, ANIM_STAND, MINIMAP_ARROW_SCALE,
     MINIMAP_DEFAULT_ARROW_MODEL, MINIMAP_DEFAULT_MASK, MINIMAP_DEFAULT_PLAYER_MODEL,
     MINIMAP_DEFAULT_ZOOM, MINIMAP_DISC, MINIMAP_ENGINE_CHILDREN, MINIMAP_GROUP_ARROWS,
     MINIMAP_INDOOR_RADII, MINIMAP_RIM_ARROWS, MINIMAP_ZOOM_CHUNKS, MINIMAP_ZOOM_LEVELS,
     TOOLTIP_COLUMN_GAP, TOOLTIP_FADE_SECS, TOOLTIP_LINE_GAP, TOOLTIP_PLATE_PAD, TOOLTIP_WRAP_WIDTH,
     TURN_HOLD_MS,
 };
+#[cfg(feature = "pfui")]
+pub use kinds::{ModelEvents, ModelScript};
 
 // ── Frame and Region nodes ───────────────────────────────────────────────────────────────────
 
@@ -172,7 +177,8 @@ pub struct Frame {
     pub level: u16,
     /// This frame's alpha byte (`+0xc8`, default 255). It cascades at set time
     /// ([`WidgetArena::set_alpha`]), and at draw a region multiplies only its owner frame's
-    /// (`0x772180`/`0x77fac0`).
+    /// (`0x772180`/`0x77fac0`). In a ClassicAPI client it is what the frame draws at, off
+    /// `own_alpha` and its parent's byte.
     pub alpha: u8,
     /// The frame's own Show/Hide bit (`+0xd0`, default true).
     pub shown: bool,
@@ -275,6 +281,31 @@ pub struct Frame {
     created: u64,
     pub kind_state: KindState,
     next_decl: u32,
+    /// A ClassicAPI client's `useParentLevel` (`frame/UseParentLevel.cpp`, 4.3.4's frame flag
+    /// `0x100000`): while set, every level the frame is given is its parent's
+    /// ([`WidgetArena::set_frame_level`]).
+    #[cfg(feature = "pfui")]
+    pub use_parent_level: bool,
+    /// A ClassicAPI client's `SetClipsChildren` (`frame/ClipChildren.cpp`): the frame's regions
+    /// and every frame under it draw and take the mouse only inside its hit rect.
+    #[cfg(feature = "pfui")]
+    pub clips_children: bool,
+    /// A ClassicAPI client's `SetPropagateKeyboardInput` (`frame/KeyboardPropagation.cpp`): the
+    /// frame's key-down and char scripts run and the key walk goes on below it.
+    #[cfg(feature = "pfui")]
+    pub propagates_keys: bool,
+    /// A ClassicAPI client's `SetAlphaGradient` (`frame/AlphaGradient.cpp`): how far what the
+    /// frame draws fades in from its left, top, right and bottom edges, in its own units; drawn
+    /// while it clips its children or is a scroll child.
+    #[cfg(feature = "pfui")]
+    pub alpha_fade: Option<[f32; 4]>,
+    /// The alpha byte a ClassicAPI client's `SetAlpha` or XML `alpha` gave the frame itself
+    /// (`frame/Alpha.cpp`); `None` until one did, which reads as 255.
+    #[cfg(feature = "pfui")]
+    pub own_alpha: Option<u8>,
+    /// A default nameplate, under which a ClassicAPI client keeps 1.12's alpha rule.
+    #[cfg(feature = "pfui")]
+    pub nameplate: bool,
 }
 
 impl Frame {
@@ -340,6 +371,9 @@ pub struct ChildWalk {
 /// head insert walked tail to head, the same order as the ascending [`Frame::insertion_seq`].
 #[derive(Clone)]
 pub struct WidgetArena {
+    /// A ClassicAPI client's frames, made and kept by the rules its DLL puts in place of 1.12's.
+    #[cfg(feature = "pfui")]
+    pub(crate) layer: bool,
     frames: Arena<Frame>,
     regions: Arena<Region>,
     names: HashMap<String, FrameHandle>,
@@ -414,6 +448,8 @@ pub fn mouse_enabled_by_ctor(kind: FrameKind) -> bool {
 impl WidgetArena {
     pub fn new() -> WidgetArena {
         WidgetArena {
+            #[cfg(feature = "pfui")]
+            layer: false,
             frames: Arena::new(),
             regions: Arena::new(),
             names: HashMap::new(),
@@ -703,6 +739,18 @@ impl WidgetArena {
             wow_id: 0,
             insertion_seq,
             created,
+            #[cfg(feature = "pfui")]
+            use_parent_level: false,
+            #[cfg(feature = "pfui")]
+            clips_children: false,
+            #[cfg(feature = "pfui")]
+            propagates_keys: false,
+            #[cfg(feature = "pfui")]
+            alpha_fade: None,
+            #[cfg(feature = "pfui")]
+            own_alpha: None,
+            #[cfg(feature = "pfui")]
+            nameplate: false,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,
@@ -716,7 +764,11 @@ impl WidgetArena {
                 }
                 FrameKind::MessageFrame => KindState::Message(kinds::MessageFrameState::default()),
                 FrameKind::ScrollFrame => KindState::Scroll(kinds::ScrollFrameState::default()),
-                FrameKind::Slider => KindState::Slider(kinds::SliderState::default()),
+                FrameKind::Slider => KindState::Slider(kinds::SliderState {
+                    #[cfg(feature = "pfui")]
+                    layer: self.layer,
+                    ..Default::default()
+                }),
                 FrameKind::ColorSelect => {
                     KindState::ColorSelect(kinds::ColorSelectState::default())
                 }
@@ -768,6 +820,11 @@ impl WidgetArena {
         }
         if matches!(kind, FrameKind::Minimap) {
             self.minimap_kinds.push(handle);
+        }
+        // The ctor's `SetParent` takes the parent's alpha in a ClassicAPI client.
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            self.inherit_alpha(handle);
         }
         self.order_changed();
         handle
@@ -919,6 +976,8 @@ impl WidgetArena {
     }
 }
 
+#[cfg(feature = "pfui")]
+mod own_alpha;
 mod propagation;
 
 #[cfg(test)]

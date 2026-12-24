@@ -312,6 +312,15 @@ impl ZKey {
         self.with_entry(layer, BatchRank::Text, 0, 0)
     }
 
+    /// The key for a texture a frame draws itself at `layer`, as ClassicAPI's cooldowns do: its
+    /// frame slot moved into its region band after the layer's textures.
+    #[cfg(feature = "pfui")]
+    #[inline]
+    #[must_use]
+    pub const fn own_quad(self, layer: DrawLayer) -> ZKey {
+        self.with_entry(layer, BatchRank::Quad, i8::MAX, (DECL_CAP - 1) as u16)
+    }
+
     /// The key for a frame's render callback at `layer`: its frame slot moved into its region band
     /// with the callback rank, after every texture and font string of the layer, as `0x76fb00`
     /// drains a layer batch's callbacks last. A `Model` frame's scene registers for ARTWORK
@@ -773,22 +782,27 @@ pub fn hit_test<F: Fn(FrameHandle) -> bool>(
     sorted: &[(FrameHandle, PickKey)],
     hits: F,
 ) -> Option<FrameHandle> {
+    probe_order(sorted).find(|&fh| hits(fh))
+}
+
+/// The frames in the order [`hit_test`] probes them: planes descending, and within one the
+/// earlier-linked frame first.
+pub fn probe_order(sorted: &[(FrameHandle, PickKey)]) -> impl Iterator<Item = FrameHandle> + '_ {
     let mut end = sorted.len();
-    while end > 0 {
+    std::iter::from_fn(move || {
+        if end == 0 {
+            return None;
+        }
         let p = sorted[end - 1].1.plane;
         let mut start = end;
         while start > 0 && sorted[start - 1].1.plane == p {
             start -= 1;
         }
-        // Planes descend; within one, the earlier-linked frame is probed first.
-        for &(fh, _) in &sorted[start..end] {
-            if hits(fh) {
-                return Some(fh);
-            }
-        }
+        let plane = &sorted[start..end];
         end = start;
-    }
-    None
+        Some(plane.iter().map(|&(fh, _)| fh))
+    })
+    .flatten()
 }
 
 #[cfg(test)]

@@ -35,6 +35,41 @@ impl UiScript {
     pub fn fire_event(&mut self, event: &str, args: Vec<ScriptValue>) {
         fire_event_into(&self.lua, event, args);
     }
+
+    /// [`Self::fire_event`] for one token of a unit event's fan-out: the walk hands nothing to a
+    /// ClassicAPI client's GUID listeners ([`super::pfui_host::guid_events`]), which take the
+    /// event once, after the fan-out's last token ([`Self::fire_guid_turn`]).
+    #[track_caller]
+    pub fn fire_event_for_token(&mut self, event: &str, args: Vec<ScriptValue>) {
+        fire_event_walk(&self.lua, event, args, false);
+    }
+
+    /// The end of a unit event's fan-out: a ClassicAPI client's frames that registered `guid`
+    /// for `event` take it once, the GUID as `arg1` and `rest` after it, as `Unit::Signal` fires
+    /// them after the tokens (`unit/Signal.h`, `unit/TokenEvents.cpp`). Nothing in a plain build.
+    pub fn fire_guid_turn(&mut self, event: &str, guid: u64, rest: Vec<ScriptValue>) {
+        guid_turn(&self.lua, event, guid, rest);
+    }
+}
+
+/// [`UiScript::fire_guid_turn`], held for the host like a walk fired with none lent.
+pub(crate) fn guid_turn(lua: &Lua, event: &str, guid: u64, rest: Vec<ScriptValue>) {
+    #[cfg(feature = "pfui")]
+    {
+        if !super::pfui_host::guid_events::listens(lua, event, guid) {
+            return;
+        }
+        if super::host::holding(lua) {
+            super::calls::hold(
+                lua,
+                super::calls::Held::GuidTurn(event.to_string(), guid, rest),
+            );
+            return;
+        }
+        super::pfui_host::guid_events::signal(lua, event, guid, &rest);
+    }
+    #[cfg(not(feature = "pfui"))]
+    let _ = (lua, event, guid, rest);
 }
 
 impl Model {
@@ -306,22 +341,98 @@ pub(crate) fn show_chat_line_into(lua: &Lua, key: &'static str, text: String) {
 /// ([`super::origin`]).
 #[track_caller]
 pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
+    fire_event_walk(lua, event, args, true);
+}
+
+/// [`fire_event_into`], with `guid_handover` false for a token's walk inside one unit event's
+/// fan-out, whose GUID listeners take it once at the fan-out's end ([`guid_turn`]). A walk fired
+/// alone hands its unit over after its own listeners.
+#[track_caller]
+pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, guid_handover: bool) {
     super::origin::check(event, Some(lua));
+    // ClassicAPI fires no `PLAYER_TARGET_CHANGED` and no `target` unit event for a
+    // `SoftTargetForce` target.
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::soft_targets::drops_event(lua, event, &args) {
+        return;
+    }
+    // ClassicAPI's arg12 on a chat line, named where it is raised.
+    #[cfg(feature = "pfui")]
+    let args = {
+        let mut args = args;
+        super::pfui_host::chat_event::name_sender(lua, event, &mut args);
+        args
+    };
     let model_mut = || lua.app_data_mut::<Model>().expect("model app_data set");
     let mut at = {
-        let model = model_mut();
-        model
+        #[cfg_attr(not(feature = "pfui"), allow(unused_mut))]
+        let mut model = model_mut();
+        let at = model
             .event_to_frames
             .get(event)
-            .and_then(|l| l.first().copied())
+            .and_then(|l| l.first().copied());
+        // ClassicAPI's `GetEventCPUUsage` counts each signal that reaches a frame.
+        #[cfg(feature = "pfui")]
+        if at.is_some() {
+            super::pfui_host::profile::count_signal(&mut model);
+        }
+        at
     };
-    if at.is_none() {
+    // The unit's GUID listeners take the event after the walk's own ([`guid_events`]); a walk
+    // with only those still runs.
+    #[cfg(feature = "pfui")]
+    let guid_unit = guid_handover
+        .then(|| super::pfui_host::guid_events::unit_of(lua, event, args.first()))
+        .flatten();
+    #[cfg(not(feature = "pfui"))]
+    let guid_unit: Option<u64> = {
+        let _ = guid_handover;
+        None
+    };
+    // ClassicAPI's callback events run their callbacks after the walk ([`event_callbacks`]); a
+    // walk with only those still runs.
+    #[cfg(feature = "pfui")]
+    let callbacks = super::pfui_host::event_callbacks::listened(lua, event);
+    #[cfg(not(feature = "pfui"))]
+    let callbacks = false;
+    #[cfg(feature = "pfui")]
+    let after = super::pfui_host::has_after_walk(lua, event);
+    #[cfg(not(feature = "pfui"))]
+    let after = false;
+    #[cfg(feature = "pfui")]
+    let before = super::pfui_host::has_before_walk(lua, event);
+    #[cfg(not(feature = "pfui"))]
+    let before = false;
+    if at.is_none() && guid_unit.is_none() && !callbacks && !after && !before {
+        // A chat line nobody hears still takes its line id.
+        #[cfg(feature = "pfui")]
+        super::pfui_host::chat_event::next_line(lua, event, &args);
         return;
     }
     if super::host::holding(lua) {
-        super::calls::hold(lua, super::calls::Held::Event(event.to_string(), args));
+        super::calls::hold(
+            lua,
+            super::calls::Held::Event(event.to_string(), args, guid_handover),
+        );
         return;
     }
+    // ClassicAPI's arg11 on a chat line, numbered as it fires.
+    #[cfg(feature = "pfui")]
+    let args = {
+        let mut args = args;
+        super::pfui_host::chat_event::number_line(lua, event, &mut args);
+        args
+    };
+    // A ClassicAPI client's `GetCurrentChatEvent` answers this event while its handlers run.
+    #[cfg(feature = "pfui")]
+    let _chat = super::pfui_host::chat_event::enter(lua, event, &args);
+    // A ClassicAPI client's pass ahead of this walk ([`super::pfui_host::set_before_walk`]).
+    #[cfg(feature = "pfui")]
+    if before {
+        super::pfui_host::before_walk(lua, event);
+    }
+    #[cfg(not(feature = "pfui"))]
+    let _ = before;
     let globals = lua.globals();
     let saved = globals.get::<mlua::Value>("event").ok();
     if let Ok(name) = lua.create_string(event) {
@@ -342,6 +453,22 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
         }
         at = next;
     }
+    #[cfg(feature = "pfui")]
+    if callbacks {
+        super::pfui_host::event_callbacks::dispatch(lua, event, &args);
+    }
+    // `Unit::Signal::Fire`: the tokens' listeners first, then the frames that registered the GUID.
+    #[cfg(feature = "pfui")]
+    if let Some(guid) = guid_unit {
+        super::pfui_host::guid_events::signal(lua, event, guid, args.get(1..).unwrap_or(&[]));
+    }
+    // A ClassicAPI client's pass that follows this walk ([`super::pfui_host::set_after_walk`]).
+    #[cfg(feature = "pfui")]
+    if after {
+        super::pfui_host::after_walk(lua, event);
+    }
+    #[cfg(not(feature = "pfui"))]
+    let _ = (guid_unit, callbacks, after);
     if let Some(saved) = saved {
         let _ = globals.set("event", saved);
     }
@@ -369,6 +496,9 @@ impl super::UiScript {
     fn tick_within(&mut self, elapsed: f32) {
         self.advance_clock_and_events(elapsed);
         self.resolve();
+        // The render callback's head: a ClassicAPI client's frame-head pass.
+        #[cfg(feature = "pfui")]
+        super::pfui_host::run_frame_head(&self.lua, elapsed);
         self.update_walk(elapsed);
         self.resolve();
         // A frame hid or showed under a still cursor: re-run the hover walk at the saved position,
@@ -381,12 +511,28 @@ impl super::UiScript {
             due.then_some(model.cursor_pos)
         };
         if let Some((x, y)) = repick {
+            // No mouse moved: a ClassicAPI client's enter and leave say so.
+            #[cfg(feature = "pfui")]
+            super::pfui_host::enter_leave_motion::repick(&self.lua, true);
             self.mouse_move(x, y);
+            #[cfg(feature = "pfui")]
+            super::pfui_host::enter_leave_motion::repick(&self.lua, false);
         }
         // The draw pass opens with the overlap bits of the strata whose levels went dirty.
         super::object::toplevel::refresh_overlap_bits(&mut self.model_mut());
+        // The pass renders the world frame, and with it a ClassicAPI client's world-tick work:
+        // its cursor diff and its timers.
+        #[cfg(feature = "pfui")]
+        {
+            super::pfui_host::region_input::report(&self.lua);
+            super::pfui_host::equipment_actions::cursor_tick(&self.lua);
+            super::pfui_host::run_timers(&self.lua);
+        }
         self.paint_model_panes();
         self.paint_movies();
+        // A ClassicAPI client's addon profiler counts a frame once the pass is over.
+        #[cfg(feature = "pfui")]
+        super::pfui_host::addon_times::frame(&self.lua, elapsed);
         // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired.
         self.report_handler_profile(elapsed);
     }
@@ -408,6 +554,7 @@ impl super::UiScript {
     fn advance_clock_and_events(&mut self, elapsed: f32) {
         self.model_mut().nameplates.begin_update();
         self.model_mut().now += f64::from(elapsed);
+        self.model_mut().tick_elapsed = elapsed;
         let pending = std::mem::take(&mut self.model_mut().pending_events);
         for (event, args) in pending {
             self.fire_event(&event, args);

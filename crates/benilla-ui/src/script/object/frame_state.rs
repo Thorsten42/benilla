@@ -121,6 +121,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     fn chain_of(lua: &Lua, this: &Table) -> mlua::Result<&'static [&'static str]> {
         let h = frame_handle_of(lua, this)?;
         let model = lua.app_data_ref::<Model>().expect("model");
+        #[cfg(feature = "pfui")]
+        if let Some(kind) = model.layer_types.get(&h) {
+            return Ok(kind.chain());
+        }
         Ok(model
             .arena
             .frame(h)
@@ -271,15 +275,27 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             if was_visible {
                 visibility::hide(lua, h);
             }
+            // Under the ClassicAPI extension the subtree follows the frame's new level, as that
+            // client's patched SetParent moves it (`reparent_finish_levels`).
+            #[cfg(feature = "pfui")]
+            let children_follow = crate::script::pfui_host::xml::active(lua);
+            #[cfg(not(feature = "pfui"))]
+            let children_follow = false;
             {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
-                model.arena.reparent_finish(h, new_parent);
+                model
+                    .arena
+                    .reparent_finish_levels(h, new_parent, children_follow);
                 // A reparent moves the subtree's effective scale, a layout input and part of every
                 // descendant FontString's measure key.
                 model.touch_layout_subtree(h);
                 model.touch_measure_all();
             }
-            if was_visible {
+            // 1.12 shows the frame again only when it was visible. Under the ClassicAPI extension a
+            // shown frame that was invisible under its old parent comes visible under a visible new
+            // one, as 3.3.5's `SetParent` tests the shown bit (ClassicAPI's
+            // `frame/ParentVisibility.cpp`); the show slot's own gate decides either way.
+            if was_visible || children_follow {
                 visibility::show(lua, h);
             }
             Ok(())
@@ -389,20 +405,22 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let Some(alpha) = lua.coerce_number(alpha)? else {
                 return Err(binding_abi::usage(lua, &this, "SetAlpha(alpha 0 to 1)"));
             };
-            lua.app_data_mut::<Model>()
-                .expect("model")
-                .arena
-                .set_alpha(h, crate::color::frame_alpha_byte(alpha));
+            let alpha = crate::color::frame_alpha_byte(alpha);
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            #[cfg(feature = "pfui")]
+            let alpha = crate::script::nameplate::pfui::alpha_written(&model, h, alpha);
+            model.arena.set_alpha(h, alpha);
             Ok(())
         })?,
     )?;
     m.set(
         "GetAlpha",
         getter(lua, Class::Frame, |model, h| {
-            Ok(model
-                .arena
-                .frame(h)
-                .map_or(1.0, |f| crate::color::alpha_f64(f.alpha)))
+            #[cfg(feature = "pfui")]
+            let alpha = model.arena.own_alpha(h);
+            #[cfg(not(feature = "pfui"))]
+            let alpha = model.arena.frame(h).map(|f| f.alpha);
+            Ok(alpha.map_or(1.0, crate::color::alpha_f64))
         })?,
     )?;
     // `SetBackdrop(table|nil)` (`0x7776e0` → `0x76a5d0`) installs or removes the tiled background

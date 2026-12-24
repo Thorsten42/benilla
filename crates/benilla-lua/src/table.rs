@@ -86,8 +86,20 @@ pub struct Table {
     /// The size `table.setn` remembered, 5.0's `n`-less `getn` (the client's `getsizes` store,
     /// `0x6f4fc0`), negative as given.
     pub setn: Option<i32>,
+    /// pfUI carry (pfUI's 5.1 dialect, `lib_base::getn`): the size `table.insert(t, nil)` left when
+    /// it last appended a nil here, 0 for never.
+    pub nil_append: i32,
     /// The weak mode the last collection found: bit 0 keys, bit 1 values.
     pub(crate) weak: u8,
+    /// Read-only for scripts (ClassicAPI's `table.freeze`, a state switched to it): an
+    /// assignment goes to `__newindex` or raises, a raw one and a metatable change raise, and
+    /// `setn` leaves it alone ([`FROZEN_ASSIGN`]). Never cleared.
+    pub frozen: bool,
+    /// pfUI carry (ClassicAPI's `classes/ColorWatch.cpp`, its `Table::Settable` subscription): a
+    /// store into this table through the interpreter's own assignment is followed, inside that
+    /// assignment, by a call of the state's store watcher ([`crate::vm::Vm::store_watch`]). A
+    /// raw store (`rawset`, the host's) is not watched.
+    pub watched: bool,
     /// The chunk whose code made this table (`Heap::sources`), for a memory census.
     pub owner: u32,
     /// The key `next` last returned and its position: a traversal's next step starts there
@@ -208,6 +220,11 @@ pub fn check_lsize(lsize: u8) -> Result<u8, KeyError> {
     }
 }
 
+/// The error a write into a frozen table raises (3.80.2's `luaH_set` and `lua_rawset` text).
+pub const FROZEN_ASSIGN: &str = "attempted to perform indexed assignment on a frozen table";
+/// The error a metatable change on a frozen table raises (3.80.2's `lua_setmetatable`).
+pub const FROZEN_METATABLE: &str = "attempted to replace metatable of a frozen table";
+
 impl Table {
     /// `luaH_new` (`0x6fa4f0`): `narray` array slots and `2^lnhash` nodes, the dummy node for 0.
     /// [`lsize_for`] turns a key count into the log 5.0 would give it.
@@ -221,7 +238,10 @@ impl Table {
             flags: 0,
             index_table: std::cell::Cell::new(NO_INDEX_TABLE),
             setn: None,
+            nil_append: 0,
             weak: 0,
+            frozen: false,
+            watched: false,
             owner: 0,
             hint_key: std::cell::Cell::new(Value::Nil),
             hint_pos: std::cell::Cell::new(0),
@@ -245,7 +265,10 @@ impl Table {
             flags: 0,
             index_table: std::cell::Cell::new(NO_INDEX_TABLE),
             setn: None,
+            nil_append: 0,
             weak: 0,
+            frozen: false,
+            watched: false,
             owner: 0,
             hint_key: std::cell::Cell::new(Value::Nil),
             hint_pos: std::cell::Cell::new(0),
@@ -318,6 +341,7 @@ impl Table {
             V::Func(r) => self.hashmod(r.0),
             V::User(r) => self.hashmod(r.0),
             V::Light(p) => self.hashmod(p as u32),
+            V::Thread(r) => self.hashmod(r.0),
             V::Nil => 0,
         }
     }

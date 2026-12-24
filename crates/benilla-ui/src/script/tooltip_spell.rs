@@ -12,6 +12,10 @@
 //! builder's unit selector asks for: a miss records the id and waits, and a push of the view
 //! re-renders that tooltip. An aura view's miss waits the same way.
 
+#[cfg(feature = "pfui")]
+#[path = "pfui_host/tooltip_auras.rs"]
+pub(crate) mod pfui;
+
 use mlua::{Lua, Table, Value};
 
 use super::binding_abi::{self, flag};
@@ -364,7 +368,9 @@ pub(super) struct TalentLines {
     /// The next rank's spell id, 0 for none, asked from the store while `next_desc` is missing.
     pub next_spell: u32,
     pub next_desc: Option<TooltipText>,
-    pub learn: bool,
+    /// The key of the green hint that ends the tooltip, `TOOLTIP_TALENT_LEARN` on a learnable
+    /// rank; `None` for none.
+    pub hint: Option<&'static str>,
 }
 
 /// The talent learn hint's green, `0xff00ff00`.
@@ -412,7 +418,7 @@ fn compact_tooltips(lua: &Lua) -> bool {
 /// triple in `GetTime` seconds: nonzero only while the cooldown runs, enabled with a start and a
 /// duration (`0x532e5a`..`0x532e81`, `0x5328aa`), else 0. An item action's block takes the same
 /// number (`0x5324d5`).
-pub(super) fn live_remaining_ms(cooldown: Option<(f64, f64, bool)>, now: f64) -> u32 {
+pub(crate) fn live_remaining_ms(cooldown: Option<(f64, f64, bool)>, now: f64) -> u32 {
     let Some((start, duration, true)) = cooldown else {
         return 0;
     };
@@ -597,8 +603,8 @@ fn render_spell(
                 append_line(lua, this, (next, GOLD), None, true)?;
             }
         }
-        if t.learn {
-            if let Some(hint) = crate::strings::global(lua, "TOOLTIP_TALENT_LEARN") {
+        if let Some(key) = t.hint {
+            if let Some(hint) = crate::strings::global(lua, key) {
                 append_line(lua, this, (hint, GREEN), None, false)?;
             }
         }
@@ -634,9 +640,13 @@ pub(super) fn set_spell_with_talent(
 ) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     clear(lua, h);
+    #[cfg(feature = "pfui")]
+    let spell_builder = talent.exceptional;
     if talent.next_desc.is_none() {
         super::talent::ask_next_rank(lua, talent.next_spell);
     }
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::set_spell(lua, h, spell_id);
     match spell_view_of(lua, spell_id, false) {
         Some(v) => {
             note_build(lua, h, spell_id, &v.item_misses);
@@ -650,6 +660,10 @@ pub(super) fn set_spell_with_talent(
         }
     }
     super::tooltip::show_or_hide_empty(lua, h);
+    #[cfg(feature = "pfui")]
+    if spell_builder {
+        super::pfui_host::tooltip_subjects::fire_set(lua, h, "OnTooltipSetSpell", Vec::new());
+    }
     Ok(())
 }
 
@@ -680,10 +694,23 @@ pub(super) fn set_spell_by_id(
     set_spell_flagged(lua, this, spell_id, fallback_name, opts).map(|_| ())
 }
 
+/// ClassicAPI's `AddSpellByID` (4.3.4's append): the spell built after the tooltip's lines, with
+/// no clear, its name line as the ordinary header; the builder's return value.
+#[cfg(feature = "pfui")]
+pub(crate) fn append_spell(
+    lua: &Lua,
+    this: &Table,
+    spell_id: u32,
+    opts: SpellRenderOpts,
+) -> mlua::Result<bool> {
+    let h = frame_handle_of(lua, this)?;
+    fill_spell(lua, this, h, spell_id, None, opts)
+}
+
 /// [`set_spell_by_id`] answering the builder's return value (see [`render_spell`]). A view still
 /// in flight answers false: the wait paints the tooltip when the app answers, and the setter has
 /// returned by then.
-pub(super) fn set_spell_flagged(
+pub(crate) fn set_spell_flagged(
     lua: &Lua,
     this: &Table,
     spell_id: u32,
@@ -798,6 +825,8 @@ fn fill_spell(
     fallback_name: Option<String>,
     opts: SpellRenderOpts,
 ) -> mlua::Result<bool> {
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::set_spell(lua, h, spell_id);
     let live = match spell_view_of(lua, spell_id, opts.alt_caster) {
         Some(v) => {
             note_build(lua, h, spell_id, &v.item_misses);
@@ -813,6 +842,8 @@ fn fill_spell(
         }
     };
     super::tooltip::show_or_hide_empty(lua, h);
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::fire_set(lua, h, "OnTooltipSetSpell", Vec::new());
     Ok(live)
 }
 

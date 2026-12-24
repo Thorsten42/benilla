@@ -83,7 +83,15 @@ impl UiScript {
             return false;
         };
         self.model_mut().set_frame_scale(ui_parent, v, true);
+        #[cfg(feature = "pfui")]
+        self.ui_scale_applied();
         true
+    }
+
+    /// The layer's scale pair after an apply ([`super::pfui_host::ui_scale_applied`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn ui_scale_applied(&mut self) -> bool {
+        super::pfui_host::ui_scale_applied(&self.lua)
     }
 
     /// Record `ui_scale` without applying it, then apply it through the display handler, as the UI
@@ -137,6 +145,10 @@ impl UiScript {
             self.model_mut().set_frame_scale(ui_parent, v, true);
             true
         });
+        // The handler's own signal is dropped when the sink just fired the pair (`Scale.cpp`'s
+        // `InterceptDisplaySize`).
+        #[cfg(feature = "pfui")]
+        let signal = signal && !(scaled && self.ui_scale_applied());
         if signal {
             self.fire_event("DISPLAY_SIZE_CHANGED", Vec::new());
         }
