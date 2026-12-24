@@ -328,7 +328,6 @@ impl Plugin for PfuiPlugin {
         social::register(app);
         data_loads::register(app);
         autocomplete::register(app);
-        spells::register(app);
         swing::register(app);
         units::register(app);
         totems::register(app);

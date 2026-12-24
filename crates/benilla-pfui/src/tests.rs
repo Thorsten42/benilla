@@ -758,18 +758,83 @@ fn cursor_info_reads_real_pickups_without_replacing_stock_cursor_state() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// A host with fixed answers for `C_Spell`'s gameplay getters: a stored cost, a cooldown and a
+/// usable verdict by spell, and spell 133 alone in range of unit 5.
+struct SpellHost;
+
+impl benilla_ui::script::CallHost for SpellHost {
+    fn apply(
+        &mut self,
+        _: &mut UiScript,
+        _: benilla_ui::script::ScriptCall,
+    ) -> Option<benilla_ui::script::CallTail> {
+        None
+    }
+
+    fn read_live(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::spell_effective::{
+            SpellEffective, SpellEffectiveQuery, SpellInRangeQuery,
+        };
+        use benilla_ui::script::{pfui_host::SpellUsableQuery, CooldownQuery};
+        ask.answer(|q: &SpellEffectiveQuery| {
+            let costs = [
+                (133, 20),
+                (143, 40),
+                (144, 9),
+                (145, 150),
+                (146, 5000),
+                (147, -1),
+            ];
+            let cost = costs
+                .iter()
+                .find(|(id, _)| *id == q.0)
+                .map(|(_, cost)| *cost);
+            Some(cost.map(|cost| SpellEffective {
+                cost,
+                per_second: 0,
+                cast_ms: 0,
+                range: (0.0, 0.0),
+            }))
+        }) || ask.answer(|q: &CooldownQuery| {
+            Some(match q {
+                CooldownQuery::Spell(143) => Some((0, 5000, true)),
+                CooldownQuery::Spell(144) => Some((0, 1000, false)),
+                _ => None,
+            })
+        }) || ask.answer(|q: &SpellUsableQuery| Some((q.0 == 133, q.0 == 143)))
+            || ask.answer(|q: &SpellInRangeQuery| Some((q.guid == 5).then_some(q.spell == 133)))
+    }
+}
+
 #[test]
 fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expired_timers() {
-    use super::spell::{
-        runtime::{self, Cost},
-        Catalog,
-    };
+    use super::spell::{Catalog, Record, Spell};
     use benilla_ui::script::{
         pfui_host::units, SpellBookState, SpellSlotView, UnitGuids, UnitState,
     };
-    use std::collections::HashMap;
     let mut script = extended();
-    Catalog(Default::default()).install(script.lua()).unwrap();
+    let records = [
+        (133, "Fireball", 0, 0),
+        (143, "Fireball", 0, 2),
+        (144, "Bloodrage", 1, 0),
+        (145, "Heroic Strike", 1, 0),
+        (146, "Feed", 4, 0),
+        (147, "Casterless", 0, 3),
+    ]
+    .map(|(id, name, power_type, cost_percent)| {
+        let spell = Spell {
+            name: name.into(),
+            power_type,
+            cost: 7,
+            record: Record {
+                cost_percent,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        (id, spell)
+    });
+    Catalog(records.into()).install(script.lua()).unwrap();
     script.set_spellbook(SpellBookState {
         slots: vec![
             SpellSlotView {
@@ -805,73 +870,14 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
             0,
         )],
     );
-    runtime::set_costs(
-        script.lua(),
-        HashMap::from([
-            (
-                133,
-                Cost {
-                    kind: 0,
-                    amount: 20,
-                    percent: 0,
-                },
-            ),
-            (
-                143,
-                Cost {
-                    kind: 0,
-                    amount: 40,
-                    percent: 2,
-                },
-            ),
-            (
-                144,
-                Cost {
-                    kind: 1,
-                    amount: 9,
-                    percent: 0,
-                },
-            ),
-            (
-                145,
-                Cost {
-                    kind: 1,
-                    amount: 150,
-                    percent: 0,
-                },
-            ),
-            (
-                146,
-                Cost {
-                    kind: 4,
-                    amount: 5000,
-                    percent: 0,
-                },
-            ),
-        ]),
-    );
-    runtime::set_cooldowns(
-        script.lua(),
-        HashMap::from([
-            (133, (0, 0, true)),
-            (143, (0, 5000, true)),
-            (144, (0, 1000, false)),
-        ]),
-    );
-    runtime::set_usable(
-        script.lua(),
-        HashMap::from([(133, (true, false)), (143, (false, true))]),
-    );
-    runtime::set_range_query(
-        script.lua(),
-        Some(Box::new(|id, guid| (guid == 5).then_some(id == 133))),
-    );
-    script.run(r#"
+    script.hosted(&mut SpellHost, |script| {
+        script.run(r#"
       local cost=C_Spell.GetSpellPowerCost('Fireball')[1]
       assert(cost.cost==40 and cost.minCost==40 and cost.costPercent==2 and cost.name=='MANA' and cost.type==0)
       assert(C_Spell.GetSpellPowerCost('Fireball(Rank 1)')[1].cost==20)
       assert(C_Spell.GetSpellPowerCost('|cfff00|Hspell:133|h[Fireball]|h|r')[1].cost==20)
       assert(C_Spell.GetSpellPowerCost(999)==nil and C_Spell.GetSpellPowerCost(144)==nil)
+      assert(C_Spell.GetSpellPowerCost(147)==nil)
       local rage=C_Spell.GetSpellPowerCost(145)[1]
       assert(rage.cost==15 and rage.name=='RAGE' and rage.type==1)
       local happiness=C_Spell.GetSpellPowerCost(146)[1]
@@ -879,6 +885,7 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
       local cd=C_Spell.GetSpellCooldown('spell:133')
       assert(cd.startTime==0 and cd.duration==0 and cd.isEnabled and cd.modRate==1 and cd.isOnGCD==false)
       assert(C_Spell.GetSpellCooldown(143).duration==5 and not C_Spell.GetSpellCooldown(144).isEnabled)
+      assert(C_Spell.GetSpellCooldown(999)==nil)
       local usable,oom=C_Spell.IsSpellUsable(133); assert(usable and not oom)
       local usable,oom=C_Spell.IsSpellUsable('Fireball'); assert(not usable and oom)
       local usable,oom=C_Spell.IsSpellUsable(999); assert(not usable and not oom)
@@ -887,8 +894,21 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
       assert(C_Spell.IsSpellInRange(133,'pet')==nil)
       assert(C_Spell.IsSpellInRange(133,'garbage')==nil)
     "#).unwrap();
+    });
     script.tick(6.0);
-    script.run("assert(C_Spell.GetSpellCooldown(143).duration==0 and C_Spell.GetSpellCooldown(144).duration==1)").unwrap();
+    script.hosted(&mut SpellHost, |script| {
+        script.run("assert(C_Spell.GetSpellCooldown(143).duration==0 and C_Spell.GetSpellCooldown(144).duration==1)").unwrap();
+    });
+    // With no host lent a getter has the record alone.
+    script
+        .run(
+            r#"
+      assert(C_Spell.GetSpellPowerCost(133)[1].cost==7 and C_Spell.GetSpellPowerCost(999)==nil)
+      assert(C_Spell.GetSpellCooldown(143).duration==0 and C_Spell.GetSpellCooldown(143).isEnabled)
+      assert(C_Spell.IsSpellUsable(133)==false and C_Spell.IsSpellInRange(133,'target')==nil)
+    "#,
+        )
+        .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
