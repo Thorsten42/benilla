@@ -221,9 +221,12 @@ pub fn carried_id_by_name(lua: &Lua, name: &str) -> Option<u32> {
 }
 
 /// How often the carried reagents of a spell allow it (`Spell::CastCount::ForSpell`), 0 for a
-/// spell that needs none; the crate that holds the spell records sets it.
+/// spell that needs none.
+pub type CastsOf = dyn Fn(&Lua, u32) -> u32;
+
+/// The [`CastsOf`] the crate that holds the spell records sets.
 #[derive(Clone)]
-pub struct ReagentCasts(pub Rc<dyn Fn(&Lua, u32) -> u32>);
+pub struct ReagentCasts(pub Rc<CastsOf>);
 
 /// `CountUses` for `item_id`, of which `total` are carried: an unstackable item whose first use
 /// spell spends its charges counts the charges carried, and one whose use spell needs reagents

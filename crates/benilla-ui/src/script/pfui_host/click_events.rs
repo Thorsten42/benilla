@@ -56,18 +56,24 @@ const BUTTONS: [&str; 5] = [
     "Button5",
 ];
 
+/// What the handler around this one had: its button and, for an `OnMouseUp`, its release.
+struct Outer {
+    button: Option<String>,
+    up: Option<(u32, bool)>,
+}
+
 /// Restores the outer handler's button and release when the handler's call ends.
 pub(crate) struct Mark<'a> {
     lua: &'a Lua,
-    outer: Option<(Option<String>, Option<(u32, bool)>)>,
+    outer: Option<Outer>,
 }
 
 impl Drop for Mark<'_> {
     fn drop(&mut self) {
-        if let Some((button, up)) = self.outer.take() {
+        if let Some(outer) = self.outer.take() {
             if let Some(mut clicks) = self.lua.app_data_mut::<Clicks>() {
-                clicks.button = button;
-                clicks.up = up;
+                clicks.button = outer.button;
+                clicks.up = outer.up;
             }
         }
     }
@@ -99,11 +105,12 @@ pub(crate) fn enter<'a>(lua: &'a Lua, id: u32, script: &str, first: Option<&Valu
     };
     let up = (script == "OnMouseUp").then(|| (id, cursor_inside(lua, id)));
     let mut clicks = lua.app_data_mut::<Clicks>().expect("looked up above");
-    let outer_up = match up {
+    let up = match up {
         Some(up) => clicks.up.replace(up),
         None => clicks.up,
     };
-    mark.outer = Some((clicks.button.replace(name), outer_up));
+    let button = clicks.button.replace(name);
+    mark.outer = Some(Outer { button, up });
     mark
 }
 

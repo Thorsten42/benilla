@@ -675,7 +675,7 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
 
     // CastCount.cpp: the fewest casts the carried reagents allow, 0 with no reagents.
     let r = records.clone();
-    let casts: Rc<dyn Fn(&Lua, u32) -> u32> = Rc::new(move |lua, id| {
+    let casts: Rc<pfui_host::items::CastsOf> = Rc::new(move |lua, id| {
         r.get(&id).map_or(0, |spell| {
             spell
                 .reagents
