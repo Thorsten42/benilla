@@ -640,19 +640,20 @@ mod tests {
         assert!(near.contains("in.specular * specmask * shadow_lit"));
         assert!(far.contains("w.light_spec.rgb * pow(max(dot(up, h), 0.0), w.light_spec.w)"));
         assert!(far.contains(" * picture.a * s.a;"));
-        assert!(near
-            .contains("let factor = clamp((wow_light.fog_params.y - eye_z) / denom, 0.0, 1.0);"));
-        let water = benilla_assets::materials::FAR_WATER_WGSL;
-        let knee = format!("const HAZE_KNEE: f32 = {:.1};", ring::HAZE_KNEE);
-        for far in [far, water] {
-            assert!(far.contains(&knee));
-            for line in [
-                "let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);",
-                "clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0)",
-                "return ramp * (1.0 - t * t);",
-            ] {
-                assert!(far.contains(line), "{line}");
-            }
+        assert!(near.contains("air::ramp(wow_light.fog_params.xy, eye_z)"));
+        for far in [far, benilla_assets::materials::FAR_WATER_WGSL] {
+            assert!(far.contains("air::far_visibility(w.fog_params, eye_z)"));
+        }
+        // The shared function is `ring::far_visibility`, line for line.
+        let air = benilla_assets::materials::AIR_WGSL;
+        for line in [
+            format!("const HAZE_KNEE: f32 = {:.1};", ring::HAZE_KNEE).as_str(),
+            "return max(min(HAZE_KNEE, fog.z * 0.5), fog.w);",
+            "let t = clamp((eye_z - bend) / max(fog.z - bend, 0.001), 0.0, 1.0);",
+            "return 1.0 - t * t;",
+            "return ramp(fog.xy, min(eye_z, knee(fog))) * closing(fog, eye_z);",
+        ] {
+            assert!(air.contains(line), "{line}");
         }
     }
 }
