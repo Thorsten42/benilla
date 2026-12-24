@@ -330,9 +330,15 @@ impl Loader<'_> {
         // `<NormalText>` the justify is the Normal font's, so the implicit anchor reads the ctor's
         // CENTER (`0x212`); the justify still reaches the paint (`0x784111`).
         self.call_region(&region, "ClearAllPoints", (), dbg);
+        #[cfg(feature = "pfui")]
+        self.extended_region(&label_levels, bt, &region, dbg);
         for level in &label_levels {
             self.load_fontstring_level(level, &region, self_name, font_attrs, false, dbg);
+            #[cfg(feature = "pfui")]
+            self.extended_region_node(level, &region, dbg);
         }
+        #[cfg(feature = "pfui")]
+        self.extended_region_loaded(&label_levels, &region, dbg);
         if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, &region) {
             self.report.fault(format!("{dbg}: implicit anchor: {e}"));
         }

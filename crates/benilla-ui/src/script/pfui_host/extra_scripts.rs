@@ -40,7 +40,7 @@ const TOOLTIP: [&str; 6] = [
     "OnTooltipSetFrameStack",
 ];
 
-/// A frame type of ClassicAPI's own, which here is a `Frame` with an intrinsic template.
+/// A frame type of ClassicAPI's own, which here is a `Frame` with an intrinsic definition.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LayerType {
     Cooldown,
@@ -48,6 +48,12 @@ pub(crate) enum LayerType {
 }
 
 impl LayerType {
+    fn named(name: &str) -> Option<Self> {
+        [LayerType::Cooldown, LayerType::ModelScene]
+            .into_iter()
+            .find(|of| of.chain()[0].eq_ignore_ascii_case(name))
+    }
+
     fn scripts(self) -> &'static [&'static str] {
         match self {
             LayerType::Cooldown => &["OnCooldownDone"],
@@ -64,22 +70,37 @@ impl LayerType {
     }
 }
 
-/// `object` is made from the intrinsic template `name`.
-pub(super) fn made_as(lua: &Lua, object: &Table, name: &str) -> mlua::Result<()> {
-    let kind = match name {
-        "Cooldown" => LayerType::Cooldown,
-        "ModelScene" => LayerType::ModelScene,
-        _ => return Ok(()),
-    };
-    let Ok(h) = frame_handle_of(lua, object) else {
+/// Define the DLL's own types, a scene with the methods of the global table `scene_mixin`.
+pub fn define_types(lua: &Lua, scene_mixin: &str) {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let mut templates = model.framexml_templates.borrow_mut();
+    let cooldown = [("name", "Cooldown")];
+    let scene = [("name", "ModelScene"), ("mixin", scene_mixin)];
+    for attrs in [&cooldown[..], &scene[..]] {
+        let definition = crate::framexml::Element::bare("Frame", attrs);
+        templates.define_intrinsic(attrs[0].1, definition);
+    }
+}
+
+/// Whether `name` is a type of the DLL's own. A frame is one by its own tag alone, as with the
+/// engine's types: a template's tag never makes it one, where a type an addon defines comes with
+/// its templates too.
+pub(crate) fn is_own_type(name: &str) -> bool {
+    LayerType::named(name).is_some()
+}
+
+/// `frame` is being built from the definition of the type `name`.
+pub(crate) fn made_as(lua: &Lua, frame: &Table, name: Option<&str>) -> mlua::Result<()> {
+    let Some(kind) = name.and_then(LayerType::named) else {
         return Ok(());
     };
+    let h = frame_handle_of(lua, frame)?;
     lua.app_data_mut::<Model>()
         .expect("model")
         .layer_types
         .insert(h, kind);
     match kind {
-        LayerType::Cooldown => super::cooldown::made(lua, object, h),
+        LayerType::Cooldown => super::cooldown::made(lua, frame, h),
         LayerType::ModelScene => Ok(()),
     }
 }

@@ -5,6 +5,9 @@
 
 use mlua::{Function, Lua, Table};
 
+/// Registry key of `clear(frame)`: every attribute gone, no `OnAttributeChanged` run.
+pub(super) const CLEAR: &str = "benilla.pfui.attribute_clear";
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let frames: Table = lua.named_registry_value("__benilla_frame_methods")?;
     let run = benilla_ui::script::pfui_host::extra_scripts::runner(lua)?;
@@ -21,6 +24,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     ] {
         frames.set(name, methods.get::<Function>(name)?)?;
     }
+    lua.set_named_registry_value(CLEAR, methods.get::<Function>("clearAll")?)?;
     lua.set_named_registry_value(
         "benilla.pfui.attribute_hover",
         methods.get::<Function>("hoveredUnit")?,

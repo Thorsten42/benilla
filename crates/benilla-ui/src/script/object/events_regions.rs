@@ -278,7 +278,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 }
 
 /// `name` in the script map of frame `h`'s type ([`script_name`]).
-fn frame_script_name(model: &Model, h: FrameHandle, name: &str) -> Option<&'static str> {
+pub(crate) fn frame_script_name(model: &Model, h: FrameHandle, name: &str) -> Option<&'static str> {
     let own = script_name(model.arena.frame(h)?.kind, name);
     // A ClassicAPI client's frames have some more.
     #[cfg(feature = "pfui")]
@@ -302,10 +302,18 @@ fn typed_script(lua: &Lua, this: &Table, h: FrameHandle, name: &str) -> mlua::Re
 
 /// `SetScript(name, func)`: stores the closure under a name of the frame's type
 /// ([`script_name`]), else raises. `OnAttributeChanged` is 2.0's, with no 1.12 slot.
-fn set_script(lua: &Lua, this: &Table, name: &str, func: Option<Function>) -> mlua::Result<()> {
+pub(crate) fn set_script(
+    lua: &Lua,
+    this: &Table,
+    name: &str,
+    func: Option<Function>,
+) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     let kind = typed_script(lua, this, h, name)?;
     let id = lua.app_data_mut::<Model>().expect("model").frame_id(h);
+    // A ClassicAPI frame type's own handlers stay beside the frame's.
+    #[cfg(feature = "pfui")]
+    let func = crate::script::pfui_host::script_bindings::adopt(lua, id, kind, func)?;
 
     // The closure lives Lua-side in `REG_SCRIPTS[id][kind]`; Rust keeps a presence mirror.
     let scripts: Table = lua.named_registry_value(REG_SCRIPTS)?;

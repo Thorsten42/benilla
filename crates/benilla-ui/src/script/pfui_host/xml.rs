@@ -1,19 +1,14 @@
-//! The FrameXML a ClassicAPI client reads beyond 1.12's, in pfUI's VM: `parentKey` and
-//! `parentArray`, `mixin`, `<KeyValues>`, a script's `method=`, `function=` and `inherit=`,
-//! intrinsic templates (`<EventFrame>`, `CreateFrame("DropdownButton")`), `inherits` lists,
-//! `relativeKey`, `useParentLevel`, `clipChildren`, `propagateKeyboardInput`, a button's
-//! `motionScriptsWhileDisabled`, an edit box's `countInvisibleLetters`, a slider's
-//! `obeyStepOnDrag` and `stepsPerPage`, a status bar's `rotatesTexture`, `reverseFill` and
-//! `fillStyle`, a font string's `wordwrap`, `indented`, `bytes`, `degrees` and `radians`, a
-//! texture's `atlas` and `rotation`, a region's `alpha`, a frame's `scale` and
-//! `registerForDrag`, and a button's `registerForClicks`. The loader calls each hook; in a VM the
-//! extension is not installed in, every hook does nothing.
+//! The FrameXML a ClassicAPI client reads beyond 1.12's, in pfUI's VM: `mixin` and `<KeyValues>`, a
+//! script's `method=`, `function=` and `inherit=`, frame types an XML defines (`<EventFrame>`,
+//! `CreateFrame("DropdownButton")`), `inherits` lists, `CreateFrame`'s id, `relativeKey` and a
+//! mask's `<MaskedTextures>`; the attributes of one node are `frame_attributes` and
+//! `region_attributes`. The loader calls each hook; in a VM the extension is not installed in,
+//! every hook does nothing.
 
 use crate::framexml::Element;
-use crate::strings::string_to_bool;
 use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
 
-/// The handlers' Lua side: two handlers run in order, for `inherit=` and the intrinsic scripts.
+/// The handlers' Lua side: two handlers run in order, for `inherit=`.
 const HELPERS: &str = r#"
 local forwards = ...
 local unpack = unpack
@@ -30,9 +25,6 @@ return helpers
 "#;
 
 const REG_HELPERS: &str = "benilla.pfui.xml_helpers";
-/// Each frame's intrinsic handlers until its levels have loaded: `frame -> { {script, func,
-/// postcall}, ... }`.
-const REG_INTRINSIC: &str = "benilla.pfui.intrinsic_scripts";
 
 // Deviation: a TOC directive in the `file` value of an `<Include>` or a `<Script>` (a variable,
 // `[AllowLoadGameType ...]`) is read as part of the path, where the DLL runs its TOC line
@@ -45,11 +37,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         .set_name("@benilla-pfui/xml.lua")
         .call(super::script_args::forwards(lua)?)?;
     lua.set_named_registry_value(REG_HELPERS, helpers)?;
-    let pending = lua.create_table()?;
-    let weak = lua.create_table()?;
-    weak.set("__mode", "k")?;
-    pending.set_metatable(Some(weak))?;
-    lua.set_named_registry_value(REG_INTRINSIC, pending)?;
+    lua.app_data_ref::<crate::script::Model>()
+        .expect("model")
+        .framexml_templates
+        .borrow_mut()
+        .lists = true;
+    lua.globals()
+        .set("CreateFrame", lua.create_function(create_frame)?)?;
     let util = lua.create_table()?;
     util.set(
         "GetTemplateInfo",
@@ -65,7 +59,10 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: C_XMLUtil.GetTemplateInfo(\"name\")",
                 ));
             };
-            template_info(lua, &name.to_string_lossy())
+            let info = template_info(lua, &name.to_string_lossy())?;
+            Ok(info.map_or_else(MultiValue::new, |info| {
+                MultiValue::from_vec(vec![Value::Table(info)])
+            }))
         })?,
     )?;
     // `GetTemplates()`: `{name, type}` for every registered template.
@@ -115,14 +112,14 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// `C_XMLUtil.GetTemplateInfo`: a template's tag, its own `<Size>`, its own `<KeyValues>` as
-/// written and its `inherits`, or `nil` for a name the registry lacks.
-fn template_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
+/// written and its `inherits`; no value for a name the registry lacks.
+fn template_info(lua: &Lua, name: &str) -> mlua::Result<Option<Table>> {
     let el = {
         let model = lua.app_data_ref::<crate::script::Model>().expect("model");
         let templates = model.framexml_templates.borrow();
         match templates.get(name) {
             Some(el) => el.clone(),
-            None => return Ok(Value::Nil),
+            None => return Ok(None),
         }
     };
     let info = lua.create_table()?;
@@ -170,7 +167,7 @@ fn template_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
     if let Some(inherits) = el.attr("inherits").filter(|i| !i.is_empty()) {
         info.set("inherits", inherits)?;
     }
-    Ok(Value::Table(info))
+    Ok(Some(info))
 }
 
 /// C's `strtod`: the longest leading decimal number, 0 for none.
@@ -204,29 +201,73 @@ fn helper(lua: &Lua, name: &str) -> mlua::Result<Function> {
     lua.named_registry_value::<Table>(REG_HELPERS)?.get(name)
 }
 
-/// The names of an `inherits` list (`xml/Inherits.h`).
-pub(crate) fn names(list: &str) -> impl Iterator<Item = &str> {
-    list.split(',').map(str::trim).filter(|n| !n.is_empty())
-}
+pub(crate) use crate::framexml::list_names as names;
 
-/// An intrinsic template's base type and name, for a tag or `CreateFrame` type 1.12 lacks:
+/// The type a frame type an XML defined is made of, for a tag or a `CreateFrame` type 1.12 lacks:
 /// `<Frame name="EventFrame" intrinsic="true">` makes `EventFrame` a Frame.
-pub(crate) fn intrinsic(lua: &Lua, kind: &str) -> Option<(String, String)> {
+pub(crate) fn intrinsic(lua: &Lua, kind: &str) -> Option<String> {
     if !active(lua) {
         return None;
     }
     let model = lua.app_data_ref::<crate::script::Model>().expect("model");
     let templates = model.framexml_templates.borrow();
-    let el = templates.get(kind)?;
-    el.attr_is_true("intrinsic")
-        .then(|| (el.tag.clone(), el.name().unwrap_or(kind).to_string()))
+    templates.intrinsic(kind).map(|el| el.tag.clone())
 }
 
-/// Whether every name of a template list is registered, for `CreateFrame`'s check.
-pub(crate) fn all_templates_known(lua: &Lua, list: &str) -> bool {
+/// The name in `CreateFrame`'s template argument no template answers to: `list`, or the first of its
+/// names that is none.
+pub(crate) fn unknown_name(lua: &Lua, list: String) -> Option<String> {
+    if !active(lua) {
+        return Some(list);
+    }
     let model = lua.app_data_ref::<crate::script::Model>().expect("model");
     let templates = model.framexml_templates.borrow();
-    names(list).all(|name| templates.contains(name))
+    let unknown = names(&list).find(|name| !templates.contains(name));
+    unknown.map(str::to_string)
+}
+
+/// The type of the engine's a `CreateFrame` type is made of, and the node the frame loads: a frame
+/// type an XML defined has one with no template given too, and so has a frame given an id.
+pub(crate) fn frame_node(
+    lua: &Lua,
+    kind: String,
+    node: Option<Element>,
+    id: Option<String>,
+) -> (String, Option<Element>) {
+    let made_of = intrinsic(lua, &kind);
+    let mut node = node;
+    if made_of.is_some() || id.is_some() {
+        let node = node.get_or_insert_with(|| Element::bare(&kind, &[]));
+        if let Some(id) = id {
+            node.set_attr("id", id);
+        }
+    }
+    (made_of.unwrap_or(kind), node)
+}
+
+/// `CreateFrame(type, name, parent, templates, id)`: the usage line has the id, and the id goes on
+/// the node the frame loads, so an `OnLoad` reads it (`frame/CreateFrame.cpp`).
+#[allow(clippy::type_complexity)]
+fn create_frame(
+    lua: &Lua,
+    (kind, name, parent, inherits, id): (
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+    ),
+) -> mlua::Result<Table> {
+    use crate::script::binding_abi::optional_string;
+    let string = |value: &Option<Value>| value.as_ref().and_then(|v| optional_string(lua, v));
+    let parented = matches!(parent, None | Some(Value::Nil) | Some(Value::Table(_)));
+    if string(&kind).is_none() || !parented {
+        return Err(mlua::Error::runtime(
+            "Usage: CreateFrame(\"frameType\" [, \"name\"] [, parent] [, \"template\"] [, id])",
+        ));
+    }
+    let id = string(&id);
+    crate::script::object::create_frame_with_id(lua, (kind, name, parent, inherits), id)
 }
 
 /// An object's name in a load's warnings: a frame's, a region's or a script object's.
@@ -251,9 +292,6 @@ pub(crate) fn apply_mixins<'a>(
     }
     let owner = || display_name(object);
     for level in levels {
-        if level.attr_is_true("intrinsic") {
-            super::extra_scripts::made_as(lua, object, level.name().unwrap_or_default())?;
-        }
         let Some(list) = level.attr("mixin") else {
             continue;
         };
@@ -375,191 +413,6 @@ pub(crate) fn apply_key_values(
     Ok(())
 }
 
-/// The last level's value of `attr`, the object's own node first.
-fn own_attr<'a>(levels: &[&'a Element], attr: &str) -> Option<&'a str> {
-    levels.iter().rev().find_map(|level| level.attr(attr))
-}
-
-/// A frame just made under `parent`: its `parentKey` and `parentArray` on the parent, and
-/// `useParentLevel`, before its contents and its `OnLoad`.
-pub(crate) fn frame_created(
-    lua: &Lua,
-    levels: &[&Element],
-    frame: &Table,
-    parent: Option<&Table>,
-) -> mlua::Result<()> {
-    if !active(lua) {
-        return Ok(());
-    }
-    if let Some(parent) = parent {
-        link_to_parent(lua, levels, frame, parent)?;
-    }
-    // Present and not empty, read as the engine's `StringToFlag`, so a node's value overrides its
-    // template's (`frame/UseParentLevel.cpp`).
-    if let Some(value) = own_attr(levels, "useParentLevel").filter(|v| !v.is_empty()) {
-        let on = string_to_bool(value);
-        frame.call_method::<()>("SetUsingParentLevel", on)?;
-    }
-    // `clipChildren`, present and not empty (`frame/ClipChildren.cpp`).
-    if let Some(value) = own_attr(levels, "clipChildren").filter(|v| !v.is_empty()) {
-        if frame.get::<Value>("SetClipsChildren")?.is_function() {
-            let on = string_to_bool(value);
-            frame.call_method::<()>("SetClipsChildren", on)?;
-        }
-    }
-    // `propagateKeyboardInput` and a button's `motionScriptsWhileDisabled`, present and not empty
-    // (`frame/KeyboardPropagation.cpp`, `frame/MotionScriptsWhileDisabled.cpp`).
-    for (attr, setter) in [
-        ("propagateKeyboardInput", "SetPropagateKeyboardInput"),
-        (
-            "motionScriptsWhileDisabled",
-            "SetMotionScriptsWhileDisabled",
-        ),
-    ] {
-        if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
-            if frame.get::<Value>(setter)?.is_function() {
-                let on = string_to_bool(value);
-                frame.call_method::<()>(setter, on)?;
-            }
-        }
-    }
-    // `enableMouseClicks` and `enableMouseMotion` turn a half on, never off; `propagateMouseInput`
-    // ("Motion", "Clicks" or "Both") and `passThroughButtons`, a comma list
-    // (`frame/MouseInput.cpp`, `frame/MotionFocus.cpp`).
-    for (attr, setter) in [
-        ("enableMouseClicks", "SetMouseClickEnabled"),
-        ("enableMouseMotion", "SetMouseMotionEnabled"),
-    ] {
-        if let Some(value) = own_attr(levels, attr) {
-            if string_to_bool(value) && frame.get::<Value>(setter)?.is_function() {
-                frame.call_method::<()>(setter, true)?;
-            }
-        }
-    }
-    if let Some(value) = own_attr(levels, "propagateMouseInput") {
-        let both = value.eq_ignore_ascii_case("Both");
-        if (both || value.eq_ignore_ascii_case("Motion"))
-            && frame.get::<Value>("SetPropagateMouseMotion")?.is_function()
-        {
-            frame.call_method::<()>("SetPropagateMouseMotion", true)?;
-        }
-        if (both || value.eq_ignore_ascii_case("Clicks"))
-            && frame.get::<Value>("SetPropagateMouseClicks")?.is_function()
-        {
-            frame.call_method::<()>("SetPropagateMouseClicks", true)?;
-        }
-    }
-    // `scale` on a frame other than a Model, which 1.12 reads on a Model alone: a negative
-    // scale is refused. And `registerForDrag`, its names split on spaces and commas as
-    // `registerForClicks`' are (`xml/NativeSetters.cpp`).
-    if let Some(value) = own_attr(levels, "scale").filter(|v| !v.is_empty()) {
-        let model = frame
-            .call_method::<bool>("IsObjectType", "Model")
-            .unwrap_or(false);
-        let scale = crate::script::binding_abi::s_str_to_float(value);
-        if !model && scale > 0.0 {
-            frame.call_method::<()>("SetScale", scale)?;
-        }
-    }
-    if let Some(list) = own_attr(levels, "registerForDrag").filter(|v| !v.is_empty()) {
-        if frame.get::<Value>("RegisterForDrag")?.is_function() {
-            frame.call_method::<()>(
-                "RegisterForDrag",
-                MultiValue::from_vec(
-                    list.split([' ', ','])
-                        .filter(|name| !name.is_empty())
-                        .map(|name| lua.create_string(name).map(Value::String))
-                        .collect::<mlua::Result<Vec<_>>>()?,
-                ),
-            )?;
-        }
-    }
-    // A button's `registerForClicks`, its names split the same way: an unknown one adds nothing,
-    // and the list replaces the clicks registered before (`frame/ClickMask.cpp`).
-    if let Some(list) = own_attr(levels, "registerForClicks").filter(|v| !v.is_empty()) {
-        if frame.get::<Value>("RegisterForClicks")?.is_function() {
-            let mask = list
-                .split([' ', ','])
-                .filter_map(super::input_flags::mouse_name_mask)
-                .fold(0, |all, bits| all | bits);
-            frame.call_method::<()>(
-                "RegisterForClicks",
-                MultiValue::from_vec(
-                    super::input_flags::click_names(mask)
-                        .into_iter()
-                        .map(|name| lua.create_string(name).map(Value::String))
-                        .collect::<mlua::Result<Vec<_>>>()?,
-                ),
-            )?;
-        }
-    }
-    if let Some(list) = own_attr(levels, "passThroughButtons") {
-        if frame.get::<Value>("SetPassThroughButtons")?.is_function() {
-            let names: Vec<&str> = list
-                .split(',')
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .collect();
-            frame.call_method::<()>(
-                "SetPassThroughButtons",
-                MultiValue::from_vec(
-                    names
-                        .into_iter()
-                        .map(|n| lua.create_string(n).map(Value::String))
-                        .collect::<mlua::Result<Vec<_>>>()?,
-                ),
-            )?;
-        }
-    }
-    // An edit box's `countInvisibleLetters`, present and not empty (`editbox/CountInvisibleLetters.cpp`).
-    if let Some(value) = own_attr(levels, "countInvisibleLetters").filter(|v| !v.is_empty()) {
-        if frame
-            .get::<Value>("SetCountInvisibleLetters")?
-            .is_function()
-        {
-            let on = string_to_bool(value);
-            frame.call_method::<()>("SetCountInvisibleLetters", on)?;
-        }
-    }
-    // A slider's `obeyStepOnDrag` and `stepsPerPage` (`slider/Value.cpp`): the page count as
-    // `strtod` reads it, out of the int32 range none.
-    if frame.get::<Value>("SetStepsPerPage")?.is_function() {
-        if let Some(value) = own_attr(levels, "obeyStepOnDrag") {
-            let on = string_to_bool(value);
-            frame.call_method::<()>("SetObeyStepOnDrag", on)?;
-        }
-        if let Some(value) = own_attr(levels, "stepsPerPage") {
-            let n = strtod(value);
-            let n = if n > -2_147_483_649.0 && n < 2_147_483_648.0 {
-                n
-            } else {
-                0.0
-            };
-            frame.call_method::<()>("SetStepsPerPage", n)?;
-        }
-    }
-    // A status bar's `rotatesTexture` and `reverseFill`, each present and not empty, and
-    // `fillStyle`, a name an unknown one of which changes nothing (`statusbar/Fill.cpp`).
-    if frame.get::<Value>("SetFillStyle")?.is_function() {
-        for (attr, setter) in [
-            ("rotatesTexture", "SetRotatesTexture"),
-            ("reverseFill", "SetReverseFill"),
-        ] {
-            if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
-                let on = string_to_bool(value);
-                frame.call_method::<()>(setter, on)?;
-            }
-        }
-        if let Some(value) = own_attr(levels, "fillStyle").filter(|v| !v.is_empty()) {
-            const STYLES: [&str; 4] = ["STANDARD", "STANDARD_NO_RANGE_FILL", "CENTER", "REVERSE"];
-            if STYLES.iter().any(|s| value.eq_ignore_ascii_case(s)) {
-                frame.call_method::<()>("SetFillStyle", value)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A `<MaskTexture>`'s `<MaskedTextures>`, bound once the whole `<Layers>` node is built, so a
 /// mask can name a texture of a later layer; a template's ahead of the element's own. `target`,
 /// a global name whose leading `$parent` is the parent frame's name, wins over `childKey`, a
@@ -611,245 +464,6 @@ pub(crate) fn bind_masked(
     Ok(())
 }
 
-/// A texture or font string just loaded in `frame`: its `parentKey` and `parentArray`, then a
-/// texture's `atlas`, after the rest of the element.
-pub(crate) fn region_created(
-    lua: &Lua,
-    levels: &[&Element],
-    region: &Table,
-    frame: &Table,
-) -> mlua::Result<()> {
-    if !active(lua) {
-        return Ok(());
-    }
-    link_to_parent(lua, levels, region, frame)?;
-    // `alpha` on a texture or a font string, which 1.12 reads on frames only: present and not
-    // empty, converted as the frame loader converts its own, clamped and cut to a byte, and set
-    // after the node's `<Color>` (`xml/NativeSetters.cpp`).
-    if let Some(value) = own_attr(levels, "alpha").filter(|v| !v.is_empty()) {
-        let alpha = crate::script::binding_abi::s_str_to_float(value);
-        let byte = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
-        region.call_method::<()>("SetAlpha", f32::from(byte) / 255.0)?;
-    }
-    let font_string = region
-        .call_method::<String>("GetObjectType", ())
-        .is_ok_and(|t| t == "FontString");
-    if font_string {
-        // `wordwrap` and `indented`, present and not empty (`fontstring/WordWrap.cpp`,
-        // `fontstring/IndentedWordWrap.cpp`).
-        for (attr, setter) in [
-            ("wordwrap", "SetWordWrap"),
-            ("indented", "SetIndentedWordWrap"),
-        ] {
-            if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
-                let on = string_to_bool(value);
-                region.call_method::<()>(setter, on)?;
-            }
-        }
-        // `bytes`, the text size `GetFieldSize` answers (`fontstring/Metrics.cpp`).
-        if let Some(bytes) = own_attr(levels, "bytes").and_then(|b| b.trim().parse::<i64>().ok()) {
-            let rh = crate::script::region::region_handle_of(lua, region)?;
-            super::text_metrics::set_field_size(
-                lua,
-                rh,
-                bytes.clamp(0, i64::from(u32::MAX)) as u32,
-            );
-        }
-    }
-    // A texture's `rotation` in degrees, a font string's `degrees` or `radians` (the latter
-    // winning), after the engine's loaders (`texture/Transform.cpp`'s `OnTextureNode`,
-    // `OnFontStringNode`).
-    let float = |name: &str| own_attr(levels, name).and_then(|v| v.trim().parse::<f32>().ok());
-    let angle = if font_string {
-        float("radians").or_else(|| float("degrees").map(f32::to_radians))
-    } else {
-        float("rotation").map(f32::to_radians)
-    };
-    if let Some(angle) = angle {
-        if region.get::<Value>("SetRotation")?.is_function() {
-            region.call_method::<()>("SetRotation", angle)?;
-        }
-    }
-    if !font_string {
-        texture_wrap(lua, levels, region)?;
-    }
-    region_scripts(lua, levels, region)?;
-    if let Some(atlas) = own_attr(levels, "atlas").filter(|a| !a.is_empty()) {
-        let size = own_attr(levels, "useAtlasSize").is_some_and(string_to_bool);
-        if region.get::<Value>("SetAtlas")?.is_function() {
-            region.call_method::<()>("SetAtlas", (atlas, size))?;
-        }
-    }
-    // `desaturated`, applied whenever it is present, an empty value reading as false, and last: a
-    // file's load clears the grey (`texture/Desaturation.cpp`).
-    if let Some(value) = own_attr(levels, "desaturated").filter(|_| !font_string) {
-        let on = string_to_bool(value);
-        region.call_method::<()>("SetDesaturated", on)?;
-    }
-    Ok(())
-}
-
-/// A texture's `hWrapMode`/`vWrapMode` and `horizTile`/`vertTile`, each present and not empty,
-/// level by level, so an element's own node wins over its template's (`texture/Wrap.cpp`,
-/// `texture/Tile.cpp`). A level whose `<TexCoords>` cut a tiled axis is 4.3.4's error, and the
-/// coordinates go back to the whole image.
-fn texture_wrap(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Result<()> {
-    let mut modes = [None; 2];
-    let mut tiles = [false; 2];
-    for level in levels {
-        for (axis, attr) in ["hWrapMode", "vWrapMode"].into_iter().enumerate() {
-            if let Some(value) = level.attr(attr).filter(|v| !v.is_empty()) {
-                modes[axis] = Some(wrap_mode(lua, value, &level.tag));
-            }
-        }
-        for (axis, attr, setter) in [
-            (0, "horizTile", "SetHorizTile"),
-            (1, "vertTile", "SetVertTile"),
-        ] {
-            if let Some(value) = level.attr(attr).filter(|v| !v.is_empty()) {
-                tiles[axis] = string_to_bool(value);
-                region.call_method::<()>(setter, tiles[axis])?;
-            }
-        }
-        if let Some(flag) = tile_conflict(level, tiles) {
-            let name = crate::script::binding_abi::name_of(lua, region);
-            warn(
-                lua,
-                format!("Texture {name}: Invalid TexCoords value ({flag} is on)"),
-            );
-            region.call_method::<()>("SetTexCoord", (0.0, 1.0, 0.0, 1.0))?;
-        }
-    }
-    if modes != [None; 2] {
-        super::tiling::mode_from_xml(lua, region, modes.contains(&Some(true)))?;
-    }
-    Ok(())
-}
-
-/// A wrap mode attribute: whether it repeats, warning on a name retail does not have.
-fn wrap_mode(lua: &Lua, value: &str, tag: &str) -> bool {
-    const CLAMPS: [&str; 5] = [
-        "CLAMP",
-        "CLAMPTOBLACK",
-        "CLAMPTOBLACKADDITIVE",
-        "CLAMPTOWHITE",
-        "MIRROR",
-    ];
-    if value.eq_ignore_ascii_case("REPEAT") {
-        return true;
-    }
-    if !CLAMPS.iter().any(|mode| value.eq_ignore_ascii_case(mode)) {
-        warn(lua, format!("Unknown wrap mode {value} in element {tag}"));
-    }
-    false
-}
-
-/// The tile attribute a node's `<TexCoords>` break: an edge off the whole image on a tiled axis.
-fn tile_conflict(level: &Element, tiles: [bool; 2]) -> Option<&'static str> {
-    let off = |coords: &Element, edge: &str, whole: f64| {
-        coords
-            .attr(edge)
-            .is_some_and(|v| crate::script::binding_abi::s_str_to_float(v) != whole)
-    };
-    level
-        .children
-        .iter()
-        .filter(|child| child.tag.eq_ignore_ascii_case("TexCoords"))
-        .find_map(|coords| {
-            if tiles[0] && (off(coords, "left", 0.0) || off(coords, "right", 1.0)) {
-                Some("horizTile")
-            } else if tiles[1] && (off(coords, "top", 0.0) || off(coords, "bottom", 1.0)) {
-                Some("vertTile")
-            } else {
-                None
-            }
-        })
-}
-
-/// A texture's or font string's `<Scripts>`, each level's in turn so the node's own handler wins
-/// over its template's: the input the handlers ask for turned on, each handler from `function=`,
-/// `method=` or its body, and then its `OnLoad` (`frame/RegionScripts.cpp`).
-fn region_scripts(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Result<()> {
-    if !region.get::<Value>("HasScript")?.is_function() {
-        return Ok(());
-    }
-    let rh = crate::script::region::region_handle_of(lua, region)?;
-    let owner = crate::script::binding_abi::name_of(lua, region);
-    for level in levels {
-        let Some(scripts) = level
-            .children
-            .iter()
-            .find(|c| c.tag.eq_ignore_ascii_case("Scripts"))
-        else {
-            continue;
-        };
-        let enables: Vec<(String, bool)> = scripts
-            .children
-            .iter()
-            .map(|e| {
-                let on = match e.attr("autoEnableInput") {
-                    Some(flag) => string_to_bool(flag),
-                    None => true,
-                };
-                Ok((e.tag.clone(), on))
-            })
-            .collect::<mlua::Result<_>>()?;
-        super::region_input::auto_enable(lua, rh, &enables);
-        for e in &scripts.children {
-            let known = region
-                .call_method::<Value>("HasScript", e.tag.as_str())
-                .is_ok_and(|v| !v.is_nil());
-            if !known {
-                continue;
-            }
-            let bound = e.attr("function").is_some_and(|n| !n.is_empty())
-                || e.attr("method").is_some_and(|n| !n.is_empty());
-            let func = if bound {
-                match attr_handler(lua, e, region) {
-                    Some(func) => func,
-                    None => continue,
-                }
-            } else if e.body.is_empty() {
-                continue;
-            } else {
-                match super::handler_names::compile(lua, e, &owner) {
-                    Ok(func) => {
-                        crate::script::taint::tag_for_load(lua, &func);
-                        func
-                    }
-                    Err(_) => crate::script::object::broken_handler(lua)?,
-                }
-            };
-            region.call_method::<()>("SetScript", (e.tag.as_str(), func))?;
-        }
-    }
-    super::region_input::run_on_load(lua, rh);
-    Ok(())
-}
-
-fn link_to_parent(
-    lua: &Lua,
-    levels: &[&Element],
-    object: &Table,
-    parent: &Table,
-) -> mlua::Result<()> {
-    if let Some(key) = own_attr(levels, "parentKey").filter(|k| !k.is_empty()) {
-        parent.set(key, object.clone())?;
-    }
-    if let Some(key) = own_attr(levels, "parentArray").filter(|k| !k.is_empty()) {
-        let list = match parent.get::<Value>(key)? {
-            Value::Table(list) => list,
-            _ => {
-                let list = lua.create_table()?;
-                parent.set(key, list.clone())?;
-                list
-            }
-        };
-        list.raw_set(list.raw_len() + 1, object.clone())?;
-    }
-    Ok(())
-}
-
 /// A script element's handler from `function=` (a global) or else `method=` (the object's
 /// field), bound once at load as `xml/ParentKey.cpp`'s `BindScriptFunctions` binds it: a name
 /// that is no function then binds nothing, and the element's body handler stays. `None` for no
@@ -870,19 +484,40 @@ pub(crate) fn attr_handler(lua: &Lua, handler: &Element, object: &Table) -> Opti
     }
 }
 
-/// A level's handler as the extension's VM loads it: `method=` or `function=` over the body
-/// handler `func`, then `inherit=` over the handler the levels before set.
+/// How a `<Scripts>` element runs with the handler before it (`inherit=`).
+fn chains(handler: &Element) -> bool {
+    handler
+        .attr("inherit")
+        .is_some_and(|m| m.eq_ignore_ascii_case("prepend") || m.eq_ignore_ascii_case("append"))
+}
+
+/// The handler of one element of `scripts` as the extension's VM loads it: `method=` or `function=`
+/// over the body handler `func`, then `inherit=` over the handler the levels before set. The
+/// definition of a frame type (`defining`) reads no `inherit=`.
 pub(crate) fn handler(
     lua: &Lua,
+    scripts: &Element,
     handler: &Element,
     frame: &Table,
     func: Option<Function>,
+    defining: bool,
 ) -> mlua::Result<Option<Function>> {
-    let func = attr_handler(lua, handler, frame).or(func);
-    if !active(lua) || handler.attr("inherit").is_none() {
+    let bound = attr_handler(lua, handler, frame);
+    let named = bound.is_some();
+    let func = bound.or(func);
+    if !active(lua) || defining {
         return Ok(func);
     }
-    let before: Option<Function> = frame.call_method("GetScript", handler.tag.as_str())?;
+    let script = &handler.tag;
+    let chained = scripts
+        .children
+        .iter()
+        .any(|e| e.tag.eq_ignore_ascii_case(script) && chains(e));
+    if !named && !chained {
+        return Ok(func);
+    }
+    let before: Option<Function> =
+        super::own_methods::call(lua, frame, "GetScript", script.as_str())?;
     warn_inheritance(lua, handler, frame, before.as_ref(), func.as_ref())?;
     inherit(lua, handler, before, func)
 }
@@ -892,13 +527,10 @@ const INHERITANCE_WARNING_CVAR: &str = "frameScriptFunctionInheritanceWarningMod
 
 /// `ScriptInherit.cpp`'s `WarnHandler` (3.80.2's `0x1405be4f0`), while the CVar is on: a chained
 /// element whose handler is the one it chains onto ("Using inheritance but will result in
-/// duplicate calls to"), and one whose handler is already an intrinsic handler of that script
-/// ("Already has a handler named"); each names the frame and the element's `function=`, else its
-/// `method=`, else "External".
-///
-/// Deviation: only an element with an `inherit` attribute is checked. Reason: the DLL checks
-/// every element of a script that has one chained element; here each element is loaded on its
-/// own, and the plain elements of such a script do not reach this step.
+/// duplicate calls to"), and one whose handler is already the frame type's own handler of that
+/// script ("Already has a handler named"), of every element with a `function=` or `method=` and of
+/// every one of a script with a chained element; each names the frame and the element's
+/// `function=`, else its `method=`, else "External".
 fn warn_inheritance(
     lua: &Lua,
     handler: &Element,
@@ -917,10 +549,7 @@ fn warn_inheritance(
         .unwrap_or("External")
         .to_string();
     let object = super::message_history::display_name(frame)?;
-    let chains = handler
-        .attr("inherit")
-        .is_some_and(|m| m.eq_ignore_ascii_case("prepend") || m.eq_ignore_ascii_case("append"));
-    if chains && before.is_some_and(|b| b.to_pointer() == func.to_pointer()) {
+    if chains(handler) && before.is_some_and(|b| b.to_pointer() == func.to_pointer()) {
         warn(
             lua,
             format!(
@@ -928,31 +557,13 @@ fn warn_inheritance(
             ),
         );
     }
-    if is_intrinsic(lua, frame, &handler.tag, func)? {
+    if super::script_bindings::is_intrinsic(lua, frame, &handler.tag, func)? {
         warn(
             lua,
             format!("Frame {object}: Already has a handler named {name}"),
         );
     }
     Ok(())
-}
-
-/// `ScriptBindings::IsIntrinsicHandler`: `func` is one of the frame's intrinsic handlers for
-/// `script`, still waiting for the frame's levels to load ([`capture_intrinsic`]).
-fn is_intrinsic(lua: &Lua, frame: &Table, script: &str, func: &Function) -> mlua::Result<bool> {
-    let pending: Table = lua.named_registry_value(REG_INTRINSIC)?;
-    let Value::Table(list) = pending.raw_get::<Value>(frame.clone())? else {
-        return Ok(false);
-    };
-    for entry in list.sequence_values::<Table>() {
-        let entry = entry?;
-        let tag: String = entry.raw_get(1)?;
-        let intrinsic: Function = entry.raw_get(2)?;
-        if tag.eq_ignore_ascii_case(script) && intrinsic.to_pointer() == func.to_pointer() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// `inherit="prepend"` runs the handler the levels before set, then this one; `"append"` the
@@ -976,81 +587,6 @@ fn inherit(
         Some("append") => chain.call((func, before)).map(Some),
         _ => Ok(Some(func)),
     }
-}
-
-/// An intrinsic template's handlers wait until the levels after it have loaded: each then runs
-/// before the frame's own (`intrinsicOrder="precall"`, the default) or after it (`"postcall"`).
-pub(crate) fn capture_intrinsic(
-    lua: &Lua,
-    scripts: &Element,
-    frame: &Table,
-    compile: &mut dyn FnMut(&Element, &str) -> Option<Function>,
-) -> mlua::Result<()> {
-    let pending: Table = lua.named_registry_value(REG_INTRINSIC)?;
-    let list = match pending.raw_get::<Value>(frame.clone())? {
-        Value::Table(list) => list,
-        _ => {
-            let list = lua.create_table()?;
-            pending.raw_set(frame.clone(), list.clone())?;
-            list
-        }
-    };
-    for handler in &scripts.children {
-        let func = attr_handler(lua, handler, frame).or_else(|| compile(handler, &handler.tag));
-        let Some(func) = func else {
-            continue;
-        };
-        let post = handler
-            .attr("intrinsicOrder")
-            .is_some_and(|o| o.eq_ignore_ascii_case("postcall"));
-        let entry = lua.create_table()?;
-        entry.raw_set(1, handler.tag.as_str())?;
-        entry.raw_set(2, func)?;
-        entry.raw_set(3, post)?;
-        list.raw_set(list.raw_len() + 1, entry)?;
-    }
-    Ok(())
-}
-
-/// Join the captured intrinsic handlers with the frame's own, once its levels have loaded and
-/// before its `OnLoad` fires.
-pub(crate) fn join_intrinsic(
-    lua: &Lua,
-    frame: &Table,
-    onload: &mut Option<Function>,
-) -> mlua::Result<()> {
-    if !active(lua) {
-        return Ok(());
-    }
-    let pending: Table = lua.named_registry_value(REG_INTRINSIC)?;
-    let Value::Table(list) = pending.raw_get::<Value>(frame.clone())? else {
-        return Ok(());
-    };
-    pending.raw_set(frame.clone(), Value::Nil)?;
-    let chain = helper(lua, "chain")?;
-    for entry in list.sequence_values::<Table>() {
-        let entry = entry?;
-        let script: String = entry.raw_get(1)?;
-        let intrinsic: Function = entry.raw_get(2)?;
-        let post: bool = entry.raw_get(3)?;
-        let is_load = script.eq_ignore_ascii_case("OnLoad");
-        let own: Option<Function> = if is_load {
-            onload.take()
-        } else {
-            frame.call_method("GetScript", script.as_str())?
-        };
-        let joined = match own {
-            None => intrinsic,
-            Some(own) if post => chain.call((own, intrinsic))?,
-            Some(own) => chain.call((intrinsic, own))?,
-        };
-        if is_load {
-            *onload = Some(joined);
-        } else {
-            frame.call_method::<()>("SetScript", (script.as_str(), joined))?;
-        }
-    }
-    Ok(())
 }
 
 /// The object a `relativeKey` names from the anchored `object`: `$parent` steps to the parent,

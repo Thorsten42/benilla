@@ -24,15 +24,15 @@ pub const TILE_ENGINE: &str = "benilla.pfui.tile_engine";
 pub(crate) struct WrapState {
     /// The wrap argument the engine passed for the held image.
     base: bool,
-    /// A wrap mode repeats, on either axis.
-    mode: bool,
+    /// The axes whose wrap mode repeats: across, down.
+    mode: [bool; 2],
     /// The tiled axes: across, down.
     tile: [bool; 2],
 }
 
 impl WrapState {
     fn any(self) -> bool {
-        self.mode || self.tile[0] || self.tile[1]
+        self.mode != [false; 2] || self.tile != [false; 2]
     }
 
     fn repeats(self) -> bool {
@@ -62,8 +62,8 @@ fn touch(model: &mut Model, rh: RegionHandle) -> &mut WrapState {
 
 /// `SetTexture`'s modes, stored ahead of its load so the load takes them. A call without one makes
 /// no state, so 1.12's own calls load as 1.12 loads them.
-pub(crate) fn set_mode(model: &mut Model, rh: RegionHandle, repeat: bool) {
-    if repeat || model.wraps.contains_key(&rh) {
+pub(crate) fn set_modes(model: &mut Model, rh: RegionHandle, repeat: [bool; 2]) {
+    if repeat != [false; 2] || model.wraps.contains_key(&rh) {
         touch(model, rh).mode = repeat;
     }
 }
@@ -145,13 +145,24 @@ fn drop_idle(model: &mut Model, rh: RegionHandle, state: WrapState) {
     }
 }
 
-/// The wrap mode attributes' effect: a texture's mode set and its held file loaded to match.
-pub(crate) fn mode_from_xml(lua: &Lua, region: &Table, repeat: bool) -> mlua::Result<()> {
-    let rh = region_handle_of(lua, region)?;
+/// The wrap modes one XML node gives, an axis it does not name keeping its own, and the held file
+/// loaded to match.
+pub(crate) fn modes_from_xml(lua: &Lua, rh: RegionHandle, modes: [Option<bool>; 2]) {
+    if modes == [None; 2] {
+        return;
+    }
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-    touch(&mut model, rh).mode = repeat;
+    let state = touch(&mut model, rh);
+    for (held, mode) in state.mode.iter_mut().zip(modes) {
+        *held = mode.unwrap_or(*held);
+    }
     settle(&mut model, rh);
-    Ok(())
+}
+
+/// The axes `rh` tiles on.
+pub(crate) fn tiled(lua: &Lua, rh: RegionHandle) -> [bool; 2] {
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    model.wraps.get(&rh).map_or([false; 2], |state| state.tile)
 }
 
 /// The coordinate `axis` (0 across, 1 down) of every corner that is not 0, set to `value`.
@@ -176,7 +187,7 @@ type AtlasRepeat = Option<[f32; 2]>;
 /// the last repeat count in them, so the clamped image draws at its own size with its edge smeared
 /// over the rest.
 fn set_tiles(model: &mut Model, rh: RegionHandle, tile: [bool; 2], atlas: AtlasRepeat) {
-    let was = model.wraps.get(&rh).map_or([false; 2], |s| s.tile);
+    let was = model.wraps.get(&rh).map_or([false; 2], |state| state.tile);
     if was == tile {
         return;
     }

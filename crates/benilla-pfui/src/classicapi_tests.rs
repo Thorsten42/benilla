@@ -4353,7 +4353,7 @@ fn region_points_keys_and_defaults_follow_classicapi() {
         local named = CreateFrame('Frame', 'KeyNamed', parent)
         assert(named:GetDebugName() == 'KeyNamed')
         assert(named:GetDebugName(true) == 'KeyParent, KeyNamed')
-        -- SetToDefaults: the frame back as its class makes it, its scripts kept.
+        -- SetToDefaults: the frame back as its class makes it, with no script run.
         local ran = false
         f:SetScript('OnShow', function() ran = true end)
         f:SetAlpha(0.3)
@@ -4368,7 +4368,7 @@ fn region_points_keys_and_defaults_follow_classicapi() {
         local l = f:GetClampRectInsets()
         assert(l == 0)
         assert(not f:IsMouseEnabled() and not f:IsMouseClickEnabled())
-        assert(f:GetScript('OnShow') ~= nil)
+        assert(f:GetScript('OnShow') == nil and not ran)
     "#,
         )
         .unwrap();

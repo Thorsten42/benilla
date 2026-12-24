@@ -72,6 +72,7 @@ function methods:ClearAttribute(name)
   own[key] = nil
   return existed
 end
+function methods.clearAll(frame) attributes[frame] = nil end
 -- With exactly three arguments and a string name: prefix..name..suffix, "*"..name..suffix,
 -- prefix..name.."*", "*"..name.."*", then name; a nil prefix or suffix is empty.
 function methods:GetAttribute(...)

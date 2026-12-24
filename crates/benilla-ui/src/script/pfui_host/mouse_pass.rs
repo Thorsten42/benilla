@@ -14,7 +14,7 @@
 //! same way: ClassicAPI's click walk skips a frame with clicks off, so the press reaches the
 //! click-enabled frame under it.
 //!
-//! The XML `passThroughButtons`, a comma list, sets it at load (`pfui_host::xml`).
+//! The XML `passThroughButtons` sets it at load (`pfui_host::frame_attributes`).
 //!
 //! Follows ClassicAPI's `frame/MouseInput.cpp`, `frame/ClickEvents.cpp`.
 
@@ -25,15 +25,20 @@ use mlua::{Lua, MultiValue, Table, Value};
 use crate::script::object::frame_handle_of;
 use crate::widget::FrameHandle;
 
-/// The frames that let buttons through, each with its set as a mask ([`bit`]).
+/// What the frames do with a mouse button beside taking it.
 #[derive(Default)]
-struct PassThrough(HashMap<FrameHandle, u8>);
+struct Clicks {
+    /// The buttons a frame lets through, as a mask ([`bit`]).
+    pass: HashMap<FrameHandle, u8>,
+    /// The frames whose click half is off while their mouse bit stays on for motion.
+    off: HashSet<FrameHandle>,
+    /// `SetPropagateMouseClicks(true)`, and the XML `propagateMouseInputMask` over it.
+    propagates: HashSet<FrameHandle>,
+    masked: HashSet<FrameHandle>,
+}
 
-/// The frames whose click half is off while their mouse bit stays on for motion.
-#[derive(Default)]
-struct ClickOff(HashSet<FrameHandle>);
-
-/// Registry key of the table `modern_widgets.lua` takes: `setClickOff(frame, off)`.
+/// Registry key of the table `modern_widgets.lua` takes: `setClickOff(frame, off)`,
+/// `setPropagatesClicks(frame, on)` and `propagatesClicks(frame)`, and `motion_focus`'s three.
 pub const MOUSE_HALVES: &str = "benilla.pfui.mouse_halves";
 
 /// The mask bit of a WoW button name, any case (`ParseButtonName`): the three named buttons or
@@ -66,35 +71,56 @@ pub(crate) fn bit(button: &str) -> Option<u8> {
 
 /// Whether `frame` lets a press of `button` through.
 pub(crate) fn passes(lua: &Lua, frame: FrameHandle, button: &str) -> bool {
-    if lua
-        .app_data_ref::<ClickOff>()
-        .is_some_and(|off| off.0.contains(&frame))
-    {
-        return true;
-    }
-    let Some(bit) = bit(button) else {
+    let Some(clicks) = lua.app_data_ref::<Clicks>() else {
         return false;
     };
-    lua.app_data_ref::<PassThrough>()
-        .is_some_and(|set| set.0.get(&frame).is_some_and(|mask| mask & bit != 0))
+    clicks.off.contains(&frame)
+        || bit(button).is_some_and(|bit| clicks.pass.get(&frame).is_some_and(|m| m & bit != 0))
+}
+
+/// Whether a press `frame` takes goes on to the next one under it.
+pub(crate) fn propagates(lua: &Lua, frame: FrameHandle) -> bool {
+    lua.app_data_ref::<Clicks>()
+        .is_some_and(|c| c.propagates.contains(&frame) && !c.masked.contains(&frame))
+}
+
+/// The XML `propagateMouseInputMask`: `frame` never propagates its clicks or its motion, whatever
+/// the setters say.
+pub(super) fn never_propagates(lua: &Lua, frame: FrameHandle, clicks: bool, motion: bool) {
+    if clicks {
+        let mut state = lua.app_data_mut::<Clicks>().expect("installed");
+        state.masked.insert(frame);
+    }
+    if motion {
+        super::motion_focus::never_propagates(lua, frame);
+    }
+}
+
+/// A setter of `halves` that adds a frame to one of the sets or takes it out.
+fn member(
+    lua: &Lua,
+    set: fn(&mut Clicks) -> &mut HashSet<FrameHandle>,
+) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |lua, (this, on): (Table, bool)| {
+        let h = frame_handle_of(lua, &this)?;
+        let mut clicks = lua.app_data_mut::<Clicks>().expect("installed");
+        if on {
+            set(&mut clicks).insert(h);
+        } else {
+            set(&mut clicks).remove(&h);
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.set_app_data(PassThrough::default());
-    lua.set_app_data(ClickOff::default());
+    lua.set_app_data(Clicks::default());
     let halves = lua.create_table()?;
+    halves.set("setClickOff", member(lua, |c| &mut c.off)?)?;
+    halves.set("setPropagatesClicks", member(lua, |c| &mut c.propagates)?)?;
     halves.set(
-        "setClickOff",
-        lua.create_function(|lua, (this, off): (Table, bool)| {
-            let h = frame_handle_of(lua, &this)?;
-            let mut set = lua.app_data_mut::<ClickOff>().expect("installed");
-            if off {
-                set.0.insert(h);
-            } else {
-                set.0.remove(&h);
-            }
-            Ok(())
-        })?,
+        "propagatesClicks",
+        lua.create_function(|lua, this: Table| Ok(propagates(lua, frame_handle_of(lua, &this)?)))?,
     )?;
     super::motion_focus::install(lua, &halves)?;
     lua.set_named_registry_value(MOUSE_HALVES, halves)?;
@@ -112,11 +138,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 mask |= bit(&name.to_string_lossy()).unwrap_or(0);
             }
-            let mut set = lua.app_data_mut::<PassThrough>().expect("installed");
+            let mut clicks = lua.app_data_mut::<Clicks>().expect("installed");
             if mask == 0 {
-                set.0.remove(&h);
+                clicks.pass.remove(&h);
             } else {
-                set.0.insert(h, mask);
+                clicks.pass.insert(h, mask);
             }
             Ok(())
         })?,

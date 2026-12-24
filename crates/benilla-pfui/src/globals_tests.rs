@@ -945,15 +945,14 @@ fn a_widgets_index_answers_a_call_as_the_references_function_does() {
 }
 
 #[test]
-fn a_pool_reset_returns_a_frame_to_defaults_and_keeps_its_scripts() {
+fn a_pool_reset_returns_a_frame_to_defaults() {
     let script = extended();
     script
         .run(
             r#"
         UIParent = CreateFrame("Frame", "UIParent")
         local f = CreateFrame("Button", "PooledButton", UIParent)
-        local update = function() end
-        f:SetScript("OnUpdate", update)
+        f:SetScript("OnUpdate", function() end)
         f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 5, 7)
         f:SetWidth(20); f:SetHeight(30); f:SetAlpha(.5); f:SetScale(2)
         f:EnableMouse(true); f:Disable(); f:LockHighlight(); f:SetButtonState("PUSHED", 1)
@@ -967,7 +966,7 @@ fn a_pool_reset_returns_a_frame_to_defaults_and_keeps_its_scripts() {
         assert(f:GetNumPoints() == 0 and f:GetWidth() == 0 and f:GetHeight() == 0)
         assert(f:GetAlpha() == 1 and f:GetScale() == 1)
         assert(not f:IsMouseEnabled() and f:IsEnabled() and f:GetButtonState() == "NORMAL")
-        assert(f:GetScript("OnUpdate") == update)
+        assert(f:GetScript("OnUpdate") == nil)
 
         local t = f:CreateTexture(nil, "ARTWORK")
         t:SetPoint("CENTER", f); t:SetWidth(4); t:SetAlpha(.25)

@@ -7,10 +7,10 @@
 //!
 //! Follows ClassicAPI's `animation/Xml.cpp`.
 
-use mlua::{Lua, ObjectLike, Table, Value};
+use mlua::{Lua, Table, Value};
 
 use crate::framexml::Element;
-use crate::script::pfui_host::xml;
+use crate::script::pfui_host::{own_methods, xml};
 
 use super::{color_of, Loader};
 
@@ -206,6 +206,40 @@ impl Loader<'_> {
         if let Err(e) = self.animation_groups(list, region, dbg) {
             self.report.fault(format!("{dbg}: Animations: {e}"));
         }
+    }
+
+    /// `LoadScripts`: the first `<Scripts>` of a script object's node, an animation's or an actor's.
+    /// A handler is from `function=`, else `method=`, else the body; one that names no function, or a
+    /// script the class lacks, leaves what was set.
+    pub(super) fn object_scripts(
+        &mut self,
+        node: &Element,
+        object: &Table,
+        dbg: &str,
+    ) -> mlua::Result<()> {
+        let Some(scripts) = child(node, "Scripts") else {
+            return Ok(());
+        };
+        let owner = xml::display_name(object);
+        for handler in &scripts.children {
+            let known =
+                own_methods::call::<Value>(self.lua, object, "HasScript", handler.tag.as_str())
+                    .is_ok_and(|v| !v.is_nil());
+            if !known {
+                continue;
+            }
+            let bound = attr(handler, "function").is_some() || attr(handler, "method").is_some();
+            let func = if bound {
+                xml::attr_handler(self.lua, handler, object)
+            } else {
+                self.compile_handler(handler, &handler.tag, &owner, dbg)
+            };
+            if let Some(func) = func {
+                let args = (handler.tag.as_str(), func);
+                own_methods::call::<()>(self.lua, object, "SetScript", args)?;
+            }
+        }
+        Ok(())
     }
 
     fn animation_groups(&mut self, list: &Element, region: &Table, dbg: &str) -> mlua::Result<()> {
@@ -422,9 +456,7 @@ impl Walk {
         self.call("point", (point.clone(), attributes))
     }
 
-    /// The first `<Scripts>` of a node, then its `<KeyValues>`: a handler from `function=`, else
-    /// `method=`, else the body; one that names no function, or a script the class lacks, leaves
-    /// what was set.
+    /// The first `<Scripts>` of a node, then its `<KeyValues>`.
     fn contents(
         &mut self,
         loader: &mut Loader,
@@ -432,27 +464,7 @@ impl Walk {
         node: &Element,
     ) -> mlua::Result<()> {
         let lua = loader.lua;
-        if let Some(scripts) = child(node, "Scripts") {
-            let owner = xml::display_name(object);
-            for handler in &scripts.children {
-                let known = object
-                    .call_method::<Value>("HasScript", handler.tag.as_str())
-                    .is_ok_and(|v| !v.is_nil());
-                if !known {
-                    continue;
-                }
-                let bound =
-                    attr(handler, "function").is_some() || attr(handler, "method").is_some();
-                let func = if bound {
-                    xml::attr_handler(lua, handler, object)
-                } else {
-                    loader.compile_handler(handler, &handler.tag, &owner, &self.dbg)
-                };
-                if let Some(func) = func {
-                    object.call_method::<()>("SetScript", (handler.tag.as_str(), func))?;
-                }
-            }
-        }
+        loader.object_scripts(node, object, &self.dbg)?;
         for key_values in node
             .children
             .iter()

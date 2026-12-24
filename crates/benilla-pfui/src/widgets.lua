@@ -1,7 +1,8 @@
 -- The modern frame methods: SetSize/GetSize, SetShown, HookScript (over `secure.lua`'s hook
 -- wrapper), SetFormattedText, RegisterUnitEvent with its unit filters.
--- Follows ClassicAPI's `frame/Modern.cpp`, `frame/UnitEvent.cpp` and `frame/FormattedText.cpp`.
-local native, unitEventName, hasFont, wrap = ...
+-- Follows ClassicAPI's `frame/Modern.cpp`, `frame/UnitEvent.cpp`, `frame/FormattedText.cpp` and
+-- `frame/ScriptBindings.cpp`.
+local native, unitEventName, hasFont, wrap, bindings = ...
 -- pfUI replaces the global error function with a chat printer after this installs.
 local error, type, tostring, select, pcall, format = error, type, tostring, select, pcall,
   string.format
@@ -164,10 +165,10 @@ end
 
 -- Hooks ---------------------------------------------------------------------------------------------
 
--- No handler: the hook becomes the handler. Otherwise the wrapper over (old, hook).
--- Deviation: there are no intrinsic script bindings, so a `bindingType` argument is not read
--- and every hook goes on the script GetScript and SetScript use.
-function methods:HookScript(kind, hook)
+-- No handler: the hook becomes the handler. Otherwise the wrapper over (old, hook). A binding type
+-- other than the frame's own (1) hooks the handler its frame type runs before (0) or after (2) it,
+-- and answers false when there is none.
+function methods:HookScript(kind, hook, bindingType)
   if not isString(kind) or type(hook) ~= 'function' then
     error(displayName(self) ..
       ':HookScript(): Usage: ("frameScriptTypeName", function[, bindingType])', 0)
@@ -176,6 +177,8 @@ function methods:HookScript(kind, hook)
   if not self:HasScript(kind) then
     error(displayName(self) .. ':HookScript(): Doesn\'t have a "' .. kind .. '" script', 0)
   end
+  local binding = bindings.binding(bindingType)
+  if binding ~= 1 then return bindings.hook(self, kind, binding, hook, wrap) end
   local old = self:GetScript(kind)
   if type(old) == 'function' then
     self:SetScript(kind, wrap(old, hook))

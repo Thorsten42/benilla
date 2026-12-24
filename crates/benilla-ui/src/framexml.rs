@@ -141,22 +141,6 @@ impl Element {
             .collect();
         node
     }
-
-    /// This node as an instance of the intrinsic template `intrinsic` of type `base`: the
-    /// intrinsic first in its `inherits`, then its own.
-    #[cfg(feature = "pfui")]
-    pub fn as_intrinsic(&self, base: &str, intrinsic: &str) -> Element {
-        let mut node = self.clone();
-        node.tag = base.to_string();
-        let inherits = match self.attr("inherits").filter(|i| !i.trim().is_empty()) {
-            Some(own) => format!("{intrinsic}, {own}"),
-            None => intrinsic.to_string(),
-        };
-        node.attrs
-            .retain(|(k, _)| !k.eq_ignore_ascii_case("inherits"));
-        node.attrs.push(("inherits".to_string(), inherits));
-        node
-    }
 }
 
 /// A `<Script file=…>` or an inline `<Script>` body; both run in document order with the rest of
@@ -221,6 +205,35 @@ impl ParsedDocument {
 #[derive(Debug, Clone, Default)]
 pub struct Templates {
     entries: HashMap<String, Template>,
+    /// ClassicAPI's intrinsic frame types, by folded name ([`Templates::define_intrinsic`]).
+    #[cfg(feature = "pfui")]
+    intrinsics: HashMap<String, std::rc::Rc<Element>>,
+    /// Whether a frame's `inherits` is a list, as a ClassicAPI client reads it.
+    #[cfg(feature = "pfui")]
+    pub lists: bool,
+}
+
+/// The names of a ClassicAPI list (`inherits`, `mixin`), split as `SStrTokenize` splits it
+/// (`xml/Inherits.h`): at spaces and commas.
+#[cfg(feature = "pfui")]
+pub(crate) fn list_names(list: &str) -> impl Iterator<Item = &str> {
+    list.split([' ', ',']).filter(|n| !n.is_empty())
+}
+
+/// What a frame's load reads ahead of its own node, by a ClassicAPI client's rules
+/// ([`Templates::frame_levels`]).
+#[cfg(feature = "pfui")]
+#[derive(Debug, Default)]
+pub struct FrameLevels {
+    /// The definition of the intrinsic type the frame is of, which loads ahead of its templates.
+    pub definition: Option<std::rc::Rc<Element>>,
+    /// The other intrinsic types its tags name, whose definitions are not loaded.
+    pub other_types: Vec<String>,
+    pub inherited: Vec<std::rc::Rc<Element>>,
+    /// The names no template answers to, in the order the load meets them.
+    pub missing: Vec<String>,
+    /// The names that inherit themselves.
+    pub cycles: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -339,6 +352,10 @@ impl Templates {
     /// The `parent=` a frame's build reads (`0x6ee390`-`0x6ee3c2`): the node's own, else the first
     /// up its `inherits` chain. A present one ends the walk, an empty one with no name.
     pub fn parent_of(&self, element: &Element) -> Option<String> {
+        #[cfg(feature = "pfui")]
+        if self.lists {
+            return self.list_parent(element, &mut Vec::new());
+        }
         element.attr("parent").map(str::to_string).or_else(|| {
             let chain = self.inherited_levels(element);
             let named = chain.iter().rev().find_map(|t| t.attr("parent"));
@@ -346,51 +363,100 @@ impl Templates {
         })
     }
 
-    /// A ClassicAPI list, `inherits="A, B"`: each name's own levels in the list's order, for the
-    /// extension's VM; `None` for an `inherits` that is no list.
+    /// A frame's levels in a ClassicAPI client, where `inherits` is a list (`xml/Inherits.cpp`):
+    /// each name in turn, through its own templates first, so a template two names share loads
+    /// twice. A cycle stops at the repeated name. The first intrinsic type a tag names, the node's or
+    /// then a template's, is the frame's (`xml/Intrinsics.cpp`'s `ForChain`); `own_tag_only` names
+    /// the types a template's tag does not bring.
     #[cfg(feature = "pfui")]
-    pub fn list_inherited_levels(
+    pub fn frame_levels(
         &self,
         element: &Element,
-        is_font: impl Fn(&str) -> bool,
-    ) -> Option<Vec<std::rc::Rc<Element>>> {
-        let list = element.attr("inherits").filter(|i| i.contains(','))?;
-        let mut out = Vec::new();
-        self.list_levels(list, &is_font, &mut Vec::new(), &mut out);
-        Some(out)
+        own_tag_only: &dyn Fn(&str) -> bool,
+    ) -> FrameLevels {
+        let mut out = FrameLevels::default();
+        self.note_type(&element.tag, &mut out);
+        self.list_levels(element, own_tag_only, &mut Vec::new(), &mut out);
+        out
     }
 
-    /// The levels of each name of an `inherits` list, the most distant first, a cycle stopping
-    /// at the repeated name.
     #[cfg(feature = "pfui")]
     fn list_levels(
         &self,
-        list: &str,
-        is_font: &impl Fn(&str) -> bool,
+        element: &Element,
+        own_tag_only: &dyn Fn(&str) -> bool,
         active: &mut Vec<String>,
-        out: &mut Vec<std::rc::Rc<Element>>,
+        out: &mut FrameLevels,
     ) {
-        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        for name in element.attr("inherits").into_iter().flat_map(list_names) {
             let key = name.to_ascii_lowercase();
-            if is_font(name) || active.contains(&key) {
+            let Some(t) = self.entries.get(&key) else {
+                out.missing.push(name.to_string());
+                continue;
+            };
+            if active.contains(&key) {
+                out.cycles.push(name.to_string());
                 continue;
             }
-            let Some(t) = self.entries.get(&key) else {
+            if !own_tag_only(&t.element.tag) {
+                self.note_type(&t.element.tag, out);
+            }
+            active.push(key);
+            self.list_levels(&t.element, own_tag_only, active, out);
+            out.inherited.push(t.element.clone());
+            active.pop();
+        }
+    }
+
+    #[cfg(feature = "pfui")]
+    fn note_type(&self, tag: &str, out: &mut FrameLevels) {
+        let Some(definition) = self.intrinsic(tag) else {
+            return;
+        };
+        match &out.definition {
+            None => out.definition = Some(definition.clone()),
+            Some(first) if !std::rc::Rc::ptr_eq(first, definition) => out
+                .other_types
+                .push(definition.name().unwrap_or_default().to_string()),
+            Some(_) => {}
+        }
+    }
+
+    /// [`Self::parent_of`] in a ClassicAPI client (`FindParent`): the names of the `inherits` list in
+    /// turn, up to the first whose templates have one.
+    #[cfg(feature = "pfui")]
+    fn list_parent(&self, element: &Element, active: &mut Vec<String>) -> Option<String> {
+        if let Some(parent) = element.attr("parent") {
+            return Some(parent.to_string());
+        }
+        for name in element.attr("inherits").into_iter().flat_map(list_names) {
+            let key = name.to_ascii_lowercase();
+            let Some(t) = self.entries.get(&key).filter(|_| !active.contains(&key)) else {
                 continue;
             };
             active.push(key);
-            if let Some(parent) = t.element.attr("inherits").filter(|i| !i.is_empty()) {
-                self.list_levels(parent, is_font, active, out);
-            }
-            // A level two names share loads once, where it first appears.
-            if !out
-                .iter()
-                .any(|level| std::rc::Rc::ptr_eq(level, &t.element))
-            {
-                out.push(t.element.clone());
-            }
+            let found = self.list_parent(&t.element, active);
             active.pop();
+            if found.is_some() {
+                return found;
+            }
         }
+        None
+    }
+
+    /// Define a ClassicAPI intrinsic frame type (`xml/Intrinsics.cpp`): `name` becomes a frame type
+    /// of the element's own, which no `inherits` finds. The first definition of a name stands.
+    #[cfg(feature = "pfui")]
+    pub fn define_intrinsic(&mut self, name: &str, element: Element) {
+        self.intrinsics
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| std::rc::Rc::new(element));
+    }
+
+    /// The definition of the intrinsic frame type `name`, matched without case.
+    #[cfg(feature = "pfui")]
+    pub fn intrinsic(&self, name: &str) -> Option<&std::rc::Rc<Element>> {
+        self.intrinsics.get(&name.to_ascii_lowercase())
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -489,13 +555,7 @@ pub fn parse(text: &str) -> Result<ParsedDocument, Error> {
             items.push(TopLevel::Font(element_from_node(child, &lines)));
         } else {
             let el = element_from_node(child, &lines);
-            // A ClassicAPI intrinsic (`<Frame name="EventFrame" intrinsic="true">`) is a template
-            // too, under a name that is also a frame type.
-            #[cfg(feature = "pfui")]
-            let template = el.attr_is_true("virtual") || el.attr_is_true("intrinsic");
-            #[cfg(not(feature = "pfui"))]
-            let template = el.attr_is_true("virtual");
-            if template {
+            if el.attr_is_true("virtual") {
                 // An unnamed one is kept: the loader reports it where the reference does.
                 items.push(TopLevel::Template(el));
             } else {

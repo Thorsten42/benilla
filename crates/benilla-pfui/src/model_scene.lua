@@ -3697,35 +3697,26 @@ SO.finish(Actor)
 ---------------------------------------------------------------------------------------------------
 
 -- A ClassicAPI client has the type itself; here the frame is built as a Frame with this mixin
--- (lib.rs INTRINSICS).
+-- (`pfui_host::extra_scripts::define_types`).
 BenillaModelSceneMixin = {}
 local M = BenillaModelSceneMixin
 local function isScene(v) return type(v) == 'table' and v.CreateActor == M.CreateActor end
 
--- An `<Actor>` template: its chain's mixins and key values, then the named node's attributes and
--- scripts (Actor::LoadXml). OnLoad runs before the actor joins the scene.
+-- An `<Actor>` template: its chain's mixins and key values, then the named node's keys, attributes
+-- and scripts (Actor::LoadXml). OnLoad runs before the actor joins the scene.
 local function loadTemplate(frame, actor, name)
-  local t = host.template(actor, name)
+  local t = host.template(frame, actor, name)
   if t.problem then
     methodError(frameName(frame), 'CreateActor', t.problem .. ' "' .. name .. '"')
   end
-  if t.parentKey and t.parentKey ~= '' then frame[t.parentKey] = actor end
-  if t.parentArray and t.parentArray ~= '' then
-    local list = frame[t.parentArray]
-    if type(list) ~= 'table' then list = {}; frame[t.parentArray] = list end
-    tinsert(list, actor)
-  end
   local a = S[actor]
-  if t.file and t.file ~= '' and not isWmo(t.file) then
+  if t.file and not isWmo(t.file) then
     setModel(actor, { kind = 'path', path = t.file, facts = t.file })
   end
-  local v = tonumber(t.scale)
-  if v then a.scale = v > 0.01 and v or 0.01 end
-  v = tonumber(t.alpha)
-  if v then a.alpha = unit(v) end
-  v = tonumber(t.desaturation)
-  if v then a.desaturation = unit(v) end
-  if t.onload then a.scripts.onload = t.onload end
+  if t.scale then a.scale = t.scale > 0.01 and t.scale or 0.01 end
+  if t.alpha then a.alpha = unit(t.alpha) end
+  if t.desaturation then a.desaturation = unit(t.desaturation) end
+  host.templateScripts(actor, name)
   SO.run(actor, 'onload', 0)
 end
 

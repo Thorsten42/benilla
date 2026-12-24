@@ -147,6 +147,8 @@ impl Loader<'_> {
                     return None;
                 }
             };
+        #[cfg(feature = "pfui")]
+        self.extended_region(&levels, raw, &region_wrapper, dbg);
         for node in &levels {
             if is_texture {
                 self.load_texture_level(node, &region_wrapper, parent_name, dbg);
@@ -154,32 +156,13 @@ impl Loader<'_> {
                 let attrs = FontAttrs::Own;
                 self.load_fontstring_level(node, &region_wrapper, parent_name, attrs, true, dbg);
             }
+            #[cfg(feature = "pfui")]
+            self.extended_region_node(node, &region_wrapper, dbg);
         }
+        #[cfg(feature = "pfui")]
+        self.extended_region_loaded(&levels, &region_wrapper, dbg);
         if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, &region_wrapper) {
             self.report.fault(format!("{dbg}: implicit anchor: {e}"));
-        }
-        // ClassicAPI's source location: the region's own element.
-        #[cfg(feature = "pfui")]
-        crate::script::pfui_host::source_location::region_node(
-            self.lua,
-            &region_wrapper,
-            raw,
-            &self.status_path(&self.path),
-        );
-        // ClassicAPI's `parentKey` and `atlas`, after the element's own content.
-        #[cfg(feature = "pfui")]
-        if let Err(e) = crate::script::pfui_host::xml::region_created(
-            self.lua,
-            &levels.iter().collect::<Vec<_>>(),
-            &region_wrapper,
-            wrapper,
-        ) {
-            self.report.fault(format!("{dbg}: {e}"));
-        }
-        // ClassicAPI's `<Animations>`, a template's groups before the element's own.
-        #[cfg(feature = "pfui")]
-        for node in &levels {
-            self.apply_animations(node, &region_wrapper, dbg);
         }
         Some(region_wrapper)
     }

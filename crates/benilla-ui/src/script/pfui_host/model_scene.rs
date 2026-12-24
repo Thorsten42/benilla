@@ -792,30 +792,37 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
                 .and_then(|guid| ask(lua, &UnitDisplayQuery(guid)).flatten()))
         })?,
     )?;
-    // template(actor, name) -> "missing" | "recursive" | onload, attributes.
+    // template(scene, actor, name) -> {problem} or {file, scale, alpha, desaturation}, with the
+    // mixins, key values and keys on the actor; then templateScripts(actor, name).
     host.set(
         "template",
-        lua.create_function(|lua, (actor, name): (Table, String)| {
+        lua.create_function(|lua, (scene, actor, name): (Table, Table, String)| {
             use crate::loader::actor::{load_actor_template, ActorTemplate};
             let out = lua.create_table()?;
-            match load_actor_template(lua, &actor, &name)? {
+            match load_actor_template(lua, &scene, &actor, &name)? {
                 ActorTemplate::Missing => out.set("problem", "Couldn't find inherited node")?,
                 ActorTemplate::Recursive => out.set("problem", "Recursively inherited node")?,
-                ActorTemplate::Loaded {
-                    onload,
-                    attributes,
-                    report,
-                } => {
-                    out.set("onload", onload)?;
-                    for (key, value) in attributes {
-                        out.set(key, value)?;
-                    }
-                    for error in report.errors {
-                        super::report_error(lua, error);
+                ActorTemplate::Loaded(own) => {
+                    let attr = |name: &str| own.attr(name).filter(|v| !v.is_empty());
+                    out.set("file", attr("file"))?;
+                    for name in ["scale", "alpha", "desaturation"] {
+                        out.set(
+                            name,
+                            attr(name).map(crate::script::binding_abi::s_str_to_float),
+                        )?;
                     }
                 }
             }
             Ok(out)
+        })?,
+    )?;
+    host.set(
+        "templateScripts",
+        lua.create_function(|lua, (actor, name): (Table, String)| {
+            for error in crate::loader::actor::load_actor_scripts(lua, &actor, &name)?.errors {
+                super::report_error(lua, error);
+            }
+            Ok(())
         })?,
     )?;
     // displayCollision(id) -> width, height in raw model units, or nothing.

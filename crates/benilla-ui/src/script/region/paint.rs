@@ -613,8 +613,8 @@ fn set_texture(
             #[cfg(feature = "pfui")]
             if model.classicapi {
                 use crate::script::pfui_host::tiling;
-                let repeat = tiling::repeats_arg(&g) || tiling::repeats_arg(&b);
-                tiling::set_mode(&mut model, rh, repeat);
+                let modes = [&g, &b].map(tiling::repeats_arg);
+                tiling::set_modes(&mut model, rh, modes);
                 let loaded = load_texture_name(&mut model, rh, &name, false);
                 tiling::settle(&mut model, rh);
                 return Ok(flag_one(loaded == FileLoad::Loaded));

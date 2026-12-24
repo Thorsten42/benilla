@@ -17,6 +17,7 @@ pub mod combat_log;
 pub mod creature;
 mod cvar_bits;
 pub mod damage_meter;
+mod defaults;
 pub mod display;
 pub mod duration_mods;
 mod encoding;
@@ -1262,14 +1263,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             timer_queue,
             scene_data,
         ))?;
-    let intrinsics = benilla_ui::framexml::parse(INTRINSICS)
-        .map_err(|e| mlua::Error::runtime(format!("benilla-pfui intrinsics: {e:?}")))?;
-    let report = benilla_ui::loader::load_into(lua, &intrinsics, "", &|_| None);
-    if let Some(error) = report.errors.first() {
-        return Err(mlua::Error::runtime(format!(
-            "benilla-pfui intrinsics: {error}"
-        )));
-    }
+    benilla_ui::script::pfui_host::extra_scripts::define_types(lua, "BenillaModelSceneMixin");
     color_watch::install(lua, &engine)?;
     lua.load(include_str!("engine.lua"))
         .set_name("@benilla-pfui/engine.lua")
@@ -1304,6 +1298,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::items::BAG_ENGINE,
         )?)?;
     attributes::install(lua)?;
+    defaults::install(lua)?;
     #[cfg(feature = "nampower")]
     {
         nampower::install(lua)?;
@@ -1516,13 +1511,6 @@ pub fn install_class_names<'a>(
     lua.globals().set("LOCALIZED_CLASS_NAMES_MALE", table)
 }
 
-/// The frame types a ClassicAPI client adds, each a `Frame` with the host's hand in it
-/// (`pfui_host::extra_scripts::made_as`).
-const INTRINSICS: &str = r#"<Ui>
-  <Frame name="Cooldown" intrinsic="true"/>
-  <Frame name="ModelScene" mixin="BenillaModelSceneMixin" intrinsic="true"/>
-</Ui>"#;
-
 /// The ClassicAPI addon's files this client does not load, as their engine half is missing: none
 /// at present. A file a later ClassicAPI adds before its engine half is here goes in this list.
 const SKIPPED: &[(&str, &str)] = &[];
@@ -1593,6 +1581,8 @@ mod classicapi_tests;
 #[cfg(test)]
 mod both_states_tests;
 #[cfg(test)]
+mod defaults_tests;
+#[cfg(test)]
 mod durations_tests;
 
 #[cfg(test)]
@@ -1662,3 +1652,7 @@ mod tooltip_script_tests;
 mod widgets_d7_tests;
 #[cfg(test)]
 mod widgets_d8_tests;
+#[cfg(test)]
+mod xml_binding_tests;
+#[cfg(test)]
+mod xml_node_tests;

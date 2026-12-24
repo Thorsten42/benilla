@@ -23,17 +23,30 @@ use crate::script::object::frame_handle_of;
 use crate::script::Model;
 use crate::widget::FrameHandle;
 
-/// The frames with motion off or propagating it, and the list's frames below the first.
+/// The frames with motion off or propagating it, those whose XML `propagateMouseInputMask` keeps
+/// them from it, and the list's frames below the first.
 #[derive(Default)]
 struct Motion {
     off: HashSet<FrameHandle>,
     propagates: HashSet<FrameHandle>,
+    masked: HashSet<FrameHandle>,
     below: Vec<FrameHandle>,
 }
 
 impl Motion {
     fn idle(&self) -> bool {
         self.off.is_empty() && self.propagates.is_empty() && self.below.is_empty()
+    }
+
+    fn propagates(&self, frame: &FrameHandle) -> bool {
+        self.propagates.contains(frame) && !self.masked.contains(frame)
+    }
+}
+
+/// `frame` never propagates its motion, whatever `SetPropagateMouseMotion` says.
+pub(super) fn never_propagates(lua: &Lua, frame: FrameHandle) {
+    if let Some(mut motion) = lua.app_data_mut::<Motion>() {
+        motion.masked.insert(frame);
     }
 }
 
@@ -51,14 +64,12 @@ pub(crate) fn walk(
         return None;
     }
     let first_on = first.is_some_and(|h| !motion.off.contains(&h));
-    if first_on && !first.is_some_and(|h| motion.propagates.contains(&h)) {
+    if first_on && !first.is_some_and(|h| motion.propagates(&h)) {
         return Some((first, Vec::new()));
     }
     let mut taken: Vec<FrameHandle> = Vec::new();
     for h in probe.filter(|h| !motion.off.contains(h)) {
-        let more = taken
-            .last()
-            .is_none_or(|last| motion.propagates.contains(last));
+        let more = taken.last().is_none_or(|last| motion.propagates(last));
         if !more {
             break;
         }
@@ -141,8 +152,8 @@ fn set(
     Ok(())
 }
 
-/// `setMotionOff(frame, off)` and `setPropagatesMotion(frame, on)` into `halves`, the table
-/// `modern_widgets.lua` keeps the mouse halves through; `GetMouseFoci()` and
+/// `setMotionOff(frame, off)`, `setPropagatesMotion(frame, on)` and `propagatesMotion(frame)` into
+/// `halves`, the table `modern_widgets.lua` keeps the mouse halves through; `GetMouseFoci()` and
 /// `frame:IsMouseMotionFocus()`.
 pub(crate) fn install(lua: &Lua, halves: &Table) -> mlua::Result<()> {
     lua.set_app_data(Motion::default());
@@ -156,6 +167,14 @@ pub(crate) fn install(lua: &Lua, halves: &Table) -> mlua::Result<()> {
         "setPropagatesMotion",
         lua.create_function(|lua, (this, on): (Table, bool)| {
             set(lua, &this, on, |m| &mut m.propagates)
+        })?,
+    )?;
+    halves.set(
+        "propagatesMotion",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let motion = lua.app_data_ref::<Motion>();
+            Ok(motion.is_some_and(|motion| motion.propagates(&h)))
         })?,
     )?;
     // The regions in the focus first (they draw over the first frame), then the frames.

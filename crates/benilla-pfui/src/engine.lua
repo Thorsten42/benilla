@@ -514,9 +514,27 @@ local setTexture, setTexCoord, getTexCoord = textures.SetTexture, textures.SetTe
 local function writeCorners(self, c)
   setTexCoord(self, c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8])
 end
+-- The file a texture shows, whatever its case, slashes and extension.
+local getTexture = textures.GetTexture
+local function fileOf(self)
+  local file = getTexture(self)
+  if not file then return nil end
+  file = string.gsub(string.lower(file), '/', '\\')
+  return (string.gsub(file, '%.[^%.\\]*$', ''))
+end
+-- The atlas on show (`LiveEntry`): an image that reached the texture another way (an XML `file`, a
+-- button's setter) has dropped it, the corners staying as they are.
+local function live(self)
+  local entry = applied[self]
+  if entry and fileOf(self) ~= entry.file then
+    applied[self] = nil
+    return nil
+  end
+  return entry
+end
 -- Pointing a texture at a file or a colour drops its atlas and draws the caller's corners.
 local function dropAtlas(self)
-  local entry = applied[self]
+  local entry = live(self)
   if entry then
     applied[self] = nil
     writeCorners(self, entry.user)
@@ -547,21 +565,21 @@ local function cornerArgs(args)
   return { a[1], a[3], a[1], a[4], a[2], a[3], a[2], a[4] }
 end
 textures.SetTexCoord = function(self, ...)
-  local entry = applied[self]
+  local entry = live(self)
   local user = entry and cornerArgs(arg)
   if not user then return setTexCoord(self, unpack(arg, 1, arg.n)) end
   entry.user = user
   writeCorners(self, compose(entry.info, user))
 end
 textures.GetTexCoord = function(self)
-  local entry = applied[self]
+  local entry = live(self)
   if not entry then return getTexCoord(self) end
   return unpack(entry.user, 1, 8)
 end
 -- The coordinates SetAtlas keeps: the atlas's record, else the texture's own, where a tiled
 -- axis's repeat count reads as 1.
 local function keptCoords(self)
-  local entry = applied[self]
+  local entry = live(self)
   if entry then return { unpack(entry.user, 1, 8) } end
   local c = { getTexCoord(self) }
   local tileH = self.GetHorizTile and self:GetHorizTile()
@@ -594,7 +612,7 @@ textures.SetAtlas = function(self, name, useAtlasSize, filterMode, resetTexCoord
     self:SetVertTile(tileV)
   end
   textures.SetTexture(self, info.filename)
-  applied[self] = { name = info.elementName, info = info, user = user }
+  applied[self] = { name = info.elementName, info = info, user = user, file = fileOf(self) }
   writeCorners(self, compose(info, user))
   -- An atlas with slice data sets the texture's margins and mode; any other frees the block.
   local slice = info.sliceData
@@ -611,19 +629,19 @@ textures.SetAtlas = function(self, name, useAtlasSize, filterMode, resetTexCoord
   end
 end
 textures.GetAtlas = function(self)
-  local entry = applied[self]
+  local entry = live(self)
   if entry then return entry.name end
 end
 -- The size the atlas on show repeats at, 0 on an axis where it cannot; nothing without one.
 bridge.tiles.atlasRepeat = function(self)
-  local entry = applied[self]
+  local entry = live(self)
   if not entry then return end
   local info = entry.info
   return repeats(info, true) and info.width or 0, repeats(info, false) and info.height or 0
 end
 -- The whole sprite again, the atlas kept; the whole file for a texture with none.
 textures.ResetTexCoord = function(self)
-  local entry = applied[self]
+  local entry = live(self)
   if entry then
     entry.user = { unpack(identity) }
     writeCorners(self, compose(entry.info, entry.user))

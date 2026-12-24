@@ -1,14 +1,14 @@
 //! A ClassicAPI scene actor's `<Actor>` template, as `CreateActor` loads it: the named virtual
 //! node and its `inherits` chain (one name per level, the most distant level first), each level's
-//! mixins and key values, then the named level's own scripts and attributes. `OnLoad` is handed
-//! back unfired, for the caller to run before the actor joins its scene.
+//! mixins and key values, then the named level's own attributes and scripts. `OnLoad` is left for
+//! the caller to run before the actor joins its scene.
 //!
 //! Follows ClassicAPI's `model/Scene.cpp` (`CreateActor`, `TemplateRecursive`) and
 //! `model/SceneActor.cpp` (`Actor::LoadXml`).
 
 use std::collections::HashSet;
 
-use mlua::{Function, Lua, Table};
+use mlua::{Lua, Table};
 
 use crate::framexml::Element;
 
@@ -20,12 +20,8 @@ pub enum ActorTemplate {
     Missing,
     /// The `inherits` chain comes back to a node it passed: `Recursively inherited node "name"`.
     Recursive,
-    /// Loaded onto the actor: its `OnLoad`, the named level's attributes and the load's report.
-    Loaded {
-        onload: Option<Function>,
-        attributes: Vec<(String, String)>,
-        report: Box<LoadReport>,
-    },
+    /// The mixins, key values and keys are on the actor; the named node has the rest.
+    Loaded(Element),
 }
 
 impl<'a> Loader<'a> {
@@ -42,19 +38,10 @@ impl<'a> Loader<'a> {
             report: LoadReport::default(),
             warned: HashSet::new(),
             late_relative_keys: Vec::new(),
+            defining: false,
         }
     }
 }
-
-/// The attributes of the named level an actor reads (`Actor::LoadXml`'s node pass).
-const ACTOR_ATTRIBUTES: [&str; 6] = [
-    "parentKey",
-    "parentArray",
-    "file",
-    "scale",
-    "alpha",
-    "desaturation",
-];
 
 /// The template chain of `name`, the named node first; `Err(true)` for a cycle.
 fn chain(lua: &Lua, name: &str) -> Result<Vec<Element>, bool> {
@@ -79,14 +66,18 @@ fn chain(lua: &Lua, name: &str) -> Result<Vec<Element>, bool> {
     Ok(levels)
 }
 
-/// Load template `name` onto `actor`, a script object with `HasScript` and `SetScript`.
-pub fn load_actor_template(lua: &Lua, actor: &Table, name: &str) -> mlua::Result<ActorTemplate> {
-    let levels = match chain(lua, name) {
+/// Load template `name` onto `actor`, one of `scene`'s, up to the attributes of the named node.
+pub fn load_actor_template(
+    lua: &Lua,
+    scene: &Table,
+    actor: &Table,
+    name: &str,
+) -> mlua::Result<ActorTemplate> {
+    let mut levels = match chain(lua, name) {
         Ok(levels) => levels,
         Err(false) => return Ok(ActorTemplate::Missing),
         Err(true) => return Ok(ActorTemplate::Recursive),
     };
-    let mut loader = Loader::bare(lua);
     // The base first: each level's mixins, then its key values.
     for level in levels.iter().rev() {
         crate::script::pfui_host::xml::apply_mixins(lua, [level], actor)?;
@@ -98,24 +89,16 @@ pub fn load_actor_template(lua: &Lua, actor: &Table, name: &str) -> mlua::Result
             crate::script::pfui_host::xml::apply_key_values(lua, key_values, actor)?;
         }
     }
-    // The named level alone: its scripts and attributes.
-    let own = &levels[0];
-    let dbg = format!("CreateActor(\"{name}\")");
-    let mut onload = None;
-    for scripts in own
-        .children
-        .iter()
-        .filter(|c| c.tag.eq_ignore_ascii_case("Scripts"))
-    {
-        loader.apply_scripts(scripts, actor, &dbg, &mut onload);
+    let own = levels.swap_remove(0);
+    crate::script::pfui_host::frame_attributes::link(lua, &own, scene, actor)?;
+    Ok(ActorTemplate::Loaded(own))
+}
+
+/// The scripts of template `name`'s own node, once the actor has its model.
+pub fn load_actor_scripts(lua: &Lua, actor: &Table, name: &str) -> mlua::Result<LoadReport> {
+    let mut loader = Loader::bare(lua);
+    if let Some(own) = chain(lua, name).ok().and_then(|l| l.into_iter().next()) {
+        loader.object_scripts(&own, actor, &format!("CreateActor(\"{name}\")"))?;
     }
-    let attributes = ACTOR_ATTRIBUTES
-        .iter()
-        .filter_map(|&key| own.attr(key).map(|v| (key.to_string(), v.to_string())))
-        .collect();
-    Ok(ActorTemplate::Loaded {
-        onload,
-        attributes,
-        report: Box::new(loader.report),
-    })
+    Ok(loader.report)
 }
