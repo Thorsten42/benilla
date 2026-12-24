@@ -853,6 +853,13 @@ pub(crate) fn unit_object(store: &ObjectStore) -> UnitObject {
     UnitObject::read(&StoreObject(store))
 }
 
+/// `UnitSex`'s answer for a gender byte, `{2, 3, 1, 6}` (`0x808be4`): 2 male, 3 female, 1 for a
+/// creature with neither (most beasts, every elemental). The table has no bound; past its four
+/// entries there is nothing to read, so the answer stays the unset 0.
+pub(crate) fn sex_of(gender: u8) -> u8 {
+    [2, 3, 1, 6].get(usize::from(gender)).copied().unwrap_or(0)
+}
+
 /// A held unit's descriptor as the getters read it ([`UnitObjectRead`]): each field derived as it
 /// is asked for, the one derivation a snapshot's build takes too ([`unit_object`]).
 pub(crate) struct StoreObject<'a>(pub(crate) &'a ObjectStore);
@@ -963,13 +970,9 @@ impl UnitObjectRead for StoreObject<'_> {
     fn drunk(&self) -> u8 {
         self.0 .0.player_drunk_byte().unwrap_or(0)
     }
-    /// Gender byte 0 male, 1 female, on `UnitSex`'s scale: 2 male, 3 female, 0 unknown (nil).
+    /// The gender byte on `UnitSex`'s scale ([`sex_of`]), 0 before the descriptor is in.
     fn sex(&self) -> u8 {
-        match self.0 .0.unit_gender() {
-            Some(0) => 2,
-            Some(1) => 3,
-            _ => 0,
-        }
+        self.0 .0.unit_gender().map_or(0, sex_of)
     }
     /// What the stat getters read of any unit but the active player (`0x515940`, then the
     /// object's fields).
@@ -2307,6 +2310,22 @@ mod tests {
         // No table loaded: no names, as the reference with no row.
         let s = snap(bytes, UnitNames::default());
         assert_eq!((s.race, s.class), (None, None));
+    }
+
+    /// `UnitSex` reads `{2, 3, 1, 6}` by the gender byte (`0x517f50`): a creature with neither sex
+    /// (byte 2) answers 1.
+    #[test]
+    fn a_creature_with_neither_sex_answers_one() {
+        use benilla_protocol::ObjectFields;
+        const BYTES_0: u16 = 36;
+        let sex = |fields: &[(u16, u32)]| {
+            StoreObject(&ObjectStore(ObjectFields::from_pairs(fields))).sex()
+        };
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|gender| sex(&[(BYTES_0, gender << 16)])),
+            [2, 3, 1, 6, 0]
+        );
+        assert_eq!(sex(&[]), 0, "no descriptor yet");
     }
 
     /// The team digit comes off the race byte, whatever template sits beside it (a GM's 35).
