@@ -195,7 +195,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let [line] = <[Value; 1]>::try_from(args.into_iter().collect::<Vec<_>>())
                 .map_err(|_| binding_abi::usage(lua, &this, r#"AddHistoryLine("text")"#))?;
             let line = binding_abi::optional_string(lua, &line).unwrap_or_default();
-            with_editbox(lua, &this, |eb| eb.add_history_line(&line))
+            let h = crate::script::object::frame_handle_of(lua, &this)?;
+            super::add_history_line(lua, h, &line);
+            Ok(())
         })?,
     )?;
     // SetHistoryLines (`0x799450`), SetBlinkSpeed (`0x798250`) and SetTextInsets (`0x798a60`) gate

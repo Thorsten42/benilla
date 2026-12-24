@@ -141,6 +141,10 @@ combat_stats! {
     dodge_percent: f32,
     parry_percent: f32,
     block_percent: f32,
+    /// Crit chances, already percents on the wire (`PLAYER_CRIT_PERCENTAGE` and
+    /// `PLAYER_RANGED_CRIT_PERCENTAGE`).
+    crit_percent: f32,
+    ranged_crit_percent: f32,
     }
 }
 
@@ -187,6 +191,8 @@ impl Default for UnitCombatStats {
             dodge_percent: 0.0,
             parry_percent: 0.0,
             block_percent: 0.0,
+            crit_percent: 0.0,
+            ranged_crit_percent: 0.0,
         }
     }
 }

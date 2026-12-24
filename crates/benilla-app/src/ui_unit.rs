@@ -30,6 +30,9 @@ pub(crate) mod views;
 
 pub(crate) use held::unheld_state;
 
+#[cfg(feature = "pfui")]
+pub(crate) mod pfui;
+
 /// The unit-feed pass, gated so none of its login one-shots or per-VM memos runs before the in-game
 /// interface exists; the demo override orders itself after it.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,6 +57,9 @@ pub(crate) struct UnitCombatFeedback {
     pub(crate) amount: u32,
     /// `arg5`, the school (0 physical); stock draws a `type > 0` number spell-yellow.
     pub(crate) school: u32,
+    /// The hit flags `0x494600` is handed, which `flags` is picked from.
+    #[cfg(feature = "nampower")]
+    pub(crate) hit_info: u32,
 }
 
 /// Adds the unit events' lanes and the unit seats no packet makes; the `Unit*` bindings live in
@@ -290,8 +296,12 @@ pub(crate) fn combat_text_args(
 /// row, `"npc"`, `"mouseover"`, so stock `PetFrame.lua:50-53` hears its pet's hits. The chat drain
 /// calls it at the event's place in its queue.
 pub(crate) fn fire_unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) {
+    #[cfg(feature = "nampower")]
+    if crate::pfui::nampower_input::unit_combat(script, ev) {
+        return;
+    }
     for token in script.unit_tokens_of(ev.guid) {
-        script.fire_event(
+        script.fire_event_for_token(
             "UNIT_COMBAT",
             vec![
                 ScriptValue::Str(token),
@@ -302,6 +312,17 @@ pub(crate) fn fire_unit_combat(script: &mut UiScript, ev: &UnitCombatFeedback) {
             ],
         );
     }
+    // A ClassicAPI client's GUID listeners take it once, after the tokens.
+    script.fire_guid_turn(
+        "UNIT_COMBAT",
+        ev.guid,
+        vec![
+            ScriptValue::Str(ev.action.to_string()),
+            ScriptValue::Str(ev.flags.to_string()),
+            ScriptValue::Int(i64::from(ev.amount)),
+            ScriptValue::Int(i64::from(ev.school)),
+        ],
+    );
 }
 
 /// The `ChrRaces.dbc` and `ChrClasses.dbc` rows a unit's race and class are read from, as one
@@ -757,6 +778,7 @@ pub(crate) fn snapshot(
         creature_type,
         race: race.map(|(n, _)| n.to_string()),
         race_file: race.map(|(_, f)| f.to_string()),
+        race_id: race.and(store.0.unit_race()).unwrap_or(0),
         class: class.map(|(n, _)| n.to_string()),
         class_file: class.map(|(_, f)| f.to_string()),
         // `UnitHasRelicSlot` (`0x519e50`): TYPEMASK_PLAYER first (`0x519e8d`), then the class
@@ -1107,6 +1129,11 @@ impl PvpSteps<'_> {
     /// `0x48d700`: the empty `CMSG_TOGGLE_PVP` (`0x48d736`).
     pub(crate) fn toggle(&self) {
         let _ = self.net.0.send(crate::net::ClientCommand::TogglePvp);
+    }
+
+    /// ClassicAPI's `SetPVP`: the opcode with its state byte.
+    pub(crate) fn set(&self, on: bool) {
+        let _ = self.net.0.send(crate::net::ClientCommand::SetPvp(on));
     }
 }
 
@@ -1460,6 +1487,8 @@ mod tests {
                 flags: "CRITICAL",
                 amount: 40,
                 school: 0,
+                #[cfg(feature = "nampower")]
+                hit_info: 0x80,
             }]
         );
     }

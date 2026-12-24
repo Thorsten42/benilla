@@ -349,6 +349,18 @@ impl ObjectFields {
     pub fn unit_bytes_0(&self) -> Option<u32> {
         self.get_u32(FIELD_UNIT_BYTES_0)
     }
+    /// `UNIT_FIELD_BYTES_1` whole: stand state, pet loyalty, shapeshift form, visibility flags.
+    pub fn unit_bytes_1(&self) -> Option<u32> {
+        self.get_u32(FIELD_UNIT_BYTES_1)
+    }
+    /// `UNIT_FIELD_BYTES_2` whole: sheath state in byte 0.
+    pub fn unit_bytes_2(&self) -> Option<u32> {
+        self.get_u32(FIELD_UNIT_BYTES_2)
+    }
+    /// `UNIT_VIRTUAL_ITEM_INFO + i` whole, `i` 0 to 5: two dwords for each of the three hands.
+    pub fn unit_virtual_item_info_word(&self, i: u8) -> Option<u32> {
+        (i < 6).then(|| self.get_u32(FIELD_UNIT_VIRTUAL_ITEM_INFO + u16::from(i)))?
+    }
     /// `UNIT_VIRTUAL_ITEM_SLOT_DISPLAY + slot`: a creature's weapon `DisplayInfoID` for slot 0
     /// main hand, 1 off hand or 2 ranged, with no item behind it.
     pub fn unit_virtual_item_display(&self, slot: u8) -> Option<u32> {

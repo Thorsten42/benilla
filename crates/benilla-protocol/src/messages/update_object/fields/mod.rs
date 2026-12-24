@@ -27,6 +27,13 @@ const FIELD_GAMEOBJECT_FACTION: u16 = 20;
 const FIELD_GAMEOBJECT_TYPE_ID: u16 = 21;
 // OBJECT_END + 0x10 (vmangos `UpdateFields_1_12_1.h:317`).
 const FIELD_GAMEOBJECT_LEVEL: u16 = 22;
+// `DYNAMICOBJECT_*` (`UpdateFields_1_12_1.h`): a spell's ground area.
+const FIELD_DYNAMICOBJECT_CASTER: u16 = 6;
+const FIELD_DYNAMICOBJECT_BYTES: u16 = 8;
+const FIELD_DYNAMICOBJECT_SPELLID: u16 = 9;
+const FIELD_DYNAMICOBJECT_RADIUS: u16 = 10;
+const FIELD_DYNAMICOBJECT_POS_X: u16 = 11;
+const FIELD_DYNAMICOBJECT_FACING: u16 = 14;
 /// `CORPSE_FIELD_DYNAMIC_FLAGS`; bit 0 is lootable insignia. On a unit, index 36 is
 /// `UNIT_FIELD_BYTES_0`, so a field edge carries its object class.
 pub const FIELD_CORPSE_DYNAMIC_FLAGS: u16 = 36;

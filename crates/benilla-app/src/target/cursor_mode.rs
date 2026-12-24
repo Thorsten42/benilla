@@ -50,6 +50,29 @@ pub(crate) enum CursorKind {
     /// Custom(41): the texture FrameXML's `SetCursor` loaded by name (`0x523c40`), never set by
     /// the classifier; its picture is [`crate::cursor::CustomCursorName`]'s path.
     Custom,
+    /// ClassicAPI's `expandedCursors` modes (`cursor/Extended.cpp`), past the reference's table:
+    /// 4.3.4's images under 4.3.4's names, which the DLL embeds and the layer reads from its
+    /// addon's `Textures` folder. The repairer's anvil.
+    #[cfg(feature = "pfui")]
+    RepairNpc,
+    /// The innkeeper's hearthstone.
+    #[cfg(feature = "pfui")]
+    Innkeeper,
+    /// An available or incomplete quest's `!`.
+    #[cfg(feature = "pfui")]
+    Quest,
+    /// A repeatable quest's reward, the blue `?`.
+    #[cfg(feature = "pfui")]
+    QuestRepeatable,
+    /// A quest's reward, the yellow `?`.
+    #[cfg(feature = "pfui")]
+    QuestTurnIn,
+    /// The stable master's horseshoe (retail's mode, not 4.3.4's).
+    #[cfg(feature = "pfui")]
+    StableMaster,
+    /// The player's own bobber's hook (`cursor/Fishing.cpp`).
+    #[cfg(feature = "pfui")]
+    Fishing,
 }
 
 impl CursorKind {
@@ -75,6 +98,20 @@ impl CursorKind {
             CursorKind::Cast => "Cast",
             // No `Interface\Cursor` stem: the platform drivers key it by its path.
             CursorKind::Custom => "Custom",
+            #[cfg(feature = "pfui")]
+            CursorKind::RepairNpc => "RepairNPC",
+            #[cfg(feature = "pfui")]
+            CursorKind::Innkeeper => "Innkeeper",
+            #[cfg(feature = "pfui")]
+            CursorKind::Quest => "Quest",
+            #[cfg(feature = "pfui")]
+            CursorKind::QuestRepeatable => "QuestRepeatable",
+            #[cfg(feature = "pfui")]
+            CursorKind::QuestTurnIn => "QuestTurnIn",
+            #[cfg(feature = "pfui")]
+            CursorKind::StableMaster => "StableMaster",
+            #[cfg(feature = "pfui")]
+            CursorKind::Fishing => "Fishing",
         }
     }
 }
@@ -137,10 +174,15 @@ pub(crate) struct AttackFork(pub(crate) bool);
 
 /// The player's legs of the classifier's attack leg (`0x482648`–`0x4826a2`), in its order: not
 /// dead or a ghost (`0x48264a`), not mounted (`0x482661`), not pacified (`0x48268f`) and in
-/// control (`[0xb4b3e4]`, `0x48269b`). Any failure clears to Point (`0x4826cb`).
-pub(crate) fn player_attack_legs(own: &ObjectStore, own_control_lost: bool) -> bool {
+/// control (`[0xb4b3e4]`, `0x48269b`). Any failure clears to Point (`0x4826cb`). `mount_ok`
+/// passes the mount leg, as ClassicAPI's `autoDismount` does (`spell/AutoPrepare.cpp`).
+pub(crate) fn player_attack_legs(
+    own: &ObjectStore,
+    own_control_lost: bool,
+    mount_ok: bool,
+) -> bool {
     !own.0.is_dead_or_ghost()
-        && own.0.unit_mount_display_id() == 0
+        && (own.0.unit_mount_display_id() == 0 || mount_ok)
         && own.0.unit_flags() & UNIT_FLAG_PACIFIED == 0
         && !own_control_lost
 }
@@ -346,6 +388,39 @@ pub(super) struct GoUse<'a> {
     pub(super) template: Option<&'a crate::go_templates::GoTemplate>,
     /// The object's `Lock.dbc` row exists (`0x5f8180`).
     pub(super) has_lock_row: bool,
+    /// What ClassicAPI's switches let through ([`AutoPass::of`]).
+    pub(super) auto: AutoPass,
+}
+
+/// The mount and form arms ClassicAPI's switches pass (`spell/AutoPrepare.cpp`,
+/// `MountDisplayForAction`, `IsShapeShiftedForQuery`): the use then dismounts or leaves the form
+/// at its send. Both false in a plain build.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct AutoPass {
+    pub(crate) dismount: bool,
+    pub(crate) unshift: bool,
+}
+
+impl AutoPass {
+    /// For our player under the layer's switches.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn of(sw: Option<&crate::pfui::switches::LayerSwitches>, me: &ObjectStore) -> Self {
+        sw.map_or_else(Self::default, |sw| Self {
+            dismount: sw.auto_dismounts(&me.0),
+            unshift: sw.form_talks(&me.0) || sw.can_auto_unshift(&me.0),
+        })
+    }
+}
+
+/// [`AutoPass`] for our player at an object.
+pub(super) fn go_auto_pass(inputs: &super::lock::GoLockInputs, me: &ObjectStore) -> AutoPass {
+    #[cfg(feature = "pfui")]
+    return AutoPass::of(inputs.switches.as_deref(), me);
+    #[cfg(not(feature = "pfui"))]
+    {
+        let _ = (inputs, me);
+        AutoPass::default()
+    }
 }
 
 /// [`PlayerRefusal`] for our player at an object, in the reference's order.
@@ -374,13 +449,13 @@ pub(super) fn go_player_refusal(u: &GoUse) -> Option<PlayerRefusal> {
     }
     // A lock row skips the mount and form arms (`0x5f319c`).
     if !u.has_lock_row {
-        if me.unit_mount_display_id() != 0 && go_type != GO_TYPE_MAILBOX {
+        if me.unit_mount_display_id() != 0 && go_type != GO_TYPE_MAILBOX && !u.auto.dismount {
             return Some(PlayerRefusal::Mounted);
         }
         let barred = u.forms.is_some_and(|forms| {
             crate::ui_session::form_bars_interaction(forms, me.unit_shapeshift_form())
         });
-        if barred {
+        if barred && !u.auto.unshift {
             return Some(PlayerRefusal::Shapeshifted);
         }
     }
@@ -693,6 +768,57 @@ fn service_cursor(service: u32, quest_status: Option<u32>) -> Option<CursorKind>
     }
 }
 
+/// ClassicAPI's ladder with `expandedCursors` on (`cursor/Npc.cpp`'s `ServiceMode`, 4.3.4's
+/// `CursorTrackUnit` in 1.12's flag bits): the quest giver's status first, then the services from
+/// repair down, with the vendor and gossip last. `None` for a unit with no service, which shows
+/// the base mode as the stock ladder's miss does.
+#[cfg(feature = "pfui")]
+fn expanded_service_cursor(service: u32, quest_status: Option<u32>) -> Option<CursorKind> {
+    use benilla_protocol::messages::dialog_status::{
+        AVAILABLE, INCOMPLETE, REWARD2, REWARD_OLD, REWARD_REP,
+    };
+    use npc_flags::*;
+    const REPAIR: u32 = 0x4000;
+    // 1.12's statuses by their marker (`0x80c454`): grey `?` and yellow `!` take Quest, the blue
+    // `?` QuestRepeatable, a yellow `?` QuestTurnIn; none, unavailable and chat have no cursor.
+    let quest = match quest_status {
+        Some(INCOMPLETE | AVAILABLE) => Some(CursorKind::Quest),
+        Some(REWARD_REP) => Some(CursorKind::QuestRepeatable),
+        Some(REWARD_OLD | REWARD2) => Some(CursorKind::QuestTurnIn),
+        _ => None,
+    };
+    let kind = if let Some(quest) = quest {
+        quest
+    } else if service & REPAIR != 0 {
+        CursorKind::RepairNpc
+    } else if service & INNKEEPER != 0 {
+        CursorKind::Innkeeper
+    } else if service & FLIGHTMASTER != 0 {
+        CursorKind::Taxi
+    } else if service & TRAINER != 0 {
+        CursorKind::Trainer
+    } else if service & (SPIRITHEALER | SPIRITGUIDE) != 0 {
+        CursorKind::Speak
+    } else if service & BANKER != 0 {
+        CursorKind::Buy
+    } else if service & (PETITIONER | TABARDDESIGNER | BATTLEMASTER) != 0 {
+        CursorKind::Speak
+    } else if service & AUCTIONEER != 0 {
+        CursorKind::Buy
+    } else if service & STABLEMASTER != 0 {
+        CursorKind::StableMaster
+    } else if service & VENDOR != 0 {
+        CursorKind::Pickup
+    } else if service & GOSSIP != 0
+        || (service & QUESTGIVER != 0 && questgiver_has_quest(quest_status))
+    {
+        CursorKind::Speak
+    } else {
+        return None;
+    };
+    Some(kind)
+}
+
 /// The loot leg's mode, `8 + (keyDown(0) ? 8 : 0)` in the reference (`0x48252c`): LootAll while
 /// the effective auto-loot, `autoLootDefault` XOR shift, is on. `autoLootDefault` is not a 1.12
 /// CVar; with it off the held key alone decides, as in 1.12.
@@ -800,6 +926,116 @@ pub(super) struct CursorInputs<'w, 's> {
     loot_latch: Res<'w, crate::ui_loot::LootLatch>,
     // `[0xb72038]`, the queued area; absent in a headless build, which reads as not queued.
     stone: Option<Res<'w, crate::ui_dialog_verbs::MeetingStone>>,
+    // The layer's switches, for `expandedCursors`.
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
+}
+
+/// What the cursor over an object would offer: no interact mode, one grayed as out of reach, or
+/// one usable now (ClassicAPI's `Cursor::Hover::InteractReach`).
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    None,
+    Unable,
+    Now,
+}
+
+/// The classifier asked of any object, not only the one under the cursor: ClassicAPI's soft
+/// interact picks among what would show an interact cursor.
+#[cfg(feature = "pfui")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct InteractReach<'w, 's> {
+    inputs: CursorInputs<'w, 's>,
+}
+
+/// What an object is to the classifier: its unit, corpse or GameObject branch.
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HoverKind {
+    Unit,
+    GameObject,
+    Corpse,
+}
+
+#[cfg(feature = "pfui")]
+impl InteractReach<'_, '_> {
+    /// The world cursor the classifier would show over `entity` (`guid`) were it hovered.
+    pub(crate) fn cursor(&self, entity: Entity, guid: u64, kind: HoverKind) -> WorldCursor {
+        let mut hovered = Hovered::default();
+        let mut object = HoveredObject::default();
+        match kind {
+            HoverKind::GameObject => (object.target, object.guid) = (Some(entity), Some(guid)),
+            HoverKind::Corpse => (hovered.corpse, hovered.corpse_guid) = (Some(entity), Some(guid)),
+            HoverKind::Unit => (hovered.target, hovered.guid) = (Some(entity), Some(guid)),
+        }
+        classify(&self.inputs, &hovered, &object).0
+    }
+
+    /// The interact cursor over `entity` (`guid`), a GameObject or a unit; an attack, the plain
+    /// pointer and the casting cursor offer no interaction.
+    pub(crate) fn of(&self, entity: Entity, guid: u64, game_object: bool) -> Reach {
+        let kind = if game_object {
+            HoverKind::GameObject
+        } else {
+            HoverKind::Unit
+        };
+        let cursor = self.cursor(entity, guid, kind);
+        match cursor.kind {
+            CursorKind::Point
+            | CursorKind::Attack
+            | CursorKind::Cast
+            | CursorKind::Custom
+            | CursorKind::Repair => Reach::None,
+            _ if cursor.unable => Reach::Unable,
+            _ => Reach::Now,
+        }
+    }
+}
+
+/// ClassicAPI's `Cursor::Hover::ImagePath`: the cursor's image file, none for the resting
+/// pointer unless `low_priority`, and none for a mode with no `Interface\Cursor` file.
+#[cfg(feature = "pfui")]
+pub(crate) fn image_path(cursor: WorldCursor, low_priority: bool) -> Option<String> {
+    match cursor.kind {
+        CursorKind::Point if !low_priority => None,
+        CursorKind::Custom => None,
+        // Retail shows no icon for a quest giver's cursor, so the DLL refuses it.
+        CursorKind::Quest | CursorKind::QuestRepeatable | CursorKind::QuestTurnIn => None,
+        _ => Some(format!("Interface\\Cursor\\{}.blp", cursor.stem())),
+    }
+}
+
+/// `SetUnitCursorTexture`'s read: the image the world cursor would show over a unit, game object
+/// or corpse in view.
+#[cfg(feature = "pfui")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct CursorImageLive<'w, 's> {
+    reach: InteractReach<'w, 's>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+}
+
+#[cfg(feature = "pfui")]
+impl crate::script_calls::live::LiveFamily for CursorImageLive<'_, '_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::unit_readers::UnitCursorImageQuery;
+        ask.answer(|q: &UnitCursorImageQuery| {
+            let entity = self.index.as_deref()?.0.get(&q.guid).copied();
+            let Some(entity) = entity else {
+                return Some(None);
+            };
+            // The high word names the object's kind: corpses 0xF101, game objects 0xF110.
+            let kind = match q.guid >> 48 {
+                0xf101 => HoverKind::Corpse,
+                0xf110 => HoverKind::GameObject,
+                _ => HoverKind::Unit,
+            };
+            Some(image_path(
+                self.reach.cursor(entity, q.guid, kind),
+                q.low_priority,
+            ))
+        })
+    }
 }
 
 /// The cursor and the attack fork over a pick; no pick, or nothing resolvable, reads Point, the
@@ -825,7 +1061,14 @@ pub(super) fn classify(
         keys,
         loot_latch,
         stone,
+        ..
     } = inputs;
+    // ClassicAPI's `expandedCursors` (`cursor/Extended.cpp`).
+    #[cfg(feature = "pfui")]
+    let expanded = inputs
+        .switches
+        .as_deref()
+        .is_some_and(|s| s.has(crate::pfui::switches::EXPANDED_CURSORS));
     let can_auto_interact = crate::player::can_auto_interact(
         approach.enabled,
         self_q.single().ok().map(|(_, s)| s),
@@ -863,6 +1106,14 @@ pub(super) fn classify(
         );
         let go_type = store.0.gameobject_type_id();
         let kind = go_cursor_kind(go_type, lock_cursor);
+        // `cursor/Fishing.cpp`: the bobber's slot swaps the gear for the hook and keeps the rest of
+        // the verdict (no cursor for a bobber the player is not channelling, Unable).
+        #[cfg(feature = "pfui")]
+        let kind = if expanded && go_type == GO_TYPE_FISHINGNODE && kind == CursorKind::Interact {
+            CursorKind::Fishing
+        } else {
+            kind
+        };
         let dist_sq = go_tf.translation.distance_squared(self_tf.translation);
         let refused = go_player_refusal(&GoUse {
             me: self_store,
@@ -872,6 +1123,7 @@ pub(super) fn classify(
             anim,
             template: tmpl,
             has_lock_row: overrides.lock_row,
+            auto: go_auto_pass(go_inputs, self_store),
         })
         .is_some();
         // `usable 0x5f3130`'s player arms, lock arm (`0x5f32a6`), then range arm (`0x5f330c`).
@@ -943,10 +1195,17 @@ pub(super) fn classify(
         // the ladder; it is not a reaction threshold.
         if rel.can_interact(&me, &unit) {
             let status = hovered.guid.and_then(|g| quest.status(g));
+            let service = store.0.unit_npc_flags();
+            // `cursor/Npc.cpp` stands in for the ladder's head: everything decided before it stays
+            // the reference's, the Unable form included.
+            #[cfg(feature = "pfui")]
+            if expanded {
+                return expanded_service_cursor(service, status)
+                    .map(|kind| (kind, dist_sq > SERVICE_RANGE_SQ));
+            }
             // No matching bit clears the cursor (`je 0x4826cb`) without reaching the attack leg:
             // Point, never the sword.
-            return service_cursor(store.0.unit_npc_flags(), status)
-                .map(|kind| (kind, dist_sq > SERVICE_RANGE_SQ));
+            return service_cursor(service, status).map(|kind| (kind, dist_sq > SERVICE_RANGE_SQ));
         }
         // `CanAttack 0x606980` (`0x482680`), the predicate TAB, the combat flash and
         // `UnitCanAttack` share; not attackable clears the cursor (`0x4826cb`): Point.
@@ -954,8 +1213,12 @@ pub(super) fn classify(
             return None;
         }
         attack_fork.set(true);
-        player_attack_legs(self_store, own_control.0)
-            .then_some((CursorKind::Attack, dist_sq > ATTACK_RANGE_SQ))
+        player_attack_legs(
+            self_store,
+            own_control.0,
+            go_auto_pass(go_inputs, self_store).dismount,
+        )
+        .then_some((CursorKind::Attack, dist_sq > ATTACK_RANGE_SQ))
     };
     // The corpse classifier `0x482740`.
     let resolve_corpse = || {
@@ -1646,6 +1909,42 @@ mod tests {
         );
         // REPAIR (`0x4000`) is never tested.
         assert_eq!(service_cursor(0x4000, None), None);
+        #[cfg(feature = "pfui")]
+        {
+            use dialog_status::*;
+            let x = expanded_service_cursor;
+            assert_eq!(x(GOSSIP | 0x4000, None), Some(CursorKind::RepairNpc));
+            assert_eq!(x(VENDOR | INNKEEPER, None), Some(CursorKind::Innkeeper));
+            assert_eq!(x(VENDOR | GOSSIP, None), Some(CursorKind::Pickup));
+            assert_eq!(
+                x(STABLEMASTER | VENDOR, None),
+                Some(CursorKind::StableMaster)
+            );
+            assert_eq!(x(FLIGHTMASTER | TRAINER, None), Some(CursorKind::Taxi));
+            assert_eq!(x(BANKER, None), Some(CursorKind::Buy));
+            assert_eq!(x(GOSSIP, Some(AVAILABLE)), Some(CursorKind::Quest));
+            assert_eq!(x(0x4000, Some(INCOMPLETE)), Some(CursorKind::Quest));
+            assert_eq!(x(0, Some(REWARD_REP)), Some(CursorKind::QuestRepeatable));
+            assert_eq!(x(0, Some(REWARD2)), Some(CursorKind::QuestTurnIn));
+            assert_eq!(x(0, Some(REWARD_OLD)), Some(CursorKind::QuestTurnIn));
+            assert_eq!(x(QUESTGIVER, Some(CHAT)), Some(CursorKind::Speak));
+            assert_eq!(x(QUESTGIVER, Some(UNAVAILABLE)), None);
+            assert_eq!(x(0, None), None);
+            let far = WorldCursor {
+                kind: CursorKind::RepairNpc,
+                unable: true,
+            };
+            assert_eq!(far.stem(), "UnableRepairNPC");
+            assert_eq!(
+                image_path(far, false).as_deref(),
+                Some("Interface\\Cursor\\UnableRepairNPC.blp")
+            );
+            let quest = WorldCursor {
+                kind: CursorKind::QuestTurnIn,
+                unable: false,
+            };
+            assert_eq!(image_path(quest, true), None);
+        }
         assert_eq!(service_cursor(0, None), None);
     }
 
@@ -1678,18 +1977,22 @@ mod tests {
             all.extend_from_slice(pairs);
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&all))
         };
-        assert!(player_attack_legs(&own(&[]), false));
-        assert!(!player_attack_legs(&own(&[(22, 0)]), false), "dead");
+        let player_attack_legs_plain = |o: &ObjectStore, lost| player_attack_legs(o, lost, false);
+        assert!(player_attack_legs_plain(&own(&[]), false));
+        assert!(!player_attack_legs_plain(&own(&[(22, 0)]), false), "dead");
         assert!(
-            !player_attack_legs(&own(&[(22, 1), (190, 0x10)]), false),
+            !player_attack_legs_plain(&own(&[(22, 1), (190, 0x10)]), false),
             "a ghost"
         );
-        assert!(!player_attack_legs(&own(&[(133, 1147)]), false), "mounted");
         assert!(
-            !player_attack_legs(&own(&[(46, UNIT_FLAG_PACIFIED)]), false),
+            !player_attack_legs_plain(&own(&[(133, 1147)]), false),
+            "mounted"
+        );
+        assert!(
+            !player_attack_legs_plain(&own(&[(46, UNIT_FLAG_PACIFIED)]), false),
             "pacified"
         );
-        assert!(!player_attack_legs(&own(&[]), true), "no control");
+        assert!(!player_attack_legs_plain(&own(&[]), true), "no control");
     }
 
     /// `UNIT_NPC_FLAGS` REPAIR, the service bit the ladder never tests.

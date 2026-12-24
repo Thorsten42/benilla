@@ -110,6 +110,73 @@ pub(crate) struct Model {
     pub(crate) addons: Vec<super::addon::AddOnInfo>,
     /// The Lua index space into `addons`, a title-sorted, hidden-filtered list (`0x51da70`).
     pub(crate) addon_index: Vec<usize>,
+    /// The rows inside their own load call, innermost last (ClassicAPI's `AddOns::LoadState`).
+    #[cfg(feature = "pfui")]
+    pub(crate) addons_loading: Vec<usize>,
+    /// Whose each frame is, for the time its scripts take ([`super::pfui_host::addon_times`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) addon_times: Option<std::rc::Rc<super::pfui_host::addon_times::Times>>,
+    /// The addons with a load error, by registered name, in the order marked, and the script
+    /// errors counted when the loading stack last changed ([`super::pfui_host::addon_load`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) addon_load_errors: Vec<String>,
+    #[cfg(feature = "pfui")]
+    pub(crate) addon_load_raised: u64,
+    /// The event signals that reached a frame, profiling or not, as ClassicAPI's `g_signals`
+    /// counts them for `GetEventCPUUsage` ([`super::pfui_host::profile`]). Kept here so the
+    /// dispatch bumps it inside the borrow it already holds.
+    #[cfg(feature = "pfui")]
+    pub(crate) event_signals: u32,
+    /// The extension CVars whose change callback clamps an integer, by lower-cased name: the
+    /// inclusive range ([`super::cvars::clamp_extension_cvar`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_clamps: HashMap<String, (i64, i64)>,
+    /// The extension CVars whose change callback writes their value into others, by lower-cased
+    /// name ([`super::cvars::cascade_extension_cvar`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_cascades: HashMap<String, Vec<String>>,
+    /// The extension CVars whose change callback may refuse a write, by lower-cased name
+    /// ([`super::cvars::check_extension_cvar`]); kept apart from the rows, which the host's
+    /// re-seed rewrites.
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_checks: HashMap<String, super::cvar_checks::CvarCheck>,
+    /// ClassicAPI's `CVAR_UPDATE` by name: the registered spelling of each CVar whose value moved
+    /// while a frame listened, once, in the order of its first change; drained at the next frame's
+    /// head ([`super::cvars::drain_cvar_updates`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) cvar_updates: Vec<String>,
+    /// The order of `RegisterEvent` calls and CVar writes, each event's and each CVar's last
+    /// ([`super::pfui_host::registered_since_write`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) pfui_order: super::pfui_host::RegisterOrder,
+    /// The frames whose turn in the update walk steps animation groups
+    /// ([`super::pfui_host::anim_steps`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) anim_frames: HashSet<crate::widget::FrameHandle>,
+    /// ClassicAPI's `ModelScene` frames, whose turn in the update walk runs the scene's step, and
+    /// what each one's paint draws ([`super::pfui_host::model_scene`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) scene_frames: HashSet<crate::widget::FrameHandle>,
+    /// The scenes found hidden at the last update walk, each told once (its loop sounds stop).
+    #[cfg(feature = "pfui")]
+    pub(crate) scenes_hidden: HashSet<crate::widget::FrameHandle>,
+    #[cfg(feature = "pfui")]
+    pub(crate) model_scenes:
+        HashMap<crate::widget::FrameHandle, super::pfui_host::model_scene::SceneView>,
+    /// The scene actors' movers (`SetMovementEnabled`), by the id the layer holds
+    /// ([`super::pfui_host::scene_mover`]), and the next id.
+    #[cfg(feature = "pfui")]
+    pub(crate) scene_bodies: HashMap<u32, super::pfui_host::scene_mover::Body>,
+    #[cfg(feature = "pfui")]
+    pub(crate) next_scene_body: u32,
+    /// The textures whose file repeats by ClassicAPI's wrap modes or tiling
+    /// ([`super::pfui_host::tiling`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) wraps: HashMap<RegionHandle, super::pfui_host::tiling::WrapState>,
+    /// The frames ClassicAPI's `SetDontSavePosition` keeps out of the layout cache
+    /// ([`super::pfui_host::set_dont_save_position`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) dont_save_position: HashSet<crate::widget::FrameHandle>,
     /// The `SMSG_ADDON_INFO` records, `None` until the reply arrives, and until then
     /// `GetNumAddOns()` is 0, as in the reference (`[0xbe1b90]`, reset at `0x51fad1`). Kept so a
     /// registry seated after it (world entry's) takes the same state.
@@ -310,6 +377,13 @@ pub(crate) struct Model {
     pub(crate) on_size_changed_frames: Vec<FrameHandle>,
     /// Frames with an `OnUpdateModel` script, fired as a visible model pane paints (`0x76d1a0`).
     pub(crate) on_update_model_frames: Vec<FrameHandle>,
+    /// Model panes with an `OnModelLoaded` or `OnAnimStarted` handler, kept by `SetScript`
+    /// ([`super::pfui_host::model_scripts`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) model_listeners: Vec<FrameHandle>,
+    /// Those handlers are running.
+    #[cfg(feature = "pfui")]
+    pub(crate) model_scripts_run: bool,
     /// Per model file, a pane clock's sequences and bounds, read by the host off the `MD20`.
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
     /// Model files still waiting for their facts, for the host to load; one per key.
@@ -436,6 +510,9 @@ pub(crate) struct Model {
     /// `GetTime()`'s session seconds, which only the host moves ([`super::UiScript::tick`],
     /// [`super::UiScript::set_now`]); off `_G`, as the reference's clock is the OS tick count.
     pub(crate) now: f64,
+    /// The seconds the current tick advanced, what this tick's `OnUpdate` scripts receive as
+    /// `elapsed`; set before the tick's events and walk.
+    pub(crate) tick_elapsed: f32,
     /// `GetGameTime()`'s `(hour, minute)`, pushed by the host as the game clock ticks; `None`
     /// until the server sets it.
     pub(crate) game_time: Option<(i32, i32)>,
@@ -554,6 +631,10 @@ pub(crate) struct Model {
     /// The lowercased names a Lua `SetCVar` refuses, the reference's flag bit2 (`rec+0x1c & 4`,
     /// `CVar::SetReadOnly 0x63e030`). Kept beside the rows, so a host re-seed never clears it.
     pub(crate) cvars_read_only: HashSet<String>,
+    /// ClassicAPI's temporary CVars (`cvar/Temp.cpp`), by lowercased name: the value the temp
+    /// set left and the value the row saves while it holds it. The host's registry keeps them
+    /// for the process and seeds each VM.
+    pub(crate) cvar_temps: HashMap<String, (String, String)>,
 
     /// The adapter's multisample formats in dropdown order, the reference's list `[0xb4b444]` of
     /// `{colorBits, depthBits, multisample}` (count `[0xb4b440]`, built by `0x48c3e0`).
@@ -680,6 +761,16 @@ pub(crate) struct Model {
     pub(crate) has_key: bool,
     /// What the cursor carries; nothing moves locally, the server's updates settle the bags.
     pub(crate) cursor: Option<cursor::CursorPayload>,
+    #[cfg(feature = "pfui")]
+    pub(crate) pfui_cursor: Option<super::pfui_host::equipment_actions::CursorState>,
+    /// The regions ClassicAPI's region scripts and input follow, and which of them started or
+    /// stopped drawing ([`super::pfui_host::region_input::report`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) region_watch: super::pfui_host::region_input::Watch,
+    /// The ids of the ClassicAPI layer's own frames, which the frame lists leave out
+    /// ([`super::pfui_host::registered::hide_frames_since`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) layer_frames: std::ops::Range<u32>,
     /// The cursor's one grid latch, `[0xb4da24]`: set by a setter that showed a bar's drop grid,
     /// cleared by `ClearCursor`'s tail, which hides the pet bar's for a held pet action and the
     /// action bar's otherwise (`0x49529b`).
@@ -931,6 +1022,29 @@ pub(crate) struct Model {
     pub(crate) enchant_names: HashMap<u32, String>,
     /// Every spell the player knows, the set `0x60c740` tests for the active player.
     pub(crate) known_spells: HashSet<u32>,
+    /// The pfUI layer's ClassicAPI status bars: a bar texture's layout rect is its fill
+    /// ([`super::types::RegionData::fill_cut`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) classicapi_fill_rects: bool,
+    /// The pfUI layer's ClassicAPI rules are on, for the base's own code that asks: the grammar
+    /// pass's `|4singular:plural;` rule (`text/Grammar.cpp`), a macro's spell from the layer's
+    /// cast calls (`spell/MacroPrimarySpell.cpp`).
+    #[cfg(feature = "pfui")]
+    pub(crate) classicapi: bool,
+    /// The frames of ClassicAPI's own types, which have scripts of their own.
+    #[cfg(feature = "pfui")]
+    pub(crate) layer_types: HashMap<FrameHandle, super::pfui_host::extra_scripts::LayerType>,
+    /// The state of each `Cooldown` frame, which the update walk steps.
+    #[cfg(feature = "pfui")]
+    pub(crate) cooldowns: HashMap<FrameHandle, super::pfui_host::cooldown::Cooldown>,
+    /// How many frames were ever set to clip their children (`frame/ClipChildren.cpp`): while 0,
+    /// the draw and the hit test skip the clip walk.
+    #[cfg(feature = "pfui")]
+    pub(crate) clipping_frames: usize,
+    /// How many frames were ever given an alpha gradient (`frame/AlphaGradient.cpp`): while 0, the
+    /// draw skips the fade walk.
+    #[cfg(feature = "pfui")]
+    pub(crate) faded_frames: usize,
     /// The player's level, class, race and skills, for a tooltip's red requirement lines.
     pub(crate) player_req: PlayerReqState,
     /// `Lock.dbc` by lock id, pushed whole at startup, and what the active player opens locks with
@@ -1212,11 +1326,30 @@ impl Model {
             .unwrap_or_else(|| std::rc::Rc::new(super::NoNameLists))
     }
 
+    /// The locale slot whose plural index the grammar pass's `|4` rule reads, under the pfUI
+    /// layer (ClassicAPI's `text/Grammar.cpp`); `None` runs the reference's two rules.
+    ///
+    /// Deviation: the world's name blocks and chat bubbles keep the reference's two rules, where
+    /// ClassicAPI's pass serves them too, because their text never carries the escape (a name
+    /// has no `|`, and a chat line's `|` is doubled when it is sent).
+    pub fn plural_locale(&self) -> Option<usize> {
+        #[cfg(feature = "pfui")]
+        if self.classicapi {
+            return Some(self.locale);
+        }
+        None
+    }
+
+    /// The grammar pass over `text` (`0x7716f0`), with the layer's plural rule when it is on.
+    pub fn grammar<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::strings::expand_grammar(text, self.plural_locale())
+    }
+
     /// The text a `SetText` stores (`0x771d80` with its expand flag): the grammar escapes `|1` and
     /// `|2` rewritten (`0x7716f0`, no locale gate), then the separator pass `0x771c50` while
     /// `SetEuropeanNumbers` holds the switch (`0x771d9f`).
     pub(crate) fn localized_text(&self, text: String) -> String {
-        let text = match crate::strings::expand_grammar_escapes(&text) {
+        let text = match self.grammar(&text) {
             std::borrow::Cow::Borrowed(_) => text,
             std::borrow::Cow::Owned(rewritten) => rewritten,
         };
@@ -1342,6 +1475,42 @@ impl Model {
             vm: super::glue::VmKind::InGame,
             session: 0,
             addons: Vec::new(),
+            #[cfg(feature = "pfui")]
+            addons_loading: Vec::new(),
+            #[cfg(feature = "pfui")]
+            addon_times: None,
+            #[cfg(feature = "pfui")]
+            addon_load_errors: Vec::new(),
+            #[cfg(feature = "pfui")]
+            addon_load_raised: 0,
+            #[cfg(feature = "pfui")]
+            event_signals: 0,
+            #[cfg(feature = "pfui")]
+            cvar_clamps: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cvar_cascades: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cvar_checks: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cvar_updates: Vec::new(),
+            #[cfg(feature = "pfui")]
+            pfui_order: Default::default(),
+            #[cfg(feature = "pfui")]
+            anim_frames: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            scene_frames: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            scenes_hidden: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            model_scenes: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            scene_bodies: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            next_scene_body: 0,
+            #[cfg(feature = "pfui")]
+            wraps: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            dont_save_position: HashSet::new(),
             addon_index: Vec::new(),
             addon_reply: None,
             addon_enable: Default::default(),
@@ -1401,6 +1570,10 @@ impl Model {
             on_update_joins: 0,
             on_size_changed_frames: Vec::new(),
             on_update_model_frames: Vec::new(),
+            #[cfg(feature = "pfui")]
+            model_listeners: Vec::new(),
+            #[cfg(feature = "pfui")]
+            model_scripts_run: false,
             model_facts: HashMap::new(),
             model_facts_wanted: Vec::new(),
             model_instances: 0,
@@ -1458,6 +1631,7 @@ impl Model {
             saved_instances: Vec::new(),
             raid_selection: 0,
             now: 0.0,
+            tick_elapsed: 0.0,
             game_time: None,
             zone: Default::default(),
             realm_pvp: false,
@@ -1509,6 +1683,7 @@ impl Model {
             cvar_console: Vec::new(),
             cvars_warned: HashSet::new(),
             cvars_read_only: HashSet::new(),
+            cvar_temps: HashMap::new(),
             multisample_formats: Vec::new(),
             screen_resolutions: Vec::new(),
             current_resolution: None,
@@ -1560,6 +1735,12 @@ impl Model {
             worn_cooldowns: HashMap::new(),
             has_key: false,
             cursor: None,
+            #[cfg(feature = "pfui")]
+            pfui_cursor: None,
+            #[cfg(feature = "pfui")]
+            region_watch: Default::default(),
+            #[cfg(feature = "pfui")]
+            layer_frames: 0..0,
             cursor_grid: false,
             world_pick: cursor::WorldPick::default(),
             item_pick_armed: false,
@@ -1655,6 +1836,18 @@ impl Model {
             random_properties: HashMap::new(),
             enchant_names: HashMap::new(),
             known_spells: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            classicapi_fill_rects: false,
+            #[cfg(feature = "pfui")]
+            classicapi: false,
+            #[cfg(feature = "pfui")]
+            layer_types: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            cooldowns: HashMap::new(),
+            #[cfg(feature = "pfui")]
+            clipping_frames: 0,
+            #[cfg(feature = "pfui")]
+            faded_frames: 0,
             item_stat_reads: HashSet::new(),
             player_req: PlayerReqState::default(),
             lock_rows: HashMap::new(),
@@ -1769,6 +1962,10 @@ impl Model {
         self.next_id += 1;
         self.frame_to_id.insert(h, id);
         self.id_to_frame.insert(id, h);
+        #[cfg(feature = "pfui")]
+        if let Some(times) = &self.addon_times {
+            times.stamp(id);
+        }
         // Every creation path mints here, so a new frame always joins the graph. A region already
         // a node on it gains its owner edge and the owner's id in its hash, so it re-derives too.
         self.name_layout_node(id);
@@ -2041,6 +2238,11 @@ impl Model {
 
     /// `0x768060(1)` on region `rh`'s layout object.
     pub(crate) fn defer_region(&mut self, rh: RegionHandle) {
+        // A ClassicAPI mask cuts its textures while it is hidden, so it always has its place.
+        #[cfg(feature = "pfui")]
+        if super::pfui_host::mask::is_mask(self, rh) {
+            return;
+        }
         let Some(r) = self.arena.region_mut(rh) else {
             return;
         };
@@ -2325,10 +2527,26 @@ impl Model {
         self.note_region_draw(rh, was);
     }
 
+    /// Region `rh` drew or not before a write to its shown bit or its owner: a change is owed to
+    /// ClassicAPI's region scripts and input, if they follow it. One made while its owner loads
+    /// is not.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn note_region_flip(&mut self, rh: RegionHandle, drew: bool) {
+        if !self.region_watch.follows(rh) {
+            return;
+        }
+        let draws = self.region_draws(rh);
+        if draws != drew && !self.region_owner_loading(rh) {
+            self.region_watch.owed.push((rh, draws));
+        }
+    }
+
     /// The layout step of a write to region `rh`'s shown bit that `set_region_hidden` could not
     /// wrap, given whether it drew before.
     pub(crate) fn note_region_draw(&mut self, rh: RegionHandle, drew: bool) {
         self.note_region_registered(rh, drew, false);
+        #[cfg(feature = "pfui")]
+        self.note_region_flip(rh, drew);
         let now = self.region_draws(rh);
         if drew == now || self.region_owner_loading(rh) {
             return;

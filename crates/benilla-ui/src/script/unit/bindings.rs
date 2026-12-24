@@ -223,6 +223,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 r#"Usage: UnitLevel("unit")"#,
             )?);
             check_unit_token(&token)?;
+            #[cfg(feature = "pfui")]
+            if let Some(level) =
+                crate::script::pfui_host::units::level_before_the_object(lua, token.as_deref())
+            {
+                return Ok(level);
+            }
             // Our level as the call runs; with no active player the hostile leg is skipped
             // (`0x518055`).
             let player_level = {

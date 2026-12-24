@@ -30,6 +30,9 @@ use bevy::shader::ShaderRef;
 use bevy::sprite_render::{Material2d, Material2dKey, Material2dPlugin};
 use bevy::window::PrimaryWindow;
 
+#[cfg(feature = "pfui")]
+pub(crate) mod masked;
+
 /// One `(u, v)` per screen corner, in [`Run::push_quad`]'s winding (top-left, top-right,
 /// bottom-right, bottom-left), not a `(min, max)` rect: a `<TexCoords>` with `left > right` (the
 /// PlayerFrame ring) must stay mirrored, and a backdrop top or bottom edge maps atlas u to screen
@@ -115,9 +118,13 @@ pub(crate) struct UiQuad {
     /// A screen-anchored alpha mask (the minimap's `MinimapMask.blp` circle), so a tile panning
     /// under the fixed circle masks correctly; outside [`UiQuadMask::rect`] the fragment drops.
     pub mask: Option<UiQuadMask>,
-    /// Explicit screen corners (y-down px) drawn as the fan `(0,1,2)(0,2,3)` (the cooldown pie's
-    /// wedge), bypassing `rotation`, `clip` and `rect`, which should still bound them.
+    /// Explicit screen corners (y-down px) drawn as the fan `(0,1,2)(0,2,3)` in place of `rect`,
+    /// which should still bound them, and unmoved by `rotation`; `clip` cuts them
+    /// ([`clip_corners`]).
     pub corners: Option<[Vec2; 4]>,
+    /// The pfUI layer's texture masks.
+    #[cfg(feature = "pfui")]
+    pub masks: Option<std::sync::Arc<masked::QuadMasks>>,
 }
 
 /// A screen-anchored alpha mask over a [`UiQuad`].
@@ -152,6 +159,8 @@ impl Default for UiQuad {
             rotation: 0.0,
             mask: None,
             corners: None,
+            #[cfg(feature = "pfui")]
+            masks: None,
         }
     }
 }
@@ -414,6 +423,8 @@ impl Plugin for PlayerUiPlugin {
             .add_systems(Update, clear_ui_overlays.before(UiQuadAppend))
             .add_systems(Update, rebuild_ui_mesh.after(UiQuadAppend))
             .add_systems(Last, count_material_events);
+        #[cfg(feature = "pfui")]
+        app.add_plugins(Material2dPlugin::<masked::MaskedQuadMaterial>::default());
     }
 }
 
@@ -472,7 +483,7 @@ impl UiQuad {
 
 /// Clip `rect` to `clip`, reprojecting the UVs and the corner colours to the clipped edges;
 /// `None` when nothing is left.
-fn clip_quad(
+pub(crate) fn clip_quad(
     rect: Rect,
     uv: UvRect,
     colors: [[f32; 4]; 4],
@@ -523,6 +534,52 @@ fn clip_quad(
     Some((clipped, new_uv, new_colors))
 }
 
+/// A vertex of the pass: its place on the screen, its texture coordinates and its colour.
+type Corner = (Vec2, Vec2, [f32; 4]);
+
+/// What `clip` leaves of a quad drawn by its corners: a convex polygon for each of its two
+/// triangles, the coordinates and colours blended along a cut edge as the triangle blends them.
+/// `None` when the clip cuts nothing.
+fn clip_corners(quad: &[Corner; 4], clip: Rect) -> Option<Vec<Vec<Corner>>> {
+    if quad.iter().all(|&(p, ..)| clip.contains(p)) {
+        return None;
+    }
+    let [a, b, c, d] = *quad;
+    let left = [[a, b, c], [a, c, d]]
+        .into_iter()
+        .map(|triangle| clip_polygon(triangle.to_vec(), clip))
+        .filter(|polygon| polygon.len() > 2)
+        .collect();
+    Some(left)
+}
+
+fn clip_polygon(mut polygon: Vec<Corner>, clip: Rect) -> Vec<Corner> {
+    // How far a point is inside each side.
+    let sides: [fn(Vec2, Rect) -> f32; 4] = [
+        |p, clip| p.x - clip.min.x,
+        |p, clip| clip.max.x - p.x,
+        |p, clip| p.y - clip.min.y,
+        |p, clip| clip.max.y - p.y,
+    ];
+    for inside in sides {
+        let mut kept = Vec::with_capacity(polygon.len() + 1);
+        for (i, &a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (from, to) = (inside(a.0, clip), inside(b.0, clip));
+            if from >= 0.0 {
+                kept.push(a);
+            }
+            if from * to < 0.0 {
+                let t = from / (from - to);
+                let color = std::array::from_fn(|k| a.2[k] + (b.2[k] - a.2[k]) * t);
+                kept.push((a.0.lerp(b.0, t), a.1.lerp(b.1, t), color));
+            }
+        }
+        polygon = kept;
+    }
+    polygon
+}
+
 /// One run: contiguous quads, in `z_key` order, sharing a texture and every material flag.
 struct Run {
     texture: Handle<Image>,
@@ -534,6 +591,8 @@ struct Run {
     alpha_test: Option<f32>,
     mask: Option<UiQuadMask>,
     uv_clamp: Option<[f32; 4]>,
+    #[cfg(feature = "pfui")]
+    masks: Option<std::sync::Arc<masked::QuadMasks>>,
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
@@ -553,6 +612,8 @@ impl Run {
             alpha_test: q.alpha_test,
             mask: q.mask.clone(),
             uv_clamp: q.uv_clamp,
+            #[cfg(feature = "pfui")]
+            masks: q.masks.clone(),
             positions: Vec::new(),
             uvs: Vec::new(),
             colors: Vec::new(),
@@ -597,15 +658,23 @@ impl Run {
         colors: [[f32; 4]; 4],
         to_world: impl Fn(Vec2) -> Vec2,
     ) {
+        let quad: [Corner; 4] = std::array::from_fn(|k| (corners[k].0, corners[k].1, colors[k]));
+        self.push_fan(&quad, to_world);
+    }
+
+    /// Append a convex polygon as the fan about its first corner.
+    fn push_fan(&mut self, corners: &[Corner], to_world: impl Fn(Vec2) -> Vec2) {
         let base = self.positions.len() as u32;
-        for ((p, t), color) in corners.into_iter().zip(colors) {
+        for &(p, t, color) in corners {
             let w = to_world(p);
             self.positions.push([w.x, w.y, 0.0]);
             self.uvs.push([t.x, t.y]);
             self.colors.push(color);
         }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        for k in 2..corners.len() as u32 {
+            self.indices
+                .extend_from_slice(&[base, base + k - 1, base + k]);
+        }
     }
 }
 
@@ -672,6 +741,8 @@ struct BatchPools {
     bound: Vec<Option<AssetId<UiQuadMaterial>>>,
     /// Per slot: the batch entity's [`MeshTag`], the run's one colour ([`tint_tag`]).
     tags: Vec<Option<u32>>,
+    #[cfg(feature = "pfui")]
+    masked: masked::MaskedBatches,
 }
 
 /// Rebuilds a material may go unused before the cache drops it.
@@ -784,14 +855,26 @@ fn retire_batches(pools: &mut BatchPools, commands: &mut Commands) {
     // content must not skip the respawn when the UI returns.
     pools.stored.clear();
     pools.offsets.clear();
+    #[cfg(feature = "pfui")]
+    pools.masked.finish(commands);
 }
 
 /// The two asset stores [`rebuild_ui_mesh`] writes and the image-removal stream its material
 /// cache hears, bundled under clippy's argument ceiling.
+#[cfg(not(feature = "pfui"))]
 type RebuildStores<'w, 's> = (
     ResMut<'w, Assets<Mesh>>,
     ResMut<'w, Assets<UiQuadMaterial>>,
     MessageReader<'w, 's, AssetEvent<Image>>,
+);
+
+/// The same with the pfUI layer's masked material.
+#[cfg(feature = "pfui")]
+type RebuildStores<'w, 's> = (
+    ResMut<'w, Assets<Mesh>>,
+    ResMut<'w, Assets<UiQuadMaterial>>,
+    MessageReader<'w, 's, AssetEvent<Image>>,
+    ResMut<'w, Assets<masked::MaskedQuadMaterial>>,
 );
 
 fn ui_mesh_frozen() -> bool {
@@ -865,6 +948,8 @@ fn rebuild_ui_mesh(
         for id in over {
             stores.1.get_mut(id);
         }
+        #[cfg(feature = "pfui")]
+        pools.masked.images_replaced(&replaced, &mut stores.3);
     }
     // The meter is off unless asked (the hover recorder, `WOW_UI_COST=1`): one bool test.
     let cost_on = cost_wanted.0 || crate::ui_script::extract::ui_cost_enabled();
@@ -978,7 +1063,15 @@ fn rebuild_ui_mesh(
     // never pushed and does not break a run.
     let mut runs: Vec<Run> = Vec::new();
     for q in sorted {
-        // Explicit corners (the cooldown pie's wedge) are exact: no clip, rotation or reprojection.
+        // Explicit corners take no rotation, and a clip cuts them as triangles.
+        let quad = q.corners.map(|c| -> [Corner; 4] {
+            let colors = q.vertex_colors();
+            std::array::from_fn(|k| (c[k], Vec2::from(q.uv.corners[k]), colors[k]))
+        });
+        let cut = quad.as_ref().and_then(|quad| clip_corners(quad, q.clip?));
+        if cut.as_ref().is_some_and(Vec::is_empty) {
+            continue;
+        }
         let plain = if q.corners.is_none() {
             match q.clip {
                 Some(clip) => match clip_quad(q.rect, q.uv, q.vertex_colors(), clip) {
@@ -1002,28 +1095,23 @@ fn rebuild_ui_mesh(
                 && r.mask == q.mask
                 && r.uv_clamp == q.uv_clamp
         });
+        #[cfg(feature = "pfui")]
+        let same_run = same_run && runs.last().is_some_and(|r| r.masks == q.masks);
         if !same_run {
             runs.push(Run::new(texture, q));
         }
         let run = runs.last_mut().unwrap();
-        match (q.corners, plain) {
-            (Some(c), _) => {
-                let [tl, tr, br, bl] = q.uv.corners;
-                run.push_corners(
-                    [
-                        (c[0], Vec2::from(tl)),
-                        (c[1], Vec2::from(tr)),
-                        (c[2], Vec2::from(br)),
-                        (c[3], Vec2::from(bl)),
-                    ],
-                    q.vertex_colors(),
-                    to_world,
-                );
+        match (quad, cut, plain) {
+            (Some(_), Some(polygons), _) => {
+                for polygon in &polygons {
+                    run.push_fan(polygon, to_world);
+                }
             }
-            (None, Some((rect, uv, colors))) => {
+            (Some(quad), None, _) => run.push_fan(&quad, to_world),
+            (None, _, Some((rect, uv, colors))) => {
                 run.push_quad(rect, uv, colors, q.rotation, to_world);
             }
-            (None, None) => unreachable!("plain is Some when corners is None"),
+            (None, _, None) => unreachable!("plain is Some when corners is None"),
         }
     }
 
@@ -1040,6 +1128,14 @@ fn rebuild_ui_mesh(
         }
         let z = -450.0 + (i as f32 / run_count) * 900.0;
         let scale = window.scale_factor();
+        #[cfg(feature = "pfui")]
+        if run.masks.is_some() {
+            let to_device = |p: Vec2| Vec2::new(p.x * scale * stretch, p.y * scale);
+            pools
+                .masked
+                .draw(run, z, to_device, meshes, &mut stores.3, &mut commands);
+            continue;
+        }
         let (mask_rect, mask) = match &run.mask {
             // The mask is tested in the target's device px, where the stretch has landed.
             Some(m) => (
@@ -1250,6 +1346,8 @@ fn rebuild_ui_mesh(
     pools.meshes.truncate(used);
     pools.stored.truncate(used);
     pools.offsets.truncate(used);
+    #[cfg(feature = "pfui")]
+    pools.masked.finish(&mut commands);
     if cost_on {
         let us_write = lap();
         *mesh_cost = UiMeshCost {
@@ -1270,7 +1368,7 @@ mod tests {
     use super::*;
 
     /// The rebuild in isolation: real resources, no renderer.
-    fn rebuild_app() -> App {
+    pub(super) fn rebuild_app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
             .init_asset::<Mesh>()
@@ -1282,6 +1380,8 @@ mod tests {
             .init_resource::<crate::ui_script::UiCostWanted>()
             .insert_resource(UiWhiteTexture(Handle::default()))
             .add_systems(Update, rebuild_ui_mesh);
+        #[cfg(feature = "pfui")]
+        app.init_asset::<masked::MaskedQuadMaterial>();
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         let mut quads = app.world_mut().resource_mut::<UiQuads>();
         quads.quads.push(UiQuad {
@@ -1949,5 +2049,98 @@ mod tests {
         assert_eq!(crect, clip);
         let quarter = [1.0, 0.0, 0.0, 0.75];
         assert_eq!(colors, [quarter, quarter, bottom, bottom]);
+    }
+
+    /// A diamond over (0, 0) to (100, 100), its texture upright over those bounds, its red falling
+    /// to the right.
+    fn diamond() -> [Corner; 4] {
+        [(50.0, 0.0), (100.0, 50.0), (50.0, 100.0), (0.0, 50.0)].map(|(x, y): (f32, f32)| {
+            let at = Vec2::new(x, y);
+            (at, at / 100.0, [1.0 - x / 100.0, 0.0, 0.0, 1.0])
+        })
+    }
+
+    /// What a clip leaves of a quad drawn by its corners covers the part inside it, each new
+    /// corner with the coordinates and the colour the quad had there.
+    #[test]
+    fn a_clip_cuts_a_quad_drawn_by_its_corners() {
+        let area = |polygon: &Vec<Corner>| -> f32 {
+            let n = polygon.len();
+            let twice = (0..n).map(|i| polygon[i].0.perp_dot(polygon[(i + 1) % n].0));
+            twice.sum::<f32>().abs() / 2.0
+        };
+        let whole = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert!(clip_corners(&diamond(), whole).is_none(), "nothing to cut");
+        for (clip, want) in [
+            // The left tip, a side cut from the middle, a corner that reaches one side, a window
+            // inside, and a clip beside the diamond's side but within its bounds.
+            (Rect::new(0.0, 0.0, 25.0, 100.0), 625.0),
+            (Rect::new(50.0, 0.0, 200.0, 200.0), 2500.0),
+            (Rect::new(60.0, 60.0, 200.0, 200.0), 450.0),
+            (Rect::new(40.0, 40.0, 60.0, 60.0), 400.0),
+            (Rect::new(0.0, 0.0, 20.0, 20.0), 0.0),
+            (Rect::new(200.0, 0.0, 300.0, 100.0), 0.0),
+        ] {
+            let left = clip_corners(&diamond(), clip).expect("cut");
+            let got: f32 = left.iter().map(area).sum();
+            assert!((got - want).abs() < 0.1, "{clip:?}: {got}");
+            for &(at, uv, color) in left.iter().flatten() {
+                assert!(clip.inflate(1e-3).contains(at), "{clip:?}: {at}");
+                assert!((uv - at / 100.0).length() < 1e-4, "{clip:?}: {uv} at {at}");
+                assert!((color[0] - (1.0 - at.x / 100.0)).abs() < 1e-4, "{color:?}");
+            }
+        }
+    }
+
+    /// The cut parts reach the mesh as triangles, and a quad cut away starts no run.
+    #[test]
+    fn a_cut_quad_is_meshed_and_one_cut_away_is_not() {
+        let mut app = rebuild_app();
+        let turned = |clip| UiQuad {
+            rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+            corners: Some(diamond().map(|(at, ..)| at)),
+            clip,
+            ..default()
+        };
+        let mut show = |quads: Vec<UiQuad>| -> Option<(usize, usize)> {
+            let mut q = app.world_mut().resource_mut::<UiQuads>();
+            q.quads = quads;
+            q.dirty = true;
+            app.update();
+            // A run that is not drawn has no batch: the rebuild despawns it.
+            let mesh = app
+                .world_mut()
+                .query_filtered::<&Mesh2d, With<UiQuadBatch>>()
+                .iter(app.world())
+                .next()?
+                .0
+                .clone();
+            let mesh = app.world().resource::<Assets<Mesh>>().get(&mesh)?;
+            Some((mesh.count_vertices(), mesh.indices()?.len()))
+        };
+        assert_eq!(show(vec![turned(None)]), Some((4, 6)));
+        // The top corner is on both triangles and leaves each with one more, the right one on one:
+        // four and five corners, which make two and three triangles.
+        let clip = Some(Rect::new(0.0, 10.0, 90.0, 100.0));
+        assert_eq!(show(vec![turned(clip)]), Some((9, 15)));
+        let away = Some(Rect::new(0.0, 0.0, 20.0, 20.0));
+        assert_eq!(show(vec![turned(away)]), None);
+
+        // Nor does one cut away part the quads around it into two runs.
+        let plain = |x: f32| UiQuad {
+            rect: Rect::new(x, 0.0, x + 10.0, 10.0),
+            ..default()
+        };
+        let gone = UiQuad {
+            desaturated: true,
+            ..turned(away)
+        };
+        show(vec![plain(0.0), gone, plain(20.0)]);
+        let runs = app
+            .world_mut()
+            .query_filtered::<(), With<UiQuadBatch>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(runs, 1);
     }
 }

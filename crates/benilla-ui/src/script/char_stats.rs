@@ -1570,6 +1570,8 @@ mod tests {
             dodge_percent: 0.0,
             parry_percent: 0.0,
             block_percent: 0.0,
+            crit_percent: 0.0,
+            ranged_crit_percent: 0.0,
         }
     }
 

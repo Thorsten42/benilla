@@ -56,7 +56,13 @@ pub(super) fn flush(lua: &Lua, h: FrameHandle) {
         with_eb(lua, h, |eb| eb.dirty &= !EditBoxState::DIRTY_CURSOR);
     }
     if text_changed {
-        fire_script(lua, frame_id_of(lua, h), "OnTextChanged");
+        let id = frame_id_of(lua, h);
+        // A ClassicAPI client's handler takes `userInput`; 1.12's takes nothing.
+        #[cfg(feature = "pfui")]
+        if crate::script::pfui_host::editbox_user_input::fire(lua, h, id) {
+            return;
+        }
+        fire_script(lua, id, "OnTextChanged");
     }
 }
 

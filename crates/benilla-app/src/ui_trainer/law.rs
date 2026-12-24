@@ -173,7 +173,10 @@ pub(super) fn service_description_waiting(
         d: &benilla_formats::SpellDisplay,
         ctx: &TokenContext,
     ) -> TooltipText {
-        crate::ui_tooltip::tooltip_text(substitute_parts(text, d, ctx, ExpandAt::default()))
+        let parts = substitute_parts(text, d, ctx, ExpandAt::default());
+        #[cfg(feature = "nampower")]
+        let parts = crate::pfui::nampower_tooltip::enhanced(parts, d, 0);
+        crate::ui_tooltip::tooltip_text(parts)
     }
     let d = spells.get(wire.spell)?;
     let learn = (0..3).find(|&i| {

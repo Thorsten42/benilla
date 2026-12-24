@@ -12,6 +12,8 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ui_node_gamma.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_slice_gamma.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/name_text.wgsl");
+    #[cfg(feature = "pfui")]
+    bevy::asset::embedded_asset!(app, "ui_pass/masked.wgsl");
 }
 
 #[cfg(test)]
@@ -116,7 +118,7 @@ mod tests {
             let id = AssetId::<Shader>::Uuid {
                 uuid: bevy::asset::uuid::Uuid::from_u128(i as u128 + 1),
             };
-            if path == format!("benilla_app/shaders/{shader}") {
+            if path == format!("benilla_app/{shader}") {
                 tested = Some(id);
             }
             cache.set_shader(id, Shader::from_wgsl(text, format!("embedded://{path}")));
@@ -169,7 +171,7 @@ mod tests {
     #[test]
     fn the_ui_quad_shader_composes_and_translates() {
         composes_and_translates(
-            "ui_quad.wgsl",
+            "shaders/ui_quad.wgsl",
             2,
             &[
                 &["VERTEX_POSITIONS", "VERTEX_UVS", "VERTEX_COLORS"],
@@ -178,10 +180,20 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn the_masked_quad_shader_composes_and_translates() {
+        composes_and_translates(
+            "ui_pass/masked.wgsl",
+            2,
+            &[&["VERTEX_POSITIONS", "VERTEX_UVS", "VERTEX_COLORS"]],
+        );
+    }
+
     #[test]
     fn the_name_shader_composes_and_translates() {
         composes_and_translates(
-            "name_text.wgsl",
+            "shaders/name_text.wgsl",
             bevy::pbr::MATERIAL_BIND_GROUP_INDEX as u32,
             &[&[
                 "VERTEX_POSITIONS",

@@ -274,6 +274,7 @@ fn format_in(vm: &mut Vm, nargs: usize, [f, out]: &mut [Vec<u8>; 2]) -> R<usize>
     f.extend_from_slice(crate::lex::cstr(vm.heap.str(fs)));
     let f = &f[..];
     let at = |j: usize| f.get(j).copied().unwrap_or(0);
+    let lua51 = vm.heap.pfui_lua51();
     let mut arg = 1;
     let mut i = 0;
     while i < f.len() {
@@ -294,6 +295,12 @@ fn format_in(vm: &mut Vm, nargs: usize, [f, out]: &mut [Vec<u8>; 2]) -> R<usize>
         if at(i).is_ascii_digit() && at(i + 1) == b'$' {
             arg = (at(i) - b'0') as usize;
             initf = i + 2;
+        } else if lua51 && at(i).is_ascii_digit() && at(i + 1).is_ascii_digit() && at(i + 2) == b'$'
+        {
+            // pfUI carry: ClassicAPI's `baselib/StringFormat.cpp` adds 4.3.4's two-digit
+            // argument number (`%10$s`), which the later clients' combat log strings use.
+            arg = ((at(i) - b'0') * 10 + (at(i + 1) - b'0')) as usize;
+            initf = i + 3;
         }
         arg += 1;
         let mut spec = Spec::default();
