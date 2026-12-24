@@ -156,8 +156,8 @@
 
             -- Its rows name their label by global (`_G[option.name]`), its search too.
             BENILLA_OPTION_HORIZON_DISTANCE = "Horizon Distance"
-            BENILLA_OPTION_FOG_DISTANCE = "Fog Distance"
-            BENILLA_OPTION_MIST = "Mist"
+            BENILLA_OPTION_FOG_DISTANCE = "Classic Fog Distance"
+            BENILLA_OPTION_MIST = "Fog"
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
@@ -222,10 +222,14 @@
                 end
             end
             local classicToMore = { "Classic", "400%" }
+            -- The original game's fog is drawn outdoors while Fog is at its Classic end alone,
+            -- so its distance is that row's dependent, as this window greys such a row.
+            local classicFog = Slider("BENILLA_OPTION_FOG_DISTANCE", "fogDistance",
+                BENILLA_TOOLTIP_FOG_DISTANCE, 1, 4, 0.25, "100%", classicToMore)
+            classicFog.dependency = { "mistDensity", "0" }
+            Insert(world, "farclip", classicFog)
             Insert(world, "farclip", Slider("BENILLA_OPTION_MIST", "mistDensity",
                 BENILLA_TOOLTIP_MIST, 0, 2, 0.25, "0%", { "Classic", "200%" }))
-            Insert(world, "farclip", Slider("BENILLA_OPTION_FOG_DISTANCE", "fogDistance",
-                BENILLA_TOOLTIP_FOG_DISTANCE, 1, 4, 0.25, "100%", classicToMore))
             Insert(world, "farclip", Slider("BENILLA_OPTION_HORIZON_DISTANCE", "horizonDistance",
                 BENILLA_TOOLTIP_HORIZON_DISTANCE, 0, 8000, 1000, "0", { "Classic", "8000" }))
             Insert(world, "smallCull", Slider("BENILLA_OPTION_ENVIRONMENT_DISTANCE",

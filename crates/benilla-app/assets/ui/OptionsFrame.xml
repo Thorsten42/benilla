@@ -465,18 +465,21 @@
             .. "costs frame rate and memory. Applies when you click Apply."
         -- tortoise: 1.12 takes the zone's fog distance as the game data gives it.
         BENILLA_TOOLTIP_FOG_DISTANCE =
-            "Moves the distance fog farther away. 100% is the original game's fog for each "
-            .. "zone; the fog never reaches past Terrain Distance.\n\n"
+            "Moves the original game's distance fog farther away. 100% is the original game's "
+            .. "fog for each zone; the fog never reaches past Terrain Distance.\n\n"
+            .. "The original fog is the one drawn while Fog is at 0%. With Fog on it is left "
+            .. "under water and in dungeons only, where this distance still counts; set Fog to "
+            .. "0% to change it.\n\n"
             .. "With the fog farther out more of the world is drawn, which costs frame rate. "
             .. "Applies when you click Apply."
         -- tortoise: 1.12 fogs by distance alone, in one flat colour.
         BENILLA_TOOLTIP_MIST =
-            "Puts mist on the land: thick on the ground and over water, thin above it, brighter "
+            "Lays fog on the land: thick on the ground and over water, thin above it, brighter "
             .. "toward the sun. Hills and towers stand out of it, and in the evening the light "
-            .. "comes low from the setting sun. 100% is the usual amount, 0% is the original "
-            .. "game's fog.\n\n"
-            .. "While it is on it takes the place of the distance fog outdoors, so Fog Distance "
-            .. "only counts under water and in dungeons. It looks best with a Horizon Distance. "
+            .. "comes low from the setting sun. 100% is the usual amount.\n\n"
+            .. "At 0% the game draws the original game's fog instead, which Classic Fog "
+            .. "Distance moves. While this fog is on, the original fog is left under water and "
+            .. "in dungeons only. It looks best with a Horizon Distance. "
             .. "Applies when you click Apply."
         -- tortoise: 1.12 lays every ground texture straight down.
         BENILLA_TOOLTIP_CLIFF_DETAIL =
@@ -527,8 +530,8 @@
                 "RowBackgroundSound",
             },
             Graphics = {
-                "RowUiScale", "RowFarclip", "RowHorizonDistance", "RowFogDistance",
-                "RowMist",
+                "RowUiScale", "RowFarclip", "RowHorizonDistance", "RowMist",
+                "RowFogDistance",
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail",
@@ -907,6 +910,10 @@
                 else
                     BenillaOptionsRow_Set(row, str)
                 end
+                -- tortoise: a slider that another row follows (Fog).
+                if row.governs then
+                    BenillaOptionsPage_UpdateDependencies(row.governs)
+                end
             end
         end
 
@@ -988,6 +995,15 @@
                 -- UIOptionsFrame.lua:697-701: the mode is dead while its switch is off.
                 BenillaOptionsRow_SetEnabled(BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTargetMode,
                     SHOW_TARGET_OF_TARGET ~= "0")
+                return
+            end
+            if key == "Graphics" then
+                -- tortoise: the original game's fog is drawn outdoors while Fog is at 0% alone,
+                -- so its distance is dead while Fog is on, a staged Fog counted.
+                local fog = BenillaOptionsFrameContainerBodyGraphicsRowMist
+                local on = tonumber(fog.pending or BenillaOptionsRow_Get(fog) or "0") or 0
+                BenillaOptionsRow_SetEnabled(BenillaOptionsFrameContainerBodyGraphicsRowFogDistance,
+                    on <= 0)
                 return
             end
             if key == "ActionBars" then
@@ -2026,40 +2042,45 @@
                                                 this.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <!-- tortoise: our own row; 1.12 has no fog setting.
-                                             Deferred like its neighbours below. -->
-                                        <Frame name="$parentRowFogDistance" inherits="BenillaOptionsSliderRowTemplate">
+                                        <!-- tortoise: our own row; 1.12 has no such fog. Its CVar
+                                             and frame keep the name they were made with, "mist".
+                                             Deferred like its neighbours. -->
+                                        <Frame name="$parentRowMist" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowHorizonDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowHorizonDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
-                                                BenillaOptionsRow_OnLoad(this, "fogDistance", "Fog Distance",
-                                                    "BENILLA_TOOLTIP_FOG_DISTANCE")
+                                                BenillaOptionsRow_OnLoad(this, "mistDensity", "Fog",
+                                                    "BENILLA_TOOLTIP_MIST")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                                this.deferred = 1
+                                                -- Classic Fog Distance below follows this row.
+                                                this.governs = "Graphics"
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- tortoise: our own row; 1.12 has no fog setting. A
+                                             child of the Fog row above, which takes this fog's
+                                             place outdoors. Deferred like its neighbours. -->
+                                        <Frame name="$parentRowFogDistance" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowMist" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowMist" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "fogDistance", "Classic Fog Distance",
+                                                    "BENILLA_TOOLTIP_FOG_DISTANCE", 1)
+                                                this.parentRow = "RowMist"
                                                 this.classic = 1
                                                 BenillaOptionsSliderRow_Setup(this, 1, 4, 0.25)
                                                 this.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <!-- tortoise: our own row; 1.12 has no mist. Deferred
-                                             like its neighbours. -->
-                                        <Frame name="$parentRowMist" inherits="BenillaOptionsSliderRowTemplate">
+                                        <Frame name="$parentRowWorldDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowFogDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowFogDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                BenillaOptionsRow_OnLoad(this, "mistDensity", "Mist",
-                                                    "BENILLA_TOOLTIP_MIST")
-                                                this.classic = 0
-                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
-                                                this.deferred = 1
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowWorldDetail" inherits="BenillaOptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowMist" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowMist" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "WorldDetail", "Environment Detail",
