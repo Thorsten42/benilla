@@ -1,8 +1,8 @@
 //! A placed model's point lights, particle emitters and ribbon trails, baked at its placement.
 
 use benilla_assets::coords::wow_to_bevy;
-use benilla_assets::{ModelEmitter, ModelLight};
-use benilla_formats::WmoLight;
+use benilla_assets::{M2Model, ModelEmitter, ModelLight};
+use benilla_formats::{ParticleEmitterDef, WmoLight};
 use bevy::prelude::*;
 
 use crate::lighting::WorldPointLight;
@@ -164,6 +164,42 @@ pub(super) fn spawn_emitters_for(
             out.push(e);
         }
     }
+}
+
+/// tortoise: a far view's landmark burns past the wall ([`crate::far_view`]). Spawns those of
+/// `model`'s emitters that `shown` names as its detailed placement has them, behind a gate that
+/// opens where that placement's ends, and returns what goes with the landmark.
+pub(crate) fn spawn_far_effects(
+    commands: &mut Commands,
+    model: &M2Model,
+    transform: Transform,
+    now: f32,
+    shown: impl Fn(&ParticleEmitterDef) -> bool,
+) -> Vec<Entity> {
+    let emitters: Vec<ModelEmitter> = model
+        .emitters
+        .iter()
+        .filter(|e| shown(&e.def))
+        .cloned()
+        .collect();
+    if emitters.is_empty() {
+        return Vec::new();
+    }
+    let (radius, center) = super::m2_fade(&model.bounds, transform.scale.max_element());
+    let fade = particles::EmitterFade::past_the_wall(radius, transform.transform_point(center));
+    let bones = emitters.iter().map(|e| e.def.bone);
+    let host =
+        super::assemble::PlacementHost::of_effects(commands, model, transform, bones, &fade, now);
+    let mut out: Vec<Entity> = host.iter().map(|h| h.root).collect();
+    spawn_emitters_for(
+        commands,
+        &emitters,
+        transform,
+        host.as_ref(),
+        &fade,
+        &mut out,
+    );
+    out
 }
 
 /// Spawns a model's ribbon trails, each riding its host bone's anchor or, on a static placement,

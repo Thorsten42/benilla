@@ -6,6 +6,7 @@ pub(crate) mod prop_light;
 
 pub use assemble::{spawn_model_entities, SpawnedModel};
 pub use fx::point_light;
+pub(crate) use fx::spawn_far_effects;
 use fx::{
     emitter_fade, spawn_emitters_for, spawn_lights_for, spawn_ribbons_for, spawn_wmo_lights_for,
 };
