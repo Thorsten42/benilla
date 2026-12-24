@@ -7,6 +7,7 @@
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
 pub mod addon_load;
+pub mod addon_times;
 pub mod addons;
 pub mod anim_steps;
 pub mod area_loot;
@@ -25,6 +26,7 @@ pub mod auras;
 pub mod autocomplete;
 pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
+pub use guid_events::parse_guid;
 mod action_find;
 pub mod auction_house;
 pub mod bar_fill;
@@ -116,6 +118,7 @@ pub(crate) mod region_attributes;
 pub mod region_input;
 pub(crate) mod region_types;
 pub mod registered;
+pub mod runner;
 pub mod scene_mover;
 pub mod script_args;
 pub mod script_bindings;
@@ -794,9 +797,10 @@ pub fn layer_installed(lua: &Lua) -> bool {
 /// under the error function) with the modern arguments as well: `self`, then `event` for an
 /// `OnEvent` (the walk's global), then `arg1..`, then the run's `trailing` value
 /// ([`script_args`]). A unit event a frame filtered to other units ([`RegisterUnitEvent`]) is
-/// dropped.
+/// dropped. `of` says whose time the run is ([`addon_times`]).
 pub(crate) fn invoke_handler(
     lua: &Lua,
+    of: addon_times::Of,
     wrapper: Table,
     handler: &Function,
     is_event: bool,
@@ -857,6 +861,7 @@ pub(crate) fn invoke_handler(
     let error_function = super::stdlib::error_function(lua);
     // `GetScriptCPUUsage` and `GetEventCPUUsage` time the run while `scriptProfile` is on.
     let run = profile::Run::begin(lua, is_event);
+    let timed = addon_times::run(lua, of);
     let outcome = super::origin::within(super::origin::Origin::Script, || {
         super::stdlib::with_capture(|| {
             let args = MultiValue::from_vec(args);
@@ -866,6 +871,7 @@ pub(crate) fn invoke_handler(
             }
         })
     });
+    drop(timed);
     drop(run);
     for (name, v) in names.iter().zip(saved) {
         g.set(name.as_str(), v)?;
@@ -880,6 +886,7 @@ pub(crate) fn invoke_handler(
 /// `self, elapsed` as its arguments, timed by the profiler; with no list built per call.
 pub(crate) fn invoke_update(
     lua: &Lua,
+    id: u32,
     wrapper: Table,
     handler: &Function,
     arg1: Value,
@@ -891,6 +898,7 @@ pub(crate) fn invoke_update(
     g.set("arg1", arg1.clone())?;
     let error_function = super::stdlib::error_function(lua);
     let run = profile::Run::begin(lua, false);
+    let timed = addon_times::run(lua, addon_times::Of::Frame(id));
     let outcome = super::origin::within(super::origin::Origin::Script, || {
         super::stdlib::with_capture(|| {
             // `SetModernScriptArgs(false)` leaves the globals alone (`frame/ScriptArgs.cpp`).
@@ -904,6 +912,7 @@ pub(crate) fn invoke_update(
             }
         })
     });
+    drop(timed);
     drop(run);
     g.set("this", saved.0)?;
     g.set("arg1", saved.1)?;
@@ -919,7 +928,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     }
     globals.set(
         "UnitGUID",
-        lua.create_function(|lua, token: String| {
+        lua.create_function(|lua, token: Value| {
+            let token = units::token_arg(&token, "Usage: UnitGUID(\"unit\")")?;
             let guid = match units::custom_guid(lua, &token) {
                 Some(guid) => guid,
                 // An unknown string names nobody (`unit/TokenExtensions.cpp`, "Unknown strings").

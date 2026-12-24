@@ -20,7 +20,7 @@ pub(in crate::script::pfui_host) fn instance(lua: &Lua, input: Value) -> mlua::R
         Value::String(_)
             if text
                 .as_deref()
-                .and_then(super::locations::parse_guid)
+                .and_then(crate::script::pfui_host::guid_events::parse_guid)
                 .is_some() =>
         {
             Some(super::locations::slot_and_guid(lua, &input))

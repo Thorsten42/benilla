@@ -2736,7 +2736,9 @@ function A:StopAnimationKit() end
 -- 1.12 units have no sheathe categories: every hand takes its own sheath point.
 function A:UseUnitSheatheCategory(use)
   local a = state(self)
-  if a then a.useUnitSheatheCategory = use and true or false end
+  if not a then return end
+  a.useUnitSheatheCategory = bool(use, 2, 'UseUnitSheatheCategory',
+    'Usage: self:UseUnitSheatheCategory(useCategory)')
 end
 ---------------------------------------------------------------------------------------------------
 -- Game objects (`model/SceneGameObject.cpp`)
@@ -3732,8 +3734,8 @@ function M:GetNumActors() return getn(scene(self).actors) end
 function M:GetActorAtIndex(index)
   local st = scene(self)
   if not isNumber(index) then methodError(frameName(self), 'GetActorAtIndex', 'Invalid index passed') end
-  index = truncate(tonumber(index))
-  return st.actors[index]
+  local actor = st.actors[truncate(tonumber(index))]
+  if actor then return actor end
 end
 -- An actor of another scene leaves its list for this one's, its model cleared (OnModelCleared).
 function M:TakeActor(actor)
@@ -4146,7 +4148,10 @@ function M:SetSoundListenerActor(actor)
   end
   st.listener = actor
 end
-function M:GetSoundListenerActor() return scene(self).listener end
+function M:GetSoundListenerActor()
+  local listener = scene(self).listener
+  if listener then return listener end
+end
 
 -- What one `<ModelScene>` node sets (`LoadXML`), each of `node`'s fields the scene's own.
 host.node(function(frame, node)

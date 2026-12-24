@@ -530,6 +530,9 @@ impl super::UiScript {
         }
         self.paint_model_panes();
         self.paint_movies();
+        // A ClassicAPI client's addon profiler counts a frame once the pass is over.
+        #[cfg(feature = "pfui")]
+        super::pfui_host::addon_times::frame(&self.lua, elapsed);
         // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired.
         self.report_handler_profile(elapsed);
     }

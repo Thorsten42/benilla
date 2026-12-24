@@ -1,9 +1,11 @@
 //! The error texts ClassicAPI writes as the later client's: the object and the method that failed,
-//! and for an error that client keeps "pending" the taint of the code that ran into it.
+//! and for an error that client keeps "pending" the taint of the code that ran into it; and the
+//! generated argument readers' error.
 //!
-//! Follows ClassicAPI's `Game.cpp` (`FormatClientMethodError`, `FormatClientPendingError`).
+//! Follows ClassicAPI's `Game.cpp` (`FormatClientMethodError`, `FormatClientPendingError`) and
+//! `lua/Arg.cpp`.
 
-use mlua::{Function, Lua};
+use mlua::{Function, Lua, Value};
 
 use crate::script::taint::{self, Context};
 
@@ -49,12 +51,50 @@ fn pending_text(lua: &Lua, name: Option<&str>, method: Option<&str>, message: &s
     text(name, method, &format!("{message}\n{taint}"))
 }
 
+/// A generated reader's error at argument `slot`: the table field it was reading, what is wrong
+/// with the value (nothing for one that is missing or of another type), and the usage.
+pub(crate) fn bad_argument(
+    slot: usize,
+    field: Option<&str>,
+    what: Option<&str>,
+    usage: &str,
+) -> mlua::Error {
+    let field = field.map_or_else(String::new, |f| format!("Current Field: [{f}], "));
+    let what = what.map_or_else(String::new, |w| format!("{w} - "));
+    mlua::Error::runtime(cut(format!(
+        "bad argument #{slot} to '?' ({field}{what}Usage: {usage})"
+    )))
+}
+
+/// `Arg::UInt32`, required: a number, or a string that reads as one, cut toward zero.
+pub(crate) fn uint32_arg(
+    lua: &Lua,
+    value: Value,
+    slot: usize,
+    field: Option<&str>,
+    usage: &str,
+) -> mlua::Result<u32> {
+    if value.is_nil() {
+        return Err(bad_argument(slot, field, None, usage));
+    }
+    crate::script::binding_abi::is_number(lua, value)
+        .filter(|n| (0.0..=f64::from(u32::MAX)).contains(n))
+        .map(|n| n as u32)
+        .ok_or_else(|| {
+            let what = "outside of expected range 0 to 4294967295";
+            bad_argument(slot, field, Some(what), usage)
+        })
+}
+
 fn text(name: Option<&str>, method: Option<&str>, message: &str) -> String {
-    let mut text = match (name, method) {
+    cut(match (name, method) {
         (_, None) => message.to_string(),
         (Some(name), Some(method)) => format!("{name}:{method}(): {message}"),
         (None, Some(method)) => format!("{method}(): {message}"),
-    };
+    })
+}
+
+fn cut(mut text: String) -> String {
     let kept = (0..=KEPT.min(text.len()))
         .rev()
         .find(|&n| text.is_char_boundary(n));

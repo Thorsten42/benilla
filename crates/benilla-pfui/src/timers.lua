@@ -9,12 +9,14 @@
 -- deadline; timers made while it fires wait for a later pass. The callback is a Lua function or a
 -- `C_FunctionContainers` container (a function gets a new one), and NewTimer / NewTicker return
 -- that container: the same object every fire passes, whose Cancel stops the timer. A ticker that
--- used up its count is dropped without being cancelled. After's callback gets no arguments.
+-- used up its count is dropped without being cancelled. After's callback gets no arguments. A
+-- callback runs under the script error handler, timed for the addon that made the timer
+-- (`pfui_host::runner`).
 -- A negative duration or one over 4294967.295 s makes no timer and raises.
 -- `GetTimeCached()` is GetTime's clock as this pass sampled it, so it holds for a frame; before
 -- the first pass (on the glue screens too) it reads the clock live.
 -- Follows ClassicAPI's `time/Timer.cpp` and `time/Cached.cpp`.
-local reportError, containers = ...
+local runner, containers = ...
 local MAX_SECONDS = 4294967.295
 
 -- Update passes run so far, and whether one is running: what RunNextFrame counts from.
@@ -53,9 +55,7 @@ local function newQueue(now)
         if t.zero then t.armed = true end
         local func = containers.func(t.c)
         if func then
-          local ok, message
-          if t.ticker then ok, message = pcall(func, t.c) else ok, message = pcall(func) end
-          if not ok then reportError(tostring(message)) end
+          if t.ticker then runner.call(t.owner, func, t.c) else runner.call(t.owner, func) end
         end
         if not t.ticker or containers.cancelled(t.c) or (t.counted and t.remaining == 0) then
           t.done = true
@@ -96,7 +96,7 @@ local function newQueue(now)
     local remaining = count - 1
     if remaining < 0 then remaining = 4294967295 end
     local t = { id = nextId, c = c, deadline = at + ms, period = ms, zero = ms == 0,
-      ticker = kind ~= "After", counted = counted, remaining = remaining }
+      ticker = kind ~= "After", counted = counted, remaining = remaining, owner = runner.owner() }
     nextId = nextId + 1
     table.insert(timers, t)
     if kind ~= "After" then return c end
@@ -104,7 +104,7 @@ local function newQueue(now)
   -- Not ClassicAPI's: the frame after this one (RunNextFrame).
   function q.nextFrame(callback)
     table.insert(timers, { id = nextId, c = containers.of(callback), nextFrame = true, deadline = 0,
-      pass = passes + (updating and 1 or 2) })
+      pass = passes + (updating and 1 or 2), owner = runner.owner() })
     nextId = nextId + 1
   end
   return q

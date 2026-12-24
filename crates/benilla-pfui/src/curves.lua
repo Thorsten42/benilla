@@ -1,320 +1,309 @@
--- ClassicAPI's C_CurveUtil.CreateCurve (curve/Curve.cpp, as the 3.80.2 client has it): a scalar
--- curve of at most 256 points kept sorted by x, a new point going before the points of the same
--- x. Evaluate: no points 0, one point its value; below the first point or past the last the end
--- point's value (no extrapolation). Linear interpolates, Step takes the last point at or before
--- x, Cosine eases by (1 - cos(t pi)) / 2, Cubic is a uniform Catmull-Rom over the points from the
--- second to the one before last (the ends only steer it, flat outside them), Cosine with fewer
--- than four points. A point read back is a copy of Vector2DMixin's keys with x and y (ClassicAPI's
--- MixinTable::Push: no metatable, an error when the mixin is missing). A colour curve holds a
--- colour of 8 bits a channel per point (an argument channel clamped to 0..1, rounded half up) and
--- runs the same arithmetic per channel, packing the result by rounding half to even into the low
--- byte, unclamped (a Cubic overshoot wraps); its points read back as `{ x, y = ColorMixin copy }`.
+-- ClassicAPI's C_CurveUtil and its curve objects, as the 3.80.2 client has them: a curve of numbers
+-- and one of colours, at most 256 points kept sorted by x. A new point goes before the points of the
+-- same x, and a list keeps the order it gave them. A colour holds 8 bits a channel. A point read
+-- back is a new copy of the addon's `Vector2DMixin` with x and y, or a table of x and a copy of
+-- `ColorMixin`; without the mixin that is an error.
+--
+-- An object is a table with its class's methods, whose names are read-only; it takes any other key.
+-- Argument errors are the generated readers', a method's own error names the class and the method
+-- with the taint line. The three `Evaluate*` of C_CurveUtil name themselves and their caller's line.
+--
 -- No secret values; this client has no game curves, so `EvaluateGameCurve` answers 0. The chunk
--- takes the layer's private table and leaves `isCurve` and `evaluateCurve` there, for the seconds
--- formatter's curve settings (`Curve::ToScalar`).
--- Follows ClassicAPI's `curve/Curve.cpp`.
+-- takes the layer's private table: the arithmetic is there (`curve_eval.rs`), and `isCurve` and
+-- `evaluateCurve` stay there for the seconds formatter's curve settings.
+-- Follows ClassicAPI's `curve/Curve.cpp` and `lua/MixinTable.cpp`.
 local shared = ...
+local single, packColor, unpackColor = shared.single, shared.packColor, shared.unpackColor
+local argError, finiteFloat = shared.argError, shared.finiteFloat
+local getn, floor, ceil = table.getn, math.floor, math.ceil
 
-local LINEAR, STEP, COSINE, CUBIC = 0, 1, 2, 3
+local LINEAR, CUBIC = 0, 3
 local MAX_POINTS = 256
+local SCALAR, COLOR = "LuaCurveObject", "LuaColorCurveObject"
 
-local Curve = {}
-local CurveMeta = { __index = Curve, __metatable = false }
-local scalars = setmetatable({}, { __mode = "k" })
-local function newCurve(kind)
-  local curve = setmetatable({ points = {}, type = kind }, CurveMeta)
-  scalars[curve] = true
-  return curve
-end
+-- Each object's class, its type, and its points as two lists: every x, and every value or colour.
+local state = setmetatable({}, { __mode = "k" })
+local create
 
-local function number(value, method, slot)
-  local n = tonumber(value)
-  if not n then error("Usage: LuaCurveObject:" .. method .. "(): bad argument #" .. slot, 0) end
-  return n
+-- The object's state; an object of another class, or none, is the usage error at `self`.
+local function own(self, class, usage)
+  local s = state[self]
+  if not s or class and s.class ~= class then argError(1, usage) end
+  return s
 end
-
-local function point(p)
-  local mixin = rawget(getfenv(0), "Vector2DMixin")
-  if type(mixin) ~= "table" then error("unable to find mixin or metatable (Vector2DMixin)", 0) end
-  local out = {}
-  for k, v in pairs(mixin) do out[k] = v end
-  out.x, out.y = p.x, p.y
-  return out
+local function methodError(class, method, message)
+  error(shared.pendingError(class, method, message), 0)
 end
-local function tooMany(method, count, class)
-  error(shared.pendingError(class or "LuaCurveObject", method,
-    "attempted to assign too many points to a curve (expected no more than " .. count .. " points)"), 0)
+local function tooMany(s, method, count)
+  methodError(s.class, method,
+    "attempted to assign too many points to a curve (expected no more than " .. count .. " points)")
 end
 
-function Curve:GetType() return self.type end
-function Curve:SetType(kind)
-  local t = math.floor(number(kind, "SetType", 1))
-  if t < LINEAR or t > CUBIC then error("LuaCurveObject:SetType(): invalid curve type", 0) end
-  self.type = t
-end
-function Curve:HasSecretValues() return false end
-function Curve:SetToDefaults() self.points = {}; self.type = LINEAR end
-function Curve:ClearPoints() self.points = {} end
-function Curve:GetPointCount() return table.getn(self.points) end
-function Curve:AddPoint(x, y)
-  x, y = number(x, "AddPoint", 1), number(y, "AddPoint", 2)
-  local points = self.points
-  if table.getn(points) >= MAX_POINTS then tooMany("AddPoint", table.getn(points)) end
-  -- Before the first point of the same or a larger x.
-  local at = table.getn(points) + 1
-  for i, p in ipairs(points) do
-    if p.x >= x then at = i; break end
-  end
-  table.insert(points, at, { x = x, y = y })
-end
-function Curve:GetPoint(index)
-  local p = self.points[tonumber(index) or 0]
-  if p then return point(p) end
-end
-function Curve:GetPoints()
-  local out = {}
-  for i, p in ipairs(self.points) do out[i] = point(p) end
-  return out
-end
-function Curve:RemovePoint(index)
-  index = tonumber(index)
-  if not index or not self.points[index] then
-    error(shared.pendingError("LuaCurveObject", "RemovePoint", "attempted to remove an invalid curve point (index "
-      .. string.format("%u", math.max((index or 1) - 1, 0)) .. " out of range)"), 0)
-  end
-  table.remove(self.points, index)
-end
-function Curve:SetPoints(list)
-  local points = {}
-  for i, p in ipairs(list or {}) do
-    points[i] = { x = number(p.x, "SetPoints", 1), y = number(p.y, "SetPoints", 1) }
-  end
-  if table.getn(points) > MAX_POINTS then tooMany("SetPoints", table.getn(points)) end
-  table.sort(points, function(a, b) return a.x < b.x end)
-  self.points = points
-end
-function Curve:Copy()
-  local copy = newCurve(self.type)
-  for i, p in ipairs(self.points) do copy.points[i] = { x = p.x, y = p.y } end
-  return copy
-end
-
--- The first point in first..last past x (std::upper_bound).
-local function upper(points, first, last, x)
-  for i = first, last do
-    if x < points[i].x then return i end
-  end
-  return last + 1
-end
-local function linear(a, b, x)
-  local dx = b.x - a.x
-  if dx <= 0 then return b.y end
-  return (x - a.x) / dx * (b.y - a.y) + a.y
-end
-local function cosine(a, b, x)
-  local dx = b.x - a.x
-  if dx <= 0 then return b.y end
-  return (1 - math.cos((x - a.x) / dx * math.pi)) * 0.5 * (b.y - a.y) + a.y
-end
-local function catmullRom(v0, p1, p2, v3, x)
-  local dx = p2.x - p1.x
-  if dx <= 0 then return p1.y end
-  local t, v1, v2 = (x - p1.x) / dx, p1.y, p2.y
-  return ((1.5 * v1 - 0.5 * v0 - 1.5 * v2 + 0.5 * v3) * t + (v0 - 2.5 * v1 + 2 * v2 - 0.5 * v3)) * t * t
-    + (0.5 * v2 - 0.5 * v0) * t + v1
-end
-
--- The curve's value at x by `value(point)`, or nothing and the point whose stored value stands
--- (an end, or a Step).
-local function interpolate(points, kind, x, value)
-  local n = table.getn(points)
-  local function at(i) return { x = points[i].x, y = value(points[i]) } end
-  if kind == CUBIC and n >= 4 then
-    local it = upper(points, 2, n - 1, x)
-    if it == 2 then return nil, points[2] end
-    if it == n then return nil, points[n - 1] end
-    return catmullRom(value(points[it - 2]), at(it - 1), at(it), value(points[it + 1]), x)
-  end
-  local it = upper(points, 1, n, x)
-  if it == 1 then return nil, points[1] end
-  if it == n + 1 then return nil, points[n] end
-  if kind == STEP then return nil, points[it - 1] end
-  if kind == LINEAR then return linear(at(it - 1), at(it), x) end
-  return cosine(at(it - 1), at(it), x)
-end
-local function y(p) return p.y end
-
-function Curve:Evaluate(x)
-  x = number(x, "Evaluate", 1)
-  local points = self.points
-  local n = table.getn(points)
-  if n == 0 then return 0 end
-  if n == 1 then return points[1].y end
-  local v, stored = interpolate(points, self.type, x, y)
-  if stored then return stored.y end
-  return v
-end
-
--- Colour curves (`LuaColorCurveObject`): the base methods, and points of a colour.
-local CLASS = "LuaColorCurveObject"
-local ColorCurve = {}
-local ColorCurveMeta = { __index = ColorCurve, __metatable = false }
-for _, name in ipairs({ "GetType", "HasSecretValues", "SetToDefaults", "ClearPoints", "GetPointCount" }) do
-  ColorCurve[name] = Curve[name]
-end
-local function colorNumber(value, method, slot)
-  local n = tonumber(value)
-  if not n then error("Usage: " .. CLASS .. ":" .. method .. "(): bad argument #" .. slot, 0) end
-  return n
-end
-function ColorCurve:SetType(kind)
-  local t = math.floor(colorNumber(kind, "SetType", 1))
-  if t < LINEAR or t > CUBIC then error(CLASS .. ":SetType(): invalid curve type", 0) end
-  self.type = t
-end
-
-local function finite(v) return type(v) == "number" and v == v and v > -3.4028234663852886e38 and v < 3.4028234663852886e38 end
--- An argument channel: clamped to 0..1, then rounded half up to a byte.
-local function packArgument(c)
-  if c < 0 then c = 0 elseif c > 1 then c = 1 end
-  return math.floor(c * 255 + 0.5)
-end
--- A colour argument: a table with r, g, b and a, each a finite number; else the usage error.
-local function readColor(color, usage)
-  if type(color) ~= "table" then error(usage, 0) end
-  local out = {}
-  for i, key in ipairs({ "r", "g", "b", "a" }) do
-    local v = color[key]
-    if not finite(v) then error(usage, 0) end
-    out[i] = packArgument(v)
-  end
-  return out
-end
-local function mixinCopy(name, fields)
+-- A new table of the mixin's keys.
+local function mixinCopy(name)
   local mixin = rawget(getfenv(0), name)
   if type(mixin) ~= "table" then error("unable to find mixin or metatable (" .. name .. ")", 0) end
   local out = {}
   for k, v in pairs(mixin) do out[k] = v end
-  for k, v in pairs(fields) do out[k] = v end
   return out
 end
-local function pushColor(bytes)
-  return mixinCopy("ColorMixin", { r = bytes[1] / 255, g = bytes[2] / 255, b = bytes[3] / 255, a = bytes[4] / 255 })
+local function pushColor(color)
+  local out = mixinCopy("ColorMixin")
+  out.r, out.g, out.b, out.a = unpackColor(color)
+  return out
 end
-local function colorPoint(p) return { x = p.x, y = pushColor(p.c) } end
--- The evaluated channel packed: rounded half to even, the low byte.
-local function packEvaluated(c)
-  local v = c * 255
-  local f = math.floor(v)
-  local d = v - f
-  if d > 0.5 or (d == 0.5 and f - math.floor(f / 2) * 2 == 1) then f = f + 1 end
-  return f - math.floor(f / 256) * 256
+local function pushPoint(s, i)
+  if s.class == COLOR then return { x = s.xs[i], y = pushColor(s.values[i]) } end
+  local out = mixinCopy("Vector2DMixin")
+  out.x, out.y = s.xs[i], s.values[i]
+  return out
 end
 
-function ColorCurve:AddPoint(x, color)
-  local usage = "Usage: self:AddPoint(point)"
-  if not finite(tonumber(x)) then error(usage, 0) end
-  local c = readColor(color, usage)
-  x = tonumber(x)
-  local points = self.points
-  if table.getn(points) >= MAX_POINTS then tooMany("AddPoint", table.getn(points), CLASS) end
-  local at = table.getn(points) + 1
-  for i, p in ipairs(points) do
-    if p.x >= x then at = i; break end
+-- A finite number field within single precision, or nil.
+local function floatField(t, key)
+  local n = tonumber(t[key])
+  if n and n >= -3.4028234663852886e38 and n <= 3.4028234663852886e38 then return single(n) end
+end
+-- A colour argument packed: a table with r, g, b and a, each required; else nil.
+local function readColor(color)
+  if type(color) ~= "table" then return nil end
+  local r, g = floatField(color, "r"), floatField(color, "g")
+  local b, a = floatField(color, "b"), floatField(color, "a")
+  if r and g and b and a then return packColor(r, g, b, a) end
+end
+-- `Arg::Index`: an index from 1, read as one from 0 that wraps below it.
+local function indexArg(v, usage)
+  local n = tonumber(v)
+  if not (n and n >= 0 and n <= 4294967295) then
+    argError(2, usage, "outside of expected range 0 to 4294967295")
   end
-  table.insert(points, at, { x = x, c = c })
+  n = n - 1
+  if n < 0 then return n > -1 and 0 or 4294967295 end
+  if n >= 2147483648 then return 2147483648 end
+  return floor(n)
 end
-function ColorCurve:GetPoint(index)
-  local p = self.points[tonumber(index) or 0]
-  if p then return colorPoint(p) end
-end
-function ColorCurve:GetPoints()
-  local out = {}
-  for i, p in ipairs(self.points) do out[i] = colorPoint(p) end
-  return out
-end
-function ColorCurve:RemovePoint(index)
-  index = tonumber(index)
-  if not index or not self.points[index] then
-    error(shared.pendingError(CLASS, "RemovePoint", "attempted to remove an invalid curve point (index "
-      .. string.format("%u", math.max((index or 1) - 1, 0)) .. " out of range)"), 0)
+
+local function base(methods)
+  function methods:GetType()
+    return own(self, nil, "Usage: local curveType = self:GetType()").type
   end
-  table.remove(self.points, index)
-end
-function ColorCurve:SetPoints(list)
-  local usage = "Usage: self:SetPoints(points)"
-  local points = {}
-  for i, p in ipairs(list or {}) do
-    if type(p) ~= "table" or not finite(p.x) then error(usage, 0) end
-    points[i] = { x = p.x, c = readColor(p.y, usage) }
+  -- A number whose truncated low byte is one of the types.
+  function methods:SetType(kind)
+    local usage = "Usage: self:SetType(type)"
+    local s = own(self, nil, usage)
+    local n = tonumber(kind)
+    if not n then argError(2, usage) end
+    if not (n > -9223372036854775808 and n < 9223372036854775808) then n = 0 end
+    n = n >= 0 and floor(n) or ceil(n)
+    n = n - floor(n / 256) * 256
+    if n > CUBIC then argError(2, usage) end
+    s.type = n
   end
-  if table.getn(points) > MAX_POINTS then tooMany("SetPoints", table.getn(points), CLASS) end
-  table.sort(points, function(a, b) return a.x < b.x end)
-  self.points = points
-end
-function ColorCurve:Copy()
-  local copy = setmetatable({ points = {}, type = self.type }, ColorCurveMeta)
-  for i, p in ipairs(self.points) do copy.points[i] = { x = p.x, c = p.c } end
-  return copy
-end
--- The colour at x as four bytes.
-local function evaluateColor(self, x)
-  local points = self.points
-  local n = table.getn(points)
-  if n == 0 then return { 0, 0, 0, 0 } end
-  if n == 1 then return points[1].c end
-  local bytes = {}
-  for i = 1, 4 do
-    local v, stored = interpolate(points, self.type, x, function(p) return p.c[i] / 255 end)
-    if stored then return stored.c end
-    bytes[i] = packEvaluated(v)
+  function methods:HasSecretValues()
+    own(self, nil, "Usage: local hasSecretValues = self:HasSecretValues()")
+    return false
   end
-  return bytes
 end
-function ColorCurve:Evaluate(x)
-  return pushColor(evaluateColor(self, colorNumber(x, "Evaluate", 1)))
+
+-- The methods both classes have; `addPoint` and `element` read a point as the class does.
+local function class(name, addPoint, element)
+  local methods = {}
+  base(methods)
+  function methods:SetToDefaults()
+    local s = own(self, name, "Usage: self:SetToDefaults()")
+    s.xs, s.values, s.type = {}, {}, LINEAR
+  end
+  function methods:ClearPoints()
+    local s = own(self, name, "Usage: self:ClearPoints()")
+    s.xs, s.values = {}, {}
+  end
+  function methods:GetPointCount()
+    return getn(own(self, name, "Usage: local count = self:GetPointCount()").xs)
+  end
+  function methods:Copy()
+    local s = own(self, name, "Usage: local curve = self:Copy()")
+    local xs, values = {}, {}
+    for i, x in ipairs(s.xs) do xs[i], values[i] = x, s.values[i] end
+    return create(name, xs, values, s.type)
+  end
+  function methods:AddPoint(x, value)
+    local usage = "Usage: self:AddPoint(point)"
+    local s = own(self, name, usage)
+    x, value = addPoint(x, value, usage)
+    local xs = s.xs
+    local count = getn(xs)
+    if count >= MAX_POINTS then tooMany(s, "AddPoint", count) end
+    local at = count + 1
+    for i = 1, count do
+      if not (xs[i] < x) then at = i; break end
+    end
+    table.insert(xs, at, x)
+    table.insert(s.values, at, value)
+  end
+  function methods:SetPoints(list)
+    local usage = "Usage: self:SetPoints(point)"
+    local s = own(self, name, usage)
+    if type(list) ~= "table" then argError(2, usage) end
+    local read, readValues = {}, {}
+    for i, p in ipairs(list) do
+      if type(p) ~= "table" then argError(3, usage) end
+      read[i], readValues[i] = element(p, usage)
+    end
+    local count = getn(read)
+    if count > MAX_POINTS then tooMany(s, "SetPoints", count) end
+    for i = 2, count do
+      local x, value, at = read[i], readValues[i], i
+      while at > 1 and x < read[at - 1] do
+        read[at], readValues[at] = read[at - 1], readValues[at - 1]
+        at = at - 1
+      end
+      read[at], readValues[at] = x, value
+    end
+    s.xs, s.values = read, readValues
+  end
+  function methods:GetPoint(index)
+    local usage = "Usage: local point = self:GetPoint(index)"
+    local s = own(self, name, usage)
+    local i = indexArg(index, usage) + 1
+    if i > getn(s.xs) then return nil end
+    return pushPoint(s, i)
+  end
+  function methods:GetPoints()
+    local s = own(self, name, "Usage: local point = self:GetPoints()")
+    local out = {}
+    for i = 1, getn(s.xs) do out[i] = pushPoint(s, i) end
+    return out
+  end
+  function methods:RemovePoint(index)
+    local usage = "Usage: self:RemovePoint(index)"
+    local s = own(self, name, usage)
+    local i = indexArg(index, usage)
+    if i >= getn(s.xs) then
+      methodError(name, "RemovePoint", "attempted to remove an invalid curve point (index "
+        .. string.format("%.0f", i) .. " out of range)")
+    end
+    table.remove(s.xs, i + 1)
+    table.remove(s.values, i + 1)
+  end
+  return methods
 end
-function ColorCurve:EvaluateUnpacked(x)
-  local c = evaluateColor(self, colorNumber(x, "EvaluateUnpacked", 1))
-  return c[1] / 255, c[2] / 255, c[3] / 255, c[4] / 255
+
+local evaluators = { [SCALAR] = shared.curveNumber, [COLOR] = shared.curveColor }
+local function evaluate(s, x) return evaluators[s.class](s.type, s.xs, s.values, x) end
+
+-- Two numbers, with no check that they are finite.
+local Scalar = class(SCALAR, function(x, y, usage)
+  x, y = tonumber(x), tonumber(y)
+  if not x or not y then argError(2, usage) end
+  return single(x), single(y)
+end, function(p, usage)
+  local x, y = floatField(p, "x"), floatField(p, "y")
+  if not x or not y then argError(3, usage) end
+  return x, y
+end)
+function Scalar:Evaluate(x)
+  local usage = "Usage: local y = self:Evaluate(x)"
+  return evaluate(own(self, SCALAR, usage), finiteFloat(x, 2, usage))
+end
+
+local Color = class(COLOR, function(x, color, usage)
+  x = finiteFloat(x, 2, usage)
+  color = readColor(color)
+  if not color then argError(3, usage) end
+  return x, color
+end, function(p, usage)
+  local x = finiteFloat(p.x, 4, usage, "x")
+  local color = readColor(p.y)
+  if not color then argError(4, usage, nil, "y") end
+  return x, color
+end)
+function Color:Evaluate(x)
+  local usage = "Usage: local y = self:Evaluate(x)"
+  return pushColor(evaluate(own(self, COLOR, usage), finiteFloat(x, 2, usage)))
+end
+function Color:EvaluateUnpacked(x)
+  local usage = "Usage: local r, g, b, a = self:EvaluateUnpacked(x)"
+  return unpackColor(evaluate(own(self, COLOR, usage), finiteFloat(x, 2, usage)))
+end
+
+local function meta(name, methods)
+  return {
+    __index = methods,
+    __newindex = function(self, key, value)
+      if methods[key] ~= nil then error("Attempted to assign to read-only key " .. tostring(key), 0) end
+      rawset(self, key, value)
+    end,
+    __tostring = function(self) return name .. ": " .. state[self].address end,
+    __metatable = false,
+  }
+end
+local metas = { [SCALAR] = meta(SCALAR, Scalar), [COLOR] = meta(COLOR, Color) }
+create = function(name, xs, values, kind)
+  local curve = {}
+  local _, _, address = string.find(tostring(curve), "^table: (.*)$")
+  state[curve] = { class = name, xs = xs or {}, values = values or {}, type = kind or LINEAR, address = address or "?" }
+  return setmetatable(curve, metas[name])
 end
 
 C_CurveUtil = C_CurveUtil or {}
-function C_CurveUtil.CreateCurve() return newCurve(LINEAR) end
-function C_CurveUtil.CreateColorCurve()
-  return setmetatable({ points = {}, type = LINEAR }, ColorCurveMeta)
+function C_CurveUtil.CreateCurve() return create(SCALAR) end
+function C_CurveUtil.CreateColorCurve() return create(COLOR) end
+
+-- An argument error with the function's name and the line of its caller, called by it directly.
+local function refuse(name, slot, usage, what)
+  if what then usage = what .. " - " .. usage end
+  error("bad argument #" .. slot .. " to '" .. name .. "' (" .. usage .. ")", 3)
 end
+-- Both colours are read, whichever is taken; the condition is any value but nil.
 function C_CurveUtil.EvaluateColorFromBoolean(which, ifTrue, ifFalse)
-  local usage = "Usage: local value = C_CurveUtil.EvaluateColorFromBoolean(boolean, valueIfTrue, valueIfFalse)"
-  if type(which) ~= "boolean" then error(usage, 2) end
-  local a, b = readColor(ifTrue, usage), readColor(ifFalse, usage)
+  local name = "EvaluateColorFromBoolean"
+  local usage = "Usage: local value = C_CurveUtil." .. name .. "(boolean, valueIfTrue, valueIfFalse)"
+  if which == nil then refuse(name, 1, usage) end
+  local a, b = readColor(ifTrue), readColor(ifFalse)
+  if not a then refuse(name, 2, usage) end
+  if not b then refuse(name, 3, usage) end
   return pushColor(which and a or b)
 end
--- A single colour value: a number, clamped to 0..1 (NaN is 0), as a byte / 255.
-local function colorValue(v, usage)
-  if type(v) ~= "number" then error(usage, 2) end
+-- A channel: a number, clamped to 0..1 (NaN is 0), as the byte it rounds to.
+local function colorValue(v)
+  if type(v) ~= "number" then return nil end
   if not (v > 0) then v = 0 elseif v > 1 then v = 1 end
-  return math.floor(v * 255 + 0.5) / 255
+  return floor(v * 255 + 0.5)
 end
 function C_CurveUtil.EvaluateColorValueFromBoolean(which, ifTrue, ifFalse)
-  local usage = "Usage: local value = C_CurveUtil.EvaluateColorValueFromBoolean(boolean, valueIfTrue, valueIfFalse)"
-  if type(which) ~= "boolean" then error(usage, 2) end
-  local a, b = colorValue(ifTrue, usage), colorValue(ifFalse, usage)
-  if which then return a end
-  return b
+  local name = "EvaluateColorValueFromBoolean"
+  local usage = "Usage: local value = C_CurveUtil." .. name .. "(boolean, valueIfTrue, valueIfFalse)"
+  if which == nil then refuse(name, 1, usage) end
+  local a, b = colorValue(ifTrue), colorValue(ifFalse)
+  if not a then refuse(name, 2, usage) end
+  if not b then refuse(name, 3, usage) end
+  local value = unpackColor((which and a or b) * 65536)
+  return value
 end
--- This client has no game curves: every curve ID answers 0, as one outside the table does.
+-- Every curve ID is outside the table of game curves this client does not have.
 function C_CurveUtil.EvaluateGameCurve(id, x)
-  local usage = "Usage: local y = C_CurveUtil.EvaluateGameCurve(curveID, x)"
-  if id == nil then error(usage, 2) end
+  local name, usage = "EvaluateGameCurve", "Usage: local y = C_CurveUtil.EvaluateGameCurve(curveID, x)"
+  if id == nil then refuse(name, 1, usage) end
   local n = tonumber(id)
-  if not finite(n) then error("bad argument #1 to 'EvaluateGameCurve' (must be a finite number)", 2) end
-  if n < -2147483648 or n > 2147483647 then
-    error("bad argument #1 to 'EvaluateGameCurve' (outside of expected range -2147483648 to 2147483647)", 2)
+  if not n or n ~= n or n == math.huge or n == -math.huge then
+    refuse(name, 1, usage, "must be a finite number")
   end
-  if not finite(tonumber(x)) then error(usage, 2) end
+  if n < -2147483648 or n > 2147483647 then
+    refuse(name, 1, usage, "outside of expected range -2147483648 to 2147483647")
+  end
+  if x == nil then refuse(name, 2, usage) end
+  n = tonumber(x)
+  if not n or n ~= n or n == math.huge or n == -math.huge then
+    refuse(name, 2, usage, "must be a finite number")
+  end
+  if n < -3.4028234663852886e38 or n > 3.4028234663852886e38 then
+    refuse(name, 2, usage, "outside of expected range -3.402823e+38 to 3.402823e+38")
+  end
   return 0
 end
 
-shared.isCurve = function(value) return scalars[value] == true end
-shared.evaluateCurve = function(curve, x) return Curve.Evaluate(curve, x) end
+function shared.isCurve(value)
+  local s = state[value]
+  return s ~= nil and s.class == SCALAR
+end
+function shared.evaluateCurve(curve, x) return evaluate(state[curve], x) end

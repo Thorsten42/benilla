@@ -89,6 +89,12 @@ fn numeric_formatter_follows_the_reference_examples() {
         { threshold = 1000, format = "%gk", components = { { div = 1000, step = 0.1, rounding = Down } } },
       })
       assert(a:FormatNumber(999.9) == "999" and a:FormatNumber(1270) == "1.2k" and a:FormatNumber(1700) == "1.7k")
+      -- Every whole tenth stays itself, and what lies under one goes down.
+      for tenths = 10, 9999 do
+        local want = string.format("%gk", tenths / 10)
+        assert(a:FormatNumber(tenths * 100) == want, a:FormatNumber(tenths * 100) .. ", not " .. want)
+        assert(a:FormatNumber(tenths * 100 + 99) == want, a:FormatNumber(tenths * 100 + 99) .. ", not " .. want)
+      end
     "#,
         )
         .unwrap();
@@ -232,6 +238,64 @@ fn timer_bars_fill_from_their_duration_and_report_no_value() {
         .unwrap();
     script.tick(0.5);
     assert!((fill(&script) - 0.75).abs() < 1e-3);
+}
+
+/// A timer of zero length draws an empty bar, and with the StandardNoRangeFill style a full one at
+/// once, whatever the bar eased from; its values still read as a timer bar's.
+#[test]
+fn a_zero_timer_fills_a_bar_of_the_no_range_style() {
+    let mut script = extended();
+    script.set_screen_size(1024.0, 768.0);
+    script.tick(10.0);
+    script
+        .run(
+            r#"
+      bar = CreateFrame("StatusBar")
+      bar:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 0)
+      bar:SetWidth(200); bar:SetHeight(20)
+      bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+      bar:SetMinMaxValues(0, 100); bar:SetValue(50)
+      span = C_DurationUtil.CreateDuration()
+      span:SetTimeFromStart(GetTime(), 0)
+      assert(span:IsZero())
+      bar:SetTimerDuration(span)
+      function Width()
+        return bar:GetStatusBarTexture():GetRight() - bar:GetStatusBarTexture():GetLeft()
+      end
+    "#,
+        )
+        .unwrap();
+    let width = |script: &mut UiScript| {
+        script.tick(0.1);
+        script.eval::<f64>("return Width()").unwrap().round()
+    };
+    assert_eq!(width(&mut script), 0.0);
+    script
+        .run("bar:SetFillStyle(Enum.StatusBarFillStyle.StandardNoRangeFill)")
+        .unwrap();
+    assert_eq!(width(&mut script), 200.0);
+    script
+        .run("local a, b = bar:GetMinMaxValues() assert(bar:GetValue() == 0 and a == 0 and b == 0)")
+        .unwrap();
+    // The span gets a length: the bar fills as any timer's.
+    script.run("span:SetTimeFromStart(GetTime(), 4)").unwrap();
+    script.tick(0.9);
+    assert_eq!(width(&mut script), 50.0);
+    // Eased onto a zero timer it is full at once.
+    script
+        .run(
+            r#"
+      span:SetTimeFromStart(GetTime(), 0)
+      bar:SetTimerDuration(span, Enum.StatusBarInterpolation.ExponentialEaseOut)
+    "#,
+        )
+        .unwrap();
+    assert_eq!(width(&mut script), 200.0);
+    // Its timer gone, the bar draws its value again.
+    script
+        .run("bar:SetMinMaxValues(0, 100) bar:SetValue(25)")
+        .unwrap();
+    assert_eq!(width(&mut script), 50.0);
 }
 
 #[test]

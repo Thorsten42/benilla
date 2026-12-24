@@ -15,7 +15,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let methods: Table = lua
         .load(include_str!("attributes.lua"))
         .set_name("@benilla-pfui/attributes.lua")
-        .call((frames.clone(), run, actions))?;
+        .call((
+            frames.clone(),
+            run,
+            actions,
+            benilla_ui::script::pfui_host::runner::functions(lua)?.get::<Function>("call")?,
+        ))?;
     for name in [
         "SetAttribute",
         "SetAttributeNoHandler",

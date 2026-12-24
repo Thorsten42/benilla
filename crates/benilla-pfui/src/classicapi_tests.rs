@@ -2306,6 +2306,37 @@ fn a_tiled_texture_repeats_its_image_at_its_own_size() {
     assert_eq!(coords(&mut script), "0 1 0 1.25");
 }
 
+/// The layer's own listening frames, for which the DLL has none, are on no list an addon can walk:
+/// one that silences every listener of an event leaves the layer's be.
+#[test]
+fn the_layers_own_frames_are_on_no_list() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+      assert(EnumerateFrames() == nil and GetNumFrames() == 0, GetNumFrames())
+      local a, b = CreateFrame("Frame"), CreateFrame("Frame")
+      assert(GetNumFrames() == 2 and EnumerateFrames() == a)
+      assert(EnumerateFrames(a) == b and EnumerateFrames(b) == nil)
+      for _, event in ipairs({ "ADDON_LOADED", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD" }) do
+        assert(select('#', GetFramesRegisteredForEvent(event)) == 0, event)
+      end
+      a:RegisterEvent("ADDON_LOADED") b:RegisterEvent("ADDON_LOADED")
+      local first, second, third = GetFramesRegisteredForEvent("ADDON_LOADED")
+      assert(first == a and second == b and third == nil)
+      for _, frame in ipairs({ GetFramesRegisteredForEvent("ADDON_LOADED") }) do
+        frame:UnregisterEvent("ADDON_LOADED")
+      end
+      assert(select('#', GetFramesRegisteredForEvent("ADDON_LOADED")) == 0)
+      assert(CLASSIC_API_VERSION == 11510)
+    "#,
+        )
+        .unwrap();
+    let addon = ScriptValue::Str("!!!ClassicAPI".into());
+    script.fire_event("ADDON_LOADED", vec![addon]);
+    script.run("assert(CLASSIC_API_VERSION == 12505)").unwrap();
+}
+
 /// ClassicAPI's status bars: the bar texture lays out as the filled part, so a region anchored
 /// to `GetStatusBarTexture()` moves with the fill's edge, and an empty bar's texture spans 0 at
 /// the start edge; a vertical bar fills from the bottom.
@@ -2368,6 +2399,23 @@ fn a_region_anchored_to_the_bar_texture_follows_the_fill() {
         .unwrap();
     assert_eq!(span(&mut script), "100 300 50 70");
     assert_eq!(coords(&mut script), "0 1 1 1 0 0 1 0");
+    // A bar with an empty range is empty; StandardNoRangeFill has it full, unless both ends are 0.
+    script
+        .run(r#"bar:SetRotatesTexture(false) bar:SetMinMaxValues(5, 5) bar:SetValue(5)"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "100 100 50 70");
+    script
+        .run(r#"bar:SetFillStyle("STANDARD_NO_RANGE_FILL")"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "100 300 50 70");
+    script
+        .run(r#"bar:SetMinMaxValues(0, 0) bar:SetValue(0)"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "100 100 50 70");
+    script
+        .run(r#"bar:SetMinMaxValues(0, 4) bar:SetValue(1)"#)
+        .unwrap();
+    assert_eq!(span(&mut script), "100 150 50 70");
     // The XML attributes set the same modes.
     let doc = benilla_ui::framexml::parse(
         r#"<Ui><StatusBar name="XmlFillBar" reverseFill="true" fillStyle="center"/></Ui>"#,
@@ -3075,7 +3123,12 @@ fn c_loot_queues_walks_and_reads_the_hosts_results() {
         assert(C_Loot.LootUnitItem("0xF130000000000007", 2589) == true)
         assert(C_Loot.LootUnitItem("0xF130000000000007", 2590) == false)
         C_Loot.LootUnit("0xF130000000000008")
-        assert(not pcall(C_Loot.LootUnit, "nope") and not pcall(C_Loot.LootUnitItem, "0x1"))"#,
+        local function refused(f, ...) return select(2, pcall(f, ...)) end
+        assert(refused(C_Loot.LootUnit) == "Usage: C_Loot.LootUnit(guid)")
+        assert(refused(C_Loot.LootUnit, "nope") == "Usage: C_Loot.LootUnit(guid) — unparseable GUID")
+        assert(refused(C_Loot.LootUnitItem, "0x1") == "Usage: C_Loot.LootUnitItem(guid, itemID)")
+        assert(refused(C_Loot.LootUnitItem, "0x1", 5) == "Usage: C_Loot.LootUnitItem(guid, itemID) — invalid guid")
+        assert(refused(UnitGUID) == 'Usage: UnitGUID("unit")')"#,
         )
         .unwrap();
     assert_eq!(
@@ -3954,7 +4007,7 @@ fn mapvalues_and_the_monitor_queries_answer_as_classicapis() {
       assert(name == nil and primary == false and select('#', GetMonitorName()) == 0)
       assert(GetMonitorAspectRatio(9) == 1 and GetMonitorAspectRatio() == 1)
       assert(Constants.Transmog.NoTransmogID == 0 and Enum.AddOnProfilerMetric.PeakTime == 4)
-      assert(C_AddOnProfiler.IsEnabled() == false and C_AddOnProfiler.GetAddOnMetric("pfUI", 1) == 0)
+      assert(C_AddOnProfiler.IsEnabled() == true and C_AddOnProfiler.GetAddOnMetric("pfUI", 1) == 0)
     "#,
         )
         .unwrap();

@@ -12,9 +12,11 @@
 --   `softfriend`, `softinteract`), and its name takes `GameTooltip_UnitColor` of that token;
 -- - `SoftTargetTooltipDurationMs` (2000, 0 keeps it) after that, `GameTooltip:FadeOut()`;
 -- - with none, a shown one is hidden by `GameTooltip:Hide()`.
--- The fade and the hide touch the tooltip only while it still shows the object this pass set.
+-- The fade and the hide touch the tooltip only while it still shows the object this pass set. They
+-- and the name's colour are addon-reachable Lua, so each runs as a protected call of its own: an
+-- error in one reaches the script error handler and the pass goes on.
 -- Follows ClassicAPI's `target/SoftTargetTooltip.cpp`.
-local host = ...
+local host, runner = ...
 
 local CVARS = {
   "SoftTargetTooltipInteract",
@@ -36,7 +38,7 @@ end
 local function call(method)
   local tooltip = GameTooltip
   local f = tooltip and tooltip[method]
-  if type(f) == "function" then f(tooltip) end
+  if type(f) == "function" then runner.call(nil, f, tooltip) end
 end
 
 local function colorName(token)
@@ -59,7 +61,7 @@ return function()
       if guid ~= shown then
         shown, shownAt, fading = guid, now, true
         local token = host.show(guid)
-        if token then colorName(token) end
+        if token then runner.call(nil, colorName, token) end
         return
       end
       local duration = cvar("SoftTargetTooltipDurationMs")

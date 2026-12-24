@@ -297,7 +297,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 lua,
                 id,
                 false,
-                "Usage: C_GossipInfo.SelectAvailableQuest(questID)",
+                "Usage: C_GossipInfo.SelectAvailableQuest(optionID)",
             )
         })?,
     )?;
@@ -308,7 +308,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 lua,
                 id,
                 true,
-                "Usage: C_GossipInfo.SelectActiveQuest(questID)",
+                "Usage: C_GossipInfo.SelectActiveQuest(optionID)",
             )
         })?,
     )?;

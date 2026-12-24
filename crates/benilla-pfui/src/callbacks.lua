@@ -13,6 +13,7 @@
 -- dispatch after the frame walk (`pfui_host::event_callbacks`).
 -- Follows ClassicAPI's `event/FunctionContainer.cpp` and `event/Callback.cpp`.
 local tables = ...
+local runner = tables.runner
 
 local NAMES = {
   "MINIMAP_PING", "COMBAT_LOG_APPLY_FILTER_SETTINGS", "ENCOUNTER_STATE_CHANGED",
@@ -40,6 +41,8 @@ local NO_VALUES = {
 local Container = {}
 local containers = setmetatable({}, { __mode = "k" })
 local addresses = setmetatable({}, { __mode = "k" })
+-- Whom each belongs to, for the time its calls from the engine take (`pfui_host::runner`).
+local owners = setmetatable({}, { __mode = "k" })
 local container_meta = {
   __index = Container,
   __newindex = function(self, key, value)
@@ -50,17 +53,10 @@ local container_meta = {
   __metatable = false,
 }
 
-local function report(err)
-  local handler = geterrorhandler and geterrorhandler()
-  if handler then handler(err) end
-end
-
 function Container:Invoke(...)
   local func = containers[self]
   if func == nil then error("Usage: callback:Invoke([args])", 0) end
-  if type(func) ~= "function" then return end
-  local ok, err = pcall(func, unpack(arg, 1, arg.n))
-  if not ok then report(err) end
+  if type(func) == "function" then runner.call(nil, func, ...) end
 end
 function Container:Cancel()
   if containers[self] == nil then error("Usage: callback:Cancel()", 0) end
@@ -77,6 +73,7 @@ local function new_container(func)
   setmetatable(c, container_meta)
   containers[c] = func
   addresses[c] = address
+  owners[c] = runner.owner()
   return c
 end
 
@@ -226,8 +223,7 @@ end
 local function invoke(entry, values)
   local func = containers[entry.c]
   if type(func) ~= "function" then return end
-  local ok, err = pcall(func, entry.frame, unpack(values, 1, values.n))
-  if not ok then report(err) end
+  runner.call(owners[entry.c], func, entry.frame, unpack(values, 1, values.n))
 end
 
 local function run_pass(r, unit, values)

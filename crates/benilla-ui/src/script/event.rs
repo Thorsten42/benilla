@@ -66,7 +66,7 @@ pub(super) fn fire_update_handler(lua: &Lua, id: u32, elapsed: f32) -> mlua::Res
     // pfUI's VM also hands its handlers `self, elapsed`, as [`fire`] does.
     #[cfg(feature = "pfui")]
     if super::pfui_host::installed(lua)? {
-        return super::pfui_host::invoke_update(lua, wrapper, &func, arg1);
+        return super::pfui_host::invoke_update(lua, id, wrapper, &func, arg1);
     }
     let globals = [("this", Value::Table(wrapper)), ("arg1", arg1)];
     super::origin::within(super::origin::Origin::Script, || {
@@ -185,7 +185,10 @@ fn fire(lua: &Lua, id: u32, script: &str, extra: Vec<Value>) -> mlua::Result<()>
     if super::pfui_host::installed(lua)? {
         let trailing = super::pfui_host::script_args::trailing(lua, id, script);
         let is_event = script == "OnEvent";
-        return super::pfui_host::invoke_handler(lua, wrapper, &func, is_event, extra, trailing);
+        let of = super::pfui_host::addon_times::Of::Frame(id);
+        return super::pfui_host::invoke_handler(
+            lua, of, wrapper, &func, is_event, extra, trailing,
+        );
     }
     invoke_with_globals(lua, wrapper, &func, extra)
 }
@@ -218,7 +221,8 @@ pub(crate) fn invoke_with_globals(
     // pfUI's VM also hands its handlers `self, ...` as arguments.
     #[cfg(feature = "pfui")]
     if super::pfui_host::installed(lua)? {
-        return super::pfui_host::invoke_handler(lua, wrapper, func, false, extra, None);
+        let of = super::pfui_host::addon_times::Of::Frame(super::object::decode_id(&wrapper)?);
+        return super::pfui_host::invoke_handler(lua, of, wrapper, func, false, extra, None);
     }
     let mut globals: Vec<(&str, Value)> = Vec::with_capacity(2 + extra.len());
     globals.push(("this", Value::Table(wrapper)));

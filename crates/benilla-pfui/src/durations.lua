@@ -510,10 +510,15 @@ local function valueFraction(bar)
   if f < 0 then return 0 elseif f > 1 then return 1 end
   return f
 end
--- A zero duration draws empty either way.
+-- Whether a bar's timer is zero long, nil with no timer.
+local function zeroTimer(state)
+  if state.timer then return totalOf(state.timer, 0) == 0 end
+end
+-- A zero duration draws empty either way, but full with the StandardNoRangeFill style, which the
+-- engine applies to the fill it is given.
 local function timerShare(state)
   local d = state.timer
-  if totalOf(d, 0) == 0 then return 0 end
+  if zeroTimer(state) then return 0 end
   if state.direction == Direction.RemainingTime then return remainingPct(d, 0, nowMs()) end
   return elapsedPct(d, 0, nowMs())
 end
@@ -540,13 +545,13 @@ local function setEase(bar, interpolation, from)
     local state = barState[bar] or {}
     barState[bar] = state
     state.easing, state.shown = true, from
-    engine.set_display(bar, from)
+    engine.set_display(bar, from, zeroTimer(state))
   else
     local state = barState[bar]
     if state then
       state.easing = false
       state.shown = target(bar, state)
-      engine.set_display(bar, state.shown)
+      engine.set_display(bar, state.shown, zeroTimer(state))
       eraseIfIdle(bar)
     end
   end
@@ -658,7 +663,7 @@ local function moveBars(now)
         end
       end
       state.shown = shown
-      engine.set_display(bar, shown)
+      engine.set_display(bar, shown, zeroTimer(state))
       eraseIfIdle(bar)
     end
   end

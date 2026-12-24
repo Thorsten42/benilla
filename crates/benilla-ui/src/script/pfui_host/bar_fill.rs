@@ -2,15 +2,15 @@
 //! the bar, from the start edge, from the far edge when reversed (`SetReverseFill`, or the Reverse
 //! style), or centred (the Center style, which also shows the middle of the image); the
 //! coordinates show the matching part of the image, turned a quarter with `SetRotatesTexture`. A
-//! tiled bar texture keeps its coordinates. StandardNoRangeFill draws a bar whose range is under
-//! 0.001 full.
+//! tiled bar texture keeps its coordinates. StandardNoRangeFill draws full a bar whose range is
+//! under 0.001 or whose timer is zero long.
 //!
 //! The rect is the layout cut ([`crate::script::types::RegionData::fill_cut`]) as fractions of the
 //! texture's resolved rect, so a region anchored to the bar texture rides the fill, and the
 //! extract draws the cut rect without 1.12's crop.
 //!
-//! Deviation: StandardNoRangeFill's full bar for a timer of zero length reads the range alone:
-//! the timer's fraction comes from `durations.lua`, which keeps no zero mark.
+//! Deviation: a StandardNoRangeFill bar whose minimum and maximum are both 0 is empty, where the
+//! DLL's code draws it full, because its documentation has it empty, as the later clients draw it.
 //!
 //! Follows ClassicAPI's `statusbar/Fill.cpp`.
 

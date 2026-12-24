@@ -3,7 +3,8 @@
 -- C_StringUtil text functions, the 5.1 operator helpers `__len` and `__mod`, `GetTickTime` and
 -- `GetCursorDelta`. Their argument
 -- errors are the DLL's generated readers' (`lua/Arg.cpp`): "bad argument #<n> to '?'
--- (<what> - <usage>)", raised with no position. The `#` they measure is the layer's own 5.1 `#`,
+-- (<what> - <usage>)", 199 characters at most, raised with no position; the curves read theirs
+-- through the same two, left in the private table. The `#` they measure is the layer's own 5.1 `#`,
 -- a border of the table (`table/Border.h`).
 -- Follows ClassicAPI's `table/Count.cpp`, `table/Create.cpp`, `table/Maxn.cpp`,
 -- `table/FindIndexedMismatch.cpp`, `text/StringUtil.cpp`, `luasyntax/Transpile.cpp`,
@@ -12,11 +13,10 @@ local bridge = ...
 local strfind, strsub, strlen, strbyte, strchar = string.find, string.sub, string.len, string.byte, string.char
 local floor = math.floor
 
-local function argError(slot, usage, what)
-  if what then
-    error("bad argument #" .. slot .. " to '?' (" .. what .. " - " .. usage .. ")", 0)
-  end
-  error("bad argument #" .. slot .. " to '?' (" .. usage .. ")", 0)
+local function argError(slot, usage, what, field)
+  if what then usage = what .. " - " .. usage end
+  if field then usage = "Current Field: [" .. field .. "], " .. usage end
+  error(strsub("bad argument #" .. slot .. " to '?' (" .. usage .. ")", 1, 199), 0)
 end
 local function isText(v) return type(v) == "string" or type(v) == "number" end
 -- `Arg::StringView`: a string, or a number as its text, NULs kept; missing or another type is
@@ -38,12 +38,19 @@ local function cString(v, slot, usage, optional)
   return s
 end
 local function finite(n) return n == n and n ~= math.huge and n ~= -math.huge end
--- `Arg::FiniteNumber`.
-local function finiteNumber(v, slot, usage)
-  if v == nil then argError(slot, usage) end
+-- `Arg::FiniteNumber`, and `Arg::FiniteFloat`, which holds single precision.
+local function finiteNumber(v, slot, usage, field)
+  if v == nil then argError(slot, usage, nil, field) end
   local n = tonumber(v)
-  if n == nil or not finite(n) then argError(slot, usage, "must be a finite number") end
+  if n == nil or not finite(n) then argError(slot, usage, "must be a finite number", field) end
   return n
+end
+local function finiteFloat(v, slot, usage, field)
+  local n = finiteNumber(v, slot, usage, field)
+  if n < -3.4028234663852886e38 or n > 3.4028234663852886e38 then
+    argError(slot, usage, "outside of expected range -3.402823e+38 to 3.402823e+38", field)
+  end
+  return bridge.single(n)
 end
 -- `Arg::UInt32`.
 local function uint32(v, slot, usage)
@@ -56,6 +63,7 @@ local function uint32(v, slot, usage)
 end
 -- `Arg::Bool`, optional: false when missing.
 local function flag(v) return v ~= nil and v ~= false end
+bridge.argError, bridge.finiteFloat = argError, finiteFloat
 
 ---------------------------------------------------------------------------------------------------
 -- table

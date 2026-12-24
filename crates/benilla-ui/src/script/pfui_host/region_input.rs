@@ -30,13 +30,13 @@ use std::collections::{HashMap, HashSet};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use super::pointer_order::{frame_key, region_key, Key, Target};
-use super::{motion_focus, mouse_input, mouse_press};
+use super::{addon_times, motion_focus, mouse_input, mouse_press};
 use crate::script::region::region_handle_of;
 use crate::script::Model;
 use crate::widget::{FrameHandle, RegionHandle, RegionKind};
 
-/// Registry key of the `run(region, script, ...)` and `has(region, script)` pair
-/// `region_scripts.lua` returns, as a table.
+/// Registry key of the `handlerOf(region, script)` that `region_scripts.lua` returns: the handler,
+/// or nil.
 pub const REGION_SCRIPTS: &str = "benilla.pfui.region_scripts";
 
 /// A region's input, blank for one that takes none.
@@ -95,9 +95,9 @@ pub(super) fn idle(lua: &Lua) -> bool {
         .is_none_or(|regions| regions.0.is_empty())
 }
 
-/// Region `rh`'s wrapper and the script pair, when both exist: a region Lua never touched has
-/// no wrapper and so no handler, and a VM without the extension has no pair. Mints nothing.
-fn scripted(lua: &Lua, rh: RegionHandle) -> mlua::Result<Option<(Table, Table)>> {
+/// Region `rh`'s wrapper and its handler for `script`, when it has one: a region Lua never touched
+/// has no wrapper and so none, and a VM without the extension keeps none. Mints nothing.
+fn scripted(lua: &Lua, rh: RegionHandle, script: &str) -> mlua::Result<Option<(Table, Function)>> {
     let Some(id) = lua
         .app_data_ref::<Model>()
         .expect("model")
@@ -107,43 +107,40 @@ fn scripted(lua: &Lua, rh: RegionHandle) -> mlua::Result<Option<(Table, Table)>>
     else {
         return Ok(None);
     };
-    let Some(pair) = lua.named_registry_value::<Option<Table>>(REGION_SCRIPTS)? else {
+    let Some(handler_of) = lua.named_registry_value::<Option<Function>>(REGION_SCRIPTS)? else {
         return Ok(None);
     };
     let wrappers: Table = lua.named_registry_value(crate::script::REG_WRAPPERS)?;
-    Ok(wrappers.get::<Option<Table>>(id)?.map(|this| (this, pair)))
+    let Some(this) = wrappers.get::<Option<Table>>(id)? else {
+        return Ok(None);
+    };
+    let handler = handler_of.call::<Option<Function>>((this.clone(), script))?;
+    Ok(handler.map(|handler| (this, handler)))
 }
 
-/// Run `script` on region `rh` with up to two arguments; whether it had a handler.
-fn run(lua: &Lua, rh: RegionHandle, script: &str, a1: Value, a2: Value) -> bool {
-    let call = || -> mlua::Result<bool> {
-        let Some((this, pair)) = scripted(lua, rh)? else {
-            return Ok(false);
-        };
-        let run: Function = pair.get("run")?;
-        run.call::<bool>((this, script, a1, a2))
-    };
-    match call() {
-        Ok(ran) => ran,
-        Err(e) => {
-            lua.app_data_mut::<Model>()
-                .expect("model")
-                .record_lua_error(&e);
-            false
+/// Run `script` on region `rh` with its values, as a frame's script runs
+/// ([`super::invoke_handler`]); whether it had a handler.
+fn run(lua: &Lua, rh: RegionHandle, script: &str, values: Vec<Value>) -> bool {
+    let (outcome, ran) = match scripted(lua, rh, script) {
+        Ok(None) => return false,
+        Ok(Some((this, handler))) => {
+            let of = addon_times::Of::Region(rh);
+            let run = super::invoke_handler(lua, of, this, &handler, false, values, None);
+            (run, true)
         }
+        Err(e) => (Err(e), false),
+    };
+    if let Err(e) = outcome {
+        lua.app_data_mut::<Model>()
+            .expect("model")
+            .record_lua_error(&e);
     }
+    ran
 }
 
 /// Whether region `rh` has a handler for `script`.
 fn has(lua: &Lua, rh: RegionHandle, script: &str) -> bool {
-    let ask = || -> mlua::Result<bool> {
-        let Some((this, pair)) = scripted(lua, rh)? else {
-            return Ok(false);
-        };
-        let has: Function = pair.get("has")?;
-        has.call::<bool>((this, script))
-    };
-    ask().unwrap_or(false)
+    scripted(lua, rh, script).is_ok_and(|found| found.is_some())
 }
 
 /// Apply `next` to region `rh`: one that loses clicks leaves the press, one that loses motion
@@ -197,7 +194,7 @@ pub(crate) fn auto_enable(lua: &Lua, rh: RegionHandle, scripts: &[(String, bool)
 
 /// Run region `rh`'s `OnLoad`, after its XML.
 pub(crate) fn run_on_load(lua: &Lua, rh: RegionHandle) {
-    run(lua, rh, "OnLoad", Value::Nil, Value::Nil);
+    run(lua, rh, "OnLoad", Vec::new());
 }
 
 // ---- Visibility --------------------------------------------------------------------------------
@@ -225,8 +222,8 @@ pub(crate) fn report(lua: &Lua) {
     }
 }
 
-/// Region `rh` started or stopped drawing: its `OnShow` / `OnHide`, and a hidden one leaves the
-/// press and the hover. Nothing runs while its owner loads.
+/// Region `rh` started or stopped drawing: its `OnShow` / `OnHide`, not while its owner loads; then
+/// a hidden one leaves the press and the hover (`OnLeave` with `motion` false).
 fn region_visibility(lua: &Lua, rh: RegionHandle, visible: bool) {
     let loading = {
         let model = lua.app_data_ref::<Model>().expect("model");
@@ -236,15 +233,15 @@ fn region_visibility(lua: &Lua, rh: RegionHandle, visible: bool) {
             .and_then(|r| model.arena.frame(r.owner))
             .is_some_and(|f| f.load_window)
     };
+    if !loading {
+        let script = if visible { "OnShow" } else { "OnHide" };
+        run(lua, rh, script, Vec::new());
+    }
     if !visible {
         mouse_press::forget(lua, Target::Region(rh));
         motion_focus::remove(lua, Target::Region(rh));
     } else if of(lua, rh).motion {
         mouse_input::repick(lua);
-    }
-    if !loading {
-        let script = if visible { "OnShow" } else { "OnHide" };
-        run(lua, rh, script, Value::Nil, Value::Nil);
     }
 }
 
@@ -321,7 +318,7 @@ pub(super) fn candidates(
 
 /// Region `rh` joins or leaves the hover: `OnEnter(self, motion)` or `OnLeave(self, motion)`.
 pub(super) fn motion(lua: &Lua, rh: RegionHandle, script: &str, motion: bool) {
-    run(lua, rh, script, Value::Boolean(motion), Value::Nil);
+    run(lua, rh, script, vec![Value::Boolean(motion)]);
 }
 
 /// A press of `button` on region `rh`, or with the cursor at `up` its release: `OnMouseDown(self,
@@ -332,10 +329,10 @@ pub(super) fn click(lua: &Lua, rh: RegionHandle, button: &str, up: Option<(f32, 
         .map(Value::String)
         .unwrap_or(Value::Nil);
     match up {
-        None => run(lua, rh, "OnMouseDown", name, Value::Nil),
+        None => run(lua, rh, "OnMouseDown", vec![name]),
         Some((x, y)) => {
             let inside = hit(&lua.app_data_ref::<Model>().expect("model"), rh, x, y);
-            run(lua, rh, "OnMouseUp", name, Value::Boolean(inside))
+            run(lua, rh, "OnMouseUp", vec![name, Value::Boolean(inside)])
         }
     };
 }
@@ -356,7 +353,7 @@ pub(crate) fn frame_order_key(lua: &Lua, h: FrameHandle) -> Option<Key> {
 /// Offer a notch to region `rh`: `OnMouseWheel(self, delta)` with the notch's sign.
 pub(crate) fn wheel(lua: &Lua, rh: RegionHandle, delta: f32) -> bool {
     let sign = if delta >= 0.0 { 1.0 } else { -1.0 };
-    run(lua, rh, "OnMouseWheel", Value::Number(sign), Value::Nil)
+    run(lua, rh, "OnMouseWheel", vec![Value::Number(sign)])
 }
 
 // ---- Lua ---------------------------------------------------------------------------------------

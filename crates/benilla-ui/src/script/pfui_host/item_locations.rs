@@ -11,6 +11,7 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
+use crate::script::pfui_host::guid_events::parse_guid;
 use crate::script::Model;
 
 /// Inventory slots `GetInventoryItem*` and a location's `equipmentSlotIndex` take: the doll and
@@ -47,17 +48,6 @@ struct Found {
 /// `IsLocationArg`: a table or a string.
 fn is_location(value: &Value) -> bool {
     matches!(value, Value::Table(_) | Value::String(_))
-}
-
-/// A strict GUID string (`Guid::Parse`): `0x` and 8 or 16 hex digits.
-pub(super) fn parse_guid(text: &str) -> Option<u64> {
-    let hex = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))?;
-    (matches!(hex.len(), 8 | 16) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| u64::from_str_radix(hex, 16).ok())
-        .flatten()
-        .filter(|guid| *guid != 0)
 }
 
 /// A table field read as the engine reads it: a number (or numeric string), truncated.

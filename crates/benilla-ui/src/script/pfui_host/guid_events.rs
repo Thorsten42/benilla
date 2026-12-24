@@ -176,7 +176,7 @@ pub fn guid_string(guid: u64) -> String {
 }
 
 /// `Guid::Parse`: `0x` and 8 or 16 hex digits; 0 is no GUID.
-pub(crate) fn parse_guid(text: &str) -> Option<u64> {
+pub fn parse_guid(text: &str) -> Option<u64> {
     let hex = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))?;

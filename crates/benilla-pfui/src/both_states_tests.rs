@@ -238,10 +238,10 @@ fn the_glue_state_gets_what_classicapi_registers_there() {
       assert(string.find(debugstack(co), "in function `yield'", 1, true))
       -- The running one's innermost level is `debugstack` itself, and 1 its caller.
       local own, caller
-      local function inside() own = debugstack(coroutine.running(), 0, 1, 0); caller = debugstack(coroutine.running(), 1, 1, 0) end
-      coroutine.wrap(function() inside() end)()
+      function Inside() own = debugstack(coroutine.running(), 0, 1, 0); caller = debugstack(coroutine.running(), 1, 1, 0) end
+      coroutine.wrap(function() Inside() end)()
       assert(string.find(own, "[C]: in function `debugstack'", 1, true), own)
-      assert(string.find(caller, "in function `inside'", 1, true), caller)
+      assert(string.find(caller, "in function `Inside'", 1, true), caller)
       assert(select(2, coroutine.resume(co, 5)) == 10 and coroutine.status(co) == "dead")
       assert(debugstack(co) == "")
     "##,

@@ -3,11 +3,27 @@
 //! event table lacks. The name resolves among the events `RegisterEvent` knows, ClassicAPI's own
 //! included, but only as written there: the lookup is case-sensitive.
 //!
+//! The DLL listens and runs each frame without a frame of its own; the ones the layer makes for it
+//! are on no list an addon can walk, so one that silences an event's listeners leaves them be.
+//!
 //! Follows ClassicAPI's `event/Registered.cpp`.
 
 use mlua::{Lua, MultiValue, Value};
 
 use crate::script::Model;
+
+/// The id the next frame gets, for [`hide_frames_since`].
+pub fn next_frame_id(lua: &Lua) -> u32 {
+    lua.app_data_ref::<Model>().map_or(0, |m| m.next_id)
+}
+
+/// Leaves the frames made from id `from` on, the layer's own, out of `EnumerateFrames`,
+/// `GetNumFrames` and `GetFramesRegisteredForEvent`.
+pub fn hide_frames_since(lua: &Lua, from: u32) {
+    if let Some(mut model) = lua.app_data_mut::<Model>() {
+        model.layer_frames = from..model.next_id;
+    }
+}
 
 /// The frames registered for `event`, by frame id, in walk order.
 fn registered(lua: &Lua, event: &str) -> Vec<u32> {
@@ -28,7 +44,10 @@ fn registered(lua: &Lua, event: &str) -> Vec<u32> {
     let mut ids = Vec::with_capacity(handles.len());
     for h in handles {
         if model.arena.frame(h).is_some() {
-            ids.push(model.frame_id(h));
+            let id = model.frame_id(h);
+            if !model.layer_frames.contains(&id) {
+                ids.push(id);
+            }
         }
     }
     ids

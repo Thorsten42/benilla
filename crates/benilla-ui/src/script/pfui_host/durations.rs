@@ -9,7 +9,8 @@ use crate::script::Model;
 use crate::widget::KindState;
 use mlua::{Lua, Table, Value};
 
-/// Registry key of the table `durations.lua` takes: `set_display(bar, fraction or nil)`,
+/// Registry key of the table `durations.lua` takes: `set_display(bar, fraction or nil, zero)`,
+/// with `zero` whether the timer the fraction comes from is zero long and nil with no timer,
 /// `end_timer(bar, min, max)` and `totem_span(slot)`.
 pub const DURATION_ENGINE: &str = "benilla.pfui.duration_engine";
 
@@ -17,7 +18,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let engine = lua.create_table()?;
     engine.set(
         "set_display",
-        lua.create_function(|lua, (bar, fraction): (Table, Value)| {
+        lua.create_function(|lua, (bar, fraction, zero): (Table, Value, Option<bool>)| {
             let fraction = match fraction {
                 Value::Number(n) => Some(n as f32),
                 Value::Integer(n) => Some(n as f32),
@@ -31,6 +32,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .map(|frame| &mut frame.kind_state)
             {
                 state.set_display(fraction);
+                state.set_timer(zero);
             }
             // The pass runs after the update walk wrote the bars' fills: write this one now, so
             // the frame being drawn shows it.

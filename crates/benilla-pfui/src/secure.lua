@@ -1,74 +1,22 @@
--- ClassicAPI's secure-call and hook functions, which it registers in both Lua states:
--- `securecall`, `securecallfunction`, `securecallmethod`, `secureexecuterange`, `hooksecurefunc`
--- and `setsecurehookforbidden`. The chunk returns the hook wrapper, which `HookScript` shares, and
--- the call that adds the layer's own forbidden names once its install is done. `forwards` notes
--- what a wrapper calls, for the script arguments (`pfui_host::script_args`).
--- Follows ClassicAPI's `baselib/SecureCall.cpp` and `HookSecureFunc.cpp`.
-local forwards = ...
-local error, type, xpcall, unpack, rawget, select = error, type, xpcall, unpack, rawget, select
+-- ClassicAPI's hook functions, which it registers in both Lua states: `hooksecurefunc` and
+-- `setsecurehookforbidden`. The chunk returns the hook wrapper, which `HookScript` shares, and the
+-- call that adds the layer's own forbidden names once its install is done. `forwards` notes what a
+-- wrapper calls, for the script arguments (`pfui_host::script_args`); `call` is the protected call
+-- of `pfui_host::runner`.
+-- Follows ClassicAPI's `HookSecureFunc.cpp`.
+local forwards, call = ...
+local error, type, unpack, rawget, select = error, type, unpack, rawget, select
 local function isString(v) return type(v) == 'string' or type(v) == 'number' end
-
-local function pack(...) return arg end
-
--- An error goes to the error handler and the call returns nothing (`baselib/SecureCall.cpp`'s
--- `CallProtected`: a `pcall` with the client's handler). Nothing is checked first: calling a
--- value that is no function is an error like any other, reported the same way.
-local function report(message)
-  local handler = geterrorhandler()
-  if handler then handler(message) end
-  return message
-end
-
-local function protected(func, args)
-  local results = pack(xpcall(function() return func(unpack(args, 1, args.n)) end, report))
-  if results[1] then return unpack(results, 2, results.n) end
-end
-
--- A string names a global, read through the globals table's metamethods.
-function securecall(func, ...)
-  if type(func) == "string" then func = getfenv(0)[func] end
-  return protected(func, arg)
-end
-
-function securecallfunction(func, ...)
-  return protected(func, arg)
-end
-
--- `object[method](object, ...)`, the method read raw; a non-table object calls nil.
-function securecallmethod(object, method, ...)
-  local func = type(object) == "table" and rawget(object, method) or nil
-  local args = { n = arg.n + 1, object }
-  for i = 1, arg.n do args[i + 1] = arg[i] end
-  return protected(func, args)
-end
-
--- `func(key, value, ...)` for each entry; a non-table does nothing, and each error is reported
--- on its own.
-function secureexecuterange(tbl, func, ...)
-  if type(tbl) ~= "table" then return end
-  for key, value in pairs(tbl) do
-    local args = {key, value, n = arg.n + 2}
-    for i = 1, arg.n do args[i + 2] = arg[i] end
-    protected(func, args)
-  end
-end
-
--- The hook runs under the script error handler: a broken hook is reported, not raised.
-local function runHook(hook, ...)
-  local n, args = select('#', ...), { ... }
-  local handler = geterrorhandler and geterrorhandler()
-  if type(handler) ~= 'function' then handler = function() end end
-  xpcall(function() hook(unpack(args, 1, n)) end, handler)
-end
 
 local function capture(...) return { n = select('#', ...), ... } end
 
 -- The wrapper over (original, hook): the original first, its error the caller's, then the hook
--- with the same arguments; the original's results are returned.
+-- with the same arguments under the script error handler, so a broken hook is reported and not
+-- raised; the original's results are returned.
 local function wrap(original, hook)
   local function wrapper(...)
     local results = capture(original(...))
-    runHook(hook, ...)
+    call(nil, hook, ...)
     return unpack(results, 1, results.n)
   end
   forwards[wrapper] = { original, hook }
@@ -98,10 +46,12 @@ for _, library in ipairs({ 'string', 'table', 'math', 'bit' }) do
   if type(t) == 'table' then for _, value in pairs(t) do forbid(value) end end
 end
 
--- The names ClassicAPI's modules register as forbidden, read once the layer is installed.
+-- The names ClassicAPI's modules register as forbidden, with the libraries' functions the layer
+-- makes itself, read once the layer is installed.
 local function forbidLayer()
   for _, name in ipairs({ 'hooksecurefunc', 'setsecurehookforbidden', 'newproxy', 'Mixin',
     'CreateFromMixins', 'unpack', 'difftime', 'xpcall', 'collectgarbage', 'debuglocals',
+    'seterrorhandler', 'geterrorhandler', 'gsub',
     'strlenutf8', 'strcmputf8i', 'strsplittable', 'scrub', 'securecall', 'securecallfunction',
     'securecallmethod', 'secureexecuterange', 'mapvalues', 'debugstack', 'select',
     'RegisterEventCallback', 'UnregisterEventCallback', 'RegisterUnitEventCallback',
@@ -109,7 +59,7 @@ local function forbidLayer()
     forbid(rawget(G, name))
   end
   for library, names in pairs({
-    string = { 'match', 'gmatch', 'reverse', 'byte', 'split', 'join', 'concat' },
+    string = { 'match', 'gmatch', 'gsub', 'reverse', 'byte', 'split', 'join', 'concat' },
     math = { 'fmod', 'modf', 'cosh', 'sinh', 'tanh' },
     coroutine = { 'create', 'resume', 'running', 'status', 'wrap', 'yield' },
     table = { 'maxn', 'wipe', 'removemulti', 'insert' },

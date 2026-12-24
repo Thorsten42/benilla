@@ -8,7 +8,7 @@
 -- and the next `type*` set wires it again. A click resolves one verb from the modified
 -- attributes and owns the click when the verb acts; otherwise the chained handler runs.
 -- Follows ClassicAPI's `frame/Attributes.cpp`.
-local native, run, actions = ...
+local native, run, actions, call = ...
 local error = error
 local attributes = setmetatable({}, { __mode = 'k' })
 -- Our click closures, so a re-wire never wraps its own.
@@ -221,7 +221,7 @@ function methods.hoveredUnit()
   if not (frame and attributes[frame]) then return nil end
   local resolve = SecureButton_GetModifiedUnit
   if type(resolve) ~= 'function' then return nil end
-  local ok, unit = xpcall(function() return resolve(frame) end, geterrorhandler())
+  local ok, unit = call(nil, resolve, frame)
   if ok and type(unit) == 'string' and unit ~= '' then return unit end
 end
 return methods

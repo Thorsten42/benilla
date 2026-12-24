@@ -3,9 +3,9 @@
 -- OnLeave, OnMouseDown, OnMouseUp and OnMouseWheel; any other name raises `%s doesn't have a "%s"
 -- script`, as a frame's do. SetScript takes a function or nil and turns no input on. A region has
 -- only the extrinsic binding, so a GetScript or HookScript naming another answers nil or false.
--- The engine runs them through the returned `run(region, script, ...)`: the pointer's enter,
--- leave, press, release and wheel, the show walk's OnShow and OnHide, and the XML loader's
--- OnLoad. An error goes to the error handler.
+-- The engine reads a handler through the returned `handlerOf(region, script)` and runs it as a
+-- frame's script (`pfui_host::region_input`): the pointer's enter, leave, press, release and
+-- wheel, the show walk's OnShow and OnHide, and the XML loader's OnLoad.
 -- Follows ClassicAPI's `frame/RegionScripts.cpp`.
 local tables, wrap, follow = ...
 local error, type, tostring, tonumber, ipairs = error, type, tostring, tonumber, ipairs
@@ -85,19 +85,7 @@ for _, methods in ipairs({ tables.texture, tables.fontstring }) do
   end
 end
 
-local function has(region, script)
+return function(region, script)
   local own = handlers[region]
-  return own ~= nil and type(own[script]) == 'function'
+  return own and own[script]
 end
-
-local function run(region, script, a1, a2)
-  local own = handlers[region]
-  local handler = own and own[script]
-  if type(handler) ~= 'function' then return false end
-  local onError = geterrorhandler and geterrorhandler()
-  if type(onError) ~= 'function' then onError = function() end end
-  xpcall(function() handler(region, a1, a2) end, onError)
-  return true
-end
-
-return run, has

@@ -15,6 +15,7 @@ mod color_watch;
 pub mod combat_file;
 pub mod combat_log;
 pub mod creature;
+mod curve_eval;
 mod cvar_bits;
 pub mod damage_meter;
 mod defaults;
@@ -75,6 +76,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     if lua.named_registry_value::<Option<bool>>(INSTALLED)? == Some(true) {
         return Ok(());
     }
+    let first_frame = benilla_ui::script::pfui_host::registered::next_frame_id(lua);
     for name in [
         "C_Timer",
         "C_EncodingUtil",
@@ -427,18 +429,15 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("helpers.lua"))
         .set_name("@benilla-pfui/helpers.lua")
         .exec()?;
+    // The addon profiler first: what the layer's Lua makes from here on asks it for an owner.
+    benilla_ui::script::pfui_host::addon_times::install(lua)?;
+    let runner = benilla_ui::script::pfui_host::runner::functions(lua)?;
     // The function containers' view for the timer queue, filled by callbacks.lua below.
     let containers = lua.create_table()?;
     let (timer_pass, timer_queue) = lua
         .load(include_str!("timers.lua"))
         .set_name("@benilla-pfui/timers.lua")
-        .call::<(mlua::Function, mlua::Function)>((
-            lua.create_function(|lua, message: String| {
-                benilla_ui::script::pfui_host::report_error(lua, message);
-                Ok(())
-            })?,
-            containers.clone(),
-        ))?;
+        .call::<(mlua::Function, mlua::Function)>((runner.clone(), containers.clone()))?;
     lua.set_named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS, timer_pass)?;
     baselib::install_secure(lua)?;
     widgets::install(lua)?;
@@ -1047,6 +1046,11 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         )?;
     }
     tables.set("containers", containers)?;
+    tables.set("runner", runner.clone())?;
+    let hook_wrap: mlua::Function = lua
+        .named_registry_value::<mlua::Table>(baselib::SECURE)?
+        .get("wrap")?;
+    tables.set("hookWrap", hook_wrap.clone())?;
     let callbacks: mlua::Function = lua
         .load(include_str!("callbacks.lua"))
         .set_name("@benilla-pfui/callbacks.lua")
@@ -1080,21 +1084,17 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::pfui_host::shape::SHAPE_ENGINE,
             )?,
         ))?;
-    let (run, has) = lua
+    let handler_of = lua
         .load(include_str!("region_scripts.lua"))
         .set_name("@benilla-pfui/region_scripts.lua")
-        .call::<(mlua::Function, mlua::Function)>((
+        .call::<mlua::Function>((
             tables.clone(),
-            lua.named_registry_value::<mlua::Table>(baselib::SECURE)?
-                .get::<mlua::Function>("wrap")?,
+            hook_wrap,
             benilla_ui::script::pfui_host::region_input::follow(lua)?,
         ))?;
-    let pair = lua.create_table()?;
-    pair.set("run", run)?;
-    pair.set("has", has)?;
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::region_input::REGION_SCRIPTS,
-        pair,
+        handler_of,
     )?;
     // Duration objects, text bindings and timer bars: the bars' pass runs after C_Timer's, the
     // bindings' at the frame's head.
@@ -1125,9 +1125,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     let tooltip_pass: mlua::Function = lua
         .load(include_str!("soft_target_tooltip.lua"))
         .set_name("@benilla-pfui/soft_target_tooltip.lua")
-        .call(benilla_ui::script::pfui_host::soft_targets::tooltip_bridge(
-            lua,
-        )?)?;
+        .call((
+            benilla_ui::script::pfui_host::soft_targets::tooltip_bridge(lua)?,
+            runner,
+        ))?;
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::TIMER_PASS,
         lua.create_function(move |lua, ()| {
@@ -1379,6 +1380,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         }
     }
     lua.set_named_registry_value(benilla_ui::script::pfui_host::RESERVED_EVENTS, reserved)?;
+    benilla_ui::script::pfui_host::registered::hide_frames_since(lua, first_frame);
     lua.set_named_registry_value(INSTALLED, true)
 }
 
@@ -1584,6 +1586,8 @@ mod classicapi_tests;
 #[cfg(test)]
 mod both_states_tests;
 #[cfg(test)]
+mod curve_tests;
+#[cfg(test)]
 mod defaults_tests;
 #[cfg(test)]
 mod durations_tests;
@@ -1649,6 +1653,8 @@ mod modified_click_tests;
 mod pointer_tests;
 #[cfg(test)]
 mod region_input_tests;
+#[cfg(test)]
+mod runner_tests;
 #[cfg(test)]
 mod script_argument_tests;
 #[cfg(test)]

@@ -113,6 +113,9 @@ pub(crate) struct Model {
     /// The rows inside their own load call, innermost last (ClassicAPI's `AddOns::LoadState`).
     #[cfg(feature = "pfui")]
     pub(crate) addons_loading: Vec<usize>,
+    /// Whose each frame is, for the time its scripts take ([`super::pfui_host::addon_times`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) addon_times: Option<std::rc::Rc<super::pfui_host::addon_times::Times>>,
     /// The addons with a load error, by registered name, in the order marked, and the script
     /// errors counted when the loading stack last changed ([`super::pfui_host::addon_load`]).
     #[cfg(feature = "pfui")]
@@ -764,6 +767,10 @@ pub(crate) struct Model {
     /// stopped drawing ([`super::pfui_host::region_input::report`]).
     #[cfg(feature = "pfui")]
     pub(crate) region_watch: super::pfui_host::region_input::Watch,
+    /// The ids of the ClassicAPI layer's own frames, which the frame lists leave out
+    /// ([`super::pfui_host::registered::hide_frames_since`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) layer_frames: std::ops::Range<u32>,
     /// The cursor's one grid latch, `[0xb4da24]`: set by a setter that showed a bar's drop grid,
     /// cleared by `ClearCursor`'s tail, which hides the pet bar's for a held pet action and the
     /// action bar's otherwise (`0x49529b`).
@@ -1471,6 +1478,8 @@ impl Model {
             #[cfg(feature = "pfui")]
             addons_loading: Vec::new(),
             #[cfg(feature = "pfui")]
+            addon_times: None,
+            #[cfg(feature = "pfui")]
             addon_load_errors: Vec::new(),
             #[cfg(feature = "pfui")]
             addon_load_raised: 0,
@@ -1730,6 +1739,8 @@ impl Model {
             pfui_cursor: None,
             #[cfg(feature = "pfui")]
             region_watch: Default::default(),
+            #[cfg(feature = "pfui")]
+            layer_frames: 0..0,
             cursor_grid: false,
             world_pick: cursor::WorldPick::default(),
             item_pick_armed: false,
@@ -1951,6 +1962,10 @@ impl Model {
         self.next_id += 1;
         self.frame_to_id.insert(h, id);
         self.id_to_frame.insert(id, h);
+        #[cfg(feature = "pfui")]
+        if let Some(times) = &self.addon_times {
+            times.stamp(id);
+        }
         // Every creation path mints here, so a new frame always joins the graph. A region already
         // a node on it gains its owner edge and the owner's id in its hash, so it re-derives too.
         self.name_layout_node(id);

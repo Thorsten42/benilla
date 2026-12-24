@@ -317,15 +317,6 @@ function ProxyUtil.CreateProxyMixin(proxyCollection, privateMixin, funcs)
   return mixin
 end
 
--- Player-login readiness belongs to this VM; it is reset when the UI is rebuilt.
-local loggedIn = false
-local loginFrame = CreateFrame("Frame")
-loginFrame:RegisterEvent("PLAYER_LOGIN")
-loginFrame:SetScript("OnEvent", function()
-  loggedIn = true
-  loginFrame:UnregisterEvent("PLAYER_LOGIN")
-end)
-function IsLoggedIn() return loggedIn end
 EventUtil = {}
 local function continueWhen(eventName, ready, callback, matches)
   if ready then callback(); return end
@@ -340,7 +331,7 @@ local function continueWhen(eventName, ready, callback, matches)
   end)
 end
 function EventUtil.ContinueOnPlayerLogin(callback)
-  continueWhen("PLAYER_LOGIN", loggedIn, callback)
+  continueWhen("PLAYER_LOGIN", IsLoggedIn(), callback)
 end
 function EventUtil.ContinueOnAddOnLoaded(name, callback)
   continueWhen("ADDON_LOADED", IsAddOnLoaded(name), callback,

@@ -108,15 +108,11 @@ pub fn take_requests(lua: &Lua) -> Vec<LootRequest> {
         .unwrap_or_default()
 }
 
-fn parse_guid(value: &Value) -> Option<u64> {
-    let Value::String(text) = value else {
-        return None;
-    };
-    let text = text.to_string_lossy();
-    let hex = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))?;
-    u64::from_str_radix(hex, 16).ok().filter(|g| *g != 0)
+/// A corpse's GUID argument: anything but a string raises `usage`, and one that is no GUID `usage`
+/// with what is wrong.
+fn corpse_guid(value: &Value, usage: &'static str, wrong: &str) -> mlua::Result<u64> {
+    super::guid_events::parse_guid(&super::units::token_arg(value, usage)?)
+        .ok_or_else(|| mlua::Error::runtime(format!("{usage} \u{2014} {wrong}")))
 }
 
 fn mounted(lua: &Lua) -> bool {
@@ -184,9 +180,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "LootUnit",
         lua.create_function(|lua, guid: Value| {
-            let Some(guid) = parse_guid(&guid) else {
-                return Err(mlua::Error::runtime("Usage: C_Loot.LootUnit(guid)"));
-            };
+            let guid = corpse_guid(&guid, "Usage: C_Loot.LootUnit(guid)", "unparseable GUID")?;
             if !mounted(lua) {
                 push(lua, LootRequest::Unit { guid });
             }
@@ -196,15 +190,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "LootUnitItem",
         lua.create_function(|lua, (guid, item): (Value, Value)| {
-            let (Some(guid), Some(item_id)) = (
-                parse_guid(&guid),
-                lua.coerce_integer(item)?
-                    .and_then(|i| u32::try_from(i).ok()),
-            ) else {
-                return Err(mlua::Error::runtime(
-                    "Usage: C_Loot.LootUnitItem(guid, itemID)",
-                ));
+            let usage = "Usage: C_Loot.LootUnitItem(guid, itemID)";
+            let item_id = crate::script::binding_abi::is_number(lua, item).map(|n| n as i64 as u32);
+            let (Value::String(_) | Value::Integer(_) | Value::Number(_), Some(item_id)) =
+                (&guid, item_id)
+            else {
+                return Err(mlua::Error::runtime(usage));
             };
+            let guid = corpse_guid(&guid, usage, "invalid guid")?;
             // One request at a time: one asked earlier this frame still waits for the host, or
             // the host still waits for its window.
             let queued = lua.app_data_ref::<AreaLoot>().is_some_and(|s| {

@@ -1118,7 +1118,7 @@ fn unit_power(
 }
 
 /// A unit-token argument as `lua_isstring` takes it (a number reads as its text), else `usage`.
-fn token_arg(value: &Value, usage: &'static str) -> mlua::Result<String> {
+pub(super) fn token_arg(value: &Value, usage: &'static str) -> mlua::Result<String> {
     match value {
         Value::String(text) => Ok(text.to_string_lossy()),
         Value::Integer(n) => Ok(n.to_string()),
@@ -1266,36 +1266,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // names bosses, one ID or a table of them read from [1] to the first nil; a bad entry raises
     // the field error before any is applied. The list lives as long as the VM.
     let encounter = lua.create_table()?;
-    fn creature_ids(lua: &Lua, value: Value) -> mlua::Result<Vec<u32>> {
-        let one = |v: Value, field: Option<usize>| -> mlua::Result<u32> {
-            lua.coerce_integer(v)?
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| *n > 0)
-                .ok_or_else(|| {
-                    mlua::Error::runtime(match field {
-                        Some(i) => format!("bad argument #1 (Current Field: [{i}])"),
-                        None => "bad argument #1 (creatureID expected)".into(),
-                    })
-                })
+    fn creature_ids(lua: &Lua, value: Value, name: &str) -> mlua::Result<Vec<u32>> {
+        use super::client_errors::uint32_arg;
+        let usage = format!("C_InstanceEncounter.{name}(creatureID or creatureIDs)");
+        let list = match value {
+            Value::Table(list) => list,
+            v => return Ok(vec![uint32_arg(lua, v, 1, None, &usage)?]),
         };
-        match value {
-            Value::Table(list) => {
-                let mut ids = Vec::new();
-                for i in 1.. {
-                    match list.raw_get::<Value>(i)? {
-                        Value::Nil => break,
-                        v => ids.push(one(v, Some(i))?),
-                    }
-                }
-                Ok(ids)
+        let mut ids = Vec::new();
+        for i in 1.. {
+            match list.raw_get::<Value>(i)? {
+                Value::Nil => break,
+                // An entry is read from the stack slot after the list.
+                v => ids.push(uint32_arg(lua, v, 2, Some(&i.to_string()), &usage)?),
             }
-            v => Ok(vec![one(v, None)?]),
         }
+        Ok(ids)
     }
     encounter.set(
         "AddBossCreatureID",
         lua.create_function(|lua, value: Value| {
-            let ids = creature_ids(lua, value)?;
+            let ids = creature_ids(lua, value, "AddBossCreatureID")?;
             let mut metadata = lua.app_data_mut::<Metadata>().expect("unit metadata");
             for id in ids {
                 if !metadata.boss_creatures.contains(&id) {
@@ -1308,7 +1299,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     encounter.set(
         "RemoveBossCreatureID",
         lua.create_function(|lua, value: Value| {
-            let ids = creature_ids(lua, value)?;
+            let ids = creature_ids(lua, value, "RemoveBossCreatureID")?;
             lua.app_data_mut::<Metadata>()
                 .expect("unit metadata")
                 .boss_creatures
@@ -1425,15 +1416,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitTokenFromGUID",
         lua.create_function(|lua, text: Value| {
             let text = token_arg(&text, "Usage: UnitTokenFromGUID(\"unitGUID\")")?;
-            let guid = text
-                .strip_prefix("0x")
-                .or_else(|| text.strip_prefix("0X"))
-                .filter(|hex| {
-                    matches!(hex.len(), 8 | 16) && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-                .filter(|guid| *guid != 0);
-            let token = guid.and_then(|guid| token_from_guid(lua, guid));
+            let token =
+                super::guid_events::parse_guid(&text).and_then(|guid| token_from_guid(lua, guid));
             Ok(match token {
                 Some(token) => {
                     mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(token)?)])

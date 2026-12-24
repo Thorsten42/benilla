@@ -186,11 +186,12 @@ fn install_coroutines(lua: &Lua) -> mlua::Result<()> {
 
 /// The functions ClassicAPI registers in both states (`both_states.lua`, `curves.lua`,
 /// `formatters.lua`), over one private table: the host's answers (`border`, `ruleText`,
-/// `pendingError`, `loose_texture`, `tick_elapsed`, `defaultAbbreviations`) and what the chunks
-/// leave for the rest of the layer (`cursor_pass`, `isFormatter`, `format`, `isCurve`,
-/// `evaluateCurve`). The abbreviated formatter's defaults are `numbers.lua`'s: the global the game
-/// state has, or in a state without it the chunk run in a table of its own, so the glue state gains
-/// no `localization/Numbers.cpp` name.
+/// `pendingError`, `loose_texture`, `tick_elapsed`, `defaultAbbreviations`, the arithmetic of
+/// [`super::curve_eval`]) and what the chunks leave for the rest of the layer (`argError`,
+/// `finiteFloat`, `cursor_pass`, `isFormatter`, `format`, `isCurve`, `evaluateCurve`). The
+/// abbreviated formatter's defaults are `numbers.lua`'s: the global the game state has, or in a
+/// state without it the chunk run in a table of its own, so the glue state gains no
+/// `localization/Numbers.cpp` name.
 pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
     install_coroutines(lua)?;
     let shared = lua.create_table()?;
@@ -199,6 +200,7 @@ pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
         "ruleText",
         lua.create_native("format", super::rule_format::rule_text)?,
     )?;
+    super::curve_eval::install(lua, &shared)?;
     shared.set(
         "pendingError",
         benilla_ui::script::pfui_host::client_errors::pending(lua)?,
@@ -265,10 +267,13 @@ pub(super) const SECURE: &str = "benilla.pfui.secure";
 /// ClassicAPI's secure calls and hooks (`secure.lua`), before anything of the layer replaces a
 /// base function: the functions `hooksecurefunc` refuses are read as the chunk runs.
 pub(super) fn install_secure(lua: &Lua) -> mlua::Result<()> {
+    use benilla_ui::script::pfui_host::{runner, script_args};
+    runner::install_secure_calls(lua)?;
+    let call: mlua::Function = runner::functions(lua)?.get("call")?;
     let secure: mlua::Table = lua
         .load(include_str!("secure.lua"))
         .set_name("@benilla-pfui/secure.lua")
-        .call(benilla_ui::script::pfui_host::script_args::forwards(lua)?)?;
+        .call((script_args::forwards(lua)?, call))?;
     lua.set_named_registry_value(SECURE, secure)
 }
 

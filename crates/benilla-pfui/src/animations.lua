@@ -132,6 +132,7 @@ local function newObject(c, parent, name, fields)
   classOf[object] = c
   fields.parent = parent
   fields.scripts = {}
+  fields.runOwner = tables.runner.owner()
   if name and name ~= '' then
     fields.name = createName(name, parent)
     G[fields.name] = object
@@ -155,34 +156,19 @@ local function scriptSlot(object, name)
   end
 end
 
--- Runs a script with the values the engine passes: `this` and `arg1`..`argN` set, the object and
--- the values as arguments, an error to the error handler; the globals are put back after.
-local run
-do
-local ARG_NAMES = { 'arg1', 'arg2', 'arg3' }
-function run(object, script, nargs, v1, v2, v3)
-  local handler = S[object].scripts[script]
+-- Runs a script with the `nargs` values the engine passes, as a frame's (`pfui_host::runner`).
+local runner = tables.runner
+local function run(object, script, nargs, v1, v2, v3)
+  local s = S[object]
+  local handler = s.scripts[script]
   if not handler then return end
-  local values = { v1, v2, v3 }
-  local oldThis = rawget(G, 'this')
-  local old = {}
-  rawset(G, 'this', object)
-  for i = 1, nargs do
-    old[i] = rawget(G, ARG_NAMES[i])
-    rawset(G, ARG_NAMES[i], values[i])
-  end
-  local onError = geterrorhandler and geterrorhandler()
-  if type(onError) ~= 'function' then onError = function() end end
   if nargs == 0 then
-    xpcall(function() handler(object) end, onError)
+    runner.script(s.runOwner, object, handler)
   elseif nargs == 1 then
-    xpcall(function() handler(object, v1) end, onError)
+    runner.script(s.runOwner, object, handler, v1)
   else
-    xpcall(function() handler(object, v1, v2, v3) end, onError)
+    runner.script(s.runOwner, object, handler, v1, v2, v3)
   end
-  rawset(G, 'this', oldThis)
-  for i = 1, nargs do rawset(G, ARG_NAMES[i], old[i]) end
-end
 end
 local function hasScript(object, script) return S[object].scripts[script] ~= nil end
 
@@ -270,7 +256,6 @@ local function binding(v)
   n = truncate(n)
   return n - floor(n / 256) * 256
 end
-local function capture(...) return { n = select('#', ...), ... } end
 function B:GetScript(script, bindingType)
   if not isString(script) then error('Usage: ' .. displayName(self) .. ':GetScript("type")', 0) end
   local slot = scriptSlot(self, tostring(script))
@@ -307,14 +292,7 @@ function B:HookScript(script, hook, bindingType)
   if type(old) ~= 'function' then
     S[self].scripts[slot] = hook
   else
-    S[self].scripts[slot] = function(...)
-      local n, args = select('#', ...), { ... }
-      local results = capture(old(...))
-      local onError = geterrorhandler and geterrorhandler()
-      if type(onError) ~= 'function' then onError = function() end end
-      xpcall(function() hook(unpack(args, 1, n)) end, onError)
-      return unpack(results, 1, results.n)
-    end
+    S[self].scripts[slot] = tables.hookWrap(old, hook)
   end
   return true
 end

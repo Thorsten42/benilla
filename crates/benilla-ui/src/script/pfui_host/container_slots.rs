@@ -230,7 +230,7 @@ pub(super) fn install(lua: &Lua, container: &Table) -> mlua::Result<()> {
             let bag = number_arg(
                 lua,
                 bag,
-                "Usage: C_Container.GetContainerNumFreeSlots(bagIndex)",
+                "Usage: C_Container.GetContainerNumFreeSlots(bagID)",
             )?;
             let bag = i64::from(bag);
             Ok(match view(lua, bag) {
@@ -246,11 +246,7 @@ pub(super) fn install(lua: &Lua, container: &Table) -> mlua::Result<()> {
     container.set(
         "GetContainerFreeSlots",
         lua.create_function(|lua, bag: Value| {
-            let bag = number_arg(
-                lua,
-                bag,
-                "Usage: C_Container.GetContainerFreeSlots(bagIndex)",
-            )?;
+            let bag = number_arg(lua, bag, "Usage: C_Container.GetContainerFreeSlots(bagID)")?;
             let bag = i64::from(bag);
             Ok(match view(lua, bag) {
                 Some(view) => MultiValue::from_vec(vec![Value::Table(
@@ -307,7 +303,7 @@ pub(super) fn install(lua: &Lua, container: &Table) -> mlua::Result<()> {
                 lua,
                 bag,
                 slot,
-                "Usage: C_Container.AutoStoreItem(srcBag, srcSlot[, dstBag])",
+                "Usage: C_Container.AutoStoreItem(srcBag, srcSlot [, dstBag])",
             )?;
             let dst = crate::script::binding_abi::is_number(lua, dst)
                 .map_or(0, |n| i64::from(crate::script::binding_abi::ftol(n)));

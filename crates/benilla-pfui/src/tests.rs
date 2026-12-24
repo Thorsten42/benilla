@@ -1577,7 +1577,9 @@ fn boss_tokens_and_the_boss_creature_list() {
         assert(UnitExists('boss6') == nil and UnitExists('boss') == nil)
         C_InstanceEncounter.AddBossCreatureID(11502)
         C_InstanceEncounter.AddBossCreatureID({12118, 11502, 11982})
-        assert(not pcall(C_InstanceEncounter.AddBossCreatureID, {12057, 'x'}))
+        local ok, refused = pcall(C_InstanceEncounter.AddBossCreatureID, {12057, 'x'})
+        assert(refused == "bad argument #2 to '?' (Current Field: [2], outside of expected range 0 to "
+          .. "4294967295 - Usage: C_InstanceEncounter.AddBossCreatureID(creatureID or creatureIDs))", refused)
         C_InstanceEncounter.RemoveBossCreatureID(12118)
         local ids = C_InstanceEncounter.GetBossCreatureIDs()
         assert(#ids == 2 and ids[1] == 11502 and ids[2] == 11982)
@@ -6568,10 +6570,12 @@ fn post_hooks_chain_without_losing_arguments_or_return_values() {
         assert(not ok); return message
       end
       -- The libraries, the compat names and the layer's forbidden names are refused.
-      for _, name in ipairs({ 'next', 'strfind', 'tinsert', 'sin', 'unpack', 'select', 'Mixin', 'hooksecurefunc' }) do
+      for _, name in ipairs({ 'next', 'strfind', 'tinsert', 'sin', 'unpack', 'select', 'Mixin', 'hooksecurefunc',
+        'gsub', 'seterrorhandler', 'geterrorhandler' }) do
         assert(raised(name, function() end) == 'hooksecurefunc(): ' .. name .. ' is forbidden for hooking', name)
       end
       assert(raised(string, 'match', function() end) == 'hooksecurefunc(): match is forbidden for hooking')
+      assert(raised(string, 'gsub', function() end) == 'hooksecurefunc(): gsub is forbidden for hooking')
       hooksecurefunc('debugprofilestart', function() end)
       assert(raised('missing', function() end) == 'hooksecurefunc(): missing is not a function')
       assert(raised('example', 'notafunction') == 'Usage: hooksecurefunc([table,] "function", hookfunc)')
@@ -6786,6 +6790,7 @@ fn continuations_are_once_and_login_callbacks_work_before_and_after_login() {
     script.fire_event("ADDON_LOADED", vec![ScriptValue::Str("Other".into())]);
     script.fire_event("ADDON_LOADED", vec![ScriptValue::Str("example".into())]);
     script.fire_event("ADDON_LOADED", vec![ScriptValue::Str("Example".into())]);
+    benilla_ui::script::pfui_host::player_status::login_firing(script.lua());
     script.fire_event("PLAYER_LOGIN", vec![]);
     script.fire_event("PLAYER_LOGIN", vec![]);
     script.run("EventUtil.ContinueOnPlayerLogin(function() loginCalls = loginCalls + 1 end); assert(loginCalls == 2 and addonCalls == 1)").unwrap();

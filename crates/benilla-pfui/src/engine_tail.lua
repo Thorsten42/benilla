@@ -223,16 +223,6 @@ function C_AddOns.SetAddonVersionCheck(...)
   pcall(SetCVar, "checkAddonVersion", arg[1] and "1" or "0")
 end
 
--- ClassicAPI's `C_AddOnProfiler` (profile/AddOnProfilerApi.cpp).
--- Deviation: this engine does not time addons, so the profiler reads as off and every metric 0.
-C_AddOnProfiler = C_AddOnProfiler or {}
-function C_AddOnProfiler.IsEnabled() return false end
-function C_AddOnProfiler.GetTicksPerSecond() return 1000 end
-function C_AddOnProfiler.GetAddOnMetric() return 0 end
-function C_AddOnProfiler.GetApplicationMetric() return 0 end
-function C_AddOnProfiler.GetOverallMetric() return 0 end
-function C_AddOnProfiler.GetTopKAddOnsForMetric() return {} end
-
 -- ClassicAPI's bag search (container/Search.cpp), 4.3.4's: one search over every container. The
 -- text is folded once (case, and accents for the client's locale) and fires
 -- INVENTORY_SEARCH_UPDATE when the folded text changes; an empty string clears it. An item
@@ -522,9 +512,9 @@ end
 
 -- `CLASSIC_API_VERSION` (`api/Version.cpp`): the version an addon's load gate reads.
 -- Deviation: ClassicAPI sets its own version at load; the layer claims 1.15.10 until the
--- `!!!ClassicAPI` addon (its Lua half) has loaded, and 1.25.5 after: every name of v1.25.5 is
--- built but the features behind CVars and events and the debug tools (`SURFACE.tsv`'s E and F
--- rows) and the names left out on purpose.
+-- `!!!ClassicAPI` addon (its Lua half) has loaded, and 1.25.5 after, because without that half the
+-- names it adds are missing. Every name of v1.25.5 is built but those left out on purpose
+-- (`SURFACE.tsv`'s `out` rows).
 local versionFrame = CreateFrame("Frame")
 versionFrame:RegisterEvent("ADDON_LOADED")
 versionFrame:SetScript("OnEvent", function()
@@ -1306,8 +1296,8 @@ do
   local function listed(usage, unit, filter, maxCount, rule, direction)
     local function enum(v, count)
       if v == nil then return 0 end
-      if type(v) ~= "number" or v < 0 or v >= count then error(usage, 0) end
-      return math.floor(v)
+      if type(v) ~= "number" or not (v > -1 and v < count) then error(usage, 0) end
+      return v > 0 and math.floor(v) or 0
     end
     rule, direction = enum(rule, 7), enum(direction, 2)
     if type(unit) ~= "string" then return {} end
@@ -1328,7 +1318,8 @@ do
       local n = table.getn(list)
       for i = 1, math.floor(n / 2) do list[i], list[n + 1 - i] = list[n + 1 - i], list[i] end
     end
-    if type(maxCount) == "number" then
+    maxCount = tonumber(maxCount)
+    if maxCount then
       for i = table.getn(list), math.max(math.floor(maxCount), 0) + 1, -1 do table.remove(list, i) end
     end
     return list

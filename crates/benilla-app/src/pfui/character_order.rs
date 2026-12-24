@@ -13,6 +13,8 @@
 
 use std::path::PathBuf;
 
+use benilla_ui::script::pfui_host::parse_guid;
+
 const FILE_NAME: &str = "character-list-order.txt";
 const VERSION_LINE: &str = "Version: 1";
 /// `lastCharacterGuid`, "Last character selected's guid".
@@ -27,17 +29,6 @@ struct Line {
 
 fn path() -> Option<PathBuf> {
     crate::local_state::home().map(|home| home.join(FILE_NAME))
-}
-
-/// `Guid::Parse`: `0x` and 8 or 16 hex digits; 0 is no GUID.
-pub(crate) fn parse_guid(text: &str) -> Option<u64> {
-    let hex = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))?;
-    if !matches!(hex.len(), 8 | 16) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u64::from_str_radix(hex, 16).ok().filter(|&guid| guid != 0)
 }
 
 /// Every well-formed line; a header, a short line or a bad GUID or slot is skipped.

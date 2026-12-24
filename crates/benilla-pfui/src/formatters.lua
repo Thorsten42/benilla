@@ -44,8 +44,14 @@ local formatterOfBase = setmetatable({}, { __mode = "k" })
 
 -- `Snap`: r = fmod(x, step); Nearest adds a step when r >= step / 2, Up when r > 0, Down never,
 -- and each takes r off, so a negative value moves toward zero.
+-- Deviation: a value within a billionth of a step of a multiple is that multiple, because fmod
+-- leaves almost a whole step of one that no double holds exactly: 1.7 by 0.1 goes Down to 1.6 in
+-- the DLL, so pfUI's one-decimal abbreviation reads 1700 as "1.6k" and 1000 as "0.9k".
 local function snap(x, step, rounding)
   if not (step > 0) then return x end
+  local count = x / step
+  local off = math.abs(count - math.floor(count + 0.5))
+  if off < 1e-9 or off < math.abs(count) * 1e-15 then return x end
   local r = fmod(x, step)
   if rounding == NEAREST then
     if step * 0.5 <= r then return x - r + step end
@@ -433,25 +439,9 @@ local UNITS = {
   { seconds = 3600, names = { [0] = "D_HOURS", "HOURS_ABBR", "HOUR_ONELETTER_ABBR" } },
   { seconds = 86400, names = { [0] = "D_DAYS", "DAYS_ABBR", "DAY_ONELETTER_ABBR" } },
 }
-local FLT_MAX = 3.4028234663852886e38
 local TWO31, TWO63 = 2147483648, 9223372036854775808
 
--- `x` rounded to single precision, to nearest even, past FLT_MAX infinite.
-local function single(x)
-  if x == 0 or x ~= x then return x end
-  local m, e = math.frexp(x)
-  local bits = 24
-  if e < -125 then bits = 24 - (-125 - e) end
-  if bits < 1 then return 0 end
-  local scale = 2 ^ bits
-  local s = m * scale
-  local r = math.floor(s + 0.5)
-  if r - s == 0.5 and r - math.floor(r / 2) * 2 ~= 0 then r = r - 1 end
-  local out = math.ldexp(r / scale, e)
-  if out > FLT_MAX then return math.huge end
-  if out < -FLT_MAX then return -math.huge end
-  return out
-end
+local single = shared.single
 -- cvttss2si: toward zero, INT_MIN when it does not fit.
 local function cutToInt(r)
   if r == r and r >= -TWO31 and r < TWO31 then

@@ -192,6 +192,7 @@ fn end(lua: &Lua, success: bool) {
         s.active = false;
         std::mem::take(&mut s.bosses).len()
     });
+    super::super::addon_times::encounter_changed(lua, false);
     publish(lua, gone);
 }
 
@@ -217,6 +218,7 @@ fn engage(lua: &Lua, guid: u64, flags: u32) {
                 bosses: vec![(guid, false)],
             };
             drop(state);
+            super::super::addon_times::encounter_changed(lua, true);
             queue(
                 lua,
                 FileLine::Start {

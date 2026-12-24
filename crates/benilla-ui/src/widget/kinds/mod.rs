@@ -1464,6 +1464,9 @@ pub struct StatusBarState {
     /// A ClassicAPI client's shown fill, drawn in place of the value's while set (a timer bar, an
     /// eased value); the range, the value and `OnValueChanged` are untouched by it.
     display: Option<f32>,
+    /// While a ClassicAPI client's timer fills the bar: whether the timer's span is zero long.
+    #[cfg(feature = "pfui")]
+    timer: Option<bool>,
     /// A ClassicAPI client's fill modes: reverse, the turned image and the fill style.
     #[cfg(feature = "pfui")]
     fill_mode: FillMode,
@@ -1492,6 +1495,16 @@ impl StatusBarState {
         let fraction = fraction.map(|f| if f.is_nan() { 0.0 } else { f.clamp(0.0, 1.0) });
         if self.display != fraction {
             self.display = fraction;
+            self.fill_dirty = true;
+        }
+    }
+
+    /// Notes the timer that fills the bar, `None` with none and else whether its span is zero
+    /// long, for StandardNoRangeFill.
+    #[cfg(feature = "pfui")]
+    pub fn set_timer(&mut self, timer: Option<bool>) {
+        if self.timer != timer {
+            self.timer = timer;
             self.fill_dirty = true;
         }
     }
@@ -1560,6 +1573,7 @@ impl StatusBarState {
     #[cfg(feature = "pfui")]
     pub fn end_timer(&mut self, min: f32, max: f32) -> (f32, f32) {
         self.display = None;
+        self.timer = None;
         self.has_value = false;
         let _ = self.set_min_max(min, max);
         self.min_max()
@@ -1639,7 +1653,8 @@ impl StatusBarState {
     }
 
     /// ClassicAPI's update in place of [`Self::take_fill`]: with the same gate, the fill fraction
-    /// to lay out, StandardNoRangeFill drawing a bar whose range is under 0.001 full.
+    /// to lay out, StandardNoRangeFill drawing full a bar whose range is under 0.001, unless its
+    /// ends are both 0, and one whose timer is zero long, whatever it eases from.
     #[cfg(feature = "pfui")]
     pub fn take_fill_fraction(&mut self) -> Option<f32> {
         let filled = (self.range_valid && self.has_value) || self.display.is_some();
@@ -1647,11 +1662,13 @@ impl StatusBarState {
             return None;
         }
         self.fill_dirty = false;
-        if self.fill_mode.style == FillMode::STANDARD_NO_RANGE_FILL
-            && self.display.is_none()
-            && (self.max - self.min).abs() < 0.001
-        {
-            return Some(1.0);
+        if self.fill_mode.style == FillMode::STANDARD_NO_RANGE_FILL {
+            let full = self.timer.unwrap_or_else(|| {
+                (self.max - self.min).abs() < 0.001 && (self.min != 0.0 || self.max != 0.0)
+            });
+            if full {
+                return Some(1.0);
+            }
         }
         Some(self.fraction())
     }

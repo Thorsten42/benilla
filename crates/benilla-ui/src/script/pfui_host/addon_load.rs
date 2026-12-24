@@ -53,12 +53,18 @@ fn flush(model: &mut Model) {
 pub(crate) fn enter(model: &mut Model, row: usize) {
     flush(model);
     model.addons_loading.push(row);
+    if let (Some(times), Some(addon)) = (&model.addon_times, model.addons.get(row)) {
+        times.enter(&addon.name, addon.security);
+    }
 }
 
 /// The innermost load ends.
 pub(crate) fn leave(model: &mut Model) {
     flush(model);
     model.addons_loading.pop();
+    if let Some(times) = &model.addon_times {
+        times.leave();
+    }
 }
 
 /// Install the bridge functions `engine_tail.lua`'s `C_AddOns` verbs call.

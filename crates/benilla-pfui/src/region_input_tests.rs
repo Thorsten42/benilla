@@ -134,9 +134,9 @@ fn a_motion_region_takes_the_hover_from_the_frame_under_it() {
     script.run("Tex:SetPropagateMouseMotion(true)").unwrap();
     script.mouse_move(120.0, 150.0);
     assert_eq!(log(&script), "enter true");
-    // Hidden, it leaves with motion false, then its OnHide runs.
+    // Hidden, its OnHide runs, then it leaves with motion false.
     script.run("Tex:Hide()").unwrap();
-    assert_eq!(log(&script), "leave false,hide");
+    assert_eq!(log(&script), "hide,leave false");
     script.run("Tex:Show()").unwrap();
     assert_eq!(log(&script), "show");
     script.run("Under:Hide()").unwrap();
