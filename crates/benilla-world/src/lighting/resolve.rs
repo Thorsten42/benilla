@@ -340,7 +340,12 @@ pub(super) fn update_time_lighting(
         let dt = time.delta_secs();
         zone_fade.step(atmo, wow_pos, cut, viewer.world_covered, dt)
     };
-    let sun_dir = daynight::sun_direction(minute_f);
+    // tortoise: under the mist the evening's light comes from the sun one sees.
+    let sun_dir = if view.mist > 0.0 {
+        daynight::low_sun_direction(minute_f, view.mist)
+    } else {
+        daynight::sun_direction(minute_f)
+    };
     let celestial_dir = daynight::celestial_sun_direction(minute_f);
 
     // Elwynn commits 125/500 clear and −139/278 at full storm (`0x6cee30`): the negative start is
