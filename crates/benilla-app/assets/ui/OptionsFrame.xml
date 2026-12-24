@@ -472,8 +472,9 @@
         -- tortoise: 1.12 fogs by distance alone, in one flat colour.
         BENILLA_TOOLTIP_MIST =
             "Puts mist on the land: thick on the ground and over water, thin above it, brighter "
-            .. "toward the sun. Hills and towers stand out of it. 100% is the usual amount, 0% is "
-            .. "the original game's fog.\n\n"
+            .. "toward the sun. Hills and towers stand out of it, and in the evening the light "
+            .. "comes low from the setting sun. 100% is the usual amount, 0% is the original "
+            .. "game's fog.\n\n"
             .. "While it is on it takes the place of the distance fog outdoors, so Fog Distance "
             .. "only counts under water and in dungeons. It looks best with a Horizon Distance. "
             .. "Applies when you click Apply."
