@@ -449,6 +449,12 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     .add_plugins(benilla_world::mac_quit::MacQuitPlugin)
     // Alt+F4 on Windows and Linux, where a tiling window manager binds nothing to it.
     .add_plugins(shutdown::AltF4Plugin)
+    // tortoise: the player's own mist, before the engine that draws it.
+    .insert_resource(
+        local_state::mist_table_path()
+            .map(|path| benilla_world::mist::MistTable::read(&path))
+            .unwrap_or_default(),
+    )
     // The engine as one group; `world_plugins.rs` has its load-bearing ordering edges and what it
     // leaves out (`pipe_warm`).
     .add_plugins(benilla_world::world_plugins::WorldPlugins)

@@ -918,6 +918,8 @@ mod tests {
         //   cover too.
         // - FarObjectMaterial: the far view primes its own variants as it opens, under the cover
         //   (`benilla_world::far_view`'s `objects`).
+        // - MistMaterial: one full-screen triangle with no variant axis, drawn from the first
+        //   covered frame while the option is on.
         let families: [(&str, &[&str]); 3] = [
             (
                 "MaterialPlugin::<",
@@ -927,6 +929,7 @@ mod tests {
                     "FarTileMaterial",
                     "FarWaterMaterial",
                     "FarObjectMaterial",
+                    "MistMaterial",
                 ],
             ),
             ("Material2dPlugin::<", &[]),

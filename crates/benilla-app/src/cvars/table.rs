@@ -929,6 +929,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
          it in the flat fog colour; a distance here draws the map's own terrain there, lit and \
          coloured, with the fog stretched to it, and 0 is the reference",
     ),
+    // tortoise: mist that lies on the ground. The knob is
+    // [`benilla_world::view::ViewDistance::mist`], 0 to 2 (`ViewDistance::set_mist`);
+    // `$WOW_MIST_DENSITY` overrides it for the session.
+    ours(
+        "mistDensity",
+        "0",
+        "tortoise: the reference fogs by distance alone, one flat colour from the zone's start to \
+         its end; a strength here puts mist in that fog's place outdoors, thick on the ground, \
+         thin above it and lit from the sun's side, and 0 is the reference",
+    ),
     // tortoise: steep terrain textured from the side. The knob is
     // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
     // session.

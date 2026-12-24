@@ -106,6 +106,8 @@ impl PluginGroup for WorldPlugins {
             .add(crate::wdl::WdlPlugin)
             // tortoise: terrain drawn past `farclip`, in place of that hull (`horizonDistance`).
             .add(crate::far_view::FarViewPlugin)
+            // tortoise: mist that lies in the valleys, in place of the outdoor fog (`mistDensity`).
+            .add(crate::mist::MistPlugin)
             // Liquid: animated lake/river/ocean water surfaces (MCLQ), spawned with their tile.
             .add(crate::liquid::LiquidPlugin)
             .add(crate::particles::ParticlePlugin)
