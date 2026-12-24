@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use mlua::{Function, ObjectLike, Table, Value};
+use mlua::{Function, Table, Value};
 
 use crate::framexml::{self, Element, ParsedDocument, ScriptRef, TopLevel};
 use crate::justify;
@@ -117,6 +117,8 @@ pub fn load_into_under(
         warned: HashSet::new(),
         #[cfg(feature = "pfui")]
         late_relative_keys: Vec::new(),
+        #[cfg(feature = "pfui")]
+        loading: 0,
         #[cfg(feature = "pfui")]
         defining: false,
     };
@@ -327,6 +329,9 @@ struct Loader<'a> {
     /// ClassicAPI anchors whose `relativeKey` named nothing yet, with the key.
     #[cfg(feature = "pfui")]
     pub(super) late_relative_keys: Vec<(XmlAnchor, String)>,
+    /// The frames being loaded, one inside the other.
+    #[cfg(feature = "pfui")]
+    pub(super) loading: usize,
     /// Whether the level being loaded defines a ClassicAPI frame type, whose handlers are the type's.
     #[cfg(feature = "pfui")]
     pub(super) defining: bool,
@@ -348,6 +353,8 @@ impl<'a> Loader<'a> {
             warned: HashSet::new(),
             #[cfg(feature = "pfui")]
             late_relative_keys: Vec::new(),
+            #[cfg(feature = "pfui")]
+            loading: 0,
             #[cfg(feature = "pfui")]
             defining: false,
         }
@@ -1098,6 +1105,10 @@ impl Loader<'_> {
         parent_name: &str,
         dbg_name: &str,
     ) {
+        #[cfg(feature = "pfui")]
+        {
+            self.loading += 1;
+        }
         // 1 · the pre-load hook (`0x769770`): the own node's `id`, then the frame's load window
         //      opens (`0x7697c2`): until the post-load hook, its own OnShow and OnHide fire nothing.
         self.apply_preload_id(levels.own, wrapper, dbg_name);
@@ -1162,7 +1173,7 @@ impl Loader<'_> {
         }
 
         #[cfg(feature = "pfui")]
-        self.apply_late_relative_keys();
+        self.apply_late_relative_keys(Some(wrapper));
 
         // 4 · this frame's OnLoad, now that its subtree is complete (bottom-up).
         if let Some(func) = onload {
@@ -1176,6 +1187,13 @@ impl Loader<'_> {
         crate::script::tooltip_post_load(self.lua(), wrapper);
         if kind.eq_ignore_ascii_case("Minimap") {
             self.apply_minimap(levels.own, wrapper, dbg_name);
+        }
+        #[cfg(feature = "pfui")]
+        {
+            self.loading -= 1;
+            if self.loading == 0 {
+                self.apply_late_relative_keys(None);
+            }
         }
     }
 
@@ -1244,7 +1262,7 @@ impl Loader<'_> {
     /// `0x76796d`), and the anchor dropped (`0x76797b`); the object itself (`0x878420`,
     /// `0x76797d`) is logged and skipped too. Nothing retries it.
     pub(super) fn apply_anchor(&mut self, d: XmlAnchor) {
-        let rel: Value = match d.args.1.as_deref() {
+        let rel = match d.args.1.as_deref() {
             Some(name) => {
                 match crate::script::object::anchor_args::resolve_xml_relative_to(self.lua(), name)
                 {
@@ -1253,32 +1271,37 @@ impl Loader<'_> {
                         if id(&t).ok().is_some_and(|i| id(&d.wrapper).ok() == Some(i)) {
                             let raw = &d.rel_raw;
                             self.status_warning(format!("Frame anchored to itself: {raw}"));
-                            return;
+                            None
+                        } else {
+                            Some(Value::Table(t))
                         }
-                        Value::Table(t)
                     }
                     None => {
                         let raw = &d.rel_raw;
                         self.status_warning(format!("Couldn't find relative frame: {raw}"));
-                        return;
+                        None
                     }
                 }
             }
             // No `relativeTo=`: the layout parent (`0x76c6e0`, called at `0x76785b`), or the
             // screen for a parentless frame, which `nil` means here.
-            None => match d
-                .wrapper
-                .call_method::<Option<Table>>("GetParent", ())
-                .ok()
-                .flatten()
-            {
-                Some(t) => Value::Table(t),
-                None => Value::Nil,
-            },
+            None => Some(
+                match self
+                    .method::<Option<Table>>(&d.wrapper, "GetParent", ())
+                    .ok()
+                    .flatten()
+                {
+                    Some(t) => Value::Table(t),
+                    None => Value::Nil,
+                },
+            ),
         };
         // A ClassicAPI `relativeKey` names its target as an object, over `relativeTo`.
         #[cfg(feature = "pfui")]
-        let rel = d.rel_object.clone().map_or(rel, Value::Table);
+        let rel = d.rel_object.clone().map(Value::Table).or(rel);
+        let Some(rel) = rel else {
+            return;
+        };
         let XmlAnchor {
             wrapper,
             region,
@@ -1301,18 +1324,18 @@ impl Loader<'_> {
     }
 
     fn frame_names(&self, wrapper: &Table) -> (Option<String>, String) {
-        let own = wrapper
-            .call_method::<Option<String>>("GetName", ())
+        let own = self
+            .method::<Option<String>>(wrapper, "GetName", ())
             .ok()
             .flatten();
         let mut cur = wrapper.clone();
         // The frame's own name and its nearest named ancestor's, else `"Top"` (`0x76c5b0`'s
         // walk), read through `GetName`/`GetParent`. Bounded, so a malformed chain cannot hang.
         for _ in 0..64 {
-            let Ok(Some(parent)) = cur.call_method::<Option<Table>>("GetParent", ()) else {
+            let Ok(Some(parent)) = self.method::<Option<Table>>(&cur, "GetParent", ()) else {
                 break;
             };
-            if let Ok(Some(name)) = parent.call_method::<Option<String>>("GetName", ()) {
+            if let Ok(Some(name)) = self.method::<Option<String>>(&parent, "GetName", ()) {
                 return (own, name);
             }
             cur = parent;

@@ -4,7 +4,7 @@
 -- Follows ClassicAPI's `baselib/StringLib.cpp` (the split), `classes/Info.cpp`,
 -- `frame/SourceLocation.cpp` (the exclude list), `ui/Color.cpp`, `item/Quality.cpp` (the
 -- constants), `screen/Info.cpp`, `cvar/Set.cpp`, `cvar/Info.cpp`, `cvar/Bool.cpp`,
--- `bindings/ModifiedClick.cpp`, `texture/Atlas.cpp`, `texture/ColorTexture.cpp`,
+-- `texture/Atlas.cpp`, `texture/ColorTexture.cpp`,
 -- `spell/Info.cpp` (`IsPlayerSpell`) and `classes/ColorWatch.cpp` (the rule; `color_watch.rs` arms
 -- the interpreter's hook).
 local bridge = ...
@@ -49,9 +49,12 @@ local function split(name, sep, str, pieces)
   return out, n
 end
 
--- `strsplit` is `string.split` itself, one function under two names.
+-- `strsplit` is `string.split` itself, one function under two names. The DLL asks for room for as
+-- many pieces as it has pushed before each push, and the client's stack for a call holds 2,048
+-- values (`0x6f2f30`), so 1,023 pieces fit.
 function string.split(sep, str, pieces)
   local out, n = split("strsplit", sep, str, pieces)
+  if n > 1023 then error("strsplit(): Stack overflow", 0) end
   return unpack(out, 1, n)
 end
 strsplit = string.split
@@ -213,180 +216,9 @@ function C_CVar.GetCVarBool(name)
   return digits ~= nil and strfind(digits, "[1-9]") ~= nil
 end
 
--- Modified clicks (`bindings/ModifiedClick.cpp`, 4.3.4's MODIFIEDCLICK): an action bound to a
--- set of modifier keys and/or a mouse button. The actions are the DLL's Bindings.xml, in its
--- order; a binding is held as the modifier bits (LSHIFT 1, RSHIFT 2, LCTRL 4, RCTRL 8, LALT 16,
--- RALT 32, both sides for a bare name) and a button 1-9, and read back in normal form.
--- Deviation: one binding set, the current one, kept for the session: the four sets, their
--- load, save and copy, the bindings file's `modifiedclick` lines and an addon Bindings.xml's
--- `<ModifiedClick>` nodes are bindings work (FINAL.md D4).
-local keyDown = {
-  IsLeftShiftKeyDown, IsRightShiftKeyDown, IsLeftControlKeyDown, IsRightControlKeyDown,
-  IsLeftAltKeyDown, IsRightAltKeyDown,
-}
-local keyBits = { 1, 2, 4, 8, 16, 32 }
-local function held(key) return keyDown[key + 1]() ~= nil end
-local mouseButtonClicked = GetMouseButtonClicked
-local buttonNames = {
-  "LeftButton", "RightButton", "MiddleButton", "Button4", "Button5", "Button6", "Button7",
-  "Button8", "Button9",
-}
-local modifierNames = {
-  { "LSHIFT", 1 }, { "RSHIFT", 2 }, { "SHIFT", 3 }, { "LCTRL", 4 }, { "RCTRL", 8 },
-  { "CTRL", 12 }, { "LALT", 16 }, { "RALT", 32 }, { "ALT", 48 },
-}
--- `Input::Modifier::ParseModifiers`: the modifier names at the front, each with an optional
--- '-', and the rest of the text.
-local function parseModifiers(text)
-  local bits, at, len = 0, 1, strlen(text)
-  while at <= len do
-    local matched = false
-    for _, entry in ipairs(modifierNames) do
-      local name = entry[1]
-      if string.upper(strsub(text, at, at + strlen(name) - 1)) == name then
-        bits = bit.bor(bits, entry[2])
-        at = at + strlen(name)
-        matched = true
-        break
-      end
-    end
-    if not matched then break end
-    if strsub(text, at, at) == "-" then at = at + 1 end
-  end
-  return bits, strsub(text, at)
-end
-
-local clicks = {}
-local function findClick(action)
-  local wanted = string.lower(action)
-  for _, click in ipairs(clicks) do
-    if string.lower(click.action) == wanted then return click end
-  end
-end
--- `MODIFIEDCLICK::SetBinding`: "" and "NONE" clear it; "BUTTON" takes the number after it
--- (`atoi`) and one character; anything left over refuses the binding.
-local function setBinding(click, binding)
-  local bits, button = 0, nil
-  if binding ~= nil and binding ~= "" and string.upper(binding) ~= "NONE" then
-    local rest
-    bits, rest = parseModifiers(binding)
-    if string.upper(strsub(rest, 1, 6)) == "BUTTON" then
-      rest = strsub(rest, 7)
-      local _, _, number = strfind(rest, "^%s*([-+]?%d+)")
-      button = number and buttonNames[tonumber(number)] or nil
-      rest = strsub(rest, 2)
-    end
-    if rest ~= "" then return false end
-  end
-  click.bits, click.button = bits, button
-  return true
-end
--- `MODIFIEDCLICK::GetBinding`: ALT, CTRL, SHIFT, each both sides or one, then the button.
-local function getBinding(click)
-  local bits = click.bits
-  if bits == 0 and not click.button then return "NONE" end
-  local out = ""
-  for _, side in ipairs({ { 16, 32, "ALT-" }, { 4, 8, "CTRL-" }, { 1, 2, "SHIFT-" } }) do
-    local left, right = bit.band(bits, side[1]) ~= 0, bit.band(bits, side[2]) ~= 0
-    if left and right then
-      out = out .. side[3]
-    elseif left then
-      out = out .. "L" .. side[3]
-    elseif right then
-      out = out .. "R" .. side[3]
-    end
-  end
-  if not click.button then return strsub(out, 1, strlen(out) - 1) end
-  for index, name in ipairs(buttonNames) do
-    if string.lower(name) == string.lower(click.button) then return out .. "BUTTON" .. index end
-  end
-end
--- `MODIFIEDCLICK::IsActive`: any one of its keys held, and its button the one clicking, if a
--- click is running.
-local function isActive(click)
-  if click.bits ~= 0 then
-    local down = false
-    for key = 0, 5 do
-      if bit.band(click.bits, keyBits[key + 1]) ~= 0 and held(key) then down = true break end
-    end
-    if not down then return false end
-    if not click.button then return true end
-  elseif not click.button then
-    return false
-  end
-  local current = mouseButtonClicked()
-  return current == nil or current == click.button
-end
--- One side pair of a modifier text: the named side, or either side for a bare name.
-local function sideHeld(bits, left, right, leftKey, rightKey)
-  local mine = bit.band(bits, left + right)
-  if mine == left then return held(leftKey) end
-  if mine == right or (mine == left + right and not held(leftKey)) then return held(rightKey) end
-  return true
-end
-
-for _, row in ipairs({
-  { "SELFCAST", "ALT" }, { "FOCUSCAST", "NONE" }, { "MOUSEOVERCAST", "NONE" },
-  { "AUTOLOOTTOGGLE", "SHIFT" }, { "MAILAUTOLOOTTOGGLE", "SHIFT" }, { "STICKYCAMERA", "CTRL" },
-  { "CHATLINK", "SHIFT-BUTTON1" }, { "DRESSUP", "CTRL-BUTTON1" }, { "SOCKETITEM", "SHIFT-BUTTON2" },
-  { "SPLITSTACK", "SHIFT" }, { "PICKUPACTION", "SHIFT" }, { "PICKUPITEM", "SHIFT" },
-  { "COMPAREITEMS", "SHIFT" }, { "OPENALLBAGS", "SHIFT" }, { "QUESTWATCHTOGGLE", "SHIFT" },
-  { "TOKENWATCHTOGGLE", "SHIFT" }, { "SHOWITEMFLYOUT", "ALT" }, { "SHOWMULTICASTFLYOUT", "ALT" },
-  { "TRADESEARCHADD", "SHIFT" },
-}) do
-  local click = { action = row[1] }
-  setBinding(click, row[2])
-  tinsert(clicks, click)
-end
-
 local function stringArg(value)
   if type(value) == "number" then return tostring(value) end
   if type(value) == "string" then return value end
-end
-
--- A modifier text ("SHIFT", "LALT-CTRL") asks for those keys; any other text names an action.
--- With none, any modifier key held or any action active.
-function IsModifiedClick(action)
-  action = stringArg(action)
-  if action then
-    local bits = parseModifiers(action)
-    if bits == 0 then
-      local click = findClick(action)
-      return click and isActive(click) and 1 or nil
-    end
-    return (sideHeld(bits, 1, 2, 0, 1) and sideHeld(bits, 4, 8, 2, 3)
-      and sideHeld(bits, 16, 32, 4, 5)) and 1 or nil
-  end
-  for key = 0, 5 do
-    if held(key) then return 1 end
-  end
-  for _, click in ipairs(clicks) do
-    if isActive(click) then return 1 end
-  end
-  return nil
-end
-function GetModifiedClick(action)
-  action = stringArg(action)
-  if not action then error("Usage: GetModifiedClick(\"action\")", 0) end
-  local click = findClick(action)
-  return click and getBinding(click) or nil
-end
-function SetModifiedClick(action, binding)
-  action = stringArg(action)
-  if not action then error("Usage: SetModifiedClick(\"action\", \"binding\")", 0) end
-  binding = stringArg(binding)
-  local click = findClick(action)
-  if not click or not setBinding(click, binding) then
-    error("SetModifiedClick(): Unknown action (" .. action .. ") or binding ("
-      .. (binding or "(null)") .. ")", 0)
-  end
-end
-function GetNumModifiedClickActions() return table.getn(clicks) end
-function GetModifiedClickAction(index)
-  index = tonumber(index)
-  if not index then error("Usage: GetModifiedClickAction(index)", 0) end
-  local click = clicks[(index < 0 and -floor(-index) or floor(index))]
-  return click and click.action or nil
 end
 
 -- Atlases (`texture/Atlas.cpp`): a name for a rectangle of a texture file, kept by its name in

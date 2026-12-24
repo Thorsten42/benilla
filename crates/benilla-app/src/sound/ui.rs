@@ -266,9 +266,17 @@ fn play_item_gesture_sounds(
 fn gesture_plan(payload: &CursorPayload, gesture: CursorGesture) -> (Option<u32>, Option<u32>) {
     let loss = matches!(gesture, CursorGesture::Loss);
     let preview_drop = loss.then_some(INTERFACESOUND_CURSORDROPOBJECT);
+    let generic = Some(if loss {
+        INTERFACESOUND_CURSORDROPOBJECT
+    } else {
+        INTERFACESOUND_CURSORGRABOBJECT
+    });
     match payload {
         CursorPayload::Item(i) => (Some(i.item_id), None),
         CursorPayload::Merchant(m) => (Some(m.item_id), preview_drop),
+        // ClassicAPI's equipment set, a set's number and no item's (`equipmentset/Action.cpp`).
+        #[cfg(feature = "pfui")]
+        CursorPayload::Action(a) if a.is_equipment_set() => (None, generic),
         // Mode 7 lifts only an item action, its id the item entry.
         CursorPayload::Action(a) => (Some(a.action), preview_drop),
         CursorPayload::Ammo(a) => (Some(a.item_id), preview_drop),
@@ -276,14 +284,7 @@ fn gesture_plan(payload: &CursorPayload, gesture: CursorGesture) -> (Option<u32>
         CursorPayload::Spell(_)
         | CursorPayload::Macro(_)
         | CursorPayload::PetAction(_)
-        | CursorPayload::StablePet(_) => (
-            None,
-            Some(if loss {
-                INTERFACESOUND_CURSORDROPOBJECT
-            } else {
-                INTERFACESOUND_CURSORGRABOBJECT
-            }),
-        ),
+        | CursorPayload::StablePet(_) => (None, generic),
     }
 }
 

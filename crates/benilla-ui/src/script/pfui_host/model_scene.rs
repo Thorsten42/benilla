@@ -1,7 +1,7 @@
 //! ClassicAPI's `ModelScene` frames, the engine half: the scenes the layer's `model_scene.lua`
 //! keeps, published each frame for the renderer to draw ([`SceneView`]), the scene's turn in the
 //! update walk after its `OnUpdate`, the model facts its actors read, the creature display and
-//! unit an actor shows, and an `<Actor>` template's load.
+//! unit an actor shows, an `<Actor>` template's load, and what a `<ModelScene>` node sets.
 //!
 //! Follows ClassicAPI's `model/Scene.cpp` and `model/SceneActor.cpp`.
 
@@ -9,14 +9,20 @@ use std::sync::Arc;
 
 use mlua::{Function, Lua, Table, Value};
 
+use super::own_methods::Node;
+use super::xml::warn;
+use crate::script::binding_abi::s_str_to_float;
 use crate::script::live::{ask, LiveQuery};
-use crate::script::object::frame_handle_of;
+use crate::script::object::{draw_layer_from_str, draw_layer_name, frame_handle_of};
 use crate::script::{Model, UiScript};
 use crate::widget::{FrameHandle, ModelFileFacts, ModelLight};
 
 /// Registry key of the layer's scene step, `fn(frameId, elapsed)`; a hidden scene's turn passes
 /// an elapsed time below 0.
 const STEP: &str = "benilla.pfui.scene_step";
+
+/// Registry key of the layer's `fn(frame, set)`, which takes over what one node sets.
+const NODE: &str = "benilla.pfui.scene_node";
 
 /// What an actor shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -532,6 +538,68 @@ fn scene_view(t: &Table) -> mlua::Result<SceneView> {
     })
 }
 
+/// Behind the frame's own part of one `<ModelScene>` node (`LoadXML`): `drawLayer`, `fogNear`,
+/// `fogFar`, the first `<FogColor>`, and each `<ViewInsets>` in turn. An unknown layer changes
+/// nothing.
+pub(super) fn after_node(node: &Node) -> mlua::Result<()> {
+    let lua = node.lua;
+    let set = lua.create_table()?;
+    if let Some(layer) = node.attr("drawLayer").and_then(draw_layer_from_str) {
+        set.set("drawLayer", draw_layer_name(layer))?;
+    }
+    for key in ["fogNear", "fogFar"] {
+        if let Some(distance) = node.attr(key).map(s_str_to_float) {
+            set.set(key, distance)?;
+        }
+    }
+    let children = |tag: &'static str| {
+        let children = node.el.children.iter();
+        children.filter(move |c| c.tag.eq_ignore_ascii_case(tag))
+    };
+    if let Some(color) = children("FogColor").next().map(crate::loader::color_of) {
+        set.set(
+            "fogColor",
+            lua.create_sequence_from([color.r, color.g, color.b])?,
+        )?;
+    }
+    for insets in children("ViewInsets") {
+        set.set(
+            "insets",
+            lua.create_sequence_from(view_insets(lua, insets))?,
+        )?;
+    }
+    if set.is_empty() {
+        return Ok(());
+    }
+    lua.named_registry_value::<Function>(NODE)?
+        .call((node.object, set))
+}
+
+/// `<ViewInsets>` as its left, right, top and bottom: its own attributes, a missing one 0, or with
+/// none of them an `<AbsInset>`'s or `<RelInset>`'s.
+fn view_insets(lua: &Lua, el: &crate::framexml::Element) -> [f64; 4] {
+    let read = |el: &crate::framexml::Element| {
+        let edges = ["left", "right", "top", "bottom"]
+            .map(|edge| el.attr(edge).filter(|v| !v.is_empty()).map(s_str_to_float));
+        let any = edges.iter().any(Option::is_some);
+        (any, edges.map(Option::unwrap_or_default))
+    };
+    let (any, insets) = read(el);
+    if any {
+        return insets;
+    }
+    for child in &el.children {
+        let is = |tag: &str| child.tag.eq_ignore_ascii_case(tag);
+        if is("AbsInset") || is("RelInset") {
+            return read(child).1;
+        }
+        let line = format!("Unknown child node in ViewInsets element: {}", child.tag);
+        warn(lua, line);
+    }
+    warn(lua, "ViewInsets element has no insets".to_owned());
+    insets
+}
+
 /// The host's functions for `model_scene.lua`.
 pub fn host(lua: &Lua) -> mlua::Result<Table> {
     let host = lua.create_table()?;
@@ -553,6 +621,10 @@ pub fn host(lua: &Lua) -> mlua::Result<Table> {
     host.set(
         "step",
         lua.create_function(|lua, step: Function| lua.set_named_registry_value(STEP, step))?,
+    )?;
+    host.set(
+        "node",
+        lua.create_function(|lua, node: Function| lua.set_named_registry_value(NODE, node))?,
     )?;
     // publish(frame, view): what the scene's paint draws, until the next publish.
     host.set(

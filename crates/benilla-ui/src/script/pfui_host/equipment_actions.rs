@@ -11,9 +11,16 @@ use mlua::{Lua, Table};
 // Reserved only inside the shared cursor. The stock PlaceAction packer explicitly refuses it.
 const SET_CURSOR: u8 = 0xfe;
 
+impl CursorAction {
+    /// Whether the payload is an equipment set, which no server action type names.
+    pub fn is_equipment_set(&self) -> bool {
+        self.kind == SET_CURSOR
+    }
+}
+
 pub(crate) fn held_set(model: &Model) -> Option<u32> {
     match &model.cursor {
-        Some(CursorPayload::Action(action)) if action.kind == SET_CURSOR => Some(action.action),
+        Some(CursorPayload::Action(action)) if action.is_equipment_set() => Some(action.action),
         _ => None,
     }
 }
@@ -45,7 +52,7 @@ fn cursor_state(model: &Model) -> CursorState {
                 0x00 => 3,
                 0x40 => 7,
                 0x80 => 1,
-                _ if action.kind == SET_CURSOR => 12,
+                _ if action.is_equipment_set() => 12,
                 _ => 0,
             },
             action.action,
@@ -105,6 +112,20 @@ pub(super) fn install(lua: &Lua, bridge: &Table) -> mlua::Result<()> {
             Ok(lua.app_data_ref::<Model>().expect("model").cursor.is_some())
         })?,
     )?;
+    // `EngineWouldPlace`: a held spell, bag item, macro or bar action, which the engine's pickup
+    // and use place; anything else on the cursor they ignore.
+    bridge.set(
+        "wouldPlace",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Model>()
+                .expect("model")
+                .cursor
+                .as_ref()
+                .is_some_and(crate::script::action::places_held))
+        })?,
+    )?;
+    bridge.set("flag", super::frame_extras::flag_reader(lua)?)?;
     bridge.set(
         "hasServerAction",
         lua.create_function(|lua, slot: u32| {
@@ -138,55 +159,6 @@ pub(super) fn install(lua: &Lua, bridge: &Table) -> mlua::Result<()> {
                 None => crate::script::tick::verb(lua, cursor::clear_cursor),
             }
             Ok(())
-        })?,
-    )?;
-    bridge.set(
-        "displaceServerAction",
-        lua.create_function(|lua, slot: u32| {
-            if !(1..=120).contains(&slot) {
-                return Ok(false);
-            }
-            let displaced = {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                model
-                    .actions
-                    .get(&slot)
-                    .cloned()
-                    .map(|action| (action, model.action_states.get(&slot).cloned()))
-            };
-            match displaced {
-                Some((action, state)) => {
-                    // As `PickupAction` lifts a slot: the action onto the cursor, then the slot
-                    // cleared and sent as 0, signalled in the call.
-                    cursor::set_cursor(lua, true, cursor::Setter::Free, move |_| {
-                        Some(CursorPayload::Action(CursorAction {
-                            src_slot: slot,
-                            kind: action.kind,
-                            action: action.action,
-                            texture: action.texture,
-                            count: action.count,
-                            consumable: action.consumable,
-                            state,
-                        }))
-                    });
-                    crate::script::tick::verb(lua, |model| {
-                        model.actions.remove(&slot);
-                        model.action_states.remove(&slot);
-                        model.call_in_verb(crate::script::ScriptCall::ActionBar(
-                            crate::script::ActionBarCall::Set {
-                                id: slot,
-                                packed: 0,
-                            },
-                        ));
-                        model.raise(
-                            "ACTIONBAR_SLOT_CHANGED",
-                            vec![ScriptValue::Int(i64::from(slot))],
-                        );
-                    });
-                }
-                None => crate::script::tick::verb(lua, cursor::clear_cursor),
-            }
-            Ok(true)
         })?,
     )?;
     Ok(())

@@ -34,6 +34,9 @@ local NO_VALUES = {
 
 -- A container's methods are read-only keys; any other key is the object's own field, and
 -- tostring names it as ClassicAPI's userdata does.
+-- Deviation: a container is a table, and a callback gets the very one its registration returned,
+-- because nothing needs a second value: the DLL pushes a new userdata over the same container each
+-- time, which `==` calls equal and `rawequal` does not.
 local Container = {}
 local containers = setmetatable({}, { __mode = "k" })
 local addresses = setmetatable({}, { __mode = "k" })

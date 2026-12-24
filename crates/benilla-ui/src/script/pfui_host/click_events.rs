@@ -73,6 +73,12 @@ impl Drop for Mark<'_> {
     }
 }
 
+/// The button of the innermost mouse handler running (`CurrentButton`); none outside one.
+pub(super) fn current_button(lua: &Lua) -> Option<String> {
+    lua.app_data_ref::<Clicks>()
+        .and_then(|clicks| clicks.button.clone())
+}
+
 /// Mark the button of a mouse or click handler of frame `id` about to run (`script`, its first
 /// argument), for the length of the returned guard; any other handler marks nothing.
 pub(crate) fn enter<'a>(lua: &'a Lua, id: u32, script: &str, first: Option<&Value>) -> Mark<'a> {
@@ -180,11 +186,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Clicks::default());
     lua.globals().set(
         "GetMouseButtonClicked",
-        lua.create_function(|lua, ()| {
-            Ok(lua
-                .app_data_ref::<Clicks>()
-                .and_then(|clicks| clicks.button.clone()))
-        })?,
+        lua.create_function(|lua, ()| Ok(current_button(lua)))?,
     )?;
     Ok(())
 }

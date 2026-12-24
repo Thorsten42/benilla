@@ -71,6 +71,14 @@ fn numeric_formatter_follows_the_reference_examples() {
       local ok, err = pcall(function() local x = C_StringUtil.CreateNumericRuleFormatter()
         x:AddBreakpoint({ threshold = 0, format = "%d %d" }); return x:FormatNumber(1) end)
       assert(not ok and string.find(err, "NumericFormatter:FormatNumber():", 1, true), tostring(err))
+      -- The formatter's own reader of a format (`rule_format.rs`), not `string.format`.
+      local function one(format, n)
+        local x = C_StringUtil.CreateNumericRuleFormatter()
+        x:AddBreakpoint({ threshold = 0, format = format }); return x:FormatNumber(n)
+      end
+      assert(one("%.1t", 1.25) == "1.2" and one("%F", 1.5) == "1.500000" and one("%s", 1e15) == "1e+15")
+      ok, err = pcall(one, "%q", 1)
+      assert(not ok and err == "NumericFormatter:FormatNumber(): invalid option in `format'", tostring(err))
       -- Fields are writable, methods are not.
       f.extra = 1
       assert(not pcall(function() f.FormatNumber = 1 end) and string.find(tostring(f), "^NumericRuleFormatter: "))

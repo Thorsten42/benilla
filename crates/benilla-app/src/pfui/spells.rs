@@ -319,24 +319,28 @@ impl SpellRangeLive<'_, '_> {
             mask |= 0x0002;
         }
         let mut ctx = if guid == q.guid { ctx } else { context(guid)? };
-        // A ghost under the ally-corpse word measures to its corpse, where one is held.
+        // A ghost under the ally-corpse word measures to its corpse, where one is held, with no
+        // further test. Bones keep their owner, so each earlier death leaves a pile beside it.
         let ghost = ctx.rel.target_store.is_some_and(|store| {
             store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
                 && store.0.player_flags() & PLAYER_FLAGS_GHOST != 0
         });
-        if mask & 0x8000 != 0 && ghost {
-            let corpse = self.objects.iter().find_map(|(g, store)| {
-                (store.0.created_as() == Some(benilla_protocol::messages::ObjectType::Corpse)
-                    && store.0.corpse_owner() == Some(guid))
-                .then_some(g.0)
-            });
-            if let Some(corpse) = corpse {
-                guid = corpse;
-                ctx = context(guid)?;
-            }
+        let corpse = (mask & 0x8000 != 0 && ghost)
+            .then(|| {
+                self.objects.iter().find_map(|(g, store)| {
+                    (store.0.created_as() == Some(benilla_protocol::messages::ObjectType::Corpse)
+                        && store.0.corpse_owner() == Some(guid)
+                        && !store.0.corpse_is_bones())
+                    .then_some(g.0)
+                })
+            })
+            .flatten();
+        if let Some(corpse) = corpse {
+            guid = corpse;
+            ctx = context(guid)?;
         }
         let is_self = ctx.self_guid == Some(guid);
-        if !admits(def, mask, &ctx.rel, is_self) {
+        if corpse.is_none() && !admits(def, mask, &ctx.rel, is_self) {
             return None;
         }
         // `Compare`: no position on either side answers nil.
@@ -695,5 +699,105 @@ mod tests {
             ["nil", "nil", "nil", "true", "nil"],
             "a unit flagged 0x10000 is never admitted"
         );
+    }
+
+    /// A resurrection over a player who released measures to the corpse, not to the ghost
+    /// (`AdmittedTarget`), and never to the bones an earlier death left (`Corpse::ByOwner`): the
+    /// body decides with the ghost and the bones on the other side of the range. With no body held
+    /// the ghost is asked itself, and one the player cannot assist answers nil.
+    #[test]
+    fn a_ghosts_resurrection_range_is_its_bodys() {
+        use benilla_protocol::{messages::ObjectType, ObjectFields};
+        const RESURRECTION: u32 = 2006;
+        const GHOST: u64 = 0x40;
+        // Each corpse as (distance, flags), beside a ghost standing at `ghost`.
+        let answer = |ghost: f32, corpses: &[(f32, u32)]| {
+            let (mut app, _commands) = fixture();
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    RESURRECTION,
+                    SpellDisplay {
+                        range_index: 4,
+                        targets: 0x8000,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(
+                [(
+                    4,
+                    SpellRange {
+                        min: 0.0,
+                        max: 30.0,
+                        flags: 0,
+                    },
+                )]
+                .into(),
+            );
+            app.insert_resource(spells);
+            let world = app.world_mut();
+            let mut place = |guid: u64, fields: ObjectFields, x: f32| {
+                let entity = world
+                    .spawn((
+                        crate::net::Guid(guid),
+                        crate::net::ObjectStore(fields),
+                        Transform::from_xyz(x, 0.0, 0.0),
+                        GlobalTransform::default(),
+                    ))
+                    .id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(guid, entity);
+                entity
+            };
+            for (i, &(x, flags)) in corpses.iter().enumerate() {
+                let corpse = ObjectFields::from_pairs(&[(2, 0x81), (6, GHOST as u32), (35, flags)])
+                    .into_created(ObjectType::Corpse);
+                place(0xF101_0000_0000_0001 + i as u64, corpse, x);
+            }
+            let released =
+                ObjectFields::from_pairs(&[(2, 0x19), (22, 1), (190, PLAYER_FLAGS_GHOST)]);
+            let ghost = place(GHOST, released, ghost);
+            world.insert_resource(crate::target::Selection {
+                target: Some(ghost),
+                guid: Some(GHOST),
+                last: None,
+                lit: None,
+            });
+            world.non_send_resource_mut::<UiScript>().set_unit_guids(
+                &benilla_ui::script::UnitGuids {
+                    player: crate::pfui::test_support::ME,
+                    target: GHOST,
+                    ..Default::default()
+                },
+            );
+            crate::pfui::test_support::run(
+                &mut app,
+                &format!("R = tostring(C_Spell.IsSpellInRange({RESURRECTION}, 'target'))"),
+            );
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<String>("return R")
+                .unwrap()
+        };
+        const BODY: u32 = 0x4;
+        const BONES: u32 = 0x5;
+        assert_eq!(answer(200.0, &[(10.0, BODY)]), "true", "the body is near");
+        assert_eq!(answer(10.0, &[(200.0, BODY)]), "false", "the body is far");
+        assert_eq!(
+            answer(200.0, &[(200.0, BONES), (10.0, BODY)]),
+            "true",
+            "far bones beside a near body"
+        );
+        assert_eq!(
+            answer(10.0, &[(10.0, BONES), (200.0, BODY)]),
+            "false",
+            "near bones beside a far body"
+        );
+        assert_eq!(answer(10.0, &[(10.0, BONES)]), "nil", "bones alone");
+        assert_eq!(answer(10.0, &[]), "nil", "no corpse held");
     }
 }

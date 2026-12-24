@@ -188,6 +188,7 @@ fn modifier_rollup_and_literal_trim_follow_the_documented_contract() {
         )
         .unwrap();
     script.set_modifiers(false, false, true);
+    benilla_ui::script::pfui_host::modifier_keys::settle(script.lua(), 0b01_0000);
     script.run("assert(IsModifierKeyDown() == 1)").unwrap();
 }
 
@@ -1694,7 +1695,11 @@ fn spell_description_needs_the_host_and_a_location() {
 #[test]
 fn modifier_sides_and_their_event_follow_classicapi() {
     use benilla_ui::script::pfui_host::modifier_keys;
-    let script = extended();
+    let mut script = extended();
+    let settle = |script: &mut UiScript, sides: u8| {
+        script.set_modifiers(sides & 3 != 0, sides & 12 != 0, sides & 48 != 0);
+        modifier_keys::settle(script.lua(), sides);
+    };
     script
         .run(
             r#"SEEN = {}
@@ -1705,15 +1710,15 @@ fn modifier_sides_and_their_event_follow_classicapi() {
         assert(GetModifiedClick("MOUSEOVERCAST") == "NONE")"#,
         )
         .unwrap();
-    modifier_keys::set_sides(script.lua(), 0b10_0001);
+    settle(&mut script, 0b10_0001);
     script
         .run(
             r#"assert(IsLeftShiftKeyDown() == 1 and IsRightAltKeyDown() == 1 and IsRightShiftKeyDown() == nil)
         assert(IsLeftControlKeyDown() == nil and IsRightControlKeyDown() == nil and IsLeftAltKeyDown() == nil)"#,
         )
         .unwrap();
-    modifier_keys::set_sides(script.lua(), 0b10_0001);
-    modifier_keys::set_sides(script.lua(), 0b00_0100);
+    settle(&mut script, 0b10_0001);
+    settle(&mut script, 0b00_0100);
     script
         .run(
             r#"local got = table.concat(SEEN, " ")

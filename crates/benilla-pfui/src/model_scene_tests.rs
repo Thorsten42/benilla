@@ -1771,3 +1771,54 @@ fn a_pane_keeps_its_kits_until_a_new_model_replaces_them() {
     });
     assert_eq!(kits(&script, "Kitted"), vec![(12, false, 3)]);
 }
+
+/// What a `<ModelScene>` node sets itself reaches the scene node by node, a template's first: the
+/// layer, the two distances, the first `<FogColor>` and each `<ViewInsets>` in turn, whose own
+/// attributes count ahead of an `<AbsInset>`. An unknown layer changes nothing.
+#[test]
+fn a_scene_element_sets_its_layer_fog_and_insets() {
+    let mut script = extended();
+    let doc = benilla_ui::framexml::parse(
+        r#"<Ui>
+          <ModelScene name="FoggedScene" virtual="true" drawLayer="border" fogNear="5" fogFar="40">
+            <FogColor r="1" g="0.5" b="0"/>
+            <FogColor r="0" g="0" b="1"/>
+            <ViewInsets><AbsInset left="1" right="2" top="3"/></ViewInsets>
+          </ModelScene>
+          <ModelScene name="Inherited" inherits="FoggedScene" drawLayer="NOWHERE" fogFar="50"/>
+          <ModelScene name="Inset" inherits="FoggedScene">
+            <ViewInsets bottom="7"><AbsInset left="9"/></ViewInsets>
+          </ModelScene>
+          <ModelScene name="Odd"><ViewInsets><Edge/></ViewInsets></ModelScene>
+          <Frame name="Plain" drawLayer="BORDER" fogNear="5"/>
+        </Ui>"#,
+    )
+    .unwrap();
+    let report = benilla_ui::loader::load(&script, &doc, &|_| None);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let said = [
+        "Unknown child node in ViewInsets element: Edge",
+        "ViewInsets element has no insets",
+    ];
+    let warnings = script.take_warnings();
+    assert_eq!(warnings.len(), said.len(), "{warnings:?}");
+    for (warning, said) in warnings.iter().zip(said) {
+        assert!(warning.contains(said), "{warnings:?}");
+    }
+    let of = |name: &str| {
+        script
+            .eval::<String>(&format!(
+                "local s = {name} local l = s:GetDrawLayer() local r, g, b = s:GetFogColor() \
+                 return table.concat({{ l, s:GetFogNear(), s:GetFogFar(), \
+                 string.format('%.2f/%.2f/%.2f', r, g, b), \
+                 table.concat({{ s:GetViewInsets() }}, '/') }}, ' ')"
+            ))
+            .unwrap()
+    };
+    assert_eq!(of("Inherited"), "BORDER 5 50 1.00/0.50/0.00 1/2/3/0");
+    assert_eq!(of("Inset"), "BORDER 5 40 1.00/0.50/0.00 0/0/0/7");
+    assert_eq!(
+        of("Odd"),
+        "ARTWORK 10000000 100000000 1.00/1.00/1.00 0/0/0/0"
+    );
+}

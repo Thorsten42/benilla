@@ -578,3 +578,71 @@ fn a_button_takes_the_clicks_of_every_mouse_button_by_one_name() {
         assert!(script.errors().is_empty(), "{:?}", script.errors());
     }
 }
+
+/// `frame/RegionVisibility.cpp`: a region that changes its owner is told once, at the end, and only
+/// when it draws where it did not or the other way round.
+#[test]
+fn a_region_moved_between_owners_hears_whether_it_still_draws() {
+    let mut script = extended();
+    setup(&mut script);
+    script
+        .run(
+            r#"
+        Shown = CreateFrame("Frame"); Hidden = CreateFrame("Frame"); Hidden:Hide()
+        Tex:SetParent(Shown)
+    "#,
+        )
+        .unwrap();
+    assert_eq!(log(&script), "");
+    script.run("Tex:SetParent(Hidden)").unwrap();
+    assert_eq!(log(&script), "hide");
+    script
+        .run("Tex:Hide(); Tex:Show(); Tex:SetParent(Shown)")
+        .unwrap();
+    assert_eq!(log(&script), "show");
+    script.run("Tex:SetParent(nil)").unwrap();
+    assert_eq!(log(&script), "hide");
+    script
+        .run("Tex:Hide(); Tex:SetParent(Shown); Tex:Show(); Tex:Show()")
+        .unwrap();
+    assert_eq!(log(&script), "show");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// The engine's own switches are told too: a button's state textures as the press and the release
+/// turn them, after the button's own scripts (`0x7792b1`, `0x7793de`).
+#[test]
+fn a_buttons_state_textures_hear_the_press() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        Press = CreateFrame("Button", "Press")
+        Press:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        Press:SetWidth(100); Press:SetHeight(100)
+        Press:SetNormalTexture("Interface\\Icons\\A")
+        Press:SetPushedTexture("Interface\\Icons\\B")
+        for name, texture in pairs({ normal = Press:GetNormalTexture(), pushed = Press:GetPushedTexture() }) do
+          local who = name
+          texture:SetScript("OnShow", function() table.insert(Log, who .. " show") end)
+          texture:SetScript("OnHide", function() table.insert(Log, who .. " hide") end)
+        end
+        Press:SetScript("OnMouseDown", function() table.insert(Log, "down") end)
+        Press:SetScript("OnMouseUp", function() table.insert(Log, "up") end)
+        Press:SetScript("OnClick", function() table.insert(Log, "click") end)
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    script.mouse_move(150.0, 150.0);
+    script.mouse_button(150.0, 150.0, "LeftButton", true);
+    script.tick(0.1);
+    assert_eq!(log(&script), "down,normal hide,pushed show");
+    script.mouse_button(150.0, 150.0, "LeftButton", false);
+    script.tick(0.1);
+    assert_eq!(log(&script), "up,click,pushed hide,normal show");
+    script.run("Press:Hide()").unwrap();
+    assert_eq!(log(&script), "normal hide");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}

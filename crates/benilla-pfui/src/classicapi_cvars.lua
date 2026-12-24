@@ -1,8 +1,9 @@
 -- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.25.5), so its
 -- Settings window and the addons that read them find every one. They are the engine's, as
 -- ClassicAPI's are, so they leave the scripts' RegisterCVar budget of 30 to the addons; a CVar the
--- client already has keeps its own. `SURFACE.tsv` says which ones the layer acts on; the others
--- are stored for the FINAL.md session that builds their feature. Those kept with the character are
+-- client already has keeps its own. `ActionButtonUseKeyDown`, `ShakeStrengthUI` and
+-- `addonPerformanceMsgWarning` are read by the addon's Lua alone, `countdownForCooldowns` and
+-- `SoftTargetIconGameObject` by nothing, as in the DLL. Those kept with the character are
 -- `character_cvars.rs`'s.
 -- Follows ClassicAPI's CVar registrations (`CVar::Factory::Register` and the modules' helpers).
 local register = ...

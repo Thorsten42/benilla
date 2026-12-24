@@ -288,6 +288,7 @@ function api.SaveEquipmentSet(id, icon)
   if icon and icon ~= '' then set.icon = icon end
   capture(set)
   changed()
+  bridge.repaintSet(id)
 end
 function api.ModifyEquipmentSet(id, newName)
   id = setIDArg(id)
@@ -302,6 +303,7 @@ function api.ModifyEquipmentSet(id, newName)
   if clash and clash.id ~= id then return end
   set.name = newName
   changed()
+  bridge.repaintSet(id)
 end
 function api.DeleteEquipmentSet(id)
   id = setIDArg(id)
@@ -310,6 +312,7 @@ function api.DeleteEquipmentSet(id)
   if not set then return end
   table.remove(data.sets, at)
   changed()
+  bridge.clearSetButtons(id)
 end
 function api.IgnoreSlotForSave(slot)
   slot = intArg(slot)
@@ -526,8 +529,14 @@ function api.UseEquipmentSet(id)
   return true
 end
 
--- Used by the action buttons (`equipmentset/Action.cpp`): unusable while a swap is in flight,
--- or while an item of the set, or one it would replace, is mid-transaction.
+-- Used by the action buttons (`equipmentset/Action.cpp`): a set's name and icon as saved, nothing
+-- for one that does not exist.
+function bridge.setFace(id)
+  local set = get(id)
+  if set then return set.name, set.icon end
+end
+-- Also theirs: unusable while a swap is in flight, or while an item of the set, or one it would
+-- replace, is mid-transaction.
 function bridge.setUsable(id)
   if pending then return false end
   local set = get(id)

@@ -33,6 +33,7 @@ mod lockout;
 mod loot;
 pub(crate) mod member_events;
 pub(crate) mod model_scene;
+pub(crate) mod modified_clicks;
 pub(crate) mod monitors;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower;

@@ -760,6 +760,10 @@ pub(crate) struct Model {
     pub(crate) cursor: Option<cursor::CursorPayload>,
     #[cfg(feature = "pfui")]
     pub(crate) pfui_cursor: Option<super::pfui_host::equipment_actions::CursorState>,
+    /// The regions ClassicAPI's region scripts and input follow, and which of them started or
+    /// stopped drawing ([`super::pfui_host::region_input::report`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) region_watch: super::pfui_host::region_input::Watch,
     /// The cursor's one grid latch, `[0xb4da24]`: set by a setter that showed a bar's drop grid,
     /// cleared by `ClearCursor`'s tail, which hides the pet bar's for a held pet action and the
     /// action bar's otherwise (`0x49529b`).
@@ -1724,6 +1728,8 @@ impl Model {
             cursor: None,
             #[cfg(feature = "pfui")]
             pfui_cursor: None,
+            #[cfg(feature = "pfui")]
+            region_watch: Default::default(),
             cursor_grid: false,
             world_pick: cursor::WorldPick::default(),
             item_pick_armed: false,
@@ -2506,10 +2512,26 @@ impl Model {
         self.note_region_draw(rh, was);
     }
 
+    /// Region `rh` drew or not before a write to its shown bit or its owner: a change is owed to
+    /// ClassicAPI's region scripts and input, if they follow it. One made while its owner loads
+    /// is not.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn note_region_flip(&mut self, rh: RegionHandle, drew: bool) {
+        if !self.region_watch.follows(rh) {
+            return;
+        }
+        let draws = self.region_draws(rh);
+        if draws != drew && !self.region_owner_loading(rh) {
+            self.region_watch.owed.push((rh, draws));
+        }
+    }
+
     /// The layout step of a write to region `rh`'s shown bit that `set_region_hidden` could not
     /// wrap, given whether it drew before.
     pub(crate) fn note_region_draw(&mut self, rh: RegionHandle, drew: bool) {
         self.note_region_registered(rh, drew, false);
+        #[cfg(feature = "pfui")]
+        self.note_region_flip(rh, drew);
         let now = self.region_draws(rh);
         if drew == now || self.region_owner_loading(rh) {
             return;

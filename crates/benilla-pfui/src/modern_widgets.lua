@@ -1146,10 +1146,13 @@ do
     if id == 0 then id = nil end
     return id
   end
+  -- Nothing while the pane has no model, and for a slot outside 1 to 19.
   function dressup:GetItemTransmogInfo(slot)
     slot = tonumber(slot)
-    if not slot then error("Usage: self:GetItemTransmogInfo(inventorySlot)", 0) end
-    return info(wornIn(self, math.floor(slot)))
+    if not slot then error("Usage: " .. displayName(self) .. ":GetItemTransmogInfo(inventorySlot)", 0) end
+    slot = trunc(slot)
+    if not host.pane_model(self) or slot < 1 or slot > 19 then return end
+    return info(wornIn(self, slot))
   end
   function dressup:GetItemTransmogInfoList()
     local list = {}

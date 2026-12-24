@@ -339,6 +339,11 @@ pub(super) fn feed_ui_input(
             let mods = r.mods;
             script.set_modifiers(mods.shift, mods.ctrl, mods.alt);
             script.set_alt_down(mods.alt);
+            // A ClassicAPI client tells a modifier key's side ahead of the key's own walk.
+            #[cfg(feature = "pfui")]
+            if let super::Record::Key(ev) = &r.record {
+                crate::pfui::input::modifier_key(script, ev);
+            }
             let at = ui_point(r.at);
             // The cursor an arm the record's walk or binding makes picks at: the last mouse event's
             // (`[frame+0xa0]+0x1118`, `0x481f1d`), the record's own.

@@ -43,6 +43,7 @@ pub mod player_cache;
 mod player_events;
 pub mod replay;
 pub mod resurrect;
+mod rule_format;
 pub mod spell;
 mod strlib;
 pub mod swing;
@@ -1086,6 +1087,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             tables.clone(),
             lua.named_registry_value::<mlua::Table>(baselib::SECURE)?
                 .get::<mlua::Function>("wrap")?,
+            benilla_ui::script::pfui_host::region_input::follow(lua)?,
         ))?;
     let pair = lua.create_table()?;
     pair.set("run", run)?;
@@ -1632,6 +1634,8 @@ mod click_script_tests;
 #[cfg(test)]
 mod cooldown_tests;
 #[cfg(test)]
+mod equipment_action_tests;
+#[cfg(test)]
 mod flag_argument_tests;
 #[cfg(test)]
 mod line_mask_tests;
@@ -1639,6 +1643,8 @@ mod line_mask_tests;
 mod model_scene_tests;
 #[cfg(test)]
 mod model_scripts_tests;
+#[cfg(test)]
+mod modified_click_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]

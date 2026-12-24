@@ -494,6 +494,9 @@ fn put_now(model: &mut Model, payload: CursorPayload) {
         CursorPayload::Item(item) => Tail::Update {
             grid: item.bar_placeable,
         },
+        // The layer's equipment set takes the macro setter's tail.
+        #[cfg(feature = "pfui")]
+        CursorPayload::Action(action) if action.is_equipment_set() => Tail::BarGrid,
         CursorPayload::Action(_) => Tail::Update { grid: true },
         CursorPayload::Merchant(_) | CursorPayload::Ammo(_) => Tail::Update { grid: false },
         CursorPayload::Spell(_) | CursorPayload::Macro(_) => Tail::BarGrid,

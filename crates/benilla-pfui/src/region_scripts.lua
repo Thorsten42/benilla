@@ -7,7 +7,7 @@
 -- leave, press, release and wheel, the show walk's OnShow and OnHide, and the XML loader's
 -- OnLoad. An error goes to the error handler.
 -- Follows ClassicAPI's `frame/RegionScripts.cpp`.
-local tables, wrap = ...
+local tables, wrap, follow = ...
 local error, type, tostring, tonumber, ipairs = error, type, tostring, tonumber, ipairs
 local strlower, floor = string.lower, math.floor
 
@@ -58,6 +58,10 @@ for _, methods in ipairs({ tables.texture, tables.fontstring }) do
     if not own then
       own = {}
       handlers[self] = own
+    end
+    if key == 'OnShow' or key == 'OnHide' then
+      local other = own[key == 'OnShow' and 'OnHide' or 'OnShow']
+      follow(self, handler ~= nil or other ~= nil)
     end
     own[key] = handler
   end

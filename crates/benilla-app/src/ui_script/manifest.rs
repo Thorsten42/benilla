@@ -207,6 +207,8 @@ pub(super) fn load_core_bindings(script: &UiScript) -> Vec<String> {
         );
         return Vec::new();
     };
+    #[cfg(feature = "pfui")]
+    script.declare_modified_clicks(&benilla_ui::source::decode(&bytes), reference_ui::BINDINGS);
     match benilla_ui::bindings_xml::parse(&benilla_ui::source::decode(&bytes)) {
         Ok(bindings) => {
             // A ClassicAPI client's commands join the file's TARGETING section.

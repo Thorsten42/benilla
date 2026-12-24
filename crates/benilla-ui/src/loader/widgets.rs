@@ -1,4 +1,4 @@
-use mlua::{ObjectLike, Table};
+use mlua::Table;
 
 use crate::framexml::{self, Element};
 use crate::script::binding_abi::{s_str_to_float, s_str_to_int};
@@ -73,7 +73,7 @@ impl Loader<'_> {
         let Some(child_wrapper) = self.materialize(child, Some(wrapper), self_name) else {
             return; // materialize already reported why
         };
-        if let Err(e) = wrapper.call_method::<()>("SetScrollChild", child_wrapper) {
+        if let Err(e) = self.method::<()>(wrapper, "SetScrollChild", child_wrapper) {
             self.report.fault(format!("{dbg}: <ScrollChild>: {e}"));
         }
     }
@@ -311,7 +311,8 @@ impl Loader<'_> {
         // level's label never survives an instance's element. A named one is created as a named
         // region, not aliased after `SetText`, so its `GetName()` answers.
         let bt_name = bt.name().map(|raw| framexml::resolve_name(raw, self_name));
-        match wrapper.call_method::<Table>(
+        match self.method::<Table>(
+            wrapper,
             "CreateFontString",
             (bt_name.clone(), Option::<String>::None),
         ) {
@@ -322,7 +323,7 @@ impl Loader<'_> {
                 .push(format!("{dbg}: ButtonText CreateFontString: {e}")),
         }
         self.call(wrapper, "SetText", label, dbg);
-        let Ok(region) = wrapper.call_method::<Table>("GetFontString", ()) else {
+        let Ok(region) = self.method::<Table>(wrapper, "GetFontString", ()) else {
             return;
         };
         // Clear, lay out, then the implicit step, as both reference legs do (`0x6f27f5`,
@@ -397,8 +398,8 @@ impl Loader<'_> {
     /// A frame's `font=` that names no font: `%s %s: Couldn't find font object named %s`
     /// (`0x879bc8`) with the frame's type (vtable slot 7), its name or `<unnamed>`, and the value.
     fn report_font_miss(&mut self, el: &Element, wrapper: &Table, font: &str) {
-        let kind: String = wrapper
-            .call_method("GetObjectType", ())
+        let kind: String = self
+            .method(wrapper, "GetObjectType", ())
             .unwrap_or_else(|_| el.tag.clone());
         let name = self.object_name(wrapper);
         self.status_warning(format!(
@@ -679,8 +680,8 @@ impl Loader<'_> {
         // fails outright.
         if let Some(file) = level.attr("file").filter(|f| !f.is_empty()) {
             self.call(wrapper, "SetModel", file.to_string(), dbg);
-            let held = wrapper
-                .call_method::<Option<String>>("GetModel", ())
+            let held = self
+                .method::<Option<String>>(wrapper, "GetModel", ())
                 .ok()
                 .flatten()
                 .is_some_and(|m| !m.is_empty());

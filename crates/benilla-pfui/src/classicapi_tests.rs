@@ -200,7 +200,12 @@ fn strsplit_splits_on_any_separator_character_and_caps_the_pieces() {
         assert(n1 == "1" and n2 == "5")
         assert(select('#', strsplit(",", "a,b\0,c")) == 2)
         assert(strsplit("", "a,b") == "a,b")
-        local ok, message = pcall(strsplit, nil, "a")
+        -- What one call's stack holds; the table form has no such end.
+        assert(select('#', strsplit(",", string.rep(",", 1022))) == 1023)
+        local ok, message = pcall(strsplit, ",", string.rep(",", 1023))
+        assert(not ok and message == "strsplit(): Stack overflow", message)
+        assert(table.getn(strsplittable(",", string.rep(",", 5000))) == 5001)
+        ok, message = pcall(strsplit, nil, "a")
         assert(not ok and message == 'Usage: strsplit("separators", str [, pieces])', message)
         ok, message = pcall(strsplittable, ",")
         assert(not ok and message == 'Usage: strsplittable("separators", str [, pieces])', message)
@@ -691,6 +696,82 @@ fn a_relative_key_anchors_to_a_sibling_and_an_anchor_gives_its_own_offset() {
         assert(x == 0 and math.abs(y + 5) < 0.001, tostring(x) .. "," .. tostring(y))
         assert(math.abs(TestOuter.First:GetWidth() - 10) < 0.001 and TestOuter.First:GetHeight() == 0,
           TestOuter.First:GetWidth() .. "x" .. TestOuter.First:GetHeight())
+    "#,
+        )
+        .unwrap();
+}
+
+/// `xml/Anchors.cpp`: a key's first part is a global unless it is `$parent`, and each step lands on
+/// an object; an anchor's own offset counts ahead of an `<Offset>`; a key wins over a `relativeTo`
+/// that names nothing. A key that never resolves leaves the anchor on the parent, with a warning as
+/// the outermost frame is done.
+#[test]
+fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
+    let script = extended();
+    script
+        .run("UIParent = CreateFrame('Frame', 'UIParent')")
+        .unwrap();
+    let doc = benilla_ui::framexml::parse(
+        r#"<Ui>
+          <Frame name="KeyMark" parent="UIParent">
+            <Layers><Layer><Texture parentKey="Icon"/></Layer></Layers>
+          </Frame>
+          <Frame name="KeyHolder" parent="UIParent">
+            <KeyValues><KeyValue key="plain" value="1"/></KeyValues>
+            <Frames>
+              <Frame parentKey="A"><Anchors>
+                <Anchor point="TOP" relativeKey="KeyMark.Icon" x="3">
+                  <Offset><AbsDimension x="50" y="60"/></Offset>
+                </Anchor>
+              </Anchors></Frame>
+              <Frame parentKey="B"><Anchors>
+                <Anchor point="TOP" relativeKey="KeyMark" relativeTo="NowhereFrame"/>
+              </Anchors></Frame>
+              <Frame parentKey="C"><Anchors>
+                <Anchor point="TOP" relativeKey="Icon"/>
+                <Anchor point="LEFT" relativeKey="$parent.C"/>
+                <Anchor point="RIGHT" relativeKey="$parent.plain"/>
+                <Anchor point="BOTTOM" relativeKey="$parent.Late.Icon"/>
+              </Anchors></Frame>
+              <Frame parentKey="Late">
+                <Layers><Layer><Texture parentKey="Icon"/></Layer></Layers>
+              </Frame>
+            </Frames>
+          </Frame>
+        </Ui>"#,
+    )
+    .unwrap();
+    let report = benilla_ui::loader::load(&script, &doc, &|_| None);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let said = [
+        "Couldn't find relative frame: NowhereFrame",
+        "Couldn't find relativeKey: Icon",
+        "Couldn't find relativeKey: $parent.C",
+        "Couldn't find relativeKey: $parent.plain",
+    ];
+    let warnings = report.warnings;
+    assert_eq!(warnings.len(), said.len(), "{warnings:#?}");
+    for (warning, said) in warnings.iter().zip(said) {
+        assert!(warning.contains(said), "{warnings:#?}");
+    }
+    script
+        .run(
+            r#"
+        local function at(frame, want, to)
+            for i = 1, frame:GetNumPoints() do
+                local point, relative, _, x, y = frame:GetPoint(i)
+                if point == want then
+                    assert(relative == to, want .. " is on " .. tostring(relative:GetName()))
+                    return x, y
+                end
+            end
+            error("no " .. want)
+        end
+        local x, y = at(KeyHolder.A, "TOP", KeyMark.Icon)
+        assert(math.abs(x - 3) < 0.001 and y == 0, x .. "," .. y)
+        at(KeyHolder.B, "TOP", KeyMark)
+        for _, point in ipairs({ "TOP", "LEFT", "RIGHT" }) do at(KeyHolder.C, point, KeyHolder) end
+        at(KeyHolder.C, "BOTTOM", KeyHolder.Late.Icon)
     "#,
         )
         .unwrap();
@@ -1767,6 +1848,17 @@ fn baselib_additions_follow_the_reference() {
       local function where() local text = debugstack(1, 1, 0); return text end
       assert(string.find(where(), "in function `where'", 1, true), where())
       assert(string.find(debugstack(), "in main chunk", 1, true))
+      -- In tail position too: both are natives in the client, which leave their caller's level.
+      local function tail(...) local mark = 12; return debugstack(unpack(arg)) end
+      local level = tail(1, 1, 0)
+      assert(string.find(level, "in function `tail'", 1, true), level)
+      local own = tail(0, 1, 0)
+      assert(string.find(own, "[C]: in function `debugstack'", 1, true), own)
+      local function tailLocals(...) local mark = 12; return debuglocals(unpack(arg)) end
+      local own = tailLocals(1)
+      assert(string.find(own, "mark=12\n", 1, true), own)
+      local outer = tailLocals(2)
+      assert(string.find(outer, "own=", 1, true), outer)
       handler = function(message)
         seen = message
         local height = GetErrorCallstackHeight()
@@ -5273,12 +5365,17 @@ fn a_dress_up_pane_takes_auto_dress_sheathing_and_counts_its_slot_steps() {
         dm:SetScript("OnDressModel", function() STEPS = STEPS + 1 end)
         assert(dm:GetAutoDress() == true and dm:GetSheathed() == false, "the defaults")
         assert(dm:IsSlotAllowed(16) == false, "no model yet")
+        assert(select('#', dm:GetItemTransmogInfo(5)) == 0, "nothing without a model")
         dm:SetUnit("player")
+        assert(type(dm:GetItemTransmogInfo(5)) == "table" and type(dm:GetItemTransmogInfo(19.9)) == "table")
+        assert(select('#', dm:GetItemTransmogInfo(0)) == 0 and select('#', dm:GetItemTransmogInfo(20)) == 0)
         assert(dm:IsSlotAllowed(16) and dm:IsSlotAllowed(5) and dm:IsSlotVisible(1))
         assert(dm:IsSlotAllowed(2) == false and dm:IsSlotAllowed(11) == false, "no component slot")
         assert(dm:IsGeoReady() == false, "not loaded")
         local ok, err = pcall(dm.IsSlotAllowed, dm)
         assert(not ok and string.find(err, "Usage: Room:IsSlotAllowed(slot)", 1, true), err)
+        ok, err = pcall(dm.GetItemTransmogInfo, dm, "x")
+        assert(not ok and err == "Usage: Room:GetItemTransmogInfo(inventorySlot)", err)
         STEPS = 0
         dm:UndressSlot(5)
         assert(STEPS == 1, STEPS)

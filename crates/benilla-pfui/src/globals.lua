@@ -1,6 +1,6 @@
 -- ClassicAPI globals pfUI calls directly. Each reads the engine's own state or stock queries.
--- Follows ClassicAPI's files named at each function (`api/Version.cpp`, `input/Modifier.cpp`,
--- `item/scrape/*ID.cpp`, `spell/Tracking.cpp`, `expansion/Level.cpp`, `classes/Color.cpp` and
+-- Follows ClassicAPI's files named at each function (`api/Version.cpp`, `item/scrape/*ID.cpp`,
+-- `spell/Tracking.cpp`, `expansion/Level.cpp`, `classes/Color.cpp` and
 -- the rest).
 local bridge = ...
 
@@ -48,13 +48,6 @@ function C_ClassColor.GetClassColor(className)
   local colors = getglobal("RAID_CLASS_COLORS")
   if type(colors) ~= "table" then return nil end
   return colors[className]
-end
-
--- `IsModifierKeyDown()` (`input/Modifier.cpp`): 1 while any shift, control or alt key is down,
--- else nil.
-function IsModifierKeyDown()
-  if IsShiftKeyDown() or IsControlKeyDown() or IsAltKeyDown() then return 1 end
-  return nil
 end
 
 -- `strtrim(str [, chars])` (`baselib/StringLib.cpp`): the characters of `chars`, a literal set

@@ -805,6 +805,13 @@ fn load_bindings(lua: &Lua, name: &str, read: &Reader) {
     let Some(bytes) = read(&path) else {
         return;
     };
+    #[cfg(feature = "pfui")]
+    {
+        let status =
+            super::pfui_host::modified_clicks::declare(lua, &crate::source::decode(&bytes), &path);
+        let mut model = lua.app_data_mut::<Model>().expect("model");
+        model.load_log.demand.merge(status);
+    }
     match crate::bindings_xml::parse(&crate::source::decode(&bytes)) {
         Ok(bindings) => super::keybind::register_addon_bindings(lua, name, &bindings),
         // Reported, not swallowed: otherwise a broken binding file leaves keys dead silently.

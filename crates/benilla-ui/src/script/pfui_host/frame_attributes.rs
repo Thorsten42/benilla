@@ -8,7 +8,7 @@
 //!   `passThroughButtons`;
 //! - a button's `motionScriptsWhileDisabled`, `registerForClicks` and the `style` of its fonts, an
 //!   edit box's `countInvisibleLetters`, a slider's `obeyStepOnDrag` and `stepsPerPage`, a status
-//!   bar's `rotatesTexture`, `reverseFill` and `fillStyle`.
+//!   bar's `rotatesTexture`, `reverseFill` and `fillStyle`, a scene's layer, fog and insets.
 //!
 //! Each goes through the method of the frame's type, and a type without the method skips it.
 //!
@@ -250,6 +250,9 @@ pub(crate) fn after_type(lua: &Lua, el: &Element, frame: &Table) -> mlua::Result
         .filter(|style| FILL_STYLES.iter().any(|s| style.eq_ignore_ascii_case(s)))
     {
         node.set("SetFillStyle", style)?;
+    }
+    if super::extra_scripts::is_scene(lua, frame) {
+        super::model_scene::after_node(&node)?;
     }
     Ok(())
 }

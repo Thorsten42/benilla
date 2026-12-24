@@ -77,6 +77,19 @@ impl Chord {
         })
     }
 
+    /// The chord's modifier prefixes, "ALT-CTRL-SHIFT-" for all three.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn modifiers(self) -> String {
+        [
+            (self.alt, "ALT-"),
+            (self.ctrl, "CTRL-"),
+            (self.shift, "SHIFT-"),
+        ]
+        .into_iter()
+        .filter_map(|(on, prefix)| on.then_some(prefix))
+        .collect()
+    }
+
     /// The chords a press tries under ClassicAPI's key dispatch, 4.3.4's `GetReducedKeyBinding`:
     /// the press's modifiers in prefix order (ALT, CTRL, SHIFT), then each subset of them in its
     /// fixed order, where bit `j` keeps modifier `j` (ALT-SHIFT-Q: ALT-SHIFT-Q, SHIFT-Q, ALT-Q, Q).

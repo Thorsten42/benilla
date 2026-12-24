@@ -1001,6 +1001,8 @@ impl benilla_ui::script::AddonLoad for Walk<'_> {
         let bindings_xml = crate::pfui::toc::bindings(&addon.prefix(), |p| addon.read(p).is_some())
             .unwrap_or(bindings_xml);
         if let Some(bytes) = addon.read(&bindings_xml) {
+            #[cfg(feature = "pfui")]
+            script.declare_modified_clicks(&benilla_ui::source::decode(&bytes), &bindings_xml);
             match benilla_ui::bindings_xml::parse(&benilla_ui::source::decode(&bytes)) {
                 Ok(bindings) => script.register_addon_bindings(&addon.name, &bindings),
                 Err(e) => {

@@ -14,11 +14,17 @@
 //!   name, then for a Button the click state machine with no hit test, clicking for any press
 //!   (down) or release (up) registration.
 //!
-//! Follows ClassicAPI's `bindings/Command.cpp`.
+//! While one runs, the modifiers of the key it is bound to are not held (`KeyStateOverride`): on
+//! `SHIFT-1` a click's handler finds `IsShiftKeyDown()` nil, and ALT held beside it still self-casts.
+//! The dispatch keeps those modifiers with the command ([`keyed`]). A command of the table sees the
+//! live keys, as in 1.12.
+//!
+//! Follows ClassicAPI's `bindings/Command.cpp` and the key dispatch of `bindings/Api.cpp`.
 
 use mlua::{Function, Lua, Table, Value};
 
 use super::attributes::{ClickAction, Finish};
+use super::{modified_clicks, modifier_keys};
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
 use crate::script::ScriptCall;
@@ -43,19 +49,24 @@ pub(crate) fn is_direct(command: &str) -> bool {
         .any(|prefix| after(command, prefix).is_some())
 }
 
-fn modified(lua: &Lua, action: &str) -> mlua::Result<bool> {
-    match lua.globals().get::<Value>("IsModifiedClick")? {
-        Value::Function(f) => Ok(f.call::<Value>(action)?.as_boolean().unwrap_or(false)),
-        _ => Ok(false),
+/// Between a direct action's key modifiers and the action ([`keyed`]); no command holds it.
+const KEYED: char = '\u{1}';
+
+/// `command` as the key dispatch holds it for a key with `modifiers`, as "ALT-SHIFT-": a direct
+/// action carries them for its run ([`run_key`]), any other command is itself.
+pub fn keyed(command: String, modifiers: &str) -> String {
+    if modifiers.is_empty() || !is_direct(&command) {
+        return command;
     }
+    format!("{modifiers}{KEYED}{command}")
 }
 
 /// The target 4.3.4 picks: the player for SELFCAST, the focus for FOCUSCAST, else none.
 fn modified_target(lua: &Lua) -> mlua::Result<Option<u64>> {
-    if modified(lua, "SELFCAST")? {
+    if modified_clicks::is_modified(lua, Some("SELFCAST")) {
         return super::units::guid(lua, "player");
     }
-    if modified(lua, "FOCUSCAST")? {
+    if modified_clicks::is_modified(lua, Some("FOCUSCAST")) {
         return super::units::guid(lua, "focus");
     }
     Ok(None)
@@ -247,6 +258,8 @@ fn click(lua: &Lua, target: &str, down: bool) -> mlua::Result<bool> {
 /// command, which the command table runs. `Some(handled)` otherwise: true for SPELL, ITEM and
 /// MACRO, and for CLICK when the frame exists.
 pub(crate) fn run_key(lua: &Lua, command: &str, down: bool) -> mlua::Result<Option<bool>> {
+    let (modifiers, command) = command.split_once(KEYED).unwrap_or(("", command));
+    let _hidden = modifier_keys::hide(lua, modifier_keys::parse(modifiers).0);
     if let Some(name) = after(command, SPELL) {
         if !down {
             cast_spell(lua, name)?;

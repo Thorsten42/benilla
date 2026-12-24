@@ -1,4 +1,4 @@
-use mlua::{ObjectLike, Table};
+use mlua::Table;
 
 use crate::framexml::{self, Element};
 use crate::status;
@@ -127,7 +127,7 @@ impl Loader<'_> {
             "CreateFontString"
         };
         let region_wrapper: Table =
-            match wrapper.call_method(method, (rname, Some(level.to_string()))) {
+            match self.method(wrapper, method, (rname, Some(level.to_string()))) {
                 Ok(w) => w,
                 Err(e) => {
                     self.report.fault(format!("{dbg}: {method}: {e}"));
@@ -348,7 +348,7 @@ impl Loader<'_> {
 
     /// `SetFontObject` for an XML `<attr>=` naming `name`, a failure reported once.
     fn set_font_object(&mut self, wrapper: &Table, attr: &str, name: &str, dbg: &str) {
-        if let Err(e) = wrapper.call_method::<()>("SetFontObject", name.to_string()) {
+        if let Err(e) = self.method::<()>(wrapper, "SetFontObject", name.to_string()) {
             self.warn_once(
                 &format!("fontobj:{name}"),
                 format!("{dbg}: <FontString {attr}=\"{name}\">: {e}"),

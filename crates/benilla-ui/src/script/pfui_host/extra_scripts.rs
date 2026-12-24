@@ -105,6 +105,15 @@ pub(crate) fn made_as(lua: &Lua, frame: &Table, name: Option<&str>) -> mlua::Res
     }
 }
 
+/// Whether `frame` was made as a `ModelScene`.
+pub(super) fn is_scene(lua: &Lua, frame: &Table) -> bool {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    crate::script::object::decode_id(frame)
+        .ok()
+        .and_then(|id| model.id_to_frame.get(&id))
+        .is_some_and(|h| model.layer_types.get(h) == Some(&LayerType::ModelScene))
+}
+
 fn added(kind: FrameKind) -> &'static [&'static str] {
     match kind {
         FrameKind::Button | FrameKind::LootButton | FrameKind::CheckButton => &BUTTON,

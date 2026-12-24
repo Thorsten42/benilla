@@ -391,6 +391,8 @@ fn read_account_set(script: &mut UiScript, account: &Option<std::path::PathBuf>)
     if let Some(overrides) = read_diff(account) {
         let defaults = script.default_bindings();
         script.seed_binding_set(1, Some(store::resolve(&overrides, &defaults)));
+        #[cfg(feature = "pfui")]
+        crate::pfui::modified_clicks::read(script, 1, account);
     }
 }
 
@@ -403,6 +405,8 @@ fn read_character_set(script: &mut UiScript, character: &Option<std::path::PathB
     if let Some(overrides) = read_diff(character) {
         let defaults = script.default_bindings();
         script.seed_binding_set(2, Some(store::resolve(&overrides, &defaults)));
+        #[cfg(feature = "pfui")]
+        crate::pfui::modified_clicks::read(script, 2, character);
         info!("bindings: character-specific set read");
     }
     // The choice zeroes the dirty mask before its copy into the live set (`0x4b6506`), so no
@@ -524,6 +528,12 @@ fn drain_binding_requests(
             // The section's file beside the diff, the whole table in the reference's form
             // (`0x4b65b0`).
             let table = store::to_cache(&store::from_diff(&text), &defaults);
+            // A ClassicAPI client's modified clicks after the keys.
+            #[cfg(feature = "pfui")]
+            let (text, table) = (
+                text + &crate::pfui::modified_clicks::stored(script, which, "\n"),
+                table + &crate::pfui::modified_clicks::stored(script, which, "\r\n"),
+            );
             let (path, cache, held) = match which {
                 1 => (&files.account, &files.account_cache, account_held),
                 2 => (&files.character, &files.character_cache, character_held),
@@ -588,6 +598,12 @@ pub(crate) fn sync_dispatch(
                 }
                 match Chord::parse(&key) {
                     Some(ch) => {
+                        // A direct action hides its key's own modifiers as it runs.
+                        #[cfg(feature = "pfui")]
+                        let command = benilla_ui::script::pfui_host::binding_commands::keyed(
+                            command,
+                            &ch.modifiers(),
+                        );
                         dispatch.map.insert(ch, command);
                     }
                     None => warn!("bindings: {command}: unpressable chord '{key}' (unknown token)"),
@@ -2877,6 +2893,45 @@ mod tests {
             "H",
             "the character's set is the one in use"
         );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// ClassicAPI's modified clicks go through a set's files behind its keys: `SaveBindings` writes
+    /// their lines to both, and the reader takes them back.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_sets_files_carry_its_modified_clicks() {
+        let tmp = std::env::temp_dir().join(format!("benilla-bind-clicks-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let (mut app, account, _) = file_harness(&tmp);
+        let run = |app: &App, chunk: &str| {
+            app.world()
+                .non_send_resource::<UiScript>()
+                .run(chunk)
+                .expect("run")
+        };
+        benilla_pfui::install(app.world().non_send_resource::<UiScript>()).unwrap();
+        run(
+            &app,
+            r#"SetBinding("G", "JUMP"); SetModifiedClick("SELFCAST", "CTRL"); SaveBindings(1)"#,
+        );
+        app.update();
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+        assert!(read(&account).ends_with("\nmodifiedclick CTRL SELFCAST\n"));
+        assert!(read(&tmp.join("bindings/account.wtf"))
+            .ends_with("\r\nmodifiedclick CTRL SELFCAST\r\n"));
+
+        crate::local_state::write_atomic(&account, "bind JUMP H\nmodifiedclick SHIFT SELFCAST\n")
+            .unwrap();
+        app.world()
+            .resource::<crate::account_data::AccountData>()
+            .owe_reader_for_test(2);
+        app.update();
+        let selfcast = r#"return GetModifiedClick("SELFCAST")"#;
+        assert_eq!(eval_str(&app, selfcast), "CTRL", "the live set stands");
+        run(&app, "LoadBindings(1)");
+        assert_eq!(eval_str(&app, selfcast), "SHIFT");
+        assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "H");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

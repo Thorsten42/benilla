@@ -3,7 +3,8 @@
 -- seconds formatter, with the enums they read. The chunk takes the layer's private table and
 -- leaves `isFormatter` and `format` in it for the duration objects, which format through any of
 -- the three, `formatterOf` and `baseFormatter` for the cooldowns' countdowns, and reads
--- `isCurve`/`evaluateCurve` there, which `curves.lua` leaves.
+-- `isCurve`/`evaluateCurve` there, which `curves.lua` leaves, and `ruleText`, a breakpoint's text
+-- (`rule_format.rs`).
 -- Follows ClassicAPI's `text/NumericFormatter.cpp`, `text/AbbreviatedNumberFormatter.cpp` and
 -- `text/SecondsFormatter.cpp`.
 local shared = ...
@@ -17,12 +18,8 @@ Enum.SecondsFormatterIntervalWhitespace = Enum.SecondsFormatterIntervalWhitespac
 C_StringUtil = C_StringUtil or {}
 
 local function finite(n) return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge end
--- The remainder with the sign of the dividend, as C's fmod gives it.
-local function fmod(a, b)
-  local q = a / b
-  if q >= 0 then q = math.floor(q) else q = math.ceil(q) end
-  return a - b * q
-end
+-- The remainder with the sign of the dividend: C's fmod.
+local fmod = math.mod
 local function strict(kind)
   return function() error("Attempt to modify a " .. kind, 0) end
 end
@@ -36,6 +33,7 @@ end
 -- first with threshold <= value, else "%.14g"; its step snaps the value, min and max clamp it, and
 -- each component divides by div > 0, takes fmod by mod > 0 and snaps by its own step.
 local NEAREST, UP, DOWN = 0, 1, 2
+local ruleText = shared.ruleText
 local breakpointsOf = setmetatable({}, { __mode = "k" })
 local addressOf = setmetatable({}, { __mode = "k" })
 -- Which class a formatter is: "rule", "abbreviated", "seconds" or "base"; each answers
@@ -215,7 +213,7 @@ local function formatValue(list, n)
   for _, bp in ipairs(list) do
     if bp.threshold <= n then chosen = bp; break end
   end
-  if not chosen then return true, string.format("%.14g", n) end
+  if not chosen then return true, ruleText("%.14g", n) end
   local value = snap(n, chosen.step, chosen.rounding)
   if chosen.min and not (chosen.min <= value) then value = chosen.min end
   if chosen.max and not (value <= chosen.max) then value = chosen.max end
@@ -227,9 +225,11 @@ local function formatValue(list, n)
       if c.mod > 0 then v = fmod(v, c.mod) end
       values[i] = snap(v, c.step, c.rounding)
     end
-    return pcall(string.format, chosen.format, unpack(values))
+    local text, message = ruleText(chosen.format, unpack(values))
+    return text ~= nil, text or message
   end
-  return pcall(string.format, chosen.format, value)
+  local text, message = ruleText(chosen.format, value)
+  return text ~= nil, text or message
 end
 local formatAbbreviated, formatSeconds
 -- Any formatter's text for a finite value, or false and the format error (`Format`: the class's
@@ -405,10 +405,10 @@ formatAbbreviated = function(list, value)
         label = getglobal(label)
         if type(label) ~= "string" then label = "" end
       end
-      return string.format("%.14g", q / bp.fractionDivisor) .. label
+      return ruleText("%.14g", q / bp.fractionDivisor) .. label
     end
   end
-  return string.format("%.14g", value)
+  return ruleText("%.14g", value)
 end
 function C_StringUtil.CreateAbbreviatedNumberFormatter() return newAbbreviated(defaultAbbreviations()) end
 ---------------------------------------------------------------------------------------------------

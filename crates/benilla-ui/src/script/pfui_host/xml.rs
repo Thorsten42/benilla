@@ -5,6 +5,7 @@
 //! hook; in a VM the extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
+use crate::script::object::decode_id;
 use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
 
 /// The handlers' Lua side: two handlers run in order, for `inherit=`.
@@ -537,31 +538,41 @@ fn inherit(
     }
 }
 
-/// The object a `relativeKey` names from the anchored `object`: `$parent` steps to the parent,
-/// any other part reads that field, so `$parent.ScrollBar` is the sibling under that key.
+/// The object a `relativeKey` names from the anchored `object` (`ResolveKeyPath`): `$parent` steps
+/// to the parent and any other part reads that field, so `$parent.ScrollBar` is the sibling under
+/// that key, but a first part other than `$parent` is a global. Each step lands on an object, a
+/// frame, a region or one of the layer's own, or there is none.
 pub(crate) fn relative_key(lua: &Lua, object: &Table, key: &str) -> Option<Table> {
     if !active(lua) {
         return None;
     }
-    let mut at = object.clone();
-    for part in key.split('.').map(str::trim).filter(|p| !p.is_empty()) {
+    let mut at: Option<Table> = None;
+    for part in key.split('.') {
         let next: Value = if part.eq_ignore_ascii_case("$parent") {
-            at.call_method("GetParent", ()).ok()?
-        } else {
+            let from = at.as_ref().unwrap_or(object);
+            super::own_methods::call(lua, from, "GetParent", ()).ok()?
+        } else if let Some(at) = &at {
             at.get(part).ok()?
+        } else {
+            lua.globals().get(part).ok()?
         };
-        match next {
-            Value::Table(t) => at = t,
+        at = match next {
+            Value::Table(t) if decode_id(&t).is_ok() || t.metatable().is_some() => Some(t),
             _ => return None,
-        }
+        };
     }
-    Some(at)
+    at
 }
 
-/// An `<Anchor>` that gives its offset as its own `x` and `y`, without an `<Offset>`.
+/// An `<Anchor>` that gives its offset as its own `x` and `y`, which count ahead of an `<Offset>`: the
+/// attributes alone, to be read as an offset element.
 pub(crate) fn anchor_offset(lua: &Lua, anchor: &Element) -> Option<Element> {
-    (active(lua) && (anchor.attr("x").is_some() || anchor.attr("y").is_some()))
-        .then(|| anchor.clone())
+    let given = |key: &str| anchor.attr(key).is_some_and(|v| !v.is_empty());
+    (active(lua) && (given("x") || given("y"))).then(|| {
+        let mut offset = anchor.clone();
+        offset.children.clear();
+        offset
+    })
 }
 
 /// Whether a length node gives only some of its keys, which ClassicAPI reads with the rest 0

@@ -4121,7 +4121,7 @@ fn equipment_buttons_drag_swap_and_follow_set_edits_without_virtual_wire_actions
         .run(
             r#"
       assert(#transitions==1)
-      assert(PlaceAction(1) and HasAction(1))
+      PlaceAction(1); assert(HasAction(1))
       assert(GetActionInfo(1)=='equipmentset' and GetActionText(1)=='First')
       assert(GetActionTexture(1)=='Interface\\Icons\\INV_Shirt_01')
     "#,
@@ -4138,22 +4138,22 @@ fn equipment_buttons_drag_swap_and_follow_set_edits_without_virtual_wire_actions
       assert(transitions[1].n==4 and transitions[1][1]==nil and transitions[1][2]==12 and transitions[1][3]==0)
       assert(transitions[2][2]==3 and transitions[2][3]==12 and transitions[2][4]==one)
       assert(transitions[3][1]==1 and transitions[3][2]==0 and transitions[3][3]==3 and transitions[3][4]==133)
-      assert(PickupAction(1)); assert(not HasAction(1) and GetCursorInfo()=='equipmentset')
-      assert(PlaceAction(2) and GetCursorInfo()==nil)
+      PickupAction(1); assert(not HasAction(1) and GetCursorInfo()=='equipmentset')
+      PlaceAction(2); assert(HasAction(2) and GetCursorInfo()==nil)
       C_EquipmentSet.ModifyEquipmentSet(one,'Renamed')
       C_EquipmentSet.SaveEquipmentSet(one,'Interface\\Icons\\INV_Shirt_02')
       assert(GetActionText(2)=='Renamed' and GetActionTexture(2)=='Interface\\Icons\\INV_Shirt_02')
       local usable,oom=IsUsableAction(2); assert(usable==1 and oom==nil)
       assert(GetActionCount(2)==0 and ActionHasRange(2)==nil and IsCurrentAction(2)==nil)
       local start,duration,enable=GetActionCooldown(2); assert(start==0 and duration==0 and enable==1)
-      PickupSpell(1,'spell'); assert(PlaceAction(2))
+      PickupSpell(1,'spell'); PlaceAction(2)
       assert(GetActionInfo(2)=='spell' and GetCursorInfo()=='equipmentset')
-      assert(PlaceAction(3) and GetCursorInfo()==nil)
-      PickupSpell(2,'spell'); assert(not PlaceAction(3))
+      PlaceAction(3); assert(HasAction(3) and GetCursorInfo()==nil)
+      PickupSpell(2,'spell'); PlaceAction(3)
       assert(GetActionInfo(3)=='equipmentset' and CursorHasSpell())
       ClearCursor()
       local two=C_EquipmentSet.CreateEquipmentSet('Second')
-      C_EquipmentSet.PickupEquipmentSet(two); assert(PlaceAction(3))
+      C_EquipmentSet.PickupEquipmentSet(two); PlaceAction(3)
       local _,displaced=GetCursorInfo(); assert(displaced=='Renamed' and GetActionText(3)=='Second')
       C_EquipmentSet.DeleteEquipmentSet(one); assert(GetCursorInfo()==nil and HasAction(3))
       C_EquipmentSet.DeleteEquipmentSet(two); assert(not HasAction(3))
@@ -4178,7 +4178,7 @@ fn equipment_button_bindings_reload_by_character_and_yield_to_server_changes() {
     };
     let mut script = extended();
     setup(&mut script, "Test");
-    script.run("local id=C_EquipmentSet.CreateEquipmentSet('Set'); C_EquipmentSet.PickupEquipmentSet(id); assert(PlaceAction(10))").unwrap();
+    script.run("local id=C_EquipmentSet.CreateEquipmentSet('Set'); C_EquipmentSet.PickupEquipmentSet(id); PlaceAction(10)").unwrap();
     let saved = script.saved_variables_bytes();
     let mut reloaded = extended();
     setup(&mut reloaded, "Test");
@@ -4239,7 +4239,7 @@ fn equipment_buttons_use_the_real_swap_queue_and_refuse_locked_items() {
         .run(
             r#"
       local id=C_EquipmentSet.CreateEquipmentSet('Shirt')
-      C_EquipmentSet.PickupEquipmentSet(id); assert(PlaceAction(4))
+      C_EquipmentSet.PickupEquipmentSet(id); PlaceAction(4)
       wearEvents=0; errors=0
       -- The addon's `EquipmentManager_EquipSet`: equipping a used set is the UI's job.
       local f=CreateFrame('Frame'); f:RegisterEvent('WEAR_EQUIPMENT_SET')

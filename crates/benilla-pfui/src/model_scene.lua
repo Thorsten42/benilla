@@ -2902,7 +2902,8 @@ function A:SetMoving(moving)
   local a = state(self)
   if a then a.moving = moving and true or false end
 end
--- Deviation: kept and read back; the actor's model events play no sounds yet (FINAL.md D10).
+-- Deviation: kept and read back; the actor's model events play no sounds (off by default, and no
+-- addon of ClassicAPI's or pfUI's switches it on).
 function A:SetPlayAnimationSounds(enabled)
   local a = state(self)
   if a then a.playAnimationSounds = enabled and true or false end
@@ -4135,7 +4136,8 @@ function M:GetWorldTimeOfDay()
   local t = scene(self).timeOfDay
   if t >= 0 then return t end
 end
--- Deviation: the listener is kept and read back; the scene plays no sounds.
+-- Deviation: the listener is kept and read back, and changes nothing, because a scene's sounds are
+-- not placed.
 function M:SetSoundListenerActor(actor)
   local st = scene(self)
   if actor == nil then st.listener = nil return end
@@ -4146,8 +4148,11 @@ function M:SetSoundListenerActor(actor)
 end
 function M:GetSoundListenerActor() return scene(self).listener end
 
--- Deviation: the `<ModelScene>` element's drawLayer, fogNear, fogFar, `<FogColor>` and
--- `<ViewInsets>` are not read (no stock or ClassicAPI template sets them).
+-- What one `<ModelScene>` node sets (`LoadXML`), each of `node`'s fields the scene's own.
+host.node(function(frame, node)
+  local st = scene(frame)
+  for field, value in pairs(node) do st[field] = value end
+end)
 
 ---------------------------------------------------------------------------------------------------
 -- C_ModelInfo

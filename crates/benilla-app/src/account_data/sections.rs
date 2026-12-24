@@ -63,8 +63,11 @@ pub(crate) fn read(
         // A set saved before the section's file was kept: its diff, as the whole table.
         None if BINDINGS.contains(&section) => {
             let diff = read_file(&diff_path(section, identity)?)?;
-            let diff = store::from_diff(&String::from_utf8_lossy(&diff));
-            return Some(store::to_cache(&diff, defaults).into_bytes());
+            let text = String::from_utf8_lossy(&diff);
+            let table = store::to_cache(&store::from_diff(&text), defaults);
+            #[cfg(feature = "pfui")]
+            let table = table + &crate::pfui::modified_clicks::copied(&text, "\r\n");
+            return Some(table.into_bytes());
         }
         None => return None,
     };
@@ -113,8 +116,13 @@ pub(crate) fn write(
             let Some(diff_path) = diff_path(section, identity) else {
                 return Ok(());
             };
-            match store::from_cache(&String::from_utf8_lossy(bytes), defaults) {
-                Some(diff) => local_state::write_atomic(&diff_path, &diff),
+            let text = String::from_utf8_lossy(bytes);
+            match store::from_cache(&text, defaults) {
+                Some(diff) => {
+                    #[cfg(feature = "pfui")]
+                    let diff = diff + &crate::pfui::modified_clicks::copied(&text, "\n");
+                    local_state::write_atomic(&diff_path, &diff)
+                }
                 None if section == 3 => match std::fs::remove_file(&diff_path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     other => other,

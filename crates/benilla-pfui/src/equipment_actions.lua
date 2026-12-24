@@ -4,75 +4,147 @@
 -- Follows ClassicAPI's `equipmentset/Action.cpp`.
 local bridge = ...
 local api = C_EquipmentSet
+local SLOTS = 120
 local original = {}
-for _,name in ipairs({'GetActionInfo','GetActionText','GetActionTexture','HasAction',
-  'IsUsableAction','GetActionCooldown','GetActionCount','ActionHasRange','IsActionInRange',
-  'IsCurrentAction','IsAutoRepeatAction','IsAttackAction','IsConsumableAction','IsEquippedAction',
-  'GetCursorInfo','PickupAction','PlaceAction','UseAction'}) do original[name]=_G[name] end
+for _, name in ipairs({ 'GetActionInfo', 'GetActionText', 'GetActionTexture', 'HasAction',
+  'IsUsableAction', 'GetActionCooldown', 'GetActionCount', 'ActionHasRange', 'IsActionInRange',
+  'IsCurrentAction', 'IsAutoRepeatAction', 'IsAttackAction', 'IsConsumableAction',
+  'IsEquippedAction', 'GetCursorInfo', 'PickupAction', 'PlaceAction', 'UseAction' }) do
+  original[name] = _G[name]
+end
 
+-- The slot an argument names: a number, or a string that reads as one, truncated. Nil leaves the
+-- call to the engine's own function, its usage error and its bounds.
+local function slotArg(value)
+  if type(value) ~= 'number' and type(value) ~= 'string' then return end
+  local slot = tonumber(value)
+  if slot and slot >= 1 and slot < SLOTS + 1 then return math.floor(slot) end
+end
+
+-- The character's placements, `buttons[slot] = setID`. One whose set the saved file no longer has
+-- goes as they are first read.
+local checked
 local function buttons()
   if not UnitExists('player') then return end
-  local realm,name=GetRealmName(),UnitName('player')
+  local realm, name = GetRealmName(), UnitName('player')
   if not realm or not name then return end
   local equipment = BenillaPfuiDB and BenillaPfuiDB.equipment
-  local data = equipment and equipment[realm..':'..name]
+  local data = equipment and equipment[realm .. ':' .. name]
   if not data then return end
   data.buttons = data.buttons or {}
+  if checked ~= data then
+    checked = data
+    for slot, id in pairs(data.buttons) do
+      if not bridge.setFace(id) then data.buttons[slot] = nil end
+    end
+  end
   return data.buttons
 end
-local function valid(slot)
-  return type(slot)=='number' and slot>=1 and slot<=120 and slot==math.floor(slot)
-end
-local function button(slot)
-  slot=tonumber(slot)
-  if not valid(slot) then return end
-  local bindings=buttons()
-  local id=bindings and bindings[slot]
+-- The set in a slot: its ID, and its name while it exists.
+local function button(value)
+  local slot = slotArg(value)
+  local placed = slot and buttons()
+  local id = placed and placed[slot]
   if not id then return end
-  local name=api.GetEquipmentSetInfo(id)
-  -- A later server login can replace a slot from another client. Its real action takes priority.
-  if not name or bridge.hasServerAction(slot) then bindings[slot]=nil; return end
-  return id,name
+  -- A slot the server filled, at a login or since, is the server's (`ActionButtons_h`).
+  if bridge.hasServerAction(slot) then placed[slot] = nil return end
+  return id, (bridge.setFace(id))
 end
 -- `IconPath`: the stored name or path's last part, under Interface\Icons.
-local function icon(id)
-  local _,path=api.GetEquipmentSetInfo(id)
-  if not path then return end
-  local _,_,base=string.find(path,'([^\\/]*)$')
-  return 'Interface\\Icons\\'..base
+local function iconPath(id)
+  local name, icon = bridge.setFace(id)
+  if not name then return end
+  local _, _, base = string.find(icon, '([^\\/]*)$')
+  return 'Interface\\Icons\\' .. base
 end
-local function changed(slot) bridge.event('ACTIONBAR_SLOT_CHANGED',slot) end
+local function changed(slot) bridge.event('ACTIONBAR_SLOT_CHANGED', slot) end
+
+-- `Pickup`: a set that is gone leaves the cursor as it is.
+local function pickup(id)
+  local path = iconPath(id)
+  if path then bridge.setCursor(id, path) end
+end
+-- `Pickup_h`, with nothing on the cursor the engine would place: the set goes to the cursor, if
+-- it still exists, then the slot is cleared.
+local function lift(slot)
+  local id = button(slot)
+  if not id then return original.PickupAction(slot) end
+  pickup(id)
+  buttons()[slot] = nil
+  changed(slot)
+end
+-- `PlaceSet`: a set that is gone, or the one the slot already has, only leaves the cursor; else
+-- what the slot held is picked up and the set takes its place.
+local function placeSet(slot, held)
+  local takes = bridge.setFace(held) and button(slot) ~= held
+  bridge.setCursor(nil)
+  if not takes then return end
+  lift(slot)
+  buttons()[slot] = held
+  changed(slot)
+end
+-- `Place_h`: the engine's own place, which knows no set. The set it wrote over goes to the cursor.
+local function place(slot)
+  local displaced = button(slot)
+  original.PlaceAction(slot)
+  if not displaced or not bridge.hasServerAction(slot) then return end
+  buttons()[slot] = nil
+  if not bridge.hasCursor() then pickup(displaced) end
+end
+
 function api.PickupEquipmentSet(id)
-  if type(id)~='number' and not (type(id)=='string' and tonumber(id)) then
-    error('Usage: C_EquipmentSet.PickupEquipmentSet(setID)',0)
+  if type(id) ~= 'number' and type(id) ~= 'string' or not tonumber(id) then
+    error('Usage: C_EquipmentSet.PickupEquipmentSet(setID)', 0)
   end
-  id=math.floor(tonumber(id))
-  if id<1 or not api.GetEquipmentSetInfo(id) then return end
-  bridge.setCursor(id,icon(id))
+  id = tonumber(id)
+  if id >= 1 then pickup(math.floor(id)) end
 end
+function PlaceAction(slot)
+  local at = slotArg(slot)
+  if not at then return original.PlaceAction(slot) end
+  local held = bridge.heldSet()
+  if held then placeSet(at, held) else place(at) end
+end
+function PickupAction(slot)
+  local at = slotArg(slot)
+  if not at then return original.PickupAction(slot) end
+  local held = bridge.heldSet()
+  if held then placeSet(at, held)
+  elseif bridge.wouldPlace() then place(at)
+  else lift(at) end
+end
+function UseAction(slot, ...)
+  local at = slotArg(slot)
+  if at and bridge.flag(arg.n, arg[1], false) then
+    local held = bridge.heldSet()
+    if held then placeSet(at, held) return end
+    if bridge.wouldPlace() then place(at) return end
+  end
+  local id, name = button(slot)
+  if not id then return original.UseAction(slot, unpack(arg, 1, arg.n)) end
+  if name then bridge.event('WEAR_EQUIPMENT_SET', id) end
+end
+
 function GetCursorInfo()
   -- `PushEquipmentSetCursor`: nothing once the held set is gone.
-  local id=bridge.heldSet()
-  if id then
-    local name=api.GetEquipmentSetInfo(id)
-    if name then return 'equipmentset',name end
-    return
-  end
-  return original.GetCursorInfo()
+  local id = bridge.heldSet()
+  if not id then return original.GetCursorInfo() end
+  local name = bridge.setFace(id)
+  if name then return 'equipmentset', name end
 end
 function GetActionInfo(slot)
-  local id,name=button(slot)
-  if id then return 'equipmentset',name end
-  return original.GetActionInfo(slot)
+  local id, name = button(slot)
+  if not id then return original.GetActionInfo(slot) end
+  if name then return 'equipmentset', name end
 end
 function GetActionText(slot)
-  local id,name=button(slot)
+  local id, name = button(slot)
   if id then return name end
   return original.GetActionText(slot)
 end
 function GetActionTexture(slot)
-  local id=button(slot)
-  if id then return icon(id) end
+  local id = button(slot)
+  if id then return iconPath(id) end
   return original.GetActionTexture(slot)
 end
 function HasAction(slot)
@@ -80,91 +152,52 @@ function HasAction(slot)
   return original.HasAction(slot)
 end
 function IsUsableAction(slot)
-  local id=button(slot)
-  if id then
-    if bridge.setUsable(id) then return 1,nil end
-    return nil,nil
-  end
-  return original.IsUsableAction(slot)
+  local id = button(slot)
+  if not id then return original.IsUsableAction(slot) end
+  return bridge.setUsable(id) and 1 or nil, nil
 end
 function GetActionCooldown(slot)
-  if button(slot) then return 0,0,1 end
+  if button(slot) then return 0, 0, 1 end
   return original.GetActionCooldown(slot)
 end
 function GetActionCount(slot)
   if button(slot) then return 0 end
   return original.GetActionCount(slot)
 end
-for _,name in ipairs({'ActionHasRange','IsActionInRange','IsCurrentAction','IsAutoRepeatAction',
-  'IsAttackAction','IsConsumableAction','IsEquippedAction'}) do
-  local query,stock=name,original[name]
-  _G[query]=function(slot,...)
+for _, name in ipairs({ 'ActionHasRange', 'IsActionInRange', 'IsCurrentAction',
+  'IsAutoRepeatAction', 'IsAttackAction', 'IsConsumableAction', 'IsEquippedAction' }) do
+  local query, stock = name, original[name]
+  _G[query] = function(slot, ...)
     if button(slot) then return nil end
-    return stock(slot,unpack(arg,1,arg.n))
+    return stock(slot, unpack(arg, 1, arg.n))
   end
 end
-function PlaceAction(slot)
-  slot=tonumber(slot)
-  if not valid(slot) then return false end
-  local held=bridge.heldSet()
-  local displaced=button(slot)
-  if held then
-    local bindings=buttons()
-    -- `PlaceSet`: a set deleted while held only leaves the cursor.
-    if not bindings or not api.GetEquipmentSetInfo(held) then ClearCursor(); return false end
-    -- Remove a real server action through its existing clear queue, retaining it on the cursor.
-    bridge.displaceServerAction(slot)
-    bindings[slot]=held
-    if displaced then api.PickupEquipmentSet(displaced) end
-    changed(slot)
-    return true
-  elseif displaced and bridge.hasCursor() then
-    -- Let the stock filters reject passive spells and non-placeable items without losing the set.
-    -- The stock verb answers nothing, as in 1.12; the slot says whether it took the payload.
-    original.PlaceAction(slot)
-    local placed=bridge.hasServerAction(slot)
-    if placed then
-      buttons()[slot]=nil
-      api.PickupEquipmentSet(displaced)
+
+-- `ShowEquipmentSet` (`tooltip/SetAction.cpp`): the answer asks for a refresh while the pointer
+-- rests, as the counts move.
+local stockTooltip = bridge.tooltips.SetAction
+function bridge.tooltips:SetAction(slot)
+  local id, name = button(slot)
+  if not id then return stockTooltip(self, slot) end
+  if not name then return nil end
+  self:SetEquipmentSet(name)
+  return 1
+end
+
+-- `Repaint`: a set saved or renamed redraws its own buttons.
+function bridge.repaintSet(id)
+  local placed = buttons()
+  if not placed then return end
+  for slot = 1, SLOTS do if placed[slot] == id then changed(slot) end end
+end
+-- `ClearButtons`: a deleted set's slots are emptied, each with its event.
+function bridge.clearSetButtons(id)
+  local placed = buttons()
+  if not placed then return end
+  for slot = 1, SLOTS do
+    if placed[slot] == id then
+      placed[slot] = nil
       changed(slot)
     end
-    return placed
   end
-  return original.PlaceAction(slot)
 end
-function PickupAction(slot)
-  slot=tonumber(slot)
-  if not valid(slot) then return false end
-  if bridge.hasCursor() then return PlaceAction(slot) end
-  local id=button(slot)
-  if id then
-    buttons()[slot]=nil
-    api.PickupEquipmentSet(id)
-    changed(slot)
-    return true
-  end
-  return original.PickupAction(slot)
-end
-function UseAction(slot,checkCursor,onSelf)
-  if bridge.hasCursor() and checkCursor and checkCursor~=0 then return PlaceAction(slot) end
-  local id=button(slot)
-  if id then bridge.event('WEAR_EQUIPMENT_SET',id); return end
-  return original.UseAction(slot,checkCursor,onSelf)
-end
-local stockTooltip=bridge.tooltips.SetAction
-function bridge.tooltips:SetAction(slot)
-  local id,name=button(slot)
-  if id then self:SetEquipmentSet(name); return end
-  return stockTooltip(self,slot)
-end
--- `Repaint` and `ClearButtons`: a change redraws the set's buttons, a deleted set's go.
-local events=CreateFrame('Frame')
-events:RegisterEvent('EQUIPMENT_SETS_CHANGED')
-events:SetScript('OnEvent',function()
-  local bindings=buttons()
-  if not bindings then return end
-  for slot,setID in pairs(bindings) do
-    if not api.GetEquipmentSetInfo(setID) then bindings[slot]=nil end
-    changed(slot)
-  end
-end)

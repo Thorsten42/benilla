@@ -10,17 +10,22 @@
 //! `OnMouseDown(self, button)` and `OnMouseUp(self, button, upInside)`; and a notch is offered to
 //! a wheel-enabled region with an `OnMouseWheel` script, `OnMouseWheel(self, delta)`.
 //!
-//! A region takes input only while it draws: its own Show and Hide and its owner's show walk run
-//! its `OnShow` / `OnHide` and take it out of the hover and the press, as nothing runs while the
-//! owner loads.
+//! A region takes input only while it draws: whatever starts or stops it (its own Show, Hide and
+//! SetParent, its owner's show walk, a button's state, a nameplate) runs its `OnShow` / `OnHide`
+//! and takes it out of the hover and the press; nothing runs while the owner loads.
+//!
+//! Deviation: a region the engine itself shows or hides is told before the next handler runs, or at
+//! the end of the frame, where the DLL tells it inside the engine's call, because the engine's
+//! state changes are made with the interface's model held, where no script can run.
 //!
 //! The setters read the engine's loose flag with none meaning false; the propagate setters
 //! require theirs; `SetPassThroughButtons` takes button names only. `IsMouseEnabled` answers a
 //! boolean, motion and clicks both on.
 //!
-//! Follows ClassicAPI's `frame/RegionInput.cpp`, `frame/RegionScripts.cpp`.
+//! Follows ClassicAPI's `frame/RegionInput.cpp`, `frame/RegionScripts.cpp`,
+//! `frame/RegionVisibility.cpp`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
@@ -55,6 +60,27 @@ impl State {
 /// The regions with input.
 #[derive(Default)]
 struct Regions(HashMap<RegionHandle, State>);
+
+/// The regions told when they start or stop drawing, those with input or an `OnShow` or `OnHide`,
+/// in the [`Model`], where a region's shown bit is written.
+#[derive(Clone, Default)]
+pub(crate) struct Watch {
+    input: HashSet<RegionHandle>,
+    scripted: HashSet<RegionHandle>,
+    /// The changes the next [`report`] tells, each with the new state.
+    pub(crate) owed: Vec<(RegionHandle, bool)>,
+}
+
+impl Watch {
+    /// Whether region `rh` is told.
+    pub(crate) fn follows(&self, rh: RegionHandle) -> bool {
+        self.input.contains(&rh) || self.scripted.contains(&rh)
+    }
+
+    fn idle(&self) -> bool {
+        self.input.is_empty() && self.scripted.is_empty()
+    }
+}
 
 /// Region `rh`'s input.
 pub(super) fn of(lua: &Lua, rh: RegionHandle) -> State {
@@ -128,10 +154,13 @@ fn set(lua: &Lua, rh: RegionHandle, next: State) {
         let Some(mut regions) = lua.app_data_mut::<Regions>() else {
             return;
         };
+        let watch = &mut lua.app_data_mut::<Model>().expect("model").region_watch;
         if next.blank() {
             regions.0.remove(&rh);
+            watch.input.remove(&rh);
         } else {
             regions.0.insert(rh, next);
+            watch.input.insert(rh);
         }
     }
     if cur.click && !next.click {
@@ -173,12 +202,32 @@ pub(crate) fn run_on_load(lua: &Lua, rh: RegionHandle) {
 
 // ---- Visibility --------------------------------------------------------------------------------
 
+/// Tell the regions that started or stopped drawing since the last call, in order
+/// ([`Model::note_region_flip`]). One freed since hears nothing.
+pub(crate) fn report(lua: &Lua) {
+    loop {
+        let flips = {
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            if model.region_watch.owed.is_empty() {
+                return;
+            }
+            std::mem::take(&mut model.region_watch.owed)
+        };
+        for (rh, visible) in flips {
+            let lives = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                model.arena.region(rh).is_some()
+            };
+            if lives {
+                region_visibility(lua, rh, visible);
+            }
+        }
+    }
+}
+
 /// Region `rh` started or stopped drawing: its `OnShow` / `OnHide`, and a hidden one leaves the
 /// press and the hover. Nothing runs while its owner loads.
-pub(crate) fn region_visibility(lua: &Lua, rh: RegionHandle, visible: bool) {
-    if lua.app_data_ref::<Regions>().is_none() {
-        return;
-    }
+fn region_visibility(lua: &Lua, rh: RegionHandle, visible: bool) {
     let loading = {
         let model = lua.app_data_ref::<Model>().expect("model");
         model
@@ -202,17 +251,18 @@ pub(crate) fn region_visibility(lua: &Lua, rh: RegionHandle, visible: bool) {
 /// Frame `h`'s show or hide notify: each of its regions whose own shown bit is set starts or stops
 /// drawing with it.
 pub(crate) fn frame_visibility(lua: &Lua, h: FrameHandle, visible: bool) {
-    if lua.app_data_ref::<Regions>().is_none() {
-        return;
-    }
     let regions: Vec<RegionHandle> = {
         let model = lua.app_data_ref::<Model>().expect("model");
+        if model.region_watch.idle() {
+            return;
+        }
         let Some(f) = model.arena.frame(h) else {
             return;
         };
         f.regions
             .iter()
             .copied()
+            .filter(|&rh| model.region_watch.follows(rh))
             .filter(|&rh| {
                 model.arena.region(rh).is_some_and(|r| {
                     !r.detached && matches!(r.kind, RegionKind::Texture | RegionKind::FontString)
@@ -342,6 +392,26 @@ fn propagate_setter(
         let mut next = of(lua, rh);
         apply(&mut next, on);
         set(lua, rh, next);
+        Ok(())
+    })
+}
+
+/// `follow(region, on)` for `region_scripts.lua`: whether the region has an `OnShow` or `OnHide`. The
+/// changes made before are told first, to the handlers there were.
+pub fn follow(lua: &Lua) -> mlua::Result<Function> {
+    lua.create_function(|lua, (this, on): (Table, bool)| {
+        let rh = region_handle_of(lua, &this)?;
+        report(lua);
+        let scripted = &mut lua
+            .app_data_mut::<Model>()
+            .expect("model")
+            .region_watch
+            .scripted;
+        if on {
+            scripted.insert(rh);
+        } else {
+            scripted.remove(&rh);
+        }
         Ok(())
     })
 }

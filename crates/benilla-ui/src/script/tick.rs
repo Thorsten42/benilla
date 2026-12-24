@@ -524,6 +524,7 @@ impl super::UiScript {
         // its cursor diff and its timers.
         #[cfg(feature = "pfui")]
         {
+            super::pfui_host::region_input::report(&self.lua);
             super::pfui_host::equipment_actions::cursor_tick(&self.lua);
             super::pfui_host::run_timers(&self.lua);
         }

@@ -28,7 +28,7 @@ pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 mod action_find;
 pub mod auction_house;
 pub mod bar_fill;
-pub(crate) mod binding_commands;
+pub mod binding_commands;
 mod bubbles;
 pub mod casts;
 mod character_order;
@@ -92,6 +92,7 @@ mod model_keep;
 mod model_kits;
 pub mod model_scene;
 pub(crate) mod model_scripts;
+pub mod modified_clicks;
 pub mod modifier_keys;
 pub mod monitors;
 pub(crate) mod motion_focus;
@@ -802,6 +803,7 @@ pub(crate) fn invoke_handler(
     extra: Vec<Value>,
     trailing: Option<bool>,
 ) -> mlua::Result<()> {
+    region_input::report(lua);
     let g = lua.globals();
     let event = match is_event {
         true => match g.get::<Value>("event")? {
@@ -1014,6 +1016,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     interact::install(lua)?;
     held_mouse::install(lua)?;
     modifier_keys::install(lua)?;
+    modified_clicks::install(lua)?;
     override_bindings::install(lua)?;
     binding_commands::install(lua)?;
     area_loot::install(lua)?;

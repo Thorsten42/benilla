@@ -1,9 +1,11 @@
 //! The ClassicAPI input the extension's VM sees beside 1.12's: `GLOBAL_MOUSE_DOWN` and
 //! `GLOBAL_MOUSE_UP` for every button press and release, the clipboard `CopyToClipboard` fills,
 //! the ground under the cursor that the `AtCursor` verbs place at, and the left and right modifier
-//! keys (`MODIFIER_STATE_CHANGED`).
+//! keys (`MODIFIER_STATE_CHANGED`), from each key's record and as the frame leaves them.
 
 use benilla_ui::script::{ScriptValue, UiScript};
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input::ButtonState;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, RawHandleWrapper};
 
@@ -16,30 +18,37 @@ pub(super) fn register(app: &mut App) {
     );
 }
 
-/// The held modifier keys by side, for ClassicAPI's left/right functions and its
-/// `MODIFIER_STATE_CHANGED`, once a frame.
+/// The modifier keys by side, in the order of the layer's side bits.
+const MODIFIER_SIDES: [KeyCode; 6] = [
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::AltLeft,
+    KeyCode::AltRight,
+];
+
+/// A key's record, its modifiers already pushed: a modifier key's side moves and its
+/// `MODIFIER_STATE_CHANGED` goes out, ahead of every handler of the key.
+pub(crate) fn modifier_key(script: &UiScript, ev: &KeyboardInput) {
+    if let Some(side) = MODIFIER_SIDES.iter().position(|key| *key == ev.key_code) {
+        let down = ev.state == ButtonState::Pressed;
+        benilla_ui::script::pfui_host::modifier_keys::record(script.lua(), side, down);
+    }
+}
+
+/// The sides held after the frame's records, for what no record told: a window deactivate lets
+/// every key go.
 fn modifier_sides(keys: Option<Res<ButtonInput<KeyCode>>>, script: Option<NonSend<UiScript>>) {
     let Some(script) = script else { return };
-    let held = keys.map_or(0u8, |keys| {
-        [
-            KeyCode::ShiftLeft,
-            KeyCode::ShiftRight,
-            KeyCode::ControlLeft,
-            KeyCode::ControlRight,
-            KeyCode::AltLeft,
-            KeyCode::AltRight,
-        ]
-        .iter()
-        .enumerate()
-        .fold(0, |mask, (bit, key)| {
-            if keys.pressed(*key) {
-                mask | (1 << bit)
-            } else {
-                mask
-            }
-        })
+    let down = keys.map_or(0u8, |keys| {
+        MODIFIER_SIDES
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| keys.pressed(**key))
+            .fold(0, |mask, (side, _)| mask | 1 << side)
     });
-    benilla_ui::script::pfui_host::modifier_keys::set_sides(script.lua(), held);
+    benilla_ui::script::pfui_host::modifier_keys::settle(script.lua(), down);
 }
 
 /// The held mouse buttons as the engine's mask, once a frame.

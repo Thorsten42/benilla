@@ -149,14 +149,6 @@ pub fn set_loose_texture_probe(
 /// objects: the formatter test and text, the curve test and value, the default abbreviations.
 pub(super) const SHARED: &str = "benilla.pfui.shared";
 
-/// The functions ClassicAPI registers in both states (`both_states.lua`, `curves.lua`,
-/// `formatters.lua`), over one private table: the host's answers (`border`, `pendingError`,
-/// `loose_texture`, `tick_elapsed`, `defaultAbbreviations`) and what the chunks leave for the rest of
-/// the layer
-/// (`cursor_pass`, `isFormatter`, `format`, `isCurve`, `evaluateCurve`). The abbreviated
-/// formatter's defaults are `numbers.lua`'s: the global the game state has, or in a state without
-/// it the chunk run in a table of its own, so the glue state gains no `localization/Numbers.cpp`
-/// name.
 /// `debugstack(thread, ...)`'s levels (`baselib/DebugStack.cpp`): the engine's `debugstack`
 /// (argument 2) called with the rest while the coroutine's stack and frames are the VM's, so its
 /// own frame is level 0 above the coroutine's innermost. A dead coroutine has no levels.
@@ -192,10 +184,21 @@ fn install_coroutines(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The functions ClassicAPI registers in both states (`both_states.lua`, `curves.lua`,
+/// `formatters.lua`), over one private table: the host's answers (`border`, `ruleText`,
+/// `pendingError`, `loose_texture`, `tick_elapsed`, `defaultAbbreviations`) and what the chunks
+/// leave for the rest of the layer (`cursor_pass`, `isFormatter`, `format`, `isCurve`,
+/// `evaluateCurve`). The abbreviated formatter's defaults are `numbers.lua`'s: the global the game
+/// state has, or in a state without it the chunk run in a table of its own, so the glue state gains
+/// no `localization/Numbers.cpp` name.
 pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
     install_coroutines(lua)?;
     let shared = lua.create_table()?;
     shared.set("border", lua.create_native("border", border)?)?;
+    shared.set(
+        "ruleText",
+        lua.create_native("format", super::rule_format::rule_text)?,
+    )?;
     shared.set(
         "pendingError",
         benilla_ui::script::pfui_host::client_errors::pending(lua)?,
@@ -269,6 +272,13 @@ pub(super) fn install_secure(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value(SECURE, secure)
 }
 
+/// A native over a Lua function of the layer, for one that counts call levels. 5.0's `OP_TAILCALL`
+/// gives a Lua function its caller's frame and leaves a native's caller on the stack, so the level
+/// `return debugstack()` asks about is still there.
+fn native_over(lua: &Lua, f: mlua::Function) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |_, args: mlua::MultiValue| f.call::<mlua::MultiValue>(args))
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `GetCallstackHeight()`: the call levels on the stack, the caller being level 1 and a native
     // function a level, as `debugstack` counts them.
@@ -284,14 +294,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals()
         .set("newproxy", lua.create_native("newproxy", newproxy)?)?;
-    // Where a Lua function is defined, for `debuglocals`: its chunk and line; nothing for a native.
-
     lua.load(include_str!("baselib.lua"))
         .set_name("@benilla-pfui/baselib.lua")
         .call::<()>((
             lua.create_native("debuglocals", frame_variables)?,
             lua.create_native("debuglocals", function_source)?,
             lua.create_native("debugstack", thread_stack)?,
+            lua.create_function(native_over)?,
         ))?;
     install_both_states(lua)
 }

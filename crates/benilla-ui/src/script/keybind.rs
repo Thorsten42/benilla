@@ -157,6 +157,9 @@ pub(crate) struct KeybindState {
     /// moves [`Self::generation`] alone.
     signal_owed: bool,
     requests: Vec<KeybindRequest>,
+    /// ClassicAPI's modified clicks, which every set holds beside its keys.
+    #[cfg(feature = "pfui")]
+    pub(super) clicks: super::pfui_host::modified_clicks::ModifiedClicks,
 }
 
 impl KeybindState {
@@ -314,6 +317,13 @@ impl KeybindState {
         };
         self.live = list.clone();
         self.generation += 1;
+        // The modified clicks of the set the keys came from.
+        #[cfg(feature = "pfui")]
+        self.clicks.load(match set {
+            2 if self.stored[1].is_some() => 2,
+            1 | 2 if self.stored[0].is_some() => 1,
+            _ => 0,
+        });
     }
 
     /// `SaveBindings(which)`: store the live table as set `which` and make it current. Saving the
@@ -323,6 +333,8 @@ impl KeybindState {
             return;
         }
         self.stored[(which - 1) as usize] = Some(self.live.clone());
+        #[cfg(feature = "pfui")]
+        self.clicks.save(which);
         if which == 1 {
             self.stored[1] = None;
         }
