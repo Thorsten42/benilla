@@ -607,7 +607,7 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
     let names = |page: u32| s.eval::<String>(&format!("return Names({page})")).unwrap();
     assert_eq!(
         names(3),
-        "FARCLIP,BENILLA_OPTION_HORIZON_DISTANCE,BENILLA_OPTION_FOG_DISTANCE,BENILLA_OPTION_MIST,\
+        "FARCLIP,BENILLA_OPTION_HORIZON_DISTANCE,BENILLA_OPTION_MIST,BENILLA_OPTION_FOG_DISTANCE,\
          ENVIRONMENT_DETAIL,\
          BENILLA_OPTION_ENVIRONMENT_DISTANCE,BENILLA_OPTION_GROUND_COVER_DENSITY,\
          BENILLA_OPTION_CLIFF_DETAIL,TEXTURE_DETAIL"
@@ -623,17 +623,28 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
         "1277,20"
     );
     assert_eq!(
-        s.eval::<String>("return GameOptions[3].options[3].desc")
+        s.eval::<String>("return GameOptions[3].options[4].desc")
             .unwrap(),
         "Fog.\n\nClassic: 100%",
         "Turtle's rows write at once, so our window's Apply line goes"
     );
 
     assert_eq!(
-        s.eval::<String>("return GameOptions[3].options[3].cvar")
+        s.eval::<String>("return GameOptions[3].options[4].cvar")
             .unwrap(),
         "fogDistance",
         "its sliders write on release, so ours write their CVar as its own rows do"
+    );
+    // The two fog rows read as one pair: the new fog, then the original's distance, which the
+    // window greys while the new fog is on (its own `dependency` rule, a CVar and its value).
+    assert_eq!(
+        s.eval::<String>(
+            "local fog, classic = GameOptions[3].options[3], GameOptions[3].options[4] \
+             return getglobal(fog.name) .. ',' .. getglobal(classic.name) .. ',' \
+                 .. table.concat(classic.dependency, '=')"
+        )
+        .unwrap(),
+        "Fog,Classic Fog Distance,mistDensity=0"
     );
 
     // Loaded twice (a script rerun), the rows are not added again.
