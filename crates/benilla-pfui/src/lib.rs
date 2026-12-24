@@ -892,9 +892,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::pfui_host::text_metrics::TEXT_ENGINE,
             )?,
             lua.named_registry_value::<mlua::Table>(
-                benilla_ui::script::pfui_host::mouse_pass::MOUSE_HALVES,
-            )?,
-            lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::shape::SHAPE_ENGINE,
             )?,
             {
@@ -1593,6 +1590,8 @@ mod durations_tests;
 mod aura_tests;
 
 #[cfg(test)]
+mod font_string_tests;
+#[cfg(test)]
 mod frame_alpha_tests;
 #[cfg(test)]
 mod globals_tests;
@@ -1640,6 +1639,8 @@ mod line_mask_tests;
 mod model_scene_tests;
 #[cfg(test)]
 mod model_scripts_tests;
+#[cfg(test)]
+mod pointer_tests;
 #[cfg(test)]
 mod region_input_tests;
 #[cfg(test)]

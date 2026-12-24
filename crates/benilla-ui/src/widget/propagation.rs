@@ -460,6 +460,9 @@ impl WidgetArena {
     /// `0x76a400`: set or clear the scroll membership (`0x2000`) on `h` and its whole subtree, and
     /// when `root` is given, the scroll child mark (`0x4000`) on `h` alone. `SetScrollChild`
     /// clears both on the old child and sets both on the new one (`0x786cf4`, `0x786d0a`).
+    ///
+    /// A ClassicAPI client's walk ends at a scroll child, which keeps the membership its own
+    /// ScrollFrame gave it whatever its ancestors are (`frame/ScrollChildren.cpp`).
     pub fn set_scroll_flags(&mut self, h: FrameHandle, member: bool, root: Option<bool>) {
         let Some(f) = self.frame_mut(h) else {
             return;
@@ -470,6 +473,10 @@ impl WidgetArena {
         }
         let mut stack = f.children.clone();
         while let Some(c) = stack.pop() {
+            #[cfg(feature = "pfui")]
+            if self.layer && self.frame(c).is_some_and(|cf| cf.scroll_root) {
+                continue;
+            }
             if let Some(cf) = self.frame_mut(c) {
                 cf.scroll_member = member;
                 stack.extend_from_slice(&cf.children);

@@ -87,7 +87,7 @@ fn release_target(model: &Model, button: &str) -> Option<FrameHandle> {
 
 /// Whether `h` is the world frame, whose mouse hits belong to the 3D world; it wins the hover walk
 /// only when nothing else mouse-enabled is under the cursor.
-fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
+pub(super) fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
     model
         .arena
         .frame(h)
@@ -231,29 +231,17 @@ impl UiScript {
         // A drag-active EditBox extends its selection on every move (`0x77a860`).
         editbox::drag_update(&self.lua, x, y);
         let (new_handle, minimap_missed) = self.hover_walk(x, y);
-        // ClassicAPI's motion focus: a frame with motion off is passed over, and a frame that
-        // propagates motion takes the frames under it into the hover.
-        #[cfg(feature = "pfui")]
-        let (new_handle, below) = self.motion_walk(x, y, new_handle);
-        // ClassicAPI's region input: the regions above the frame join the motion focus, and one
-        // that does not propagate motion keeps the frame from the hover.
-        #[cfg(feature = "pfui")]
-        let new_handle = super::pfui_host::region_input::hover(&self.lua, x, y, new_handle);
         let new_id = new_handle.and_then(|h| self.model_ref().frame_to_id.get(&h).copied());
         // The Minimap's probe runs in the sweep, ahead of the leave and the enter.
         if minimap_missed {
             super::mouseover::minimap_probe_miss(&self.lua);
         }
+        // ClassicAPI keeps the hover as a list ([`super::pfui_host::motion_focus`]), whose own pass
+        // runs behind the drags.
         #[cfg(feature = "pfui")]
-        let below_leaves: Vec<(FrameHandle, Option<u32>)>;
-        #[cfg(feature = "pfui")]
-        let below_enters: Vec<(FrameHandle, Option<u32>)>;
-        // The new first frame, kept when its enter notify runs nothing (a disabled Button).
-        #[cfg(feature = "pfui")]
-        let mut silent_enter: Option<FrameHandle> = None;
-        // Whether the old first frame stays in the list, and the new first was in it.
-        #[cfg(feature = "pfui")]
-        let first_stays: (bool, bool);
+        let listed = super::pfui_host::motion_focus::installed(&self.lua);
+        #[cfg(not(feature = "pfui"))]
+        let listed = false;
         #[allow(clippy::type_complexity)]
         let (leave, drag_start, enter_id, slider_change, color_change): (
             Option<(FrameHandle, Option<u32>)>,
@@ -270,41 +258,7 @@ impl UiScript {
             let color_change = super::colorselect::drag_move(&mut model, x, y);
             let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and(new_handle);
-            // The list's frames below the first leave and enter around the first's own notifies;
-            // a frame that stays in the list gets neither.
-            #[cfg(feature = "pfui")]
-            let list = super::pfui_host::motion_focus::change(
-                &self.lua,
-                model.mouseover.filter(|&h| model.arena.frame(h).is_some()),
-                new_handle,
-                below,
-            );
-            #[cfg(feature = "pfui")]
-            {
-                let old = model.mouseover;
-                let notify = |h: FrameHandle| {
-                    button::hover_notify_runs(&model, Some(h))
-                        .then(|| model.frame_to_id.get(&h).copied())
-                        .flatten()
-                };
-                below_leaves = list
-                    .leaves
-                    .iter()
-                    .filter(|&&h| Some(h) != old)
-                    .map(|&h| (h, notify(h)))
-                    .collect();
-                below_enters = list
-                    .enters
-                    .iter()
-                    .filter(|&&h| Some(h) != new_handle)
-                    .map(|&h| (h, notify(h)))
-                    .collect();
-                first_stays = (
-                    old.is_some_and(|o| !list.leaves.contains(&o)),
-                    new_handle.is_some_and(|n| !list.enters.contains(&n)),
-                );
-            }
-            if new_handle == model.mouseover {
+            if listed || new_handle == model.mouseover {
                 (None, drag_start, None, slider_change, color_change)
             } else {
                 // A frame destroyed since it took the hover gets no leave.
@@ -317,11 +271,6 @@ impl UiScript {
                 // drag-registered one. A disabled Button runs neither script, on either side, and
                 // is still the hover: the reference moves `[root+0x7c]` before either notify.
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
-                // The enter's own check waits for the leave; the candidate is kept until then.
-                #[cfg(feature = "pfui")]
-                {
-                    silent_enter = new_handle;
-                }
                 let leave = old_handle.map(|h| (h, old_id));
                 (leave, drag_start, new_id, slider_change, color_change)
             }
@@ -344,6 +293,8 @@ impl UiScript {
                 self.push_error(e);
             }
         }
+        #[cfg(feature = "pfui")]
+        let dragged = drag_start.is_some();
         if let Some((id, button)) = drag_start {
             let btn = match self.lua.create_string(&button) {
                 Ok(s) => Value::String(s),
@@ -356,70 +307,28 @@ impl UiScript {
                 self.push_error(e);
             }
         }
+        #[cfg(feature = "pfui")]
+        if listed {
+            // A drag's start may have moved or hidden what the sweep picked.
+            let first = if self.probe_further((x, y)) || dragged {
+                self.hover_walk(x, y).0
+            } else {
+                new_handle
+            };
+            return super::pfui_host::motion_focus::pass(&self.lua, (x, y), first);
+        }
         // The old frame's leave, its class's engine half included ([`super::mouseover::leave`]),
         // runs before the new frame's enter (`0x766229`, then `0x766239`).
-        #[cfg(feature = "pfui")]
-        let (leave, enter_id) = (
-            leave.filter(|_| !first_stays.0),
-            enter_id.filter(|_| !first_stays.1),
-        );
-        // Each notify below names its frame for a ClassicAPI client's `motion` argument
-        // ([`super::pfui_host::enter_leave_motion`]).
         if let Some((h, script)) = leave {
-            #[cfg(feature = "pfui")]
-            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
-            super::mouseover::leave(&self.lua, h, script);
-        }
-        #[cfg(feature = "pfui")]
-        for (h, script) in below_leaves {
-            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             super::mouseover::leave(&self.lua, h, script);
         }
         // A Button's enter reads its state as it runs (`0x779490`), after what the leave did to it.
-        let enter_runs = button::hover_notify_runs(&self.model_ref(), new_handle);
-        let enter_id = enter_id.filter(|_| enter_runs);
-        #[cfg(feature = "pfui")]
-        let silent_enter = silent_enter.filter(|_| !enter_runs);
+        let enter_id =
+            enter_id.filter(|_| button::hover_notify_runs(&self.model_ref(), new_handle));
         if let (Some(nid), Some(h)) = (enter_id, new_handle) {
-            #[cfg(feature = "pfui")]
-            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
             super::mouseover::enter(&self.lua, h, nid);
         }
-        // A disabled Button with motion scripts while disabled runs its bare `OnEnter`.
-        #[cfg(feature = "pfui")]
-        if let Some(h) = silent_enter.filter(|_| !first_stays.1) {
-            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
-            super::mouseover::disabled_motion(&self.lua, h, "OnEnter");
-        }
-        #[cfg(feature = "pfui")]
-        for (h, id) in below_enters {
-            let _notifying = super::pfui_host::enter_leave_motion::notifying(&self.lua, h);
-            match id {
-                Some(id) => super::mouseover::enter(&self.lua, h, id),
-                None => super::mouseover::disabled_motion(&self.lua, h, "OnEnter"),
-            }
-        }
         new_id
-    }
-
-    /// ClassicAPI's motion walk over the engine's pick `first` ([`super::pfui_host::motion_focus`]):
-    /// the first frame taking motion and the frames under it while each propagates.
-    #[cfg(feature = "pfui")]
-    fn motion_walk(
-        &self,
-        x: f32,
-        y: f32,
-        first: Option<FrameHandle>,
-    ) -> (Option<FrameHandle>, Vec<FrameHandle>) {
-        let model = self.model_ref();
-        let sorted = order::pick_order(&model.arena);
-        let probe = order::probe_order(&sorted).filter(|&fh| {
-            model.arena.is_mouse_enabled(fh)
-                && !model.nameplates.vetoes(fh)
-                && frame_contains(&model, fh, x, y)
-                && super::nameplate::pfui::takes_hit(&self.lua, &model, fh, x, y)
-        });
-        super::pfui_host::motion_focus::walk(&self.lua, first, probe).unwrap_or((first, Vec::new()))
     }
 
     /// `SetMouseFocus` (`0x764dc0`) with the `WorldFrame`, which the freelook entry calls after
@@ -435,6 +344,10 @@ impl UiScript {
         let Some(wf) = world_frame(&self.model_ref()) else {
             return;
         };
+        #[cfg(feature = "pfui")]
+        if super::pfui_host::motion_focus::installed(&self.lua) {
+            super::pfui_host::motion_focus::set(&self.lua, wf);
+        }
         let (leave, enter) = {
             let mut model = self.model_mut();
             if model.mouseover == Some(wf) {
@@ -664,36 +577,21 @@ impl UiScript {
                 } else {
                     hit_id.and_then(|id| model.id_to_frame.get(&id).copied())
                 };
-                // ClassicAPI's pass-through buttons: the walk skips a frame that lets this button
-                // through, so the next mouse frame under the cursor takes the press, or the world.
-                #[cfg(feature = "pfui")]
-                let hover = match hover {
-                    Some(h)
-                        if held.is_none()
-                            && super::pfui_host::mouse_pass::passes(&self.lua, h, button) =>
-                    {
-                        let sorted = order::pick_order(&model.arena);
-                        order::hit_test(&sorted, |fh| {
-                            model.arena.is_mouse_enabled(fh)
-                                && !model.nameplates.vetoes(fh)
-                                && frame_contains(&model, fh, x, y)
-                                && super::nameplate::pfui::takes_hit(&self.lua, &model, fh, x, y)
-                                && !super::pfui_host::mouse_pass::passes(&self.lua, fh, button)
-                        })
-                    }
-                    other => other,
-                };
                 // The world input hook `0x492b50`, which the handler runs on the event record before
                 // it picks a frame, and only with no capture held (`0x76635c`-`0x766370`): a right
                 // press with a payload on the cursor or a gift wrap pending clears the cursor and is
                 // consumed.
-                let hooked = held.is_none()
+                let free = held.is_none();
+                // A ClassicAPI client's region holds a press as a capture does.
+                #[cfg(feature = "pfui")]
+                let free = free && !super::pfui_host::mouse_press::region_holds(&self.lua);
+                let hooked = free
                     && button == "RightButton"
                     && (model.cursor.is_some() || model.pending_wrap.is_some());
                 // The hook's relative leg, behind the same gate (`0x492bc1`): in freelook every press
                 // goes to the world frame's press slot (`0x492bd9`) and is consumed there, so no frame
                 // is captured, raised or pressed.
-                let relative = held.is_none() && !hooked && relative_mode;
+                let relative = free && !hooked && relative_mode;
                 (held.or(hover), hooked, relative)
             } else {
                 (None, false, false)
@@ -711,23 +609,17 @@ impl UiScript {
             self.world_frame_slot(button, true);
             return PointerTarget::World;
         }
-        // ClassicAPI's region input: a press with no capture held goes to the click regions above
-        // its frame first, and one that does not propagate clicks keeps it from the frame; the
-        // release goes back to the regions the press went to.
+        // ClassicAPI's click walk ([`super::pfui_host::mouse_press`]): the press goes to the top
+        // object that takes the button, which may be a region, and past one that propagates it.
         #[cfg(feature = "pfui")]
-        {
-            let captured = self.model_ref().mouse_capture.is_some();
-            let kept = if down {
-                !captured
-                    && super::pfui_host::region_input::press(&self.lua, x, y, button, press_target)
-            } else {
-                super::pfui_host::region_input::release(&self.lua, x, y, button)
-            };
-            if kept {
-                self.model_mut().cursor_pos = (x, y);
-                return PointerTarget::Ui;
+        let press_target = if down {
+            match self.route_press((x, y), button, press_target) {
+                super::pfui_host::mouse_press::Route::Engine(target) => target,
+                super::pfui_host::mouse_press::Route::Taken(target) => return target,
             }
-        }
+        } else {
+            press_target
+        };
         let press_id: Option<u32> =
             press_target.and_then(|h| self.model_ref().frame_to_id.get(&h).copied());
         // ── The raise, first ────────────────────────────────────────────────────────────────────
@@ -772,6 +664,13 @@ impl UiScript {
             model.moving = None;
             model.mouse_down_on.remove(button);
             return PointerTarget::Ui;
+        }
+        // A press a region took: its release, and the engine's press past the raise and the title.
+        #[cfg(feature = "pfui")]
+        if down {
+            self.dispatch_press(press_target);
+        } else if let Some(target) = self.release_region((x, y), button) {
+            return target;
         }
         // A release with nothing pressed is offered to the hook (`0x766485`), whose relative leg
         // sends it to the world frame's release slot (`0x492be5`).
@@ -969,6 +868,9 @@ impl UiScript {
             }
         } else if let Some(release) = drag_release.as_ref().filter(|r| r.started) {
             self.fire_drag_stop(release.source);
+            // The hovered frame of a ClassicAPI client is not always the top one at the cursor.
+            #[cfg(feature = "pfui")]
+            let hit_id = super::pfui_host::motion_focus::receiver(&self.lua, hit_id);
             if let Some(id) = hit_id {
                 if let Err(e) =
                     event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new())
@@ -1016,6 +918,21 @@ impl UiScript {
         }
         if let Some(h) = released {
             self.release_slot(h, button, (x, y), now, &btn);
+        }
+        // What the press went on to past its frame takes it, or its release, now.
+        #[cfg(feature = "pfui")]
+        {
+            let further = if down {
+                self.press_further((x, y), button)
+                    .then_some(PointerTarget::World)
+            } else {
+                let released =
+                    captured_id.and_then(|id| self.model_ref().id_to_frame.get(&id).copied());
+                self.release_further((x, y), button, released)
+            };
+            if let Some(target) = further {
+                return target;
+            }
         }
         // The event is the frame's it went to, the press's target (the capture, else the hover,
         // `0x76637f`) or the release's capture (`0x76642b`), not the frame under the cursor. The
@@ -1066,7 +983,7 @@ impl UiScript {
     /// wherever the cursor is. So a handler reads PUSHED, and what it sets (a lock, a disable)
     /// decides the tail. The state is read here, after `OnMouseUp`, so a script that un-pushes the
     /// button there cancels the click.
-    fn release_slot(
+    pub(super) fn release_slot(
         &mut self,
         h: crate::widget::FrameHandle,
         button: &str,

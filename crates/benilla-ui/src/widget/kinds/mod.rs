@@ -1189,7 +1189,7 @@ pub struct ButtonState {
     #[cfg(feature = "pfui")]
     pub motion_while_disabled: bool,
     /// A ClassicAPI client's `RegisterForMouse` mask (`frame/MouseRegistration.cpp`): down bits
-    /// low, up bits `<< 8`, by `pfui_host::mouse_pass::bit`; `None` is every press and release.
+    /// low, up bits `<< 8`, by `pfui_host::mouse_input::bit`; `None` is every press and release.
     #[cfg(feature = "pfui")]
     pub mouse_mask: Option<u16>,
 }

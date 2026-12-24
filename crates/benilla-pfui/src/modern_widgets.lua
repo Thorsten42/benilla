@@ -2,7 +2,7 @@
 -- this engine does not draw is kept, so its getter answers.
 -- Follows ClassicAPI's files named at each method (`frame/Modern.cpp` and the rest of `frame/`,
 -- `texture/`, `fontstring/Metrics.cpp`, `statusbar/`, `slider/`, `model/Camera.cpp`).
-local tables, tileEngine, textEngine, mouseHalves, shapeEngine, host = ...
+local tables, tileEngine, textEngine, shapeEngine, host = ...
 -- Each table takes a method only where it has none: a native one stays.
 local function adding(target)
   return setmetatable({}, {
@@ -218,17 +218,6 @@ end
 local function required(usage, count, value)
   if count < 1 or value == nil then error(usage, 0) end
 end
--- Wraps a native method in every widget table that has its own copy.
-local WIDGET_TABLES = {"frame", "button", "checkbutton", "tooltip", "editbox", "slider",
-  "statusbar", "model", "dressupmodel", "scrollingmessageframe"}
-local function wrapNative(name, make)
-  for _, key in ipairs(WIDGET_TABLES) do
-    local methods = tables[key]
-    local native = methods and rawget(methods, name)
-    if type(native) == "function" then rawset(methods, name, make(native)) end
-  end
-end
-
 -- `SetClampRectInsets(left, right, top, bottom)` (`frame/ClampRectInsets.cpp`): four numbers, all
 -- zero clears them; `GetClampRectInsets()` answers them, zeros when unset. A clamped frame's
 -- screen clamp keeps its rect grown by them on screen (the host's layout).
@@ -366,67 +355,6 @@ function frame:DesaturateHierarchy(...)
   end
   desaturateTree(self, amount, not arg[2])
 end
--- Click and motion as two halves of 1.12's one mouse bit (`frame/MouseInput.cpp`): the bit is on
--- while either half is; `EnableMouse` sets both; `IsMouseEnabled` is nil while one half is off. A
--- frame with clicks off lets every press through to the frame under it (`pfui_host::mouse_pass`);
--- one with motion off is passed over by the hover walk (`pfui_host::motion_focus`).
-local function mouseBit(self, native) return native(self) and true or false end
-local isMouseEnabled = tables.frame.IsMouseEnabled
-local function clickEnabled(self)
-  return mouseBit(self, isMouseEnabled) and not flags(self).clickOff
-end
-local function motionEnabled(self)
-  return mouseBit(self, isMouseEnabled) and not flags(self).motionOff
-end
-local function halves(self, click, motion)
-  local on = click or motion
-  if on ~= mouseBit(self, isMouseEnabled) then self:EnableMouse(on) end
-  local own = flags(self)
-  own.clickOff = on and not click or nil
-  own.motionOff = on and not motion or nil
-  mouseHalves.setClickOff(self, own.clickOff and true or false)
-  mouseHalves.setMotionOff(self, own.motionOff and true or false)
-end
-wrapNative('EnableMouse', function(native)
-  return function(self, ...)
-    local own = flags(self)
-    if own.clickOff then mouseHalves.setClickOff(self, false) end
-    if own.motionOff then mouseHalves.setMotionOff(self, false) end
-    own.clickOff, own.motionOff = nil, nil
-    return native(self, unpack(arg, 1, arg.n))
-  end
-end)
-wrapNative('IsMouseEnabled', function(native)
-  return function(self, ...)
-    local own = flags(self)
-    if own.clickOff or own.motionOff then return nil end
-    return native(self, unpack(arg, 1, arg.n))
-  end
-end)
-function frame:SetMouseClickEnabled(...)
-  halves(self, looseFlag(arg.n, arg[1], false), motionEnabled(self))
-end
-function frame:SetMouseMotionEnabled(...)
-  halves(self, clickEnabled(self), looseFlag(arg.n, arg[1], false))
-end
-frame.EnableMouseMotion = frame.SetMouseMotionEnabled
-function frame:IsMouseClickEnabled() return clickEnabled(self) end
-function frame:IsMouseMotionEnabled() return motionEnabled(self) end
--- `SetPropagateMouseMotion(propagate)` / `SetPropagateMouseClicks(propagate)`
--- (`frame/MotionFocus.cpp`, `frame/MouseInput.cpp`): a value is required, read loosely. A frame
--- that propagates motion takes the frames under the cursor below it into the hover
--- (`pfui_host::motion_focus`; `IsMouseMotionFocus` is the engine's).
--- Deviation: kept, not applied: a press goes to the top frame alone, whatever it propagates (D7).
-function frame:SetPropagateMouseMotion(...)
-  required('Usage: self:SetPropagateMouseMotion(propagate)', arg.n, arg[1])
-  mouseHalves.setPropagatesMotion(self, looseFlag(arg.n, arg[1], false) and true or false)
-end
-function frame:CanPropagateMouseMotion() return mouseHalves.propagatesMotion(self) end
-function frame:SetPropagateMouseClicks(...)
-  required('Usage: self:SetPropagateMouseClicks(propagate)', arg.n, arg[1])
-  mouseHalves.setPropagatesClicks(self, looseFlag(arg.n, arg[1], false) and true or false)
-end
-function frame:CanPropagateMouseClicks() return mouseHalves.propagatesClicks(self) end
 -- `SetPropagateKeyboardInput([propagate])` (`frame/KeyboardPropagation.cpp`): no argument clears
 -- it. The frame's key and char scripts run and the key walk goes on below it
 -- (`pfui_host::input_flags`).
@@ -593,7 +521,8 @@ function fontstring:GetMaxLines() return textEngine.maxLines(self) end
 function fontstring:GetNumLines() return textEngine.numLines(self) end
 -- `GetWrappedWidth()`: the widest laid-out row, less the whitespace a wrap consumed.
 function fontstring:GetWrappedWidth() return textEngine.wrappedWidth(self) end
--- `GetLineHeight()`: the height the text is drawn at, the spacing not included.
+-- `GetLineHeight()`: the height one line is drawn at, in whole pixels of the screen, the spacing
+-- not included.
 function fontstring:GetLineHeight() return textEngine.lineHeight(self) end
 -- `GetFieldSize()`: the bytes of text the string holds, its XML `bytes` less the terminator's, or
 -- infinity when it names none.
@@ -606,7 +535,7 @@ end
 function fontstring:CanWordWrap()
   if textEngine.canWordWrap(self) then return 1 end
 end
--- `SetTextToFit([text])`: SetText, then the width set to the unbounded width.
+-- `SetTextToFit([text])`: SetText, then the width set to the unbounded width, none for no text.
 function fontstring:SetTextToFit(...)
   self:SetText(unpack(arg, 1, arg.n))
   self:SetWidth(self:GetStringWidth())
@@ -928,7 +857,7 @@ function texture:SetTextureSliceMode(value)
 end
 function texture:GetTextureSliceMode()
   local _, _, _, _, mode = shapeEngine.slice(self)
-  return mode
+  if mode then return mode end
 end
 function texture:ClearTextureSlice() shapeEngine.clearSlice(self) end
 
@@ -1313,11 +1242,17 @@ function frame:AllowAttributeChanges() end
 
 -- `GetFontHeight()` and `SetFontHeight(height)` on font strings and fonts
 -- (`fontstring/FontHeight.cpp`): the height GetFont answers second, and SetFont with the current
--- file and flags; a non-number is the usage error, a string with no font "Font not set".
-local function fontHeightPair(methods)
+-- file and flags; a non-number is the usage error, a string with no font "Font not set". A font
+-- string's `GetFontHeight([calculated])` answers the height it is drawn at unless `calculated` is
+-- false.
+-- Deviation: `calculated` left out is true and a height of 0 changes nothing, because that is what
+-- the DLL documents; its reader takes an absent `calculated` as false, and its SetFont of height 0
+-- frees a string's font.
+local function fontHeightPair(methods, drawn)
   if not methods then return end
   methods = adding(methods)
-  function methods:GetFontHeight()
+  function methods:GetFontHeight(calculated)
+    if drawn and calculated ~= false then return drawn(self) end
     local _, height = self:GetFont()
     return height
   end
@@ -1329,15 +1264,38 @@ local function fontHeightPair(methods)
     if type(file) ~= 'string' then
       error(displayName(self) .. ':SetFontHeight(): Font not set', 0)
     end
-    self:SetFont(file, tonumber(height), fontFlags)
+    height = tonumber(height)
+    if height ~= 0 then self:SetFont(file, height, fontFlags) end
   end
 end
-fontHeightPair(tables.fontstring)
+fontHeightPair(tables.fontstring, textEngine.lineHeight)
 fontHeightPair(tables.font)
 
--- `GetAlphaGradient()` and `ClearAlphaGradient()` on font strings (`fontstring/AlphaGradient.cpp`):
--- the stored start and length as 16-bit values, -1 and 0 until one is set; the clear drops the
--- fade and draws the text again.
+-- Font strings' alpha gradient (`fontstring/AlphaGradient.cpp`), the engine's own fade.
+-- `SetAlphaGradient(start, length)`: both numbers in int range, truncated, the length at least 1;
+-- answers whether `start` is inside the text. `GetAlphaGradient()`: the stored pair as 16-bit
+-- values, -1 and 0 until one is set; `ClearAlphaGradient()` drops the fade and draws the text
+-- again.
+do
+  local usage = 'Usage: local isWithinText = self:SetAlphaGradient(start, length)'
+  local function int(value)
+    if value == nil then error(usage, 0) end
+    local n = tonumber(value)
+    if not (n and n >= -2147483648 and n <= 2147483647) then
+      error('outside of expected range -2147483648 to 2147483647 - ' .. usage, 0)
+    end
+    return trunc(n)
+  end
+  local native = tables.fontstring.SetAlphaGradient
+  function tables.fontstring:SetAlphaGradient(start, length)
+    start, length = int(start), int(length)
+    if length < 1 then
+      local name = self:GetName()
+      error((name and name .. ':' or '') .. 'SetAlphaGradient(): length must be greater than 0', 0)
+    end
+    return native(self, start, length) == 1
+  end
+end
 function fontstring:GetAlphaGradient() return textEngine.alphaGradient(self) end
 function fontstring:ClearAlphaGradient() textEngine.clearAlphaGradient(self) end
 

@@ -120,7 +120,11 @@ fn a_motion_region_takes_the_hover_from_the_frame_under_it() {
     script.mouse_move(170.0, 150.0);
     assert_eq!(log(&script), "frame enter");
     script.mouse_move(120.0, 150.0);
-    assert_eq!(log(&script), "enter true,frame leave");
+    assert_eq!(
+        log(&script),
+        "frame leave,enter true",
+        "leaves run before enters"
+    );
     assert!(script
         .eval::<bool>("return Tex:IsMouseMotionFocus()")
         .unwrap());

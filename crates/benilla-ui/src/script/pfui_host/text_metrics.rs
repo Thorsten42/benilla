@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::script::region::region_handle_of;
-use crate::script::Model;
+use crate::script::{MeasureRequest, Model, TextMeasure};
 use crate::widget::RegionHandle;
 use mlua::{Lua, Table};
 
@@ -79,6 +79,44 @@ fn rows_with(lua: &Lua, rh: RegionHandle, uncapped: bool) -> Option<(usize, f32)
     let rows = crate::script::TextMeasure::wrapped_rows(&mut engine, &req);
     model.measurer = Some(engine);
     rows
+}
+
+/// The height `rh`'s font draws one line at (`0x7727b0(fs, 1)`): the measure of any one line, which
+/// steps with the screen's pixels; the set height for a string in scaled-text mode, one with no
+/// font, or with no engine to ask.
+fn line_height(lua: &Lua, rh: RegionHandle) -> f64 {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let (scale, units) = scale_and_units(&model, rh);
+    let has_font = crate::script::font_block::has_font(&model, rh);
+    let id = model.region_to_id.get(&rh).copied().unwrap_or(0);
+    let Some(d) = model.region_data.get(&rh) else {
+        return 0.0;
+    };
+    let scaled = d.text_height(units);
+    let set = scaled.or_else(|| d.font_height_script(units));
+    let request = (scaled.is_none() && has_font).then(|| MeasureRequest {
+        id,
+        font: d.font_path.clone(),
+        height: d.font_height_script(units),
+        text_height: None,
+        wrap_width: None,
+        outline: d.outline,
+        spacing: d.line_gap(),
+        shadow_x: d.shadow_x(units),
+        non_space_wrap: false,
+        max_lines: 0,
+        scale,
+        text: "0".to_string(),
+        key: d.measure_key_of("0", scale, units),
+    });
+    let measured = request.and_then(|request| {
+        // Taken out and put back, as `ensure_measured` does: the engine cannot re-enter the VM.
+        let mut engine = model.measurer.take()?;
+        let (_, height, _) = engine.measure(&request);
+        model.measurer = Some(engine);
+        Some(height)
+    });
+    units.load(units.store(measured.or(set).unwrap_or(0.0)))
 }
 
 /// Whether `rh` holds no text.
@@ -203,19 +241,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(units.load(units.store(w)))
         })?,
     )?;
-    // `lineHeight(fontString)`: the height the text is drawn at, without the spacing.
+    // `lineHeight(fontString)`: the height one line is drawn at, without the spacing.
     engine.set(
         "lineHeight",
         lua.create_function(|lua, this: Table| {
-            let rh = region_handle_of(lua, &this)?;
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let units = model.layout_units();
-            let h = model.region_data.get(&rh).map_or(0.0, |d| {
-                d.text_height(units)
-                    .or_else(|| d.font_height_script(units))
-                    .unwrap_or(0.0)
-            });
-            Ok(units.load(units.store(h)))
+            Ok(line_height(lua, region_handle_of(lua, &this)?))
         })?,
     )?;
     // `fieldSize(fontString)`: the XML `bytes` less the terminator's, or infinity with none.

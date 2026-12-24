@@ -44,6 +44,15 @@ pub(crate) fn notifying(lua: &Lua, h: FrameHandle) -> Notifying<'_> {
     Notifying { lua, saved }
 }
 
+/// The walk notifies no frame until the guard drops: a removal's leave, which a handler the walk
+/// runs may cause.
+pub(super) fn removing(lua: &Lua) -> Notifying<'_> {
+    let mut now = pass(lua);
+    let saved = now.notifying.take();
+    lua.set_app_data(now);
+    Notifying { lua, saved }
+}
+
 impl Drop for Notifying<'_> {
     fn drop(&mut self) {
         let mut now = pass(self.lua);

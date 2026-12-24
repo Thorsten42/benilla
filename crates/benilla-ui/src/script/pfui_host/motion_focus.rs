@@ -1,206 +1,265 @@
-//! ClassicAPI's motion focus as a list: the hover walk takes the first frame under the cursor that
-//! takes motion and keeps going while the last frame taken propagates it
-//! (`frame:SetPropagateMouseMotion(true)`), the next frame taken being the next one under the
-//! cursor, not the parent. Every frame in the list is hovered (`IsMouseMotionFocus`,
-//! `GetMouseFoci`); one that stays in the list across a change gets neither leave nor enter; the
-//! ones that drop out leave, then the ones that join enter, each top first. `GetMouseFocus` and
-//! every engine reader keep the first frame.
+//! ClassicAPI's motion focus, the hover as a list: the hover pass takes the first object under the
+//! cursor that takes motion, a frame or a region ([`super::pointer_order`]), and keeps going while
+//! the last one taken propagates it (`SetPropagateMouseMotion(true)`). The next one taken is the
+//! next one under the cursor, not the parent. All of them are hovered (`IsMouseMotionFocus`,
+//! `GetMouseFoci`).
 //!
-//! A frame whose motion half is off (`SetMouseMotionEnabled(false)` with clicks on) is passed over
-//! by the walk, so the frame under it takes the hover; its clicks are untouched.
+//! One that stays in the list across a change gets neither leave nor enter; the ones that drop out
+//! leave, then the ones that join enter, each top first, with the new list in place before any
+//! script runs, and one a script took out meanwhile is not entered.
 //!
-//! Deviation: a frame of the list below the first that hides or is destroyed leaves at the next
-//! move or re-pick, not at once; the regions merge with the first frame only, so a region under a
-//! propagating frame does not join the list.
+//! [`Model::mouseover`] is the list's first frame, so `GetMouseFocus` and every engine reader keep
+//! seeing one frame. A region alone over the world leaves it empty, and the pass still answers that
+//! the interface has the cursor ([`pass`]).
 //!
-//! Follows ClassicAPI's `frame/MotionFocus.cpp`, `frame/MouseInput.cpp`.
+//! A frame or region that hides, or whose motion is turned off, is out at once with
+//! `OnLeave(self, false)`, wherever in the list it is; the next listed frame is then the first, and
+//! the update picks again. Entering freelook makes the world frame the whole list.
+//!
+//! In a VM of the layer the list is the hover's one state: each writer of [`Model::mouseover`] comes
+//! here first ([`installed`]).
+//!
+//! Follows ClassicAPI's `frame/MotionFocus.cpp`, `frame/MouseInput.cpp`, `frame/RegionInput.cpp`.
 
-use std::collections::HashSet;
+use mlua::{Lua, Table};
 
-use mlua::{Lua, Table, Value};
-
-use crate::script::object::frame_handle_of;
-use crate::script::Model;
+use super::pointer_order::{takes_point, walk, Target};
+use super::{enter_leave_motion, mouse_input, mouse_press, region_input};
+use crate::script::object::{frame_handle_of, frame_wrapper};
+use crate::script::region::{region_handle_of, region_wrapper};
+use crate::script::{button, mouseover, Model};
 use crate::widget::FrameHandle;
 
-/// The frames with motion off or propagating it, those whose XML `propagateMouseInputMask` keeps
-/// them from it, and the list's frames below the first.
+/// The hovered objects, top first.
 #[derive(Default)]
-struct Motion {
-    off: HashSet<FrameHandle>,
-    propagates: HashSet<FrameHandle>,
-    masked: HashSet<FrameHandle>,
-    below: Vec<FrameHandle>,
+struct Focus(Vec<Target>);
+
+/// Whether this VM keeps the hover as a list.
+pub(crate) fn installed(lua: &Lua) -> bool {
+    lua.app_data_ref::<Focus>().is_some()
 }
 
-impl Motion {
-    fn idle(&self) -> bool {
-        self.off.is_empty() && self.propagates.is_empty() && self.below.is_empty()
-    }
-
-    fn propagates(&self, frame: &FrameHandle) -> bool {
-        self.propagates.contains(frame) && !self.masked.contains(frame)
-    }
+pub(super) fn holds(lua: &Lua, object: Target) -> bool {
+    lua.app_data_ref::<Focus>()
+        .is_some_and(|focus| focus.0.contains(&object))
 }
 
-/// `frame` never propagates its motion, whatever `SetPropagateMouseMotion` says.
-pub(super) fn never_propagates(lua: &Lua, frame: FrameHandle) {
-    if let Some(mut motion) = lua.app_data_mut::<Motion>() {
-        motion.masked.insert(frame);
-    }
+fn first_frame(list: &[Target]) -> Option<FrameHandle> {
+    list.iter().find_map(|&object| match object {
+        Target::Frame(h) => Some(h),
+        Target::Region(_) => None,
+    })
 }
 
-/// The hover walk's list for the frame order `probe` (the frames taking the point at the cursor,
-/// in probe order, as the engine's walk tests them) and the engine's own pick `first`: the first
-/// frame with motion on, then while the last one propagates, the next ones with motion on.
-/// Answers `None` when nothing changes the engine's pick.
-pub(crate) fn walk(
-    lua: &Lua,
-    first: Option<FrameHandle>,
-    probe: impl Iterator<Item = FrameHandle>,
-) -> Option<(Option<FrameHandle>, Vec<FrameHandle>)> {
-    let motion = lua.app_data_ref::<Motion>()?;
-    if motion.idle() {
-        return None;
+/// The list for a cursor at `at`, where the engine's sweep picked `first`.
+fn under(lua: &Lua, at: (f32, f32), first: Option<FrameHandle>) -> Vec<Target> {
+    let regions = region_input::candidates(lua, at, |region| region.motion);
+    if regions.is_empty() && mouse_input::idle(lua) {
+        return first.map(Target::Frame).into_iter().collect();
     }
-    let first_on = first.is_some_and(|h| !motion.off.contains(&h));
-    if first_on && !first.is_some_and(|h| motion.propagates(&h)) {
-        return Some((first, Vec::new()));
-    }
-    let mut taken: Vec<FrameHandle> = Vec::new();
-    for h in probe.filter(|h| !motion.off.contains(h)) {
-        let more = taken.last().is_none_or(|last| motion.propagates(last));
-        if !more {
-            break;
-        }
-        taken.push(h);
-    }
-    let mut taken = taken.into_iter();
-    Some((taken.next(), taken.collect()))
-}
-
-/// The list's change from (`old_first`, the kept frames below it) to (`new_first`, `below`): the
-/// frames to leave and to enter, each top first, the first frames' own included only when they
-/// leave or join the whole list.
-pub(crate) struct Change {
-    pub leaves: Vec<FrameHandle>,
-    pub enters: Vec<FrameHandle>,
-}
-
-pub(crate) fn change(
-    lua: &Lua,
-    old_first: Option<FrameHandle>,
-    new_first: Option<FrameHandle>,
-    below: Vec<FrameHandle>,
-) -> Change {
-    let Some(mut motion) = lua.app_data_mut::<Motion>() else {
-        return Change {
-            leaves: old_first
-                .filter(|&o| Some(o) != new_first)
-                .into_iter()
-                .collect(),
-            enters: new_first
-                .filter(|&n| Some(n) != old_first)
-                .into_iter()
-                .collect(),
-        };
-    };
-    let old: Vec<FrameHandle> = old_first
-        .into_iter()
-        .chain(std::mem::replace(&mut motion.below, below.clone()))
-        .collect();
-    let new: Vec<FrameHandle> = new_first.into_iter().chain(below).collect();
-    Change {
-        leaves: old.iter().copied().filter(|h| !new.contains(h)).collect(),
-        enters: new.iter().copied().filter(|h| !old.contains(h)).collect(),
-    }
-}
-
-/// The list's frames below the first, live ones only.
-fn below(lua: &Lua) -> Vec<FrameHandle> {
-    let Some(motion) = lua.app_data_ref::<Motion>() else {
-        return Vec::new();
-    };
     let model = lua.app_data_ref::<Model>().expect("model");
-    motion
-        .below
-        .iter()
-        .copied()
-        .filter(|&h| model.arena.frame(h).is_some())
-        .collect()
+    walk(
+        &model,
+        |h| takes_point(lua, &model, h, at) && !mouse_input::of(lua, h).motion_off,
+        regions,
+        |object| match object {
+            Target::Frame(h) => mouse_input::of(lua, h).propagates_motion(),
+            Target::Region(rh) => region_input::of(lua, rh).propagates_motion,
+        },
+    )
 }
 
-fn set(
-    lua: &Lua,
-    this: &Table,
-    on: bool,
-    pick: fn(&mut Motion) -> &mut HashSet<FrameHandle>,
-) -> mlua::Result<()> {
-    let h = frame_handle_of(lua, this)?;
-    let Some(mut motion) = lua.app_data_mut::<Motion>() else {
-        return Ok(());
+/// The hover pass for a cursor at `at`, where the engine's sweep picked `first`. Answers the id of
+/// the frame that has the cursor: the list's first, or the owner of a region that has it alone.
+pub(crate) fn pass(lua: &Lua, at: (f32, f32), first: Option<FrameHandle>) -> Option<u32> {
+    let list = under(lua, at, first);
+    let answer = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        let owner = || match list.first() {
+            Some(&Target::Region(rh)) => model.arena.region(rh).map(|r| r.owner),
+            _ => None,
+        };
+        first_frame(&list)
+            .or_else(owner)
+            .and_then(|h| model.frame_to_id.get(&h).copied())
     };
-    let changed = if on {
-        pick(&mut motion).insert(h)
-    } else {
-        pick(&mut motion).remove(&h)
+    apply(lua, list, true);
+    answer
+}
+
+/// The world frame `h` takes the hover as freelook starts (`SetMouseFocus`, `0x764dc0`).
+pub(crate) fn set(lua: &Lua, h: FrameHandle) {
+    apply(lua, vec![Target::Frame(h)], false);
+}
+
+/// The pointer left the window: nothing is hovered.
+pub(crate) fn clear(lua: &Lua) {
+    apply(lua, Vec::new(), false);
+}
+
+/// Make `list` the hover. `moved` says the pass does it, whose frames' notifies are the ones a
+/// mouse move causes ([`enter_leave_motion`]).
+fn apply(lua: &Lua, list: Vec<Target>, moved: bool) {
+    let old = {
+        let mut focus = lua.app_data_mut::<Focus>().expect("installed");
+        std::mem::replace(&mut focus.0, list.clone())
     };
-    drop(motion);
-    if changed {
-        lua.app_data_mut::<Model>().expect("model").hover_repick = true;
+    lua.app_data_mut::<Model>().expect("model").mouseover = first_frame(&list);
+    for &object in old.iter().filter(|object| !list.contains(object)) {
+        notify(lua, object, false, true, moved);
     }
-    Ok(())
+    for &object in list.iter().filter(|object| !old.contains(object)) {
+        if holds(lua, object) {
+            notify(lua, object, true, true, moved);
+        }
+    }
 }
 
-/// `setMotionOff(frame, off)`, `setPropagatesMotion(frame, on)` and `propagatesMotion(frame)` into
-/// `halves`, the table `modern_widgets.lua` keeps the mouse halves through; `GetMouseFoci()` and
-/// `frame:IsMouseMotionFocus()`.
-pub(crate) fn install(lua: &Lua, halves: &Table) -> mlua::Result<()> {
-    lua.set_app_data(Motion::default());
-    halves.set(
-        "setMotionOff",
-        lua.create_function(|lua, (this, off): (Table, bool)| {
-            set(lua, &this, off, |m| &mut m.off)
-        })?,
-    )?;
-    halves.set(
-        "setPropagatesMotion",
-        lua.create_function(|lua, (this, on): (Table, bool)| {
-            set(lua, &this, on, |m| &mut m.propagates)
-        })?,
-    )?;
-    halves.set(
-        "propagatesMotion",
-        lua.create_function(|lua, this: Table| {
-            let h = frame_handle_of(lua, &this)?;
-            let motion = lua.app_data_ref::<Motion>();
-            Ok(motion.is_some_and(|motion| motion.propagates(&h)))
-        })?,
-    )?;
-    // The regions in the focus first (they draw over the first frame), then the frames.
+/// Take `object` out of the hover at once, where it is in it.
+pub(super) fn remove(lua: &Lua, object: Target) {
+    let first = {
+        let Some(mut focus) = lua.app_data_mut::<Focus>() else {
+            return;
+        };
+        let Some(at) = focus.0.iter().position(|&held| held == object) else {
+            return;
+        };
+        focus.0.remove(at);
+        first_frame(&focus.0)
+    };
+    {
+        let mut model = lua.app_data_mut::<Model>().expect("model");
+        model.mouseover = first;
+        model.hover_repick = true;
+    }
+    if let Target::Frame(h) = object {
+        // The notify's argument 1 clears the frame's drag arm (`0x76b725`).
+        mouse_press::disarm(lua, h);
+    }
+    let _removing = enter_leave_motion::removing(lua);
+    notify(lua, object, false, false, false);
+}
+
+/// Frame `h` left the mouse index, hidden or its mouse turned off: it is out of the press and of
+/// the hover. `engine` is the leave the engine would run for it, answered unless the list has run
+/// its own.
+pub(crate) fn removed(
+    lua: &Lua,
+    h: FrameHandle,
+    engine: Option<Option<u32>>,
+) -> Option<Option<u32>> {
+    if !installed(lua) {
+        return engine;
+    }
+    mouse_press::forget(lua, Target::Frame(h));
+    remove(lua, Target::Frame(h));
+    None
+}
+
+/// `object`'s enter or leave notify. A region's script takes `motion`, true for any change of the
+/// list and false for a removal; a frame's is marked as the pass's own when `moved`. One destroyed
+/// meanwhile gets nothing.
+fn notify(lua: &Lua, object: Target, enter: bool, motion: bool, moved: bool) {
+    let h = match object {
+        Target::Region(rh) => {
+            let script = if enter { "OnEnter" } else { "OnLeave" };
+            return region_input::motion(lua, rh, script, motion);
+        }
+        Target::Frame(h) => h,
+    };
+    // A disabled Button is hovered and runs neither script ([`button::hover_notify_runs`]), read
+    // as its notify runs, after what the ones before it did.
+    let script = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        if model.arena.frame(h).is_none() {
+            return;
+        }
+        button::hover_notify_runs(&model, Some(h))
+            .then(|| model.frame_to_id.get(&h).copied())
+            .flatten()
+    };
+    let _notifying = moved.then(|| enter_leave_motion::notifying(lua, h));
+    match script {
+        _ if !enter => mouseover::leave(lua, h, script),
+        Some(id) => mouseover::enter(lua, h, id),
+        // One with motion scripts while disabled runs its bare `OnEnter`.
+        None => mouseover::disabled_motion(lua, h, "OnEnter"),
+    }
+}
+
+/// The hovered frame's id.
+pub(super) fn hovered(lua: &Lua) -> Option<u32> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let hovered = model.mouseover?;
+    model.frame_to_id.get(&hovered).copied()
+}
+
+/// The frame a drag is dropped on, `hit` the top one at the cursor: the hovered one, which a frame
+/// without motion over it is not.
+pub(crate) fn receiver(lua: &Lua, hit: Option<u32>) -> Option<u32> {
+    if !installed(lua) || (mouse_input::idle(lua) && region_input::idle(lua)) {
+        return hit;
+    }
+    hovered(lua)
+}
+
+/// `GetMouseFoci()`, and `IsMouseMotionFocus()` of frames, textures and font strings.
+pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(Focus::default());
     lua.globals().set(
         "GetMouseFoci",
         lua.create_function(|lua, ()| {
+            let objects = lua
+                .app_data_ref::<Focus>()
+                .map(|focus| focus.0.clone())
+                .unwrap_or_default();
             let list = lua.create_table()?;
-            for region in super::region_input::focus_wrappers(lua)? {
-                list.raw_push(region)?;
-            }
-            let first = lua.app_data_ref::<Model>().expect("model").mouseover;
-            for h in first.into_iter().chain(below(lua)) {
-                let id = lua.app_data_mut::<Model>().expect("model").frame_id(h);
-                list.raw_push(crate::script::object::frame_wrapper(lua, id)?)?;
+            for object in objects {
+                let wrapper = match object {
+                    Target::Frame(h) => {
+                        let id = {
+                            let mut model = lua.app_data_mut::<Model>().expect("model");
+                            if model.arena.frame(h).is_none() {
+                                continue;
+                            }
+                            model.frame_id(h)
+                        };
+                        frame_wrapper(lua, id)?
+                    }
+                    Target::Region(rh) => {
+                        let id = {
+                            let mut model = lua.app_data_mut::<Model>().expect("model");
+                            if model.arena.region(rh).is_none() {
+                                continue;
+                            }
+                            model.region_id(rh)
+                        };
+                        region_wrapper(lua, id)?
+                    }
+                };
+                list.raw_push(wrapper)?;
             }
             Ok(list)
         })?,
     )?;
-    let frames: Table = lua.named_registry_value(super::super::REG_FRAME_METHODS)?;
+    let frames: Table = lua.named_registry_value(crate::script::REG_FRAME_METHODS)?;
     frames.set(
         "IsMouseMotionFocus",
         lua.create_function(|lua, this: Table| {
-            let h = frame_handle_of(lua, &this)?;
-            let first = lua.app_data_ref::<Model>().expect("model").mouseover;
-            Ok(Value::Boolean(first == Some(h) || below(lua).contains(&h)))
+            Ok(holds(lua, Target::Frame(frame_handle_of(lua, &this)?)))
         })?,
     )?;
+    for registry in [
+        crate::script::REG_TEXTURE_METHODS,
+        crate::script::REG_FONTSTRING_METHODS,
+    ] {
+        let regions: Table = lua.named_registry_value(registry)?;
+        regions.set(
+            "IsMouseMotionFocus",
+            lua.create_function(|lua, this: Table| {
+                Ok(holds(lua, Target::Region(region_handle_of(lua, &this)?)))
+            })?,
+        )?;
+    }
     Ok(())
 }

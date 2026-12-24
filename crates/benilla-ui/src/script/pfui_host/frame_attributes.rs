@@ -81,7 +81,7 @@ impl Node<'_> {
         let (clicks, motion) = halves("propagateMouseInputMask");
         if clicks || motion {
             let h = crate::script::object::frame_handle_of(self.lua, self.object)?;
-            super::mouse_pass::never_propagates(self.lua, h, clicks, motion);
+            super::mouse_input::never_propagates(self.lua, h, clicks, motion);
         }
         if let Some(list) = self.el.attr("passThroughButtons") {
             self.set_names("SetPassThroughButtons", split(list, &[',', ' ', '\t']))?;

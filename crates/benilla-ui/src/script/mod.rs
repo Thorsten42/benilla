@@ -1480,6 +1480,10 @@ impl UiScript {
     /// (`[root+0xd08]`/`[root+0xd0c]`), as the reference's pump only sees real cursor events
     /// (`0x7655b0`). The saved cursor position stays too.
     pub fn pointer_left_hover(&mut self) {
+        #[cfg(feature = "pfui")]
+        if pfui_host::motion_focus::installed(&self.lua) {
+            return pfui_host::motion_focus::clear(&self.lua);
+        }
         let leave = {
             let mut model = self.model_mut();
             // A frame destroyed since it took the hover gets no leave.
@@ -1505,6 +1509,9 @@ impl UiScript {
     /// would start a drag on re-entry, and [`Model::mouse_down_on`], which would click the frame
     /// it left. The app calls it where it fires the synthetic `OnLeave`.
     pub fn pointer_left_window(&mut self) {
+        // What a ClassicAPI client's press went on to past its frame is given up the same way.
+        #[cfg(feature = "pfui")]
+        self.abandon_press();
         // A started drag ends with `OnDragStop`, as the reference's release always ends it; dropped
         // silently, its `StopMovingOrSizing` never runs and the frame stays glued to the cursor.
         let abandoned = {

@@ -33,7 +33,7 @@ const ANY_DOWN: u16 = 0x1f;
 const ANY_UP: u16 = ANY_DOWN << 8;
 
 /// The mask of one `RegisterForMouse` name, any case (`ParseName`): `AnyDown`, `AnyUp`, or a button
-/// name ([`super::mouse_pass::bit`]) with `Down` or `Up`; `Button6Down` and kin are names with no
+/// name ([`super::mouse_input::bit`]) with `Down` or `Up`; `Button6Down` and kin are names with no
 /// bit. `None` for anything else.
 pub fn mouse_name_mask(name: &str) -> Option<u16> {
     if name.eq_ignore_ascii_case("AnyDown") {
@@ -49,10 +49,10 @@ pub fn mouse_name_mask(name: &str) -> Option<u16> {
             .and_then(|_| name.get(..cut))
     };
     if let Some(button) = split("Down") {
-        return super::mouse_pass::bit(button).map(u16::from);
+        return super::mouse_input::bit(button).map(u16::from);
     }
     split("Up")
-        .and_then(super::mouse_pass::bit)
+        .and_then(super::mouse_input::bit)
         .map(|b| u16::from(b) << 8)
 }
 
@@ -138,7 +138,7 @@ pub(crate) fn slot_takes(model: &Model, h: FrameHandle, button: &str, down: bool
     let Some(mask) = mask(model, h) else {
         return true;
     };
-    let bit = super::mouse_pass::bit(button).map_or(0, u16::from);
+    let bit = super::mouse_input::bit(button).map_or(0, u16::from);
     bit == 0 || mask & if down { bit } else { bit << 8 } != 0
 }
 

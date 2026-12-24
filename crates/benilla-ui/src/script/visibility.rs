@@ -126,6 +126,9 @@ pub(super) fn base_hide(lua: &Lua, h: FrameHandle) {
         super::object::cancel_on_hide(&mut model, h);
         leave_mouse_index(&mut model, h)
     };
+    // ClassicAPI's press and hover are lists, which the frame leaves too.
+    #[cfg(feature = "pfui")]
+    let left = super::pfui_host::motion_focus::removed(lua, h, left);
     if let Some(script) = left {
         super::mouseover::leave(lua, h, script);
     }
@@ -201,6 +204,8 @@ pub(super) fn set_mouse_enabled(lua: &Lua, h: FrameHandle, enabled: bool) {
         }
         leave_mouse_index(&mut model, h)
     };
+    #[cfg(feature = "pfui")]
+    let left = super::pfui_host::motion_focus::removed(lua, h, left);
     if let Some(script) = left {
         super::mouseover::leave(lua, h, script);
     }
@@ -220,7 +225,7 @@ fn leave_mouse_index(model: &mut Model, h: FrameHandle) -> Option<Option<u32>> {
 /// capture alone, so the press this frame took reaches no one: no `OnMouseUp`, no click, and no
 /// world click, since the world hook `0x492b50` sends a release to the world only in freelook.
 /// The button stays held until its release, which then finds nothing.
-fn drop_capture(model: &mut Model, h: FrameHandle) {
+pub(super) fn drop_capture(model: &mut Model, h: FrameHandle) {
     if model.mouse_capture == Some(h) {
         model.mouse_capture = None;
     }
