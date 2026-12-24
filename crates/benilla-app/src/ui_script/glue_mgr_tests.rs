@@ -5386,6 +5386,8 @@ fn the_stock_create_makes_the_character_and_selects_it() {
         cycled.facial_hair,
         0,
     ]);
+    // tortoise: Turtle's challenge modes, none of them picked here.
+    sent.extend([0; 4]);
     assert_eq!(
         world.bodies(benilla_protocol::messages::opcode::CMSG_CHAR_CREATE),
         [sent]
