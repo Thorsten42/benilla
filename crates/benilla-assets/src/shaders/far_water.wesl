@@ -86,8 +86,7 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
     );
 }
 
-@fragment
-fn fragment(in: FarVsOut) -> FarFsOut {
+fn shade(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
     let open_sea = in.kind > 2.5;
@@ -127,4 +126,19 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     }
     out.depth = depth;
     return out;
+}
+
+// The promise that the written depth is never nearer than the surface's own, so the chip may test
+// before it shades (`promise_depth`). It stands on the entry point, which a condition can only
+// switch as a whole: two entry points over one body.
+@if(DEPTH_PROMISE)
+@fragment
+@early_depth_test(less_equal)
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
+}
+@else
+@fragment
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
 }

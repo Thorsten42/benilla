@@ -11,8 +11,11 @@ mod stream;
 mod workers;
 
 use bevy::prelude::*;
+use bevy::render::renderer::RenderDevice;
 
-use benilla_assets::materials::{FarObjectMaterial, FarTileMaterial, FarWaterMaterial};
+use benilla_assets::materials::{
+    ask_for_depth_promises, FarObjectMaterial, FarTileMaterial, FarWaterMaterial,
+};
 use benilla_assets::WdtIndex;
 use benilla_farview::ring::RING_MARGIN;
 
@@ -40,6 +43,12 @@ impl Plugin for FarViewPlugin {
             .init_resource::<Horizon>()
             .add_systems(First, decide_horizon);
         stream::add(app);
+    }
+
+    fn finish(&self, app: &mut App) {
+        if let Some(device) = app.world().get_resource::<RenderDevice>() {
+            ask_for_depth_promises(device);
+        }
     }
 }
 
