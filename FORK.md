@@ -79,6 +79,7 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: one fog function for every world shader
 - tortoise: a far view shades no pixel the land before it hides
 - tortoise: a Mist option lays mist on the land in place of the outdoor fog
+- tortoise: under the mist the evening's light comes from the setting sun
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
