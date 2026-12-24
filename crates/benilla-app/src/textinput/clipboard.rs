@@ -131,7 +131,7 @@ pub(crate) struct HostClipboard {
 }
 
 impl HostClipboard {
-    /// Resolve the backend on first use, once the window gives the Wayland pointer.
+    /// Resolve the backend: a Wayland one as the window arrives, any other on first use.
     fn ensure(&mut self, wl_display: Option<*mut c_void>) {
         if self.opened {
             return;
@@ -150,6 +150,11 @@ impl HostClipboard {
         if let Some(backend) = &self.backend {
             info!("clipboard: {}{}", backend.name(), session_note());
         }
+    }
+
+    /// Opens the Wayland backend ahead of its first use.
+    pub(super) fn open(&mut self, wl_display: *mut c_void) {
+        self.ensure(Some(wl_display));
     }
 
     /// The pasteboard's text, or `None` if it is empty, non-text or unavailable.
