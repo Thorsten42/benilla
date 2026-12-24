@@ -247,8 +247,8 @@ pub struct Air {
     pub toward: [f32; 3],
     /// How much mist lies before the open sky, as a distance.
     pub sky: f32,
-    /// Where the world ends, in yards before the eye's plane: from the first on every surface fades
-    /// into the sky behind it, at the second it is gone.
+    /// Where the world ends: from the first, in yards before the eye's plane, every surface fades
+    /// into the sky behind it; the second, in yards from the eye, is where it is gone.
     pub ends: (f32, f32),
 }
 
@@ -273,7 +273,7 @@ impl Air {
         };
         let (from, to) = self.ends;
         let mut rows = [[0.0; 4]; ROWS];
-        rows[0] = [1.0, from, 1.0 / (to - from).max(1.0), self.sink];
+        rows[0] = [1.0, from, to, self.sink];
         rows[1] = [self.toward[0], self.toward[1], self.toward[2], self.sky];
         rows[2] = height(l.high);
         rows[3] = height(l.low);
@@ -800,7 +800,7 @@ mod tests {
         let once = air.rows(130.0);
         air.density = 1.5;
         let more = air.rows(130.0);
-        assert_eq!(more[0], [1.0, 1277.0, 1.0 / (8000.0 - 1277.0), 0.0]);
+        assert_eq!(more[0], [1.0, 1277.0, 8000.0, 0.0]);
         assert_eq!((more[1][3], more[2][0]), (8000.0, 90.0));
         assert!((more[4][BROAD] - 1.5 * once[4][BROAD]).abs() < 1e-9);
         assert_eq!(more[7][..3], EVENING.layers().of[BROAD].shade);

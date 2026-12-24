@@ -300,7 +300,7 @@ fn stream_far_tiles(
     far.objects.update(
         workers,
         &shared.light,
-        eye.map(|eye| (eye, view.farclip)),
+        eye.map(|eye| (eye, view.farclip, distance)),
         time.elapsed_secs(),
         &mut commands,
         &mut stores.meshes,
@@ -642,16 +642,16 @@ mod tests {
         assert!(far.contains(" * picture.a * s.a;"));
         assert!(near.contains("air::ramp(wow_light.fog_params.xy, eye_z)"));
         for far in [far, benilla_assets::materials::FAR_WATER_WGSL] {
-            assert!(far.contains("air::far_visibility(w.fog_params, eye_z)"));
+            assert!(far.contains("air::far_visibility(w.fog_params, eye_z, along)"));
         }
-        // The shared function is `ring::far_visibility`, line for line.
+        // The shared function is `ring::far_visibility` on the eye's own way, line for line.
         let air = benilla_assets::materials::AIR_WGSL;
         for line in [
             format!("const HAZE_KNEE: f32 = {:.1};", ring::HAZE_KNEE).as_str(),
             "return max(min(HAZE_KNEE, fog.z * 0.5), fog.w);",
-            "let t = clamp((eye_z - bend) / max(fog.z - bend, 0.001), 0.0, 1.0);",
+            "let t = clamp((eye_z - bend) / max(fog.z * run - bend, 0.001), 0.0, 1.0);",
             "return 1.0 - t * t;",
-            "return ramp(fog.xy, min(eye_z, knee(fog))) * closing(fog, eye_z);",
+            "return ramp(fog.xy, min(eye_z, knee(fog))) * closing(fog, eye_z, run);",
         ] {
             assert!(air.contains(line), "{line}");
         }
