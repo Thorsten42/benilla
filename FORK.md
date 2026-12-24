@@ -9,7 +9,7 @@ Everything of ours is on the branch `tortoise_version`. `main` mirrors upstream.
 rebased onto upstream `main` at every sync, so commit hashes change; the commit subjects below
 stay.
 
-This file lists what the fork adds, by commit prefix. State: 2026-12-24, 89 commits on top of
+This file lists what the fork adds, by commit prefix. State: 2026-12-24, 90 commits on top of
 upstream.
 
 ## The prefixes
@@ -18,7 +18,7 @@ upstream.
 | --- | --- | --- | --- |
 | `[benilla issue #N]` | benilla differs from the real 1.12.1 client; reported upstream as that issue | 16 | Yes, dropped here once upstream fixes it |
 | `[benilla PR #N]` | The same, open upstream as that pull request | 5 | Yes, dropped here once it is merged |
-| `[benilla fix]` | The same, not reported upstream yet | 5 | Yes, once reported |
+| `[benilla fix]` | The same, not reported upstream yet | 6 | Yes, once reported |
 | `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 47 | No |
 | `hd:` | Fixes for HD art packs (larger textures, HD skins) | 4 | No |
 | `[1.12.1 bug]` | A bug the original 1.12.1 client has too, fixed here. Upstream follows the original, so this stays a fork difference unless upstream wants it | 3 | Only if upstream asks |
@@ -162,13 +162,14 @@ only the base.
 The reference mover (#3087, the port of 1.12.1's own collision body) is in
 upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
 
-## `[benilla fix]` (5)
+## `[benilla fix]` (6)
 
 - [benilla fix] Lava ground glows and flows
 - [benilla fix] CreateFrame takes a template's parent when the call names none
 - [benilla fix] CreateTexture and CreateFontString load the template they are given
 - [benilla fix] The XML loader makes its frames itself, not through the global CreateFrame
 - [benilla fix] UnitSex answers 1 for a creature with neither sex
+- [benilla fix] Copy and paste reach a Wayland clipboard from the first press on
 
 ## `[1.12.1 bug]` (3)
 
