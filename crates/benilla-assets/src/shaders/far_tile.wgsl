@@ -12,6 +12,7 @@
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
     mesh_view_bindings::view,
 }
+#import benilla::air
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var ground: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var ground_samp: sampler;
@@ -37,8 +38,6 @@ struct WowLight {
 // and stay behind the detailed world there. Past the wall they keep their own depth.
 const FAR_OVERLAP: f32 = 33.0;
 const FAR_DEPTH_PUSH: f32 = 0.999;
-
-const HAZE_KNEE: f32 = 1277.0;
 
 // Rock grain on steep ground, laid on from the side at two repeat lengths, the longer one turned so
 // that they never line up into a visible repeat. The slope limits are `terrain.wgsl`'s.
@@ -71,17 +70,6 @@ fn vertex(in: Vertex) -> FarVsOut {
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.uv = in.uv;
     return out;
-}
-
-/// `benilla_farview::ring::far_visibility`: the scene's own fog ramp up to the knee, the share of
-/// colour it leaves there easing out to nothing at the horizon.
-fn visibility(eye_z: f32) -> f32 {
-    let horizon = w.fog_params.z;
-    let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);
-    let denom = max(w.fog_params.y - w.fog_params.x, 0.001);
-    let ramp = clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
-    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
-    return ramp * (1.0 - t * t);
 }
 
 /// The grain at two scales off one side plane, a half where it is neutral.
@@ -148,7 +136,7 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     var rgb = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
     if (w.fog_color.w > 0.5) {
-        rgb = mix(w.fog_color.xyz, rgb, visibility(eye_z));
+        rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z));
     }
 
     var out: FarFsOut;

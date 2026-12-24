@@ -635,7 +635,7 @@ mod tests {
         for line in [
             "const FAR_OVERLAP: f32 = 33.0;",
             "depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);",
-            "return ramp * (1.0 - t * t);",
+            "air::far_visibility(w.fog_params, eye_z)",
         ] {
             assert!(far.contains(line) && tile.contains(line), "{line}");
         }
