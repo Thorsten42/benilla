@@ -5,6 +5,8 @@
 
 use benilla_formats::{BlpMipChain, ChunkMesh, ALPHA_MAP_SIZE, TERRAIN_LAYER_TILES};
 
+use crate::landmark::Texel;
+
 /// The colour picture's edges, by distance (`crate::ring::picture_size`).
 pub const PICTURE_SIZES: [usize; 3] = [512, 256, 128];
 
@@ -50,6 +52,45 @@ impl Picture {
     /// The bytes of all levels.
     pub fn bytes(&self) -> usize {
         self.levels.iter().map(Vec::len).sum()
+    }
+}
+
+/// The edge of the level a texture's [`Texel`] is measured on: small enough to read at once, large
+/// enough that its alpha still tells a leaf from the gap beside it.
+const TEXEL_EDGE: u32 = 64;
+
+/// What a far landmark needs of one of its textures (`crate::landmark::far_copy`).
+pub fn texel(chain: BlpMipChain) -> Texel {
+    let mut chain = chain;
+    let level = (0..chain.mips.len())
+        .find(|&i| {
+            let (w, h) = chain.mip_size(i as u32);
+            w.max(h) <= TEXEL_EDGE
+        })
+        .unwrap_or(chain.mips.len() - 1);
+    let (w, h) = chain.mip_size(level as u32);
+    let one = BlpMipChain {
+        width: w,
+        height: h,
+        texels: chain.texels,
+        mips: vec![chain.mips.swap_remove(level)],
+    }
+    .into_rgba8();
+    let mut all = [0.0f64; 3];
+    let mut cut = [0.0f64; 3];
+    let (mut count, mut cut_weight) = (0.0f64, 0.0f64);
+    for px in one.mips[0].as_chunks::<4>().0.iter().take((w * h) as usize) {
+        let gone = f64::from(255 - px[3]);
+        for ch in 0..3 {
+            all[ch] += f64::from(px[ch]);
+            cut[ch] += f64::from(px[ch]) * gone;
+        }
+        count += 1.0;
+        cut_weight += gone;
+    }
+    Texel {
+        mean: all.map(|sum| (sum / count.max(1.0) / 255.0) as f32),
+        cut: cut.map(|sum| (sum / cut_weight.max(1.0)).round() as u8),
     }
 }
 
@@ -263,7 +304,7 @@ mod tests {
         LayerPalette::solid(LAYERS[name.parse::<usize>().unwrap()])
     }
 
-    /// `terrain.wgsl`: `color = s0; mix(color, s1, a.r); mix(color, s2, a.g); mix(color, s3, a.b)`.
+    /// `terrain.wesl`: `color = s0; mix(color, s1, a.r); mix(color, s2, a.g); mix(color, s3, a.b)`.
     #[test]
     fn a_chunk_is_the_terrain_shader_s_mix_chain() {
         let alpha = [128u8, 64, 200];
@@ -287,7 +328,7 @@ mod tests {
         }
     }
 
-    /// `terrain.wgsl`'s `color` and `bright`: an unlit layer leaves a dark gap in the lit picture and
+    /// `terrain.wesl`'s `color` and `bright`: an unlit layer leaves a dark gap in the lit picture and
     /// lies alone in the other one, and both together are the whole blend. A neighbour's lit layers
     /// have no part in the glow.
     #[test]
