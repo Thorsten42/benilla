@@ -18,6 +18,7 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/wow_effect.wesl");
     bevy::asset::embedded_asset!(app, "shaders/effect_velocity.wesl");
     bevy::asset::embedded_asset!(app, "shaders/static_gx.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/mist.wesl");
 }
 
 #[cfg(test)]
@@ -183,6 +184,11 @@ mod tests {
             ("benilla_assets/shaders/far_water.wesl", MESH, FAR),
             ("benilla_assets/shaders/far_object.wesl", MESH, FAR),
             (
+                "benilla_world/shaders/mist.wesl",
+                &["VERTEX_POSITIONS"],
+                &[&[]],
+            ),
+            (
                 "benilla_world/shaders/static_gx.wesl",
                 &[],
                 &[&[], &["GX_CUTOUT"]],
@@ -233,6 +239,16 @@ mod tests {
                     .iter()
                     .any(|e| e.early_depth_test.is_some());
                 assert_eq!(promises, variant.contains(&"DEPTH_PROMISE"), "{path}");
+                // The mist's rows stand where `LightStd430` writes them, and are as many.
+                let mist = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+                    naga::TypeInner::Struct { members, .. } => {
+                        members.iter().find(|m| m.name.as_deref() == Some("mist"))
+                    }
+                    _ => None,
+                });
+                let mist = mist.unwrap_or_else(|| panic!("{path} reads the mist"));
+                let bytes = module.types[mist.ty].inner.size(module.to_ctx());
+                assert_eq!((mist.offset, bytes), crate::lighting::MIST_ROWS, "{path}");
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
                     naga::valid::Capabilities::all(),
