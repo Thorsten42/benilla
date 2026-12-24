@@ -15,6 +15,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{computed_picture, LockRecover};
+use benilla_farview::gate::{Gate, When};
 use benilla_farview::landmark::{Draw, EffectSize, FarCopy, Heights, Kind, Part};
 use benilla_farview::lattice::{N, STEP};
 use benilla_farview::ring::TileId;
@@ -63,11 +64,13 @@ pub(super) struct BakedModel {
     pub(super) id: ModelId,
     pub(super) parts: Vec<ModelPart>,
     pub(super) effect: EffectSize,
+    pub(super) gate: Option<Gate>,
 }
 
 /// One draw of a far copy, in Bevy space about the model's origin.
 pub(super) struct ModelPart {
     pub(super) draw: Draw,
+    pub(super) when: When,
     pub(super) mesh: Mesh,
     pub(super) bounds: Aabb,
 }
@@ -236,6 +239,7 @@ fn work(shared: &Shared, baker: &mut Baker) {
                     id,
                     parts: copy.parts.iter().map(model_part).collect(),
                     effect: copy.effect,
+                    gate: copy.gate,
                 };
                 shared.desk.lock_recover().models_done.push(made);
                 continue;
@@ -365,6 +369,7 @@ pub(super) fn model_part(part: &Part) -> ModelPart {
     mesh.insert_indices(Indices::U32(part.indices.clone()));
     ModelPart {
         draw: part.draw.clone(),
+        when: part.when,
         mesh,
         bounds,
     }
@@ -453,6 +458,7 @@ mod tests {
                 unlit: false,
                 cut: [0; 3],
             },
+            when: When::Always,
             positions: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 40.0]],
             normals: vec![[1.0, 0.0, 0.0]; 3],
             uvs: vec![[0.0; 2]; 3],

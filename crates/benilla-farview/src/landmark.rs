@@ -3,10 +3,10 @@
 //!
 //! A far copy is the model's own surfaces as the game's readers give them, in the pose the file
 //! holds, merged into a few meshes. Its largest surfaces keep their textures; the many small ones
-//! of a building become one mesh, each in its texture's mean colour, so a city is a handful of
-//! draws and textures and not a hundred. It has no bones, ribbons or second texture stage: a tree
-//! does not sway there. A model's fire and smoke are not of it: the client runs the file's own
-//! emitters where they are large enough to show ([`EffectSize`]).
+//! of a building become one mesh, each in its texture's mean colour, so a city is a dozen draws
+//! and textures and not a hundred. It has no bones, ribbons or second texture stage: a tree does
+//! not sway there. A model's fire and smoke are not of it: the client runs the file's own emitters
+//! where they are large enough to show ([`EffectSize`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use benilla_formats::{
     m2_file_name, Doodad, ModelBlend, ParticleEmitterDef, RenderSubmesh, WmoInstance,
 };
+
+use crate::gate::{Gate, When};
 
 /// A model placement is a landmark from this height, yards, its scale applied: the giant trees of
 /// Felwood, Hyjal and Moonglade, Blackrock's lava falls. A forest's ordinary trees stay below it.
@@ -156,8 +158,15 @@ pub enum Blend {
 /// The opaque surfaces that keep their texture in a far copy: the largest few,
 pub const TEXTURED_PARTS: usize = 3;
 
-/// each from this share of the copy's opaque area. The rest are drawn flat.
+/// each from this share of the copy's opaque area,
 pub const LEAST_TEXTURED_SHARE: f32 = 0.1;
+
+/// and of a building, whose walls and roofs are many textures and none a tenth of a city, up to
+/// this many surfaces
+pub const TEXTURED_BUILDING_PARTS: usize = 12;
+
+/// of this many square yards or more. The rest are drawn flat.
+pub const LEAST_TEXTURED_AREA: f32 = 1500.0;
 
 /// A part that is cut out, blended or added is left out below this share of the copy's area: a
 /// railing, a window's glow.
@@ -228,6 +237,8 @@ pub struct FarCopy {
     pub parts: Vec<Part>,
     /// The file's own effects, which the client runs itself.
     pub effect: EffectSize,
+    /// The gate that decides which of the parts not drawn [`When::Always`] are.
+    pub gate: Option<Gate>,
 }
 
 /// What a far copy needs of a texture beyond its picture.
@@ -260,6 +271,7 @@ pub struct Draw {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub draw: Draw,
+    pub when: When,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     /// Empty for a flat part.
@@ -276,6 +288,7 @@ impl Part {
     fn of(draw: Draw) -> Self {
         Self {
             draw,
+            when: When::Always,
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
@@ -363,10 +376,17 @@ pub fn far_copy(
     // The opaque parts that keep their texture: the largest, each a fair share of the copy.
     let mut by_area: Vec<usize> = (0..parts.len()).filter(|&i| opaque(&parts[i])).collect();
     by_area.sort_by(|&a, &b| areas[b].total_cmp(&areas[a]));
+    let keeps = |rank: usize, area: f32| {
+        (rank < TEXTURED_PARTS && area >= LEAST_TEXTURED_SHARE * opaque_area)
+            || (kind == Kind::Building
+                && rank < TEXTURED_BUILDING_PARTS
+                && area >= LEAST_TEXTURED_AREA)
+    };
     let textured: Vec<usize> = by_area
         .into_iter()
-        .take(TEXTURED_PARTS)
-        .filter(|&i| areas[i] >= LEAST_TEXTURED_SHARE * opaque_area)
+        .enumerate()
+        .filter(|&(rank, i)| keeps(rank, areas[i]))
+        .map(|(_, i)| i)
         .collect();
 
     let mut out: Vec<Part> = Vec::new();
@@ -657,8 +677,8 @@ mod tests {
         all
     }
 
-    /// A city's hundred textures are a handful of draws from afar: the largest surfaces keep
-    /// theirs, the small ones share one mesh in their textures' mean colours.
+    /// The largest surfaces keep their textures, the small ones share one mesh in their textures'
+    /// mean colours.
     #[test]
     fn the_small_surfaces_of_a_far_copy_are_one_flat_part() {
         let trim = RenderSubmesh {
@@ -700,6 +720,36 @@ mod tests {
         let parts = far_copy(Kind::Building, &batches, &mut |_| None);
         assert_eq!(parts.len(), 6);
         assert!(parts.iter().all(|p| p.flat.is_empty()));
+    }
+
+    /// A city's walls are many textures, none a tenth of the whole: each large enough to show
+    /// keeps its own, up to a dozen. A model's stay at three.
+    #[test]
+    fn a_city_keeps_every_wall_large_enough_to_show() {
+        let street = |texture: &str, side: f32| {
+            let mut wall = batch(texture, 0.0);
+            for p in &mut wall.positions {
+                *p = p.map(|v| v * side);
+            }
+            wall
+        };
+        // Walls of 1,800 square yards and one of 1,250, each half a square.
+        let names: Vec<String> = (0..16).map(|i| format!("wall{i:02}.blp")).collect();
+        let mut batches: Vec<RenderSubmesh> = names.iter().map(|n| street(n, 60.0)).collect();
+        let parts = far_copy(Kind::Building, &batches, &mut grey(0.5));
+        assert_eq!(parts.len(), TEXTURED_BUILDING_PARTS + 1);
+        assert_eq!(texture(&parts[TEXTURED_BUILDING_PARTS]), "flat");
+        // Of twelve surfaces the small one is flat, though it is among the dozen.
+        batches.truncate(5);
+        batches.push(street("gate.blp", 50.0));
+        batches.extend(names[5..].iter().take(6).map(|n| street(n, 60.0)));
+        let parts = far_copy(Kind::Building, &batches, &mut grey(0.5));
+        let kept: Vec<&str> = parts.iter().map(texture).collect();
+        assert_eq!(kept[..11], names[..11]);
+        assert_eq!(kept[11..], ["flat"]);
+        // No wall of twelve is a tenth of the copy, so a model keeps none.
+        let parts = far_copy(Kind::Model, &batches, &mut grey(0.5));
+        assert_eq!(parts.iter().map(texture).collect::<Vec<_>>(), ["flat"]);
     }
 
     /// A railing or a window's glow does not show from afar; a tree's crown does.
