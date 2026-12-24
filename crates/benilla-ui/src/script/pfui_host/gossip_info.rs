@@ -20,6 +20,7 @@
 
 use mlua::{Lua, Table, Value};
 
+use super::own_globals;
 use crate::script::live::{ask, LiveQuery};
 
 /// The open gossip window's rows as the message wrote them, `None` with no live window.
@@ -76,16 +77,9 @@ fn is_active(icon: u32) -> bool {
 
 /// The quest log's grey test: the player is more than `GetQuestGreenRange()` levels above it.
 fn is_trivial(lua: &Lua, level: u32) -> mlua::Result<bool> {
-    let g = lua.globals();
-    let player: i64 = g
-        .get::<mlua::Function>("UnitLevel")?
-        .call::<Option<i64>>("player")?
-        .unwrap_or(0);
-    let gap: i64 = g
-        .get::<mlua::Function>("GetQuestGreenRange")?
-        .call::<Option<i64>>(())?
-        .unwrap_or(0);
-    Ok(player - i64::from(level) > gap)
+    let player: Option<i64> = own_globals::call(lua, "UnitLevel", "player")?;
+    let gap: Option<i64> = own_globals::call(lua, "GetQuestGreenRange", ())?;
+    Ok(player.unwrap_or(0) - i64::from(level) > gap.unwrap_or(0))
 }
 
 fn quest_list(lua: &Lua, active: bool) -> mlua::Result<Table> {
@@ -137,9 +131,7 @@ fn number(value: &Value) -> Option<f64> {
 
 /// Call the stock selector `name` with the row's 1-based place and the rest of the arguments.
 fn select(lua: &Lua, name: &str, place: usize, code: Value) -> mlua::Result<()> {
-    lua.globals()
-        .get::<mlua::Function>(name)?
-        .call::<()>((place, code))
+    own_globals::call(lua, name, (place, code))
 }
 
 fn select_quest(lua: &Lua, id: Value, active: bool, usage: &str) -> mlua::Result<()> {
@@ -186,9 +178,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             } else {
                 "GetGossipText"
             };
-            lua.globals()
-                .get::<mlua::Function>(getter)?
-                .call::<Value>(())
+            own_globals::call::<Value>(lua, getter, ())
         })?,
     )?;
     ns.set(
@@ -314,11 +304,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ns.set(
         "CloseGossip",
-        lua.create_function(|lua, ()| {
-            lua.globals()
-                .get::<mlua::Function>("CloseGossip")?
-                .call::<()>(())
-        })?,
+        lua.create_function(|lua, ()| own_globals::call::<()>(lua, "CloseGossip", ()))?,
     )?;
     Ok(())
 }

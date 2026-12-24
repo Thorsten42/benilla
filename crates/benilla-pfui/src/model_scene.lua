@@ -2732,7 +2732,7 @@ function A:PlayAnimationKit(kit)
   if not state(self) then return end
   integer(kit, 2, 'PlayAnimationKit', 'Usage: self:PlayAnimationKit(animationKit [, isLooping])')
 end
-function A:StopAnimationKit() end
+function A:StopAnimationKit() state(self) end
 -- 1.12 units have no sheathe categories: every hand takes its own sheath point.
 function A:UseUnitSheatheCategory(use)
   local a = state(self)
@@ -3878,16 +3878,23 @@ end
 -- Deviation: no pick on the scene's models: GetActorAtCursor finds none, so OnActorEnter and
 -- OnActorLeave never run.
 function M:GetActorAtCursor() scene(self) end
--- The ray through the cursor from the near clip to the far, in scene units. Deviation: the DLL
--- reads the world frame's pick ray; this one is the scene camera's through the cursor.
+-- The ray through the cursor from the near clip to the far, in scene units, by the camera the paint
+-- draws with, framed over the view (the frame less its insets, moved by the translation). Nothing
+-- with the cursor off the frame, or the frame hidden or without a size.
 function M:GetCursorRay()
   local st = scene(self)
   local s = self:GetEffectiveScale()
-  local left, bottom, width, height = self:GetLeft(), self:GetBottom(), self:GetWidth(), self:GetHeight()
-  if not (left and bottom and width and height and width > 0 and height > 0) then return end
+  local left, right, bottom, top = self:GetLeft(), self:GetRight(), self:GetBottom(), self:GetTop()
+  if not (left and right and bottom and top) or not self:IsVisible() then return end
   local cx, cy = GetCursorPosition()
-  local ndcX = (cx / s - left) / width * 2 - 1
-  local ndcY = (cy / s - bottom) / height * 2 - 1
+  local x, y = cx / s - left, cy / s - bottom
+  local width, height = right - left, top - bottom
+  if x < 0 or x > width or y < 0 or y > height then return end
+  local insets, moved = st.insets, st.translation
+  width, height = width - insets[1] - insets[2], height - insets[3] - insets[4]
+  if not (width > 0 and height > 0) then return end
+  local ndcX = (x - insets[1] - moved[1]) / width * 2 - 1
+  local ndcY = (y - insets[4] - moved[2]) / height * 2 - 1
   local aspect = width / height
   local t = tan(st.fov / sqrt(aspect * aspect + 1) / 2)
   local f, r, u = st.forward, st.right, st.up

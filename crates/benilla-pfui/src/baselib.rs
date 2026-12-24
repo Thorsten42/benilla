@@ -230,10 +230,10 @@ pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
         None => {
             let env: mlua::Table = lua
                 .load(
-                    "return setmetatable({ C_StringUtil = {}, Constants = {} }, { __index = getfenv(0) })",
+                    "return setmetatable({ C_StringUtil = {}, Constants = {} }, { __index = ... })",
                 )
-                .eval()?;
-            lua.load(include_str!("numbers.lua"))
+                .call(benilla_ui::script::pfui_host::own_globals::table(lua)?)?;
+            crate::chunk(lua, include_str!("numbers.lua"))?
                 .set_name("@benilla-pfui/numbers.lua")
                 .set_environment(env.clone())
                 .exec()?;
@@ -256,7 +256,9 @@ pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
             include_str!("formatters.lua"),
         ),
     ] {
-        lua.load(source).set_name(name).call::<()>(shared.clone())?;
+        crate::chunk(lua, source)?
+            .set_name(name)
+            .call::<()>(shared.clone())?;
     }
     lua.set_named_registry_value(SHARED, shared)
 }
@@ -270,8 +272,7 @@ pub(super) fn install_secure(lua: &Lua) -> mlua::Result<()> {
     use benilla_ui::script::pfui_host::{runner, script_args};
     runner::install_secure_calls(lua)?;
     let call: mlua::Function = runner::functions(lua)?.get("call")?;
-    let secure: mlua::Table = lua
-        .load(include_str!("secure.lua"))
+    let secure: mlua::Table = crate::chunk(lua, include_str!("secure.lua"))?
         .set_name("@benilla-pfui/secure.lua")
         .call((script_args::forwards(lua)?, call))?;
     lua.set_named_registry_value(SECURE, secure)
@@ -299,7 +300,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals()
         .set("newproxy", lua.create_native("newproxy", newproxy)?)?;
-    lua.load(include_str!("baselib.lua"))
+    crate::chunk(lua, include_str!("baselib.lua"))?
         .set_name("@benilla-pfui/baselib.lua")
         .call::<()>((
             lua.create_native("debuglocals", frame_variables)?,

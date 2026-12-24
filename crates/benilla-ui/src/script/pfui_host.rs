@@ -102,6 +102,7 @@ pub(crate) mod mouse_input;
 pub(crate) mod mouse_press;
 mod nearest;
 pub(crate) mod override_bindings;
+pub mod own_globals;
 pub(crate) mod own_methods;
 pub mod placement;
 pub mod player_info;
@@ -150,6 +151,12 @@ pub mod unit_readers;
 pub mod units;
 pub(crate) mod xml;
 pub mod xml_colors;
+
+/// The `GetTime` clock, in seconds.
+pub fn now(lua: &Lua) -> f64 {
+    lua.app_data_ref::<super::Model>()
+        .map_or(0.0, |model| model.now)
+}
 
 /// The key a frame registers under for an event the 1.12 table lacks: the name as given, once the
 /// extension is installed in an in-game VM. ClassicAPI's events (`PLAYER_SWING`, the modern aura

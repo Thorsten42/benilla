@@ -13,6 +13,7 @@
 
 use mlua::{Lua, Value};
 
+use super::now;
 use super::unit_position::{InArenaQuery, OnPvpMapQuery};
 use crate::script::live::ask;
 use crate::script::pvp::PvpCall;
@@ -88,14 +89,6 @@ pub(super) fn observe(lua: &Lua) {
         _ if running && !flagged => set_running(lua, false),
         _ => {}
     }
-}
-
-/// The `GetTime` clock, in seconds.
-fn now(lua: &Lua) -> f64 {
-    lua.globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0)
 }
 
 fn player_held(lua: &Lua) -> bool {

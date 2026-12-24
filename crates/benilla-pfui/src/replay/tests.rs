@@ -195,11 +195,15 @@ fn get_encounters_reads_on_a_worker_and_says_when_it_is_ready() {
 
 /// A creature that comes into view with an aura, begins a Fireball that a Kick stops (no
 /// `SPELL_INTERRUPT` line: the server writes none for an interrupt that deals damage), gets Mark of
-/// the Wild, dies and leaves view; and the player who kicked, who only the combat log names.
+/// the Wild, dies and leaves view; and the player who kicked, who only the combat log names. A
+/// campfire of the bear's stands by for four seconds, and two areas lie on the ground: the bear's
+/// for two, one of nobody in view to the end. The clock shows noon half a second in, sixty game
+/// minutes to the second.
 fn write_fight(name: &str) {
     let bear = "Creature-0-0-1-0-2925-0000000001";
     let movement = [
         at(0, 0, "MOVEMENT_LOG_VERSION,6,BUILD_VERSION,5875,MAP_ID,1"),
+        at(0, 500, "GAME_TIME,0.5000,60.0000"),
         at(
             1,
             0,
@@ -209,8 +213,32 @@ fn write_fight(name: &str) {
             ),
         ),
         at(1, 0, &format!("UNIT_AURAS,{bear},8076,0,1")),
+        at(
+            1,
+            0,
+            &format!(
+                "GAMEOBJECT_INFO,GameObject-0-0-1-0-181-0000000002,{bear},192,3,0,0x20,90.00,\
+                 210.00,10.00,1.5708,0.0000,0.0000,0.7071,0.7071,2.0000,\"Campfire\""
+            ),
+        ),
         at(2, 0, &format!("UNIT_CAST,{bear},133,3000,0")),
+        at(
+            2,
+            0,
+            &format!(
+                "DYNAMICOBJECT_INFO,DynamicObject-0-0-1-0-10-0000000003,{bear},10,0x112,8.0000,\
+                 101.00,201.00,10.00,0.2500"
+            ),
+        ),
         at(3, 0, &format!("UNIT_CAST,{bear},0,0,0")),
+        at(4, 0, "OBJECT_GONE,DynamicObject-0-0-1-0-10-0000000003"),
+        at(
+            4,
+            0,
+            "DYNAMICOBJECT_INFO,DynamicObject-0-0-1-0-11-0000000004,0000000000000000,11,0x2,\
+             5.0000,102.00,202.00,10.00,0.0000",
+        ),
+        at(5, 0, "OBJECT_GONE,GameObject-0-0-1-0-181-0000000002"),
         at(6, 0, &format!("UNIT_GONE,{bear}")),
     ];
     std::fs::write(catalog::movement_path(dir(), name), movement.concat()).unwrap();
@@ -444,5 +472,35 @@ fn load_replay_runs_on_a_worker_and_the_getters_read_the_stretch() {
         local ok, why = pcall(C_CombatLogReplay.GetDamageMeterSession)
         assert(not ok and string.find(why, "number expected, got no value"), why)"#
         ))
+        .unwrap();
+    script
+        .run(
+            r#"
+        local replay = C_CombatLogReplay
+        local objects = replay.GetGameObjects()
+        assert(table.getn(objects) == 1 and objects[1].name == "Campfire", objects[1].name)
+        assert(objects[1].gameObjectID == 181)
+        assert(objects[1].guid == "GameObject-0-0-1-0-181-0000000002")
+        local x, y, z, yaw, pitch, roll, scale, display, kind, state, flags, owner =
+          replay.GetGameObjectInfo(1, 2)
+        assert(x == 90 and y == 210 and z == 10 and scale == 2, tostring(x))
+        assert(math.abs(yaw - math.pi / 2) < 0.001 and math.abs(pitch) < 0.001, yaw)
+        assert(math.abs(roll) < 0.001 and display == 192 and kind == 3 and state == 0)
+        assert(flags == 32 and owner == 1, tostring(owner))
+        assert(replay.GetGameObjectInfo(1, 6) == nil and replay.GetGameObjectInfo(2, 2) == nil)
+        local areas = replay.GetGroundAreas()
+        assert(table.getn(areas) == 2)
+        local first, second = areas[1], areas[2]
+        assert(first.spellID == 10 and first.sourceIndex == 1 and first.radius == 8)
+        assert(first.areaType == 18 and first.startTime == 2 and first.endTime == 4)
+        assert(first.x == 101 and first.y == 201 and first.z == 10 and first.facing == 0.25)
+        assert(second.spellID == 11 and second.sourceIndex == nil and second.endTime == nil)
+        -- The clock runs on from its line, and back before it.
+        local function near(got, want) assert(math.abs(got - want) < 1e-6, got) end
+        near(replay.GetTimeOfDay(0.5), 0.5)
+        near(replay.GetTimeOfDay(6.5), 0.75)
+        near(replay.GetTimeOfDay(0), 0.5 - 30 / 1440)
+        "#,
+        )
         .unwrap();
 }

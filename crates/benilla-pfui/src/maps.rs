@@ -783,8 +783,10 @@ pub(crate) fn read_vector(lua: &Lua, value: &Value) -> mlua::Result<Option<(f64,
 }
 
 /// The environment of the innermost Lua function on the stack, the global table when there is
-/// none (`MixinTable::PushCallerEnvironment`).
+/// none (`MixinTable::PushCallerEnvironment`). The layer's own Lua functions are C ones in the
+/// DLL, so they are passed over.
 fn caller_env(lua: &Lua) -> Table {
+    let own = benilla_ui::script::pfui_host::own_globals::table(lua).ok();
     let mut level = 0;
     while let Some(found) = lua.inspect_stack(level, |frame| {
         let what = frame.source().what;
@@ -792,7 +794,7 @@ fn caller_env(lua: &Lua) -> Table {
             .then(|| frame.function().environment())
             .flatten()
     }) {
-        if let Some(env) = found {
+        if let Some(env) = found.filter(|env| Some(env) != own.as_ref()) {
             return env;
         }
         level += 1;

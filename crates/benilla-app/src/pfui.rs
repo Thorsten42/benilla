@@ -161,6 +161,8 @@ pub(crate) fn prepare(script: &UiScript) -> Result<(), String> {
             .map(|(token, name)| (token.as_str(), name.as_str())),
     )
     .map_err(|e| e.to_string())?;
+    // Everything of the layer is in, FrameXML and the addons are not.
+    benilla_ui::script::pfui_host::own_globals::freeze(lua).map_err(|e| e.to_string())?;
     lua.set_named_registry_value("benilla.pfui.data_installed", true)
         .map_err(|e| e.to_string())
 }
@@ -177,7 +179,9 @@ pub(crate) fn prepare_glue(script: &UiScript) {
     {
         return;
     }
-    if let Err(error) = benilla_pfui::install_glue(script) {
+    let installed = benilla_pfui::install_glue(script)
+        .and_then(|()| benilla_ui::script::pfui_host::own_globals::freeze(lua));
+    if let Err(error) = installed {
         error!("pfUI glue layer: {error}");
     }
 }

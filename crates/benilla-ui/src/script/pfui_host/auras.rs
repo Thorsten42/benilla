@@ -247,11 +247,7 @@ fn player_timing(lua: &Lua, mut aura: Aura) -> Aura {
     if expiry <= 0.0 {
         return aura;
     }
-    let now = lua
-        .globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|time| time.call::<f64>(()))
-        .unwrap_or(0.0);
+    let now = super::now(lua);
     let key = (aura.slot, aura.state.spell_id);
     // The host joins two clocks at each read, so one stamp's reads differ by a rounding error; the
     // first read stands for them all, as the DLL's tick does.

@@ -5,9 +5,10 @@
 -- only the extrinsic binding, so a GetScript or HookScript naming another answers nil or false.
 -- The engine reads a handler through the returned `handlerOf(region, script)` and runs it as a
 -- frame's script (`pfui_host::region_input`): the pointer's enter, leave, press, release and
--- wheel, the show walk's OnShow and OnHide, and the XML loader's OnLoad.
+-- wheel, the show walk's OnShow and OnHide, and the XML loader's OnLoad. `broken` is what an XML
+-- handler that does not compile leaves in its slot.
 -- Follows ClassicAPI's `frame/RegionScripts.cpp`.
-local tables, wrap, follow = ...
+local tables, wrap, follow, broken = ...
 local error, type, tostring, tonumber, ipairs = error, type, tostring, tonumber, ipairs
 local strlower, floor = string.lower, math.floor
 
@@ -46,7 +47,10 @@ for _, methods in ipairs({ tables.texture, tables.fontstring }) do
     if not key then noScript(self, name) end
     if binding(bindingType) ~= 1 then return nil end
     local own = handlers[self]
-    return own and own[key]
+    local handler = own and own[key]
+    -- A failed compile's slot answers nil, as a frame's does (`0x7748b9`).
+    if handler == broken then return nil end
+    return handler
   end
   function methods:SetScript(name, handler)
     if not isString(name) or (type(handler) ~= 'function' and handler ~= nil) then

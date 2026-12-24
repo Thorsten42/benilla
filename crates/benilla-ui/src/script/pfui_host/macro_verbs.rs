@@ -146,7 +146,7 @@ fn unit_guid(lua: &Lua, unit: &str) -> mlua::Result<Option<u64>> {
 /// `NameMatches`: `name` up to a `(` (spaces before it dropped), any case, against the
 /// auto-repeat spell's own name.
 fn spell_name_matches(lua: &Lua, name: &str, spell_id: u32) -> mlua::Result<bool> {
-    let info: Option<mlua::Function> = lua.globals().get("GetSpellInfo")?;
+    let info: Option<mlua::Function> = super::own_globals::get(lua, "GetSpellInfo")?;
     let Some(own) = (match info {
         Some(info) => info.call::<Option<String>>(spell_id)?,
         None => None,
@@ -202,7 +202,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     if id <= 0 {
                         return Ok(false);
                     }
-                    let info: Option<mlua::Function> = lua.globals().get("GetSpellInfo")?;
+                    let info: Option<mlua::Function> =
+                        super::own_globals::get(lua, "GetSpellInfo")?;
                     let name = match info {
                         Some(info) => info.call::<Option<String>>(id)?,
                         None => None,

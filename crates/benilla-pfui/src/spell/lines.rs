@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use benilla_ui::script::pfui_host::{self, spell_state, units};
+use benilla_ui::script::pfui_host::{self, own_globals, spell_state, units};
 use mlua::{Lua, Table, Value};
 
 use crate::creature::{localized, number, rows, rows_as_stored, string};
@@ -55,7 +55,8 @@ pub struct Catalog {
     lines: HashMap<u32, String>,
     /// Each mechanic's enUS name.
     mechanics: HashMap<u32, String>,
-    /// The talent tabs and talents in row order.
+    /// The talent tabs and talents in the files' own order, which the engine's tree builder walks
+    /// (`0x4f2c00`): a class's tabs do not lie by id there.
     tabs: Vec<TalentTab>,
     talents: Vec<Talent>,
     /// Race and class file tokens, upper-cased, to their ids.
@@ -104,31 +105,23 @@ impl Catalog {
                     .insert(number(row, 0)?, string(&mechanics, row, 1)?);
             }
         }
-        let tabs = rows_as_stored(read, "TalentTab")?;
-        let mut ordered = Vec::new();
-        for row in tabs.records() {
-            ordered.push(TalentTab {
+        for row in rows_as_stored(read, "TalentTab")?.records() {
+            catalog.tabs.push(TalentTab {
                 id: number(row, 0)?,
                 class_mask: number(row, 12)?,
             });
         }
-        ordered.sort_by_key(|t| t.id);
-        catalog.tabs = ordered;
-        let talents = rows_as_stored(read, "Talent")?;
-        let mut ordered = Vec::new();
-        for row in talents.records() {
+        for row in rows_as_stored(read, "Talent")?.records() {
             let mut ranks = [0; 9];
             for (i, rank) in ranks.iter_mut().enumerate() {
                 *rank = number(row, 4 + i)?;
             }
-            ordered.push(Talent {
+            catalog.talents.push(Talent {
                 id: number(row, 0)?,
                 tab: number(row, 1)?,
                 ranks,
             });
         }
-        ordered.sort_by_key(|t| t.id);
-        catalog.talents = ordered;
         let races = rows(read, "ChrRaces", 29)?;
         for row in races.records() {
             catalog
@@ -147,7 +140,7 @@ impl Catalog {
     /// The player's class and race ids, `(0, 0)` before the player is known.
     fn player_class_race(&self, lua: &Lua) -> mlua::Result<(u32, u32)> {
         let file = |name: &str| -> mlua::Result<Option<String>> {
-            let f: mlua::Function = lua.globals().get(name)?;
+            let f: mlua::Function = own_globals::get(lua, name)?;
             let (_, file): (Value, Option<String>) = f.call("player")?;
             Ok(file.map(|f| f.to_uppercase()))
         };
@@ -269,11 +262,20 @@ impl Catalog {
         let g = lua.globals();
         let book: Table = g.get("C_SpellBook")?;
         let api: Table = g.get("C_Spell")?;
+        // `(int)`: a number an int does not hold reads as 0, which no getter here answers.
         let int = |lua: &Lua, v: &Value| -> mlua::Result<Option<i64>> {
-            Ok(lua
-                .coerce_number(v.clone())?
-                .filter(|n| n.is_finite())
-                .map(|n| n as i64))
+            Ok(lua.coerce_number(v.clone())?.map(|n| {
+                if n.is_finite() && n.abs() < 2_147_483_648.0 {
+                    n as i64
+                } else {
+                    0
+                }
+            }))
+        };
+        // The number, or no value at all.
+        let number_or_nothing = |id: Option<u32>| match id.filter(|id| *id != 0) {
+            Some(id) => mlua::MultiValue::from_vec(vec![Value::Integer(id.into())]),
+            None => mlua::MultiValue::new(),
         };
 
         // SkillLine.cpp.
@@ -333,7 +335,7 @@ impl Catalog {
                 let list = lua.create_table()?;
                 let wanted = int(lua, &level)?;
                 let (class, race) = c.player_class_race(lua)?;
-                let unit_level: mlua::Function = lua.globals().get("UnitLevel")?;
+                let unit_level: mlua::Function = own_globals::get(lua, "UnitLevel")?;
                 let player_level = unit_level.call::<Option<i64>>("player")?.unwrap_or(0);
                 if class == 0 || race == 0 || player_level <= 0 {
                     return Ok(list);
@@ -407,28 +409,24 @@ impl Catalog {
                         return Err(mlua::Error::runtime(usage_spell));
                     };
                     if tab < 1 || index < 1 {
-                        return Ok(None);
+                        return Ok(mlua::MultiValue::new());
                     }
                     let rank = int(lua, &rank)?;
                     if rank.is_some_and(|r| !(1..=9).contains(&r)) {
-                        return Ok(None);
+                        return Ok(mlua::MultiValue::new());
                     }
                     if let Some(class) = int(lua, &class)? {
-                        let Some(t) = c.talent_for_class(class, tab, index) else {
-                            return Ok(None);
-                        };
-                        let spell = t.ranks[rank.unwrap_or(1) as usize - 1];
-                        return Ok((spell != 0).then_some(spell));
+                        let spell = c
+                            .talent_for_class(class, tab, index)
+                            .map(|t| t.ranks[rank.unwrap_or(1) as usize - 1]);
+                        return Ok(number_or_nothing(spell));
                     }
-                    let Some(t) = spell_state::talent_at(lua, tab as usize - 1, index as usize - 1)
-                    else {
-                        return Ok(None);
-                    };
-                    let rank = rank.unwrap_or_else(|| i64::from(t.rank.max(1)));
-                    Ok(t.ranks
-                        .get(rank as usize - 1)
-                        .copied()
-                        .filter(|spell| *spell != 0))
+                    let spell =
+                        spell_state::talent_at(lua, tab as usize, index as usize).and_then(|t| {
+                            let rank = rank.unwrap_or_else(|| i64::from(t.rank.max(1)));
+                            t.ranks.get(rank as usize - 1).copied()
+                        });
+                    Ok(number_or_nothing(spell))
                 },
             )?,
         )?;
@@ -441,19 +439,14 @@ impl Catalog {
                     return Err(mlua::Error::runtime(usage_id));
                 };
                 if tab < 1 || index < 1 {
-                    return Ok(None);
+                    return Ok(mlua::MultiValue::new());
                 }
-                if let Some(class) = int(lua, &class)? {
-                    return Ok(c
-                        .talent_for_class(class, tab, index)
-                        .map(|t| t.id)
-                        .filter(|id| *id != 0));
-                }
-                Ok(
-                    spell_state::talent_at(lua, tab as usize - 1, index as usize - 1)
-                        .map(|t| t.talent_id)
-                        .filter(|id| *id != 0),
-                )
+                let id = match int(lua, &class)? {
+                    Some(class) => c.talent_for_class(class, tab, index).map(|t| t.id),
+                    None => spell_state::talent_at(lua, tab as usize, index as usize)
+                        .map(|t| t.talent_id),
+                };
+                Ok(number_or_nothing(id))
             })?,
         )?;
 

@@ -4,6 +4,8 @@
 // Deviation: the monitors are listed left to right, then top to bottom, by their desktop position,
 // where the DLL takes `EnumDisplayMonitors`' order: bevy's monitor entities keep no enumeration
 // order.
+// Deviation: where the windowing system names no primary monitor, the first one listed is flagged
+// primary, because index 1 is always the primary monitor on Windows and Wayland names none.
 
 use benilla_ui::script::pfui_host::monitors::{MonitorRecord, MonitorsQuery};
 use bevy::ecs::system::SystemParam;
@@ -25,12 +27,14 @@ impl MonitorsLive<'_, '_> {
                 &b.name,
             ))
         });
+        let unnamed = !monitors.iter().any(|(_, primary)| *primary);
         monitors
             .into_iter()
-            .map(|(monitor, primary)| MonitorRecord {
+            .enumerate()
+            .map(|(at, (monitor, primary))| MonitorRecord {
                 width: monitor.physical_width,
                 height: monitor.physical_height,
-                primary,
+                primary: primary || (unnamed && at == 0),
                 name: monitor.name.clone().unwrap_or_default(),
             })
             .collect()
@@ -58,6 +62,25 @@ mod tests {
             scale_factor: 1.0,
             video_modes: Vec::new(),
         }
+    }
+
+    /// With no monitor named primary, as Wayland names none, the first listed is the primary.
+    #[test]
+    fn the_first_monitor_stands_in_for_an_unnamed_primary() {
+        let (mut app, _rx) = crate::pfui::test_support::fixture();
+        app.world_mut()
+            .spawn(monitor(Some("HDMI-A-1"), 2880, 1920, 1080));
+        app.world_mut().spawn(monitor(Some("eDP-1"), 0, 2880, 1800));
+        crate::pfui::test_support::run(
+            &mut app,
+            "assert(GetMonitorCount() == 3)
+             assert(select(2, GetMonitorName(1)) == true)
+             local name, primary = GetMonitorName(2)
+             assert(name == 'eDP-1' and primary == true)
+             name, primary = GetMonitorName(3)
+             assert(name == 'HDMI-A-1' and primary == false)
+             assert(math.abs(GetMonitorAspectRatio() - 1.6) < 1e-6)",
+        );
     }
 
     /// The live list: slot 1 the primary's copy with no name, the monitors from 2 left to right.

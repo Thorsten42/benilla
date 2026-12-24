@@ -278,6 +278,9 @@ fn a_regions_broken_handler_replaces_its_templates() {
         assert(heard == 1 and BrokenArt.Kept:GetScript("OnShow"))
         BrokenArt.Lost:Hide() BrokenArt.Lost:Show()
         assert(heard == 1 and BrokenArt.Lost:GetScript("OnShow") == nil)
+        BrokenArt.Lost:HookScript("OnShow", function() hooked = (hooked or 0) + 1 end)
+        BrokenArt.Lost:Hide() BrokenArt.Lost:Show()
+        assert(hooked == 1 and BrokenArt.Lost:GetScript("OnShow"))
     "#,
         )
         .unwrap();

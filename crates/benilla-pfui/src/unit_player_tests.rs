@@ -230,6 +230,87 @@ fn the_readers_answer_with_nothing_in_view() {
     );
 }
 
+/// `C_PlayerInfo`'s location getters (`player/LocationInfo.cpp`): the unit a `unit` token or a
+/// `guid` string names, a field a location class answers through its metatable included; a unit
+/// out of view has no name, class, race or sex; `GetSex` is `UnitSex`'s answer, 1 for a creature
+/// with neither.
+#[test]
+fn the_location_getters_read_the_unit_they_name() {
+    const BEAST: u64 = 0x22;
+    const FAR: u64 = 0x33;
+    let mut s = fixture();
+    s.set_unit_guids(&UnitGuids {
+        player: PLAYER,
+        target: BEAST,
+        ..Default::default()
+    });
+    let unit = |name: &str, sex: u8, race_id: u8| UnitState {
+        exists: true,
+        has_object: true,
+        is_connected: true,
+        name: Some(name.into()),
+        sex,
+        race_id,
+        ..Default::default()
+    };
+    units::set_unit_states(
+        s.lua(),
+        [
+            (
+                PLAYER,
+                UnitState {
+                    class: Some("Mage".into()),
+                    class_file: Some("MAGE".into()),
+                    ..unit("Me", 3, 4)
+                },
+                0,
+            ),
+            (BEAST, unit("Wolf", 1, 0), 0),
+            (
+                FAR,
+                UnitState {
+                    has_object: false,
+                    ..unit("Far", 2, 1)
+                },
+                0,
+            ),
+        ],
+    );
+    s.run(
+        r#"
+        C_CreatureInfo = { GetClassInfo = function(id)
+          if id == 8 then return { classFile = "MAGE" } end
+        end }
+        local info = C_PlayerInfo
+        local function none(...) assert(arg.n == 0, tostring(arg[1])) end
+        local me, wolf = { unit = "player" }, { unit = "target" }
+        assert(info.GetName(me) == "Me" and info.GetRace(me) == 4 and info.GetSex(me) == 3)
+        local name, file, id = info.GetClass(me)
+        assert(name == "Mage" and file == "MAGE" and id == 8, tostring(id))
+        assert(info.GetName(wolf) == "Wolf" and info.GetSex(wolf) == 1)
+        none(info.GetRace(wolf)) none(info.GetClass(wolf))
+        -- By GUID, and a field a class's metatable answers.
+        local class = { guid = "0x0000000000000022" }
+        class.__index = class
+        assert(info.GetName(setmetatable({}, class)) == "Wolf")
+        -- Out of view: connected by the roster, no object to read.
+        local far = { guid = "0x0000000000000033" }
+        none(info.GetName(far)) none(info.GetRace(far)) none(info.GetSex(far))
+        assert(info.IsConnected(far) == true and info.IsConnected() == true)
+        assert(info.IsConnected({ guid = "0x0000000000000044" }) == false)
+        none(info.GetSex({})) none(info.GetSex("player")) none(info.IsConnected({ unit = "" }))
+        "#,
+    )
+    .unwrap();
+    // A record not filled yet reads as `UnitSex` does.
+    units::set_unit_states(s.lua(), [(PLAYER, unit("Me", 0, 4), 0)]);
+    assert_eq!(
+        s.eval::<i64>("return C_PlayerInfo.GetSex({ unit = 'player' })")
+            .unwrap(),
+        2
+    );
+}
+
 fn character(guid: u64, name: &str) -> GlueCharacter {
     GlueCharacter {
         guid,

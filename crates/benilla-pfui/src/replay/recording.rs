@@ -846,6 +846,7 @@ pub fn time_of_day_at(recording: &Recording, t: i32) -> Option<f32> {
     let clock = &recording.clock;
     let after = upper_bound(clock, t, |c| c.t);
     let c = clock.get(after.saturating_sub(1))?;
-    let day = f64::from(c.time_of_day) + f64::from(t - c.t) * 0.001 * f64::from(c.scale) / 1440.0;
+    let ahead = f64::from(t) - f64::from(c.t);
+    let day = f64::from(c.time_of_day) + ahead * 0.001 * f64::from(c.scale) / 1440.0;
     Some((day - day.floor()) as f32)
 }

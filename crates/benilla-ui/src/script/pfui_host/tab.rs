@@ -31,6 +31,7 @@
 
 use mlua::Lua;
 
+use super::now;
 use super::soft_targets::{self, Why};
 
 /// The candidate flag bits the chooser reads (`Target::Priority`'s word).
@@ -117,11 +118,6 @@ fn cvar_int(lua: &Lua, name: &str, default: i64) -> i64 {
     crate::script::cvars::cvar_text(lua, name)
         .and_then(|v| v.trim().parse::<f64>().ok())
         .map_or(default, |v| v as i64)
-}
-
-fn now(lua: &Lua) -> f64 {
-    lua.app_data_ref::<crate::script::Model>()
-        .map_or(0.0, |m| m.now)
 }
 
 /// The host's tab view for the next press.

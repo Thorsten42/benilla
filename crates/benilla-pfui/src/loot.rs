@@ -21,7 +21,8 @@
 //!
 //! Follows ClassicAPI's `loot/History.cpp`.
 
-use benilla_ui::script::{pfui_host, ScriptValue};
+use benilla_ui::script::pfui_host::{self, now};
+use benilla_ui::script::ScriptValue;
 use mlua::{Function, Lua, MultiValue, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -97,13 +98,6 @@ impl Default for History {
             keep_ms: 600_000,
         }
     }
-}
-
-fn now(lua: &Lua) -> f64 {
-    lua.globals()
-        .get::<Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0)
 }
 
 fn fire(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
@@ -367,7 +361,7 @@ fn slot(index: f64, len: usize) -> Option<usize> {
 /// The name and class token the name cache holds for `guid` now, as `GetPlayerInfoByGUID` reads
 /// them; both nil on a miss.
 fn identity(lua: &Lua, guid: u64) -> mlua::Result<(Value, Value)> {
-    let Ok(lookup) = lua.globals().get::<Function>("GetPlayerInfoByGUID") else {
+    let Ok(lookup) = pfui_host::own_globals::get::<Function>(lua, "GetPlayerInfoByGUID") else {
         return Ok((Value::Nil, Value::Nil));
     };
     let info: MultiValue = lookup.call(format!("0x{guid:016X}"))?;

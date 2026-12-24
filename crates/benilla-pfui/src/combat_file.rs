@@ -952,9 +952,7 @@ pub fn map_change(m: &UiMap, name: Option<&str>) -> String {
 /// What the global function `name` answers as text, empty for nothing (`GetRealZoneText`,
 /// `GetRealmName`).
 pub fn global_text(lua: &mlua::Lua, name: &str) -> String {
-    lua.globals()
-        .get::<mlua::Function>(name)
-        .and_then(|f| f.call::<Option<String>>(()))
+    benilla_ui::script::pfui_host::own_globals::call::<Option<String>>(lua, name, ())
         .ok()
         .flatten()
         .unwrap_or_default()

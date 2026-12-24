@@ -7,7 +7,7 @@
 #[path = "death_recap.rs"]
 mod death_recap;
 
-use benilla_ui::script::pfui_host::{self, frame_extras::flag_arg as loose_flag};
+use benilla_ui::script::pfui_host::{self, frame_extras::flag_arg as loose_flag, now};
 use benilla_ui::script::ScriptValue;
 use mlua::{Lua, MultiValue, Value};
 use std::collections::VecDeque;
@@ -227,13 +227,6 @@ fn args_of(timestamp: f64, event: &Event) -> Vec<ScriptValue> {
     args.extend(end(event.dest.as_ref()));
     args.extend(event.values.iter().cloned());
     args
-}
-
-fn now(lua: &Lua) -> f64 {
-    lua.globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0)
 }
 
 fn unix_time() -> f64 {
@@ -585,7 +578,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    lua.load(CONSTANTS)
+    crate::chunk(lua, CONSTANTS)?
         .set_name("@benilla-pfui/combat_log.lua")
         .exec()
 }

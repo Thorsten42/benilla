@@ -181,8 +181,39 @@ fn a_comma_list_is_one_name_and_a_single_name_still_chains() {
     );
 }
 
-/// The lookup folds ASCII case: `SStrHash` (`0x64b3f0`) uppercases before hashing, so a mis-cased
-/// name lands in the same bucket, and the compare is `SStrCmpI`.
+/// The XML loader makes its frames itself (`Instantiate 0x6ee280`): a `CreateFrame` a script put in
+/// the global's place hears the frames scripts make, and none of a document's or a template's.
+#[test]
+fn a_replaced_create_frame_hears_no_xml_frame() {
+    let mut s = script();
+    s.run(
+        r#"heard = {}
+           local create = CreateFrame
+           function CreateFrame(kind, name, parent, template)
+             table.insert(heard, tostring(name))
+             return create(kind, name, parent, template)
+           end"#,
+    )
+    .unwrap();
+    register(
+        &s,
+        r#"<Ui>
+             <Frame name="FromXml"><Frames><Button name="$parentKid"/></Frames></Frame>
+             <Frame name="Pattern" virtual="true"><Frames><Button name="$parentPart"/></Frames></Frame>
+           </Ui>"#,
+    );
+    s.run(r#"CreateFrame("Frame", "FromLua", nil, "Pattern")"#)
+        .unwrap();
+    assert!(s
+        .eval::<bool>("return FromXmlKid ~= nil and FromLuaPart ~= nil")
+        .unwrap());
+    assert_eq!(
+        s.eval::<String>("return table.concat(heard, ',')").unwrap(),
+        "FromLua"
+    );
+    assert!(s.take_errors().is_empty());
+}
+
 /// `CreateFrame` sets an empty `parent` on its node only when it was given one (`0x706232`), so a
 /// call without one takes the first `parent=` up the template's chain, an empty one naming none.
 #[test]
@@ -228,6 +259,8 @@ fn a_templates_parent_is_the_frames_when_the_call_gives_none() {
     assert!(s.take_errors().is_empty());
 }
 
+/// The lookup folds ASCII case: `SStrHash` (`0x64b3f0`) uppercases before hashing, so a mis-cased
+/// name lands in the same bucket, and the compare is `SStrCmpI`.
 #[test]
 fn a_template_name_is_matched_case_insensitively() {
     let mut s = script();

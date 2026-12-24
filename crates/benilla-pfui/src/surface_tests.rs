@@ -177,11 +177,6 @@ const APP_CVARS: &[(&str, &str)] = &[(
 /// Names the app installs from its own modules, which this crate cannot load, or installs only in
 /// its Turtle build (the DLL's `Turtle::Detected()` registrations): each is defined in that file.
 const APP_INSTALLED: &[(&str, &str)] = &[
-    ("C_Item.GetItemSetID", "benilla-app/src/pfui/item_sets.rs"),
-    (
-        "C_Item.GetItemSetIDByID",
-        "benilla-app/src/pfui/item_sets.rs",
-    ),
     ("C_Item.GetItemSetInfo", "benilla-app/src/pfui/item_sets.rs"),
     (
         "QueryQuestsCompleted",

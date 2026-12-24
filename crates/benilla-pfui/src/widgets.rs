@@ -8,8 +8,7 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let frames: Table = lua.named_registry_value("__benilla_frame_methods")?;
-    let methods: Table = lua
-        .load(include_str!("widgets.lua"))
+    let methods: Table = crate::chunk(lua, include_str!("widgets.lua"))?
         .set_name("@benilla-pfui/widgets.lua")
         .call((
             frames.clone(),

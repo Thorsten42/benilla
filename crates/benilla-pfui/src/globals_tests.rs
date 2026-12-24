@@ -1350,6 +1350,52 @@ fn keyboard_focus_is_the_focused_edit_box() {
         .unwrap();
 }
 
+/// An action slot stands for its macro's shown spell (`FUN_ACTION_SLOT_TO_SPELL`, which every
+/// action reader goes through), so a locked school runs on the macro's button too.
+#[test]
+fn a_macro_slot_stands_for_its_spell() {
+    use benilla_ui::script::{ActionSlot, MacroState, MacroView};
+    let mut script = extended();
+    book(&mut script);
+    script.set_macros(MacroState::from_scopes(
+        vec![MacroView {
+            name: "burn".into(),
+            body: "/cast Fireball(Rank 1)".into(),
+            id: 1,
+            ..Default::default()
+        }],
+        Vec::new(),
+    ));
+    script.run(r#"SLASH_CAST1 = "/cast""#).unwrap();
+    script.derive_macro_bindings(|_, _| true);
+    script.set_action(
+        5,
+        Some(ActionSlot {
+            kind: 0x40,
+            action: 1,
+            ..Default::default()
+        }),
+    );
+    super::school_lockout(script.lua(), 0, 4.0);
+    script.tick(0.1);
+    script
+        .run(
+            r#"
+        assert(C_ActionBar.GetSpell(5) == 133, tostring(C_ActionBar.GetSpell(5)))
+        local info = C_ActionBar.GetActionLossOfControlCooldownInfo(5)
+        assert(info.isActive and info.duration == 4, tostring(info.duration))
+        assert(C_ActionBar.GetActionLossOfControlCooldownDuration(5):GetTotalDuration() == 4)
+        -- An empty slot has a table of zeros, a slot past the bars nothing at all.
+        assert(C_ActionBar.GetActionLossOfControlCooldownInfo("6").isActive == false)
+        assert(select('#', C_ActionBar.GetActionLossOfControlCooldownInfo(121)) == 0)
+        assert(select('#', C_ActionBar.GetActionLossOfControlCooldownDuration(0)) == 0)
+        local ok, err = pcall(C_ActionBar.GetActionLossOfControlCooldownInfo)
+        assert(not ok and string.find(err, "`GetActionLossOfControlCooldownInfo'", 1, true), err)
+    "#,
+        )
+        .unwrap();
+}
+
 /// ClassicAPI's `C_ActionBar.GetSpell(actionID)` (`action/Info.cpp`): a spell slot's own spell, an
 /// item slot's on-use spell, 0 for an empty slot or one outside 1-120.
 #[test]

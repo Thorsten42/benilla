@@ -187,22 +187,23 @@ pub fn control_exempt(lua: &Lua, spell: u32, arm: ControlArm) -> bool {
     ask(lua, &ControlExemptQuery { spell, arm }).unwrap_or(false)
 }
 
-/// The player's talent at the 0-based tab and index, as `GetTalentInfo` reads it at the call.
+/// The player's talent at the 1-based tab and index, as `GetTalentInfo` reads it at the call.
 pub fn talent_at(lua: &Lua, tab: usize, index: usize) -> Option<crate::script::talent::TalentView> {
     let model = lua.app_data_ref::<Model>()?;
     crate::script::talent::talent_at(lua, &model, tab, index)
 }
 
 /// `GameTooltip:SetTalentByID(talentID)` (`talent/Tooltip.cpp`): a talent of the player's tree
-/// through the tooltip's `SetTalent` with its tab and index; any other through
-/// `SetSpellByID` with the talent's rank-1 spell (`rank_one`); nothing for an id neither finds.
-/// A non-table self or a non-number id raises the usage.
+/// through the engine's `SetTalent` with its tab and index, never one an addon put on the
+/// tooltip; any other through the tooltip of its rank-1 spell (`rank_one`), rank shown; nothing
+/// for an id neither finds. A non-table self or a non-number id raises the usage.
 pub fn install_set_talent_by_id(
     lua: &Lua,
     rank_one: impl Fn(u32) -> Option<u32> + 'static,
 ) -> mlua::Result<()> {
     use mlua::{Table, Value};
     let methods: Table = lua.named_registry_value(crate::script::tooltip::REG_TOOLTIP_METHODS)?;
+    let set_talent: mlua::Function = methods.get("SetTalent")?;
     methods.set(
         "SetTalentByID",
         lua.create_function(move |lua, (this, id): (Value, Value)| {
@@ -210,10 +211,10 @@ pub fn install_set_talent_by_id(
             let Value::Table(this) = this else {
                 return Err(usage());
             };
-            let Some(id) = lua.coerce_number(id)?.filter(|n| n.is_finite()) else {
+            let Some(id) = lua.coerce_number(id)? else {
                 return Err(usage());
             };
-            let id = id as i64;
+            let id = crate::script::binding_abi::ftol(id);
             if id <= 0 {
                 return Ok(());
             }
@@ -223,22 +224,22 @@ pub fn install_set_talent_by_id(
                     return Ok(());
                 };
                 let tabs = crate::script::talent::tabs(lua, &model);
-                (0..tabs.len()).find_map(|tab| {
+                (1..=tabs.len()).find_map(|tab| {
                     crate::script::talent::tab_talents(lua, &model, tab)
                         .iter()
                         .position(|t| t.talent_id == id)
-                        .map(|index| (tab + 1, index + 1))
+                        .map(|index| (tab, index + 1))
                 })
             };
             if let Some((tab, index)) = found {
-                let set: mlua::Function = this.get("SetTalent")?;
-                return set.call::<()>((this, tab, index));
+                return set_talent.call::<()>((this, tab, index));
             }
-            let Some(spell) = rank_one(id) else {
-                return Ok(());
-            };
-            let set: mlua::Function = this.get("SetSpellByID")?;
-            set.call::<()>((this, spell))
+            match rank_one(id) {
+                Some(spell) => {
+                    crate::script::tooltip_spell::pfui::show_by_id(lua, &this, spell.into())
+                }
+                None => Ok(()),
+            }
         })?,
     )
 }

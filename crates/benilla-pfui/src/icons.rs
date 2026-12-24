@@ -98,7 +98,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
-    lua.load(include_str!("icons.lua"))
+    crate::chunk(lua, include_str!("icons.lua"))?
         .set_name("@benilla-pfui/icons.lua")
         .exec()
 }

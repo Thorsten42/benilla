@@ -5,6 +5,7 @@
 //! `unit/Sheath.cpp`, `unit/ShapeshiftForm.cpp`, `spell/Info.cpp`, `group/Info.cpp`,
 //! `combatlog/BossCreatures.cpp`.
 
+use super::own_globals;
 use super::unit_position::{UnitCombatReachQuery, UnitPositionQuery};
 use crate::script::live::ask;
 use crate::script::{Model, UnitState};
@@ -988,10 +989,7 @@ fn is_alternate_power(kind: i64) -> bool {
 
 /// The type of the power `token`'s unit shows, as the layer's own `UnitPowerType` answers it.
 fn display_power_type(lua: &Lua, token: &str) -> mlua::Result<i64> {
-    let (kind, _): (i64, Value) = lua
-        .globals()
-        .get::<mlua::Function>("UnitPowerType")?
-        .call(token)?;
+    let (kind, _): (i64, Value) = own_globals::call(lua, "UnitPowerType", token)?;
     Ok(kind)
 }
 
@@ -1007,12 +1005,8 @@ fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
     };
     let Some(power) = power else {
         // Out of view: a group member's one power, as the roster holds it.
-        let exists: bool = lua
-            .globals()
-            .get::<mlua::Function>("UnitExists")?
-            .call::<Option<bool>>(token)?
-            .unwrap_or(false);
-        if !exists {
+        let exists: Option<bool> = own_globals::call(lua, "UnitExists", token)?;
+        if !exists.unwrap_or(false) {
             return Ok(false);
         }
         return Ok(display_power_type(lua, token)? == kind);
@@ -1024,10 +1018,7 @@ fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
         if !is_player {
             return Ok(false);
         }
-        let (_, class): (Value, Option<String>) = lua
-            .globals()
-            .get::<mlua::Function>("UnitClass")?
-            .call("player")?;
+        let (_, class): (Value, Option<String>) = own_globals::call(lua, "UnitClass", "player")?;
         matches!(class.as_deref(), Some("ROGUE" | "DRUID"))
     } else {
         match power_slot_of_type(kind) {
@@ -1068,21 +1059,16 @@ fn unit_power(
             if !is_player {
                 return Ok(0);
             }
-            let (_, class): (Value, Option<String>) = lua
-                .globals()
-                .get::<mlua::Function>("UnitClass")?
-                .call("player")?;
+            let (_, class): (Value, Option<String>) =
+                own_globals::call(lua, "UnitClass", "player")?;
             if !matches!(class.as_deref(), Some("ROGUE" | "DRUID")) {
                 return Ok(0);
             }
             if maximum {
                 return Ok(5);
             }
-            return lua
-                .globals()
-                .get::<mlua::Function>("GetComboPoints")?
-                .call::<Option<u32>>(())
-                .map(|points| points.unwrap_or(0));
+            let points: Option<u32> = own_globals::call(lua, "GetComboPoints", ())?;
+            return Ok(points.unwrap_or(0));
         }
         let Some(slot) = power_slot_of_type(kind) else {
             return Ok(0);
@@ -1109,7 +1095,7 @@ fn unit_power(
         return Ok(0);
     }
     let stock = if maximum { "UnitManaMax" } else { "UnitMana" };
-    let value: u32 = lua.globals().get::<mlua::Function>(stock)?.call(token)?;
+    let value: u32 = own_globals::call(lua, stock, token)?;
     Ok(if raw {
         value.saturating_mul(power_slot_of_type(active).map_or(1, |slot| POWER_DIVISORS[slot]))
     } else {
@@ -1495,11 +1481,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // ClassicAPI's addon (`Util/PlayerUtil.lua`): `UnitGUID("player")`.
     lua.globals().set(
         "GetPlayerGuid",
-        lua.create_function(|lua, ()| {
-            lua.globals()
-                .get::<mlua::Function>("UnitGUID")?
-                .call::<Value>("player")
-        })?,
+        lua.create_function(|lua, ()| own_globals::call::<Value>(lua, "UnitGUID", "player"))?,
     )?;
     lua.globals().set(
         "GetUnitField",
@@ -1669,10 +1651,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "IsPlayerGuid",
         lua.create_function(|lua, guid: Value| {
-            let player: Value = lua
-                .globals()
-                .get::<mlua::Function>("GetPlayerGuid")?
-                .call(())?;
+            let player: Value = own_globals::call(lua, "GetPlayerGuid", ())?;
             Ok(guid == player)
         })?,
     )

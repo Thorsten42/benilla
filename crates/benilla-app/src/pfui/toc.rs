@@ -84,11 +84,7 @@ fn any_true(toc: &Toc, key: &str) -> bool {
 /// The client's text locale code (`GetLocale()`), which `[TextLocale]` and
 /// `[AllowLoadTextLocale]` read.
 pub(crate) fn locale(script: &benilla_ui::script::UiScript) -> String {
-    script
-        .lua()
-        .globals()
-        .get::<benilla_ui::mlua::Function>("GetLocale")
-        .and_then(|f| f.call(()))
+    benilla_ui::script::pfui_host::own_globals::call(script.lua(), "GetLocale", ())
         .unwrap_or_else(|_| "enUS".to_string())
 }
 

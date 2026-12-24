@@ -821,13 +821,27 @@ function deferred.C_Spell.GetSpellLossOfControlCooldownDuration(spell)
   if not id then return nil end
   return lockoutDuration(id)
 end
--- An action slot's spell: a spell action's own, 0 for anything else; nothing outside 1..120.
+-- The spell a 1-based action slot stands for, the engine's own resolver: a spell its own, a macro
+-- the spell its button shows (`GetMacroSpell`), an item its on-use spell; 0 for an empty slot, one
+-- without a spell or an item not cached yet (not asked for: the resolver only reads the cache).
+local function slotSpell(slot)
+  local kind, id = GetActionInfo(slot)
+  local spell
+  if kind == "spell" then
+    spell = id
+  elseif kind == "macro" and id then
+    spell = select(3, GetMacroSpell(id))
+  elseif kind == "item" and id and itemSearch.record(id) then
+    spell = bridge.item_use_spell(id)
+  end
+  return spell or 0
+end
+-- The lockout getters' slot: its spell, nothing outside 1..120.
 local function actionSpell(slot, fn, usage)
   if tonumber(slot) == nil then argError(1, fn, usage) end
-  slot = math.floor(tonumber(slot))
+  slot = trunc(tonumber(slot))
   if slot < 1 or slot > 120 then return end
-  local kind, id = GetActionInfo(slot)
-  return kind == "spell" and id or 0
+  return slotSpell(slot)
 end
 function C_ActionBar.GetActionLossOfControlCooldownInfo(slot, buf)
   local id = actionSpell(slot, "GetActionLossOfControlCooldownInfo",
@@ -981,24 +995,21 @@ local function findItem(item)
 end
 
 -- `C_Item.EquipItemByName(item [, dstSlot])`: whatever the cursor held goes back first; with a
--- `dstSlot` (a number, truncated) the item moves there from a bag or an equipment slot; without
--- one a bag item is picked up and auto-equipped, an equipped one stays.
+-- `dstSlot` (a number, truncated, 1 to 19) the item swaps with that slot (`Item::Swap`), the
+-- server answering for one it does not fit; without one a bag item is picked up and
+-- auto-equipped, an equipped one stays.
+local EQUIPPED = -100
 function C_Item.EquipItemByName(item, dstSlot)
   ClearCursor()
   local bag, slot, equipped = findItem(item)
   if not bag and not equipped then return end
   dstSlot = tonumber(dstSlot)
   if dstSlot then
-    -- The DLL swaps without the cursor and the server refuses a slot outside 1-19; here the swap
-    -- rides the cursor, so such a slot moves nothing.
+    if equipped then bag, slot = EQUIPPED, equipped end
     dstSlot = trunc(dstSlot)
-    if dstSlot < 1 or dstSlot > 19 then return end
-    if equipped then
-      PickupInventoryItem(equipped)
-    else
-      PickupContainerItem(bag, slot)
+    if dstSlot >= 1 and dstSlot <= 19 then
+      bridge.equipment.move(bag, slot, EQUIPPED, dstSlot)
     end
-    EquipCursorItem(dstSlot)
   elseif bag then
     PickupContainerItem(bag, slot)
     AutoEquipCursorItem()
@@ -1051,25 +1062,14 @@ function C_Item.GetItemSpell(item)
 end
 if not GetItemSpell then GetItemSpell = C_Item.GetItemSpell end
 
--- ClassicAPI's `C_ActionBar.GetSpell(actionID)` (action/Info.cpp): the spell a 1-based slot casts:
--- a spell its own, a macro the spell its button shows (`GetMacroSpell`), an item its on-use spell;
--- 0 for an empty slot, one without a spell, one outside 1-120, or an item not cached yet (not
--- asked for: the engine's resolver only reads the cache). A number, truncated.
+-- ClassicAPI's `C_ActionBar.GetSpell(actionID)` (action/Info.cpp): the slot's spell (`slotSpell`), 0
+-- outside 1-120. A number, truncated.
 C_ActionBar = C_ActionBar or {}
 function C_ActionBar.GetSpell(slot)
   if tonumber(slot) == nil then error("Usage: C_ActionBar.GetSpell(actionID)", 0) end
   slot = trunc(tonumber(slot))
   if slot < 1 or slot > 120 then return 0 end
-  local kind, id = GetActionInfo(slot)
-  local spell
-  if kind == "spell" then
-    spell = id
-  elseif kind == "macro" and id then
-    spell = select(3, GetMacroSpell(id))
-  elseif kind == "item" and id and itemSearch.record(id) then
-    spell = bridge.item_use_spell(id)
-  end
-  return spell or 0
+  return slotSpell(slot)
 end
 
 -- ClassicAPI's `CancelSpellByName(name)` (spell/Cancel.cpp), 3.80.2's name pass: the text up to
@@ -1337,7 +1337,8 @@ do
     return ids
   end
   function api.GetUnitAuraBySpellID(unit, spellID)
-    if type(unit) ~= "string" or type(spellID) ~= "number" or spellID <= 0 then return nil end
+    spellID = trunc(tonumber(spellID) or 0)
+    if type(unit) ~= "string" or spellID <= 0 then return nil end
     for _, aura in ipairs(collect(unit, "")) do
       if aura.spellId == spellID then return aura end
     end

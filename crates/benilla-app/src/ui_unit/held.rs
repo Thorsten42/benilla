@@ -129,8 +129,7 @@ pub(crate) fn traits_from_name_cache(
     s.race_id = race.map_or(0, |_| race_id);
     s.class = class.map(|(n, _)| n.to_string());
     s.class_file = class.map(|(_, f)| f.to_string());
-    // The table has no bound; past its four entries there is nothing to read, so it stays unset.
-    s.sex = [2, 3, 1, 6].get(usize::from(gender)).copied().unwrap_or(0);
+    s.sex = super::sex_of(gender);
 }
 
 #[cfg(test)]

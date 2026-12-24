@@ -3,7 +3,11 @@
 //!
 //! Follows Nampower's `auras.cpp`, `player_scripts.cpp`, `unit.cpp`.
 
-use benilla_ui::script::{pfui_host, ScriptValue};
+pub use benilla_ui::script::pfui_host::now;
+use benilla_ui::script::{
+    pfui_host::{self, own_globals},
+    ScriptValue,
+};
 use mlua::{Lua, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -110,7 +114,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(Some(info))
         })?,
     )?;
-    lua.load(include_str!("nampower.lua"))
+    crate::chunk(lua, include_str!("nampower.lua"))?
         .set_name("@benilla-pfui/nampower.lua")
         .call::<()>(bridge)?;
     install_disenchant_all(lua)
@@ -195,12 +199,7 @@ fn install_disenchant_all(lua: &Lua) -> mlua::Result<()> {
                     ))
                 }
             };
-            let knows = lua
-                .globals()
-                .get::<mlua::Function>("IsPlayerSpell")
-                .and_then(|f| f.call::<bool>(13_262))
-                .unwrap_or(false);
-            if !knows {
+            if !own_globals::call(lua, "IsPlayerSpell", 13_262).unwrap_or(false) {
                 return Err(mlua::Error::runtime("You do not have the Disenchant spell"));
             }
             let ask = match (number, text) {
@@ -291,20 +290,11 @@ pub fn unit_died(lua: &Lua, guid: u64) {
 }
 
 pub fn player(lua: &Lua) -> u64 {
-    lua.globals()
-        .get::<mlua::Function>("GetPlayerGuid")
-        .and_then(|f| f.call::<Option<String>>(()))
+    own_globals::call::<Option<String>>(lua, "GetPlayerGuid", ())
         .ok()
         .flatten()
         .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
         .unwrap_or(0)
-}
-
-pub fn now(lua: &Lua) -> f64 {
-    lua.globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0)
 }
 
 /// A Nampower setting as Nampower reads it: the CVar's integer value, `atoi` of its text (leading

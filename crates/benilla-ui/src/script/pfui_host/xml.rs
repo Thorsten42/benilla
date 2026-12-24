@@ -42,8 +42,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         .framexml_templates
         .borrow_mut()
         .lists = true;
-    lua.globals()
-        .set("CreateFrame", lua.create_function(create_frame)?)?;
+    let create = lua.create_function(create_frame)?;
+    lua.set_named_registry_value(crate::script::object::REG_CREATE_FRAME, &create)?;
+    lua.globals().set("CreateFrame", create)?;
     let util = lua.create_table()?;
     util.set(
         "GetTemplateInfo",

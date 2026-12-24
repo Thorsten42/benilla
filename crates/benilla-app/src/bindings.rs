@@ -2933,13 +2933,13 @@ mod tests {
         assert_eq!(eval_str(&app, selfcast), "SHIFT");
         assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "H");
 
-        crate::local_state::write_atomic(&character, "bind JUMP J\nmodifiedclick ALT SELFCAST\n")
+        crate::local_state::write_atomic(&character, "bind JUMP J\nmodifiedclick CTRL SELFCAST\n")
             .unwrap();
         app.world()
             .resource::<crate::account_data::AccountData>()
             .owe_reader_for_test(3);
         app.update();
-        assert_eq!(eval_str(&app, selfcast), "ALT", "the character's own set");
+        assert_eq!(eval_str(&app, selfcast), "CTRL", "the character's own set");
         assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "J");
         std::fs::remove_dir_all(&tmp).ok();
     }

@@ -1,7 +1,8 @@
-//! ClassicAPI's item-set getters (`C_Item.GetItemSetID`, `GetItemSetIDByID`, `GetItemSetInfo`):
-//! a template's `itemset` id, as `GetItemInfo`'s 16th return carries it, and its `ItemSet.dbc` row.
+//! `C_Item.GetItemSetInfo`: an item set's `ItemSet.dbc` row.
+//!
+//! Follows ClassicAPI's `item/Set.cpp`.
 
-use benilla_ui::mlua::{self, Lua, Value};
+use benilla_ui::mlua::{self, Lua, MultiValue, Value};
 use std::sync::OnceLock;
 
 /// `ItemSet.dbc`, read once; `None` without the install, so the getters answer nil.
@@ -25,10 +26,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .coerce_number(id)?
                 .filter(|n| n.is_finite() && *n >= 0.0 && *n <= f64::from(u32::MAX))
             else {
-                return Ok(Value::Nil);
+                return Ok(MultiValue::new());
             };
             let Some(set) = catalog().and_then(|c| c.set(id as u32)) else {
-                return Ok(Value::Nil);
+                return Ok(MultiValue::new());
             };
             let info = lua.create_table()?;
             info.set("setID", id as u32)?;
@@ -45,22 +46,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 bonuses.raw_push(bonus)?;
             }
             info.set("bonuses", bonuses)?;
-            Ok(Value::Table(info))
+            Ok(MultiValue::from_vec(vec![Value::Table(info)]))
         })?,
     )?;
-    lua.load(
-        r#"
-        -- The 16th return of GetItemInfo is the template's set; nil while uncached or setless.
-        function C_Item.GetItemSetIDByID(item)
-          return (select(16, C_Item.GetItemInfo(item)))
-        end
-        function C_Item.GetItemSetID(itemLocation)
-          local id = C_Item.GetItemID(itemLocation)
-          if not id then return nil end
-          return C_Item.GetItemSetIDByID(id)
-        end
-    "#,
-    )
-    .set_name("=[benilla-pfui item sets]")
-    .exec()
+    Ok(())
 }

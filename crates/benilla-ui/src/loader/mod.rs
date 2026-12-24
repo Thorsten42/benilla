@@ -15,6 +15,7 @@ use mlua::{Function, Table, Value};
 use crate::framexml::{self, Element, ParsedDocument, ScriptRef, TopLevel};
 use crate::justify;
 use crate::layout::Len;
+use crate::script::object::REG_CREATE_FRAME;
 use crate::script::{Outline, UiScript};
 use crate::status;
 
@@ -1036,11 +1037,12 @@ impl Loader<'_> {
             .map(|raw| framexml::resolve_name(raw, parent_name));
 
         // 1 · `CreateFrame(tag, name, parent)`; the type is known, so an error is a real raise.
-        let create: Function = match self.lua().globals().get("CreateFrame") {
+        // The engine's own, whatever a script put in the global's place: `Instantiate 0x6ee280`
+        // calls the type's factory and no Lua.
+        let create: Function = match self.lua().named_registry_value(REG_CREATE_FRAME) {
             Ok(f) => f,
             Err(e) => {
-                self.report
-                    .fault(format!("CreateFrame global missing: {e}"));
+                self.report.fault(format!("no CreateFrame: {e}"));
                 return None;
             }
         };

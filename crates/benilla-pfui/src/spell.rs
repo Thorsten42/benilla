@@ -662,7 +662,7 @@ impl Catalog {
                 .filter_map(|(id, spell)| Some((*id, spell.enchant_target?)))
                 .collect(),
         )?;
-        lua.load(SPELL_ENGINE)
+        crate::chunk(lua, SPELL_ENGINE)?
             .set_name("@benilla-pfui/spell_engine.lua")
             .exec()?;
         // The spell lockout getters `engine_tail.lua` left for the tables made here.

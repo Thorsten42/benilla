@@ -127,7 +127,7 @@ fn run_macro(lua: &Lua, arg: &str) -> mlua::Result<()> {
 
 /// The frame a `CLICK` names, as `GetClickFrame` finds it; `None` for none or the world frame.
 fn click_frame(lua: &Lua, name: &str) -> mlua::Result<Option<Table>> {
-    let Value::Function(find) = lua.globals().get::<Value>("GetClickFrame")? else {
+    let Value::Function(find) = super::own_globals::get::<Value>(lua, "GetClickFrame")? else {
         return Ok(None);
     };
     let Value::Table(frame) = find.call::<Value>(name)? else {

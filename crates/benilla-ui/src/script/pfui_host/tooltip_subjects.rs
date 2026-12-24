@@ -195,7 +195,7 @@ fn subject(lua: &Lua, verb: &str, args: &MultiValue) -> mlua::Result<Option<Item
     let link: Option<String> = if verb == "SetHyperlink" {
         text(args, 1)
     } else if let Some(getter) = getter {
-        let getter: Function = lua.globals().get(getter)?;
+        let getter: Function = super::own_globals::get(lua, getter)?;
         // These link getters take at most two arguments; extra builder flags stay private.
         getter.call(MultiValue::from_vec(
             args.iter().skip(1).take(2).cloned().collect(),
@@ -614,10 +614,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 // `ResolveUnitName`: the name `UnitName` gives for the GUID, never the header
                 // line an addon may have rewritten.
                 let guid = lua.create_string(format!("0x{guid:016X}"))?;
-                let name = lua
-                    .globals()
-                    .get::<Function>("UnitName")?
-                    .call::<Value>(guid.clone())?;
+                let name: Value = super::own_globals::call(lua, "UnitName", guid.clone())?;
                 Ok(MultiValue::from_vec(vec![name, Value::String(guid)]))
             })?,
         )?;
@@ -641,10 +638,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if guid == 0 {
                 return Ok(MultiValue::new());
             }
-            let name = lua
-                .globals()
-                .get::<Function>("UnitName")?
-                .call::<Value>(format!("0x{guid:016X}"))?;
+            let name: Value = super::own_globals::call(lua, "UnitName", format!("0x{guid:016X}"))?;
             let token = match token {
                 Some(token) => Value::String(lua.create_string(token)?),
                 None => Value::Nil,

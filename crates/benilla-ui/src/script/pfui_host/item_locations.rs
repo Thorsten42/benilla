@@ -12,6 +12,7 @@
 use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::script::pfui_host::guid_events::parse_guid;
+use crate::script::pfui_host::own_globals;
 use crate::script::Model;
 
 /// Inventory slots `GetInventoryItem*` and a location's `equipmentSlotIndex` take: the doll and
@@ -191,14 +192,9 @@ pub(super) fn item_or_usage(lua: &Lua, value: &Value, usage: &str) -> mlua::Resu
 /// The link the stock getter of the item's place builds: `GetContainerItemLink` or
 /// `GetInventoryItemLink("player", slot)`, the engine's link builder ClassicAPI calls.
 fn link(lua: &Lua, place: Place) -> mlua::Result<Value> {
-    let globals = lua.globals();
     match place {
-        Place::Bag(bag, slot) => globals
-            .get::<mlua::Function>("GetContainerItemLink")?
-            .call((bag, slot)),
-        Place::Equipment(slot) => globals
-            .get::<mlua::Function>("GetInventoryItemLink")?
-            .call(("player", slot)),
+        Place::Bag(bag, slot) => own_globals::call(lua, "GetContainerItemLink", (bag, slot)),
+        Place::Equipment(slot) => own_globals::call(lua, "GetInventoryItemLink", ("player", slot)),
     }
 }
 

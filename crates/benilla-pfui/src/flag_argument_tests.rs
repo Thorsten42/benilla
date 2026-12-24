@@ -30,7 +30,8 @@ fn reads(setup: &str, default: bool) {
              end
              assert(not read(nil), 'yes for a nil')
              assert((none() and true or false) == {default}, 'the default')
-             assert((read({{}}) and true or false) == {default}, 'a table is the default')"
+             assert((read({{}}) and true or false) == {default}, 'a table is the default')
+             assert((read('maybe') and true or false) == {default}, 'an unknown word is the default')"
         ))
         .unwrap();
     assert!(script.errors().is_empty(), "{:?}", script.errors());

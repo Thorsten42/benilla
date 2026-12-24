@@ -92,9 +92,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 own == kind && i64::from(option.id) == id
             });
             if matches {
-                lua.globals()
-                    .get::<mlua::Function>("UseSoulstone")?
-                    .call::<()>(())?;
+                super::own_globals::call::<()>(lua, "UseSoulstone", ())?;
             }
             Ok(())
         })?,

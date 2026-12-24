@@ -865,11 +865,7 @@ impl Describe<'_, '_> {
     /// regular duration: no points, no combo range, or no row.
     fn combo_duration(&self, lua: &benilla_pfui::Lua, spell: u32) -> Option<Duration> {
         use benilla_pfui::duration_mods as mods;
-        let now = lua
-            .globals()
-            .get::<benilla_pfui::LuaFunction>("GetTime")
-            .and_then(|f| f.call::<f64>(()))
-            .unwrap_or(0.0);
+        let now = pfui_host::now(lua);
         let points = pfui_host::casts::take_combo_points(lua, spell, now);
         let spells = self.spells.as_ref()?;
         let def = spells.catalog.get(spell)?;
@@ -2154,11 +2150,7 @@ fn publish(
     published: &mut HashMap<u64, HashMap<u8, Published>>,
     now: Instant,
 ) {
-    let vm_now = lua
-        .globals()
-        .get::<benilla_pfui::LuaFunction>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0);
+    let vm_now = pfui_host::now(lua);
     let mut units = sources.units();
     units.extend(published.keys().copied());
     for unit in units {

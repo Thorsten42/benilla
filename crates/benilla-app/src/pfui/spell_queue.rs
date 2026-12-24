@@ -370,15 +370,16 @@ fn spell(script: &UiScript, call: &ScriptCall) -> Option<(u32, bool, Option<u64>
         ScriptCall::PfuiClick(ClickAction::GroundSpell { spell_id, .. }) => {
             Some((*spell_id, false, None))
         }
-        ScriptCall::UseAction(press) => script
-            .lua()
-            .globals()
-            .get::<benilla_pfui::LuaFunction>("GetActionInfo")
-            .and_then(|f| f.call::<(Option<String>, Option<u32>)>(press.action))
-            .ok()
-            .and_then(|(kind, id)| {
-                (kind.as_deref() == Some("spell")).then_some((id?, press.on_self, None))
-            }),
+        ScriptCall::UseAction(press) => {
+            let (kind, id): (Option<String>, Option<u32>) =
+                benilla_ui::script::pfui_host::own_globals::call(
+                    script.lua(),
+                    "GetActionInfo",
+                    press.action,
+                )
+                .ok()?;
+            (kind.as_deref() == Some("spell")).then_some((id?, press.on_self, None))
+        }
         _ => None,
     }
 }

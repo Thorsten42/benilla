@@ -709,7 +709,7 @@ fn a_relative_key_anchors_to_a_sibling_and_an_anchor_gives_its_own_offset() {
 fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
     let script = extended();
     script
-        .run("UIParent = CreateFrame('Frame', 'UIParent') KeyTable = {}")
+        .run("UIParent = CreateFrame('Frame', 'UIParent') KeyTable = { Icon = UIParent }")
         .unwrap();
     let doc = benilla_ui::framexml::parse(
         r#"<Ui>
@@ -734,7 +734,7 @@ fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
                 <Anchor point="BOTTOM" relativeKey="$parent.Late.Icon"/>
               </Anchors></Frame>
               <Frame parentKey="D"><Anchors>
-                <Anchor point="TOP" relativeKey="KeyTable"/>
+                <Anchor point="TOP" relativeKey="KeyTable.Icon"/>
               </Anchors></Frame>
               <Frame parentKey="Late">
                 <Layers><Layer><Texture parentKey="Icon"/></Layer></Layers>
@@ -751,7 +751,7 @@ fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
         "Couldn't find relativeKey: Icon",
         "Couldn't find relativeKey: $parent.C",
         "Couldn't find relativeKey: $parent.plain",
-        "Couldn't find relativeKey: KeyTable",
+        "Couldn't find relativeKey: KeyTable.Icon",
     ];
     let warnings = report.warnings;
     assert_eq!(warnings.len(), said.len(), "{warnings:#?}");
@@ -3014,6 +3014,71 @@ fn tab_walks_the_priority_lists_tab_order() {
     assert_eq!(press(&mut script, "TargetNearestEnemy(1)", 22), [22]);
 }
 
+/// `TargetNearestEnemyPlayer` and `TargetNearestFriendPlayer` (`target/Nearest.cpp`): the stock
+/// cycle in the two player modes, and on the layer's cycle the first player of that side.
+#[test]
+fn the_player_cycles_pick_players_alone() {
+    use benilla_ui::script::pfui_host::tab::{self, flag};
+    use benilla_ui::script::{NearestMode, ScriptCall, SelectionRequest, UnitGuids};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        ..Default::default()
+    });
+    let entry = |guid, flags: u32| tab::TabEntry {
+        guid,
+        flags: flags | flag::UNIT | flag::IN_FRUSTUM | flag::VISIBLE | flag::IN_RANGE,
+        ..Default::default()
+    };
+    tab::set_view(
+        script.lua(),
+        tab::TabView {
+            order: vec![
+                entry(21, flag::ENEMY),
+                entry(22, flag::ENEMY | flag::PLAYER),
+                entry(23, flag::FRIEND),
+                entry(24, flag::FRIEND | flag::PLAYER),
+            ],
+            locked_in_cone: false,
+            yaw: Some(0.0),
+            pos: [0.0; 3],
+        },
+    );
+    script
+        .run("TargetNearestEnemyPlayer(1) TargetNearestFriendPlayer()")
+        .unwrap();
+    let stock: Vec<_> = script
+        .take_script_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ScriptCall::TargetNearest { mode, reverse, .. } => Some((mode, reverse)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stock,
+        [
+            (NearestMode::EnemyPlayer, true),
+            (NearestMode::FriendPlayer, false)
+        ]
+    );
+    script
+        .run(r#"SetCVar("TargetNearestUseNew", "1") TargetNearestEnemyPlayer() TargetNearestFriendPlayer()"#)
+        .unwrap();
+    let picked: Vec<_> = script
+        .take_script_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ScriptCall::Select {
+                request: SelectionRequest::PfuiGuid(guid),
+                ..
+            } => Some(guid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picked, [22, 24]);
+}
+
 #[test]
 fn interact_unit_selects_for_the_interact_keys_reasons() {
     use benilla_ui::script::nameplate::{PlateAction, PlateClick};
@@ -4069,7 +4134,7 @@ fn an_edit_box_runs_on_arrow_pressed_for_the_arrows_it_takes() {
 
 /// One tab of three talents and a second of one, 3 points spent and 4 free: a rank-3 tier-1
 /// talent (5 ranks), a tier-2 talent that needs it at rank 5, and a tier-1 one of 2 ranks.
-fn preview_talents(free: u32) -> benilla_ui::script::TalentUiState {
+pub(super) fn preview_talents(free: u32) -> benilla_ui::script::TalentUiState {
     use benilla_ui::script::{TalentPrereqView, TalentTabView, TalentUiState, TalentView};
     let talent = |id: u32, tier: u32, column: u32, rank: u32, ranks: &[u32]| TalentView {
         talent_id: id,

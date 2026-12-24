@@ -82,9 +82,6 @@ pub(crate) fn book_item_spell(lua: &Lua, slot: &Value, bank: &Value) -> mlua::Re
     Ok(slot_spell(lua, slot, bank_arg(lua, bank)?))
 }
 
-/// `ResolveLuaArgsToSpellID`: a string is a link's spell or a name in either book; a number
-/// with a string second argument a book slot ("pet" or the player's); a number alone an ID;
-/// anything else the usage. `.1` is the pet's book for a slot.
 /// `GetSpellLossOfControlCooldown`'s arguments (`LegacySpellArg`): a number alone a spell ID, a
 /// number and a book a player-book slot (the pet book names none, 0), a string a name with an
 /// optional rank (a pet spell 0); `None` when they name no spell.
@@ -118,6 +115,9 @@ pub(crate) fn lockout_spell(lua: &Lua, args: &MultiValue) -> mlua::Result<Option
         .map(|s| if s.pet { 0 } else { i64::from(s.spell_id) }))
 }
 
+/// `ResolveLuaArgsToSpellID`: a string is a link's spell or a name in either book; a number
+/// with a string second argument a book slot ("pet" or the player's); a number alone an ID;
+/// anything else the usage. `.1` is the pet's book for a slot.
 fn legacy_spell(lua: &Lua, first: &Value, second: &Value) -> mlua::Result<(i64, bool)> {
     if let Value::String(_) = first {
         let id = units::legacy_spell_identifier(lua, first.clone(), None)?;

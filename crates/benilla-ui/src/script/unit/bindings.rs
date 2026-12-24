@@ -771,8 +771,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitSex(unit): 2 male, 3 female, or 1 neuter, which no feed sends. A unit that does not
-    // resolve answers 2, never nil (`0x517f9f`).
+    // UnitSex(unit): 2 male, 3 female, 1 for a creature with neither. A unit that does not resolve
+    // answers 2, never nil (`0x517f9f`).
     g.set(
         "UnitSex",
         lua.create_function(|lua, token: Value| {

@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use benilla_ui::script::pfui_host;
+use benilla_ui::script::pfui_host::{self, own_globals};
 use mlua::Lua;
 
 use crate::creature::{number, rows, string};
@@ -166,10 +166,10 @@ impl Catalog {
                     else {
                         return Ok((false, None));
                     };
-                    let name = lua
-                        .globals()
-                        .get::<mlua::Function>("GetPlayerInfoByGUID")
-                        .and_then(|info| info.call::<mlua::MultiValue>(format!("0x{guid:016X}")))
+                    let guid = format!("0x{guid:016X}");
+                    let info: mlua::Result<mlua::MultiValue> =
+                        own_globals::call(lua, "GetPlayerInfoByGUID", guid);
+                    let name = info
                         .ok()
                         .and_then(|values| values.into_iter().nth(5))
                         .and_then(|name| match name {
@@ -207,11 +207,8 @@ impl Catalog {
         if let Some(answer) = pfui_host::professions::linker(lua, guid) {
             return answer;
         }
-        let values: mlua::MultiValue = lua
-            .globals()
-            .get::<mlua::Function>("GetPlayerInfoByGUID")
-            .and_then(|info| info.call(format!("0x{guid:016X}")))
-            .ok()?;
+        let values: mlua::MultiValue =
+            own_globals::call(lua, "GetPlayerInfoByGUID", format!("0x{guid:016X}")).ok()?;
         let token = |at: usize| match values.get(at) {
             Some(mlua::Value::String(token)) => Some(token.to_string_lossy().to_lowercase()),
             _ => None,
@@ -277,12 +274,8 @@ impl Catalog {
     /// The player's race and class ids.
     fn player(&self, lua: &Lua) -> Option<(u32, u32)> {
         let token = |function: &str| -> Option<String> {
-            let (_, token): (Option<String>, Option<String>) = lua
-                .globals()
-                .get::<mlua::Function>(function)
-                .ok()?
-                .call("player")
-                .ok()?;
+            let (_, token): (Option<String>, Option<String>) =
+                own_globals::call(lua, function, "player").ok()?;
             token.map(|token| token.to_lowercase())
         };
         Some((

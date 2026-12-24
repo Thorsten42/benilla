@@ -99,6 +99,18 @@ fn a_click_frames_ground_spell_lands_at_its_unit() {
     assert!(!reticle(&app));
 }
 
+/// So does Nampower's cast by name at a unit that is not named by the target token.
+#[test]
+fn a_ground_spell_by_name_at_a_unit_lands_at_its_feet() {
+    let (mut app, rx) = ground_and_item();
+    run(
+        &mut app,
+        "CastSpellByName('Heal2050', '0x0000000000000004')",
+    );
+    assert_eq!(sent(&rx), [Sent::Ground(HEAL, FEET_WIRE)]);
+    assert!(!reticle(&app));
+}
+
 /// The dispatcher's second press of the spell whose cursor is up takes it down (`0x4b347d`).
 #[test]
 fn a_second_press_of_a_held_reticles_spell_takes_it_down() {

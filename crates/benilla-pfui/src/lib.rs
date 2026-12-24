@@ -68,6 +68,13 @@ const INSTALLED: &str = "benilla.pfui.installed";
 /// scope that the whole layer runs, which a glue state must never claim.
 const GLUE_INSTALLED: &str = "benilla.pfui.glue_installed";
 
+/// One of the layer's own Lua files, to run in the layer's own view of the globals
+/// (`own_globals`).
+pub(crate) fn chunk<'a>(lua: &'a Lua, source: &str) -> mlua::Result<mlua::Chunk<'a>> {
+    let globals = benilla_ui::script::pfui_host::own_globals::table(lua)?;
+    Ok(lua.load(source).set_environment(globals))
+}
+
 /// Install the independently implemented compatibility subset, once per VM. Default clients
 /// never call this. No dummy engine API is published; `BenillaClassicAPICompatibility` states
 /// that the surface behind `CLASSIC_API_VERSION` is partial.
@@ -377,13 +384,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua51::install(lua)?;
     strlib::install(lua)?;
     encoding::install(lua)?;
-    lua.load(include_str!("classicapi_enums.lua"))
+    crate::chunk(lua, include_str!("classicapi_enums.lua"))?
         .set_name("@benilla-pfui/classicapi_enums.lua")
         .exec()?;
-    lua.load(include_str!("utilities.lua"))
+    crate::chunk(lua, include_str!("utilities.lua"))?
         .set_name("@benilla-pfui/utilities.lua")
         .call::<()>(benilla_ui::script::pfui_host::client_errors::pending(lua)?)?;
-    lua.load(include_str!("numbers.lua"))
+    crate::chunk(lua, include_str!("numbers.lua"))?
         .set_name("@benilla-pfui/numbers.lua")
         .exec()?;
     let globals = lua.create_table()?;
@@ -416,17 +423,17 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     )?;
     let flag = benilla_ui::script::pfui_host::frame_extras::flag_reader(lua)?;
     globals.set("flag", flag)?;
-    lua.load(include_str!("globals.lua"))
+    crate::chunk(lua, include_str!("globals.lua"))?
         .set_name("@benilla-pfui/globals.lua")
         .call::<()>(globals.clone())?;
     lua.set_named_registry_value("benilla.pfui.globals_bridge", globals)?;
-    lua.load(include_str!("strings.lua"))
+    crate::chunk(lua, include_str!("strings.lua"))?
         .set_name("@benilla-pfui/strings.lua")
         .exec()?;
-    lua.load(include_str!("event_registry.lua"))
+    crate::chunk(lua, include_str!("event_registry.lua"))?
         .set_name("@benilla-pfui/event_registry.lua")
         .exec()?;
-    lua.load(include_str!("helpers.lua"))
+    crate::chunk(lua, include_str!("helpers.lua"))?
         .set_name("@benilla-pfui/helpers.lua")
         .exec()?;
     // The addon profiler first: what the layer's Lua makes from here on asks it for an owner.
@@ -434,8 +441,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     let runner = benilla_ui::script::pfui_host::runner::functions(lua)?;
     // The function containers' view for the timer queue, filled by callbacks.lua below.
     let containers = lua.create_table()?;
-    let (timer_pass, timer_queue) = lua
-        .load(include_str!("timers.lua"))
+    let (timer_pass, timer_queue) = crate::chunk(lua, include_str!("timers.lua"))?
         .set_name("@benilla-pfui/timers.lua")
         .call::<(mlua::Function, mlua::Function)>((runner.clone(), containers.clone()))?;
     lua.set_named_registry_value(benilla_ui::script::pfui_host::TIMER_PASS, timer_pass)?;
@@ -776,8 +782,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::items::use_spell(lua, item)
         })?,
     )?;
-    let ui_colors = lua
-        .load(include_str!("ui_colors.lua"))
+    let ui_colors = crate::chunk(lua, include_str!("ui_colors.lua"))?
         .set_name("@benilla-pfui/ui_colors.lua")
         .eval::<mlua::Table>()?;
     benilla_ui::script::pfui_host::xml_colors::set(lua, &ui_colors)?;
@@ -880,8 +885,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     let run_script = benilla_ui::script::pfui_host::extra_scripts::runner(lua)?;
     let flag = benilla_ui::script::pfui_host::frame_extras::flag_reader(lua)?;
     tables.set("flag", flag.clone())?;
-    let tile_pass = lua
-        .load(include_str!("modern_widgets.lua"))
+    let tile_pass = crate::chunk(lua, include_str!("modern_widgets.lua"))?
         .set_name("@benilla-pfui/modern_widgets.lua")
         .call::<mlua::Function>((
             tables.clone(),
@@ -1051,8 +1055,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .named_registry_value::<mlua::Table>(baselib::SECURE)?
         .get("wrap")?;
     tables.set("hookWrap", hook_wrap.clone())?;
-    let callbacks: mlua::Function = lua
-        .load(include_str!("callbacks.lua"))
+    let callbacks: mlua::Function = crate::chunk(lua, include_str!("callbacks.lua"))?
         .set_name("@benilla-pfui/callbacks.lua")
         .call(tables.clone())?;
     lua.set_named_registry_value(
@@ -1076,7 +1079,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "pendingError",
         benilla_ui::script::pfui_host::client_errors::pending(lua)?,
     )?;
-    lua.load(include_str!("animations.lua"))
+    crate::chunk(lua, include_str!("animations.lua"))?
         .set_name("@benilla-pfui/animations.lua")
         .call::<()>((
             tables.clone(),
@@ -1084,13 +1087,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::pfui_host::shape::SHAPE_ENGINE,
             )?,
         ))?;
-    let handler_of = lua
-        .load(include_str!("region_scripts.lua"))
+    let handler_of = crate::chunk(lua, include_str!("region_scripts.lua"))?
         .set_name("@benilla-pfui/region_scripts.lua")
         .call::<mlua::Function>((
             tables.clone(),
             hook_wrap,
             benilla_ui::script::pfui_host::region_input::follow(lua)?,
+            benilla_ui::script::pfui_host::region_input::broken(lua)?,
         ))?;
     lua.set_named_registry_value(
         benilla_ui::script::pfui_host::region_input::REGION_SCRIPTS,
@@ -1098,8 +1101,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     )?;
     // Duration objects, text bindings and timer bars: the bars' pass runs after C_Timer's, the
     // bindings' at the frame's head.
-    let (duration_pass, binding_pass) = lua
-        .load(include_str!("durations.lua"))
+    let (duration_pass, binding_pass) = crate::chunk(lua, include_str!("durations.lua"))?
         .set_name("@benilla-pfui/durations.lua")
         .call::<(mlua::Function, mlua::Function)>((
             tables.clone(),
@@ -1115,15 +1117,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .named_registry_value::<mlua::Table>(baselib::SHARED)?
         .get("cursor_pass")?;
     // ClassicAPI's soft-target icons, on the places the host left for this pass.
-    let icon_pass: mlua::Function = lua
-        .load(include_str!("soft_target_icons.lua"))
+    let icon_pass: mlua::Function = crate::chunk(lua, include_str!("soft_target_icons.lua"))?
         .set_name("@benilla-pfui/soft_target_icons.lua")
         .call(lua.create_function(|lua, role: usize| {
             benilla_ui::script::pfui_host::soft_targets::icon_place(lua, role)
         })?)?;
     // ClassicAPI's soft-target tooltip, on the sources the host keeps.
-    let tooltip_pass: mlua::Function = lua
-        .load(include_str!("soft_target_tooltip.lua"))
+    let tooltip_pass: mlua::Function = crate::chunk(lua, include_str!("soft_target_tooltip.lua"))?
         .set_name("@benilla-pfui/soft_target_tooltip.lua")
         .call((
             benilla_ui::script::pfui_host::soft_targets::tooltip_bridge(lua)?,
@@ -1171,12 +1171,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     swing_range::install(lua)?;
     combat_log::install(lua)?;
     // A loading screen ends an encounter as a wipe.
-    lua.load(
+    crate::chunk(
+        lua,
         r#"local entering = ...
         local f = CreateFrame("Frame")
         f:RegisterEvent("PLAYER_ENTERING_WORLD")
         f:SetScript("OnEvent", function() entering() end)"#,
-    )
+    )?
     .set_name("@benilla-pfui/encounter")
     .call::<()>(lua.create_function(|lua, ()| {
         benilla_ui::script::pfui_host::units::encounter::entering_world(lua);
@@ -1195,7 +1196,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         lua.named_registry_value(baselib::SHARED)?,
     )?;
     character_cvars::install(lua)?;
-    lua.load(include_str!("classicapi_cvars.lua"))
+    crate::chunk(lua, include_str!("classicapi_cvars.lua"))?
         .set_name("@benilla-pfui/classicapi_cvars.lua")
         .call::<()>(
             lua.create_function(|lua, (name, default): (String, String)| {
@@ -1250,16 +1251,15 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     {
         let bridge = lua.create_table()?;
         benilla_ui::script::pfui_host::profile::install(lua, &bridge)?;
-        lua.load(include_str!("profile.lua"))
+        crate::chunk(lua, include_str!("profile.lua"))?
             .set_name("@benilla-pfui/profile.lua")
             .call::<()>(bridge)?;
     }
     benilla_ui::script::pfui_host::registered::install(lua)?;
-    let scene_data: mlua::Table = lua
-        .load(include_str!("model_scene_data.lua"))
+    let scene_data: mlua::Table = crate::chunk(lua, include_str!("model_scene_data.lua"))?
         .set_name("@benilla-pfui/model_scene_data.lua")
         .call(())?;
-    lua.load(include_str!("model_scene.lua"))
+    crate::chunk(lua, include_str!("model_scene.lua"))?
         .set_name("@benilla-pfui/model_scene.lua")
         .call::<()>((
             tables.clone(),
@@ -1269,7 +1269,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         ))?;
     benilla_ui::script::pfui_host::extra_scripts::define_types(lua, "BenillaModelSceneMixin");
     color_watch::install(lua, &engine)?;
-    lua.load(include_str!("engine.lua"))
+    crate::chunk(lua, include_str!("engine.lua"))?
         .set_name("@benilla-pfui/engine.lua")
         .call::<()>(engine.clone())?;
     benilla_ui::script::pfui_host::install_temp_cvars(lua)?;
@@ -1278,25 +1278,25 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         engine.get::<mlua::Table>("source_excludes")?,
     )?;
     cvar_bits::install(lua)?;
-    lua.load(include_str!("atlases.lua"))
+    crate::chunk(lua, include_str!("atlases.lua"))?
         .set_name("@benilla-pfui/atlases.lua")
         .call::<()>(engine.get::<mlua::Function>("define_atlas")?)?;
     icons::install(lua)?;
     loot::install(lua)?;
     maps::install(lua)?;
     taxi::install(lua)?;
-    lua.load(include_str!("merchant.lua"))
+    crate::chunk(lua, include_str!("merchant.lua"))?
         .set_name("@benilla-pfui/merchant.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.merchant_bridge")?)?;
-    lua.load(include_str!("social.lua"))
+    crate::chunk(lua, include_str!("social.lua"))?
         .set_name("@benilla-pfui/social.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.social_bridge")?)?;
-    lua.load(include_str!("autocomplete.lua"))
+    crate::chunk(lua, include_str!("autocomplete.lua"))?
         .set_name("@benilla-pfui/autocomplete.lua")
         .call::<()>(lua.create_function(|lua, ()| {
             benilla_ui::script::pfui_host::autocomplete::lists(lua)
         })?)?;
-    lua.load(include_str!("bagsort.lua"))
+    crate::chunk(lua, include_str!("bagsort.lua"))?
         .set_name("@benilla-pfui/bagsort.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>(
             benilla_ui::script::pfui_host::items::BAG_ENGINE,
@@ -1313,43 +1313,43 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     }
     lua.set_named_registry_value("benilla.pfui.addon_privates", lua.create_table()?)?;
     creature::install_class_base(lua)?;
-    lua.load(include_str!("enums.lua"))
+    crate::chunk(lua, include_str!("enums.lua"))?
         .set_name("@benilla-pfui/enums.lua")
         .exec()?;
     clock::install(lua)?;
-    lua.load(include_str!("items.lua"))
+    crate::chunk(lua, include_str!("items.lua"))?
         .set_name("@benilla-pfui/items.lua")
         .exec()?;
-    lua.load(include_str!("equipment.lua"))
+    crate::chunk(lua, include_str!("equipment.lua"))?
         .set_name("@benilla-pfui/equipment.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?)?;
-    lua.load(include_str!("tooltips.lua"))
+    crate::chunk(lua, include_str!("tooltips.lua"))?
         .set_name("@benilla-pfui/tooltips.lua")
         .call::<()>({
             let bridge =
                 lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?;
             (bridge.get::<mlua::Table>("tooltips")?, bridge)
         })?;
-    lua.load(include_str!("equipment_actions.lua"))
+    crate::chunk(lua, include_str!("equipment_actions.lua"))?
         .set_name("@benilla-pfui/equipment_actions.lua")
         .call::<()>(lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?)?;
-    lua.load(include_str!("frame_stack.lua"))
+    crate::chunk(lua, include_str!("frame_stack.lua"))?
         .set_name("@benilla-pfui/frame_stack.lua")
         .call::<()>((
             lua.named_registry_value::<mlua::Table>("__benilla_tooltip_methods")?,
             benilla_ui::script::pfui_host::frame_stack::fire_function(lua)?,
         ))?;
-    lua.load(include_str!("engine_tail.lua"))
+    crate::chunk(lua, include_str!("engine_tail.lua"))?
         .set_name("@benilla-pfui/engine_tail.lua")
         .call::<()>(engine.clone())?;
     lua.set_named_registry_value(spell::LOCKOUTS, engine.get::<Value>("lockouts")?)?;
-    lua.load(include_str!("macro_display.lua"))
+    crate::chunk(lua, include_str!("macro_display.lua"))?
         .set_name("@benilla-pfui/macro_display.lua")
         .call::<()>((
             benilla_ui::script::pfui_host::macro_display::bridge(lua)?,
             lua.named_registry_value::<mlua::Table>("__benilla_tooltip_methods")?,
         ))?;
-    lua.load(include_str!("events.lua"))
+    crate::chunk(lua, include_str!("events.lua"))?
         .set_name("@benilla-pfui/events.lua")
         .call::<()>(engine)?;
     // `C_APIDocumentation` over the names this layer answers: the state table's built rows.
@@ -1362,7 +1362,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             documented.raw_push(lua.create_sequence_from([kind, name, file])?)?;
         }
     }
-    lua.load(include_str!("api_documentation.lua"))
+    crate::chunk(lua, include_str!("api_documentation.lua"))?
         .set_name("@benilla-pfui/api_documentation.lua")
         .call::<()>(documented)?;
     // The names ClassicAPI's modules forbid hooksecurefunc, now that the layer holds them.
@@ -1381,6 +1381,10 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     }
     lua.set_named_registry_value(benilla_ui::script::pfui_host::RESERVED_EVENTS, reserved)?;
     benilla_ui::script::pfui_host::registered::hide_frames_since(lua, first_frame);
+    #[cfg(test)]
+    if std::env::var_os("LAYER_FREEZE").is_some() {
+        benilla_ui::script::pfui_host::own_globals::freeze(lua)?;
+    }
     lua.set_named_registry_value(INSTALLED, true)
 }
 
@@ -1458,12 +1462,13 @@ pub fn install_glue(script: &UiScript) -> mlua::Result<()> {
     // `IsFirstLoadThisSession`: true while the first glue state since launch shows; the count
     // is read at the call, as the DLL's static is.
     GLUE_BOOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    lua.load(
+    crate::chunk(
+        lua,
         "local first = ...
          C_Glue = C_Glue or {}
          function C_Glue.IsFirstLoadThisSession() return first() end
          function C_Glue.IsOnGlueScreen() return true end",
-    )
+    )?
     .set_name("@benilla-pfui/glue.lua")
     .call::<()>(lua.create_function(|_, ()| {
         Ok(GLUE_BOOTS.load(std::sync::atomic::Ordering::Relaxed) <= 1)
@@ -1538,11 +1543,7 @@ pub fn school_lockout(lua: &Lua, school: u32, seconds: f64) {
     if school > 6 {
         return;
     }
-    let now = lua
-        .globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0);
+    let now = benilla_ui::script::pfui_host::now(lua);
     let locks = match lua.named_registry_value::<Option<mlua::Table>>(SCHOOL_LOCKOUT) {
         Ok(Some(locks)) => locks,
         _ => match lua.create_table() {
@@ -1650,6 +1651,8 @@ mod model_scripts_tests;
 #[cfg(test)]
 mod modified_click_tests;
 #[cfg(test)]
+mod own_globals_tests;
+#[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
 mod region_input_tests;
@@ -1657,6 +1660,8 @@ mod region_input_tests;
 mod runner_tests;
 #[cfg(test)]
 mod script_argument_tests;
+#[cfg(test)]
+mod skill_and_talent_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]

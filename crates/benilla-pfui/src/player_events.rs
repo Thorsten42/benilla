@@ -54,7 +54,8 @@ fn heard(lua: &Lua, event: &str, arg1: &Value) {
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.load(
+    crate::chunk(
+        lua,
         r#"local heard = ...
         local f = CreateFrame("Frame")
         f:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -62,7 +63,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         f:RegisterEvent("PLAYER_REGEN_DISABLED")
         f:RegisterEvent("PLAYER_REGEN_ENABLED")
         f:SetScript("OnEvent", function() heard(event, arg1) end)"#,
-    )
+    )?
     .set_name("@benilla-pfui/player_events")
     .call::<()>(lua.create_function(|lua, (event, arg1): (String, Value)| {
         heard(lua, &event, &arg1);

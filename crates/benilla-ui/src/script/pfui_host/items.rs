@@ -610,6 +610,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ("GetCurrentItemLevel", true),
         ("GetDetailedItemLevelInfo", false),
         ("GetItemFamily", false),
+        // Nothing for an item of no set (`item/Set.cpp`).
+        ("GetItemSetID", true),
+        ("GetItemSetIDByID", false),
     ] {
         api.set(
             name,
@@ -633,7 +636,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "GetItemFamily" => {
                         family_bitmask(record_metadata(lua, id, &item).1, item.class, item.subclass)
                     }
-                    _ => unreachable!(),
+                    _ if item.item_set == 0 => return Ok(MultiValue::new()),
+                    _ => item.item_set,
                 };
                 Ok(returns(Some(Value::Integer(i64::from(value)))))
             })?,
@@ -711,10 +715,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }))
         })?,
     )?;
-    // `item/Uniqueness.cpp`: a number only (an id, truncated); nothing for anything else or an
-    // uncached record, which is asked for.
-    // `item/Uniqueness.cpp`'s location form: limit category 0 (1.12 has none) and the record's
-    // MaxCount; nothing for no location, an empty place or an uncached record (asked for).
+    // `item/Uniqueness.cpp`, by location: limit category 0 (1.12 has none) and the record's
+    // MaxCount; nothing for no location, an empty place or an uncached record (asked for). By ID a
+    // number only, truncated.
     api.set(
         "GetItemUniqueness",
         lua.create_function(|lua, input: Value| {
@@ -887,13 +890,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(item) = cached(lua, item.filter(|id| *id > 0), false) else {
                 return Ok(false);
             };
-            let book = super::player_book(lua);
+            if crate::script::requirements::no_player(lua) {
+                return Ok(false);
+            }
             let model = lua.app_data_ref::<Model>().expect("model");
-            Ok(crate::script::item_stats::item_usable(
-                &item,
-                &model.player_req,
-                |id| book.slots.iter().any(|s| s.spell_id == id),
-            ))
+            Ok(crate::script::item_stats::record_refusal(lua, &model, &item).is_none())
         })?,
     )?;
     lua.globals().set("C_PlayerInfo", player)?;

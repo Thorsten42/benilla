@@ -109,7 +109,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(out))
         })?,
     )?;
-    lua.load(LUA51_LIBS)
+    crate::chunk(lua, LUA51_LIBS)?
         .set_name("=benilla-pfui lua51")
         .exec()?;
     let string: Table = lua.globals().get("string")?;

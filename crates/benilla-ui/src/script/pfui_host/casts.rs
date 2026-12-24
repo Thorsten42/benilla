@@ -117,11 +117,7 @@ fn unit_arg(value: &Value, usage: &str) -> mlua::Result<String> {
 }
 
 fn get_time_ms(lua: &Lua) -> f64 {
-    lua.globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0)
-        * 1000.0
+    super::now(lua) * 1000.0
 }
 
 fn info(lua: &Lua, token: &str, channel: bool) -> mlua::Result<MultiValue> {
@@ -410,11 +406,7 @@ pub fn sent(
     combo: (u8, u64),
 ) -> Vec<ScriptValue> {
     let (combo_points, combo_target) = combo;
-    let at = lua
-        .globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0);
+    let at = super::now(lua);
     // The send of the spell whose reticle is up places it: its clear is no cancel (`OnSend`).
     super::session::with(lua, |r: &mut Reticle| {
         if r.spell != 0 && r.spell == spell_id {

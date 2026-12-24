@@ -126,10 +126,9 @@ fn can_be_raid_target(lua: &Lua, token: &str) -> mlua::Result<bool> {
         return Ok(true);
     }
     // `CanCooperate`: the stock `UnitCanCooperate`.
-    lua.globals()
-        .get::<mlua::Function>("UnitCanCooperate")?
-        .call::<Option<bool>>(("player", token))
-        .map(|answer| answer.unwrap_or(false))
+    let answer: Option<bool> =
+        super::own_globals::call(lua, "UnitCanCooperate", ("player", token))?;
+    Ok(answer.unwrap_or(false))
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -273,11 +272,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(state) => (state.health, state.max_health),
                 None => {
                     let read = |name: &str| -> mlua::Result<u32> {
-                        Ok(lua
-                            .globals()
-                            .get::<mlua::Function>(name)?
-                            .call::<Option<u32>>(token.as_str())?
-                            .unwrap_or(0))
+                        let answer: Option<u32> =
+                            super::own_globals::call(lua, name, token.as_str())?;
+                        Ok(answer.unwrap_or(0))
                     };
                     (read("UnitHealth")?, read("UnitHealthMax")?)
                 }

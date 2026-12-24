@@ -13,6 +13,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let run = benilla_ui::script::pfui_host::extra_scripts::runner(lua)?;
     let actions: Table = lua.named_registry_value("benilla.pfui.attribute_actions")?;
     let methods: Table = lua
+        // In the globals themselves: the DLL looks the click's verbs up by name.
         .load(include_str!("attributes.lua"))
         .set_name("@benilla-pfui/attributes.lua")
         .call((

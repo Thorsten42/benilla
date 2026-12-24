@@ -298,7 +298,7 @@ fn an_inherits_list_loads_each_name_in_turn() {
         &script,
         r#"<Ui>
           <Frame name="ListHolder"/>
-          <Frame name="ListBase" virtual="true" parentArray="Rows"/>
+          <Frame name="ListBase" virtual="true" parentArray="Rows" alpha="0.9"/>
           <Frame name="ListA" virtual="true" inherits="ListBase"/>
           <Frame name="ListB" virtual="true" inherits="ListBase" parent="ListHolder" alpha="0.5"/>
           <Frame name="ListFrame" inherits=" ListA,NoSuchTemplate ,, ListB"/>

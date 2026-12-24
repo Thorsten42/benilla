@@ -20,7 +20,8 @@
 //!
 //! Follows ClassicAPI's `combat/Swing.cpp`.
 
-use benilla_ui::script::{pfui_host, ScriptValue};
+use benilla_ui::script::pfui_host::{self, now};
+use benilla_ui::script::ScriptValue;
 use mlua::Lua;
 use std::collections::HashMap;
 
@@ -228,13 +229,6 @@ pub fn install_kinds(lua: &Lua, kinds: impl IntoIterator<Item = (u32, Kind)>) {
     let mut state = lua.remove_app_data::<State>().unwrap_or_default();
     state.kinds = kinds.into_iter().collect();
     lua.set_app_data(state);
-}
-
-fn now(lua: &Lua) -> f64 {
-    lua.globals()
-        .get::<mlua::Function>("GetTime")
-        .and_then(|f| f.call::<f64>(()))
-        .unwrap_or(0.0)
 }
 
 fn with(lua: &Lua, change: impl FnOnce(&mut State, f64)) {

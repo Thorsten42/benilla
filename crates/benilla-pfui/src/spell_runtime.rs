@@ -3,7 +3,7 @@
 //! Follows ClassicAPI's `spell/InRange.cpp`, `spell/Usable.cpp`, `spell/Cooldown.cpp`.
 
 use benilla_ui::script::pfui_host::spell_effective::SpellInRangeQuery;
-use benilla_ui::script::pfui_host::units;
+use benilla_ui::script::pfui_host::{self, units};
 use benilla_ui::script::{CooldownQuery, GlobalCooldownQuery};
 use mlua::{Lua, Table, Value};
 use std::collections::HashMap;
@@ -154,7 +154,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 benilla_ui::script::live::ask(lua, &CooldownQuery::Spell(id))
                     .map_or(fed, |live| live.unwrap_or((0, 0, true)))
             };
-            let now: f64 = lua.globals().get::<mlua::Function>("GetTime")?.call(())?;
+            let now = pfui_host::now(lua);
             let (start, duration) =
                 if enabled && now >= (start as f64 + f64::from(duration)) / 1000.0 {
                     (0.0, 0.0)

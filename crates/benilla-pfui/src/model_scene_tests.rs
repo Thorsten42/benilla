@@ -680,13 +680,15 @@ fn an_actors_marks_are_published_for_the_paint() {
 /// A character file for the mover: Stand, Walk, Run, ShuffleLeft, Fall and Sit with their move
 /// speeds and boxes, a collision box, a mouth and both twist bones.
 fn body_facts() -> benilla_ui::widget::ModelFileFacts {
-    let rows: [(u16, u32, f32, f32); 6] = [
+    let rows: [(u16, u32, f32, f32); 8] = [
         (0, 1000, 0.0, 2.0),
         (4, 1000, 2.5, 2.0),
         (5, 800, 7.0, 2.0),
         (11, 1000, 0.0, 2.0),
         (40, 1000, 0.0, 2.0),
         (97, 1000, 0.0, 1.0),
+        (12, 1000, 0.0, 2.0),
+        (13, 1000, 2.5, 2.0),
     ];
     benilla_ui::widget::ModelFileFacts {
         sequences: rows
@@ -712,6 +714,98 @@ fn body_facts() -> benilla_ui::widget::ModelFileFacts {
             ..Default::default()
         }),
     }
+}
+
+/// The commands' other halves: backward, the strafe and the turn to the right, the stops, and the
+/// pitch, which only a swimmer takes.
+#[test]
+fn an_actors_other_commands_answer_as_the_mover_takes_them() {
+    let mut script = extended();
+    script.set_model_facts("Char.mdx", body_facts());
+    script
+        .run(
+            r#"
+        S = CreateFrame("ModelScene", "Scene", UIParent)
+        S:SetWidth(200); S:SetHeight(200)
+        S:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        local function walker()
+          local actor = S:CreateActor()
+          assert(actor:SetModelByPath("Char.mdx"))
+          assert(actor:StartPitchingUp() == nil and actor:StopStrafing() == nil)
+          actor:SetMovementEnabled(true)
+          return actor
+        end
+        local a = walker()
+        assert(a:StartTurningRight() == true and a:GetAnimation() == 12, a:GetAnimation())
+        assert(a:StopTurning() == true and a:GetAnimation() == 0, a:GetAnimation())
+        assert(a:StartMovingBackward() == true and a:GetAnimation() == 13, a:GetAnimation())
+        local b = walker()
+        assert(b:StopStrafing() == false, "nothing to stop")
+        assert(b:StartStrafingRight() == true and b:GetAnimation() == 5, b:GetAnimation())
+        assert(b:StopStrafing() == false, "in the air a stop waits")
+        assert(b:StartPitchingUp() == false and b:StartPitchingDown() == false)
+        assert(b:StopPitching() == false)
+        assert(b:StopAnimationKit() == nil and not pcall(b.StopAnimationKit, {}))
+    "#,
+        )
+        .unwrap();
+}
+
+/// `GetCursorRay` (`model/Scene.cpp`): the camera's line through the cursor, near clip to far, over
+/// the view the paint draws (its insets and translation move it); nothing with the cursor off the
+/// frame or the frame hidden.
+#[test]
+fn the_cursor_ray_runs_through_the_picture() {
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        S = CreateFrame("ModelScene", "Scene")
+        S:SetWidth(200); S:SetHeight(100)
+        S:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        S:SetCameraNearClip(1); S:SetCameraFarClip(50)
+        S:SetCameraPosition(2, 0, 0)
+        function near(a, b) return math.abs(a - b) < 0.01 end
+        function rays() return select('#', S:GetCursorRay()) end
+    "#,
+        )
+        .unwrap();
+    // The middle of the frame looks straight ahead, along +X.
+    script.mouse_move(200.0, 150.0);
+    script
+        .run(
+            r#"
+        local x, y, z, fx, fy, fz = S:GetCursorRay()
+        local scale = (x - 2)
+        assert(scale > 0 and near((fx - 2) / scale, 50), tostring(fx))
+        assert(near(y, 0) and near(z, 0) and near(fy, 0) and near(fz, 0), tostring(y))
+        -- The left half's middle is the view's with the right half inset.
+        S:SetViewInsets(0, 100, 0, 0)
+        _, y = S:GetCursorRay()
+        assert(math.abs(y) > 0.05, tostring(y))
+    "#,
+        )
+        .unwrap();
+    script.mouse_move(150.0, 150.0);
+    script
+        .run(
+            r#"
+        local _, y, z = S:GetCursorRay()
+        assert(near(y, 0) and near(z, 0), tostring(y))
+        S:SetViewTranslation(0, 25)
+        _, y, z = S:GetCursorRay()
+        assert(near(y, 0) and math.abs(z) > 0.05, tostring(z))
+        S:Hide()
+        assert(rays() == 0, "hidden")
+        S:Show()
+        assert(rays() == 6)
+    "#,
+        )
+        .unwrap();
+    script.mouse_move(50.0, 150.0);
+    script
+        .run(r#"assert(rays() == 0, "off the frame")"#)
+        .unwrap();
 }
 
 #[test]

@@ -9,6 +9,7 @@
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use super::{cached, id, Model};
+use crate::script::pfui_host::own_globals;
 use crate::script::pfui_host::spell_state::{ItemConsumableQuery, ItemStatsQuery};
 use crate::script::pfui_host::ItemUsableQuery;
 
@@ -223,11 +224,7 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
                     .filter(|id| *id != 0)
             };
             let weapon = cached(lua, offhand, false).is_some_and(|r| r.class == CLASS_WEAPON);
-            Ok(weapon
-                && lua
-                    .globals()
-                    .get::<Function>("CanDualWield")?
-                    .call::<bool>(())?)
+            Ok(weapon && own_globals::call(lua, "CanDualWield", ())?)
         })?,
     )?;
     // The first match, worn slots first, then bags 0-4, onto the cursor as the stock pickups
@@ -235,14 +232,10 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
     api.set(
         "PickupItem",
         lua.create_function(|lua, item: Value| match find_by_arg(lua, item)?.place {
-            Some(Place::Worn(slot, _)) => lua
-                .globals()
-                .get::<Function>("PickupInventoryItem")?
-                .call::<()>(slot),
-            Some(Place::Bag(bag, slot, _)) => lua
-                .globals()
-                .get::<Function>("PickupContainerItem")?
-                .call::<()>((bag, slot)),
+            Some(Place::Worn(slot, _)) => own_globals::call::<()>(lua, "PickupInventoryItem", slot),
+            Some(Place::Bag(bag, slot, _)) => {
+                own_globals::call(lua, "PickupContainerItem", (bag, slot))
+            }
             None => Ok(()),
         })?,
     )?;

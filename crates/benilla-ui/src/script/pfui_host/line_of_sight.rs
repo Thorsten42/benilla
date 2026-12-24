@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, Value};
 
+use super::now;
 use crate::script::live::{ask, LiveQuery};
 use crate::script::Model;
 
@@ -35,10 +36,6 @@ struct LineOfSight {
     clear: HashMap<u64, bool>,
     /// Each unit asked about, with the clock of its last ask.
     asked: HashMap<u64, f64>,
-}
-
-fn now(lua: &Lua) -> f64 {
-    lua.app_data_ref::<Model>().map_or(0.0, |m| m.now)
 }
 
 /// The units the host should trace: those asked about in the last [`WANTED_FOR`] seconds.

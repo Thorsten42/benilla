@@ -4,7 +4,8 @@
 //! `|cff9d9d9d|Hitem:7073:0:0:0|h[Broken Fang]|h|r` included.
 //!
 //! - A full link is reduced to its payload, the text between `|H` and `|h`.
-//! - `spell:<spellID>` builds what `SetSpellByID` builds; an id of 0 or less clears the tooltip.
+//! - `spell:<spellID>` builds the spell's tooltip with its rank; an id of 0 or less clears the
+//!   tooltip.
 //! - `enchant:<spellID>` of a trade-skill recipe (`SPELL_ATTR_TRADESPELL`) builds the same spell
 //!   tooltip; the stock test takes only Enchanting's craft spells. Craft spells stay the stock's.
 //! - `quest:<questID>[:level]` shows the quest's title and its objectives text, expanded as the
@@ -63,9 +64,11 @@ fn atoi(text: &str) -> i64 {
     }
 }
 
-/// `this:method(args)`, its returns dropped.
+/// The tooltip class's own `method` on `this`, its returns dropped: a method an addon put on the
+/// tooltip does not run, as the DLL calls the engine's functions.
 fn call(lua: &Lua, this: &Table, method: &str, args: impl IntoLuaMulti) -> mlua::Result<()> {
-    let method: Function = this.get(method)?;
+    let methods: Table = lua.named_registry_value(crate::script::tooltip::REG_TOOLTIP_METHODS)?;
+    let method: Function = methods.get(method)?;
     let mut all = vec![Value::Table(this.clone())];
     all.extend(args.into_lua_multi(lua)?);
     method.call::<MultiValue>(MultiValue::from_vec(all))?;
@@ -127,7 +130,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if has_prefix(payload, "spell:") {
                 let spell = atoi(&payload[6..]);
                 if spell > 0 {
-                    call(lua, &this, "SetSpellByID", spell)?;
+                    crate::script::tooltip_spell::pfui::show_by_id(lua, &this, spell)?;
                 } else {
                     call(lua, &this, "ClearLines", ())?;
                 }
@@ -140,7 +143,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         .is_some_and(|test| (test.0)(spell))
                 });
                 if recipe {
-                    call(lua, &this, "SetSpellByID", spell)?;
+                    crate::script::tooltip_spell::pfui::show_by_id(lua, &this, spell)?;
                     return Ok(MultiValue::new());
                 }
             }

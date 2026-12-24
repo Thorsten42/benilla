@@ -131,6 +131,7 @@ fn duration_objects_read_their_span_with_both_modifiers() {
       local f = C_StringUtil.CreateNumericRuleFormatter()
       f:AddBreakpoint({ threshold = 0, format = "%.1f" })
       assert(d:FormatRemainingDuration(f) == "2.0" and d:FormatTotalDuration(f) == "4.0")
+      assert(d:FormatElapsedDuration(f, Base) == "2.0" and not pcall(d.FormatElapsedDuration, d, {}))
       -- The rate is stored as given; base time keeps the end of a span from an end, and a rate of
       -- 0 reads as 1. A span by start and end has no rate.
       d:SetTimeFromEnd(now + 2, 4, 0)
@@ -399,6 +400,24 @@ fn text_bindings_write_their_duration_text_each_frame() {
       assert(not copy:IsEnabled() and copy:GetExpiredText() == "done")
       b:SetToDefaults()
       assert(b:GetFormattedText() == "" and not b:CanFormatText())
+      -- A new modifier writes at once; between two updates a write by hand takes the change.
+      local line = CreateFrame("Frame"):CreateFontString(nil, "OVERLAY")
+      line:SetFont("Fonts\\FRIZQT__.TTF", 12)
+      local slow, run = C_DurationUtil.CreateDurationTextBinding(), C_DurationUtil.CreateDuration()
+      run:SetTimeFromStart(GetTime(), 8, 2)
+      slow:SetFontString(line) slow:SetDuration(run) slow:SetUpdateInterval(60)
+      slow:SetTextFormat("{}",
+        { { property = Enum.DurationTextBindingProperty.TotalDuration, formatter = f } })
+      slow:Enable()
+      assert(line:GetText() == "8", line:GetText())
+      slow:SetTimeModifier(Enum.DurationTimeModifier.BaseTime)
+      assert(line:GetText() == "4", line:GetText())
+      assert(slow:GetTimeModifier() == Enum.DurationTimeModifier.BaseTime)
+      run:SetTimeFromStart(GetTime(), 20, 2)
+      assert(line:GetText() == "4")
+      slow:UpdateFontString()
+      assert(line:GetText() == "10", line:GetText())
+      assert(not pcall(slow.SetTimeModifier, slow) and not pcall(slow.SetTimeModifier, slow, 9))
     "#,
         )
         .unwrap();

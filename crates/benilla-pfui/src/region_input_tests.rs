@@ -579,7 +579,8 @@ fn a_button_takes_the_clicks_of_every_mouse_button_by_one_name() {
     }
 }
 
-/// `frame/RegionVisibility.cpp`: while its frame loads a region's show and hide are not told.
+/// `frame/RegionScripts.cpp`: while its frame loads a region's show and hide run nothing. The
+/// frame's nested frames load after that (`0x76a2ff`, `0x76a060`), so what they do is heard.
 #[test]
 fn a_loading_frames_regions_hear_no_show_or_hide() {
     let mut script = extended();
@@ -588,13 +589,14 @@ fn a_loading_frames_regions_hear_no_show_or_hide() {
         r#"<Ui>
           <Frame name="Slow" parent="Under">
             <Layers><Layer><Texture parentKey="Art"><Scripts>
+              <OnLoad>self:Hide() self:Show() Loaded = true</OnLoad>
               <OnShow>table.insert(Log, "art show")</OnShow>
               <OnHide>table.insert(Log, "art hide")</OnHide>
             </Scripts></Texture></Layer></Layers>
             <Frames><Frame><Scripts><OnLoad>
+              Quiet = Loaded and table.getn(Log) == 0
               local art = this:GetParent().Art
               art:Hide() art:Show()
-              Loaded = true
             </OnLoad></Scripts></Frame></Frames>
           </Frame>
         </Ui>"#,
@@ -602,9 +604,7 @@ fn a_loading_frames_regions_hear_no_show_or_hide() {
     .unwrap();
     let report = benilla_ui::loader::load(&script, &doc, &|_| None);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    script.run("assert(Loaded)").unwrap();
-    assert_eq!(log(&script), "");
-    script.run("Slow.Art:Hide() Slow.Art:Show()").unwrap();
+    script.run("assert(Quiet)").unwrap();
     assert_eq!(log(&script), "art hide,art show");
 }
 

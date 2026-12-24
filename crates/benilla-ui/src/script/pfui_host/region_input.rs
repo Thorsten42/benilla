@@ -413,6 +413,11 @@ pub fn follow(lua: &Lua) -> mlua::Result<Function> {
     })
 }
 
+/// What a region's XML handler that does not compile leaves in its slot, for `region_scripts.lua`.
+pub fn broken(lua: &Lua) -> mlua::Result<Function> {
+    crate::script::object::broken_handler(lua)
+}
+
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Regions::default());
     for registry in [

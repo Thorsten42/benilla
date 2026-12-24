@@ -31,6 +31,18 @@ fn location(bag: i64, slot: u32) -> Option<u32> {
     })
 }
 
+/// `SendSwapPacket` (`item/Swap.cpp`): a held item goes back to its slot first, then the engine's
+/// `SwapItem` (`0x5e0c40`) sends the move, asks its bind question or waits for the record.
+fn send_swap(lua: &Lua, mv: ContainerMove) {
+    use crate::script::cursor::{clear_cursor, swap::swap_and_file, CursorPayload};
+    crate::script::tick::verb(lua, |model| {
+        if matches!(model.cursor, Some(CursorPayload::Item(_))) {
+            clear_cursor(model);
+        }
+        swap_and_file(lua, model, mv);
+    });
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let bridge = lua.create_table()?;
     bridge.set(
@@ -94,8 +106,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(snapshot)
         })?,
     )?;
-    // `Item::Swap`'s sends (`item/Swap.cpp`): one stock move, no lock test of its own; the
-    // server's refusal comes back through `refused`. A bank position needs the bank open.
+    // `Item::Swap::FromBag`, `FromPaperdoll` and `ToBag` (`item/Swap.cpp`): one whole-stack swap
+    // with a doll slot, no lock or fit test of its own; the server's refusal comes back through
+    // `refused`. A bank position needs the bank open.
     bridge.set(
         "move",
         lua.create_function(
@@ -116,17 +129,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if !held || location(src_bag, src_slot).is_none() {
                     return Ok(false);
                 }
-                // The stock move, applied in the call.
-                crate::script::calls::submit(
+                send_swap(
                     lua,
-                    crate::script::ScriptCall::Item(crate::script::ItemCall::Move(ContainerMove {
+                    ContainerMove {
                         src_bag,
                         src_slot,
                         dst_bag,
                         dst_slot,
                         count: None,
-                    })),
-                )?;
+                    },
+                );
                 Ok(true)
             },
         )?,

@@ -66,6 +66,20 @@ fn spell_by_id(
     Ok(if live { Value::Integer(1) } else { Value::Nil })
 }
 
+/// `Spell::Tooltip::ShowByID`, which a spell link and another class's talent take: the stock
+/// builder with the rank column and no cooldown; nothing for an id of 0 or less.
+pub(in crate::script) fn show_by_id(lua: &Lua, this: &Table, spell_id: i64) -> mlua::Result<()> {
+    let Some(spell_id) = u32::try_from(spell_id).ok().filter(|id| *id > 0) else {
+        return Ok(());
+    };
+    let opts = crate::script::tooltip_spell::SpellRenderOpts {
+        show_rank: true,
+        ..Default::default()
+    };
+    crate::script::tooltip_spell::set_spell_flagged(lua, this, spell_id, None, opts)?;
+    Ok(())
+}
+
 /// `CheckUnitAndNumber`: a table self, a string (or number) unit and a number index, else the
 /// usage; the unit token and the index read by `(int)`.
 fn unit_and_number(

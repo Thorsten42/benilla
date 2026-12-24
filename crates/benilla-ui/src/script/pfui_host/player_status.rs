@@ -111,7 +111,7 @@ fn player_guid(lua: &Lua) -> u64 {
 /// `None` for any other kind, an empty field, or a token naming nobody.
 fn location_guid(lua: &Lua, location: &Table) -> Option<u64> {
     let field = |key: &str| -> Option<String> {
-        match location.raw_get::<Value>(key).ok()? {
+        match location.get::<Value>(key).ok()? {
             Value::String(s) => Some(s.to_string_lossy()),
             Value::Integer(n) => Some(n.to_string()),
             Value::Number(n) => Some(n.to_string()),
@@ -274,8 +274,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             } else {
                 held_unit(lua, guid)
             };
-            // `UnitState::sex` is already the API's 2 male / 3 female.
-            nothing_or(lua, state.map(|s| s.sex.max(2)))
+            // `UnitState::sex` is on `UnitSex`'s scale, its unfilled 0 that function's 2.
+            nothing_or(lua, state.map(|s| if s.sex == 0 { 2 } else { s.sex }))
         })?,
     )?;
     info.set(
