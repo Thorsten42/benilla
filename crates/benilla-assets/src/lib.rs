@@ -43,7 +43,7 @@ pub use adt::{
 pub use wdt::{WdtIndex, WdtIndexLoader};
 mod blp;
 mod tga_chain;
-pub use blp::{BlpImageLoader, BlpLoaderSettings, BlpVariant};
+pub use blp::{computed_picture, BlpImageLoader, BlpLoaderSettings, BlpVariant};
 /// Whether this GPU takes WoW's stored DXT blocks, and the chain form that follows.
 mod gpu_blp;
 pub use gpu_blp::{bc_supported, for_upload, publish_bc_support, BlpGpuSupportPlugin, UploadChain};
