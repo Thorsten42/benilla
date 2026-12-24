@@ -9,7 +9,7 @@ Everything of ours is on the branch `tortoise_version`. `main` mirrors upstream.
 rebased onto upstream `main` at every sync, so commit hashes change; the commit subjects below
 stay.
 
-This file lists what the fork adds, by commit prefix. State: 2026-12-24, 85 commits on top of
+This file lists what the fork adds, by commit prefix. State: 2026-12-24, 89 commits on top of
 upstream.
 
 ## The prefixes
@@ -18,12 +18,12 @@ upstream.
 | --- | --- | --- | --- |
 | `[benilla issue #N]` | benilla differs from the real 1.12.1 client; reported upstream as that issue | 16 | Yes, dropped here once upstream fixes it |
 | `[benilla PR #N]` | The same, open upstream as that pull request | 5 | Yes, dropped here once it is merged |
-| `[benilla fix]` | The same, not reported upstream yet | 1 | Yes, once reported |
+| `[benilla fix]` | The same, not reported upstream yet | 5 | Yes, once reported |
 | `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 47 | No |
 | `hd:` | Fixes for HD art packs (larger textures, HD skins) | 4 | No |
 | `[1.12.1 bug]` | A bug the original 1.12.1 client has too, fixed here. Upstream follows the original, so this stays a fork difference unless upstream wants it | 3 | Only if upstream asks |
-| `tests:`, `probe:` | Test and probe helpers, and the fork's workflow on GitHub | 6 | No |
-| `classicapi:` | The ClassicAPI layer: the Lua API and CVars of the ClassicAPI client mod, rebuilt in Rust | 2 | No |
+| `tests:`, `probe:` | Test and probe helpers, and the fork's workflow on GitHub | 7 | No |
+| `classicapi:` | The ClassicAPI layer: the Lua API and CVars of the ClassicAPI client mod, rebuilt in Rust | 1 | No |
 | `nampower:` | The Nampower layer: the spell queue, its events, records and Lua functions | 1 | No |
 
 ## The order on the branch, and how to take a part of it
@@ -162,9 +162,13 @@ only the base.
 The reference mover (#3087, the port of 1.12.1's own collision body) is in
 upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
 
-## `[benilla fix]` (1)
+## `[benilla fix]` (5)
 
 - [benilla fix] Lava ground glows and flows
+- [benilla fix] CreateFrame takes a template's parent when the call names none
+- [benilla fix] CreateTexture and CreateFontString load the template they are given
+- [benilla fix] The XML loader makes its frames itself, not through the global CreateFrame
+- [benilla fix] UnitSex answers 1 for a creature with neither sex
 
 ## `[1.12.1 bug]` (3)
 
@@ -172,7 +176,7 @@ upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
 - [1.12.1 bug] A doodad listed ahead of its ground tile waits for it before it takes its shade
 - [1.12.1 bug] The light follows the player and fades between two zones
 
-## Test and probe helpers (6)
+## Test and probe helpers (7)
 
 - tests: a whole client in a unit test saves no settings to disk
 - probe: WOW_HOVER_PROBE aims the unit pick too
@@ -180,13 +184,15 @@ upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
 - probe: the taxi probe flies any route: WOW_PROBE_TAXI_ROUTE
 - probe: retry auto-picked character entry once after a server refusal
 - tests: the fork's stages are built on GitHub after a push
+- tests: three expectations for a stock install follow this fork's client
 
-## `classicapi:` (2) and `nampower:` (1)
+## `classicapi:` (1) and `nampower:` (1)
 
-One commit each: the layer was written in 284 commits and squashed on 2026-12-23, so that a
-rebase onto upstream resolves a conflict once and not once per commit that touched the file.
-The full series, with each commit's own account of what was checked, is kept at the tag
-`archive/tortoise-20261223`. New layer work is appended as small `classicapi:` or `nampower:`
+One commit each: the layer was written in some 310 commits and is squashed, so that a rebase
+onto upstream resolves a conflict once and not once per commit that touched the file. The
+commits, each with its own account of what was checked, are kept at two tags: up to 2026-12-23
+at `archive/tortoise-20261223`, the review round of 2026-12-24 at
+`archive/tortoise-20261224-round3`. New layer work is appended as small `classicapi:` or `nampower:`
 commits after the two and folded into them at a later sync.
 
 What the layer covers is recorded in the tree:

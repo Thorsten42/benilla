@@ -41,18 +41,24 @@ jobs:
             cut: base
             mode: gates
             features: ""
+            jobs: 4
           - name: classicapi commit, pfui-turtle
             cut: classicapi
             mode: check
             features: "--features benilla/pfui-turtle"
+            jobs: 4
           - name: tip, plain
             cut: tip
             mode: gates
             features: ""
+            jobs: 4
           - name: tip, pfui-turtle and nampower
             cut: tip
             mode: gates
             features: "--features benilla/pfui-turtle,benilla/nampower"
+            # Two compilers at a time: with four, the layer's test build can outgrow a runner's
+            # 16 GB, and GitHub then shuts the runner down in the middle of the step.
+            jobs: 2
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -60,6 +66,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       # Set and empty: no install, as the gates' test-no-install runs.
       WOW_DATA: ""
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
       CUT: ${{ matrix.cut }}
       FEATURES: ${{ matrix.features }}
     steps:
