@@ -5,8 +5,8 @@
 //! `motionScriptsWhileDisabled`, an edit box's `countInvisibleLetters`, a slider's
 //! `obeyStepOnDrag` and `stepsPerPage`, a status bar's `rotatesTexture`, `reverseFill` and
 //! `fillStyle`, a font string's `wordwrap`, `indented`, `bytes`, `degrees` and `radians`, a
-//! texture's `atlas` and `rotation`, a region's `alpha`, and a frame's `scale` and
-//! `registerForDrag`. The loader calls each hook; in a VM the
+//! texture's `atlas` and `rotation`, a region's `alpha`, a frame's `scale` and
+//! `registerForDrag`, and a button's `registerForClicks`. The loader calls each hook; in a VM the
 //! extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
@@ -465,6 +465,25 @@ pub(crate) fn frame_created(
             )?;
         }
     }
+    // A button's `registerForClicks`, its names split the same way: an unknown one adds nothing,
+    // and the list replaces the clicks registered before (`frame/ClickMask.cpp`).
+    if let Some(list) = own_attr(levels, "registerForClicks").filter(|v| !v.is_empty()) {
+        if frame.get::<Value>("RegisterForClicks")?.is_function() {
+            let mask = list
+                .split([' ', ','])
+                .filter_map(super::input_flags::mouse_name_mask)
+                .fold(0, |all, bits| all | bits);
+            frame.call_method::<()>(
+                "RegisterForClicks",
+                MultiValue::from_vec(
+                    super::input_flags::click_names(mask)
+                        .into_iter()
+                        .map(|name| lua.create_string(name).map(Value::String))
+                        .collect::<mlua::Result<Vec<_>>>()?,
+                ),
+            )?;
+        }
+    }
     if let Some(list) = own_attr(levels, "passThroughButtons") {
         if frame.get::<Value>("SetPassThroughButtons")?.is_function() {
             let names: Vec<&str> = list
@@ -650,6 +669,9 @@ pub(crate) fn region_created(
             region.call_method::<()>("SetRotation", angle)?;
         }
     }
+    if !font_string {
+        texture_wrap(lua, levels, region)?;
+    }
     region_scripts(lua, levels, region)?;
     if let Some(atlas) = own_attr(levels, "atlas").filter(|a| !a.is_empty()) {
         let size = own_attr(levels, "useAtlasSize").is_some_and(|v| v.eq_ignore_ascii_case("true"));
@@ -657,7 +679,90 @@ pub(crate) fn region_created(
             region.call_method::<()>("SetAtlas", (atlas, size))?;
         }
     }
+    // `desaturated`, applied whenever it is present, an empty value reading as false, and last: a
+    // file's load clears the grey (`texture/Desaturation.cpp`).
+    if let Some(value) = own_attr(levels, "desaturated").filter(|_| !font_string) {
+        let on = string_flag(lua, value)?;
+        region.call_method::<()>("SetDesaturated", on)?;
+    }
     Ok(())
+}
+
+/// A texture's `hWrapMode`/`vWrapMode` and `horizTile`/`vertTile`, each present and not empty,
+/// level by level, so an element's own node wins over its template's (`texture/Wrap.cpp`,
+/// `texture/Tile.cpp`). A level whose `<TexCoords>` cut a tiled axis is 4.3.4's error, and the
+/// coordinates go back to the whole image.
+fn texture_wrap(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Result<()> {
+    let mut modes = [None; 2];
+    let mut tiles = [false; 2];
+    for level in levels {
+        for (axis, attr) in ["hWrapMode", "vWrapMode"].into_iter().enumerate() {
+            if let Some(value) = level.attr(attr).filter(|v| !v.is_empty()) {
+                modes[axis] = Some(wrap_mode(lua, value, &level.tag));
+            }
+        }
+        for (axis, attr, setter) in [
+            (0, "horizTile", "SetHorizTile"),
+            (1, "vertTile", "SetVertTile"),
+        ] {
+            if let Some(value) = level.attr(attr).filter(|v| !v.is_empty()) {
+                tiles[axis] = string_flag(lua, value)?;
+                region.call_method::<()>(setter, tiles[axis])?;
+            }
+        }
+        if let Some(flag) = tile_conflict(level, tiles) {
+            let name = crate::script::binding_abi::name_of(lua, region);
+            warn(
+                lua,
+                format!("Texture {name}: Invalid TexCoords value ({flag} is on)"),
+            );
+            region.call_method::<()>("SetTexCoord", (0.0, 1.0, 0.0, 1.0))?;
+        }
+    }
+    if modes != [None; 2] {
+        super::tiling::mode_from_xml(lua, region, modes.contains(&Some(true)))?;
+    }
+    Ok(())
+}
+
+/// A wrap mode attribute: whether it repeats, warning on a name retail does not have.
+fn wrap_mode(lua: &Lua, value: &str, tag: &str) -> bool {
+    const CLAMPS: [&str; 5] = [
+        "CLAMP",
+        "CLAMPTOBLACK",
+        "CLAMPTOBLACKADDITIVE",
+        "CLAMPTOWHITE",
+        "MIRROR",
+    ];
+    if value.eq_ignore_ascii_case("REPEAT") {
+        return true;
+    }
+    if !CLAMPS.iter().any(|mode| value.eq_ignore_ascii_case(mode)) {
+        warn(lua, format!("Unknown wrap mode {value} in element {tag}"));
+    }
+    false
+}
+
+/// The tile attribute a node's `<TexCoords>` break: an edge off the whole image on a tiled axis.
+fn tile_conflict(level: &Element, tiles: [bool; 2]) -> Option<&'static str> {
+    let off = |coords: &Element, edge: &str, whole: f64| {
+        coords
+            .attr(edge)
+            .is_some_and(|v| crate::script::binding_abi::s_str_to_float(v) != whole)
+    };
+    level
+        .children
+        .iter()
+        .filter(|child| child.tag.eq_ignore_ascii_case("TexCoords"))
+        .find_map(|coords| {
+            if tiles[0] && (off(coords, "left", 0.0) || off(coords, "right", 1.0)) {
+                Some("horizTile")
+            } else if tiles[1] && (off(coords, "top", 0.0) || off(coords, "bottom", 1.0)) {
+                Some("vertTile")
+            } else {
+                None
+            }
+        })
 }
 
 /// A texture's or font string's `<Scripts>`, each level's in turn so the node's own handler wins

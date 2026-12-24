@@ -142,3 +142,168 @@ fn a_function_takes_sixty_upvalues_where_the_stock_grammar_takes_32() {
         .unwrap_err()
         .contains("too many upvalues (limit=32)"));
 }
+
+/// A library that finds 5.1's `...` stops calling `table.setn`, so the size a table remembers
+/// from before it was emptied must not count (ClassicAPI's `table/Length.cpp`): Dewdrop and
+/// Tablet reuse their menu tables this way.
+#[test]
+fn an_emptied_table_is_empty_to_the_table_library() {
+    let reused = "local t = {}
+        table.insert(t, 'a') table.insert(t, 'b') table.insert(t, 'c')
+        for k in pairs(t) do t[k] = nil end
+        local size = table.getn(t)
+        table.insert(t, 'x')
+        return size, t[1], t[4], table.getn(t)";
+    assert_eq!(ok(reused), ["0", "x", "nil", "1"]);
+    assert_eq!(
+        run_on(false, reused).unwrap(),
+        ["3", "nil", "x", "4"],
+        "1.12's own library keeps the size"
+    );
+    // Every reader of the size: remove, concat, sort, foreachi and unpack.
+    assert_eq!(
+        ok("local function emptied()
+              local t = {} for i = 1, 5 do table.insert(t, i) end
+              for i = 3, 5 do t[i] = nil end
+              return t
+            end
+            local seen = 0
+            table.foreachi(emptied(), function() seen = seen + 1 end)
+            local sorted = emptied()
+            table.sort(sorted, function(a, b) return a > b end)
+            return table.concat(emptied(), ','), seen, sorted[1], table.remove(emptied()),
+              table.getn({ unpack(emptied()) })"),
+        ["1,2", "2", "2", "2", "2"]
+    );
+    // One element, taken out and put back: the size is stale by one alone.
+    assert_eq!(
+        ok(
+            "local t = {} table.insert(t, 'a') t[1] = nil table.insert(t, 'b')
+            return t[1], t[2]"
+        ),
+        ["b", "nil"]
+    );
+    // A size read writes nothing back: the slots filled again count again.
+    assert_eq!(
+        ok("local t = {} for i = 1, 3 do table.insert(t, i) end
+            t[3] = nil local short = table.getn(t) t[3] = 'again'
+            return short, table.getn(t)"),
+        ["2", "3"]
+    );
+}
+
+/// Where the nil at the end belongs to the size: a vararg's count, a slot `table.insert(t, nil)`
+/// kept on purpose, and a slot the collector emptied.
+#[test]
+fn a_nil_at_the_end_counts_where_it_was_put_or_collected() {
+    assert_eq!(
+        ok("local function count(...) return table.getn(arg) end
+            return count(1, nil, nil), table.getn({ n = 3 }), table.getn({ 'a', n = 4 })"),
+        ["3", "3", "4"]
+    );
+    // Waterfall's option lists: a nil for the option without a value, the next one after it.
+    assert_eq!(
+        ok(
+            "local t = {} table.insert(t, 'key') table.insert(t, nil) table.insert(t, 'next')
+            return t[2], t[3], table.getn(t)"
+        ),
+        ["nil", "next", "3"]
+    );
+    // The mark holds for the size it was made at, no later one.
+    assert_eq!(
+        ok(
+            "local t = {} table.insert(t, 'a') table.insert(t, nil) table.insert(t, 'c')
+            t[3] = nil
+            return table.getn(t)"
+        ),
+        ["1"]
+    );
+    // Compost's second cache: weak values, whose holes are the collector's.
+    assert_eq!(
+        ok("local function size(mode)
+              local t = setmetatable({}, { __mode = mode })
+              for i = 1, 3 do table.insert(t, i) end
+              t[3] = nil
+              return table.getn(t)
+            end
+            return size('v'), size('kv'), size('k'), size(nil)"),
+        ["3", "3", "2", "2"]
+    );
+}
+
+/// `xpcall(f, handler, ...)` hands `f` the rest (ClassicAPI's `baselib/XPCall.cpp`); 1.12's calls
+/// it with nothing.
+#[test]
+fn xpcall_hands_the_function_its_arguments() {
+    assert_eq!(
+        ok("local function sum(a, b) return a + b, b end
+            return xpcall(sum, function(e) return e end, 2, 5)"),
+        ["true", "7", "5"]
+    );
+    assert_eq!(
+        ok("return xpcall(function(...) return arg.n, arg[2] end, function() end, nil, 'b', nil)"),
+        ["true", "3", "b"]
+    );
+    assert_eq!(
+        ok("return xpcall(function(text) error(text, 0) end,
+                          function(e) return 'handled ' .. e end, 'it')"),
+        ["false", "handled it"]
+    );
+    assert_eq!(
+        ok("return xpcall(function() end, function() end)"),
+        ["true"]
+    );
+    assert_eq!(
+        run_on(
+            false,
+            "return xpcall(function(a) return a end, function() end, 5)"
+        )
+        .unwrap(),
+        ["true", "nil"]
+    );
+}
+
+/// 5.1's options of `collectgarbage` (ClassicAPI's `baselib/CollectGarbage.cpp`), where 1.12's
+/// takes a number alone.
+#[test]
+fn collectgarbage_takes_5_1s_options() {
+    assert_eq!(
+        ok("local used = gcinfo()
+            local count = collectgarbage('count')
+            return type(count), math.abs(count - used) < 2"),
+        ["number", "true"]
+    );
+    assert_eq!(
+        ok("local t = {} for i = 1, 20000 do t[i] = {} end
+            t = nil
+            local before = collectgarbage('count')
+            local answer = collectgarbage('collect')
+            return answer, collectgarbage('count') < before - 500"),
+        ["0", "true"]
+    );
+    assert_eq!(
+        ok(
+            "return collectgarbage('step'), collectgarbage('step', 200), collectgarbage('stop'),
+              collectgarbage('restart'), collectgarbage('setpause', 110),
+              collectgarbage('setstepmul', 200)"
+        ),
+        ["true", "true", "0", "0", "0", "0"]
+    );
+    for option in ["generational", "100"] {
+        let raised = run_on(true, &format!("collectgarbage('{option}')")).unwrap_err();
+        assert!(
+            raised.contains(&format!(
+                "bad argument #1 to 'collectgarbage' (invalid option '{option}')"
+            )),
+            "{raised}"
+        );
+    }
+    // A number, or nothing, is 1.12's threshold still.
+    assert_eq!(
+        ok("collectgarbage(300000) local _, threshold = gcinfo() return threshold"),
+        ["300000"]
+    );
+    assert!(run_on(false, "collectgarbage('count')")
+        .unwrap_err()
+        .contains("number expected, got string"));
+}

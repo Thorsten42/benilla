@@ -913,13 +913,26 @@ const POWER_DIVISORS: [u32; 5] = [1, 10, 1, 1, 1000];
 const TYPE_COMBO_POINTS: i64 = 4;
 const TYPE_HAPPINESS: i64 = 27;
 
-/// ClassicAPI's power type of a 1.12 power slot: 0 to 3 keep their numbers, happiness (slot 4)
-/// is 27 (`Unit::Power::TypeOfSlot`).
-pub fn power_type_of_slot(slot: u32) -> i64 {
-    if slot == 4 {
-        TYPE_HAPPINESS
-    } else {
-        i64::from(slot)
+/// ClassicAPI's power type of a 1.12 power slot: happiness (slot 4) is 27, every other value stays
+/// itself, a spell's -2 for health included (`Unit::Power::TypeOfSlot`).
+pub fn power_type_of_slot(slot: impl Into<i64>) -> i64 {
+    match slot.into() {
+        4 => TYPE_HAPPINESS,
+        slot => slot,
+    }
+}
+
+/// A power type's token (`Unit::Power::TypeToken`), as `UnitPowerType` and the `UNIT_POWER_*`
+/// events carry it; "UNKNOWN" for a type 1.12 never produces.
+pub fn power_type_token(kind: i64) -> &'static str {
+    match kind {
+        0 => "MANA",
+        1 => "RAGE",
+        2 => "FOCUS",
+        3 => "ENERGY",
+        TYPE_COMBO_POINTS => "COMBO_POINTS",
+        TYPE_HAPPINESS => "HAPPINESS",
+        _ => "UNKNOWN",
     }
 }
 
@@ -952,6 +965,15 @@ fn is_alternate_power(kind: i64) -> bool {
     matches!(kind, 10 | 23 | 24 | 25)
 }
 
+/// The type of the power `token`'s unit shows, as the layer's own `UnitPowerType` answers it.
+fn display_power_type(lua: &Lua, token: &str) -> mlua::Result<i64> {
+    let (kind, _): (i64, Value) = lua
+        .globals()
+        .get::<mlua::Function>("UnitPowerType")?
+        .call(token)?;
+    Ok(kind)
+}
+
 /// `UnitHasPowerType`'s answer for `kind` on the unit `token` names.
 fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
     let guid = super::auras::unit_guid(lua, token);
@@ -972,13 +994,9 @@ fn has_power_type(lua: &Lua, token: &str, kind: i64) -> mlua::Result<bool> {
         if !exists {
             return Ok(false);
         }
-        let active: i64 = lua
-            .globals()
-            .get::<mlua::Function>("UnitPowerType")?
-            .call(token)?;
-        return Ok(u32::try_from(active).is_ok_and(|slot| power_type_of_slot(slot) == kind));
+        return Ok(display_power_type(lua, token)? == kind);
     };
-    let display = power_type_of_slot(u32::from(power.kind));
+    let display = power_type_of_slot(power.kind);
     let is_player = guid == Some(player) && player != 0;
     let is_pet = pet != 0 && guid == Some(pet);
     let has_slot = if kind == TYPE_COMBO_POINTS {
@@ -1022,7 +1040,7 @@ fn unit_power(
         (model.unit_guids.player, model.unit_guids.pet)
     };
     if let Some(power) = power {
-        let display = power_type_of_slot(u32::from(power.kind));
+        let display = power_type_of_slot(power.kind);
         let kind = kind.unwrap_or(display);
         let is_player = guid == Some(player) && player != 0;
         if kind == TYPE_COMBO_POINTS {
@@ -1065,25 +1083,14 @@ fn unit_power(
         });
     }
     // Out of view: the roster's one power, which the stock getters read already divided.
-    let active: i64 = lua
-        .globals()
-        .get::<mlua::Function>("UnitPowerType")?
-        .call(token)?;
-    let Ok(active_slot) = u32::try_from(active) else {
-        return Ok(0);
-    };
-    if kind.is_some_and(|kind| kind != power_type_of_slot(active_slot)) {
+    let active = display_power_type(lua, token)?;
+    if kind.is_some_and(|kind| kind != active) {
         return Ok(0);
     }
     let stock = if maximum { "UnitManaMax" } else { "UnitMana" };
     let value: u32 = lua.globals().get::<mlua::Function>(stock)?.call(token)?;
     Ok(if raw {
-        value.saturating_mul(
-            POWER_DIVISORS
-                .get(active_slot as usize)
-                .copied()
-                .unwrap_or(1),
-        )
+        value.saturating_mul(power_slot_of_type(active).map_or(1, |slot| POWER_DIVISORS[slot]))
     } else {
         value
     })
@@ -1562,6 +1569,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     focus::install(lua)?;
+    // `UnitPowerType(unit)` answers `powerType, powerToken`: the stock answer, a 1.12 slot, as its
+    // type, then the type's token, which names the power in the `UNIT_POWER_*` events' payload. A
+    // unit that does not resolve answers the stock 0, so "MANA".
+    let stock: mlua::Function = lua.globals().get("UnitPowerType")?;
+    lua.globals().set(
+        "UnitPowerType",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            let slot: Value = stock.call(args)?;
+            let kind = power_type_of_slot(lua.coerce_number(slot)?.unwrap_or(0.0) as i32);
+            Ok((kind, power_type_token(kind)))
+        })?,
+    )?;
     // `unit/Power.cpp`'s `ReadArgs`: a string token; the type nil (the display power) or a number
     // whose low byte is below 30; `unmodified` by truth; anything else raises the usage.
     for (name, maximum, usage) in [

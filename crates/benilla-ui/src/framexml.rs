@@ -118,6 +118,19 @@ impl Element {
         &self.attrs
     }
 
+    /// Gives the attribute `name` (any case) the value `value`, in the place it had.
+    #[cfg(feature = "pfui")]
+    pub fn set_attr(&mut self, name: &str, value: String) {
+        match self
+            .attrs
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        {
+            Some((_, old)) => *old = value,
+            None => self.attrs.push((name.to_string(), value)),
+        }
+    }
+
     /// This node as an instance of the intrinsic template `intrinsic` of type `base`: the
     /// intrinsic first in its `inherits`, then its own.
     #[cfg(feature = "pfui")]

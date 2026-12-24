@@ -452,6 +452,11 @@ impl Loader<'_> {
     pub(super) fn load_doc(&mut self, doc: &ParsedDocument) {
         #[cfg(feature = "pfui")]
         let _document = XmlDocument::enter(self.lua);
+        // ClassicAPI's named colours, written out as the engine reads them.
+        #[cfg(feature = "pfui")]
+        let named = crate::script::pfui_host::xml_colors::resolve(self.lua, doc);
+        #[cfg(feature = "pfui")]
+        let doc = named.as_ref().unwrap_or(doc);
         for item in &doc.items {
             match item {
                 TopLevel::Include(path) => self.do_include(path),

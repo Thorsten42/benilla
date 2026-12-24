@@ -1,16 +1,18 @@
 //! The player's status readers: `GetCritChance` / `GetRangedCritChance` (the player's crit
 //! fields, 0 with no player); `IsLoggedIn` (true once this VM fired `PLAYER_LOGIN`, so false on
 //! glue, while the addons load and after a `/reload` until the login fires again);
-//! `IsLoggingOut` (a logout request out and unanswered); `IsPlayerInWorld` (from the world-enter
-//! cascade's start to the leave's `PLAYER_LEAVING_WORLD`); and `C_PlayerInfo`'s
-//! `PlayerLocation` accessors (`GetName`, `GetClass`, `GetRace`, `GetSex`, `IsConnected`), which
-//! resolve a location table's `unit` token or `guid` string and read the unit's own record.
+//! `IsLoggingOut` (a logout request out and unanswered); `IsChatAFK` (the chat module's own
+//! record, which `/afk` and a chat line change at once, ahead of the server's flag);
+//! `IsPlayerInWorld` (from the world-enter cascade's start to the leave's
+//! `PLAYER_LEAVING_WORLD`); and `C_PlayerInfo`'s `PlayerLocation` accessors (`GetName`,
+//! `GetClass`, `GetRace`, `GetSex`, `IsConnected`), which resolve a location table's `unit` token
+//! or `guid` string and read the unit's own record.
 //! And `PLAYER_ENTERING_WORLD(isInitialLogin, isReloadingUi)`, 8.0.1's payload: this VM's first
 //! entry says 1 for the one a login built and 1 for the other when a `/reload` built it, nil
 //! else; a later entry (a worldport, an instance) says nil twice. 1.12 fires it with no argument.
 //!
 //! Follows ClassicAPI's `player/CritChance.cpp`, `player/LoginStatus.cpp`,
-//! `player/LocationInfo.cpp` and `event/EnteringWorld.cpp`.
+//! `player/LocationInfo.cpp`, `chat/AwayStatus.cpp` and `event/EnteringWorld.cpp`.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -20,6 +22,12 @@ use crate::script::Model;
 /// `IsLoggingOut`: the session's pending logout byte.
 pub struct LoggingOutQuery;
 impl LiveQuery for LoggingOutQuery {
+    type Answer = bool;
+}
+
+/// `IsChatAFK`: the chat module's record of the player's AFK state (`[0xb6e5cc]`).
+pub struct ChatAfkQuery;
+impl LiveQuery for ChatAfkQuery {
     type Answer = bool;
 }
 
@@ -183,6 +191,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsLoggingOut",
         lua.create_function(|lua, ()| Ok(ask(lua, &LoggingOutQuery).unwrap_or(false)))?,
+    )?;
+    g.set(
+        "IsChatAFK",
+        lua.create_function(|lua, ()| Ok(ask(lua, &ChatAfkQuery).unwrap_or(false)))?,
     )?;
     g.set(
         "IsPlayerInWorld",

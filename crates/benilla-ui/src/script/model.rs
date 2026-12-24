@@ -166,6 +166,10 @@ pub(crate) struct Model {
     pub(crate) scene_bodies: HashMap<u32, super::pfui_host::scene_mover::Body>,
     #[cfg(feature = "pfui")]
     pub(crate) next_scene_body: u32,
+    /// The textures whose file repeats by ClassicAPI's wrap modes or tiling
+    /// ([`super::pfui_host::tiling`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) wraps: HashMap<RegionHandle, super::pfui_host::tiling::WrapState>,
     /// The frames ClassicAPI's `SetDontSavePosition` keeps out of the layout cache
     /// ([`super::pfui_host::set_dont_save_position`]).
     #[cfg(feature = "pfui")]
@@ -1477,6 +1481,8 @@ impl Model {
             scene_bodies: HashMap::new(),
             #[cfg(feature = "pfui")]
             next_scene_body: 0,
+            #[cfg(feature = "pfui")]
+            wraps: HashMap::new(),
             #[cfg(feature = "pfui")]
             dont_save_position: HashSet::new(),
             addon_index: Vec::new(),

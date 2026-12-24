@@ -477,7 +477,9 @@ impl super::ModelState {
     /// the facing is below it, ShuffleLeft above, else Stand (equal or NaN), unless key bone 0
     /// already plays that id; then, on every path, the latch and a deadline `now + 100`.
     pub fn rotate(&mut self, angle: f32, now_ms: u64, facts: Option<&super::ModelFileFacts>) {
-        if self.character.is_none() {
+        // A pane at rest on an animation other than Stand turns without a shuffle, and its paint
+        // waits for no turn (`Model::Rotation`).
+        if self.character.as_ref().is_none_or(CharacterPane::resting) {
             return;
         }
         let id = if self.facing < angle {
@@ -487,8 +489,7 @@ impl super::ModelState {
         } else {
             ANIM_STAND
         };
-        let resting = self.character.as_ref().is_some_and(CharacterPane::resting);
-        if !resting && self.key_bone().is_some_and(|k| k != i32::from(id)) {
+        if self.key_bone().is_some_and(|k| k != i32::from(id)) {
             self.arm_key_bone(i32::from(id), 0, true, facts);
         }
         if let Some(c) = &mut self.character {

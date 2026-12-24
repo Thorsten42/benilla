@@ -3675,6 +3675,96 @@ fn focus_and_guid_queries_use_live_snapshots_and_restore_stock_aliases_on_errors
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// `UnitPowerType` names the power as the events' payload does (`unit/Power.cpp`): pfUI's unit
+/// frames redraw a power bar only for the event whose payload is the second value.
+#[test]
+fn unit_power_type_answers_the_type_and_the_name_its_events_carry() {
+    use benilla_ui::script::{
+        pfui_host::units::{self, Power},
+        UnitGuids, UnitState,
+    };
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 5,
+        ..Default::default()
+    });
+    for (slot, kind, token) in [
+        (0, 0, "MANA"),
+        (1, 1, "RAGE"),
+        (2, 2, "FOCUS"),
+        (3, 3, "ENERGY"),
+        (4, 27, "HAPPINESS"),
+        (9, 9, "UNKNOWN"),
+    ] {
+        script.set_unit(
+            "target",
+            Some(UnitState {
+                guid: 5,
+                exists: true,
+                power_type: slot,
+                ..Default::default()
+            }),
+        );
+        script
+            .run(&format!(
+                "local kind, token = UnitPowerType('target')
+                 assert(kind == {kind} and token == '{token}', tostring(kind) .. tostring(token))"
+            ))
+            .unwrap();
+    }
+    script
+        .run(
+            r#"
+        local kind, token = UnitPowerType('party1')
+        assert(kind == 0 and token == 'MANA', 'no unit')
+        assert(select('#', UnitPowerType('target')) == 2)
+        local fine, err = pcall(UnitPowerType)
+        assert(not fine and string.find(err, 'Usage: UnitPowerType("unit")', 1, true), err)
+    "#,
+        )
+        .unwrap();
+    // A cat's energy event against its bar, and its mana's, which the bar does not show.
+    let energy = |mana, energy| Power {
+        kind: 3,
+        current: [Some(mana), Some(0), None, Some(energy), None],
+        maximum: [Some(900), Some(1000), None, Some(100), None],
+    };
+    script.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 5,
+            exists: true,
+            power_type: 3,
+            ..Default::default()
+        }),
+    );
+    units::set_powers(script.lua(), [(5, energy(300, 100))]);
+    script
+        .run(
+            r#"
+        shown, hidden = 0, 0
+        local f = CreateFrame('Frame')
+        f:RegisterUnitEvent('UNIT_POWER_UPDATE', 'target')
+        f:SetScript('OnEvent', function(self, event, unit, kind)
+          local _, bar = UnitPowerType(unit)
+          if kind == bar then shown = shown + 1 else hidden = hidden + 1 end
+        end)
+    "#,
+        )
+        .unwrap();
+    units::set_powers(script.lua(), [(5, energy(300, 60))]);
+    script.run("assert(shown == 1 and hidden == 0)").unwrap();
+    units::set_powers(script.lua(), [(5, energy(320, 60))]);
+    script.run("assert(shown == 1 and hidden == 1)").unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+    // 1.12 answers the slot alone.
+    let stock = UiScript::new().unwrap();
+    stock
+        .run("local kind, token = UnitPowerType('player') assert(kind == 0 and token == nil)")
+        .unwrap();
+}
+
 #[test]
 fn typed_power_uses_each_resource_and_local_guid_checks_do_not_guess() {
     use benilla_ui::script::{

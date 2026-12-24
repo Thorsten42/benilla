@@ -110,18 +110,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(None);
             }
             let entry = lua.create_table()?;
-            // `TypeOfSlot`: the happiness slot is `Enum.PowerType.Happiness`, 27.
-            let kind = if cost.kind == 4 { 27 } else { cost.kind };
+            let kind = units::power_type_of_slot(cost.kind);
             entry.set("type", kind)?;
-            let name = match kind {
-                0 => "MANA",
-                1 => "RAGE",
-                2 => "FOCUS",
-                3 => "ENERGY",
-                27 => "HAPPINESS",
-                _ => "UNKNOWN",
-            };
-            entry.set("name", name)?;
+            entry.set("name", units::power_type_token(kind))?;
             entry.set("cost", amount)?;
             entry.set("minCost", amount)?;
             entry.set("costPercent", cost.percent)?;

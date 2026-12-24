@@ -250,7 +250,7 @@ const SET_LIGHT_USAGE: &str = "SetLight(enabled[, omni, dirX, dirY, dirZ, \
 const SET_UNIT_USAGE: &str = "Usage: SetUnit(\"unit\")";
 
 /// `PlayerModel:SetRotation`'s usage error (`0x84f29c`), which names no receiver.
-const SET_ROTATION_USAGE: &str = "Usage: SetRotation(rotation (in radians))";
+pub(crate) const SET_ROTATION_USAGE: &str = "Usage: SetRotation(rotation (in radians))";
 
 /// What [`parse_set_light`] decided.
 enum SetLight {

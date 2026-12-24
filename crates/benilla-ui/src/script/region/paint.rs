@@ -493,6 +493,11 @@ pub(crate) fn load_texture_name(
     name: &str,
     wrap: bool,
 ) -> FileLoad {
+    // A texture with one of ClassicAPI's wrap modes loads its file by them.
+    #[cfg(feature = "pfui")]
+    if let Some(verdict) = crate::script::pfui_host::tiling::load(model, rh, name, wrap) {
+        return verdict;
+    }
     let held = model
         .region_data
         .get(&rh)
@@ -603,14 +608,30 @@ fn set_texture(
                 Value::String(s) => s.to_str()?.to_string(),
                 _ => String::new(),
             };
+            // ClassicAPI's `wrapModeHorizontal` and `wrapModeVertical` follow the file; one that
+            // did not load leaves the old image to match them.
+            #[cfg(feature = "pfui")]
+            if model.classicapi {
+                use crate::script::pfui_host::tiling;
+                let repeat = tiling::repeats_arg(&g) || tiling::repeats_arg(&b);
+                tiling::set_mode(&mut model, rh, repeat);
+                let loaded = load_texture_name(&mut model, rh, &name, false);
+                tiling::settle(&mut model, rh);
+                return Ok(flag_one(loaded == FileLoad::Loaded));
+            }
             load_texture_name(&mut model, rh, &name, false) == FileLoad::Loaded
         }
     };
-    Ok(if loaded {
+    Ok(flag_one(loaded))
+}
+
+/// `SetTexture`'s answer: the number 1, else nil.
+fn flag_one(on: bool) -> Value {
+    if on {
         Value::Number(1.0)
     } else {
         Value::Nil
-    })
+    }
 }
 
 /// A gradient orientation token (`0x6f1a20` over `0x811b00`): `Some(true)` for VERTICAL,

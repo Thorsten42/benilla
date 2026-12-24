@@ -9,9 +9,13 @@
 //! whether that arm blends. `HasAnimation(anim)` asks whether the loaded model owns the id
 //! (its AnimationLookup row), false until it has loaded.
 //!
-//! `CanSetUnit(unit)` resolves the token to a unit the client holds, as `SetUnit` would build
-//! from. `GetDisplayInfo()` reads the display the pane shows: its display (`SetDisplayInfo`,
-//! `SetCreature`), else its unit's `UNIT_FIELD_DISPLAYID`, else 0.
+//! `SetUnit(unit)` answers whether the client holds the unit the pane now stores, and
+//! `CanSetUnit(unit)` the same of the token alone, with nothing set. `GetDisplayInfo()` reads the
+//! display the pane shows: its display (`SetDisplayInfo`, `SetCreature`), else its unit's
+//! `UNIT_FIELD_DISPLAYID`, else 0.
+//!
+//! `SetRotation(rad, animate)` with `animate` given and false stores the facing alone: no shuffle,
+//! and no wait before the rest plays again (`model/Rotation.cpp`).
 //!
 //! `SetGlow(value)` checks its argument and changes nothing: in 4.3.4 only the glue's ModelFFX
 //! has a glow to set.
@@ -19,10 +23,11 @@
 //! Installed by the layer, so a stock PlayerModel keeps 1.12's surface. Follows ClassicAPI's
 //! `model/Animation.cpp`.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Function, Lua, MultiValue, Table, Value};
 
+use crate::script::binding_abi::float_arg;
 use crate::script::live::ask;
-use crate::script::modelframe::{with_model, REG_PLAYERMODEL_METHODS};
+use crate::script::modelframe::{with_model, REG_PLAYERMODEL_METHODS, SET_ROTATION_USAGE};
 use crate::script::Model;
 use crate::widget::PaneRest;
 
@@ -54,6 +59,11 @@ fn rest(
             });
         }
     })
+}
+
+/// The client holds the unit `guid` names, so a pane can build from it (type mask 8).
+fn held(lua: &Lua, guid: u64) -> bool {
+    guid != 0 && ask(lua, &UnitDisplayQuery(guid)).flatten().is_some()
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -165,8 +175,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map_or_else(String::new, |s| s.to_string_lossy()),
                 _ => return Err(mlua::Error::runtime("Usage: CanSetUnit(unit)")),
             };
-            Ok(super::auras::unit_guid(lua, &token)
-                .is_some_and(|guid| ask(lua, &UnitDisplayQuery(guid)).flatten().is_some()))
+            Ok(super::auras::unit_guid(lua, &token).is_some_and(|guid| held(lua, guid)))
+        })?,
+    )?;
+    let stock: Function = methods.get("SetUnit")?;
+    methods.set(
+        "SetUnit",
+        lua.create_function(move |lua, (this, unit): (Table, Value)| {
+            stock.call::<()>((this.clone(), unit))?;
+            let guid = with_model(lua, &this, |m| m.character.as_ref().map_or(0, |c| c.guid))?;
+            Ok(held(lua, guid))
+        })?,
+    )?;
+    let stock: Function = methods.get("SetRotation")?;
+    methods.set(
+        "SetRotation",
+        lua.create_function(move |lua, args: MultiValue| {
+            let mut given = args.iter().cloned();
+            let (this, angle, animate) = (given.next(), given.next(), given.next());
+            // Absent is true; nil is false.
+            let animate = !matches!(animate, Some(Value::Nil | Value::Boolean(false)));
+            let (Some(Value::Table(this)), false) = (this, animate) else {
+                return stock.call::<()>(args);
+            };
+            with_model(lua, &this, |_| ())?;
+            let angle = float_arg(lua, angle.unwrap_or(Value::Nil), SET_ROTATION_USAGE)?;
+            with_model(lua, &this, |m| m.facing = angle as f32)
         })?,
     )?;
     methods.set(

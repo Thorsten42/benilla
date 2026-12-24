@@ -126,6 +126,7 @@ pub mod unit_position;
 pub mod unit_readers;
 pub mod units;
 pub(crate) mod xml;
+pub mod xml_colors;
 
 /// The key a frame registers under for an event the 1.12 table lacks: the name as given, once the
 /// extension is installed in an in-game VM. ClassicAPI's events (`PLAYER_SWING`, the modern aura

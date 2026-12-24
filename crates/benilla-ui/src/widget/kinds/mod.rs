@@ -273,6 +273,13 @@ pub enum TooltipAnchor {
     /// `ANCHOR_PRESERVE`: the previous placement and its anchors are kept (`0x52fe90` returns at
     /// `0x52fead`, before the clear); `GetAnchorType` still answers `"ANCHOR_PRESERVE"`.
     Preserve,
+    /// ClassicAPI's `ANCHOR_TOP` (`tooltip/Layout.cpp`): the plate's bottom edge on the owner's
+    /// top.
+    #[cfg(feature = "pfui")]
+    Top,
+    /// ClassicAPI's `ANCHOR_BOTTOM`: the plate's top edge on the owner's bottom.
+    #[cfg(feature = "pfui")]
+    Bottom,
 }
 
 impl TooltipAnchor {
@@ -288,6 +295,10 @@ impl TooltipAnchor {
             TooltipAnchor::Cursor => "ANCHOR_CURSOR",
             TooltipAnchor::None => "ANCHOR_NONE",
             TooltipAnchor::Preserve => "ANCHOR_PRESERVE",
+            #[cfg(feature = "pfui")]
+            TooltipAnchor::Top => "ANCHOR_TOP",
+            #[cfg(feature = "pfui")]
+            TooltipAnchor::Bottom => "ANCHOR_BOTTOM",
         }
     }
 }

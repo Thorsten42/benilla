@@ -1173,10 +1173,8 @@ impl Hit {
 /// A power field as ClassicAPI's combat log writes it: the 1.12 slot's `Enum.PowerType`, happiness
 /// (slot 4) as 27 (`combatlog/Entry.cpp`, `Unit::Power::TypeOfSlot`).
 fn power_type(slot: impl Into<i64>) -> V {
-    let slot = slot.into();
-    V::Int(u32::try_from(slot).map_or(
+    V::Int(benilla_ui::script::pfui_host::units::power_type_of_slot(
         slot,
-        benilla_ui::script::pfui_host::units::power_type_of_slot,
     ))
 }
 

@@ -6,9 +6,16 @@
 local methods, bridge = ...
 local owners = setmetatable({}, { __mode = 'k' })
 local setOwner = methods.SetOwner
-function methods:SetOwner(owner, ...)
+-- The two anchors 1.12 lacks put the tooltip above or below its owner: the engine's SetOwner with
+-- ANCHOR_NONE hides it and takes the owner, then the anchor is set as SetAnchorType sets one.
+local ADDED = { ANCHOR_TOP = true, ANCHOR_BOTTOM = true }
+function methods:SetOwner(owner, anchor, x, y, ...)
   owners[self] = owner
-  return setOwner(self, owner, ...)
+  if type(anchor) == 'string' and ADDED[string.upper(anchor)] then
+    setOwner(self, owner, 'ANCHOR_NONE', x, y)
+    return bridge.set_anchor_type(self, anchor, x, y)
+  end
+  return setOwner(self, owner, anchor, x, y, unpack(arg, 1, arg.n))
 end
 function methods:GetOwner()
   if type(self) ~= 'table' then error('Usage: GameTooltip:GetOwner()', 0) end

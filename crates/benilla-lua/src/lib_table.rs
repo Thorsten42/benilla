@@ -138,6 +138,9 @@ fn insert(vm: &mut Vm, nargs: usize) -> R<usize> {
         n -= 1;
     }
     rawseti(vm, t, pos, v)?;
+    if nargs == 2 && v.is_nil() {
+        vm.heap.table_mut(t).nil_append = pos as i32;
+    }
     Ok(0)
 }
 

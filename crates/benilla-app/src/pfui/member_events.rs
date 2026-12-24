@@ -103,14 +103,8 @@ fn power_changed(
 /// for the 1.12 power slot, the power's token as the payload (`Unit::Power::TypeToken`).
 pub(crate) fn fire_power(lua: &benilla_ui::mlua::Lua, guid: u64, slot: u8, max: bool) {
     use benilla_ui::script::{pfui_host, ScriptValue};
-    let token = match slot {
-        0 => "MANA",
-        1 => "RAGE",
-        2 => "FOCUS",
-        3 => "ENERGY",
-        4 => "HAPPINESS",
-        _ => "UNKNOWN",
-    };
+    use pfui_host::units::{power_type_of_slot, power_type_token};
+    let token = power_type_token(power_type_of_slot(slot));
     let events: &[&str] = if max {
         &["UNIT_MAXPOWER"]
     } else {

@@ -407,6 +407,10 @@ fn apply_anchor(
         TooltipAnchor::TopLeft => Some((Point::BottomLeft, Point::TopLeft)),
         TooltipAnchor::BottomRight => Some((Point::TopLeft, Point::BottomRight)),
         TooltipAnchor::BottomLeft => Some((Point::TopRight, Point::BottomLeft)),
+        #[cfg(feature = "pfui")]
+        TooltipAnchor::Top => Some((Point::Bottom, Point::Top)),
+        #[cfg(feature = "pfui")]
+        TooltipAnchor::Bottom => Some((Point::Top, Point::Bottom)),
         TooltipAnchor::Cursor | TooltipAnchor::None | TooltipAnchor::Preserve => None,
     };
     if anchor == TooltipAnchor::Cursor || (anchor == TooltipAnchor::None && clear) {

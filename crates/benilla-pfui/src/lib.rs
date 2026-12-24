@@ -768,12 +768,12 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::items::use_spell(lua, item)
         })?,
     )?;
-    engine.set(
-        "ui_colors",
-        lua.load(include_str!("ui_colors.lua"))
-            .set_name("@benilla-pfui/ui_colors.lua")
-            .eval::<mlua::Table>()?,
-    )?;
+    let ui_colors = lua
+        .load(include_str!("ui_colors.lua"))
+        .set_name("@benilla-pfui/ui_colors.lua")
+        .eval::<mlua::Table>()?;
+    benilla_ui::script::pfui_host::xml_colors::set(lua, &ui_colors)?;
+    engine.set("ui_colors", ui_colors)?;
     engine.set(
         "display",
         lua.named_registry_value::<mlua::Table>("benilla.pfui.globals_bridge")?,
@@ -781,6 +781,12 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     engine.set(
         "textures",
         lua.named_registry_value::<mlua::Table>("__benilla_texture_methods")?,
+    )?;
+    engine.set(
+        "tiles",
+        lua.named_registry_value::<mlua::Table>(
+            benilla_ui::script::pfui_host::tiling::TILE_ENGINE,
+        )?,
     )?;
     engine.set(
         "addon_record",
@@ -1610,6 +1616,8 @@ mod region_input_tests;
 mod script_argument_tests;
 #[cfg(test)]
 mod surface_tests;
+#[cfg(test)]
+mod texture_wrap_tests;
 #[cfg(test)]
 mod widgets_d7_tests;
 #[cfg(test)]

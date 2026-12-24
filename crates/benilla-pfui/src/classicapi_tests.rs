@@ -5062,13 +5062,12 @@ fn a_pane_rests_on_its_set_animation_until_a_new_build() {
         (arm.serial, 0, false)
     );
 
-    // A turn does not shuffle over a rest; the paint waits for its deadline.
+    // A turn does not shuffle over a rest, and leaves no turn the paint would wait for.
     script.run("m:SetRotation(1.0)").unwrap();
     assert_eq!(pane(&script).copy.unwrap().arm, arm, "no shuffle");
-    // Its end arms Stand (the copy's callback); the next paint past the deadline rests again.
+    // Its end arms Stand (the copy's callback); the next paint rests again.
     script.character_arm_finished(h, build, arm.serial);
     assert_eq!(pane(&script).copy.unwrap().arm.anim_id, 0);
-    script.tick(0.2);
     script.tick(0.01);
     let again = pane(&script).copy.unwrap().arm;
     assert_eq!(again.anim_id, 60, "it loops");
@@ -5126,6 +5125,98 @@ fn a_pane_reads_its_display_and_checks_its_unit_and_glow_arguments() {
         assert(not ok and string.find(err, "Usage: Plain:SetGlow(value)", 1, true), err)
         assert(plain.CanSetUnit == nil, "a PlayerModel's alone")"#,
         )
+        .unwrap();
+}
+
+/// ClassicAPI's `SetRotation(rad, animate)` (`model/Rotation.cpp`): without the animation the
+/// facing alone changes, where 1.12's shuffles the feet at every turn. pfUI turns its character
+/// panes that way while the mouse drags them.
+#[test]
+fn a_turn_without_animation_stores_the_facing_alone() {
+    use benilla_ui::script::UnitGuids;
+    const SHUFFLE_LEFT: u16 = 11;
+    const SHUFFLE_RIGHT: u16 = 12;
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script.set_unit_guids(&UnitGuids {
+        player: 1,
+        held: [(1, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    script
+        .run(
+            r#"m = CreateFrame("PlayerModel", "Turner", UIParent)
+        m:SetWidth(90) m:SetHeight(90) m:SetPoint("CENTER", 0, 0)
+        m:SetUnit("player")"#,
+        )
+        .unwrap();
+    let h = script.frame_handle("Turner").unwrap();
+    let pane = |s: &UiScript| s.character_pane(h).unwrap();
+    let build = pane(&script).builds;
+    script.character_copy_built(h, build);
+    let playing = |s: &UiScript| pane(s).copy.unwrap().arm.anim_id;
+    script.tick(0.2);
+    for still in ["false", "nil"] {
+        script
+            .run(&format!(
+                "m:SetFacing(0) m:SetRotation(1.5, {still}) assert(m:GetFacing() == 1.5)"
+            ))
+            .unwrap();
+        assert_eq!(playing(&script), 0, "Stand under {still}");
+    }
+    script
+        .run(
+            r#"local fine, err = pcall(m.SetRotation, m, "left", false)
+        assert(not fine and string.find(err, "Usage: SetRotation(rotation (in radians))", 1, true), err)
+        assert(m:GetFacing() == 1.5)"#,
+        )
+        .unwrap();
+    // Without the argument, or with it true, the feet shuffle as 1.12's do.
+    script.run("m:SetRotation(2.0)").unwrap();
+    let first = playing(&script);
+    script.run("m:SetRotation(1.0, true)").unwrap();
+    let second = playing(&script);
+    let mut shuffles = [first, second];
+    shuffles.sort_unstable();
+    assert_eq!(shuffles, [SHUFFLE_LEFT, SHUFFLE_RIGHT]);
+}
+
+/// ClassicAPI's `SetUnit` answers whether the client holds the unit (`model/Subject.cpp`), on a
+/// dressing room too; 1.12's answers nothing.
+#[test]
+fn set_unit_answers_whether_the_unit_is_held() {
+    use benilla_ui::script::{
+        live::LiveAsk, pfui_host::model_scene::UnitDisplayQuery, CallHost, CallTail, ScriptCall,
+        UnitGuids,
+    };
+    struct Held;
+    impl CallHost for Held {
+        fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+            None
+        }
+        fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+            ask.answer(|q: &UnitDisplayQuery| (q.0 == 1).then_some(Some(55)))
+        }
+    }
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 1,
+        target: 9,
+        held: [(1, 0)].into_iter().collect(),
+        ..Default::default()
+    });
+    script
+        .hosted(&mut Held, |script| {
+            script.run(
+                r#"for _, kind in ipairs({ "PlayerModel", "DressUpModel" }) do
+          local m = CreateFrame(kind, nil, UIParent)
+          assert(m:SetUnit("player") == true, kind .. ": held")
+          assert(m:SetUnit("target") == false, kind .. ": a token out of view")
+          assert(m:SetUnit("party1") == false, kind .. ": no unit")
+          assert(m:CanSetUnit("player") == true and m:CanSetUnit("target") == false)
+        end"#,
+            )
+        })
         .unwrap();
 }
 

@@ -532,6 +532,8 @@ local function dropAtlas(self)
     writeCorners(self, entry.user)
   end
 end
+-- `SetTexture(file [, wrapModeHorizontal, wrapModeVertical])` (`texture/Wrap.cpp`): the engine
+-- half reads the modes (`pfui_host::tiling`).
 textures.SetTexture = function(self, ...)
   dropAtlas(self)
   return setTexture(self, unpack(arg, 1, arg.n))
@@ -621,6 +623,13 @@ end
 textures.GetAtlas = function(self)
   local entry = applied[self]
   if entry then return entry.name end
+end
+-- The size the atlas on show repeats at, 0 on an axis where it cannot; nothing without one.
+bridge.tiles.atlasRepeat = function(self)
+  local entry = applied[self]
+  if not entry then return end
+  local info = entry.info
+  return repeats(info, true) and info.width or 0, repeats(info, false) and info.height or 0
 end
 -- The whole sprite again, the atlas kept; the whole file for a texture with none.
 textures.ResetTexCoord = function(self)

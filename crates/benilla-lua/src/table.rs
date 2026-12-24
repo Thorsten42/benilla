@@ -86,6 +86,9 @@ pub struct Table {
     /// The size `table.setn` remembered, 5.0's `n`-less `getn` (the client's `getsizes` store,
     /// `0x6f4fc0`), negative as given.
     pub setn: Option<i32>,
+    /// pfUI carry (pfUI's 5.1 dialect, `lib_base::getn`): the size `table.insert(t, nil)` left when
+    /// it last appended a nil here, 0 for never.
+    pub nil_append: i32,
     /// The weak mode the last collection found: bit 0 keys, bit 1 values.
     pub(crate) weak: u8,
     /// Read-only for scripts (ClassicAPI's `table.freeze`, a state switched to it): an
@@ -235,6 +238,7 @@ impl Table {
             flags: 0,
             index_table: std::cell::Cell::new(NO_INDEX_TABLE),
             setn: None,
+            nil_append: 0,
             weak: 0,
             frozen: false,
             watched: false,
@@ -261,6 +265,7 @@ impl Table {
             flags: 0,
             index_table: std::cell::Cell::new(NO_INDEX_TABLE),
             setn: None,
+            nil_append: 0,
             weak: 0,
             frozen: false,
             watched: false,

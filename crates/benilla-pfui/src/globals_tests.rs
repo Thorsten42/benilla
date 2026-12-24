@@ -1923,3 +1923,50 @@ fn on_update_hands_its_handler_self_and_the_elapsed_time() {
         )
         .unwrap();
 }
+
+/// ClassicAPI's `ANCHOR_TOP` and `ANCHOR_BOTTOM` (`tooltip/Layout.cpp`): the tooltip above or below
+/// its owner, which 1.12 reads as an unknown name, so ANCHOR_LEFT.
+#[test]
+fn a_tooltip_anchors_above_and_below_its_owner() {
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script
+        .run(
+            r#"
+        Owner = CreateFrame("Frame", "Owner")
+        Owner:SetWidth(40) Owner:SetHeight(20) Owner:SetPoint("CENTER", 0, 0)
+        Tip = CreateFrame("GameTooltip", "Tip", nil, "TestTooltipTemplate")
+        local function near(a, b) return math.abs(a - b) < .001 end
+        Tip:SetOwner(Owner, "ANCHOR_TOP", 3, 5)
+        local point, relative, relativePoint, x, y = Tip:GetPoint(1)
+        assert(Tip:GetAnchorType() == "ANCHOR_TOP" and Tip:GetNumPoints() == 1)
+        assert(Tip:IsOwned(Owner) and Tip:GetOwner() == Owner and not Tip:IsShown())
+        assert(point == "BOTTOM" and relative == Owner and relativePoint == "TOP")
+        assert(near(x, 3) and near(y, 5), x .. " " .. y)
+        Tip:AddLine("above") Tip:Show()"#,
+        )
+        .unwrap();
+    script.resolve();
+    script
+        .run(
+            r#"
+        assert(Tip:GetAnchorType() == "ANCHOR_TOP" and Tip:GetPoint(1) == "BOTTOM", "kept once shown")
+        assert(math.abs(Tip:GetBottom() - Owner:GetTop() - 5) < .01, "above its owner")
+        Tip:SetOwner(Owner, "anchor_bottom")
+        local point, _, relativePoint = Tip:GetPoint(1)
+        assert(Tip:GetAnchorType() == "ANCHOR_BOTTOM" and point == "TOP" and relativePoint == "BOTTOM")
+        Tip:SetAnchorType("ANCHOR_TOP", 0, 2)
+        assert(Tip:GetAnchorType() == "ANCHOR_TOP" and Tip:GetPoint(1) == "BOTTOM")
+        assert(not pcall(Tip.SetOwner, Tip, nil, "ANCHOR_TOP"), "an owner is needed")"#,
+        )
+        .unwrap();
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+    let stock = UiScript::new().unwrap();
+    stock
+        .run(
+            r#"local owner, tip = CreateFrame("Frame"), CreateFrame("GameTooltip")
+        tip:SetOwner(owner, "ANCHOR_TOP")
+        assert(tip:GetAnchorType() == "ANCHOR_LEFT")"#,
+        )
+        .unwrap();
+}

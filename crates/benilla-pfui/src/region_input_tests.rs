@@ -499,3 +499,78 @@ fn register_for_mouse_gates_the_buttons_press_and_release() {
         "false Usage: self:RegisterForMouse([button1, ...])"
     );
 }
+
+/// `RegisterForClicks("AnyUp")` and `"AnyDown"` stand for all five buttons (`frame/ClickMask.cpp`),
+/// where 1.12's method knows neither name and leaves the button without a click; the XML
+/// attribute `registerForClicks` takes the same names.
+#[test]
+fn a_button_takes_the_clicks_of_every_mouse_button_by_one_name() {
+    const BUTTONS: [&str; 5] = [
+        "LeftButton",
+        "RightButton",
+        "MiddleButton",
+        "Button4",
+        "Button5",
+    ];
+    let click = |script: &mut UiScript| {
+        script.mouse_move(120.0, 120.0);
+        for button in BUTTONS {
+            script.mouse_button(120.0, 120.0, button, true);
+            script.run("table.insert(Log, '|')").unwrap();
+            script.mouse_button(120.0, 120.0, button, false);
+        }
+        log(script)
+    };
+    let mut script = extended();
+    script
+        .run(
+            r#"
+        Log = {}
+        B = CreateFrame("Button", "B", UIParent)
+        B:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        B:SetWidth(50); B:SetHeight(50)
+        B:SetScript("OnClick", function() table.insert(Log, arg1) end)
+        B:RegisterForClicks("AnyUp")
+    "#,
+        )
+        .unwrap();
+    script.resolve();
+    let released = "|,LeftButton,|,RightButton,|,MiddleButton,|,Button4,|,Button5";
+    assert_eq!(click(&mut script), released);
+    script.run("B:RegisterForClicks('anydown')").unwrap();
+    let pressed = "LeftButton,|,RightButton,|,MiddleButton,|,Button4,|,Button5,|";
+    assert_eq!(click(&mut script), pressed);
+    // Beside a plain name, and with an argument after it that ends the list.
+    script
+        .run("B:RegisterForClicks('LeftButtonDown', 'AnyUp', nil)")
+        .unwrap();
+    assert_eq!(click(&mut script), format!("LeftButton,{released}"));
+    script.run("B:RegisterForClicks()").unwrap();
+    assert_eq!(click(&mut script), "|,|,|,|,|", "no name, no click");
+    script.run("B:Hide()").unwrap();
+
+    for (names, clicks) in [
+        ("AnyUp", released.to_string()),
+        (
+            "LeftButtonDown, RightButtonUp Whatever",
+            "LeftButton,|,|,RightButton,|,|,|".to_string(),
+        ),
+        ("Whatever", "|,|,|,|,|".to_string()),
+    ] {
+        let mut script = extended();
+        script.run("Log = {}").unwrap();
+        load(
+            &script,
+            &format!(
+                r#"<Ui><Button name="FromXml" registerForClicks="{names}">
+                <Size><AbsDimension x="50" y="50"/></Size>
+                <Anchors><Anchor point="BOTTOMLEFT"><Offset><AbsDimension x="100" y="100"/></Offset></Anchor></Anchors>
+                <Scripts><OnClick>table.insert(Log, arg1)</OnClick></Scripts>
+                </Button></Ui>"#
+            ),
+        );
+        script.resolve();
+        assert_eq!(click(&mut script), clicks, "registerForClicks={names}");
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+}

@@ -53,7 +53,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             crate::script::tooltip::set_anchor_type(
                 lua,
                 h,
-                crate::script::tooltip::anchor_by_name(&name),
+                crate::script::pfui_host::tooltip_layout::anchor_by_name(&name),
                 offset(x),
                 offset(y),
             );

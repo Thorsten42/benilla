@@ -56,6 +56,26 @@ pub fn mouse_name_mask(name: &str) -> Option<u16> {
         .map(|b| u16::from(b) << 8)
 }
 
+/// The `RegisterForClicks` names of a mask of [`mouse_name_mask`]'s bits.
+pub(super) fn click_names(mask: u16) -> Vec<String> {
+    let buttons = [
+        "LeftButton",
+        "RightButton",
+        "MiddleButton",
+        "Button4",
+        "Button5",
+    ];
+    let mut names = Vec::new();
+    for (i, button) in buttons.into_iter().enumerate() {
+        for (half, shift) in [("Down", 0), ("Up", 8)] {
+            if mask & (1 << (i + shift)) != 0 {
+                names.push(format!("{button}{half}"));
+            }
+        }
+    }
+    names
+}
+
 /// `RegisterForMouse(...)`: the names' masks together; the default (every press and release) is
 /// stored as none. The names were checked by the caller.
 pub fn register_for_mouse(lua: &Lua, button: &Table, names: Vec<String>) -> mlua::Result<()> {

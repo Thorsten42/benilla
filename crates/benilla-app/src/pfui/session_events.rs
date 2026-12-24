@@ -40,11 +40,13 @@ pub(crate) fn unit_faction_player(script: &UiScript) {
     );
 }
 
-/// `IsLoggingOut`'s read: the session's pending logout byte (`0x5ab0d0`); and the guard's map
-/// marker for `C_GossipInfo`'s point of interest (`gossip/Poi.cpp`).
+/// `IsLoggingOut`'s read: the session's pending logout byte (`0x5ab0d0`); `IsChatAFK`'s: the chat
+/// module's AFK record; and the guard's map marker for `C_GossipInfo`'s point of interest
+/// (`gossip/Poi.cpp`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SessionLive<'w> {
     logout: Option<Res<'w, crate::ui_logout::LogoutState>>,
+    afk: Option<Res<'w, crate::ui_chat::AfkMirror>>,
     poi: Option<Res<'w, crate::poi_marker::PoiMarker>>,
 }
 
@@ -52,6 +54,8 @@ impl crate::script_calls::live::LiveFamily for SessionLive<'_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|_: &pfui_host::player_status::LoggingOutQuery| {
             Some(self.logout.as_deref().is_some_and(|l| l.pending()))
+        }) || ask.answer(|_: &pfui_host::player_status::ChatAfkQuery| {
+            Some(self.afk.as_deref().is_some_and(|afk| afk.is_afk()))
         }) || ask.answer(|_: &pfui_host::gossip_info::GossipPoiQuery| {
             let poi = self.poi.as_deref()?.poi.as_ref();
             Some(poi.map(|p| pfui_host::gossip_info::GossipPoi {
@@ -150,6 +154,21 @@ fn feed(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// `IsChatAFK` reads the chat module's own record: a `/afk` shows in the call that sends it,
+    /// and the next clears it, while the server's flag has not moved.
+    #[test]
+    fn is_chat_afk_follows_the_clients_own_record() {
+        let (mut app, _rx) = crate::pfui::test_support::fixture();
+        crate::pfui::test_support::run(
+            &mut app,
+            "assert(IsChatAFK() == false)
+             SendChatMessage('', 'AFK')
+             assert(IsChatAFK() == true and not UnitIsAFK('player'))
+             SendChatMessage('', 'AFK')
+             assert(IsChatAFK() == false)",
+        );
+    }
 
     #[test]
     fn a_confirmed_bind_reaches_lua_once_and_a_session_end_drops_it_and_no_button_is_raised_here() {

@@ -645,6 +645,29 @@ function button:RegisterForMouse(...)
   end
   host.register_for_mouse(self, unpack(arg, 1, arg.n))
 end
+-- `RegisterForClicks("AnyUp" | "AnyDown" | ...)` (`frame/ClickMask.cpp`): each of the two names
+-- stands for the five buttons' releases or presses, which 1.12's method knows one by one and
+-- without which the button is left with no click at all. As there, the list ends at the first
+-- argument that is neither a string nor a number.
+-- Deviation: a collective name counts whatever follows it, because the DLL puts its five names
+-- behind every argument, so a nil in between keeps them from 1.12's method.
+local registerForClicks = button.RegisterForClicks
+local CLICK_BUTTONS = { 'LeftButton', 'MiddleButton', 'RightButton', 'Button4', 'Button5' }
+local COLLECTIVE = { anyup = 'Up', anydown = 'Down' }
+function button:RegisterForClicks(...)
+  local names, n = {}, 0
+  for i = 1, arg.n do
+    local name = arg[i]
+    if type(name) ~= 'string' and type(name) ~= 'number' then break end
+    local half = COLLECTIVE[string.lower(name)]
+    if half then
+      for _, side in ipairs(CLICK_BUTTONS) do n = n + 1; names[n] = side .. half end
+    else
+      n = n + 1; names[n] = name
+    end
+  end
+  return registerForClicks(self, unpack(names, 1, n))
+end
 -- `SetMotionScriptsWhileDisabled([enabled])` (`frame/MotionScriptsWhileDisabled.cpp`): no
 -- argument clears it. A disabled button runs its bare OnEnter and OnLeave
 -- (`pfui_host::input_flags`).
@@ -938,7 +961,8 @@ end
 -- Textures.
 -- `SetDesaturation(amount)` (`texture/Desaturation.cpp`): a number (not a numeric string);
 -- `GetDesaturation()` answers the level in 255ths, 1 for the engine's own flag, 0 with none. The
--- engine's `SetDesaturated` sets the flag alone, so it drops a kept level.
+-- engine's `SetDesaturated` sets the flag alone, so it drops a kept level. `IsDesaturated()`
+-- answers true or false, for any amount above 0, where the engine's answers 1 or nil.
 function texture:SetDesaturation(amount)
   if type(amount) ~= 'number' then error('Usage: self:SetDesaturation(desaturation)', 0) end
   desaturate(self, amount)
@@ -955,6 +979,10 @@ do
       return native(self, unpack(arg, 1, arg.n))
     end)
   end
+  local isDesaturated = tables.texture.IsDesaturated
+  if isDesaturated then
+    rawset(tables.texture, 'IsDesaturated', function(self) return isDesaturated(self) and true or false end)
+  end
 end
 -- `SetMask(file)` (`texture/Mask.cpp`): a string or number path.
 -- Deviation: kept, not drawn: the texture draws unmasked (D8).
@@ -963,23 +991,25 @@ function texture:SetMask(file)
   flags(self).mask = tostring(file)
 end
 -- Tiling repeats the image at its own size, one image pixel to one unit of the texture's size:
--- its file loads repeating, and the per-frame pass below sets the tiled axis's coordinates to the
--- repeat count as the size changes. Turning an axis off sets its coordinates back to 0 and 1.
+-- its file loads repeating, and the tiled axis's coordinates are the repeat count, taken when the
+-- axis starts to tile and once a frame as the size changes (`pfui_host::tiling`).
 local tiled = setmetatable({}, {__mode = "k"})
-local function coords(self)
-  local ulx, uly, llx, lly, urx, ury = self:GetTexCoord()
-  return ulx or 0, urx or 1, uly or 0, lly or 1
+local function span(low, high, size)
+  if low and high then return high - low end
+  return size
+end
+-- `tileEngine.atlasRepeat(texture)` is `engine.lua`'s, which keeps the atlases.
+local function countTiles(self)
+  local w = span(self:GetLeft(), self:GetRight(), self:GetWidth())
+  local h = span(self:GetBottom(), self:GetTop(), self:GetHeight())
+  if w and h then tileEngine.count(self, w, h, tileEngine.atlasRepeat(self)) end
 end
 local function setTile(self, axis, tiling)
   local own = flags(self)
-  local was = own[axis]
   own[axis] = tiling and true or false
-  if own.horizTile or own.vertTile then tiled[self] = true else tiled[self] = nil end
-  if was and not own[axis] then
-    local left, right, top, bottom = coords(self)
-    if axis == "horizTile" then left, right = 0, 1 else top, bottom = 0, 1 end
-    self:SetTexCoord(left, right, top, bottom)
-  end
+  local across, down = own.horizTile or false, own.vertTile or false
+  tileEngine.tile(self, across, down, tileEngine.atlasRepeat(self))
+  if across or down then tiled[self] = true; countTiles(self) else tiled[self] = nil end
 end
 -- `SetHorizTile([tiling])` / `SetVertTile([tiling])` (`texture/Tile.cpp`): the flag read loosely,
 -- no argument clearing it.
@@ -991,32 +1021,9 @@ texture.GetVertTile = boolGetter("vertTile")
 -- where its rect falls, so what they turn off is already off. Accepted and ignored, no getter.
 function texture:SetSnapToPixelGrid() end
 function texture:SetTexelSnappingBias() end
-local function span(low, high, size)
-  if low and high then return high - low end
-  return size
-end
 local function tilePass()
   for tex in pairs(tiled) do
-    -- A texture that shows an atlas does not tile.
-    if tex:IsVisible() and not (tex.GetAtlas and tex:GetAtlas()) then
-      local iw, ih = tileEngine.prepare(tex)
-      if iw then
-        local own = flags(tex)
-        local left, right, top, bottom = coords(tex)
-        local nl, nr, nt, nb = left, right, top, bottom
-        if own.horizTile then
-          local w = span(tex:GetLeft(), tex:GetRight(), tex:GetWidth())
-          if w and w > 0 then nl, nr = 0, w / iw end
-        end
-        if own.vertTile then
-          local h = span(tex:GetBottom(), tex:GetTop(), tex:GetHeight())
-          if h and h > 0 then nt, nb = 0, h / ih end
-        end
-        if nl ~= left or nr ~= right or nt ~= top or nb ~= bottom then
-          tex:SetTexCoord(nl, nr, nt, nb)
-        end
-      end
-    end
+    if tex:IsVisible() then countTiles(tex) end
   end
 end
 -- Mask textures (`texture/Mask.cpp`): `CreateMaskTexture([name, drawLayer, templateName,

@@ -4,7 +4,6 @@
 -- `lossofcontrol/Info.cpp`, `spell/Cancel.cpp` and the rest).
 local bridge = ...
 local strfind = string.find
-function IsChatAFK() return UnitIsAFK("player") and true or false end
 function IsChatDND() return UnitIsDND("player") and true or false end
 
 -- ClassicAPI's `C_AddOns` (addons/Info.cpp, addons/EnableState.cpp, addons/Metadata.cpp), as the
