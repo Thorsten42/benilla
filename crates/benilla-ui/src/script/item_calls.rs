@@ -26,6 +26,9 @@ pub enum ItemCall {
     SwapWait { mv: ContainerMove, entry: u32 },
     /// The bag worker's store or split into a bag (`0x4c7e2e`, `0x4c7e49`).
     AutoStore(BagAutoStore),
+    /// ClassicAPI's `C_Container.AutoStoreItem` across the bank line: `CMSG_AUTOSTORE_BANK_ITEM`,
+    /// which takes a bank item to the inventory and any other to the bank.
+    BankStore { bag: i64, slot: u32 },
     /// The armed gift wrap's send (`0x4f9db3`): the paper's Lua `(bag, slot)`, then the target's.
     Wrap {
         gift_bag: i64,

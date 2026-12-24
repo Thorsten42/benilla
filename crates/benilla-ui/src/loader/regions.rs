@@ -1,4 +1,4 @@
-use mlua::{ObjectLike, Table};
+use mlua::Table;
 
 use crate::framexml::{self, Element};
 use crate::status;
@@ -29,6 +29,12 @@ impl Loader<'_> {
         parent_name: &str,
         dbg: &str,
     ) {
+        // ClassicAPI's `<Line>` and `<MaskTexture>`, each built exactly as a texture and then made
+        // what it is (`xml/Layers.cpp`).
+        #[cfg(feature = "pfui")]
+        use crate::script::pfui_host::{mask, region_types::RegionType, xml};
+        #[cfg(feature = "pfui")]
+        let mut masks: Vec<(Table, &Element)> = Vec::new();
         for layer in &layers.children {
             if !layer.tag.eq_ignore_ascii_case("Layer") {
                 self.unknown_child_node(wrapper, &layers.tag, &layer.tag);
@@ -38,6 +44,24 @@ impl Loader<'_> {
             for region in &layer.children {
                 let is_texture = region.tag.eq_ignore_ascii_case("Texture");
                 let is_fontstring = region.tag.eq_ignore_ascii_case("FontString");
+                #[cfg(feature = "pfui")]
+                if let Some(kind) =
+                    RegionType::of_tag(&region.tag).filter(|_| xml::active(self.lua))
+                {
+                    let made = self.build_region(region, wrapper, parent_name, &level, true, dbg);
+                    let Some(made) = made else {
+                        continue;
+                    };
+                    let done = match kind {
+                        RegionType::Line => self.load_line(region, &made, parent_name),
+                        RegionType::Mask => mask::make(self.lua, &made),
+                    };
+                    self.extended(dbg, done);
+                    if kind == RegionType::Mask {
+                        masks.push((made, region));
+                    }
+                    continue;
+                }
                 if !is_texture && !is_fontstring {
                     self.unknown_child_node(wrapper, &layer.tag, &region.tag);
                     continue;
@@ -45,9 +69,11 @@ impl Loader<'_> {
                 self.build_region(region, wrapper, parent_name, &level, is_texture, dbg);
             }
         }
+        #[cfg(feature = "pfui")]
+        self.bind_masks(&masks, wrapper, parent_name);
     }
 
-    fn unknown_child_node(&mut self, wrapper: &Table, parent_tag: &str, tag: &str) {
+    pub(super) fn unknown_child_node(&mut self, wrapper: &Table, parent_tag: &str, tag: &str) {
         let name = self.object_name(wrapper);
         let line = format!("Frame {name}: Unknown child node in {parent_tag} element: {tag}");
         self.status_warning(line);
@@ -101,13 +127,20 @@ impl Loader<'_> {
             "CreateFontString"
         };
         let region_wrapper: Table =
-            match wrapper.call_method(method, (rname, Some(level.to_string()))) {
+            match self.method(wrapper, method, (rname, Some(level.to_string()))) {
                 Ok(w) => w,
                 Err(e) => {
                     self.report.fault(format!("{dbg}: {method}: {e}"));
                     return None;
                 }
             };
+        #[cfg(feature = "pfui")]
+        crate::script::pfui_host::source_location::region_node(
+            self.lua,
+            &region_wrapper,
+            raw,
+            &self.status_path(&self.path),
+        );
         self.load_region(&levels, &region_wrapper, parent_name, is_texture, dbg);
         Some(region_wrapper)
     }
@@ -122,6 +155,8 @@ impl Loader<'_> {
         is_texture: bool,
         dbg: &str,
     ) {
+        #[cfg(feature = "pfui")]
+        self.extended_region(levels, region, dbg);
         for node in levels {
             if is_texture {
                 self.load_texture_level(node, region, parent_name, dbg);
@@ -129,7 +164,11 @@ impl Loader<'_> {
                 let attrs = FontAttrs::Own;
                 self.load_fontstring_level(node, region, parent_name, attrs, true, dbg);
             }
+            #[cfg(feature = "pfui")]
+            self.extended_region_node(node, region, dbg);
         }
+        #[cfg(feature = "pfui")]
+        self.extended_region_loaded(levels, region, dbg);
         if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, region) {
             self.report.fault(format!("{dbg}: implicit anchor: {e}"));
         }
@@ -309,7 +348,7 @@ impl Loader<'_> {
 
     /// `SetFontObject` for an XML `<attr>=` naming `name`, a failure reported once.
     fn set_font_object(&mut self, wrapper: &Table, attr: &str, name: &str, dbg: &str) {
-        if let Err(e) = wrapper.call_method::<()>("SetFontObject", name.to_string()) {
+        if let Err(e) = self.method::<()>(wrapper, "SetFontObject", name.to_string()) {
             self.warn_once(
                 &format!("fontobj:{name}"),
                 format!("{dbg}: <FontString {attr}=\"{name}\">: {e}"),

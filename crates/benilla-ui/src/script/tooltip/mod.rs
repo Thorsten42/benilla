@@ -210,6 +210,7 @@ fn clear_content(model: &mut Model, h: FrameHandle) {
         // Clear drops the subject and unregisters its health watcher (`0x5300ad`, `0x53007c`),
         // and drops the game object and the corpse it kept (`0x5300b9`, `0x5300d1`).
         t.unit_guid = None;
+        t.unit_token = None;
         t.object_guid = None;
         t.corpse_guid = None;
     }
@@ -240,8 +241,10 @@ pub(super) fn clear_silent(lua: &Lua, h: FrameHandle) {
     if let Some(bar) = bar {
         visibility::set_shown(lua, bar, false);
     }
-    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-    clear_content(&mut model, h);
+    clear_content(&mut lua.app_data_mut::<Model>().expect("model app_data"), h);
+    // A ClassicAPI client's `AddTexture` textures come off with the lines.
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_layout::clear_textures(lua, h);
 }
 
 /// The tooltip clear (`0x530050`): [`clear_silent`], then `OnTooltipCleared` (`0x530263`).
@@ -252,6 +255,8 @@ pub(super) fn clear(lua: &Lua, h: FrameHandle) {
 
 /// Fires `OnTooltipCleared`; a script error is recorded, never propagated.
 pub(super) fn fire_cleared(lua: &Lua, h: FrameHandle) {
+    #[cfg(feature = "pfui")]
+    let subject_epoch = super::pfui_host::tooltip_subjects::clear(lua, h);
     let id = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         model.frame_id(h)
@@ -261,6 +266,8 @@ pub(super) fn fire_cleared(lua: &Lua, h: FrameHandle) {
             .expect("model app_data")
             .record_lua_error(&e);
     }
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_subjects::resume(lua, h, subject_epoch);
 }
 
 /// A content `Set*`'s tail: the builders' show, the shown bit and the show slot (`0x52a711`/
@@ -354,6 +361,30 @@ pub(in crate::script) fn set_owner_core(
     }
 }
 
+/// ClassicAPI's `SetAnchorType` (`tooltip/Layout.cpp`): the second half of `SetOwner`. The
+/// offsets are stored always; the mode only while the tooltip has an owner, an unknown name being
+/// `ANCHOR_LEFT`; then the anchor apply with its clear, which returns at once without an owner.
+#[cfg(feature = "pfui")]
+pub(in crate::script) fn set_anchor_type(
+    lua: &Lua,
+    h: FrameHandle,
+    anchor: Option<TooltipAnchor>,
+    x: f32,
+    y: f32,
+) {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let Ok(t) = tip_mut(&mut model, h) else {
+        return;
+    };
+    t.owner_offset = (x, y);
+    let Some(owner) = t.owner else {
+        return;
+    };
+    t.anchor = anchor.unwrap_or(TooltipAnchor::Left);
+    let anchor = t.anchor;
+    apply_anchor(&mut model, h, owner, anchor, x, y, true);
+}
+
 /// The anchor apply (`0x52fe90`): `ANCHOR_PRESERVE` returns first (`0x52fead`); every other mode
 /// clears all points (`0x767ed0` at `0x52fec2`) but `ANCHOR_NONE` without `clear`: the sizer
 /// passes 0 (`0x530a45`), the SetOwner core 1 (`0x53002d`); modes 0..5 then set one point
@@ -376,6 +407,10 @@ fn apply_anchor(
         TooltipAnchor::TopLeft => Some((Point::BottomLeft, Point::TopLeft)),
         TooltipAnchor::BottomRight => Some((Point::TopLeft, Point::BottomRight)),
         TooltipAnchor::BottomLeft => Some((Point::TopRight, Point::BottomLeft)),
+        #[cfg(feature = "pfui")]
+        TooltipAnchor::Top => Some((Point::Bottom, Point::Top)),
+        #[cfg(feature = "pfui")]
+        TooltipAnchor::Bottom => Some((Point::Top, Point::Bottom)),
         TooltipAnchor::Cursor | TooltipAnchor::None | TooltipAnchor::Preserve => None,
     };
     if anchor == TooltipAnchor::Cursor || (anchor == TooltipAnchor::None && clear) {
@@ -553,6 +588,8 @@ pub(super) fn append_line(
     }
     let wrap = wrap && right_empty;
     let h = frame_handle_of(lua, this)?;
+    #[cfg(feature = "pfui")]
+    super::pfui_host::tooltip_layout::grow_lines(lua, this, h)?;
     let (cap, have) = with_tip(lua, this, |t| (t.left_lines.len(), t.num_lines))?;
     // A full line array adds nothing (`0x530291`).
     if have >= cap {
@@ -588,6 +625,8 @@ pub(super) fn append_line(
 mod size;
 mod verbs;
 pub(in crate::script) use size::{size_owed, size_tooltip};
+#[cfg(feature = "pfui")]
+pub(in crate::script) use verbs::anchor_by_name;
 pub(super) use verbs::install;
 
 /// `ANCHOR_CURSOR` (mode 6), re-anchored every frame by the update override `0x530b20`: one

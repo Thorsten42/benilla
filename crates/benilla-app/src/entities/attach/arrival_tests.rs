@@ -26,7 +26,7 @@ const SETS: [[u32; 8]; 4] = [
 
 /// One synthetic batch that can feather, so a built body has a child to show and joins its
 /// appear ramp.
-fn body_part() -> super::super::EntityPart {
+pub(super) fn body_part() -> super::super::EntityPart {
     super::super::EntityPart {
         mesh: Handle::default(),
         geometry: Arc::new(benilla_formats::RenderSubmesh::default()),

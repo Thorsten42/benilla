@@ -96,6 +96,34 @@ impl M2BatchMaterials<'_> {
         ))
     }
 
+    /// The twins a [`Self::steady`] batch draws through while its model's alpha is between 0 and 1
+    /// (`0x70c190`): the blend twin, `None` for a batch that blends already, and the depth prime.
+    pub fn steady_twins(
+        &mut self,
+        sub: &ModelSubmesh,
+        texture: Option<Handle<Image>>,
+        order: u16,
+    ) -> Option<[Option<Handle<WowModelMaterial>>; 2]> {
+        let light = self.light.as_ref()?.0.clone();
+        let blends = matches!(
+            sub.blend,
+            ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
+        );
+        let blend = (!blends).then(|| {
+            self.build(
+                sub,
+                texture.clone(),
+                order,
+                shade_for(sub),
+                false,
+                true,
+                false,
+                &light,
+            )
+        });
+        Some([blend, self.zfill_for(sub, texture, &light)])
+    }
+
     /// The pair for a batch of a WMO skybox ([`crate::skybox`]), an ordinary M2 but for its depth:
     /// it draws at the reverse-Z far value ([`crate::sky_order`]), never writes depth, and always
     /// tests it, overriding M2 flag `0x08`, which the reference uses only to order the sky inside

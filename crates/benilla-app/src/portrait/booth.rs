@@ -44,6 +44,20 @@ pub(crate) struct BoothTwins {
     pub(crate) zfill: Option<Handle<WowModelMaterial>>,
 }
 
+#[cfg(feature = "pfui")]
+impl BoothTwins {
+    /// The record a stand-in's part carries these twins in, beside its `steady` material; `None`
+    /// for a batch without a blend twin.
+    pub(crate) fn fades(&self, steady: &Handle<WowModelMaterial>) -> Option<FadeMaterials> {
+        Some(FadeMaterials {
+            cutout: steady.clone(),
+            blend: self.blend.clone()?,
+            bake_blend: None,
+            zfill: self.zfill.clone(),
+        })
+    }
+}
+
 /// The bake's instance-level render properties: the reference's per-instance alpha
 /// (`model+0x180`), which every batch draws through and every attached model composes onto
 /// (`0x714000`), so an item on a ghost is as translucent as the arm holding it. The tag alpha, the

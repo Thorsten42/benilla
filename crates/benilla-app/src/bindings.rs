@@ -70,6 +70,16 @@ impl BindingDispatch {
         if dev_plane {
             return None;
         }
+        // ClassicAPI's key dispatch (`bindings/Api.cpp`'s co-hook) walks 4.3.4's reduced keys
+        // instead of the one retry; the map holds only commands that run.
+        #[cfg(feature = "pfui")]
+        return chord
+            .reduced()
+            .into_iter()
+            .skip(1)
+            .find_map(|reduced| self.map.get(&reduced))
+            .map(String::as_str);
+        #[cfg(not(feature = "pfui"))]
         self.map.get(&chord.fallback()?).map(String::as_str)
     }
 }
@@ -142,6 +152,12 @@ impl KeyDownList {
             self.0.push(key);
         }
         repeat
+    }
+
+    /// Whether the key is down, so that its next press is a repeat.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn holds(&self, key: KeyCode) -> bool {
+        self.0.contains(&chord::normalize_key(key))
     }
 
     pub(crate) fn release(&mut self, key: KeyCode) {
@@ -374,6 +390,8 @@ fn read_account_set(script: &mut UiScript, account: &Option<std::path::PathBuf>)
     if let Some(overrides) = read_diff(account) {
         let defaults = script.default_bindings();
         script.seed_binding_set(1, Some(store::resolve(&overrides, &defaults)));
+        #[cfg(feature = "pfui")]
+        crate::pfui::modified_clicks::read(script, 1, account);
     }
 }
 
@@ -386,6 +404,8 @@ fn read_character_set(script: &mut UiScript, character: &Option<std::path::PathB
     if let Some(overrides) = read_diff(character) {
         let defaults = script.default_bindings();
         script.seed_binding_set(2, Some(store::resolve(&overrides, &defaults)));
+        #[cfg(feature = "pfui")]
+        crate::pfui::modified_clicks::read(script, 2, character);
         info!("bindings: character-specific set read");
     }
     // The choice zeroes the dirty mask before its copy into the live set (`0x4b6506`), so no
@@ -507,6 +527,12 @@ fn drain_binding_requests(
             // The section's file beside the diff, the whole table in the reference's form
             // (`0x4b65b0`).
             let table = store::to_cache(&store::from_diff(&text), &defaults);
+            // A ClassicAPI client's modified clicks after the keys.
+            #[cfg(feature = "pfui")]
+            let (text, table) = (
+                text + &crate::pfui::modified_clicks::stored(script, which, "\n"),
+                table + &crate::pfui::modified_clicks::stored(script, which, "\r\n"),
+            );
             let (path, cache, held) = match which {
                 1 => (&files.account, &files.account_cache, account_held),
                 2 => (&files.character, &files.character_cache, character_held),
@@ -562,8 +588,21 @@ pub(crate) fn sync_dispatch(
             *dispatch.seen_generation.get(script) = Some(generation);
             dispatch.map.clear();
             for (key, command) in script.binding_keys() {
+                // Under ClassicAPI a key whose command neither runs a direct action nor names a
+                // declared command has no binding, so the reduced walk passes over it (4.3.4's
+                // `GetKeyBinding`).
+                #[cfg(feature = "pfui")]
+                if !script.binding_command_runs(&command) {
+                    continue;
+                }
                 match Chord::parse(&key) {
                     Some(ch) => {
+                        // A direct action hides its key's own modifiers as it runs.
+                        #[cfg(feature = "pfui")]
+                        let command = benilla_ui::script::pfui_host::binding_commands::keyed(
+                            command,
+                            &ch.modifiers(),
+                        );
                         dispatch.map.insert(ch, command);
                     }
                     None => warn!("bindings: {command}: unpressable chord '{key}' (unknown token)"),
@@ -2152,9 +2191,17 @@ mod tests {
         press_key(&mut app, KeyCode::ControlLeft);
         press_key(&mut app, KeyCode::KeyZ);
         app.update();
+        #[cfg(not(feature = "pfui"))]
         assert!(
             lua_count(&app, "UITOGGLES") == 1 && !state(&app).fired(Input::ToggleSheath),
             "ALT-CTRL-Z probes CTRL-Z and stops — no second strip to ALT-Z or Z"
+        );
+        // ClassicAPI's reduced walk goes on past CTRL-Z to ALT-Z (4.3.4's
+        // `GetReducedKeyBinding`), so TOGGLEUI runs again; the sheath (bare Z) never does.
+        #[cfg(feature = "pfui")]
+        assert!(
+            lua_count(&app, "UITOGGLES") == 2 && !state(&app).fired(Input::ToggleSheath),
+            "ALT-CTRL-Z walks CTRL-Z, then ALT-Z"
         );
         // TAB and SHIFT-TAB are both bound, so each resolves exactly.
         let mut app = harness();
@@ -2845,6 +2892,70 @@ mod tests {
             "the character's set is the one in use"
         );
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// ClassicAPI's modified clicks go through a set's files behind its keys: `SaveBindings` writes
+    /// their lines to both, and the reader takes them back.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_sets_files_carry_its_modified_clicks() {
+        let tmp = std::env::temp_dir().join(format!("benilla-bind-clicks-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let (mut app, account, character) = file_harness(&tmp);
+        let run =
+            |app: &App, chunk: &str| app.world().non_send::<UiScript>().run(chunk).expect("run");
+        benilla_pfui::install(app.world().non_send::<UiScript>()).unwrap();
+        run(
+            &app,
+            r#"SetBinding("G", "JUMP"); SetModifiedClick("SELFCAST", "CTRL"); SaveBindings(1)"#,
+        );
+        app.update();
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+        assert!(read(&account).ends_with("\nmodifiedclick CTRL SELFCAST\n"));
+        assert!(read(&tmp.join("bindings/account.wtf"))
+            .ends_with("\r\nmodifiedclick CTRL SELFCAST\r\n"));
+
+        crate::local_state::write_atomic(&account, "bind JUMP H\nmodifiedclick SHIFT SELFCAST\n")
+            .unwrap();
+        app.world()
+            .resource::<crate::account_data::AccountData>()
+            .owe_reader_for_test(2);
+        app.update();
+        let selfcast = r#"return GetModifiedClick("SELFCAST")"#;
+        assert_eq!(eval_str(&app, selfcast), "CTRL", "the live set stands");
+        run(&app, "LoadBindings(1)");
+        assert_eq!(eval_str(&app, selfcast), "SHIFT");
+        assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "H");
+
+        crate::local_state::write_atomic(&character, "bind JUMP J\nmodifiedclick CTRL SELFCAST\n")
+            .unwrap();
+        app.world()
+            .resource::<crate::account_data::AccountData>()
+            .owe_reader_for_test(3);
+        app.update();
+        assert_eq!(eval_str(&app, selfcast), "CTRL", "the character's own set");
+        assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "J");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A key bound to a direct action hides its own modifiers for the action's run
+    /// (`binding_commands::keyed`); a named command's key is dispatched as it is.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_direct_actions_key_carries_its_modifiers() {
+        let script = core_script();
+        benilla_pfui::install(&script).unwrap();
+        script
+            .run(r#"SetBinding("ALT-G", "SPELL Heal") SetBinding("SHIFT-G", "JUMP")"#)
+            .unwrap();
+        let mut app = vm_harness(script);
+        app.update();
+        let dispatch = app.world().resource::<BindingDispatch>();
+        let of = |key| dispatch.map[&Chord::parse(key).unwrap()].as_str();
+        let keyed = benilla_ui::script::pfui_host::binding_commands::keyed;
+        assert_eq!(of("ALT-G"), keyed("SPELL Heal".into(), "ALT-"));
+        assert_ne!(of("ALT-G"), "SPELL Heal");
+        assert_eq!(of("SHIFT-G"), "JUMP");
     }
 
     /// The reader registers for each section through `0x5afe50` (`0x4b62ef`, `0x4b6300`): a

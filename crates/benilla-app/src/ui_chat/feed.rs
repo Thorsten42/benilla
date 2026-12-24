@@ -133,6 +133,15 @@ enum Pending {
     /// One combat-log line, written by its formatter at the packet or at its item's callback
     /// ([`crate::combat_log`]); a line whose item missed waits in the wait list, not here.
     Combat(Box<super::combat::PendingCombat>),
+    /// ClassicAPI's `FACTION_STANDING_CHANGED`, queued behind the reputation line it follows
+    /// (`FireNotify_h` raises it once `0x62c5f0` has printed): the `Faction.dbc` id, the standing
+    /// now (base plus stored) and the signed change.
+    #[cfg(feature = "pfui")]
+    StandingChanged {
+        faction: u32,
+        standing: i32,
+        delta: i32,
+    },
     /// A ready event (client-composed lines; name-carrying notices).
     Event(ChatEvent),
     /// A ready line the display latch holds (`0x49cae0`): a defence broadcast's (`0x49dcc0`,
@@ -223,6 +232,25 @@ fn macro_subject_guid(msg: &ChatMessage) -> u64 {
         }
         _ => msg.target_guid,
     }
+}
+
+/// The wire types whose sender ClassicAPI does not report: monster say, yell, emote and
+/// whisper, the raid boss emote and the raid boss whisper (`Chat::Dispatch::IsMonsterChat`).
+#[cfg(feature = "pfui")]
+fn is_monster_or_boss_whisper(chat_type: u8) -> bool {
+    use benilla_protocol::messages::{
+        CHAT_MSG_MONSTER_EMOTE, CHAT_MSG_MONSTER_SAY, CHAT_MSG_MONSTER_WHISPER,
+        CHAT_MSG_MONSTER_YELL, CHAT_MSG_RAID_BOSS_EMOTE, CHAT_MSG_RAID_BOSS_WHISPER,
+    };
+    matches!(
+        chat_type,
+        CHAT_MSG_MONSTER_SAY
+            | CHAT_MSG_MONSTER_YELL
+            | CHAT_MSG_MONSTER_EMOTE
+            | CHAT_MSG_MONSTER_WHISPER
+            | CHAT_MSG_RAID_BOSS_WHISPER
+            | CHAT_MSG_RAID_BOSS_EMOTE
+    )
 }
 
 /// Fire `CHAT_MSG_ADDON(prefix, message, distribution, sender)` (`0x49a95f`), not through
@@ -769,6 +797,16 @@ impl ChatLog {
         });
     }
 
+    /// Queue ClassicAPI's `FACTION_STANDING_CHANGED` behind the reputation line just queued.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn push_standing_changed(&self, faction: u32, standing: i32, delta: i32) {
+        self.q().push(Pending::StandingChanged {
+            faction,
+            standing,
+            delta,
+        });
+    }
+
     /// Queue a reputation rank line (`FACTION_STANDING_CHANGED`) for the drain to fill.
     pub(crate) fn push_standing(&self, faction: &str, rank: u8, female: bool) {
         self.q().push(Pending::Standing {
@@ -814,6 +852,8 @@ impl ChatLog {
                 Pending::Discovery { .. } => "discovery",
                 Pending::Standing { .. } => "standing",
                 Pending::Combat(_) => "combat",
+                #[cfg(feature = "pfui")]
+                Pending::StandingChanged { .. } => "standing changed",
                 Pending::Event(_) => "event",
                 Pending::Display(_) => "display",
                 Pending::Broadcast(_) => "broadcast",
@@ -902,6 +942,24 @@ impl ChatLog {
             .map(|q| &q.item)
             .filter_map(|p| match p {
                 Pending::Combat(line) => Some((**line).clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The parked `FACTION_STANDING_CHANGED`s as `(faction, standing, delta)`, in order.
+    #[cfg(all(test, feature = "pfui"))]
+    pub(crate) fn pending_standing_changes(&self) -> Vec<(u32, i32, i32)> {
+        self.q()
+            .pending
+            .iter()
+            .map(|q| &q.item)
+            .filter_map(|p| match p {
+                Pending::StandingChanged {
+                    faction,
+                    standing,
+                    delta,
+                } => Some((*faction, *standing, *delta)),
                 _ => None,
             })
             .collect()
@@ -1350,6 +1408,8 @@ type SlotsAndHost<'w, 's> = crate::script_calls::disjoint::Pair<
 pub(crate) struct ChatSlots<'w> {
     channels: ResMut<'w, ChannelState>,
     bubbles: Res<'w, crate::chat_bubble::BubbleConfig>,
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
     filters: Res<'w, crate::text_filter::TextFilterSwitches>,
     /// The last init's scope, which the defense flag's flip tests before it signals (`0x49bdc0`).
     world_states: Option<Res<'w, crate::world_state::WorldStates>>,
@@ -1739,7 +1799,10 @@ fn fire_one(
     // The knobs as the line's Lua begins; a write its handlers make moves the next line's.
     let (filters, bubbles) = {
         let slots = set.p0();
-        (*slots.filters, *slots.bubbles)
+        let bubbles = *slots.bubbles;
+        #[cfg(feature = "pfui")]
+        let bubbles = bubbles.with_layer(slots.switches.as_deref());
+        (*slots.filters, bubbles)
     };
     crate::script_calls::lent(script, set.p1_valid().as_mut(), |script| {
         match item {
@@ -1922,10 +1985,19 @@ fn fire_one(
                     return None;
                 }
                 text_filter.mask_chat(filters, msg.chat_type, &mut text);
+                #[cfg(feature = "pfui")]
+                crate::ui_text::inline_texture::sanitize_chat(msg.language, &mut text);
                 let text = text;
+                // The layer's raid-marker tags show as icons in the event's text; the line the
+                // bubble takes keeps them (ClassicAPI's `chat/RaidMarkers.cpp`).
+                #[cfg(feature = "pfui")]
+                let event_text =
+                    crate::pfui::raid_markers::event_text(msg.language, &text).into_owned();
+                #[cfg(not(feature = "pfui"))]
+                let event_text = text.clone();
                 let mut event = ChatEvent {
                     kind,
-                    text: text.clone(),
+                    text: event_text,
                     sender: name.unwrap_or_else(|| {
                         if needs_name(msg.chat_type) && msg.sender_guid != 0 {
                             "Unknown".to_string()
@@ -1942,6 +2014,12 @@ fn fire_one(
                 };
                 if let Some(record) = record {
                     record.apply(&mut event);
+                }
+                // ClassicAPI's sender: none for a monster line, whose last GUID is its target,
+                // or a boss whisper (`Chat::Dispatch::Sender`).
+                #[cfg(feature = "pfui")]
+                if !is_monster_or_boss_whisper(msg.chat_type) {
+                    event.set_sender(msg.sender_guid);
                 }
                 route(script, windows, &event);
                 // The bubble gets the same text: the reference spawns it in this path
@@ -2162,7 +2240,11 @@ fn fire_one(
                     },
                 );
                 // No sentence is a real outcome: `/sit` prints nothing.
-                let event = event?;
+                #[allow(unused_mut)]
+                let mut event = event?;
+                // ClassicAPI co-hooks the emote builder for its sender (`TextEmote_h`).
+                #[cfg(feature = "pfui")]
+                event.set_sender(performer);
                 route(script, windows, &event);
             }
             Pending::Combat(mut line) => {
@@ -2200,6 +2282,17 @@ fn fire_one(
                     super::combat::Filled::Ready => write_combat_line(script, windows, &line),
                 }
             }
+            #[cfg(feature = "pfui")]
+            Pending::StandingChanged {
+                faction,
+                standing,
+                delta,
+            } => benilla_ui::script::pfui_host::items::state_events::standing_changed(
+                script.lua(),
+                faction,
+                standing,
+                delta,
+            ),
             Pending::Standing {
                 faction,
                 rank,

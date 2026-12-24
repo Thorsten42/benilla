@@ -300,6 +300,16 @@ pub(in crate::script) fn build_item(
     h: FrameHandle,
     build: ItemBuild,
 ) -> mlua::Result<bool> {
+    #[cfg(feature = "pfui")]
+    let object = build.inst.as_ref().filter(|i| i.object).map(|i| i.guid);
+    let live = build_lines(lua, this, h, build)?;
+    #[cfg(feature = "pfui")]
+    crate::script::pfui_host::tooltip_subjects::item_built(lua, this, h, object)?;
+    Ok(live)
+}
+
+/// [`build_item`]'s body.
+fn build_lines(lua: &Lua, this: &Table, h: FrameHandle, build: ItemBuild) -> mlua::Result<bool> {
     clear(lua, h);
     // What an earlier render outside a build noted is no miss of this one.
     lua.app_data_mut::<Model>()
