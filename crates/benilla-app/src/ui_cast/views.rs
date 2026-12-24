@@ -186,6 +186,14 @@ pub(crate) struct CastLive<'w, 's> {
 
 impl crate::script_calls::live::LiveFamily for CastLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::spell_state::CurrentSpellsQuery| {
+                Some(self.state.current_spells())
+            },
+        ) {
+            return true;
+        }
         ask.answer(|_: &CastViewNow| {
             let live = self.state.view();
             Some(self.views.as_deref().map_or(live, |v| v.here(live)))

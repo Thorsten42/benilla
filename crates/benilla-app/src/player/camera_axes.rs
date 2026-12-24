@@ -4,7 +4,9 @@
 
 use benilla_ui::script::ViewAxis;
 
-use super::camera::{CameraControl, FlyCam, LookConfig, CAM_PITCH_LIMIT};
+#[cfg(test)]
+use super::camera::CAM_PITCH_LIMIT;
+use super::camera::{clamp_pitch, CameraControl, FlyCam, LookConfig};
 use super::camera_zoom::CAM_DIST_MIN;
 
 /// `0x5112d0`'s pitch rate is `cameraPitchMoveSpeed` × 0.00025 per millisecond (`0x808ac8` at
@@ -165,7 +167,7 @@ pub(super) fn tick(
     let pitch = (look.pitch_speed * PITCH_RATE_SCALE).to_radians()
         * (at(ViewAxis::Down) - at(ViewAxis::Up));
     if pitch != 0.0 && !rig.view_blend.move_pitch_target(pitch) {
-        cam.pitch = (cam.pitch + pitch).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+        cam.pitch = clamp_pitch(cam.pitch + pitch);
     }
 }
 

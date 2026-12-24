@@ -637,6 +637,15 @@ fn with_eb<T>(lua: &Lua, h: FrameHandle, f: impl FnOnce(&mut EditBoxState) -> T)
     }
 }
 
+/// Add a sent line to box `h`'s history, `None` when `h` is no EditBox.
+fn add_history_line(lua: &Lua, h: FrameHandle, line: &str) -> Option<()> {
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::editbox_extras::repeats_newest(lua, h, line) {
+        return with_eb(lua, h, |eb| eb.end_history_browse());
+    }
+    with_eb(lua, h, |eb| eb.add_history_line(line))
+}
+
 fn frame_id_of(lua: &Lua, h: FrameHandle) -> u32 {
     lua.app_data_mut::<Model>()
         .expect("model app_data")

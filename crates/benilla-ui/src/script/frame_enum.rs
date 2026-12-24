@@ -17,11 +17,23 @@ const NOT_A_FRAME: &str = "EnumerateFrames: Wrong current object type, expected 
 /// The first live frame with an id above `after`, in creation order.
 fn next_frame(model: &Model, after: u32) -> Option<u32> {
     (after.saturating_add(1)..model.next_id).find(|id| {
-        model
-            .id_to_frame
-            .get(id)
-            .is_some_and(|h| model.arena.frame(*h).is_some())
+        !hidden(model, *id)
+            && model
+                .id_to_frame
+                .get(id)
+                .is_some_and(|h| model.arena.frame(*h).is_some())
     })
+}
+
+/// Whether frame `id` is the ClassicAPI layer's own.
+#[cfg(feature = "pfui")]
+fn hidden(model: &Model, id: u32) -> bool {
+    model.layer_frames.contains(&id)
+}
+
+#[cfg(not(feature = "pfui"))]
+fn hidden(_: &Model, _: u32) -> bool {
+    false
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -32,7 +44,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetNumFrames",
         lua.create_function(|lua, _: MultiValue| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model.arena.iter_frames().count() as f64)
+            let own = (1..model.next_id)
+                .filter(|id| hidden(&model, *id) && model.id_to_frame.contains_key(id));
+            Ok((model.arena.iter_frames().count() - own.count()) as f64)
         })?,
     )?;
 

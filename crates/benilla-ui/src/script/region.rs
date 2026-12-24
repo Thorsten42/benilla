@@ -82,6 +82,8 @@ pub(super) fn link_region(
     }
     let relayered = model.arena.set_region_draw_layer(rh, layer);
     model.relink_region_layout(rh, drew, old_loading, moved, Some(shown));
+    #[cfg(feature = "pfui")]
+    model.note_region_flip(rh, drew);
     // A new owner's link took the tail already; the same owner registers again on a start or on a
     // new layer, which unregisters first (`0x77fda5`-`0x77fdbb`).
     if !moved {
@@ -497,6 +499,8 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
 }
 
 mod layout;
+#[cfg(feature = "pfui")]
+pub(crate) use layout::classicapi_region_size_read;
 mod paint;
 mod text;
 
@@ -504,6 +508,8 @@ pub(crate) use paint::{
     apply_texture_name, load_blend_mode, load_texture_file, load_texture_name, orientation,
     texture_name_verdict, FileLoad,
 };
+#[cfg(feature = "pfui")]
+pub(crate) use text::store_text;
 pub(crate) use text::{justify_word, set_justify, store_text_of};
 
 fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
@@ -587,6 +593,12 @@ fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
                 model.unsettle_region(rh);
             }
             model.relink_region_layout(rh, drew, old_loading, moved, None);
+            #[cfg(feature = "pfui")]
+            {
+                model.note_region_flip(rh, drew);
+                drop(model);
+                super::pfui_host::region_input::report(lua);
+            }
             Ok(())
         },
     )?;
@@ -598,6 +610,11 @@ fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             model.set_region_hidden(rh, false);
+            #[cfg(feature = "pfui")]
+            {
+                drop(model);
+                super::pfui_host::region_input::report(lua);
+            }
             Ok(())
         })?,
     )?;
@@ -608,6 +625,11 @@ fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             model.set_region_hidden(rh, true);
+            #[cfg(feature = "pfui")]
+            {
+                drop(model);
+                super::pfui_host::region_input::report(lua);
+            }
             Ok(())
         })?,
     )?;

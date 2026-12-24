@@ -294,6 +294,12 @@ impl CastCore<'_> {
         edits: &crate::creature_anim::UnitEdits,
     ) {
         self.report_line(fail, player, edits);
+        // pfUI's UNIT_SPELLCAST_FAILED / _QUIET for a refusal that never left the client; the
+        // server's come through the pfUI cast feed.
+        #[cfg(feature = "pfui")]
+        if !from_server && fail.caster == crate::ui_action::Caster::Player && !fail.redisplay {
+            self.reports.pfui_refused(fail.spell_id, fail.reason);
+        }
         self.report_tail(fail, from_server, reaches_tail);
     }
 
@@ -493,6 +499,7 @@ mod tests {
             self.reports
                 .take()
                 .into_iter()
+                .filter(|r| !r.is_extension())
                 .map(|r| match r {
                     CastReport::Changed => "CHANGED".into(),
                     CastReport::Bar(CastBarEdge::Stop) => "STOP".into(),
@@ -504,6 +511,10 @@ mod tests {
                     CastReport::AutoRepeat(true) => "START_AUTOREPEAT".into(),
                     CastReport::AutoRepeat(false) => "STOP_AUTOREPEAT".into(),
                     CastReport::Line(e) => e.key.into(),
+                    #[cfg(feature = "pfui")]
+                    CastReport::Sent { .. } | crate::ui_cast::CastReport::LocalFailure { .. } => {
+                        unreachable!("filtered")
+                    }
                 })
                 .collect()
         }

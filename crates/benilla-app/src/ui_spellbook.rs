@@ -173,10 +173,15 @@ impl BookSignals<'_, '_> {
                 id: crate::field_watch::id::SPELLS_CHANGED,
             },
             FieldNotice::LearnedInTab { tab },
-            FieldNotice::Tutorial {
-                id: crate::tutorial::id::SPELLBOOK,
-            },
         ]);
+        #[cfg(feature = "pfui")]
+        self.lane.write(FieldNotice::LearnedInSkillLine {
+            spell: spell_id,
+            tab,
+        });
+        self.lane.write(FieldNotice::Tutorial {
+            id: crate::tutorial::id::SPELLBOOK,
+        });
     }
 
     /// `0x4b2c50`'s tail for `spell_id`, which `was_known` says the known spells held, with a
@@ -505,7 +510,11 @@ pub(crate) fn cast_spell(cast: &mut crate::spell::ScriptCast, spell_id: u32, on_
         targeting.selection.guid,
         if on_self { ", on self" } else { "" }
     );
-    ladder.send_spell(spell_id, &targeting.context().self_bound(on_self), on_self);
+    ladder.send_spell(
+        spell_id,
+        &targeting.press_context(spell_id, on_self),
+        on_self,
+    );
 }
 
 #[cfg(test)]

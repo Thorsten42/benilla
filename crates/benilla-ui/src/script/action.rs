@@ -397,7 +397,7 @@ pub(crate) struct StoredActionState {
 /// `0x494c60`, a nonzero guid), a macro (`[0xb4e2fc]`) or a mode-7 payload with an entry
 /// (`[0xb4d900] == 7` and `GetCursorAmmo` `0x495170`). Coins, a pet action, a vendor row, a
 /// stabled pet and ammo fall through to using the slot (`0x4e5f52`).
-fn places_held(held: &super::cursor::CursorPayload) -> bool {
+pub(super) fn places_held(held: &super::cursor::CursorPayload) -> bool {
     use super::cursor::CursorPayload::{Action, Item, Macro, Spell};
     match held {
         Spell(s) => s.spell_id != 0,

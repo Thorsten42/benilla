@@ -389,6 +389,12 @@ fn fire_bags(vm: &mut RunVm, bags: &[BagEvent]) {
             BagEvent::Closed(n) => script.fire_event("BAG_CLOSED", vec![ScriptValue::Int(n)]),
             BagEvent::BankSlots => script.fire_event("PLAYERBANKSLOTS_CHANGED", vec![]),
             BagEvent::Open(n) => script.fire_event("BAG_OPEN", vec![ScriptValue::Int(n)]),
+            #[cfg(feature = "pfui")]
+            BagEvent::BankRaise => {
+                if benilla_ui::script::pfui_host::layer_installed(script.lua()) {
+                    script.fire_event("BAG_UPDATE", vec![ScriptValue::Int(0)]);
+                }
+            }
         });
     }
 }

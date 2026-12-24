@@ -35,7 +35,8 @@ impl WidgetArena {
             return;
         };
         if let KindState::Model(m) = &mut f.kind_state {
-            if let Some(c) = &mut m.character {
+            let builds = m.show_builds();
+            if let Some(c) = m.character.as_mut().filter(|_| builds) {
                 c.request_build();
             }
         }
@@ -148,6 +149,17 @@ impl WidgetArena {
     /// Set `h`'s level (`0x76a4f0`); with `propagate`, same-strata children shift by the same
     /// delta. A same-value call returns before relinking (`0x76a509`).
     pub fn set_frame_level(&mut self, h: FrameHandle, level: u16, propagate: bool) {
+        // ClassicAPI's level hook (`frame/UseParentLevel.cpp`) replaces the level of a frame that
+        // uses its parent's, in front of the setter, so its recursion into children goes through
+        // it too.
+        #[cfg(feature = "pfui")]
+        let level = match self.frame(h) {
+            Some(f) if f.use_parent_level => f
+                .parent
+                .and_then(|p| self.frame(p))
+                .map_or(level, |p| p.level),
+            _ => level,
+        };
         let (delta, strata, children) = match self.frame_mut(h) {
             Some(f) => {
                 if f.level == level {
@@ -175,6 +187,21 @@ impl WidgetArena {
                 _ => continue, // cross-strata or stale: untouched
             };
             self.set_frame_level(c, child_new, true);
+        }
+    }
+
+    /// ClassicAPI's `SetUsingParentLevel` (4.3.4's `CSimpleFrame::SetUseParentLevel`): the flag,
+    /// then, when it turns on under a parent, the frame and its children moved to the parent's
+    /// level.
+    #[cfg(feature = "pfui")]
+    pub fn set_use_parent_level(&mut self, h: FrameHandle, on: bool) {
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        f.use_parent_level = on;
+        let parent_level = f.parent.and_then(|p| self.frame(p)).map(|p| p.level);
+        if let (true, Some(level)) = (on, parent_level) {
+            self.set_frame_level(h, level, true);
         }
     }
 
@@ -292,7 +319,19 @@ impl WidgetArena {
     /// frame (`+0xc8`), with no draw-time product, so a child's own later `SetAlpha` holds until an
     /// ancestor's next. A frame whose byte is already `alpha` ends the walk there, its subtree
     /// untouched (`0x76a69a`), at every level.
+    ///
+    /// In a ClassicAPI client the byte is the frame's own alpha and draws times its parent's.
     pub fn set_alpha(&mut self, h: FrameHandle, alpha: u8) {
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            self.set_own_alpha(h, alpha);
+            return;
+        }
+        self.copy_alpha(h, alpha);
+    }
+
+    /// The walk itself.
+    pub(super) fn copy_alpha(&mut self, h: FrameHandle, alpha: u8) {
         let Some(f) = self.frame_mut(h) else { return };
         if f.alpha == alpha {
             return;
@@ -300,7 +339,7 @@ impl WidgetArena {
         f.alpha = alpha;
         let children = self.frame(h).expect("just wrote it").children.clone();
         for c in children {
-            self.set_alpha(c, alpha);
+            self.copy_alpha(c, alpha);
         }
     }
 
@@ -341,6 +380,19 @@ impl WidgetArena {
     /// visible (`0x76abe3`), so a hidden frame moved under a visible parent keeps a stale
     /// effective visibility until something shows it.
     pub fn reparent_finish(&mut self, h: FrameHandle, new_parent: Option<FrameHandle>) {
+        self.reparent_finish_levels(h, new_parent, false);
+    }
+
+    /// [`Self::reparent_finish`], with `children_follow` the level setter's children flag: 1.12
+    /// passes 0 at both of its calls (`0x76ab6b`, `0x76abac`), so the frames under the moved one
+    /// keep their levels. A ClassicAPI client patches both to 1 (its `frame/Levels.cpp`, as 3.3.5
+    /// calls it), so the subtree shifts by the frame's own delta and stays above the new parent.
+    pub fn reparent_finish_levels(
+        &mut self,
+        h: FrameHandle,
+        new_parent: Option<FrameHandle>,
+        children_follow: bool,
+    ) {
         if self.frame(h).is_none() {
             return; // died inside an OnHide: nothing to move
         }
@@ -368,7 +420,7 @@ impl WidgetArena {
             None => (Strata::default(), 0),
         };
         self.set_frame_strata(h, pstrata);
-        self.set_frame_level(h, plevel, false);
+        self.set_frame_level(h, plevel, children_follow);
         // The parent's layout scale, or 1.0 for none, unforced (`0x76ab7c`, `0x76abb9`).
         let ps = self.parent_effective_scale(h);
         self.set_parent_scale(h, ps, false);
@@ -376,6 +428,10 @@ impl WidgetArena {
         // child mark stays (`0x76ab8c`–`0x76abcb`: `0x76a400(parent & 0x2000, -1)`).
         let member = new_parent.is_some_and(|np| self.frame(np).is_some_and(|f| f.scroll_member));
         self.set_scroll_flags(h, member, None);
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            self.inherit_alpha(h);
+        }
     }
 
     /// `SetScrollChild` (`0x786ce0`) on the ScrollFrame `sf`: the old child's subtree leaves the
@@ -404,6 +460,9 @@ impl WidgetArena {
     /// `0x76a400`: set or clear the scroll membership (`0x2000`) on `h` and its whole subtree, and
     /// when `root` is given, the scroll child mark (`0x4000`) on `h` alone. `SetScrollChild`
     /// clears both on the old child and sets both on the new one (`0x786cf4`, `0x786d0a`).
+    ///
+    /// A ClassicAPI client's walk ends at a scroll child, which keeps the membership its own
+    /// ScrollFrame gave it whatever its ancestors are (`frame/ScrollChildren.cpp`).
     pub fn set_scroll_flags(&mut self, h: FrameHandle, member: bool, root: Option<bool>) {
         let Some(f) = self.frame_mut(h) else {
             return;
@@ -414,6 +473,10 @@ impl WidgetArena {
         }
         let mut stack = f.children.clone();
         while let Some(c) = stack.pop() {
+            #[cfg(feature = "pfui")]
+            if self.layer && self.frame(c).is_some_and(|cf| cf.scroll_root) {
+                continue;
+            }
             if let Some(cf) = self.frame_mut(c) {
                 cf.scroll_member = member;
                 stack.extend_from_slice(&cf.children);

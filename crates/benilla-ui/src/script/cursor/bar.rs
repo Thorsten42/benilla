@@ -163,6 +163,13 @@ fn raise_slot_changed(model: &mut Model, id: u32) {
 /// and the slot after, as `0x4e62e0` writes the slot past the setter, so the cursor's events read
 /// the slot as it was. Returns whether to repaint.
 pub(crate) fn place_action(lua: &Lua, id: u32) -> mlua::Result<bool> {
+    // The extension owns its cursor tag; the stock packet packer must never transmit it.
+    #[cfg(feature = "pfui")]
+    if lua.app_data_ref::<Model>().is_some_and(|model| {
+        crate::script::pfui_host::equipment_actions::held_set(&model).is_some()
+    }) {
+        return Ok(false);
+    }
     // A bar item's state, carried from its source slot, read before the place hops anything.
     let state = match &lua.app_data_ref::<Model>().expect("model app_data").cursor {
         Some(CursorPayload::Action(a)) => a.state,
@@ -298,8 +305,20 @@ fn plan_place(
     // casting it matches too; the item arm an item entry, a bag item's or a bar item's alike
     // (`0x4e65cf`); the macro arm a macro id (`0x4e672f`).
     let (kind, action) = (placed.kind, placed.action);
+    // The layer keeps 4.3.4's `IsSpell(slot)` gate on the spell arm: a macro bound to the spell
+    // or an item casting it is no duplicate, so the spell replaces it (ClassicAPI's
+    // `action/Place.cpp`).
+    #[cfg(feature = "pfui")]
+    let spell_slots_only = crate::script::pfui_host::xml::active(lua);
+    #[cfg(not(feature = "pfui"))]
+    let spell_slots_only = false;
     let same = match model.actions.get(&id) {
-        Some(_) if kind == ACTION_KIND_SPELL => resolved_spell(model, id) == Some(action),
+        Some(slot) if kind == ACTION_KIND_SPELL => {
+            let gated = spell_slots_only
+                && (slot.kind != ACTION_KIND_SPELL
+                    || macro_slot_id(slot.kind, slot.action).is_some());
+            !gated && resolved_spell(model, id) == Some(action)
+        }
         Some(slot) => slot.kind == kind && slot.action == action,
         None => false,
     };

@@ -246,6 +246,32 @@ fn unhosted<T: benilla_ui::mlua::FromLuaMulti>(app: &App, chunk: &str) -> T {
     crate::script_calls::eval_in_vm(app.world(), chunk)
 }
 
+/// ClassicAPI's `C_PlayerInfo.CanUseItem` judges the player the world holds, level 10, where the
+/// VM's copy says 60.
+#[cfg(feature = "pfui")]
+#[test]
+fn the_layers_usable_check_reads_our_level_as_the_call_runs() {
+    let (mut app, _rx) = client();
+    let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+    benilla_pfui::install(&script).unwrap();
+    for (entry, required_level) in [(AXE_ENTRY, 20), (KEY_ENTRY, 10)] {
+        script.set_item_template(
+            entry,
+            ItemTemplateView {
+                required_level,
+                allowable_class: -1,
+                allowable_race: -1,
+                ..Default::default()
+            },
+        );
+    }
+    let both = format!(
+        "return C_PlayerInfo.CanUseItem({AXE_ENTRY}), C_PlayerInfo.CanUseItem({KEY_ENTRY})"
+    );
+    assert_eq!(hosted::<(bool, bool)>(&mut app, &both), (false, true));
+    assert_eq!(unhosted::<(bool, bool)>(&app, &both), (true, true));
+}
+
 /// Our level as the call runs: the green range and the `ITEM_MIN_LEVEL` line's colour read the
 /// level-10 player the world holds, where the VM's copy says 60.
 #[test]

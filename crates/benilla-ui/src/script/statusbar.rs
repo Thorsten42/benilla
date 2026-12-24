@@ -59,6 +59,11 @@ fn install_bar_model(
     ) {
         return Err(mlua::Error::runtime(crate::script::object::ERR_WRONG_TYPE));
     }
+    #[cfg(feature = "pfui")]
+    let previous = match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(KindState::StatusBar(sb)) => sb.bar,
+        _ => None,
+    };
     let changed = install_into_slot(
         model,
         h,
@@ -82,6 +87,15 @@ fn install_bar_model(
             .entry(rh)
             .or_default()
             .tex_coord_modifies_rect = true;
+    }
+    // A texture that is no longer the bar lays out whole again.
+    #[cfg(feature = "pfui")]
+    if let Some(old) = previous.filter(|old| changed && Some(*old) != incoming) {
+        if let Some(data) = model.region_data.get_mut(&old) {
+            if data.fill_cut.take().is_some() {
+                model.invalidate_region(old, true);
+            }
+        }
     }
     Ok(())
 }
@@ -146,6 +160,12 @@ pub(super) fn set_bar_path_model(
 /// texture's coordinates ([`StatusBarState::take_fill`]), replacing any the texture held, so an
 /// addon's `SetTexCoord` on the bar lasts until the next range, value, orientation or texture.
 pub(super) fn update(model: &mut Model, h: crate::widget::FrameHandle) {
+    // A ClassicAPI client lays the fill out as 4.3.4 does, in place of the crop.
+    #[cfg(feature = "pfui")]
+    if model.classicapi_fill_rects {
+        super::pfui_host::bar_fill::update(model, h);
+        return;
+    }
     let Some(KindState::StatusBar(sb)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) else {
         return;
     };
@@ -168,6 +188,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let min = binding_abi::method_number(lua, &this, min, line)? as f32;
             let max = binding_abi::method_number(lua, &this, max, line)? as f32;
             // Straight to `0x783270` (`0x78f584`).
+            #[cfg(feature = "pfui")]
+            if super::pfui_host::min_max::set_range(lua, &this, min, max)? {
+                return Ok(());
+            }
             let changed = with_bar(lua, &this, |sb| sb.set_min_max(min, max))?;
             fire_value_changed(lua, &this, changed)
         })?,
@@ -316,26 +340,63 @@ pub(super) fn set_health(
     bar: crate::widget::FrameHandle,
     max: f32,
     health: f32,
-) -> [Option<f32>; 2] {
+) -> [Option<BarFire>; 3] {
+    #[cfg(feature = "pfui")]
+    let layer = model.classicapi;
     match model.arena.frame_mut(bar).map(|f| &mut f.kind_state) {
-        Some(KindState::StatusBar(sb)) => [sb.set_min_max(0.0, max), sb.set_value(health)],
-        _ => [None, None],
+        Some(KindState::StatusBar(sb)) => {
+            #[cfg(feature = "pfui")]
+            let range = sb.new_range(0.0, max).filter(|_| layer);
+            #[cfg(feature = "pfui")]
+            let range = range.map(|(min, max)| BarFire::Range(min, max));
+            #[cfg(not(feature = "pfui"))]
+            let range = None;
+            [
+                range,
+                sb.set_min_max(0.0, max).map(BarFire::Value),
+                sb.set_value(health).map(BarFire::Value),
+            ]
+        }
+        _ => [None; 3],
+    }
+}
+
+/// A script that a write of a bar or a slider runs.
+#[derive(Clone, Copy)]
+pub(super) enum BarFire {
+    /// `OnValueChanged`.
+    Value(f32),
+    /// A ClassicAPI client's `OnMinMaxChanged` with the range stored
+    /// ([`super::pfui_host::min_max`]).
+    #[cfg(feature = "pfui")]
+    Range(f32, f32),
+}
+
+/// Run `fire` on `frame`, outside any model borrow.
+pub(super) fn run_fire(lua: &Lua, frame: crate::widget::FrameHandle, fire: BarFire) {
+    match fire {
+        BarFire::Value(value) => fire_engine_value_changed(lua, frame, value),
+        #[cfg(feature = "pfui")]
+        BarFire::Range(min, max) => {
+            let args = [min, max].map(|v| Value::Number(f64::from(v)));
+            fire_script(lua, frame, "OnMinMaxChanged", args.to_vec());
+        }
     }
 }
 
 /// `OnValueChanged` (`+0x32c`, with `"%f"`, `0x783371`) for a bar the engine moved, outside any
 /// model borrow.
 pub(super) fn fire_engine_value_changed(lua: &Lua, bar: crate::widget::FrameHandle, value: f32) {
+    let args = vec![Value::Number(f64::from(value))];
+    fire_script(lua, bar, "OnValueChanged", args);
+}
+
+fn fire_script(lua: &Lua, bar: crate::widget::FrameHandle, script: &str, args: Vec<Value>) {
     let id = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         model.frame_id(bar)
     };
-    if let Err(e) = event::fire_widget_handler(
-        lua,
-        id,
-        "OnValueChanged",
-        vec![Value::Number(f64::from(value))],
-    ) {
+    if let Err(e) = event::fire_widget_handler(lua, id, script, args) {
         lua.app_data_mut::<Model>()
             .expect("model app_data")
             .record_lua_error(&e);
