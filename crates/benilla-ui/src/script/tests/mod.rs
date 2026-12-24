@@ -18,6 +18,7 @@ mod colour_bytes;
 pub(in crate::script) mod common;
 mod cooldown;
 mod create_frame_template;
+mod create_region_template;
 mod cvar_bindings;
 mod dispatch_bench;
 mod drag_pin;
