@@ -50,6 +50,7 @@ struct WowLight {
     // then two rows per light, `[pos.xyz, range]` and `[rgb, 0]`.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
 
@@ -371,8 +372,19 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // distance. Per pixel matches its per-vertex fog, since a linear factor interpolates exactly.
     if (wow_light.fog_color.w > 0.5) {
         let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        let factor = air::ramp(wow_light.fog_params.xy, eye_z);
-        tuned = mix(wow_light.fog_color.xyz, tuned, factor);
+        if (wow_light.mist.state.x > 0.5) {
+            tuned = air::seen(
+                wow_light.mist,
+                wow_light.fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+                tuned,
+            );
+        } else {
+            let factor = air::ramp(wow_light.fog_params.xy, eye_z);
+            tuned = mix(wow_light.fog_color.xyz, tuned, factor);
+        }
     }
 
     // Raw gamma out: the framebuffer holds gamma bytes and blends in gamma like the reference's;

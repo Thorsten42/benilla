@@ -48,6 +48,10 @@ pub(crate) const WHITE_MOON_BIAS: f32 = -8.1e5;
 pub(crate) const MOON02_BIAS: f32 = -8.0e5;
 /// The cloud dome, the sky pass's last draw (`0x6d4a71`): clouds blend over a setting sun.
 pub(crate) const CLOUDS_BIAS: f32 = -6.0e5;
+/// tortoise: the mist before the open sky ([`crate::mist`]), over the last of it and before the far
+/// view. Its triangle lies at the map's origin, so its key carries the origin's view-z, up to 2.4e4
+/// either way. Sort-only.
+pub(crate) const MIST_BIAS: f32 = -4.5e5;
 /// The far view's water ([`crate::far_view`]), past the far-clip wall: after the sky it blends
 /// over and before every transparent inside the wall. Sort-only.
 pub(crate) const FAR_WATER_BIAS: f32 = -3.0e5;
@@ -146,6 +150,9 @@ const _: () = {
     assert!(FAR_SIDE_BIAS - CLOUDS_BIAS > 1.0e4);
     // The far view reaches past the world's floor, so its water keeps ten times the usual gap.
     assert!(FAR_WATER_BIAS - CLOUDS_BIAS > 1.0e5 && WMO_SKYBOX_BIAS - FAR_WATER_BIAS > 1.0e5);
+    // The mist before the sky: over all of the sky and under all of the far view, whose far tiles'
+    // keys carry the origin's view-z too.
+    assert!(MIST_BIAS - CLOUDS_BIAS > 5.0e4 && FAR_WATER_BIAS - MIST_BIAS > 5.0e4);
     // Its landmarks: over every far water tile (2.4e4 + 8.5e3 of view-z between the two keys) and
     // under everything inside the wall.
     assert!(FAR_OBJECT_BIAS - FAR_WATER_BIAS > 5.0e4 && WMO_SKYBOX_BIAS - FAR_OBJECT_BIAS > 5.0e4);
