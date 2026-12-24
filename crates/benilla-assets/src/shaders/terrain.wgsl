@@ -69,6 +69,8 @@ struct TerrainVsOut {
     @location(6) primary: vec3<f32>,
     // The MCNR normal, read by the cliff projection alone.
     @location(7) world_normal: vec3<f32>,
+    // tortoise: how thick the mist's banks are before this corner (`air::banked`).
+    @location(8) bank: vec2<f32>,
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
@@ -170,6 +172,8 @@ fn vertex(in: Vertex) -> TerrainVsOut {
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
+    // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
+    out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -380,6 +384,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
                 in.world_position.xyz,
                 eye_z,
                 tuned,
+                in.bank,
             );
         } else {
             let factor = air::ramp(wow_light.fog_params.xy, eye_z);

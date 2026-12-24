@@ -438,6 +438,8 @@ impl VideoKnobs<'_> {
             "horizondistance" => view.set_horizon(v),
             // tortoise: the mist's strength, read by the next frame.
             "mistdensity" => view.set_mist(v),
+            // tortoise: the share of the mist's banks, read by the next frame.
+            "fogdrift" => view.set_drift(v),
             // tortoise: the cliff projection of the terrain shader, read by the next light pack.
             "cliffdetail" => view.cliff_detail = ev.flag(),
             // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the

@@ -11,6 +11,7 @@ pub mod air;
 pub mod baker;
 pub mod colour;
 pub mod draw;
+pub mod drift;
 pub mod gate;
 pub mod grain;
 pub mod landmark;
