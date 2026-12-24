@@ -10,6 +10,7 @@
 pub mod baker;
 pub mod colour;
 pub mod draw;
+pub mod gate;
 pub mod grain;
 pub mod landmark;
 pub mod lattice;
