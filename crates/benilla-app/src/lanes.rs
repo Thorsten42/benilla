@@ -691,6 +691,8 @@ mod item_tests;
 mod item_text_live_tests;
 #[cfg(test)]
 mod item_view_live_tests;
+#[cfg(all(test, feature = "pfui"))]
+mod layer_live_tests;
 #[cfg(test)]
 mod lock_live_tests;
 #[cfg(test)]

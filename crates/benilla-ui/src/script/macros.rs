@@ -13,9 +13,12 @@
 //! (`0x4e5a50`'s macro arm returns `[rec+0x564]`) is derived here from the pushed books
 //! ([`bind`]): inside a create or an edit, and when the app's pass asks.
 
-mod bind;
+pub(super) mod bind;
 #[cfg(test)]
 mod lua_tests;
+#[cfg(feature = "pfui")]
+#[path = "pfui_host/macros.rs"]
+pub(crate) mod pfui;
 
 pub use bind::macro_lines;
 
@@ -39,7 +42,7 @@ pub const MAX_MACRO_BODY: usize = 0x100;
 
 /// The bytes a body passes through first: `0x4f1550` copies it with `SStrCopy` size 0x400
 /// (`0x4f1556`) before it counts characters.
-const BODY_COPY_BYTES: usize = 0x3ff;
+pub(crate) const BODY_COPY_BYTES: usize = 0x3ff;
 
 /// Where the character scope's ids start, its counter's initial value (`0x807b90`, `0x4eff90`):
 /// the first id it hands out is one more. The account scope's start at 0 (`0x807b8c`).
@@ -352,6 +355,14 @@ impl super::UiScript {
                     pet_book.as_ref().unwrap_or(&model.pet_book),
                     was,
                 );
+                #[cfg(feature = "pfui")]
+                let next = super::pfui_host::macro_primary_spell::extend(
+                    model.classicapi,
+                    &record.view.body,
+                    book.as_ref().unwrap_or(&model.spellbook),
+                    pet_book.as_ref().unwrap_or(&model.pet_book),
+                    next,
+                );
                 model.macro_bindings.insert(id, next);
             }
         }
@@ -443,6 +454,14 @@ fn create_macro(
         pet_book.unwrap_or(&model.pet_book),
         MacroBinding::default(),
     );
+    #[cfg(feature = "pfui")]
+    let binding = super::pfui_host::macro_primary_spell::extend(
+        model.classicapi,
+        &cut_body(body),
+        book.unwrap_or(&model.spellbook),
+        pet_book.unwrap_or(&model.pet_book),
+        binding,
+    );
     model.macro_bindings.insert(id, binding);
     model.macros_dirty = true;
     model.macros_generation += 1;
@@ -488,6 +507,14 @@ fn edit_macro(
         let player = book.unwrap_or(&model.spellbook);
         let pet = pet_book.unwrap_or(&model.pet_book);
         let binding = bind::derive(aliases, &view.body, player, pet, was);
+        #[cfg(feature = "pfui")]
+        let binding = super::pfui_host::macro_primary_spell::extend(
+            model.classicapi,
+            &view.body,
+            player,
+            pet,
+            binding,
+        );
         model.macro_bindings.insert(id, binding);
         model.macros_dirty = true;
         model.macros_generation += 1;

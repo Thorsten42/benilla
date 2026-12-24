@@ -264,6 +264,10 @@ impl ScriptCallHost<'_, '_> {
         if dispatch.charmed() {
             return;
         }
+        #[cfg(feature = "nampower")]
+        if dispatch.right_click_dropped() {
+            return;
+        }
         let owed = dispatch.select();
         if let Some(owed) = owed {
             self.settle_selection(script, at, owed);
@@ -379,10 +383,27 @@ impl ScriptCallHost<'_, '_> {
         entity: bevy::prelude::Entity,
         click: PlateClick,
     ) {
+        #[cfg(feature = "nampower")]
+        if self
+            .appliers
+            .click()
+            .dispatch()
+            .is_some_and(|dispatch| dispatch.right_click_dropped_on(entity, click.guid))
+        {
+            return;
+        }
+        // A GameObject or a corpse (a ClassicAPI client's `InteractUnit`) is used, never selected,
+        // and so is a unit whose click keeps the target.
+        let game_object = self
+            .appliers
+            .click()
+            .plate()
+            .is_some_and(|plate| plate.is_game_object(entity) || plate.is_corpse(entity));
         let owed = self
             .appliers
             .click()
             .plate()
+            .filter(|_| !game_object && !click.keeps_target)
             .and_then(|mut plate| plate.select(entity, click.guid));
         if let Some(owed) = owed {
             self.settle_selection(script, at, owed);
@@ -476,6 +497,7 @@ pub(crate) fn click_plate(
             action,
             scripted,
             may_cast: true,
+            keeps_target: false,
         });
     });
 }

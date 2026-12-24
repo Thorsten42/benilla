@@ -11,13 +11,14 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
 
 use crate::materials::{WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF};
+use crate::texture_size::tga_size;
 use crate::SpatialCache;
-use benilla_formats::{
-    blp_to_rgba, tga_texture_size, tga_to_rgba, Chain, ModelBlend, TGA_GATE_PREFIX,
-};
+use benilla_formats::{blp_to_rgba, tga_to_rgba, Chain, ModelBlend, TGA_GATE_PREFIX};
 pub use benilla_formats::{LooseFile, LooseIndex, LooseIndexCell, LooseOpen};
 
 /// BLP and RGBA to `Image` helpers, re-exported.
+#[cfg(feature = "classicapi")]
+mod cooldown_edge;
 mod images;
 pub use images::*;
 
@@ -132,7 +133,7 @@ enum OnRefusal {
     /// (`0x44a169`) and decodes later, in the callback `0x44a260`; a refused decode fills opaque
     /// white at the header's size (`0x44a2eb` into `0x448920`) and logs the reference's line
     /// (`0x835538`), with no next candidate. A header that makes no texture (`0x448450`, see
-    /// [`tga_texture_size`]) fails the candidate as a missing file does, whether the pixels would
+    /// [`tga_size`]) fails the candidate as a missing file does, whether the pixels would
     /// decode or not. The BLP loader `0x44a310` returns the texture once the file opens
     /// (`0x44a399`), and a parse, a decode or a size (`0x448450`, see [`benilla_formats::makes_device_texture`]) its
     /// callback refuses (`0x44a560`) leaves the solid green texture (`0x44a50e`), with no next
@@ -158,6 +159,14 @@ fn decode_sprite_as(
             Some(file) => file.read(),
             None => chain.read_file(candidate).ok(),
         };
+        // ClassicAPI serves its built-in textures to every texture load, for a path no file
+        // answers ([`LooseFiles::classicapi_builtin`]); a name written with `/` finds none.
+        #[cfg(feature = "classicapi")]
+        let bytes = bytes.or_else(|| {
+            (open != LooseOpen::Archives)
+                .then(|| loose.classicapi_builtin(candidate))
+                .flatten()
+        });
         match bytes.map(|b| decode_candidate(candidate, &b, on_refusal)) {
             Some(Candidate::Pixels(width, height, rgba)) => return Some((width, height, rgba)),
             Some(Candidate::Next) | None => {}
@@ -235,6 +244,10 @@ impl SpriteProbe {
         let hits: Vec<Option<LooseFile>> = candidates.iter().map(|c| loose.find(c, open)).collect();
         candidates.iter().zip(hits).any(|(candidate, hit)| {
             let opens = hit.is_some() || chain.lock_recover().contains(candidate);
+            // ClassicAPI serves its built-in textures to every texture load, `SetTexture`'s
+            // included, for a path no file answers.
+            #[cfg(feature = "classicapi")]
+            let opens = opens || loose.classicapi_builtin_found(candidate);
             if !opens || !is_tga_name(candidate) {
                 return opens;
             }
@@ -274,10 +287,10 @@ fn source_key(file: &LooseFile) -> String {
 }
 
 /// Whether `TextureCreate` (`0x449d90`) makes a texture of a candidate's bytes: a TGA the loader
-/// `0x44a140` reads needs a header that `0x448450` makes a device texture at ([`tga_texture_size`]),
+/// `0x44a140` reads needs a header that `0x448450` makes a device texture at ([`tga_size`]),
 /// decoded or not, whatever the bytes are. A `.blp` candidate makes one once it opens.
 fn makes_texture(candidate: &str, bytes: &[u8]) -> bool {
-    !is_tga_name(candidate) || tga_texture_size(bytes).is_some()
+    !is_tga_name(candidate) || tga_size(bytes).is_some()
 }
 
 /// Whether `candidate` is read by the TGA loader: `TextureCreate` picks the loader by the
@@ -320,7 +333,7 @@ fn turtle_makes_device_texture(width: u32, height: u32) -> bool {
 fn decode_candidate(candidate: &str, bytes: &[u8], on_refusal: OnRefusal) -> Candidate {
     let texture = on_refusal == OnRefusal::WhiteDefault;
     let size = if texture && is_tga_name(candidate) {
-        match tga_texture_size(bytes) {
+        match tga_size(bytes) {
             Some(size) => Some(size),
             None => return Candidate::Next,
         }
@@ -331,9 +344,12 @@ fn decode_candidate(candidate: &str, bytes: &[u8], on_refusal: OnRefusal) -> Can
         // The BLP callback `0x44a560` asks `0x448450` for a texture of the decoded size; a size it
         // or `GxTexCreate` refuses (`0x448665`, `0x58ab40`) returns 0 and `0x44a500` leaves the
         // solid green (`0x44a50e`), with no next candidate.
-        let refused =
-            texture && !is_tga_name(candidate) && !turtle_makes_device_texture(width, height);
-        if !refused {
+        let makes = if cfg!(feature = "classicapi") {
+            crate::texture_size::device_holds(width, height)
+        } else {
+            turtle_makes_device_texture(width, height)
+        };
+        if !texture || is_tga_name(candidate) || makes {
             return Candidate::Pixels(width, height, rgba);
         }
     }
@@ -463,6 +479,42 @@ impl LooseFiles {
         }
     }
 
+    /// ClassicAPI's built-in texture at game path `path`, for a path neither the loose files nor
+    /// the archives answer: its DLL embeds a few dozen textures newer clients have and serves each
+    /// at its game path when no file has it (`texture/Builtin.cpp`). Here they sit in the ClassicAPI
+    /// addon's `Textures` folder under the same path (`Textures\Interface\Buttons\…`), where the
+    /// addon's install puts them; an `Interface\AddOns\` path is never redirected. One of them is
+    /// no file ([`cooldown_edge`]).
+    #[cfg(feature = "classicapi")]
+    pub fn classicapi_builtin(&self, path: &str) -> Option<Vec<u8>> {
+        let norm = normalize_path(path);
+        if norm.starts_with(ADDONS_PREFIX) || path.contains('/') {
+            return None;
+        }
+        let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
+        self.addons
+            .as_deref()
+            .and_then(|root| loose_addon_file(root, &candidate))
+            .and_then(|file| std::fs::read(file).ok())
+            .or_else(|| (norm == cooldown_edge::PATH).then(cooldown_edge::file))
+    }
+
+    /// Whether ClassicAPI's built-in texture at `path` is there ([`Self::classicapi_builtin`]),
+    /// without reading it.
+    #[cfg(feature = "classicapi")]
+    pub fn classicapi_builtin_found(&self, path: &str) -> bool {
+        let norm = normalize_path(path);
+        if norm.starts_with(ADDONS_PREFIX) || path.contains('/') {
+            return false;
+        }
+        let candidate = format!("{ADDONS_PREFIX}!!!classicapi\\textures\\{norm}");
+        self.addons
+            .as_deref()
+            .and_then(|root| loose_addon_file(root, &candidate))
+            .is_some_and(|file| file.is_file())
+            || norm == cooldown_edge::PATH
+    }
+
     /// The loose file that answers an open of `path` with `open`, or `None` for the archives:
     /// the font open's bare name first ([`LooseOpen::BareNameFirst`]), then the whole name, an
     /// `Interface\AddOns\` one in the AddOns folder, which the install's index leaves out. A name
@@ -502,7 +554,12 @@ pub fn read_loose_or_chain(
 ) -> Option<Vec<u8>> {
     match loose.find(path, open) {
         Some(file) => file.read(),
-        None => chain.lock_recover().read(path).ok(),
+        None => {
+            let read = chain.lock_recover().read(path).ok();
+            #[cfg(feature = "classicapi")]
+            let read = read.or_else(|| loose.classicapi_builtin(path));
+            read
+        }
     }
 }
 
@@ -1134,6 +1191,107 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// ClassicAPI's built-in textures (`texture/Builtin.cpp`): a game path is read from the
+    /// ClassicAPI addon's `Textures` folder, its components matched without case; an addon path is
+    /// never redirected, a `/` spelling finds nothing, and with no AddOns folder there is none.
+    #[cfg(feature = "classicapi")]
+    #[test]
+    fn a_classicapi_builtin_texture_is_read_from_its_addons_textures_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "benilla-classicapi-builtin-test-{}",
+            std::process::id()
+        ));
+        let addons = root.join("AddOns");
+        let buttons = addons
+            .join("!!!ClassicAPI")
+            .join("Textures")
+            .join("Interface")
+            .join("Buttons");
+        std::fs::create_dir_all(&buttons).unwrap();
+        std::fs::write(buttons.join("MinimalScrollbarProportional.blp"), b"BLP2").unwrap();
+        let folder = LooseFiles {
+            addons: Some(addons.clone()),
+            install: None,
+        };
+        assert_eq!(
+            folder
+                .classicapi_builtin("INTERFACE\\Buttons\\minimalscrollbarproportional.blp")
+                .as_deref(),
+            Some(&b"BLP2"[..])
+        );
+        assert!(folder
+            .classicapi_builtin("Interface/Buttons/MinimalScrollbarProportional.blp")
+            .is_none());
+        assert!(folder
+            .classicapi_builtin(
+                "Interface\\AddOns\\Textures\\Interface\\Buttons\\MinimalScrollbarProportional.blp"
+            )
+            .is_none());
+        assert!(LooseFiles::default()
+            .classicapi_builtin("Interface\\Buttons\\MinimalScrollbarProportional.blp")
+            .is_none());
+        // `SetTexture`'s probe finds it too, by either spelling of the name's case.
+        assert!(
+            folder.classicapi_builtin_found("Interface\\Buttons\\MinimalScrollbarProportional.blp")
+        );
+        assert!(
+            folder.classicapi_builtin_found("INTERFACE\\BUTTONS\\minimalscrollbarproportional.BLP")
+        );
+        assert!(!folder.classicapi_builtin_found("Interface\\Buttons\\Missing.blp"));
+        assert!(
+            !folder.classicapi_builtin_found("Interface/Buttons/MinimalScrollbarProportional.blp")
+        );
+        // The cooldown's edge is there with no file, and a file of its name wins.
+        let edge = "Interface\\Cooldown\\edge.blp";
+        for loose in [&folder, &LooseFiles::default()] {
+            assert!(loose.classicapi_builtin_found(edge));
+            assert!(loose
+                .classicapi_builtin(edge)
+                .is_some_and(|b| b.len() > 1024));
+        }
+        let cooldown = buttons.with_file_name("Cooldown");
+        std::fs::create_dir_all(&cooldown).unwrap();
+        std::fs::write(cooldown.join("Edge.blp"), b"BLP2").unwrap();
+        assert_eq!(
+            folder.classicapi_builtin(edge).as_deref(),
+            Some(&b"BLP2"[..])
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A texture load draws ClassicAPI's built-in texture for a game path no file answers, by
+    /// either extension asked; a `/` spelling and a plain addon path draw nothing.
+    #[cfg(feature = "classicapi")]
+    #[test]
+    fn a_texture_load_draws_a_classicapi_builtin_texture() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = Mutex::new(Chain::open(&data).expect("open the chain"));
+        let addons = Tree::new("builtin-draw");
+        let dir = addons
+            .0
+            .join("!!!ClassicAPI")
+            .join("Textures")
+            .join("Interface")
+            .join("DamageMeter");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("NoSuchClientArt.blp"), tiny_blp(16, 8, 9)).unwrap();
+        let loose = LooseFiles {
+            addons: Some(addons.0.clone()),
+            install: None,
+        };
+        let load = |path: &str| decode_texture(&chain, &loose, path, LooseOpen::Index);
+        for path in [
+            "Interface\\DamageMeter\\NoSuchClientArt",
+            "INTERFACE\\damagemeter\\nosuchclientart.tga",
+        ] {
+            let (w, h, rgba) = load(path).unwrap_or_else(|| panic!("{path} draws"));
+            assert_eq!((w, h, rgba[0]), (16, 8, 9), "{path}");
+            assert!(sprite_found(&chain, &loose, path), "{path}");
+        }
+        assert!(load("Interface/DamageMeter/NoSuchClientArt").is_none());
+        assert!(load("Interface\\DamageMeter\\Missing").is_none());
+    }
+
     /// Against the real chain: a client file comes from the archive, an addon's own file from
     /// disk, and a loose copy of a path the archive also holds shadows it, as `0x647e60` asks the
     /// install tree (`0x647f89`) before the chain (`0x648116`), even when it will not read.
@@ -1475,15 +1633,21 @@ mod tests {
             tga_to_rgba(&wide).is_ok(),
             "it decodes, and still fails the gate"
         );
+        for bytes in [refused_tga(0, 8, &[]), vec![2, 0, 2]] {
+            assert_eq!(white(tga, &bytes), Candidate::Next);
+        }
         for bytes in [
             refused_tga(24, 8, &[0; 24]),
             refused_tga(2048, 8, &[0; 24]),
             refused_tga(4, 8, &[0; 128]),
-            refused_tga(0, 8, &[]),
             wide,
-            vec![2, 0, 2],
         ] {
-            assert_eq!(white(tga, &bytes), Candidate::Next);
+            let made = white(tga, &bytes) != Candidate::Next;
+            assert_eq!(
+                made,
+                cfg!(feature = "classicapi"),
+                "the layer takes them all"
+            );
         }
         // A load that is no `TextureCreate`'s leaves them all to the next candidate.
         for bytes in [&bytes, &refused_tga(24, 8, &[0; 24])] {
@@ -1538,7 +1702,7 @@ mod tests {
         let dir = addons.0.join("Foo");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Icon.tga"), refused_tga(16, 8, &[0; 512])).unwrap();
-        std::fs::write(dir.join("Odd.tga"), refused_tga(6, 8, &[0; 192])).unwrap();
+        std::fs::write(dir.join("Odd.tga"), refused_tga(0, 8, &[0; 192])).unwrap();
         let loose = LooseFiles {
             addons: Some(addons.0.clone()),
             install: None,
@@ -1552,15 +1716,17 @@ mod tests {
         // A load that is not `TextureCreate`'s still gets no pixels.
         assert!(decode_sprite(&chain, &loose, icon, LooseOpen::Index).is_none());
         // Not a size `0x448450` makes (`0x4484ae`-`0x4484d0`): `TextureCreate` fails the candidate
-        // whether its pixels decode or not, and `SetTexture` answers nil.
+        // whether its pixels decode or not, and `SetTexture` answers nil. ClassicAPI's layer takes
+        // all but the one without a width.
+        let layer = cfg!(feature = "classicapi");
         std::fs::write(dir.join("Wide.tga"), decodable_tga(24, 8)).unwrap();
         std::fs::write(dir.join("Small.tga"), decodable_tga(4, 8)).unwrap();
         std::fs::write(dir.join("Zero.tga"), refused_tga(0, 8, &[])).unwrap();
         std::fs::write(dir.join("Fine.tga"), decodable_tga(8, 16)).unwrap();
         for (name, found, size) in [
-            ("Odd", false, None),
-            ("Wide", false, None),
-            ("Small", false, None),
+            ("Odd", layer, layer.then_some((6, 8))),
+            ("Wide", layer, layer.then_some((24, 8))),
+            ("Small", layer, layer.then_some((4, 8))),
             ("Zero", false, None),
             ("Fine", true, Some((8, 16))),
         ] {
@@ -1630,7 +1796,12 @@ mod tests {
             (8, 24),
             (1536, 1024),
         ] {
-            assert_eq!(load(w, h), green(), "{w}x{h} is the solid green");
+            let drawn = load(w, h) != green();
+            assert_eq!(
+                drawn,
+                cfg!(feature = "classicapi"),
+                "{w}x{h}: the layer takes it"
+            );
         }
         // A load that is not `TextureCreate`'s makes no `0x448450` request.
         assert!(matches!(
@@ -1852,7 +2023,7 @@ mod tests {
 
         // Another resolved file under the same name is its own question: the chain's copy, once a
         // loose one shadows it, or the other way round.
-        assert!(!probe.gate("chain", tga, || read(Some(&refused_tga(3, 8, &[])))));
+        assert!(!probe.gate("chain", tga, || read(Some(&refused_tga(0, 8, &[])))));
         assert!(!probe.gate("chain", tga, || read(Some(&good))));
         assert_eq!(reads.get(), 2);
 
@@ -1871,7 +2042,7 @@ mod tests {
         let dir = addons.0.join("Foo");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Icon.tga"), refused_tga(16, 8, &[0; 512])).unwrap();
-        std::fs::write(dir.join("Odd.tga"), refused_tga(6, 8, &[0; 192])).unwrap();
+        std::fs::write(dir.join("Odd.tga"), refused_tga(0, 8, &[0; 192])).unwrap();
         let loose = LooseFiles {
             addons: Some(addons.0.clone()),
             install: None,

@@ -12,6 +12,7 @@ use crate::ui_text::UiFontAtlas;
 use benilla_assets::WorldAssets;
 
 mod colorselect;
+mod shaped;
 mod text;
 mod thin_edge;
 
@@ -100,6 +101,11 @@ fn content_kind(c: &QuadContent) -> &'static str {
         QuadContent::ColorValue { .. } => "colorvalue",
         QuadContent::Movie { .. } => "movie",
         QuadContent::Text { .. } => "text",
+        #[cfg(feature = "pfui")]
+        QuadContent::ModelScene { .. } => "modelscene",
+        #[cfg(not(feature = "pfui"))]
+        #[allow(unreachable_patterns)]
+        _ => "other",
     }
 }
 
@@ -168,6 +174,18 @@ fn uv_clamp_window(uv: &UvRect, size: (u32, u32)) -> Option<[f32; 4]> {
         any = true;
     }
     any.then_some(out)
+}
+
+/// The least upright cell that holds the coordinates of all of a texture's pieces.
+fn uv_bounds(pieces: &[benilla_ui::script::ShapePiece]) -> UvRect {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for uv in pieces.iter().flat_map(|piece| piece.uv) {
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(uv[axis]);
+            hi[axis] = hi[axis].max(uv[axis]);
+        }
+    }
+    UvRect::from_corners([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]])
 }
 
 /// Log why the extract gate did not skip: the input that differed, or the first entry that moved.
@@ -310,6 +328,9 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
         | QuadContent::Movie { .. }
         | QuadContent::ColorWheel
         | QuadContent::ColorValue { .. } => true,
+        // One idempotent scene request.
+        #[cfg(feature = "pfui")]
+        QuadContent::ModelScene { .. } => true,
         // Region text only: a message line's link spans replace the whole set, and a line losing
         // its link would leave a stale rect while the tripwire's scratch stays empty.
         QuadContent::Text { .. } => matches!(eq.target, benilla_ui::order::ZTarget::Region(_)),
@@ -480,11 +501,19 @@ pub(super) fn tick_script(
             // behind a dead UI.
             booths.panes.0.clear();
             booths.character.reset(0);
+            #[cfg(feature = "pfui")]
+            if let Some(scenes) = booths.scenes.as_mut() {
+                scenes.reset(0);
+            }
             return;
         };
         let Ok(window) = window.single() else {
             booths.panes.0.clear();
             booths.character.reset(0);
+            #[cfg(feature = "pfui")]
+            if let Some(scenes) = booths.scenes.as_mut() {
+                scenes.reset(0);
+            }
             return;
         };
         // The interface's screen: the window's, or 4:3 and stretched across it
@@ -634,6 +663,7 @@ pub(super) fn tick_script(
                                 alpha_gradient: None,
                                 non_space_wrap: false,
                                 max_lines: 0,
+                                layout_scale: r.scale,
                             },
                         );
                         (r.frame, r.index, n, r.key)
@@ -1064,6 +1094,10 @@ pub(super) fn paint_script(
         // clearing them would put the character panes' cameras to sleep.
         booths.panes.0.clear();
         booths.character.reset(script.session());
+        #[cfg(feature = "pfui")]
+        if let Some(scenes) = booths.scenes.as_mut() {
+            scenes.reset(script.session());
+        }
         let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
         for eq in extracted {
             convert_entry(
@@ -1185,8 +1219,61 @@ pub(super) fn paint_script(
 
 /// One extracted entry to its screen quads, plus the side channels some arms write: link spans,
 /// the minimap slot, booth pane aspects and tile requests. The full pass and the splice both call
-/// this; keep [`splice_simple`] in step with each arm's side effects.
+/// this; keep [`splice_simple`] in step with each arm's side effects. An entry under a ClassicAPI
+/// frame's alpha gradient has its quads faded ([`crate::pfui::alpha_fade`]).
 fn convert_entry(
+    eq: benilla_ui::script::ExtractedQuad,
+    s: f32,
+    w: f32,
+    h: f32,
+    dpi: f32,
+    assets: &mut Option<ResMut<WorldAssets>>,
+    images: &mut Assets<Image>,
+    font_atlas: &mut Option<ResMut<UiFontAtlas>>,
+    booths: &mut crate::portrait::BoothBridge,
+    text_ui: Option<&benilla_ui::script::EditBoxTextUi>,
+    caret_pinned: bool,
+    out: &mut Vec<UiQuad>,
+    link_spans: &mut Vec<(
+        benilla_ui::widget::FrameHandle,
+        benilla_ui::layout::Rect,
+        String,
+        String,
+    )>,
+    minimap_slot: &mut Option<crate::minimap::MinimapSlot>,
+    movies: &super::movie::MovieScreen,
+) {
+    #[cfg(feature = "pfui")]
+    let (fade, first) = (eq.fade, out.len());
+    convert_plain(
+        eq,
+        s,
+        w,
+        h,
+        dpi,
+        assets,
+        images,
+        font_atlas,
+        booths,
+        text_ui,
+        caret_pinned,
+        out,
+        link_spans,
+        minimap_slot,
+        movies,
+    );
+    #[cfg(feature = "pfui")]
+    if let Some(fade) = fade {
+        crate::pfui::alpha_fade::apply(
+            out,
+            first,
+            crate::pfui::alpha_fade::ScreenFade::new(fade, s, h),
+        );
+    }
+}
+
+/// [`convert_entry`] before the fade.
+fn convert_plain(
     eq: benilla_ui::script::ExtractedQuad,
     s: f32,
     // The window in logical px: `h` flips y, `w` gives model tiles the screen diagonal.
@@ -1392,9 +1479,20 @@ fn convert_entry(
             wrap,
             circular,
             portrait_unit,
-            rotation,
+            shape,
+            masks,
             desaturated,
         } => {
+            let seat = shaped::Seat { s, h, dpi };
+            #[cfg(feature = "pfui")]
+            let masks = shaped::masks(masks, seat, |path, wrap| {
+                sprite_for_wrap(&mut **assets.as_mut()?, path, wrap, images)
+            });
+            // A mask's file stands in for the circle too.
+            #[cfg(feature = "pfui")]
+            let circular = circular && !masks.as_ref().is_some_and(|m| m.file);
+            #[cfg(not(feature = "pfui"))]
+            let _ = masks;
             // A live unit portrait (`SetPortraitTexture(region, unit)`): the model bake, a 2D
             // stand-in for a unit the client does not hold, or no image, which draws nothing.
             if let Some(token) = &portrait_unit {
@@ -1420,7 +1518,7 @@ fn convert_entry(
                 let Some(handle) = handle else {
                     return;
                 };
-                out.push(UiQuad {
+                let quad = UiQuad {
                     rect,
                     z_key: eq.z,
                     texture: Some(handle),
@@ -1437,8 +1535,11 @@ fn convert_entry(
                     circular,
                     premultiplied,
                     clip,
+                    #[cfg(feature = "pfui")]
+                    masks,
                     ..default()
-                });
+                };
+                shaped::push(out, quad, shape, seat, |_| None);
                 return;
             }
             // An unset texture region (no file, no colour, as a cleared icon) draws nothing.
@@ -1498,11 +1599,13 @@ fn convert_entry(
                 _ => None,
             };
             // A crop's magnified edge would filter in the neighbouring atlas cell.
-            let uv_clamp = handle
+            let size = handle
                 .as_ref()
                 .and_then(|h| images.get(h))
-                .map(|img| img.texture_descriptor.size)
-                .and_then(|sz| uv_clamp_window(&uv, (sz.width, sz.height)));
+                .map(|img| img.texture_descriptor.size);
+            let window =
+                |uv: &UvRect| size.and_then(|sz| uv_clamp_window(uv, (sz.width, sz.height)));
+            let uv_clamp = window(&uv);
             // A pathless Texture region is a solid color; a textured one tints by it.
             let mut color = color.unwrap_or([1.0, 1.0, 1.0, 1.0]);
             color[3] *= eq.alpha;
@@ -1513,7 +1616,7 @@ fn convert_entry(
             // folds the frame alpha into every vertex's byte.
             let corner_colors =
                 gradient.map(|corners| corners.map(|v| std::array::from_fn(|i| v[i] * color[i])));
-            out.push(UiQuad {
+            let quad = UiQuad {
                 rect,
                 z_key: eq.z,
                 texture: handle,
@@ -1523,11 +1626,12 @@ fn convert_entry(
                 corner_colors,
                 blend,
                 clip,
-                // `SetRotation` is counter-clockwise-positive, `UiQuad::rotation` clockwise.
-                rotation: -rotation,
                 desaturated,
+                #[cfg(feature = "pfui")]
+                masks,
                 ..default()
-            });
+            };
+            shaped::push(out, quad, shape, seat, window);
         }
         // The colour picker's hue disc, a generated image drawn at full value ([`colorselect`]).
         QuadContent::ColorWheel => {
@@ -1581,11 +1685,15 @@ fn convert_entry(
             non_space_wrap,
             max_lines,
             link_owner,
+            rotation,
         } => {
             // No atlas (no client data, or an unreadable font) draws no text.
             let (Some(atlas), Some(text)) = (font_atlas.as_deref_mut(), text) else {
                 return;
             };
+            let first = out.len();
+            #[cfg(feature = "pfui")]
+            crate::ui_text::inline_texture::prepare(atlas, &text, assets, images);
             text::emit(
                 atlas,
                 &text,
@@ -1622,7 +1730,81 @@ fn convert_entry(
                 out,
                 link_spans,
             );
+            if let Some(turn) = rotation {
+                turn_glyphs(&mut out[first..], turn, clip);
+            }
         }
+        // A ClassicAPI `ModelScene` draws its actors in a booth of its own
+        // (`crate::portrait::scenes`), which composites at this frame's rank.
+        #[cfg(feature = "pfui")]
+        QuadContent::ModelScene { handle } => {
+            let dpi = booths.tiles.dpi.max(0.01);
+            if let (true, Some(scenes)) = (
+                rect.width() > 0.0 && rect.height() > 0.0,
+                booths.scenes.as_mut(),
+            ) {
+                scenes.insert(
+                    handle,
+                    crate::portrait::SceneRequest {
+                        rect,
+                        z_key: eq.z,
+                        clip,
+                        size_px: UVec2::new(
+                            (rect.width() * dpi).round().max(1.0) as u32,
+                            (rect.height() * dpi).round().max(1.0) as u32,
+                        ),
+                        // The insets are in the frame's own units.
+                        ui_px: eq.scale * s,
+                    },
+                );
+            }
+        }
+        // Cargo may unify the UI extension into a client that did not enable its plugin.
+        #[cfg(not(feature = "pfui"))]
+        #[allow(unreachable_patterns)]
+        _ => {}
+    }
+}
+
+/// A font string's glyph quads turned about a point of their box: `[radians counter-clockwise,
+/// fraction across, fraction up]` (the pfUI layer's `FontString:SetRotation`), each quad drawn by
+/// its corners and cut by `clip`, the string's scroll frame's, its link spans upright
+/// (`pfui_host::shape`).
+fn turn_glyphs(quads: &mut [UiQuad], [angle, across, up]: [f32; 3], clip: Option<Rect>) {
+    let corners = |q: &UiQuad| {
+        q.corners.unwrap_or([
+            q.rect.min,
+            Vec2::new(q.rect.max.x, q.rect.min.y),
+            q.rect.max,
+            Vec2::new(q.rect.min.x, q.rect.max.y),
+        ])
+    };
+    let Some(bounds) = quads
+        .iter()
+        .flat_map(corners)
+        .map(|p| Rect::from_corners(p, p))
+        .reduce(|a, b| a.union(b))
+    else {
+        return;
+    };
+    // Up the box is toward smaller y on the y-down screen.
+    let pivot = Vec2::new(
+        bounds.min.x + across * bounds.width(),
+        bounds.max.y - up * bounds.height(),
+    );
+    let (sin, cos) = angle.sin_cos();
+    for q in quads {
+        let turned = corners(q).map(|p| {
+            let d = p - pivot;
+            pivot + Vec2::new(d.x * cos + d.y * sin, -d.x * sin + d.y * cos)
+        });
+        q.rect = turned
+            .iter()
+            .fold(Rect::from_corners(turned[0], turned[0]), |r, &p| {
+                r.union_point(p)
+            });
+        q.corners = Some(turned);
+        q.clip = clip;
     }
 }
 
@@ -1713,6 +1895,24 @@ mod uv_clamp_tests {
         assert!(
             w[1] > w[3],
             "v spans the whole texture, so it reads as OFF: {w:?}"
+        );
+    }
+
+    /// Pieces that meet inside the texture share one window, so a filter reads across their seam.
+    #[test]
+    fn a_shapes_pieces_share_one_window() {
+        let piece = |[u0, u1, v0, v1]: [f32; 4]| benilla_ui::script::ShapePiece {
+            corners: [[0.0; 2]; 4],
+            uv: UvRect::from_tex_coords([u0, u1, v0, v1]).corners,
+            colors: None,
+        };
+        let halves = [piece([0.0, 0.5, 0.0, 1.0]), piece([0.5, 1.0, 0.0, 1.0])];
+        assert!(uv_clamp_window(&super::uv_bounds(&halves), (64, 64)).is_none());
+        let cell = [piece([0.25, 0.5, 0.0, 0.5]), piece([0.5, 0.75, 0.0, 0.5])];
+        let half = 0.5 / 64.0;
+        assert_eq!(
+            uv_clamp_window(&super::uv_bounds(&cell), (64, 64)),
+            Some([0.25 + half, half, 0.75 - half, 0.5 - half])
         );
     }
 
@@ -1851,6 +2051,67 @@ mod clip_plumb_tests {
                 && (clip.max - want.max).abs().max_element() < 1e-3,
             "dial 0.5 moves nothing outside UIParent: {clip:?}"
         );
+    }
+
+    /// A ClassicAPI cooldown in the scroll child: its sweep and a turned texture come out by their
+    /// corners, each with the scroll frame's clip for the pass to cut them by.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_turned_quad_carries_its_clip_too() {
+        let mut app = app_with_scrolled_marker();
+        // Without the client's fonts no text draws.
+        let atlas = crate::ui_text::UiFontAtlas::for_test(1.0);
+        let text = atlas.is_some();
+        if let Some(atlas) = atlas {
+            app.insert_resource(atlas);
+        }
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            benilla_pfui::install(script).unwrap();
+            script
+                .run(
+                    r#"
+                local cd = CreateFrame("Cooldown", nil, Child)
+                cd:SetPoint("TOPLEFT", 0, -150); cd:SetWidth(100); cd:SetHeight(100)
+                cd:SetSwipeTexture("", 0, 0, 1, 1)
+                cd:SetDrawBling(false)
+                cd:SetCooldownDuration(1000)
+                cd:SetCooldown(1, 3)
+                local turned = Child:CreateTexture(nil, "OVERLAY")
+                turned:SetTexture(0, 1, 0)
+                turned:SetPoint("TOPLEFT", 150, -150); turned:SetWidth(100); turned:SetHeight(100)
+                turned:SetRotation(0.5)
+                local words = Child:CreateFontString(nil, "OVERLAY")
+                words:SetFont("Fonts\\ARIALN.TTF", 24)
+                words:SetTextColor(1, 1, 0)
+                words:SetPoint("TOPLEFT", 20, -180)
+                words:SetText("turned")
+                words:SetRotation(0.5)
+            "#,
+                )
+                .unwrap();
+        }
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .tick(2.0);
+        app.update();
+        let quads = &app.world().resource::<UiQuads>().quads;
+        for (name, color) in [
+            ("sweep", [0.0, 0.0, 1.0]),
+            ("turned", [0.0, 1.0, 0.0]),
+            ("text", [1.0, 1.0, 0.0]),
+        ] {
+            if name == "text" && !text {
+                continue;
+            }
+            let of_color: Vec<&UiQuad> = quads.iter().filter(|q| q.color[..3] == color).collect();
+            assert!(!of_color.is_empty(), "{name}: not drawn");
+            for q in of_color {
+                assert!(q.corners.is_some(), "{name}: by its corners");
+                let clip = q.clip.expect("clipped");
+                assert!((clip.max.y - 300.0).abs() < 1e-3, "{name}: {clip:?}");
+            }
+        }
     }
 
     #[test]

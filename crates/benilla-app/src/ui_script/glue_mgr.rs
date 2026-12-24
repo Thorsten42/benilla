@@ -1167,6 +1167,12 @@ impl GlueMgr {
             name: crate::glue_session::roster::CVAR_LAST_CHARACTER,
             value: index.to_string(),
         });
+        // ClassicAPI's `lastCharacterGuid` beside it (`charlist/Order.cpp`).
+        #[cfg(feature = "pfui")]
+        self.outbox.push(Outgoing::Cvar {
+            name: crate::pfui::character_order::LAST_GUID_CVAR,
+            value: format!("0x{guid:016X}"),
+        });
         self.last_character = Some(index);
         let queued = self.park_out.iter_mut().find_map(|r| match r {
             ParkRequest::Char(CharRequest::Enter(g)) => Some(g),
@@ -2141,6 +2147,14 @@ pub(crate) fn drive_glue_mgr(
                         GlueRequest::LaunchUrl(url) => {
                             asks.launch.write(super::server_alert::LaunchUrl(url));
                         }
+                        #[cfg(feature = "pfui")]
+                        GlueRequest::SaveCharacterOrder(order) => {
+                            crate::pfui::character_order::save(&server_name(s), &order);
+                        }
+                        // Cargo may unify the UI extension into a client that did not enable its plugin.
+                        #[cfg(not(feature = "pfui"))]
+                        #[allow(unreachable_patterns)]
+                        _ => {}
                     }
                 }
                 mgr.realm_cells = s.glue_realm_cells();
@@ -2545,6 +2559,26 @@ fn flush_one(
             script.apply_glue_rename(guid, &name);
         }
         Outgoing::Roster => {
+            // ClassicAPI's saved order sorts the list before the roster copies it, and points
+            // `lastCharacterIndex` at the last character's sorted place (`charlist/Order.cpp`).
+            #[cfg(feature = "pfui")]
+            {
+                let realm = server_name(script);
+                let mut mgr = shared.get_mut();
+                crate::pfui::character_order::sort_roster(&mut mgr.roster, &realm, |c| c.guid);
+                let last = script
+                    .cvar(crate::pfui::character_order::LAST_GUID_CVAR)
+                    .unwrap_or_default();
+                if let Some(index) = crate::pfui::character_order::last_index(
+                    &last,
+                    mgr.roster.iter().map(|c| c.guid),
+                ) {
+                    let key = crate::glue_session::roster::CVAR_LAST_CHARACTER;
+                    if script.cvar_int(key) != Some(index as i32) {
+                        script.set_cvar_engine(key, &index.to_string());
+                    }
+                }
+            }
             let records = shared
                 .get()
                 .roster

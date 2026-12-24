@@ -19,7 +19,9 @@ use bevy::prelude::*;
 
 use crate::client_state::{ClientState, InWorldGated};
 
-use super::camera::{CameraControl, FlyCam, CAM_PITCH_LIMIT};
+#[cfg(test)]
+use super::camera::CAM_PITCH_LIMIT;
+use super::camera::{clamp_pitch, CameraControl, FlyCam};
 use super::camera_view::CameraViews;
 use super::camera_zoom::{CAM_DIST_DEFAULT, CAM_DIST_MAX, CAM_DIST_MIN};
 use super::Player;
@@ -43,7 +45,7 @@ pub(super) struct CameraPoseFile {
 /// carry pitch in the same units (writer `0x50f990`, loader `0x50fb80`), so
 /// [`super::camera_view`] converts through here too.
 pub(super) fn pitch_from_file(degrees: f32) -> f32 {
-    (-degrees.to_radians()).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT)
+    clamp_pitch(-degrees.to_radians())
 }
 
 /// The inverse of [`pitch_from_file`].

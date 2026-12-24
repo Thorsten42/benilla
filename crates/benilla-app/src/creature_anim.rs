@@ -511,6 +511,12 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) loot: ResMut<'w, crate::ui_loot::LootState>,
     /// The loot latch: the teardown's close drops it, and the right-click loot legs arm it.
     pub(crate) loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
+    /// ClassicAPI's count of selects the setter's dedup dropped (`target/Reason.cpp`).
+    #[cfg(feature = "pfui")]
+    pub(crate) reselects: Option<Res<'w, crate::pfui::soft_target::Reselects>>,
+    /// The layer's switches the setter reads (`stopAutoAttackOnTargetChange`).
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
     /// The record fetches the close's teardown cancels; absent in a harness without the cache.
     items: Option<Res<'w, crate::items::Items>>,
     /// Our stop in flight (`[+0xc54]`), which StopAttack's send sets and StartAttack reads.
@@ -523,12 +529,159 @@ pub(crate) struct AttackSeam<'w, 's> {
     index: Option<Res<'w, crate::net::GuidIndex>>,
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    /// Where we and the target stand, for ClassicAPI's melee reach at a mounted attack
+    /// ([`Self::prepares_attack`]).
+    #[cfg(feature = "pfui")]
+    places: Query<'w, 's, &'static GlobalTransform>,
 }
 
 impl AttackSeam<'_, '_> {
     /// `[0xb4b3e4]` clear: our player has lost control ([`crate::player::OwnControlLost`]).
     pub(crate) fn own_control_lost(&self) -> bool {
         self.own_control.as_deref().is_some_and(|c| c.0)
+    }
+
+    /// ClassicAPI's `stopAutoAttackOnTargetChange` (`combat/TargetChange.cpp`); off without the
+    /// layer.
+    pub(crate) fn stops_on_target_change(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if let Some(switches) = &self.switches {
+            return switches.has(crate::pfui::switches::STOP_ON_TARGET_CHANGE);
+        }
+        false
+    }
+
+    /// Nampower's right-click guards on the unit `entity`.
+    #[cfg(feature = "nampower")]
+    pub(crate) fn drops_right_click(&self, target: Option<u64>, entity: Entity, guid: u64) -> bool {
+        let me = self.self_store.iter().next().map(|s| &s.0);
+        self.switches
+            .as_deref()
+            .zip(self.stores.get(entity).ok())
+            .is_some_and(|(sw, unit)| sw.drops_right_click(me, target, guid, &unit.0))
+    }
+
+    /// The NPC right-click's form test (`0x5f0150`) under ClassicAPI's `autoUnshift`
+    /// (`spell/AutoPrepare.cpp`, `IsShapeShiftedForTalk`): `barred` is 1.12's verdict. With the
+    /// switch on, a form the later clients let interact talks in the form, and another form is
+    /// left (`CMSG_CANCEL_AURA` for its aura) and the talk goes on, as 4.3.4's
+    /// `HandleOnRightClick` does; never on a taxi or in Spirit of Redemption. Whether the talk is
+    /// still refused.
+    pub(crate) fn talk_refused_by_form(&self, barred: bool) -> bool {
+        #[cfg(feature = "pfui")]
+        if barred {
+            let (Some(sw), Some(me)) = (self.switches.as_deref(), self.self_store.iter().next())
+            else {
+                return true;
+            };
+            if sw.form_talks(&me.0) {
+                return false;
+            }
+            if !sw.can_auto_unshift(&me.0) {
+                return true;
+            }
+            crate::pfui::switches::cancel_form(&me.0, self.spells.as_deref(), &self.net);
+            return false;
+        }
+        barred
+    }
+
+    /// A loot step's stand test (`0x5d6c3b`, `0x60bfb7`) under ClassicAPI's `autoStand`
+    /// (`spell/AutoPrepare.cpp`, `StandStateForLoot`): a seated player stands up through the
+    /// engine's setter and the loot goes on, in place of `ERR_LOOT_NOTSTANDING`, as 4.3.4's
+    /// right-click does. Whether it stood; false without the switch.
+    pub(crate) fn stands_for_loot(&mut self) -> bool {
+        #[cfg(feature = "pfui")]
+        if self
+            .switches
+            .as_deref()
+            .is_some_and(|s| s.has(crate::pfui::switches::AUTO_STAND))
+        {
+            let refused = self
+                .self_store
+                .iter()
+                .next()
+                .is_some_and(|s| crate::player::stand_up_refused(&s.0));
+            crate::player::stand_up_for_attack(refused, &self.net, &mut self.stand);
+            return true;
+        }
+        false
+    }
+
+    /// ClassicAPI's `AutoDismounts` for our own player (`spell/AutoPrepare.cpp`): mounted, not on a
+    /// taxi, with `autoDismount` on. False in a plain build.
+    pub(crate) fn auto_dismounts(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if let (Some(sw), Some(me)) = (self.switches.as_deref(), self.self_store.iter().next()) {
+            return sw.auto_dismounts(&me.0);
+        }
+        false
+    }
+
+    /// `Dismount` under `autoDismount`: cancels the mount aura when [`Self::auto_dismounts`]
+    /// holds. Whether it did.
+    pub(crate) fn dismounts(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.auto_dismounts() {
+            if let Some(me) = self.self_store.iter().next() {
+                crate::pfui::switches::dismount(&me.0, self.spells.as_deref(), &self.net);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// ClassicAPI's step at StartAttack past its tests (`spell/AutoPrepare.cpp`, `PrepareAttack`,
+    /// 4.3.4's `CombatModeEnter`): under `autoDismount` a mounted player dismounts when `target`
+    /// is in melee reach (`Combat::Swing::InMeleeRange`); out of reach the attack does not start.
+    /// Whether it goes on; the caller shows `ERR_OUT_OF_RANGE` for a refusal unless click-to-move
+    /// walks the player there. Always true in a plain build.
+    pub(crate) fn prepares_attack(&self, target: u64) -> bool {
+        #[cfg(feature = "pfui")]
+        if self.auto_dismounts() {
+            if !self.in_melee_reach(target) {
+                return false;
+            }
+            self.dismounts();
+        }
+        let _ = target;
+        true
+    }
+
+    /// `Combat::Swing::InMeleeRange`: centre to centre within
+    /// [`crate::target::cursor_mode::melee_reach`].
+    #[cfg(feature = "pfui")]
+    fn in_melee_reach(&self, target: u64) -> bool {
+        let entity = |g: u64| self.index.as_ref()?.0.get(&g).copied();
+        let me = self.me.single().ok();
+        let them = entity(target);
+        let (Some(me), Some(them)) = (me, them) else {
+            return false;
+        };
+        let (Ok(a), Ok(b)) = (self.places.get(me), self.places.get(them)) else {
+            return false;
+        };
+        let (Ok(my_store), Ok(their_store)) = (self.stores.get(me), self.stores.get(them)) else {
+            return false;
+        };
+        let reach = crate::target::cursor_mode::melee_reach(their_store, my_store);
+        a.translation().distance_squared(b.translation()) <= reach * reach
+    }
+
+    /// `UnshiftsForInteraction` (`spell/AutoPrepare.cpp`): `barred` is 1.12's verdict that the
+    /// form cannot interact. Whether the switch lets the use go on, leaving the form when `leave`.
+    pub(crate) fn unshifts_for_interaction(&self, barred: bool, leave: bool) -> bool {
+        #[cfg(feature = "pfui")]
+        if let (Some(sw), Some(me)) = (self.switches.as_deref(), self.self_store.iter().next()) {
+            if sw.unshifts_for_interaction(&me.0, barred) {
+                if leave {
+                    crate::pfui::switches::cancel_form(&me.0, self.spells.as_deref(), &self.net);
+                }
+                return true;
+            }
+        }
+        let _ = (barred, leave);
+        false
     }
 
     /// `SelectTarget`'s first return (`0x493589`-`0x49359c`): the active player is charmed
@@ -691,11 +844,35 @@ impl AttackSeam<'_, '_> {
 
 /// Mid-cast (`SMSG_SPELL_START` to GO or failure), inserted only for a nonzero cast time and
 /// removed by the same spell id (the reference's reap `0x614150(spellId, 0)` is keyed).
+/// Its hooks mirror it into the unit-edit queue, which answers it for the VM pass
+/// ([`UnitEdits::castings`]).
 #[derive(Component, Clone, Copy)]
+#[component(on_insert = casting_inserted, on_replace = casting_replaced)]
 pub(crate) struct Casting {
     pub(crate) spell_id: u32,
     #[allow(dead_code)]
     pub(crate) until: Option<Instant>,
+}
+
+fn casting_inserted(
+    world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if let (Some(cast), Some(edits)) = (
+        world.get::<Casting>(ctx.entity),
+        world.get_resource::<UnitEdits>(),
+    ) {
+        edits.mirror_casting(ctx.entity, Some(cast.spell_id));
+    }
+}
+
+fn casting_replaced(
+    world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if let Some(edits) = world.get_resource::<UnitEdits>() {
+        edits.mirror_casting(ctx.entity, None);
+    }
 }
 
 /// The reference's PlayAnimation order: handlers run in packet order and the later play wins

@@ -15,7 +15,7 @@ mod chain;
 pub use chain::{letter_patches, set_letter_patches, Chain, ChainEntry};
 /// Loose `.tga` art, as addon folders ship it.
 mod tga;
-pub use tga::{tga_texture_size, tga_to_rgba, TGA_GATE_PREFIX};
+pub use tga::{tga_header_size, tga_texture_size, tga_to_rgba, TGA_GATE_PREFIX};
 /// Where the WoW install is; [`Chain`] opens it.
 mod install;
 pub use install::{
@@ -150,8 +150,8 @@ mod item_sounds;
 pub use item_sounds::{load_item_group_sounds, ItemGesture, ItemGroupSoundsCatalog};
 mod item_visuals;
 pub use item_visuals::{
-    load_enchant_catalog, load_item_visual_catalog, EnchantCatalog, ItemVisualCatalog,
-    ITEM_VISUAL_SLOTS,
+    load_enchant_catalog, load_item_visual_catalog, EnchantCatalog, EnchantEffect,
+    ItemVisualCatalog, ITEM_VISUAL_SLOTS,
 };
 mod item_random_properties;
 pub use item_random_properties::{

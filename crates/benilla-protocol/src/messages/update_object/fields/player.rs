@@ -79,6 +79,14 @@ impl ObjectFields {
     }
     /// `ITEM_FIELD_ENCHANTMENT + 3*slot + 2`: charges left, shown as `" (N Charges)"` if nonzero.
     /// The tooltip skips the duration; a countdown comes from `SMSG_ITEM_ENCHANT_TIME_UPDATE`.
+    /// `ITEM_FIELD_ENCHANTMENT + 3 * slot + 1`: the slot's duration as the server last set it, 0
+    /// for an enchant with no expiry.
+    pub fn item_enchant_duration(&self, slot: u8) -> u32 {
+        (slot < 7)
+            .then(|| self.get_u32(FIELD_ITEM_ENCHANTMENT + 3 * u16::from(slot) + 1))
+            .flatten()
+            .unwrap_or(0)
+    }
     pub fn item_enchant_charges(&self, slot: u8) -> u32 {
         (slot < 7)
             .then(|| self.get_u32(FIELD_ITEM_ENCHANTMENT + 3 * u16::from(slot) + 2))
@@ -302,6 +310,10 @@ impl ObjectFields {
     /// `PLAYER_CRIT_PERCENTAGE`: melee crit chance, already a percent; ranged is the next field.
     pub fn player_crit_percentage(&self) -> Option<f32> {
         self.get_f32(FIELD_PLAYER_CRIT_PERCENTAGE)
+    }
+    /// `PLAYER_RANGED_CRIT_PERCENTAGE`: ranged crit chance, already a percent.
+    pub fn player_ranged_crit_percentage(&self) -> Option<f32> {
+        self.get_f32(FIELD_PLAYER_CRIT_PERCENTAGE + 1)
     }
     /// `PLAYER_FIELD_POSSTAT0 + i`: stat `i`'s positive buff total from gear, enchants and
     /// auras; an int on the wire, narrowed from the server's float (`BuildValuesUpdate`).
@@ -667,6 +679,31 @@ impl ObjectFields {
     /// `GAMEOBJECT_LEVEL` (field 22): a lock with `Skill[0]` 0 asks for `level * 5` (`0x5f3490`).
     pub fn gameobject_level(&self) -> u32 {
         self.get_u32(FIELD_GAMEOBJECT_LEVEL).unwrap_or(0)
+    }
+
+    /// `DYNAMICOBJECT_CASTER`: who cast the ground area, 0 when unsent.
+    pub fn dynamic_object_caster(&self) -> u64 {
+        self.get_guid(FIELD_DYNAMICOBJECT_CASTER).unwrap_or(0)
+    }
+    /// `DYNAMICOBJECT_BYTES`.
+    pub fn dynamic_object_bytes(&self) -> u32 {
+        self.get_u32(FIELD_DYNAMICOBJECT_BYTES).unwrap_or(0)
+    }
+    /// `DYNAMICOBJECT_SPELLID`: the spell whose area it is.
+    pub fn dynamic_object_spell(&self) -> u32 {
+        self.get_u32(FIELD_DYNAMICOBJECT_SPELLID).unwrap_or(0)
+    }
+    /// `DYNAMICOBJECT_RADIUS` in yards.
+    pub fn dynamic_object_radius(&self) -> f32 {
+        self.get_f32(FIELD_DYNAMICOBJECT_RADIUS).unwrap_or(0.0)
+    }
+    /// `DYNAMICOBJECT_POS_*` and `DYNAMICOBJECT_FACING`, each 0 when unsent.
+    pub fn dynamic_object_place(&self) -> ([f32; 3], f32) {
+        let at = |i: u16| self.get_f32(FIELD_DYNAMICOBJECT_POS_X + i).unwrap_or(0.0);
+        (
+            [at(0), at(1), at(2)],
+            self.get_f32(FIELD_DYNAMICOBJECT_FACING).unwrap_or(0.0),
+        )
     }
 
     /// `OBJECT_FIELD_TYPE & TYPEMASK_CONTAINER`: a bag, whose mask carries the item bit too; the

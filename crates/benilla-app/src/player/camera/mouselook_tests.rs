@@ -41,6 +41,8 @@ fn look_frame(
         subject: SubjectState::default(),
         nearclip: 0.2,
         surface_y: None,
+        #[cfg(feature = "pfui")]
+        action_cam: Default::default(),
     };
     hand.handed = run_look_session(
         &motion,

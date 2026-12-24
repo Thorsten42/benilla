@@ -115,6 +115,9 @@ pub(crate) struct ActiveChannel {
     amp: f32,
     /// Which per-unit latch this channel's liveness represents ([`Latch`]).
     latch: Latch,
+    /// The handle ClassicAPI's play functions gave the sound, `None` for the engine's own.
+    #[cfg(feature = "pfui")]
+    pub(crate) script_handle: Option<u32>,
 }
 
 /// Which per-unit latch a channel holds. The reference keeps separate handles on a unit,
@@ -383,6 +386,8 @@ pub(super) struct PlayExtras {
     /// `0x458890`'s per-shot multiplier (1.0 at every site but one), applied inside
     /// [`math::variation_volume`] before the 0..1 clamp and distance attenuation.
     pub(super) volume_mult: Volume,
+    /// The kit's no-duplicates flag lent for this play (ClassicAPI's `forceNoDuplicates`).
+    pub(super) no_duplicates: bool,
 }
 
 /// A per-shot volume multiplier defaulting to 1.0, so `PlayExtras` can derive `Default`.
@@ -449,6 +454,7 @@ pub(super) fn play_kit_ext(
         latch,
         bus,
         volume_mult: Volume(mult),
+        no_duplicates,
     } = extras;
     // No sound starts under the loading screen ([`SoundConfig::world_hold`]): the reference's
     // world load blocks, so the events these would voice pass unheard.
@@ -471,7 +477,11 @@ pub(super) fn play_kit_ext(
     let (id, volume, flags, min_dist, cutoff, eax_def) = (
         kit.id,
         kit.volume,
-        kit.flags,
+        if no_duplicates {
+            kit.flags | sound_kit_flags::NO_DUPLICATES
+        } else {
+            kit.flags
+        },
         kit.min_distance,
         kit.distance_cutoff,
         kit.eax_def,
@@ -500,6 +510,9 @@ pub(super) fn play_kit_ext(
     let path = kits.catalog.get(id).expect("resolved above").files[pick]
         .0
         .clone();
+    if super::refused(&path) {
+        return Ok(false);
+    }
 
     // The per-bus cap, the pre-play gate `0x7a66a0`'s always-on arm, before the duplicate walk
     // (`0x7a66b5` precedes `0x7a66c4`). It counts allocated channels (`[0xcf553c + 4*bus]`), and a
@@ -603,6 +616,8 @@ pub(super) fn play_kit_ext(
         amp,
         bus,
         latch,
+        #[cfg(feature = "pfui")]
+        script_handle: None,
     });
     Ok(true)
 }
@@ -775,6 +790,9 @@ pub(crate) fn play_file(
     let Some(bus) = sound_file_bus(out.channels.iter().map(|c| c.bus)) else {
         return Ok(());
     };
+    if super::refused(path) {
+        return Ok(());
+    }
     let data = kits.sfx(assets, path)?;
     let amp = config.category_amp(category);
     let data = data.volume(mixer::amp_to_db(amp));
@@ -806,6 +824,8 @@ pub(crate) fn play_file(
         amp,
         bus,
         latch: Latch::None,
+        #[cfg(feature = "pfui")]
+        script_handle: None,
     });
     Ok(())
 }
@@ -907,6 +927,12 @@ impl SoundKits {
     }
 }
 
+/// The kits whose row loops, read apart from [`SoundKits`], which the UI drain writes while the
+/// script's live reads run: the model scenes' kits ask whether a lasting kit's sound loops.
+#[cfg(feature = "pfui")]
+#[derive(Resource, Default)]
+pub(crate) struct LoopingSoundKits(pub(crate) std::collections::HashSet<u32>);
+
 /// First-play decodes so far, each a main-thread read and decode; `FPS_PROBE` reads it per frame
 /// to annotate a slow frame.
 pub(crate) static DECODES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -922,6 +948,8 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     match loaded {
         Ok(catalog) => {
             info!("sound: {} kits loaded", catalog.len());
+            #[cfg(feature = "pfui")]
+            commands.insert_resource(LoopingSoundKits(catalog.looping_ids().collect()));
             commands.insert_resource(SoundKits::new(catalog));
         }
         Err(e) => warn!("sound: SoundEntries failed to load — kits disabled: {e:#}"),
@@ -1101,6 +1129,19 @@ pub(super) fn plugin(app: &mut App) {
             OnExit(crate::client_state::ClientState::InWorld),
             stop_all_channels,
         );
+}
+
+#[cfg(feature = "pfui")]
+impl ActiveChannel {
+    /// The sound's own volume after its scaling, ClassicAPI's `GetSoundScaledVolume`.
+    pub(super) fn own_volume(&self) -> f32 {
+        self.v * self.gain
+    }
+
+    /// Stop the voice over `fade`.
+    pub(super) fn stop_with(&mut self, fade: kira::Tween) {
+        self.handle.stop(fade);
+    }
 }
 
 #[cfg(test)]
