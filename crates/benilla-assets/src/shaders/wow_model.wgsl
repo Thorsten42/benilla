@@ -94,6 +94,7 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
+    mist: air::Air,
     // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
     // shader declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 57344>,
@@ -889,12 +890,23 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let fog_policy = (u32(m.clutter_fade.z) >> 4u) & 7u;
     if (fog_color.w > 0.5 && fog_policy != 4u) {
         let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        let factor = air::ramp(fog_span, eye_z);
         var fog_rgb = fog_color.xyz;
         if (fog_policy == 1u) { fog_rgb = vec3<f32>(0.0); }
         else if (fog_policy == 2u) { fog_rgb = vec3<f32>(1.0); }
         else if (fog_policy == 3u) { fog_rgb = vec3<f32>(0.50196078); }
-        rgb = mix(fog_rgb, rgb, factor);
+        if (wow_light.mist.state.x > 0.5 && !interior_fogged) {
+            let haze = air::through(
+                wow_light.mist,
+                fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+            );
+            // Its colour comes weighted, the other policies' has to be.
+            rgb = rgb * haze.w + select(fog_rgb * (1.0 - haze.w), haze.rgb, fog_policy == 0u);
+        } else {
+            rgb = mix(fog_rgb, rgb, air::ramp(fog_span, eye_z));
+        }
     }
 
 

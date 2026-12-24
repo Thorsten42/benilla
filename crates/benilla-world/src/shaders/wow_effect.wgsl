@@ -31,6 +31,9 @@ struct WowLight {
     sh_c16: vec4<f32>,
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
+    _rows: array<vec4<f32>, 3>, // 18-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -66,6 +69,8 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
     // Planar eye-Z for fog and the farclip wall, positive in front of the camera.
     @location(2) view_z: f32,
+    // tortoise: from the eye to here, for the mist.
+    @location(3) from_eye: vec3<f32>,
 };
 
 @vertex
@@ -78,6 +83,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     out.clip_position = view.clip_from_world * vec4<f32>(v.position, 1.0);
     // Eye-Z via the full affine transform; its rounding is yard-scale and harmless.
     out.view_z = -(view.view_from_world * vec4<f32>(v.position, 1.0)).z;
+    out.from_eye = v.position - view.world_position;
 #else
     // Cam-relative verts: view_from_world is [R | −R·cam] and the rebase already subtracted cam,
     // so only the rotation applies.
@@ -88,6 +94,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     ) * v.position;
     out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
     out.view_z = -view_pos.z;
+    out.from_eye = v.position;
 #endif
     out.uv = v.uv;
     out.color = v.color;
@@ -146,10 +153,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // the blend; only its colour follows the per-blend policy in `wow_params.fog.x`.
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
         var factor = air::ramp(wow_light.fog_params.xy, in.view_z);
+        // tortoise: past the wall, the haze of the landmark it burns on. A draw the scene's fog
+        // does not reach fades out over the last of the way to the horizon alone.
+        let fogged = !past_wall || wow_params.fog.z > 0.5;
         if (past_wall) {
-            // tortoise: the haze of the landmark it burns on. A draw the scene's fog does not
-            // reach fades out over the last of the way to the horizon alone.
-            let fogged = wow_params.fog.z > 0.5;
             factor = select(
                 air::closing(wow_light.fog_params, in.view_z),
                 air::far_visibility(wow_light.fog_params, in.view_z),
@@ -160,7 +167,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
         else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
         else if (wow_params.fog.x > 3.5) { fog_rgb = RAIN_FOG_GREY; }
-        rgb = mix(fog_rgb, rgb, factor);
+        if (fogged && wow_light.mist.state.x > 0.5) {
+            let haze = air::through(
+                wow_light.mist,
+                wow_light.fog_color.xyz,
+                view.world_position,
+                view.world_position + in.from_eye,
+                in.view_z,
+            );
+            // Its colour comes weighted, the other policies' has to be.
+            let own = wow_params.fog.x < 1.5;
+            rgb = rgb * haze.w + select(fog_rgb * (1.0 - haze.w), haze.rgb, own);
+        } else {
+            rgb = mix(fog_rgb, rgb, factor);
+        }
     }
     // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
     // neutral under Mod2x, so this is the streaks' distance fade.

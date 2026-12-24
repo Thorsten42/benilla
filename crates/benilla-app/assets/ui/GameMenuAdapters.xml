@@ -157,6 +157,7 @@
             -- Its rows name their label by global (`_G[option.name]`), its search too.
             BENILLA_OPTION_HORIZON_DISTANCE = "Horizon Distance"
             BENILLA_OPTION_FOG_DISTANCE = "Fog Distance"
+            BENILLA_OPTION_MIST = "Mist"
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
@@ -221,6 +222,8 @@
                 end
             end
             local classicToMore = { "Classic", "400%" }
+            Insert(world, "farclip", Slider("BENILLA_OPTION_MIST", "mistDensity",
+                BENILLA_TOOLTIP_MIST, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "farclip", Slider("BENILLA_OPTION_FOG_DISTANCE", "fogDistance",
                 BENILLA_TOOLTIP_FOG_DISTANCE, 1, 4, 0.25, "100%", classicToMore))
             Insert(world, "farclip", Slider("BENILLA_OPTION_HORIZON_DISTANCE", "horizonDistance",

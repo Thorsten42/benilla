@@ -53,6 +53,7 @@ pub use collider::{build_collider_task, placement_collider_data, PendingCollider
 pub(crate) use spawn::spawn_far_effects;
 pub use spawn::{m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnedModel};
 // The position queries and the area authority.
+pub(crate) use queries::ground_around;
 use queries::update_current_area;
 pub use queries::{
     area_id_under, doodad_ground_shade, ground_effect_under, terrain_height_under,

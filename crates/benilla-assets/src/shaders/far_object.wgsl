@@ -53,6 +53,9 @@ struct WowLight {
     sh_c16: vec4<f32>,
     _water: array<vec4<f32>, 4>, // 13-16
     grade: vec4<f32>,         // 17 yzw = the sun's constant term
+    _rows: array<vec4<f32>, 3>, // 18-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> w: WowLight;
 
@@ -161,16 +164,24 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     rgb = rgb * in.primary.rgb;
     cover = cover * in.primary.a;
     var alpha = 1.0;
-    let seen = select(1.0, air::far_visibility(w.fog_params, eye_z), w.fog_color.w > 0.5);
-    if (o.kind.w > 1.5) {
-        // Glow fades into the haze by fading out: it is added to a frame already fogged. The
-        // blend adds what is written here and keeps the frame under it.
-        rgb = rgb * cover * seen;
+    // Glow fades into the haze by fading out: it is added to a frame already fogged. The blend adds
+    // what is written here and keeps the frame under it.
+    let glows = o.kind.w > 1.5;
+    if (glows) {
+        rgb = rgb * cover;
         alpha = 0.0;
-    } else {
-        rgb = mix(w.fog_color.xyz, rgb, seen);
-        if (o.kind.w > 0.5) {
-            alpha = cover;
+    } else if (o.kind.w > 0.5) {
+        alpha = cover;
+    }
+    if (w.fog_color.w > 0.5) {
+        let none = vec3<f32>(0.0);
+        if (w.mist.state.x > 0.5) {
+            let eye = view.world_position.xyz;
+            let haze = air::through(w.mist, w.fog_color.xyz, eye, in.world_position.xyz, eye_z);
+            rgb = rgb * haze.w + select(haze.rgb, none, glows);
+        } else {
+            let fog = select(w.fog_color.xyz, none, glows);
+            rgb = mix(fog, rgb, air::far_visibility(w.fog_params, eye_z));
         }
     }
 
