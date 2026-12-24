@@ -58,6 +58,8 @@ mod drain;
 pub(crate) use drain::PortraitMarks;
 mod dressup;
 pub(crate) use dressup::{DressUpBake, DressUpLook, DressUpPreview};
+#[cfg(feature = "pfui")]
+pub(crate) use panes::scenes::{SceneBooths, SceneOutfits};
 mod glue_booth;
 /// A model file's own authored lights, folded as the reference's gather does (`0x718960`).
 pub(crate) use glue_booth::{scene_rig, SceneRig};
@@ -70,9 +72,15 @@ mod light;
 pub(crate) use light::{material_variant, VariantLane};
 use light::{studio_light, BoothLight};
 mod panes;
+#[cfg(feature = "pfui")]
+pub(crate) use panes::insert_fades;
+#[cfg(feature = "pfui")]
+pub(crate) use panes::scenes::{SceneRequest, SceneRequests};
 pub(crate) use panes::{PaneDisplays, PaneRequest, PaneRequests};
 #[cfg(test)]
 mod loading_tests;
+#[cfg(feature = "pfui")]
+mod subjects;
 pub(crate) mod test_bake;
 #[cfg(test)]
 mod unheld_tests;
@@ -97,6 +105,17 @@ const SLOTS: [&str; 14] = [
     "partypet4",
     benilla_ui::script::LOOT_PORTRAIT_UNIT,
 ];
+/// The booths past the round slots, on the same ladder: the pfUI layer's subject portraits.
+#[cfg(feature = "pfui")]
+const EXTRA_SLOTS: [&str; 1] = [subjects::SUBJECT_SLOT];
+#[cfg(not(feature = "pfui"))]
+const EXTRA_SLOTS: [&str; 0] = [];
+
+/// Every booth slot token, the round slots first.
+fn slot_tokens() -> impl Iterator<Item = &'static str> {
+    SLOTS.into_iter().chain(EXTRA_SLOTS)
+}
+
 /// The character panes' booth pass ([`panes::sync_panes`]), for the systems that share its
 /// booths and light pool.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,7 +136,7 @@ const PORTRAIT_LAYER_BASE: usize = 2;
 /// The glue booth's layer, the first past the portrait slots. Every booth layer is computed in
 /// this one ladder: two cameras on one layer collide silently, in rendering and in the
 /// emitter-to-camera match (`particles::sim` takes the first camera whose layers intersect).
-pub(super) const GLUE_LAYER: usize = PORTRAIT_LAYER_BASE + SLOTS.len();
+pub(super) const GLUE_LAYER: usize = PORTRAIT_LAYER_BASE + SLOTS.len() + EXTRA_SLOTS.len();
 /// The warm pass's twin booth layer; only the warm menagerie rides it, only while the pass runs
 /// ([`spawn_warm_booth`]).
 pub(crate) const WARM_BOOTH_LAYER: usize = GLUE_LAYER + 1;
@@ -147,7 +166,7 @@ const _: () = assert!(
     "booth render layers must be distinct — see GLUE_LAYER"
 );
 const _: () = assert!(
-    GLUE_LAYER > PORTRAIT_LAYER_BASE + SLOTS.len() - 1,
+    GLUE_LAYER > PORTRAIT_LAYER_BASE + SLOTS.len() + EXTRA_SLOTS.len() - 1,
     "booth layers must not overlap the per-slot portrait layers"
 );
 /// The round portraits' bake size, square (the reference bakes 64²); `ui_quad.wesl`'s `circular`
@@ -655,6 +674,10 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) character: ResMut<'w, PaneRequests>,
     /// The file panes' half: a tile request per pane, sampled back from the atlas.
     pub(crate) tiles: ResMut<'w, crate::ui_models::UiModelTiles>,
+    /// ClassicAPI's model scenes' half: each scene's composite, drawn from its own booth; absent
+    /// in a harness without the portrait plugin.
+    #[cfg(feature = "pfui")]
+    pub(crate) scenes: Option<ResMut<'w, SceneRequests>>,
 }
 
 /// [`sync_portraits`]'s group inputs and overflow (it sits at Bevy's 16-parameter limit). The name
@@ -681,6 +704,9 @@ pub(crate) struct PartyBooths<'w, 's> {
     marks: ResMut<'w, PortraitMarks>,
     /// A held player's GUID, the key of its cached face (`0x524fe2`).
     guids: Query<'w, 's, &'static crate::net::Guid>,
+    /// The pfUI layer's subject portraits, which the [`subjects::SUBJECT_SLOT`] booth bakes.
+    #[cfg(feature = "pfui")]
+    subjects: Option<ResMut<'w, subjects::SubjectBakes>>,
 }
 
 /// Tags a booth camera with its slot token (not the M2 rig, `benilla_assets::PortraitCamera`).
@@ -883,6 +909,54 @@ impl Plugin for PortraitPlugin {
             .add_systems(Update, test_bake::dump_booth_target)
             // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
             .add_systems(Update, log_booth_pose.after(PaneSync));
+        // ClassicAPI's model scenes, on the character panes' schedule: listed after the paint
+        // pass, built before the camera gate, composited in the append lane.
+        #[cfg(feature = "pfui")]
+        app.init_resource::<SceneRequests>()
+            .init_resource::<crate::pfui::model_scene::SceneFeed>()
+            .init_resource::<panes::scenes::SceneBooths>()
+            .init_resource::<panes::scenes::SceneOutfits>()
+            .init_resource::<panes::scenes::SceneMarks>()
+            .init_resource::<subjects::SubjectBakes>()
+            .init_resource::<panes::kits::PaneKits>()
+            .add_systems(
+                Update,
+                (
+                    // The subject portraits' queue, before the booth that bakes them; after the
+                    // cache clear, which it mirrors for its own faces.
+                    subjects::feed_subjects
+                        .after(clear_portrait_caches)
+                        .after(glue_booth::drive_create_test)
+                        // It names a display the cache builds: a creator orders before the build.
+                        .before(crate::entities::DisplayBuildSet)
+                        .before(sync_portraits)
+                        .before(panes::sync_panes)
+                        .before(panes::scenes::sync_scenes),
+                    crate::pfui::model_scene::feed_scenes
+                        .after(crate::ui_script::UiPaint)
+                        .before(panes::scenes::sync_scenes)
+                        .before(crate::ui_pass::UiQuadAppend),
+                    // The marks read the booths as the sync left them; a rig the sync spawned
+                    // this frame has its marks the next, so no sync point.
+                    // The panes' kit effects hang on the copies the pane sync built a frame
+                    // before, so no sync point either.
+                    (
+                        panes::scenes::sync_scenes,
+                        panes::scenes::sync_scene_marks,
+                        panes::kits::sync_pane_kits,
+                    )
+                        .chain_ignore_deferred()
+                        .after(panes::sync_panes)
+                        .in_set(PaneSync)
+                        .before(gate_booth_cameras),
+                    panes::scenes::compose_scenes
+                        .after(panes::scenes::sync_scenes)
+                        .after(panes::compose_panes)
+                        .after(gate_booth_cameras)
+                        .in_set(PaneComposite)
+                        .in_set(crate::ui_pass::UiQuadAppend),
+                ),
+            );
     }
 }
 
@@ -985,11 +1059,11 @@ fn setup_booths(
         mirrors.0.insert("portrait", b.clone());
     }
 
-    for (i, token) in SLOTS.iter().enumerate() {
+    for (i, token) in slot_tokens().enumerate() {
         let image = images.add(new_target_image(PORTRAIT_SIZE));
         portraits
             .0
-            .insert((*token).to_string(), PortraitSource::Live(image.clone()));
+            .insert(token.to_string(), PortraitSource::Live(image.clone()));
         let layer = RenderLayers::layer(PORTRAIT_LAYER_BASE + i);
         let root = commands
             .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
@@ -1014,11 +1088,11 @@ fn setup_booths(
                 ..default()
             }),
             layer.clone(),
-            BoothCam((*token).to_string()),
+            BoothCam(token.to_string()),
         ));
         booths
             .0
-            .insert((*token).to_string(), Booth::new(layer, root, image));
+            .insert(token.to_string(), Booth::new(layer, root, image));
     }
 
     // The glue booth: its own slot/layer/target, framed per-bake.
@@ -1192,9 +1266,33 @@ struct DressedLook<'w, 's> {
     dress: Query<'w, 's, &'static crate::entities::DressKey>,
     revs: Query<'w, 's, &'static ModelRevision>,
     stand_in: Query<'w, 's, &'static PortraitStandIn>,
+    /// The parts' and riders' material records, whose blend twins a translucent copy draws.
+    fades: Query<'w, 's, &'static benilla_world::model_fade::FadeMaterials>,
 }
 
 impl DressedLook<'_, '_> {
+    /// Walk `unit`'s descendants once, depth first, each with whether it is inside a mount.
+    fn walk(&self, unit: Entity, mut visit: impl FnMut(Entity, bool)) {
+        let mut stack: Vec<(Entity, bool)> = vec![(unit, false)];
+        while let Some((e, mut in_mount)) = stack.pop() {
+            in_mount |= self.mounts.contains(e);
+            visit(e, in_mount);
+            if let Ok(c) = self.children.get(e) {
+                stack.extend(c.iter().map(|child| (child, in_mount)));
+            }
+        }
+    }
+
+    /// The parts [`Self::collect`] keeps: a mount's are pruned (`Model:SetUnit` binds the player).
+    fn kept_part(&self, e: Entity, in_mount: bool) -> Option<&PortraitPart> {
+        (!in_mount).then(|| self.parts.get(e).ok()).flatten()
+    }
+
+    /// The riders [`Self::collect`] keeps: those the duplicate's attachment reset leaves.
+    fn kept_rider(&self, e: Entity) -> Option<&PortraitRider> {
+        self.riders.get(e).ok().filter(|r| !attach_reset(r.attach))
+    }
+
     /// Walk `unit`'s descendants once; empty while the model loads. A mount's parts and `Body`
     /// cards are pruned (`Model:SetUnit` binds the player), but riders, item cards and effects
     /// are kept: mounted, the rider's joints re-root inside the mount subtree.
@@ -1211,19 +1309,9 @@ impl DressedLook<'_, '_> {
         let mut riders = Vec::new();
         let mut billboards = Vec::new();
         let mut effects = Vec::new();
-        let mut stack: Vec<(Entity, bool)> = vec![(unit, false)];
-        while let Some((e, mut in_mount)) = stack.pop() {
-            in_mount |= self.mounts.contains(e);
-            if !in_mount {
-                if let Ok(p) = self.parts.get(e) {
-                    parts.push(p);
-                }
-            }
-            if let Ok(r) = self.riders.get(e) {
-                if !attach_reset(r.attach) {
-                    riders.push(r);
-                }
-            }
+        self.walk(unit, |e, in_mount| {
+            parts.extend(self.kept_part(e, in_mount));
+            riders.extend(self.kept_rider(e));
             if let Ok(b) = self.billboards.get(e) {
                 if (!in_mount || b.seat != PortraitSeat::Body) && !attach_reset(b.attach) {
                     billboards.push(b);
@@ -1235,11 +1323,31 @@ impl DressedLook<'_, '_> {
                     effects.push(fx);
                 }
             }
-            if let Ok(c) = self.children.get(e) {
-                stack.extend(c.iter().map(|child| (child, in_mount)));
-            }
-        }
+        });
         (parts, riders, billboards, effects)
+    }
+
+    /// The material record of each part and rider [`Self::collect`] returns, in its order; `None`
+    /// for one with no record.
+    #[allow(clippy::type_complexity)]
+    fn collect_fades(
+        &self,
+        unit: Entity,
+    ) -> (
+        Vec<Option<&benilla_world::model_fade::FadeMaterials>>,
+        Vec<Option<&benilla_world::model_fade::FadeMaterials>>,
+    ) {
+        let mut parts = Vec::new();
+        let mut riders = Vec::new();
+        self.walk(unit, |e, in_mount| {
+            if self.kept_part(e, in_mount).is_some() {
+                parts.push(self.fades.get(e).ok());
+            }
+            if self.kept_rider(e).is_some() {
+                riders.push(self.fades.get(e).ok());
+            }
+        });
+        (parts, riders)
     }
 
     fn stand_in_display(&self, unit: Entity) -> Option<u32> {
@@ -1277,7 +1385,7 @@ fn sync_portraits(
     if test_mode(&mut env_cache) {
         return; // the test bake owns the booths
     }
-    for token in SLOTS {
+    for token in slot_tokens() {
         // A unit the object manager does not hold draws what `0x519fe6` gives its guid: a
         // player's stand-in by race and sex (`0x525ba0`), a group pet record's (`0x525cb0`), or
         // nothing; `unseen` carries that art.
@@ -1330,6 +1438,12 @@ fn sync_portraits(
                         .and_then(|g| party.index.0.get(&g).copied())
                 })
                 .flatten(),
+            // The subject portrait sitting in its booth: a display's stand-in, or a unit by GUID.
+            #[cfg(feature = "pfui")]
+            subjects::SUBJECT_SLOT => party
+                .subjects
+                .as_deref()
+                .and_then(|s| s.seat(|g| party.index.0.get(&g).copied())),
             // A party member's pet, gated on the UI drawing it as `"targettarget"` is: a slot's
             // frame ships hidden, and an undrawn one would bake for nothing.
             tok if tok.starts_with("partypet") => {
@@ -1448,7 +1562,12 @@ fn sync_portraits(
         // A changed occupant re-bakes even at an identical look, or the handover files one
         // member's face under another's guid.
         if booth.baked.as_ref() != Some(&key) || booth.baked_guid != occupant {
-            let display_id = ent_q.get(unit).ok().and_then(|n| n.display_id);
+            // A stand-in carries its display on itself: it has no wire entity.
+            let display_id = ent_q
+                .get(unit)
+                .ok()
+                .and_then(|n| n.display_id)
+                .or_else(|| look.stand_in_display(unit));
             // Resolve the anchors before any teardown; a still-loading display waits.
             let Some(anchors) = booth_anchors(creatures.as_deref(), display_id) else {
                 booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
@@ -1561,6 +1680,18 @@ fn sync_portraits(
         let live = PortraitSource::Live(booth.target.clone());
         if portraits.0.get(token) != Some(&live) {
             portraits.0.insert(token.to_string(), live);
+        }
+        // A settled subject bake is that subject's face for good; the booth moves on.
+        #[cfg(feature = "pfui")]
+        if token == subjects::SUBJECT_SLOT && booth.settled() {
+            if let Some(bakes) = party.subjects.as_deref_mut() {
+                let face = take_target(booth, token, &mut party.images, &mut party.targets);
+                // Never the engine's display cache: the face is the subject's.
+                booth.baked_display = None;
+                if let Some(stand_in) = bakes.file(face) {
+                    commands.entity(stand_in).despawn();
+                }
+            }
         }
     }
 }

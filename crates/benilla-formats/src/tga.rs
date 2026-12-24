@@ -49,6 +49,12 @@ pub const TGA_GATE_PREFIX: usize = 18 + 255 + 1;
 /// refuses one below 8 (`0x58ab40`, `0x58ab4c`). The pixels decode later, in `0x44a260`: a file
 /// [`tga_to_rgba`] refuses still has this texture, filled opaque white (`0x44a2eb`).
 pub fn tga_texture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    tga_header_size(bytes).filter(|&(width, height)| crate::makes_device_texture(width, height))
+}
+
+/// The size in a TGA's header, or `None` when the header does not open (`0x5a3660`): what
+/// [`tga_texture_size`] puts through the device's size rule.
+pub fn tga_header_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let header = bytes.get(..18)?;
     let id_length = usize::from(header[0]);
     let map_bytes = if header[1] != 0 {
@@ -66,7 +72,7 @@ pub fn tga_texture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
     let width = u32::from(u16::from_le_bytes([header[12], header[13]]));
     let height = u32::from(u16::from_le_bytes([header[14], header[15]]));
-    crate::makes_device_texture(width, height).then_some((width, height))
+    Some((width, height))
 }
 
 /// Decode a TGA to RGBA8 `(width, height, pixels)`, rows top-down like [`crate::blp_to_rgba`].

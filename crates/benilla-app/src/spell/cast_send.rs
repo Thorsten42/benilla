@@ -123,6 +123,49 @@ pub(crate) struct CastSend {
     spell_id: u32,
     commit: CastCommit,
     packet: ClientCommand,
+    /// What ClassicAPI's auto-prepare takes off ahead of the packet.
+    #[cfg(feature = "pfui")]
+    auto: AutoSends,
+}
+
+/// ClassicAPI's auto-prepare actions, run by the send of the cast whose caster check passed them
+/// (`spell/AutoPrepare.cpp`), so a cast with no target, or a targeting cursor the player cancels,
+/// takes nothing off: stand, dismount, leave the form, in that order, each the engine's own
+/// packet. 1.12 has no `CMSG_CANCEL_MOUNT_AURA`: its own UI dismounts by cancelling the mount
+/// aura, as here.
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AutoSends {
+    stand: bool,
+    mount_aura: Option<u32>,
+    form_aura: Option<u32>,
+}
+
+#[cfg(feature = "pfui")]
+impl AutoSends {
+    /// The sends for `needed`, the mount and form auras read off the caster's aura slots
+    /// (`SPELL_AURA_MOUNTED` 78, `SPELL_AURA_MOD_SHAPESHIFT` 36).
+    fn of(
+        needed: validator::AutoPrepare,
+        fields: &benilla_protocol::ObjectFields,
+        spells: Option<&Spells>,
+    ) -> AutoSends {
+        let aura = |kind| crate::pfui::switches::aura_of(fields, spells, kind);
+        AutoSends {
+            stand: needed.stand,
+            mount_aura: needed.dismount.then(|| aura(78)).flatten(),
+            form_aura: needed.unshift.then(|| aura(36)).flatten(),
+        }
+    }
+
+    fn send(self, net: &NetCommands) {
+        if self.stand {
+            let _ = net.0.send(ClientCommand::StandStateChange { state: 0 });
+        }
+        for spell_id in [self.mount_aura, self.form_aura].into_iter().flatten() {
+            let _ = net.0.send(ClientCommand::CancelAura { spell_id });
+        }
+    }
 }
 
 /// What `TryCast`'s tail reads past its send (`0x6e51b5`-`0x6e51e3`): its own spell, its guid
@@ -358,6 +401,44 @@ pub(crate) struct KnownReads<'w> {
     actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
     names: Option<Res<'w, crate::names::NameCache>>,
     families: Option<Res<'w, crate::ui_pet_stats::PetFamilyTables>>,
+    /// The layer's switches, for ClassicAPI's auto-prepare.
+    #[cfg(feature = "pfui")]
+    switches: Option<Res<'w, crate::pfui::switches::LayerSwitches>>,
+}
+
+#[cfg(feature = "pfui")]
+impl KnownReads<'_> {
+    /// 4.3.4's `CanAutoStand`, `CanAutoDismount` and `CanAutoUnshift` for the active player
+    /// (`spell/AutoPrepare.cpp`): its switch, no taxi flight for the last two, and for the form
+    /// none with the later clients' `NO_AUTO_UNSHIFT` (Spirit of Redemption, form 32).
+    fn auto_prepare(
+        &self,
+        active: bool,
+        fields: &benilla_protocol::ObjectFields,
+    ) -> validator::AutoPrepare {
+        use crate::pfui::switches::{AUTO_DISMOUNT, AUTO_STAND, AUTO_UNSHIFT};
+        let Some(switches) = self.switches.as_deref().filter(|_| active) else {
+            return validator::AutoPrepare::default();
+        };
+        let taxi = fields.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0;
+        validator::AutoPrepare {
+            stand: switches.has(AUTO_STAND),
+            dismount: !taxi && switches.has(AUTO_DISMOUNT),
+            unshift: !taxi && switches.has(AUTO_UNSHIFT) && fields.unit_shapeshift_form() != 32,
+        }
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl CastLadder<'_, '_> {
+    /// `CanAutoUnshift` for our player ([`crate::pfui::switches::LayerSwitches::can_auto_unshift`]),
+    /// for the item use's form refusal.
+    pub(crate) fn can_auto_unshift(&self, me: &benilla_protocol::ObjectFields) -> bool {
+        self.known
+            .switches
+            .as_deref()
+            .is_some_and(|sw| sw.can_auto_unshift(me))
+    }
 }
 
 /// Whether `ReportCastFailure 0x6e1a00` reaches its tail for `fail`
@@ -566,6 +647,13 @@ impl CastLadder<'_, '_> {
                 .with(bound.block()),
             ),
         };
+        // The bind keeps what the attempt's caster check passed.
+        #[cfg(feature = "pfui")]
+        let auto = self
+            .pending
+            .record_send()
+            .filter(|s| s.spell_id == spell_id)
+            .map_or_else(AutoSends::default, |s| s.auto);
         self.pending.set_record_send(CastSend {
             spell_id,
             commit,
@@ -573,6 +661,8 @@ impl CastLadder<'_, '_> {
                 Some(held) => held_packet(spell_id, commit, held),
                 None => record_packet(spell_id, commit, Some(bound)),
             },
+            #[cfg(feature = "pfui")]
+            auto,
         });
         self.ground.clear();
         self.reports.changed();
@@ -683,11 +773,26 @@ impl CastLadder<'_, '_> {
                     attack_guid: a.attack_guid.filter(|_| send.spell_id == a.spell_id),
                     ..a
                 });
+                #[cfg(feature = "pfui")]
+                let sent_target = match &send.packet {
+                    ClientCommand::CastSpell { target, .. } => *target,
+                    _ => None,
+                };
+                #[cfg(feature = "pfui")]
+                send.auto.send(&self.commands);
                 let _ = self.commands.0.send(send.packet);
                 let now = attempt.map_or_else(Instant::now, |a| a.now);
                 if let Some(caster) = send.commit.unit_caster() {
                     self.unit_send_tail(send.spell_id, caster, now);
                     return Some(CastStage::UnitSent { attempt, caster });
+                }
+                // pfUI's `UNIT_SPELLCAST_SENT`, on the cast's report lane: the player's spell
+                // sends, not an item's use.
+                #[cfg(feature = "pfui")]
+                if send.commit.is_item() {
+                    self.pending.item_sent();
+                } else {
+                    self.reports.sent(send.spell_id, sent_target);
                 }
                 // The send's precast (`0x6e5898`) and own signal (`0x6e589d`), for the active
                 // player's send. The reference signals only beside the precast it starts, so not
@@ -1579,6 +1684,20 @@ fn send_spell_cast(
         trade_skill_opens.0.push(spell_id);
         return;
     }
+    // Nampower's mount guard, ahead of the whole attempt for a spell and an item's spell alike.
+    #[cfg(feature = "nampower")]
+    if commit.unit_caster().is_none()
+        && known.switches.as_deref().is_some_and(|sw| {
+            ctx.rel
+                .self_store
+                .zip(def)
+                .is_some_and(|(me, def)| sw.refuses_mount(&me.0, def))
+        })
+    {
+        core.reports
+            .line(crate::ui_action::UiError::key("NP_MOUNT_BUFF_CAP"));
+        return;
+    }
     if caster_dead(spell_id, def, ctx.rel.self_store) {
         refuse_ahead_of_bail!(CastFail::local(spell_id, REASON_DEAD));
     }
@@ -1900,6 +2019,8 @@ fn send_spell_cast(
         standing: &standing,
         knows: &knows,
         pet_learn: &pet_learn,
+        #[cfg(feature = "pfui")]
+        auto: known.auto_prepare(player_caster, self_fields),
     };
     // The crowd-control scan `0x6e9ca0` for one aura type, over the caster's raw aura slot ids,
     // unfiltered, as the reference reads them.
@@ -1939,6 +2060,12 @@ fn send_spell_cast(
         spell_id,
         commit,
         packet: record_packet(spell_id, commit, None),
+        #[cfg(feature = "pfui")]
+        auto: AutoSends::of(
+            inputs.auto.needed(def, &caster, form_is_stance),
+            self_fields,
+            spells,
+        ),
     });
     // The push (`0x6e5026` → `0x6e4ad0`), which signals: the same spell bailed above, so the slot
     // never holds it here. The arm writes its word (`0x6e525e`), signals (`0x6e5333`) and tests
@@ -3215,6 +3342,7 @@ mod tests {
             .resource_mut::<CastReports>()
             .take()
             .into_iter()
+            .filter(|r| !r.is_extension())
             .map(|r| match r {
                 crate::ui_cast::CastReport::Changed => "CHANGED",
                 crate::ui_cast::CastReport::Bar(crate::ui_cast::CastBarEdge::Failed) => "FAILED",
@@ -3225,6 +3353,9 @@ mod tests {
                 crate::ui_cast::CastReport::AutoRepeat(true) => "START_AUTOREPEAT",
                 crate::ui_cast::CastReport::AutoRepeat(false) => "STOP_AUTOREPEAT",
                 crate::ui_cast::CastReport::Line(e) => e.key,
+                #[cfg(feature = "pfui")]
+                crate::ui_cast::CastReport::Sent { .. }
+                | crate::ui_cast::CastReport::LocalFailure { .. } => unreachable!("filtered"),
             })
             .collect()
     }

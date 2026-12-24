@@ -179,6 +179,8 @@ pub(crate) struct DisplayModel {
     /// The authored bbox z-extent in model-local yards before scale: a model with no PlayerName
     /// attachment anchors overhead text at `feet + scale × this × 1.25` (`0x608640`).
     pub(super) bbox_z_local: f32,
+    /// The authored vertex box, model-local WoW yards before scale, `[min, max]`.
+    pub(super) bbox_local: [[f32; 3]; 2],
     /// The Stand sequence box's z-extent, the chat bubble's anchor height (`0x711a20`): a file
     /// constant, so the bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
@@ -301,6 +303,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         portrait_camera: None,
         cameras: std::sync::Arc::new([]),
         bbox_z_local: 0.0,
+        bbox_local: [[0.0; 3]; 2],
         stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
         terrain_tilt: 0,
@@ -353,6 +356,7 @@ pub(super) fn build_parts(
     let mut portrait_camera = None;
     let mut cameras: std::sync::Arc<[benilla_assets::PortraitCamera]> = std::sync::Arc::new([]);
     let mut bbox_z_local = 0.0;
+    let mut bbox_local = [[0.0; 3]; 2];
     let mut stand_box_z_local = 0.0;
     let mut bake_center_local = Vec3::ZERO;
     let parts = match &dm.handle {
@@ -382,6 +386,9 @@ pub(super) fn build_parts(
             bbox_z_local = model
                 .bounds
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
+            bbox_local = model
+                .bounds
+                .map_or([[0.0; 3]; 2], |b| [b.bbox_min, b.bbox_max]);
             // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
             bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
@@ -530,6 +537,7 @@ pub(super) fn build_parts(
     dm.portrait_camera = portrait_camera;
     dm.cameras = cameras;
     dm.bbox_z_local = bbox_z_local;
+    dm.bbox_local = bbox_local;
     dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
     dm.terrain_tilt = terrain_tilt;

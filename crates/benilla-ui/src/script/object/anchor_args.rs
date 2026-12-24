@@ -104,6 +104,12 @@ fn depends_on(model: &Model, target: u32, me: u32) -> bool {
     false
 }
 
+/// The name of `target` when it depends on `me`.
+#[cfg(feature = "pfui")]
+pub(crate) fn dependent_name(model: &Model, target: u32, me: u32) -> Option<String> {
+    depends_on(model, target, me).then(|| node_name(model, target))
+}
+
 /// The name a widget's `GetName` slot gives (`vtbl+4`), `<unnamed>` for none (`0x84c7f0`).
 fn node_name(model: &Model, id: u32) -> String {
     use crate::script::binding_abi::{frame_name, region_name};

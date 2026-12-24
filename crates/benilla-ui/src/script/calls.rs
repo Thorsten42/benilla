@@ -27,6 +27,9 @@ use super::{ActionUse, Model, ScriptValue, SelectionRequest, UiScript};
 /// One script call a verb hands the host, in the reference's terms.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptCall {
+    /// Optional frame actions retain their position in the stock ordered call stream.
+    #[cfg(feature = "pfui")]
+    PfuiClick(super::pfui_host::attributes::ClickAction),
     /// `TargetUnit`, `AssistUnit`, `AssistByName` and `TargetLastEnemy`.
     Select {
         request: SelectionRequest,
@@ -388,6 +391,10 @@ pub enum RecordAsk {
     /// asked with the tooltip as the answer's cookie (`0x52e530`) at every build, which the VM keeps
     /// ([`super::tooltip_item`]'s waits).
     ItemBuildName(u64),
+    /// ClassicAPI's profession link reader on a linker the name cache misses (`tradeskill/Link.cpp`,
+    /// `Cache::Record::GetPlayer`), by guid: the player-name cache asks, and the reader keeps the
+    /// link until the answer.
+    TradeLinker(u64),
     /// A set block's member the item-name cache misses (`0x52df4b`), by entry, asked with the
     /// tooltip as the answer's cookie at every build.
     ItemName(u32),
@@ -428,6 +435,15 @@ pub enum RecordAsk {
         mail_id: u32,
         lookup: super::MailLookup,
     },
+    /// ClassicAPI's `C_CreatureInfo.RequestLoadCreatureByID` (`creature/Info.cpp`): the creature
+    /// cache by entry, asked on a miss and again on a refusal; the VM keeps the wait.
+    ExtensionCreature(u32),
+    /// ClassicAPI's `C_GameObjectInfo.RequestLoadGameObjectByID` (`gameobject/Info.cpp`): the
+    /// object cache by entry, with no spawn's guid; the VM keeps the wait.
+    ExtensionObject(u32),
+    /// ClassicAPI's `C_PlayerInfo.RequestLoadPlayerDataByGUID` (`player/Info.cpp`): the
+    /// player-name cache by guid; the VM keeps the wait.
+    ExtensionPlayer(u64),
 }
 
 /// The owner id a profession or trainer getter's item lookup passes: `0xb0000000` over a spell id
@@ -469,6 +485,10 @@ pub enum ItemCallback {
     /// reagent `0x52f820` (`0x52eda4`, `0x52f3f4`), whose answer rebuilds the tooltips the VM
     /// keeps waiting on it.
     Tooltip,
+    /// A ClassicAPI client's item getters (`C_Item.GetItemInfo` and the rest): the getter only
+    /// asks, and the record's landing signals `GET_ITEM_INFO_RECEIVED` as every landing does.
+    /// Only the `pfui` extension asks with it.
+    Extension,
 }
 
 /// Make `ask` inside the getter's call. A getter never raises for its lookup: with no host lent,
@@ -503,6 +523,15 @@ pub enum NearestMode {
     PartyMember,
     /// Mode 4, `TargetNearestRaidMember`: a party or raid member other than us.
     RaidMember,
+    /// ClassicAPI's `TargetNearest`, 4.3.4's type 0: any unit other than us.
+    #[cfg(feature = "pfui")]
+    Any,
+    /// ClassicAPI's `TargetNearestEnemyPlayer`, 4.3.4's type 2: a player mode 1 admits.
+    #[cfg(feature = "pfui")]
+    EnemyPlayer,
+    /// ClassicAPI's `TargetNearestFriendPlayer`, 4.3.4's type 4: a player mode 2 admits.
+    #[cfg(feature = "pfui")]
+    FriendPlayer,
 }
 
 impl ScriptCall {
@@ -573,8 +602,13 @@ pub(crate) enum Waiting {
 /// A fire held for the host ([`super::host::holding`]): run as it would have run then.
 #[derive(Clone, Debug)]
 pub(crate) enum Held {
-    /// An event's fan-out to its listeners (`SignalEvent`, `0x703e50`).
-    Event(String, Vec<ScriptValue>),
+    /// An event's fan-out to its listeners (`SignalEvent`, `0x703e50`), and whether it hands its
+    /// unit to the GUID listeners ([`super::tick::fire_event_walk`]).
+    Event(String, Vec<ScriptValue>, bool),
+    /// The GUID listeners' turn at the end of a unit event's fan-out
+    /// ([`super::tick::guid_turn`]): the event, the unit and the payload after it.
+    #[cfg(feature = "pfui")]
+    GuidTurn(String, u64, Vec<ScriptValue>),
     /// A verb segment's fan-out ([`super::tick::verb`]): its events, the cursor views around
     /// them, its lock writes and its cursor writes, in order, so each handler reads the locks as
     /// its event left them, and each cursor write acts on the cursor as it then is.
@@ -589,7 +623,7 @@ pub(crate) enum Held {
 
 impl super::Model {
     /// Hold `call` for the host, with the input events running now; its number.
-    fn queue_call(&mut self, call: ScriptCall) -> u64 {
+    pub(super) fn queue_call(&mut self, call: ScriptCall) -> u64 {
         let input = self.protected.events();
         let seq = self.call_raises.next;
         self.call_raises.next += 1;
@@ -688,7 +722,13 @@ fn replay(lua: &Lua, script: &mut UiScript, held: Held, input: super::InputEvent
 /// Run `held` now, as it would have run when it was fired.
 fn run_held(lua: &Lua, held: Held) {
     match held {
-        Held::Event(event, args) => super::tick::fire_event_into(lua, &event, args),
+        Held::Event(event, args, guid_handover) => {
+            super::tick::fire_event_walk(lua, &event, args, guid_handover)
+        }
+        #[cfg(feature = "pfui")]
+        Held::GuidTurn(event, guid, rest) => {
+            super::pfui_host::guid_events::signal(lua, &event, guid, &rest)
+        }
         Held::Segment(raised) => super::tick::fan_out(lua, raised, super::tick::Fan::Again),
         Held::Handler { id, script, extra } => {
             if let Err(e) = super::event::fire_widget_handler(lua, id, &script, extra) {

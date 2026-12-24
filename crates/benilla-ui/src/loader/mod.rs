@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use mlua::{Function, ObjectLike, Table, Value};
+use mlua::{Function, Table, Value};
 
 use crate::framexml::{self, Element, ParsedDocument, ScriptRef, TopLevel};
 use crate::justify;
@@ -19,8 +19,18 @@ use crate::script::object::REG_CREATE_FRAME;
 use crate::script::{Outline, UiScript};
 use crate::status;
 
+#[cfg(feature = "pfui")]
+pub mod actor;
+#[cfg(feature = "pfui")]
+pub mod animations;
 mod backdrop;
+#[cfg(feature = "pfui")]
+mod extended;
 mod geometry;
+#[cfg(feature = "pfui")]
+pub(crate) mod line;
+#[cfg(feature = "pfui")]
+mod masks;
 mod regions;
 mod scripts;
 mod widgets;
@@ -106,10 +116,35 @@ pub fn load_into_under(
         status_root,
         report: LoadReport::default(),
         warned: HashSet::new(),
+        #[cfg(feature = "pfui")]
+        late_relative_keys: Vec::new(),
+        #[cfg(feature = "pfui")]
+        loading: 0,
+        #[cfg(feature = "pfui")]
+        defining: false,
     };
     loader.report.warnings.extend(doc.warnings.iter().cloned());
     loader.load_doc(doc);
     loader.report
+}
+
+/// ClassicAPI's XML file stack, for `GetSourceLocation`: one document's load, nested.
+#[cfg(feature = "pfui")]
+struct XmlDocument<'a>(&'a mlua::Lua);
+
+#[cfg(feature = "pfui")]
+impl<'a> XmlDocument<'a> {
+    fn enter(lua: &'a mlua::Lua) -> Self {
+        crate::script::pfui_host::source_location::xml_document(lua, true);
+        XmlDocument(lua)
+    }
+}
+
+#[cfg(feature = "pfui")]
+impl Drop for XmlDocument<'_> {
+    fn drop(&mut self) {
+        crate::script::pfui_host::source_location::xml_document(self.0, false);
+    }
 }
 
 /// Apply a template to an existing frame, `CreateFrame`'s fourth argument. Returns the report:
@@ -118,12 +153,10 @@ pub fn load_into_under(
 /// (`0x704d50`). The frame always survives an error, and only virtual elements are registered; an
 /// unknown name never gets here, since the binding raises first. The frame's own name is the `$parent`
 /// base (`MyButton` makes `$parentText` `MyButtonText`). Runs inside the `CreateFrame` binding, so
-/// it enters at [`Loader::decorate`]: [`Loader::materialize`] would recurse.
-pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &str) -> LoadReport {
-    let template = template.trim();
-    if template.is_empty() {
-        return LoadReport::default();
-    }
+/// it enters at [`Loader::decorate`]: [`Loader::materialize`] would recurse. `node` is the synthetic
+/// node `CreateFrame` hands the XML builder (`0x70628b` → `0x6ee280`), and `kind` the frame's type.
+pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, node: &Element) -> LoadReport {
+    let template = node.attr("inherits").unwrap_or_default();
     let mut loader = Loader::bare(lua);
 
     let (own_name, parent_name) = loader.frame_names(wrapper);
@@ -139,12 +172,31 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
     {
         let model = loader.model();
         let templates = model.framexml_templates.borrow();
-        for name in [template].into_iter().filter(|s| !s.is_empty()) {
+        // A ClassicAPI list names several.
+        #[cfg(feature = "pfui")]
+        let names: Vec<&str> = if crate::script::pfui_host::xml::active(lua) {
+            crate::script::pfui_host::xml::names(template).collect()
+        } else {
+            vec![template]
+        };
+        #[cfg(not(feature = "pfui"))]
+        let names = [template];
+        for &name in &names {
             let Some(el) = templates.get(name) else {
                 continue;
             };
             any_resolved = true;
+            // A ClassicAPI cooldown reads the stock indicator's template in its own way.
+            #[cfg(feature = "pfui")]
+            if node.tag.eq_ignore_ascii_case("Cooldown")
+                && crate::script::pfui_host::cooldown::is_stock_template(el)
+            {
+                continue;
+            }
             let tag = &el.tag;
+            // A template of a ClassicAPI frame type is one of the type it is made of.
+            #[cfg(feature = "pfui")]
+            let tag = templates.intrinsic(tag).map_or(tag, |of| &of.tag);
             if tag.eq_ignore_ascii_case("Texture") || tag.eq_ignore_ascii_case("FontString") {
                 notes.push(format!(
                     "{dbg}: '{name}' is a <{tag}> REGION template, not a frame template; its \
@@ -159,7 +211,7 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
             }
         }
     }
-    if !any_resolved {
+    if !any_resolved && !template.is_empty() {
         notes.push(format!(
             "{dbg}: no template of that name is registered — the frame exists and is usable, but \
              it is bare (only a `virtual=\"true\"` element is ever registered as a template)"
@@ -167,11 +219,9 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
     }
     loader.report.warnings.extend(notes);
 
-    // The synthetic node `CreateFrame` hands the XML builder (`0x70628b` → `0x6ee280`); its
-    // warnings get the `CreateFrame` call as a prefix.
-    let node = framexml::inherits_node(kind, template);
+    // The node's warnings get the `CreateFrame` call as a prefix.
     let first = loader.report.warnings.len();
-    let levels = loader.levels(&node);
+    let levels = loader.frame_levels(node);
     for w in &mut loader.report.warnings[first..] {
         *w = format!("{dbg}: {w}");
     }
@@ -277,6 +327,15 @@ struct Loader<'a> {
     pub(super) report: LoadReport,
     /// Warn-once keys.
     pub(super) warned: HashSet<String>,
+    /// ClassicAPI anchors whose `relativeKey` named nothing yet, with the key.
+    #[cfg(feature = "pfui")]
+    pub(super) late_relative_keys: Vec<(XmlAnchor, String)>,
+    /// The frames being loaded, one inside the other.
+    #[cfg(feature = "pfui")]
+    pub(super) loading: usize,
+    /// Whether the level being loaded defines a ClassicAPI frame type, whose handlers are the type's.
+    #[cfg(feature = "pfui")]
+    pub(super) defining: bool,
 }
 
 impl<'a> Loader<'a> {
@@ -293,6 +352,12 @@ impl<'a> Loader<'a> {
             status_root: "",
             report: LoadReport::default(),
             warned: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            late_relative_keys: Vec::new(),
+            #[cfg(feature = "pfui")]
+            loading: 0,
+            #[cfg(feature = "pfui")]
+            defining: false,
         }
     }
 }
@@ -307,6 +372,9 @@ impl<'a> Loader<'a> {
 pub(super) struct Levels<'a> {
     inherited: Vec<std::rc::Rc<Element>>,
     own: &'a Element,
+    /// Whether the first level defines the frame's ClassicAPI type ([`Loader::frame_levels`]).
+    #[cfg(feature = "pfui")]
+    defined: bool,
 }
 
 type LevelIter<'l> = std::iter::Chain<
@@ -327,6 +395,14 @@ impl Levels<'_> {
     }
 }
 
+#[cfg(feature = "pfui")]
+impl Levels<'_> {
+    /// The definition of the frame's ClassicAPI type.
+    fn definition(&self) -> Option<&Element> {
+        self.defined.then(|| &*self.inherited[0])
+    }
+}
+
 impl<'l> IntoIterator for &'l Levels<'_> {
     type Item = &'l Element;
     type IntoIter = LevelIter<'l>;
@@ -336,6 +412,7 @@ impl<'l> IntoIterator for &'l Levels<'_> {
 }
 
 /// One `<Anchor>` as read, before its target is looked up ([`Loader::apply_anchor`]).
+#[derive(Clone)]
 pub(super) struct XmlAnchor {
     pub(super) wrapper: Table,
     /// A region wrapper (`call_region`) rather than a frame's (`call`).
@@ -348,6 +425,9 @@ pub(super) struct XmlAnchor {
     /// `0x767984`).
     pub(super) rel_raw: String,
     pub(super) dbg: String,
+    /// A ClassicAPI `relativeKey`'s object, which wins over `relativeTo`.
+    #[cfg(feature = "pfui")]
+    pub(super) rel_object: Option<Table>,
 }
 
 impl Loader<'_> {
@@ -441,6 +521,13 @@ impl Loader<'_> {
 
     /// Walk one document's top-level items in order (`0x6ede10`).
     pub(super) fn load_doc(&mut self, doc: &ParsedDocument) {
+        #[cfg(feature = "pfui")]
+        let _document = XmlDocument::enter(self.lua);
+        // ClassicAPI's named colours, written out as the engine reads them.
+        #[cfg(feature = "pfui")]
+        let named = crate::script::pfui_host::xml_colors::resolve(self.lua, doc);
+        #[cfg(feature = "pfui")]
+        let doc = named.as_ref().unwrap_or(doc);
         for item in &doc.items {
             match item {
                 TopLevel::Include(path) => self.do_include(path),
@@ -485,10 +572,60 @@ impl Loader<'_> {
                 TopLevel::Font(el) => self.do_font(el),
                 TopLevel::Template(el) => self.register_template(el),
                 TopLevel::Instance(el) => {
+                    #[cfg(feature = "pfui")]
+                    if self.define_frame_type(el) {
+                        continue;
+                    }
                     self.materialize(el, None, framexml::DEFAULT_PARENT_NAME);
                 }
             }
         }
+    }
+
+    /// A top-level `intrinsic="true"` element in a ClassicAPI client, which defines a frame type
+    /// instead of building a frame (`xml/Intrinsics.cpp`). A nameless one, one that inherits and one
+    /// under a template's name are logged and define nothing; one under a frame type's name, the
+    /// engine's or an earlier definition's, defines nothing silently.
+    #[cfg(feature = "pfui")]
+    fn define_frame_type(&mut self, el: &Element) -> bool {
+        let intrinsic = el.attr_bool("intrinsic");
+        if !intrinsic || !crate::script::pfui_host::xml::active(self.lua) {
+            return false;
+        }
+        let refused = match el.name().filter(|n| !n.is_empty()) {
+            None => Some("Unnamed intrinsic node".to_string()),
+            Some(name) if el.attr("inherits").is_some_and(|i| !i.is_empty()) => Some(format!(
+                "Intrinsic node {name} cannot inherit from other nodes"
+            )),
+            Some(name) if self.model().framexml_templates.borrow().contains(name) => Some(format!(
+                "Intrinsic object named {name} already exists as an virtual"
+            )),
+            Some(name) => {
+                if crate::script::object::frame_kind_from_tag(name).is_none() {
+                    let el = self.with_file(el);
+                    let model = self.model();
+                    model
+                        .framexml_templates
+                        .borrow_mut()
+                        .define_intrinsic(name, el);
+                }
+                None
+            }
+        };
+        if let Some(line) = refused {
+            self.status_warning(line);
+        }
+        true
+    }
+
+    /// `el` with its document's path, for `GetSourceLocation`, as a registry keeps it.
+    #[cfg(feature = "pfui")]
+    fn with_file(&self, el: &Element) -> Element {
+        let mut el = el.clone();
+        if !self.path.is_empty() {
+            el.stamp_file(&std::sync::Arc::from(self.status_path(&self.path)));
+        }
+        el
     }
 
     /// A top-level `virtual` element, registered raw (`0x6ee500`, called at `0x6ee1bd` under the
@@ -502,6 +639,8 @@ impl Loader<'_> {
             self.report.warnings.push(line.to_string());
             return;
         };
+        #[cfg(feature = "pfui")]
+        let el = &self.with_file(el);
         let model = self.model();
         let context = model.exec_context.borrow().clone();
         let registered =
@@ -606,20 +745,66 @@ impl Loader<'_> {
         Levels {
             inherited,
             own: raw,
+            #[cfg(feature = "pfui")]
+            defined: false,
         }
+    }
+
+    /// What a line's or a mask's node inherits ahead of it, for what its texture's load does not read
+    /// ([`framexml::Templates::listed_levels`]).
+    #[cfg(feature = "pfui")]
+    pub(super) fn listed_levels(&self, node: &Element) -> Vec<std::rc::Rc<Element>> {
+        self.model().framexml_templates.borrow().listed_levels(node)
+    }
+
+    /// [`Self::levels`] of a frame. A ClassicAPI client's `inherits` is a list, and the definition of
+    /// the frame's type loads ahead of its templates ([`framexml::Templates::frame_levels`]).
+    fn frame_levels<'a>(&mut self, raw: &'a Element) -> Levels<'a> {
+        #[cfg(feature = "pfui")]
+        if crate::script::pfui_host::xml::active(self.lua()) {
+            let found = {
+                let model = self.model();
+                let templates = model.framexml_templates.borrow();
+                templates.frame_levels(raw, &crate::script::pfui_host::extra_scripts::is_own_type)
+            };
+            for name in found.other_types {
+                self.status_warning(format!("Multiply inherited intrinsic node: {name}"));
+            }
+            for name in found.missing {
+                self.status_warning(format!("Couldn't find inherited node: {name}"));
+            }
+            for name in found.cycles {
+                self.report.warnings.push(format!(
+                    "inheritance cycle detected at template '{name}'; skipping this reference"
+                ));
+            }
+            return Levels {
+                defined: found.definition.is_some(),
+                inherited: found
+                    .definition
+                    .into_iter()
+                    .chain(found.inherited)
+                    .collect(),
+                own: raw,
+            };
+        }
+        self.levels(raw)
     }
 
     /// The nodes a FontString's `LoadXML` reads: [`Self::levels`], up to the first `inherits` that
     /// names a font, which the string links instead of loading a template (`0x770f69`).
     pub(super) fn fontstring_levels<'a>(&self, raw: &'a Element) -> Levels<'a> {
         let model = self.model();
+        let is_font = |name: &str| model.fonts.id(name).is_some();
         let inherited = model
             .framexml_templates
             .borrow()
-            .inherited_levels_until(raw, |name| model.fonts.id(name).is_some());
+            .inherited_levels_until(raw, is_font);
         Levels {
             inherited,
             own: raw,
+            #[cfg(feature = "pfui")]
+            defined: false,
         }
     }
 
@@ -784,13 +969,19 @@ impl Loader<'_> {
         parent_name: &str,
     ) -> Option<Table> {
         let el = raw;
+        let kind = el.tag.as_str();
+        // A ClassicAPI frame type (`<EventFrame>`) is made of one of the engine's.
+        #[cfg(feature = "pfui")]
+        let made_of = crate::script::pfui_host::xml::intrinsic(self.lua(), kind);
+        #[cfg(feature = "pfui")]
+        let kind = made_of.as_deref().unwrap_or(kind);
         // Only creation lives here: everything after `CreateFrame` is `decorate`, which
         // `apply_template` enters for a frame that already exists.
 
         // 0 · The type lookup. `Instantiate 0x6ee280` checks the tag before reading `parent=`; a
         //     miss logs `"Unknown frame type: %s"` (`0x871124`, at `0x6ee356`), builds nothing for
         //     the node and goes on to the next sibling. Only the Lua door raises.
-        if crate::script::object::registered_frame_kind(self.lua(), &el.tag).is_none() {
+        if crate::script::object::registered_frame_kind(self.lua(), kind).is_none() {
             self.status_warning(format!("Unknown frame type: {}", el.tag));
             return None;
         }
@@ -856,7 +1047,7 @@ impl Loader<'_> {
             }
         };
         self.set_xml_creating(true);
-        let made = create.call::<Table>((el.tag.clone(), resolved_name.clone(), parent.cloned()));
+        let made = create.call::<Table>((kind, resolved_name.clone(), parent.cloned()));
         self.set_xml_creating(false);
         let wrapper: Table = match made {
             Ok(w) => w,
@@ -873,6 +1064,13 @@ impl Loader<'_> {
             }
         };
         self.report.frames += 1;
+        #[cfg(feature = "pfui")]
+        crate::script::pfui_host::source_location::frame_node(
+            self.lua(),
+            &wrapper,
+            Some(raw),
+            &self.status_path(&self.path),
+        );
 
         let dbg_name = resolved_name
             .clone()
@@ -890,15 +1088,8 @@ impl Loader<'_> {
         let self_name = resolved_name.as_deref().unwrap_or(parent_name).to_string();
 
         // The levels the load reads, its first line a missing template's (`0x769861`).
-        let levels = self.levels(raw);
-        self.decorate(
-            &levels,
-            &el.tag,
-            &wrapper,
-            &self_name,
-            parent_name,
-            &dbg_name,
-        );
+        let levels = self.frame_levels(raw);
+        self.decorate(&levels, kind, &wrapper, &self_name, parent_name, &dbg_name);
         Some(wrapper)
     }
 
@@ -916,16 +1107,38 @@ impl Loader<'_> {
         parent_name: &str,
         dbg_name: &str,
     ) {
+        #[cfg(feature = "pfui")]
+        {
+            self.loading += 1;
+        }
         // 1 · the pre-load hook (`0x769770`): the own node's `id`, then the frame's load window
         //      opens (`0x7697c2`): until the post-load hook, its own OnShow and OnHide fire nothing.
         self.apply_preload_id(levels.own, wrapper, dbg_name);
         crate::script::visibility::set_load_window(self.lua(), wrapper, true);
+        // ClassicAPI's frame type and each level's `mixin=`, before anything of the load reads the
+        // object.
+        #[cfg(feature = "pfui")]
+        if let Err(e) = crate::script::pfui_host::extra_scripts::made_as(
+            self.lua(),
+            wrapper,
+            levels.definition().and_then(Element::name),
+        )
+        .and_then(|()| crate::script::pfui_host::xml::apply_mixins(self.lua(), levels, wrapper))
+        {
+            self.report.fault(format!("{dbg_name}: mixin: {e}"));
+        }
         // 2 · each level's load, the template first (`0x76985c`): its base load (`0x769820`),
         //     then its type's part, so a Slider's or StatusBar's first SetValue fires
         //     (`0x789a1e`-`0x789a44`, `0x783371`) with the handler that level's `<Scripts>` set.
         //     OnLoad is captured to fire bottom-up below.
         let mut onload = None;
         for level in levels {
+            #[cfg(feature = "pfui")]
+            let defining = levels
+                .definition()
+                .is_some_and(|definition| std::ptr::eq(definition, level));
+            #[cfg(feature = "pfui")]
+            let outer = std::mem::replace(&mut self.defining, defining);
             self.load_level(
                 level,
                 kind,
@@ -935,6 +1148,17 @@ impl Loader<'_> {
                 dbg_name,
                 &mut onload,
             );
+            #[cfg(feature = "pfui")]
+            {
+                self.defining = outer;
+            }
+        }
+        // The `OnLoad` of a ClassicAPI frame type runs with the frame's own.
+        #[cfg(feature = "pfui")]
+        match crate::script::pfui_host::script_bindings::onload(self.lua(), wrapper) {
+            Ok(Some(of_type)) => onload = Some(of_type),
+            Ok(None) => {}
+            Err(e) => self.report.fault(format!("{dbg_name}: OnLoad: {e}")),
         }
 
         // 3 · the post-load hook (`0x76a2f0`): close the window (`0x76a2ff`), then the nested
@@ -950,6 +1174,9 @@ impl Loader<'_> {
             }
         }
 
+        #[cfg(feature = "pfui")]
+        self.apply_late_relative_keys(Some(wrapper));
+
         // 4 · this frame's OnLoad, now that its subtree is complete (bottom-up).
         if let Some(func) = onload {
             self.fire_onload(wrapper, &func, dbg_name);
@@ -962,6 +1189,13 @@ impl Loader<'_> {
         crate::script::tooltip_post_load(self.lua(), wrapper);
         if kind.eq_ignore_ascii_case("Minimap") {
             self.apply_minimap(levels.own, wrapper, dbg_name);
+        }
+        #[cfg(feature = "pfui")]
+        {
+            self.loading -= 1;
+            if self.loading == 0 {
+                self.apply_late_relative_keys(None);
+            }
         }
     }
 
@@ -984,6 +1218,10 @@ impl Loader<'_> {
         dbg: &str,
         onload: &mut Option<Function>,
     ) {
+        #[cfg(feature = "pfui")]
+        let in_place = crate::script::pfui_host::cooldown::level_in_place(self.lua, wrapper, level);
+        #[cfg(feature = "pfui")]
+        let level = in_place.as_ref().unwrap_or(level);
         self.apply_geometry(level, wrapper, false, parent_name, dbg);
         self.apply_level_flags(level, wrapper, dbg);
         for child in &level.children {
@@ -1002,9 +1240,23 @@ impl Loader<'_> {
                 self.apply_layers(child, wrapper, self_name, dbg);
             } else if is("Scripts") {
                 self.apply_scripts(child, wrapper, dbg, onload);
+            } else if cfg!(feature = "pfui") && is("KeyValues") {
+                #[cfg(feature = "pfui")]
+                if crate::script::pfui_host::xml::active(self.lua()) {
+                    if let Err(e) =
+                        crate::script::pfui_host::xml::apply_key_values(self.lua(), child, wrapper)
+                    {
+                        self.report.fault(format!("{dbg}: KeyValues: {e}"));
+                    }
+                }
             }
         }
+        // ClassicAPI's part of the node, `<Animations>` last, behind each half of the engine's.
+        #[cfg(feature = "pfui")]
+        self.extended_base(level, wrapper, dbg);
         self.typed_level(level, kind, wrapper, self_name, dbg);
+        #[cfg(feature = "pfui")]
+        self.extended_type(level, wrapper, dbg);
     }
 
     /// Apply one anchor as it is read: a named `relativeTo` is looked up now (`0x767964` →
@@ -1012,7 +1264,7 @@ impl Loader<'_> {
     /// `0x76796d`), and the anchor dropped (`0x76797b`); the object itself (`0x878420`,
     /// `0x76797d`) is logged and skipped too. Nothing retries it.
     pub(super) fn apply_anchor(&mut self, d: XmlAnchor) {
-        let rel: Value = match d.args.1.as_deref() {
+        let rel = match d.args.1.as_deref() {
             Some(name) => {
                 match crate::script::object::anchor_args::resolve_xml_relative_to(self.lua(), name)
                 {
@@ -1021,28 +1273,36 @@ impl Loader<'_> {
                         if id(&t).ok().is_some_and(|i| id(&d.wrapper).ok() == Some(i)) {
                             let raw = &d.rel_raw;
                             self.status_warning(format!("Frame anchored to itself: {raw}"));
-                            return;
+                            None
+                        } else {
+                            Some(Value::Table(t))
                         }
-                        Value::Table(t)
                     }
                     None => {
                         let raw = &d.rel_raw;
                         self.status_warning(format!("Couldn't find relative frame: {raw}"));
-                        return;
+                        None
                     }
                 }
             }
             // No `relativeTo=`: the layout parent (`0x76c6e0`, called at `0x76785b`), or the
             // screen for a parentless frame, which `nil` means here.
-            None => match d
-                .wrapper
-                .call_method::<Option<Table>>("GetParent", ())
-                .ok()
-                .flatten()
-            {
-                Some(t) => Value::Table(t),
-                None => Value::Nil,
-            },
+            None => Some(
+                match self
+                    .method::<Option<Table>>(&d.wrapper, "GetParent", ())
+                    .ok()
+                    .flatten()
+                {
+                    Some(t) => Value::Table(t),
+                    None => Value::Nil,
+                },
+            ),
+        };
+        // A ClassicAPI `relativeKey` names its target as an object, over `relativeTo`.
+        #[cfg(feature = "pfui")]
+        let rel = d.rel_object.clone().map(Value::Table).or(rel);
+        let Some(rel) = rel else {
+            return;
         };
         let XmlAnchor {
             wrapper,
@@ -1066,18 +1326,18 @@ impl Loader<'_> {
     }
 
     fn frame_names(&self, wrapper: &Table) -> (Option<String>, String) {
-        let own = wrapper
-            .call_method::<Option<String>>("GetName", ())
+        let own = self
+            .method::<Option<String>>(wrapper, "GetName", ())
             .ok()
             .flatten();
         let mut cur = wrapper.clone();
         // The frame's own name and its nearest named ancestor's, else `"Top"` (`0x76c5b0`'s
         // walk), read through `GetName`/`GetParent`. Bounded, so a malformed chain cannot hang.
         for _ in 0..64 {
-            let Ok(Some(parent)) = cur.call_method::<Option<Table>>("GetParent", ()) else {
+            let Ok(Some(parent)) = self.method::<Option<Table>>(&cur, "GetParent", ()) else {
                 break;
             };
-            if let Ok(Some(name)) = parent.call_method::<Option<String>>("GetName", ()) {
+            if let Ok(Some(name)) = self.method::<Option<String>>(&parent, "GetName", ()) {
                 return (own, name);
             }
             cur = parent;
@@ -1129,6 +1389,9 @@ impl Loader<'_> {
         read(el, &mut v, Len::Script);
         let ok = match el.children.first() {
             None if el.attr(gate).is_some() => true,
+            // ClassicAPI reads a node that gives only `x` or only `y` with the other 0.
+            #[cfg(feature = "pfui")]
+            None if crate::script::pfui_host::xml::partial_length(self.lua(), el, &keys) => true,
             None => {
                 self.status_warning(format!("{missing}{}", el.tag));
                 false
@@ -1245,7 +1508,7 @@ fn xml_float_attr(el: &Element, key: &str) -> Option<f32> {
 /// A `<Color r= g= b= a=/>` element as `0x6f23d0` packs it: each attribute that is present and
 /// non-empty through `SStrToFloat` (`0x64aaa0`, so text with no number is 0), else 0 for r, g and b
 /// and 1 for a (`0x6f23e2`-`0x6f23f7`), then clamped and rounded as every colour setter does.
-pub(super) fn color_of(el: &Element) -> crate::color::Rgba8 {
+pub(crate) fn color_of(el: &Element) -> crate::color::Rgba8 {
     let c = |k: &str, d: f64| {
         el.attr(k)
             .filter(|v| !v.is_empty())

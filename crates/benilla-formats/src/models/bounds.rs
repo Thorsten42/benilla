@@ -46,6 +46,9 @@ pub struct M2Bounds {
     /// picks zoomed-in `+0x11c` or zoomed-out `+0x120` on `cam+0x198 < 1.8315`; benilla has one
     /// standing preset, and what sets those two apart is untraced.
     pub swim_pivot_drop: f32,
+    /// The header's collision box (`MD20+0xD0`, `CM2Model::GetCollisionBox` `0x713700`).
+    pub collision_min: [f32; 3],
+    pub collision_max: [f32; 3],
 }
 
 /// Read an M2's bounds from the chain, by model or doodad (`.mdx`/`.mdl`) path.
@@ -164,5 +167,7 @@ pub fn parse_m2_bounds(bytes: &[u8]) -> Result<M2Bounds> {
         pivot_z: model.pivot_attach_z,
         stand_box_z: rz.max(0.0),
         swim_pivot_drop: swim_pivot_drop(bytes),
+        collision_min: h.collision_box_min,
+        collision_max: h.collision_box_max,
     })
 }

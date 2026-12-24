@@ -277,13 +277,46 @@ const PANE_FIXED_FAR: f32 = 5000.0;
 /// pane's width÷height.
 pub(super) fn body_frame(a: &PortraitAnchors, aspect: f32) -> (Transform, Projection) {
     let cam = pane_camera(a);
-    // `lookAt` with up rolled about the view axis; every 1.12 camera's roll track is one zero key.
-    let fwd = (cam.target - cam.eye).normalize_or_zero();
-    let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
     (
-        Transform::from_translation(cam.eye).looking_at(cam.target, up),
+        camera_look(&cam),
         Projection::custom(pane_projection(&cam, aspect)),
     )
+}
+
+/// A camera record's view: `lookAt` with up rolled about the view axis; every 1.12 camera's roll
+/// track is one zero key.
+fn camera_look(cam: &benilla_assets::PortraitCamera) -> Transform {
+    let fwd = (cam.target - cam.eye).normalize_or_zero();
+    let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
+    Transform::from_translation(cam.eye).looking_at(cam.target, up)
+}
+
+/// ClassicAPI's two steps after the pane camera's install (`model/Camera.cpp`, 4.3.4's
+/// `ConfigureCamera`): eye, target and fov moved toward the model's portrait camera (raw
+/// `cameraLookup[0]`, read at facing 0 in the pane's space, so at the root's scale) by
+/// `zoom.portrait`, then the eye's distance from the target scaled by `zoom.distance`, floored at
+/// 0.1 and kept 0.1 yards out at least. A model with no portrait camera skips the first step.
+pub(super) fn zoom_camera(
+    mut cam: benilla_assets::PortraitCamera,
+    portrait: Option<&benilla_assets::PortraitCamera>,
+    zoom: benilla_ui::widget::PaneZoom,
+    root_scale: f32,
+) -> benilla_assets::PortraitCamera {
+    if let Some(p) = portrait.filter(|_| zoom.portrait != 0.0) {
+        let t = zoom.portrait;
+        cam.eye = cam.eye.lerp(p.eye * root_scale, t);
+        cam.target = cam.target.lerp(p.target * root_scale, t);
+        cam.fov += (p.fov - cam.fov) * t;
+    }
+    if zoom.distance != 1.0 {
+        let d = cam.eye - cam.target;
+        let mut out = d * zoom.distance.max(0.1);
+        if out.length_squared() < 0.010_000_001 {
+            out = d.normalize_or_zero() * 0.1;
+        }
+        cam.eye = cam.target + out;
+    }
+    cam
 }
 
 /// The body pane's model-root scale, separate from [`body_frame`] because a window resize
@@ -383,6 +416,7 @@ impl BodyView {
 ///   at `scale` target pixels per device pixel.
 ///
 /// The perspective legs run at the target's aspect, the pane's own.
+#[cfg(test)]
 pub(super) fn body_view(
     a: &PortraitAnchors,
     camera: CopyCamera,
@@ -392,15 +426,41 @@ pub(super) fn body_view(
     target: Vec2,
     scale: f32,
 ) -> BodyView {
+    zoomed_body_view(
+        a,
+        camera,
+        benilla_ui::widget::PaneZoom::default(),
+        facing,
+        display_aspect,
+        units,
+        target,
+        scale,
+    )
+}
+
+/// [`body_view`] with the pane camera's zoom ([`zoom_camera`]), which only the pane's own camera
+/// takes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn zoomed_body_view(
+    a: &PortraitAnchors,
+    camera: CopyCamera,
+    zoom: benilla_ui::widget::PaneZoom,
+    facing: f32,
+    display_aspect: f32,
+    units: &PaneUnits,
+    target: Vec2,
+    scale: f32,
+) -> BodyView {
     let aspect = target.x / target.y;
     match camera {
         CopyCamera::Pane => {
-            let (camera, _) = body_frame(a, aspect);
+            let root_scale = pane_root_scale(a, display_aspect);
+            let cam = zoom_camera(pane_camera(a), a.camera.as_ref(), zoom, root_scale);
             BodyView {
                 root: Transform::from_rotation(Quat::from_rotation_y(facing))
-                    .with_scale(Vec3::splat(pane_root_scale(a, display_aspect))),
-                camera,
-                projection: BodyProjection::Perspective(pane_projection(&pane_camera(a), aspect)),
+                    .with_scale(Vec3::splat(root_scale)),
+                camera: camera_look(&cam),
+                projection: BodyProjection::Perspective(pane_projection(&cam, aspect)),
                 star: 1.0,
             }
         }
@@ -828,5 +888,50 @@ mod tests {
                 "a {w}×{h} pane stretches the figure by {stretch} (1.0 = round)"
             );
         }
+    }
+
+    #[test]
+    fn the_pane_camera_zooms_toward_the_portrait_and_scales_its_distance() {
+        use benilla_ui::widget::PaneZoom;
+        let pane = cam([4.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.5);
+        let face = cam([1.0, 0.0, 2.0], [0.0, 0.0, 2.0], 0.7);
+        // The defaults leave the camera as it is.
+        let same = |a: benilla_assets::PortraitCamera, b: benilla_assets::PortraitCamera| {
+            a.eye == b.eye && a.target == b.target && a.fov == b.fov
+        };
+        assert!(same(
+            zoom_camera(pane, Some(&face), PaneZoom::default(), 1.0),
+            pane
+        ));
+        // Zoom 1 is the portrait camera, at the root's scale.
+        let z = PaneZoom {
+            portrait: 1.0,
+            distance: 1.0,
+        };
+        let at = zoom_camera(pane, Some(&face), z, 2.0);
+        assert!((at.eye - face.eye * 2.0).length() < 1e-5);
+        assert!((at.target - face.target * 2.0).length() < 1e-5);
+        assert!((at.fov - 0.7).abs() < 1e-6);
+        // Half way, and a model with no portrait camera skips the step.
+        let half = PaneZoom {
+            portrait: 0.5,
+            distance: 1.0,
+        };
+        assert!((zoom_camera(pane, Some(&face), half, 1.0).fov - 0.6).abs() < 1e-6);
+        assert!(same(zoom_camera(pane, None, half, 1.0), pane));
+        // The distance doubles off the target; a tiny one stays 0.1 out.
+        let far = PaneZoom {
+            portrait: 0.0,
+            distance: 2.0,
+        };
+        let d = zoom_camera(pane, None, far, 1.0);
+        assert!(((d.eye - d.target).length() - 8.0).abs() < 1e-5);
+        let near = PaneZoom {
+            portrait: 0.0,
+            distance: 0.1,
+        };
+        let short = cam([0.5, 0.0, 1.0], [0.0, 0.0, 1.0], 0.5);
+        let n = zoom_camera(short, None, near, 1.0);
+        assert!(((n.eye - n.target).length() - 0.1).abs() < 1e-5);
     }
 }
