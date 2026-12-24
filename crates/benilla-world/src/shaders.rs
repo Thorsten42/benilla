@@ -133,7 +133,7 @@ mod tests {
         embedded_shaders(source, std::path::Path::new(""), &mut files);
 
         let mut cache: ShaderCache<naga::Module, ()> = ShaderCache::new(
-            bevy::render::render_resource::WgpuFeatures::empty(),
+            bevy::render::render_resource::WgpuFeatures::SHADER_EARLY_DEPTH_TEST,
             bevy::render::render_resource::DownlevelFlags::all(),
             |_, source, _| match source {
                 ShaderCacheSource::Naga(module) => Ok(module),
@@ -158,6 +158,8 @@ mod tests {
             "VERTEX_UVS_B",
             "VERTEX_COLORS",
         ];
+        // A device that takes no promise about the depth gets none, or the shader fails there.
+        const FAR: &[&[&str]] = &[&[], &["DEPTH_PROMISE"]];
         /// A shader, its vertex layout and each of its variants.
         type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a [&'a str]]);
         let shaders: &[Case] = &[
@@ -173,9 +175,9 @@ mod tests {
             ),
             ("benilla_assets/shaders/liquid.wgsl", MESH, &[&[]]),
             ("benilla_assets/shaders/wdl.wgsl", MESH, &[&[]]),
-            ("benilla_assets/shaders/far_tile.wgsl", MESH, &[&[]]),
-            ("benilla_assets/shaders/far_water.wgsl", MESH, &[&[]]),
-            ("benilla_assets/shaders/far_object.wgsl", MESH, &[&[]]),
+            ("benilla_assets/shaders/far_tile.wgsl", MESH, FAR),
+            ("benilla_assets/shaders/far_water.wgsl", MESH, FAR),
+            ("benilla_assets/shaders/far_object.wgsl", MESH, FAR),
             (
                 "benilla_world/shaders/static_gx.wgsl",
                 &[],
@@ -222,6 +224,11 @@ mod tests {
                 let module = cache
                     .get(&(), 0, id, &defs)
                     .unwrap_or_else(|e| panic!("{path} {variant:?} does not compose: {e:?}"));
+                let promises = module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.early_depth_test.is_some());
+                assert_eq!(promises, variant.contains(&"DEPTH_PROMISE"), "{path}");
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
                     naga::valid::Capabilities::all(),
