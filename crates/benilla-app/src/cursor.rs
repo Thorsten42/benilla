@@ -492,7 +492,7 @@ mod other {
         mut commands: Commands,
         cursor: Res<super::DisplayedCursor>,
         custom: Res<super::CustomCursorName>,
-        cursors: Option<Res<CursorImages>>,
+        mut cursors: Option<ResMut<CursorImages>>,
         script: Option<NonSend<benilla_ui::script::UiScript>>,
         mut world_assets: Option<ResMut<WorldAssets>>,
         mut images: ResMut<Assets<Image>>,
@@ -568,12 +568,22 @@ mod other {
             }
         }
 
-        let Some(cursors) = cursors else {
+        let Some(cursors) = cursors.as_deref_mut() else {
             return;
         };
         let stem = cursor.0.stem();
         if last_set.as_deref() == Some(stem.as_str()) {
             return;
+        }
+        // A stem the startup preload did not find is read once on first use: ClassicAPI's
+        // expanded cursors come from its addon's folder, which is installed after the preload.
+        if !cursors.0.contains_key(&stem) && decode_failed.insert(format!("stem:{stem}")) {
+            if let Some(handle) = world_assets
+                .as_deref_mut()
+                .and_then(|a| a.decode_cursor(&cursor_path(&stem), &mut images))
+            {
+                cursors.0.insert(stem.clone(), handle);
+            }
         }
         let handle = cursors
             .0

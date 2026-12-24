@@ -67,6 +67,15 @@ pub(crate) enum ScanSide {
     /// Mode 4 (`0x493f15`): not us, then `0x4918e0`, party (`0x4e7f70`) or raid roster
     /// (`0x4baee0`).
     Raid,
+    /// ClassicAPI's mode for `TargetNearest` (`target/Nearest.cpp`'s `Valid_h`): any unit but us.
+    #[cfg(feature = "pfui")]
+    Any,
+    /// ClassicAPI's `TargetNearestEnemyPlayer`: a player [`Self::Enemy`] admits.
+    #[cfg(feature = "pfui")]
+    EnemyPlayer,
+    /// ClassicAPI's `TargetNearestFriendPlayer`: a player [`Self::Friend`] admits.
+    #[cfg(feature = "pfui")]
+    FriendPlayer,
 }
 
 impl ScanSide {
@@ -78,6 +87,16 @@ impl ScanSide {
             NearestMode::Friend => Self::Friend,
             NearestMode::PartyMember => Self::Party,
             NearestMode::RaidMember => Self::Raid,
+            #[cfg(feature = "pfui")]
+            NearestMode::Any => Self::Any,
+            #[cfg(feature = "pfui")]
+            NearestMode::EnemyPlayer => Self::EnemyPlayer,
+            #[cfg(feature = "pfui")]
+            NearestMode::FriendPlayer => Self::FriendPlayer,
+            // Cargo may unify the UI extension into a client that did not enable its plugin.
+            #[cfg(not(feature = "pfui"))]
+            #[allow(unreachable_patterns)]
+            _ => Self::Enemy,
         }
     }
 }
@@ -269,6 +288,157 @@ impl TargetScan<'_, '_> {
                 .group
                 .as_ref()
                 .is_some_and(|g| g.party_or_raid_member(guid)),
+            // `Valid_h`: our own body is never in [`Self::units`].
+            #[cfg(feature = "pfui")]
+            ScanSide::Any => true,
+            #[cfg(feature = "pfui")]
+            ScanSide::EnemyPlayer => {
+                guid::is_player(guid) && self.is_valid(ScanSide::Enemy, guid, store)
+            }
+            #[cfg(feature = "pfui")]
+            ScanSide::FriendPlayer => {
+                guid::is_player(guid) && self.is_valid(ScanSide::Friend, guid, store)
+            }
+        }
+    }
+
+    /// ClassicAPI's `TargetDirection` (4.3.4's `CGGameUI::TargetDirection`): the unit the
+    /// friend or enemy rule admits, in TAB range and on screen, nearest a direction from the
+    /// origin, the selection when it is on screen, else the player. `facing` is a direction on
+    /// screen in radians (0 ahead, pi/2 right) that turns the camera's forward in the ground
+    /// plane; a unit inside the cone of `angle` (at least 22.5 degrees) around it wins over any
+    /// outside it, then the nearest on screen and in depth, one outside weighted by
+    /// `(1 - cos)^2`; a unit behind the direction on screen never counts.
+    ///
+    /// Deviation: a point on screen is 0..1 of the view, y up, with its depth in yards along the
+    /// camera's forward, where the DLL's depth is the view-projection's z of the offset from the
+    /// camera, the same up to the projection's depth scale; and there is no drawn gate (the
+    /// world object's visible test), as the TAB scan has none.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn direction(
+        &self,
+        friend: bool,
+        facing: f32,
+        angle: f32,
+        selection: Option<u64>,
+    ) -> Option<u64> {
+        const MIN_CONE: f32 = std::f32::consts::FRAC_PI_8;
+        let (self_tf, _, _) = self.self_q.single().ok()?;
+        let (camera, cam_pose) = self.camera.single().ok()?;
+        let cam_tf = GlobalTransform::from(*cam_pose);
+        let vp = camera.logical_viewport_size()?;
+        let forward = *cam_pose.forward();
+        let screen = |world: Vec3| -> Option<Vec3> {
+            let p = camera.world_to_viewport(&cam_tf, world).ok()?;
+            if p.x < 0.0 || p.y < 0.0 || p.x > vp.x || p.y > vp.y {
+                return None;
+            }
+            Some(Vec3::new(
+                p.x / vp.x,
+                1.0 - p.y / vp.y,
+                (world - cam_pose.translation).dot(forward),
+            ))
+        };
+        let side = if friend {
+            ScanSide::Friend
+        } else {
+            ScanSide::Enemy
+        };
+        let player = self_tf.translation;
+        let held_origin = selection.and_then(|guid| {
+            let (_, net, _, tf, _) = self.units.get(self.entity_of(guid)?).ok()?;
+            matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+                .then_some((guid, tf.translation))
+        });
+        let (origin_guid, origin, origin_screen) =
+            match held_origin.and_then(|(guid, at)| Some((Some(guid), at, screen(at)?))) {
+                Some(found) => found,
+                // The player's own point is used on screen or not.
+                None => (None, player, screen(player).unwrap_or(Vec3::ZERO)),
+            };
+        let turned = Quat::from_rotation_y(-facing) * forward;
+        let facing2 = Vec2::new(turned.x, turned.z);
+        let screen_dir = Vec2::new(facing.sin(), facing.cos());
+        let cos_half = (angle.max(MIN_CONE) * 0.5).cos();
+        let range = self
+            .tab_range
+            .as_deref()
+            .map_or(super::TabRange::default().0, |r| r.0);
+        let (mut best, mut best_in_cone, mut best_distance) = (None, false, f32::MAX);
+        for (_, net, guid_c, tf, store) in &self.units {
+            let guid = guid_c.0;
+            if !matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+                || Some(guid) == origin_guid
+                || !self.is_valid(side, guid, store)
+            {
+                continue;
+            }
+            let at = tf.translation;
+            if at.distance_squared(player) > range * range || self.no_tab(guid, store) {
+                continue;
+            }
+            let Some(s) = screen(at) else {
+                continue;
+            };
+            let to = Vec2::new(at.x - origin.x, at.z - origin.z).normalize_or_zero();
+            let dot = facing2.dot(to);
+            let along = (s - origin_screen).truncate().normalize_or_zero();
+            if screen_dir.dot(along) < 0.0 {
+                continue;
+            }
+            let in_cone = cos_half <= dot;
+            if in_cone {
+                if !best_in_cone {
+                    best_distance = f32::MAX;
+                }
+            } else if best_in_cone {
+                continue;
+            }
+            let mut distance = (s - origin_screen).length_squared();
+            if !in_cone {
+                distance *= (1.0 - dot) * (1.0 - dot);
+            }
+            if distance > best_distance {
+                continue;
+            }
+            (best, best_in_cone, best_distance) = (Some(guid), in_cone, distance);
+        }
+        best
+    }
+
+    /// The critter gate: `CreatureType.dbc`'s no-TAB flag on the creature's type; an unresolved
+    /// type passes.
+    #[cfg(feature = "pfui")]
+    fn no_tab(&self, guid: u64, store: Option<&ObjectStore>) -> bool {
+        guid::is_creature_or_pet(guid)
+            && self
+                .creature_types
+                .as_deref()
+                .zip(
+                    store
+                        .and_then(|s| s.0.object_entry())
+                        .filter(|&e| e != 0)
+                        .and_then(|e| self.names.creature_type(e)),
+                )
+                .is_some_and(|(types, ty)| types.0.no_tab_target(ty))
+    }
+
+    /// Whether a `TargetDirection` lock on `guid` still holds (4.3.4's `BreakTarget`): its unit is
+    /// held and selectable, or it is gone but a group member.
+    ///
+    /// Deviation: the DLL tests this on every world tick and on the logout; here it is tested at
+    /// the next `TargetDirection*` call, by the same rules, and a pet that is out of view breaks it.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn direction_lock_holds(&self, guid: u64) -> bool {
+        const UNIT_FLAG_NOT_SELECTABLE: u32 = 0x0200_0000;
+        match self.entity_of(guid) {
+            Some(entity) => !self
+                .store_at(entity)
+                .is_some_and(|s| s.0.unit_flags() & UNIT_FLAG_NOT_SELECTABLE != 0),
+            None => self
+                .group
+                .as_ref()
+                .is_some_and(|g| g.party_or_raid_member(guid)),
         }
     }
 
@@ -359,6 +529,8 @@ impl TargetScan<'_, '_> {
                         ScanSide::Friend => "REJECT dead-or-unassistable",
                         ScanSide::Party => "REJECT not-in-party",
                         ScanSide::Raid => "REJECT not-in-party-or-raid",
+                        #[cfg(feature = "pfui")]
+                        _ => "REJECT by ClassicAPI's mode",
                     },
                 );
                 continue;
@@ -435,6 +607,9 @@ pub(super) struct TabHistory {
     visited: Vec<(u64, f64)>,
     /// A side switch clears the history, as `0x493f60` rebuilds its list on a mode change.
     side: Option<ScanSide>,
+    /// ClassicAPI's `TargetDirection` lock (`g_directional`), 0 with none.
+    #[cfg(feature = "pfui")]
+    pub(super) directional: u64,
 }
 
 impl TabHistory {
@@ -569,6 +744,16 @@ impl OwedSend {
         if let Some(stop) = self.take_stop() {
             seam.stop_send(stop);
             seam.stop_save();
+        }
+        // ClassicAPI's `stopAutoAttackOnTargetChange` at the setter's signal: auto-repeat stops.
+        if seam.stops_on_target_change() {
+            let me = seam.me.single().ok();
+            crate::creature_anim::cancel_auto_repeat_local(
+                me,
+                &mut seam.auto_repeat,
+                &seam.edits,
+                &mut seam.slots.core(&seam.net),
+            );
         }
         self.run_pet_leg(seam);
         match self.to {
@@ -723,6 +908,11 @@ pub(super) fn commit_owing(
         return Default::default();
     }
     if selection.guid == Some(guid) {
+        // ClassicAPI raises a loose target's reason at a select of the target itself.
+        #[cfg(feature = "pfui")]
+        if let Some(reselects) = &seam.reselects {
+            reselects.count();
+        }
         return Default::default(); // the setter's dedup
     }
     let old = selection.guid;
@@ -770,7 +960,9 @@ pub(super) fn commit_owing(
     // The latch `[ebp-1]` was read before the store (`0x4936ac`); the rest of the test reads the
     // selection after the signal (`0x4938ae`).
     // `CanAttack` refuses the player itself (`0x4936a3`), whatever the writer knows of the rest.
-    let latched = stop_and_repoint && old_latches && old != self_guid;
+    // ClassicAPI's `stopAutoAttackOnTargetChange` skips the swing at the new target.
+    let latched =
+        stop_and_repoint && old_latches && old != self_guid && !seam.stops_on_target_change();
     let swung = latched && new_attackable && self_guid != Some(guid);
     let swing = latched.then_some(OwedSwing {
         guid,
@@ -999,6 +1191,13 @@ impl AttackPick<'_, '_> {
                 return Owed::default();
             }
         }
+        // The selection itself is the setter's dedup, which ClassicAPI's attack path stores for
+        // `Attack` (`SoftAttack.cpp`'s `Select_h`): it raises no reason, so a forced target stays
+        // hidden while it is attacked. `commit_owing` would count it as a choice.
+        #[cfg(feature = "pfui")]
+        if selection.guid == Some(guid) {
+            return Owed::default();
+        }
         let store = entity.and_then(|e| self.scan.store_at(e));
         // The re-swing's gate is `StartAttack`'s on the new target (`0x5ecc16`).
         let attackable = store.is_some_and(|store| {
@@ -1034,7 +1233,17 @@ impl AttackPick<'_, '_> {
         selection: &Selection,
         errors: &crate::ui_action::UiErrorKeys,
     ) -> Option<u64> {
-        let Some(guid) = selection.guid else {
+        self.settle_at(selection.guid, errors)
+    }
+
+    /// [`Self::settle`] at `guid` in the selection's place: ClassicAPI's SoftAttack stands the
+    /// soft enemy in the selection slot for the re-read alone (`target/SoftAttack.cpp`).
+    pub(crate) fn settle_at(
+        &self,
+        guid: Option<u64>,
+        errors: &crate::ui_action::UiErrorKeys,
+    ) -> Option<u64> {
+        let Some(guid) = guid else {
             debug!("attack: nothing to attack (ERR_NO_ATTACK_TARGET)");
             errors.push(crate::ui_action::UiError::key("ERR_NO_ATTACK_TARGET"));
             return None;
@@ -1360,6 +1569,16 @@ pub(super) fn owed_select(
 ) {
     let select = match owed {
         OwedSelect::Acquire(unit, why) => {
+            // ClassicAPI's `TargetEnemyAttacker` takes both acquires over (`AutoTarget.cpp`).
+            #[cfg(feature = "pfui")]
+            if let Some(guid) = vm.own().layer_acquire(unit, why) {
+                use benilla_ui::script::pfui_host::soft_targets;
+                let taken = vm
+                    .run(|script| script.and_then(|s| soft_targets::enemy_attacker(s.lua(), guid)));
+                if taken.is_some() {
+                    return;
+                }
+            }
             let mut c = vm.own();
             let Some(my_guid) = c.self_player.single().ok().map(|(_, g)| g.0) else {
                 return;
@@ -1401,6 +1620,28 @@ pub(super) struct AcquireSelect<'w, 's> {
 }
 
 impl AcquireSelect<'_, '_> {
+    /// The unit ClassicAPI's `AutoTarget.cpp` would hand `Reason::Set`, before any selection test:
+    /// any attacker, and a caster that is alive and cannot assist the player.
+    #[cfg(feature = "pfui")]
+    fn layer_acquire(&self, unit: Entity, why: Acquire) -> Option<u64> {
+        let guid = self.guids.get(unit).ok()?.0;
+        if matches!(why, Acquire::Caster) {
+            let alive = self
+                .stores
+                .get(unit)
+                .is_ok_and(|s| s.0.unit_health().is_some_and(|h| h >= 1));
+            let rel = self.relations.get();
+            let assists = match (self.relations.unit(guid), self.relations.me()) {
+                (Some(caster), Some(player)) => rel.can_assist(&caster, &player),
+                _ => return None,
+            };
+            if !alive || assists {
+                return None;
+            }
+        }
+        Some(guid)
+    }
+
     /// One ask's select of `unit`, owing what follows its signals, or `None` when it selects
     /// nothing.
     fn select(

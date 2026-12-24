@@ -45,7 +45,7 @@ pub(super) struct RingAssets {
 /// The reference's selection-circle texture, loaded at `0x6146d0`: a white ring, tinted per vertex.
 const RING_TEXTURE: &str = "mpq://textures/unitselecttexture.blp";
 /// Ring radius for a unit with no model: the reference's degenerate-box answer, 1.2 (`0x60aee0`).
-const RING_FALLBACK_RADIUS: f32 = benilla_formats::DEGENERATE_RING_FOOTPRINT;
+pub(crate) const RING_FALLBACK_RADIUS: f32 = benilla_formats::DEGENERATE_RING_FOOTPRINT;
 /// The selector's own palette (`0x605960`), not the nameplate's, written as each decal vertex's
 /// diffuse: NPCs by reaction rank 0-1 red, 2 orange `0xFFFF8000`, 3 yellow, 4-7 green, dead gray
 /// `0xFF7F7F7F`; players red, yellow, soft blue `0xFF6060FF` or green, and party members (the
@@ -353,7 +353,7 @@ pub(super) fn update_ring(
 /// the reference's camera-fed projector does. The texture is bright toward ring-local +Z and clear
 /// toward −Z, and [`project_ring`] rotates the UVs by −θ, so `θ = −π/2 − atan2(f.z, f.x)` for the
 /// camera's ground-projected forward `f`. `None` looking straight down.
-fn ring_fade_angle(camera: &Query<&GlobalTransform, With<WorldCamera>>) -> Option<f32> {
+pub(crate) fn ring_fade_angle(camera: &Query<&GlobalTransform, With<WorldCamera>>) -> Option<f32> {
     let cam = camera.single().ok()?;
     let f = cam.forward();
     let flat = Vec3::new(f.x, 0.0, f.z);
@@ -367,7 +367,7 @@ fn ring_fade_angle(camera: &Query<&GlobalTransform, With<WorldCamera>>) -> Optio
 /// `0x6d7480`): the box is the texture square, yawed by the fade angle, reaching two radii up and
 /// down (`0x608e00`). Vertex alpha is full within half a radius of the feet and falls to 0 at the
 /// box's top and bottom. False when nothing is gathered.
-fn project_ring(
+pub(crate) fn project_ring(
     out: &mut Vec<EffectVertex>,
     decals: &WorldDecal<'_, '_>,
     feet: Vec3,
@@ -404,10 +404,16 @@ pub(super) fn push_ring(
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
     // The ring's feet at the last frame it drew, for its motion.
     mut last_feet: Local<Option<Vec3>>,
+    // ClassicAPI draws a loose target's circle as a soft one (`SoftTargetCircle.cpp`).
+    #[cfg(feature = "pfui")] soft: Option<Res<crate::pfui::soft_target::SoftView>>,
 ) {
     let (Some(assets), Some(state)) = (assets, state) else {
         return;
     };
+    #[cfg(feature = "pfui")]
+    if soft.is_some_and(|s| s.get()) {
+        return;
+    }
     let Ok(cam) = cam.single() else { return };
     if !state.shown || state.verts.is_empty() {
         *last_feet = None;

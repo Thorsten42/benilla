@@ -46,7 +46,9 @@ pub use blp::{BlpImageLoader, BlpLoaderSettings, BlpVariant};
 mod gpu_blp;
 pub use gpu_blp::{bc_supported, for_upload, publish_bc_support, BlpGpuSupportPlugin, UploadChain};
 mod tex_filter;
+mod texture_size;
 pub use tex_filter::{publish_tex_filter, tex_filter, TexFilterSetting, ANISO_RANGE};
+pub use texture_size::set_largest_texture_side;
 mod m2;
 pub use m2::{
     EmitterBillboard, M2Model, M2ModelLoader, M2SequenceInfo, ModelEmitter, ModelLight,
@@ -115,7 +117,7 @@ fn tga_stem(path: &str) -> String {
 /// Whether a candidate that opened makes a texture: a `.tga` needs a header the device takes
 /// (`0x448450`), else the next candidate is tried (`0x44a140`).
 fn opens_as_texture(name: &str, bytes: &[u8]) -> bool {
-    !name.ends_with(".tga") || benilla_formats::tga_texture_size(bytes).is_some()
+    !name.ends_with(".tga") || texture_size::tga_size(bytes).is_some()
 }
 
 /// The bytes of the first of `path`'s candidate files that `open` gives and that makes a texture.

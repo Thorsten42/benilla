@@ -270,6 +270,38 @@ impl DeathView<'_, '_> {
     }
 }
 
+impl DeathView<'_, '_> {
+    /// ClassicAPI's `C_DeathInfo` self-resurrect option: [`resolve_self_res`] as named.
+    #[cfg(feature = "pfui")]
+    fn answer_pfui(&self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::self_resurrect::{SelfResOption, SelfResOptionQuery};
+        ask.answer(|_: &SelfResOptionQuery| {
+            let (_, store, _) = self.body()?;
+            Some(
+                resolve_self_res(&store.0, &self.objects, &self.items, self.spells.as_deref()).map(
+                    |res| match res {
+                        SelfRes::Spell { spell, label } => SelfResOption {
+                            name: label,
+                            item: false,
+                            id: spell,
+                        },
+                        SelfRes::Item { entry, label, .. } => SelfResOption {
+                            name: label,
+                            item: true,
+                            id: entry,
+                        },
+                    },
+                ),
+            )
+        })
+    }
+
+    #[cfg(not(feature = "pfui"))]
+    fn answer_pfui(&self, _: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        false
+    }
+}
+
 /// The death getters' family of the host's live reads.
 impl crate::script_calls::live::LiveFamily for DeathView<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
@@ -278,6 +310,7 @@ impl crate::script_calls::live::LiveFamily for DeathView<'_, '_> {
                 self.body()
                     .map(|(_, store, _)| store.0.unit_level().unwrap_or(0))
             })
+            || self.answer_pfui(ask)
     }
 }
 

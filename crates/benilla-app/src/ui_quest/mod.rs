@@ -222,6 +222,12 @@ pub(crate) struct LatchRefreshes(pub(crate) u32);
 pub(crate) struct QuestPools {
     pub(crate) available: Vec<(u32, bool)>,
     pub(crate) active: Vec<u32>,
+    /// The greeting's NPC and its rows in packet order (`(quest id, icon, level, title)`),
+    /// ClassicAPI's greeting session (`VAR_GREETING_NPC_GUID` and the arrays).
+    #[cfg(feature = "pfui")]
+    pub(crate) npc: u64,
+    #[cfg(feature = "pfui")]
+    pub(crate) rows: Vec<(u32, u32, u32, String)>,
 }
 
 impl QuestPools {
@@ -232,6 +238,15 @@ impl QuestPools {
     /// (`0x5dbbfe`-`0x5dbc13`).
     fn of(list: &QuestGiverList) -> Self {
         let mut pools = Self::default();
+        #[cfg(feature = "pfui")]
+        {
+            pools.npc = list.npc;
+            pools.rows = list
+                .quests
+                .iter()
+                .map(|q| (q.quest_id, q.icon, q.level, q.title.clone()))
+                .collect();
+        }
         for q in &list.quests {
             if row_is_active(q.icon) {
                 pools.active.push(q.quest_id);

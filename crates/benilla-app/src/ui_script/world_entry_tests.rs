@@ -230,7 +230,7 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
         .remove_non_send::<benilla_ui::script::UiScript>()
         .expect("the glue VM is live at the character screen");
     // At the character screen there is no active player and no world to sweep.
-    super::shutdown_ui_state(&mut script, identity.as_ref(), false);
+    super::shutdown_ui_state(&mut script, identity.as_ref(), false, false);
 
     assert_eq!(
         std::fs::read_to_string(&saved).ok().as_deref(),
@@ -377,7 +377,7 @@ fn a_shutdown_with_no_world_fires_logout_without_leaving_world() {
         let mut script = app
             .world_mut()
             .non_send_mut::<benilla_ui::script::UiScript>();
-        super::shutdown_ui_state(&mut script, None, false);
+        super::shutdown_ui_state(&mut script, None, false, false);
     };
     let seen = |app: &App, global: &str| {
         app.world()
@@ -2641,7 +2641,7 @@ fn fire_lanes(app: &mut App) {
 /// Records what file scope and the two cascade events see of `"player"`, in order.
 const LOGIN_PROBE_LUA: &str = "\
 LoginProbe = { order = \"\", fileExists = tostring(UnitExists(\"player\")),
-    fileLevel = UnitLevel(\"player\") }
+    fileLevel = UnitLevel(\"player\"), fileGuid = UnitGUID and UnitGUID(\"player\") }
 local f = CreateFrame(\"Frame\")
 f:RegisterEvent(\"PLAYER_LOGIN\")
 f:RegisterEvent(\"PLAYER_ENTERING_WORLD\")
@@ -2715,6 +2715,24 @@ fn player_login_fires_from_the_world_entry_with_the_player_seated() {
         login_probe(&app, "fileExists"),
         "nil",
         "a fresh login's file scope runs before the player object exists"
+    );
+    // The stock client's level is the descriptor's, 0 without one; under the ClassicAPI layer,
+    // which goes in with the install's data alone, it is the character list's until the player
+    // exists (`unit/Level.cpp`).
+    #[cfg(feature = "pfui")]
+    let layer = benilla_ui::script::pfui_host::layer_installed(
+        app.world().non_send::<benilla_ui::script::UiScript>().lua(),
+    );
+    #[cfg(not(feature = "pfui"))]
+    let layer = false;
+    assert_eq!(
+        login_probe(&app, "fileLevel"),
+        if layer { "60" } else { "0" }
+    );
+    // Who the player is, too (`unit/Identity.cpp`); 1.12 has no `UnitGUID`.
+    assert_eq!(
+        login_probe(&app, "fileGuid"),
+        if layer { "0x0000000000000001" } else { "nil" }
     );
     assert_eq!(
         login_probe(&app, "order"),

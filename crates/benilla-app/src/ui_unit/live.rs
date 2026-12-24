@@ -35,9 +35,9 @@ use crate::ui_party::GroupAsOf;
 /// without its plugin, where the getters read their snapshots.
 #[derive(SystemParam)]
 pub(crate) struct StateSources<'w, 's> {
-    tables: super::SnapshotTables<'w>,
-    names: Option<Res<'w, NameCache>>,
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    pub(super) tables: super::SnapshotTables<'w>,
+    pub(super) names: Option<Res<'w, NameCache>>,
+    pub(super) group: Option<Res<'w, crate::ui_party::GroupState>>,
     guild: Option<Res<'w, crate::ui_guild::GuildState>>,
     /// The area names a group record's zone reads (`0x67e460`).
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
@@ -65,12 +65,12 @@ pub(crate) struct UnitFeedLive<'w, 's> {
     default_languages: Option<Res<'w, super::DefaultLanguagesRes>>,
     /// The far-sight machine whose bit `HasFullControl` refuses on (`0x51a142`).
     far_sight: Option<Res<'w, crate::player::FarSight>>,
-    state: StateSources<'w, 's>,
+    pub(super) state: StateSources<'w, 's>,
 }
 
 impl UnitFeedLive<'_, '_> {
     /// The active player's entity and store as of here.
-    fn player(&self) -> Option<(Entity, &ObjectStore)> {
+    pub(super) fn player(&self) -> Option<(Entity, &ObjectStore)> {
         let entity = self.me.single().ok()?;
         Some((entity, self.stores.get(entity).ok()?))
     }
@@ -82,7 +82,7 @@ impl UnitFeedLive<'_, '_> {
     }
 
     /// The unit `guid` names as of here (`0x468460`, typemask 8), its entity with it.
-    fn held(&self, guid: u64) -> Option<(Option<Entity>, &ObjectStore)> {
+    pub(super) fn held(&self, guid: u64) -> Option<(Option<Entity>, &ObjectStore)> {
         let entity = self.index.as_deref().and_then(|i| i.0.get(&guid).copied());
         let store = self.stores.at(guid, entity).filter(|s| s.is_unit())?;
         Some((entity, store))
@@ -434,6 +434,13 @@ impl UnitRelations for UnitFeedLive<'_, '_> {
     }
 }
 
+#[cfg(not(feature = "pfui"))]
+impl UnitFeedLive<'_, '_> {
+    fn answer_layer(&self, _: &mut LiveAsk<'_>) -> bool {
+        false
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for UnitFeedLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
         ask.answer(|q: &UnitHeldQuery| self.unit_held(&q.0))
@@ -446,6 +453,7 @@ impl crate::script_calls::live::LiveFamily for UnitFeedLive<'_, '_> {
             || ask.answer(|_: &KnownLanguagesQuery| self.known_languages())
             || ask.answer(|_: &DefaultLanguageQuery| self.default_language())
             || ask.answer(|_: &PlayerFactionMasksQuery| Some(self.faction_masks()))
+            || self.answer_layer(ask)
     }
 }
 

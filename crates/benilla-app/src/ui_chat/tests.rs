@@ -3971,6 +3971,8 @@ fn unit_combat_fires_at_its_place_in_the_drain() {
         flags: "",
         amount: 0,
         school: 0,
+        #[cfg(feature = "nampower")]
+        hit_info: 0,
     };
     {
         let log = feed.world.resource_mut::<super::ChatLog>();
@@ -4025,6 +4027,8 @@ fn unit_combat_fires_for_every_token_naming_the_unit() {
         flags: "",
         amount: 12,
         school: 0,
+        #[cfg(feature = "nampower")]
+        hit_info: 0,
     };
     feed.world
         .resource_mut::<super::ChatLog>()

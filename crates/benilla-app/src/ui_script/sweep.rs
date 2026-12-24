@@ -159,6 +159,8 @@ fn fire_player_leaving_world(mut hosted_vm: crate::script_calls::HostedVm) {
     hosted_vm.run(|script| {
         if let Some(script) = script {
             script.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
+            #[cfg(feature = "pfui")]
+            benilla_ui::script::pfui_host::player_status::world_left(script.lua());
         }
     })
 }

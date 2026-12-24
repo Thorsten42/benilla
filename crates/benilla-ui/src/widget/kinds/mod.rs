@@ -8,9 +8,13 @@ use super::{FrameHandle, RegionHandle};
 mod character;
 mod editbox;
 mod messageframe;
+#[cfg(feature = "pfui")]
+mod model_events;
 pub use character::*;
 pub use editbox::*;
 pub use messageframe::*;
+#[cfg(feature = "pfui")]
+pub use model_events::*;
 
 /// A [`Frame`]'s widget class; one with modeled behavior carries it in [`Frame::kind_state`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -273,6 +277,13 @@ pub enum TooltipAnchor {
     /// `ANCHOR_PRESERVE`: the previous placement and its anchors are kept (`0x52fe90` returns at
     /// `0x52fead`, before the clear); `GetAnchorType` still answers `"ANCHOR_PRESERVE"`.
     Preserve,
+    /// ClassicAPI's `ANCHOR_TOP` (`tooltip/Layout.cpp`): the plate's bottom edge on the owner's
+    /// top.
+    #[cfg(feature = "pfui")]
+    Top,
+    /// ClassicAPI's `ANCHOR_BOTTOM`: the plate's top edge on the owner's bottom.
+    #[cfg(feature = "pfui")]
+    Bottom,
 }
 
 impl TooltipAnchor {
@@ -288,6 +299,10 @@ impl TooltipAnchor {
             TooltipAnchor::Cursor => "ANCHOR_CURSOR",
             TooltipAnchor::None => "ANCHOR_NONE",
             TooltipAnchor::Preserve => "ANCHOR_PRESERVE",
+            #[cfg(feature = "pfui")]
+            TooltipAnchor::Top => "ANCHOR_TOP",
+            #[cfg(feature = "pfui")]
+            TooltipAnchor::Bottom => "ANCHOR_BOTTOM",
         }
     }
 }
@@ -328,6 +343,9 @@ pub struct TooltipState {
     /// health watcher (`0x467e70`, registered at `0x52a0a8`) drives the bar; a `set_unit` push of
     /// that unit, under any token, re-drives it.
     pub unit_guid: Option<u64>,
+    /// The token the unit was shown under: `SetUnit`'s, or "mouseover" for the world's; a rebuild of
+    /// the unit shown keeps it, any clear drops it. ClassicAPI's `GameTooltip:GetUnit` reads it.
+    pub unit_token: Option<String>,
     /// The game object this tooltip shows (`+0x370`/`+0x374`, stored at `0x52aa8c`), which the lock
     /// key's record callback builds again (`0x52ad34`); every clear zeroes it (`0x5300b9`).
     pub object_guid: Option<u64>,
@@ -344,6 +362,10 @@ pub struct TooltipState {
     /// `SetPadding` (`+0x3bc`), in layout units (`0x530fba`): extra plate width past the content
     /// (`0x5309f4`), which the clear keeps (`ItemRef.xml:40` sets 16 for the close button).
     pub padding: f32,
+    /// The textures ClassicAPI's `AddTexture` pinned to a line (`+0x34c`, `+0x358`), each after the
+    /// line's left text; the clear takes them off (`0x5301cf`).
+    #[cfg(feature = "pfui")]
+    pub textures: Vec<(RegionHandle, RegionHandle)>,
     /// Benilla-only: a sizing ran in a VM with no font engine before its lines were measured, so
     /// the next resolve runs it again ([`crate::script::tooltip`]'s headless fallback).
     pub relayout_owed: bool,
@@ -437,6 +459,9 @@ pub struct ModelState {
     /// `0x4ee206`). `SetModel`'s own create pushes flags 5 (`0x76ccf5`), whose bit 0 turns depth
     /// fill off (`0x707a48`).
     pub depth_fill: bool,
+    /// What the model raised for a ClassicAPI client's `OnModelLoaded` and `OnAnimStarted`.
+    #[cfg(feature = "pfui")]
+    pub events: ModelEvents,
 }
 
 /// A model pane's armed fog, all the renderer needs ([`ModelState::armed_fog`]).
@@ -533,6 +558,8 @@ impl Default for ModelState {
             select_fill: false,
             instance: 0,
             depth_fill: false,
+            #[cfg(feature = "pfui")]
+            events: ModelEvents::default(),
         }
     }
 }
@@ -592,6 +619,31 @@ pub struct ModelFileFacts {
     pub bbox: ([f32; 3], [f32; 3]),
     /// The camera table's size (`MD20+0x124`), `SetCamera`'s bound (`0x76cec0`); 0 for most models.
     pub cameras: u32,
+    /// What a unit's movement reads off the file, for a scene actor's mover; `None` where the host
+    /// has not read it.
+    pub motion: Option<ModelMotionFacts>,
+}
+
+/// The motion facts of a model file (`CM2Model::GetSequenceInfo` `0x711a20`, `GetCollisionBox`
+/// `0x713700`, attachment 17's unposed offset), WoW model space at scale 1.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelMotionFacts {
+    /// By [`ModelFileFacts::sequences`] index: the sequence's move speed (`+0x0C`) and its box
+    /// (min xyz, max xyz).
+    pub sequences: Vec<(f32, [f32; 6])>,
+    /// The header's collision box (`MD20+0xD0`), min xyz then max xyz.
+    pub collision: [f32; 6],
+    /// Attachment 17's height, the follow camera's mouth point; `None` without one.
+    pub mouth_z: Option<f32>,
+    /// The KeyBoneID 4 (SpineLow) and 6 (Head) bones, by skeleton index: the twist bones.
+    pub key_bones: [Option<u16>; 2],
+    /// By [`ModelFileFacts::sequences`] index: the sequence's model events in time order, each
+    /// its time in ms, its 4CC stored forward (`*b"$CAH"`) and its payload.
+    pub events: Vec<Vec<(u32, [u8; 4], u32)>>,
+    /// The ids of the file's attachment points (`CM2Model::HasAttachment`).
+    pub attachments: Vec<u16>,
+    /// The header's bounding-sphere radius (`CM2Model::GetBoundingSphere` `0x713680`).
+    pub sphere: f32,
 }
 
 impl ModelFileFacts {
@@ -654,6 +706,8 @@ impl ModelState {
     /// pane the file replaces the copy at `+0x318` (slot 37), while the stored subject stays for
     /// the next build.
     pub fn set_file(&mut self, path: String, facts: Option<&ModelFileFacts>) {
+        #[cfg(feature = "pfui")]
+        self.note_copy();
         self.path = Some(path);
         if let Some(c) = &mut self.character {
             c.overtake();
@@ -665,12 +719,18 @@ impl ModelState {
         self.depth_fill = false;
         if let Some(facts) = facts {
             self.seed_from_facts(facts);
+            // A resident file's model has made its Stand before the pane owns it (`0x76cd01`,
+            // `0x76cd0d`), so the load alone is raised.
+            #[cfg(feature = "pfui")]
+            self.owe(ModelScript::Loaded);
         }
     }
 
     /// `ClearModel`: releases the instance, a character pane's copy included (slot 36 with null),
     /// which leaves its stored subject (`+0x3e0`, `+0x3f0`) as it was.
     pub fn clear_file(&mut self) {
+        #[cfg(feature = "pfui")]
+        self.note_copy();
         self.path = None;
         if let Some(c) = &mut self.character {
             c.overtake();
@@ -695,6 +755,11 @@ impl ModelState {
             armed_at_ms: self.clock_ms,
             finished: false,
         });
+        // A file still streaming defers the play.
+        #[cfg(feature = "pfui")]
+        if facts.is_some() && self.armed.is_some() {
+            self.owe(ModelScript::Started);
+        }
     }
 
     /// The loader's completion (`0x70ebd0`): arms Stand, then replays an arm queued during the
@@ -1119,6 +1184,14 @@ pub struct ButtonState {
     /// The state (`+0x328`), a latch moved only by edges: the enter and leave notifies
     /// (`0x779490`/`0x7794e0`) never write it, so leaving a held button does not un-press it.
     state: ButtonVisualState,
+    /// A ClassicAPI client's `SetMotionScriptsWhileDisabled` (`frame/MotionScriptsWhileDisabled.cpp`):
+    /// a disabled button still runs its bare `OnEnter` and `OnLeave`.
+    #[cfg(feature = "pfui")]
+    pub motion_while_disabled: bool,
+    /// A ClassicAPI client's `RegisterForMouse` mask (`frame/MouseRegistration.cpp`): down bits
+    /// low, up bits `<< 8`, by `pfui_host::mouse_input::bit`; `None` is every press and release.
+    #[cfg(feature = "pfui")]
+    pub mouse_mask: Option<u16>,
 }
 
 impl Default for ButtonState {
@@ -1146,6 +1219,10 @@ impl Default for ButtonState {
             relink_due: false,
             shown: None,
             state: ButtonVisualState::Normal,
+            #[cfg(feature = "pfui")]
+            motion_while_disabled: false,
+            #[cfg(feature = "pfui")]
+            mouse_mask: None,
         }
     }
 }
@@ -1384,9 +1461,54 @@ pub struct StatusBarState {
     vertical: bool,
     /// The fill texture (`<BarTexture>`, `+0x324`), whose coordinates the update writes.
     pub bar: Option<RegionHandle>,
+    /// A ClassicAPI client's shown fill, drawn in place of the value's while set (a timer bar, an
+    /// eased value); the range, the value and `OnValueChanged` are untouched by it.
+    display: Option<f32>,
+    /// While a ClassicAPI client's timer fills the bar: whether the timer's span is zero long.
+    #[cfg(feature = "pfui")]
+    timer: Option<bool>,
+    /// A ClassicAPI client's fill modes: reverse, the turned image and the fill style.
+    #[cfg(feature = "pfui")]
+    fill_mode: FillMode,
+}
+
+/// ClassicAPI's status bar modes (`statusbar/Fill.cpp`): `SetReverseFill`, `SetRotatesTexture` and
+/// `SetFillStyle` (0 Standard, 1 StandardNoRangeFill, 2 Center, 3 Reverse).
+#[cfg(feature = "pfui")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FillMode {
+    pub reverse: bool,
+    pub rotates: bool,
+    pub style: u8,
+}
+
+#[cfg(feature = "pfui")]
+impl FillMode {
+    pub const STANDARD_NO_RANGE_FILL: u8 = 1;
+    pub const CENTER: u8 = 2;
+    pub const REVERSE: u8 = 3;
 }
 
 impl StatusBarState {
+    /// Shows `fraction` (0 to 1) as the fill, or the value's fill again with `None`.
+    pub fn set_display(&mut self, fraction: Option<f32>) {
+        let fraction = fraction.map(|f| if f.is_nan() { 0.0 } else { f.clamp(0.0, 1.0) });
+        if self.display != fraction {
+            self.display = fraction;
+            self.fill_dirty = true;
+        }
+    }
+
+    /// Notes the timer that fills the bar, `None` with none and else whether its span is zero
+    /// long, for StandardNoRangeFill.
+    #[cfg(feature = "pfui")]
+    pub fn set_timer(&mut self, timer: Option<bool>) {
+        if self.timer != timer {
+            self.timer = timer;
+            self.fill_dirty = true;
+        }
+    }
+
     /// The range, `(min, max)`, as `GetMinMaxValues` answers it.
     pub fn min_max(&self) -> (f32, f32) {
         (self.min, self.max)
@@ -1412,6 +1534,60 @@ impl StatusBarState {
         }
         self.has_value = false;
         self.set_value(self.value)
+    }
+
+    /// The range `(min, max)` as [`Self::set_min_max`] stores it, `None` when it is set already:
+    /// ClassicAPI's test ahead of `OnMinMaxChanged` (`frame/MinMaxChanged.cpp`).
+    #[cfg(feature = "pfui")]
+    pub fn new_range(&self, min: f32, max: f32) -> Option<(f32, f32)> {
+        let low = if min > max { max } else { min };
+        let set = self.range_valid && self.min == low && self.max == max;
+        (!set).then_some((low, max))
+    }
+
+    /// [`Self::set_min_max`] up to its re-apply, the held value as it was: whether there is one.
+    #[cfg(feature = "pfui")]
+    pub fn store_range(&mut self, min: f32, max: f32) -> bool {
+        let had_value = std::mem::take(&mut self.has_value);
+        let _ = self.set_min_max(min, max);
+        self.has_value = had_value;
+        had_value
+    }
+
+    /// The rest of [`Self::set_min_max`] after [`Self::store_range`] and the script: a value held
+    /// before (`had_value`) is set again as if it were the first, one the script set is only
+    /// clamped.
+    #[cfg(feature = "pfui")]
+    pub fn reapply(&mut self, had_value: bool) -> Option<f32> {
+        if had_value {
+            self.has_value = false;
+        } else if !self.has_value {
+            return None;
+        }
+        self.set_value(self.value)
+    }
+
+    /// ClassicAPI's timer end (`frame/MinMaxChanged.cpp`): the timer's fill gone and the range
+    /// stored with no value held, so the texture keeps its last drawing until a value is set. The
+    /// range is answered for the script.
+    #[cfg(feature = "pfui")]
+    pub fn end_timer(&mut self, min: f32, max: f32) -> (f32, f32) {
+        self.display = None;
+        self.timer = None;
+        self.has_value = false;
+        let _ = self.set_min_max(min, max);
+        self.min_max()
+    }
+
+    /// The rest of [`Self::end_timer`] after the script: a value it set is clamped, and with none
+    /// `GetValue` reads the minimum.
+    #[cfg(feature = "pfui")]
+    pub fn settle_timer_end(&mut self) -> Option<f32> {
+        if self.has_value {
+            return self.set_value(self.value);
+        }
+        self.value = self.min;
+        None
     }
 
     /// `CSimpleStatusBar::SetValue` (`0x7832d0`), op for op: nothing without a range
@@ -1454,11 +1630,47 @@ impl StatusBarState {
     /// The fill fraction `(value − min) / (max − min)` (`0x783380`), `0.0` when `max − min` is not
     /// above 0.
     pub fn fraction(&self) -> f32 {
-        if self.max - self.min > 0.0 {
+        if let Some(display) = self.display {
+            display
+        } else if self.max - self.min > 0.0 {
             ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
         } else {
             0.0
         }
+    }
+
+    /// The fill modes, as the getters answer them.
+    #[cfg(feature = "pfui")]
+    pub fn fill_mode(&self) -> FillMode {
+        self.fill_mode
+    }
+
+    /// A mode change marks the fill, so the next update lays it out again.
+    #[cfg(feature = "pfui")]
+    pub fn set_fill_mode(&mut self, mode: FillMode) {
+        self.fill_mode = mode;
+        self.fill_dirty = true;
+    }
+
+    /// ClassicAPI's update in place of [`Self::take_fill`]: with the same gate, the fill fraction
+    /// to lay out, StandardNoRangeFill drawing full a bar whose range is under 0.001, unless its
+    /// ends are both 0, and one whose timer is zero long, whatever it eases from.
+    #[cfg(feature = "pfui")]
+    pub fn take_fill_fraction(&mut self) -> Option<f32> {
+        let filled = (self.range_valid && self.has_value) || self.display.is_some();
+        if !(self.fill_dirty && self.bar.is_some() && filled) {
+            return None;
+        }
+        self.fill_dirty = false;
+        if self.fill_mode.style == FillMode::STANDARD_NO_RANGE_FILL {
+            let full = self.timer.unwrap_or_else(|| {
+                (self.max - self.min).abs() < 0.001 && (self.min != 0.0 || self.max != 0.0)
+            });
+            if full {
+                return Some(1.0);
+            }
+        }
+        Some(self.fraction())
     }
 
     /// The update `CSimpleStatusBar::OnFrameUpdate` (`0x7833c0`) runs after the frame's
@@ -1469,7 +1681,8 @@ impl StatusBarState {
     /// VERTICAL (`0x78342f`-`0x783436`), so a vertical bar shows the top of its art. Otherwise it
     /// answers `None` and the texture keeps whatever coordinates it holds.
     pub fn take_fill(&mut self) -> Option<[f32; 4]> {
-        if !(self.fill_dirty && self.bar.is_some() && self.range_valid && self.has_value) {
+        let filled = (self.range_valid && self.has_value) || self.display.is_some();
+        if !(self.fill_dirty && self.bar.is_some() && filled) {
             return None;
         }
         self.fill_dirty = false;
@@ -1504,6 +1717,22 @@ pub struct SliderState {
     pub vertical: bool,
     /// The thumb texture (`<ThumbTexture>`), placed at [`Self::fraction`] along the track.
     pub thumb: Option<RegionHandle>,
+    /// A ClassicAPI client's slider, whose values settle by [`Self::settle`].
+    #[cfg(feature = "pfui")]
+    pub layer: bool,
+    /// Whether a drag rounds onto the step, as 1.12 rounds every drag; only a ClassicAPI client's
+    /// `SetObeyStepOnDrag(false)` clears it (`slider/Value.cpp`).
+    #[cfg(feature = "pfui")]
+    pub obey_step_on_drag: bool,
+    /// A ClassicAPI client's `SetStepsPerPage` (`slider/Value.cpp`), kept as its low byte: a press
+    /// off the thumb moves the value that many steps toward the cursor instead of dragging; below
+    /// 1 the press jumps the thumb and drags as in 1.12.
+    #[cfg(feature = "pfui")]
+    pub steps_per_page: i8,
+    /// A ClassicAPI client's `Disable()` (`slider/Enable.cpp`): a press then reaches the frame's
+    /// own mouse scripts alone, with no drag and no value.
+    #[cfg(feature = "pfui")]
+    pub disabled: bool,
 }
 
 impl Default for SliderState {
@@ -1517,6 +1746,14 @@ impl Default for SliderState {
             step: 0.0,
             vertical: true,
             thumb: None,
+            #[cfg(feature = "pfui")]
+            layer: false,
+            #[cfg(feature = "pfui")]
+            obey_step_on_drag: true,
+            #[cfg(feature = "pfui")]
+            steps_per_page: 0,
+            #[cfg(feature = "pfui")]
+            disabled: false,
         }
     }
 }
@@ -1615,6 +1852,10 @@ impl SliderState {
     /// never without a range, always the first time, else only on a change, which is what ends the
     /// scrollbar's `SetVerticalScroll` loop. The span is derived as `0x7898f0` computes it.
     pub fn store_value(&mut self, v: f32) -> Option<f32> {
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            return self.settle(v, false);
+        }
         if !self.range_valid {
             return None;
         }
@@ -1627,22 +1868,96 @@ impl SliderState {
         })
     }
 
-    /// `SetValueStep` (`0x789a60`): stores the step, then with a range re-runs `SetMinMaxValues`
-    /// with the max re-derived as `f32(span + min)` (`0x789a91`), which can re-quantise the value,
-    /// fire `OnValueChanged` and even change the range, since that sum rounds.
-    pub fn set_value_step(&mut self, step: f32) -> Option<f32> {
-        self.step = step;
+    /// [`Self::store_value`] for a value the player's drag gives.
+    pub fn store_dragged(&mut self, v: f32) -> Option<f32> {
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            return self.settle(v, true);
+        }
+        self.store_value(v)
+    }
+
+    /// ClassicAPI's `SetValue` over 1.12's fields (`slider/Value.cpp`, 3.80.2's `0x140591a60`): a
+    /// value below the maximum rounds onto the step first and is clamped after, so the maximum is
+    /// always reachable. The player's own input rounds only with [`Self::obey_step_on_drag`], and
+    /// always stores and fires; any other value within 2^-22 of the held one changes nothing. No
+    /// number is the minimum.
+    #[cfg(feature = "pfui")]
+    pub fn settle(&mut self, v: f32, user_input: bool) -> Option<f32> {
+        const EPSILON: f32 = 1.0 / 4_194_304.0;
         if !self.range_valid {
             return None;
         }
-        let max = (f64::from(self.span()) + f64::from(self.min)) as f32;
-        self.set_min_max(self.min, max)
+        let (min, step) = (self.min, self.step);
+        let max = min + self.span();
+        let mut value = v;
+        if (!user_input || self.obey_step_on_drag) && step != 0.0 && value < max {
+            let from_min = value - min;
+            let half = if from_min <= 0.0 { -0.5 } else { 0.5 };
+            value = ((from_min + step * half) * (1.0 / step)).trunc() * step + min;
+        }
+        if value.is_nan() || value < min {
+            value = min;
+        }
+        if value > max {
+            value = max;
+        }
+        if self.has_value && !user_input && (value - self.value).abs() < EPSILON {
+            return None;
+        }
+        self.has_value = true;
+        self.value = value;
+        Some(value)
+    }
+
+    /// `SetValueStep` (`0x789a60`): stores the step, then with a range answers the one the caller
+    /// sets again through `SetMinMaxValues`, its max re-derived as `f32(span + min)`
+    /// (`0x789a91`), which can re-quantise the value, fire `OnValueChanged` and even change the
+    /// range, since that sum rounds.
+    pub fn store_step(&mut self, step: f32) -> Option<(f32, f32)> {
+        self.step = step;
+        self.range_valid.then(|| {
+            let max = (f64::from(self.span()) + f64::from(self.min)) as f32;
+            (self.min, max)
+        })
     }
 
     /// `SetMinMaxValues` (`0x7898f0`): sets the range; re-settles the value only once one exists.
     pub fn set_min_max(&mut self, min: f32, max: f32) -> Option<f32> {
         (self.min, self.max) = (min, max);
         self.range_valid = true;
+        if self.has_value {
+            self.store_value(self.value)
+        } else {
+            None
+        }
+    }
+
+    /// The range `(min, max)` as the script reads it, `None` when it is set already, the minimum
+    /// and the span each within 2^-22: ClassicAPI's test ahead of `OnMinMaxChanged`
+    /// (`frame/MinMaxChanged.cpp`).
+    #[cfg(feature = "pfui")]
+    pub fn new_range(&self, min: f32, max: f32) -> Option<(f32, f32)> {
+        const EPSILON: f32 = 1.0 / 4_194_304.0;
+        let span = max - min;
+        let set = self.range_valid
+            && (span - self.span()).abs() < EPSILON
+            && (self.min - min).abs() < EPSILON;
+        (!set).then_some((min, min + span))
+    }
+
+    /// [`Self::set_min_max`] up to its re-apply: whether a value is held.
+    #[cfg(feature = "pfui")]
+    pub fn store_range(&mut self, min: f32, max: f32) -> bool {
+        let had_value = std::mem::take(&mut self.has_value);
+        let _ = self.set_min_max(min, max);
+        self.has_value = had_value;
+        had_value
+    }
+
+    /// The rest of [`Self::set_min_max`] after [`Self::store_range`] and the script.
+    #[cfg(feature = "pfui")]
+    pub fn reapply(&mut self) -> Option<f32> {
         if self.has_value {
             self.store_value(self.value)
         } else {

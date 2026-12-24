@@ -27,12 +27,21 @@ use crate::query_cache::Ask;
 /// so the queue cannot grow unbounded. Left at the frame: no script reads what a play does.
 fn drain_ui_sounds(
     // With the volumes, a CVar knob the call host's callbacks write; the drain runs no Lua.
-    mut vm: crate::script_calls::VmWith<Res<'static, SoundConfig>>,
+    mut vm: crate::script_calls::VmWith<DrainWith>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
 ) {
-    vm.turn(|script, config| {
+    // The handles still sounding, as the getters read them until the next drain.
+    #[cfg(feature = "pfui")]
+    if let Some(handles) = vm.own().1.handles.as_deref_mut() {
+        handles.refresh(&out);
+    }
+    vm.turn(|script, with| {
+        #[cfg(feature = "pfui")]
+        let (config, mut script_sounds) = with;
+        #[cfg(not(feature = "pfui"))]
+        let config = with;
         let Some(script) = script else {
             return;
         };
@@ -50,6 +59,47 @@ fn drain_ui_sounds(
         for req in requests {
             let kit_ref = match &req {
                 SoundRequest::KitName(name) => KitRef::Name(name),
+                #[cfg(feature = "pfui")]
+                SoundRequest::Handled(handled) => {
+                    if let Some(handles) = script_sounds.handles.as_deref_mut() {
+                        super::script_sounds::play(
+                            handled, &mut kits, &assets, &mut out, &config, handles,
+                        );
+                    }
+                    continue;
+                }
+                #[cfg(feature = "pfui")]
+                SoundRequest::Stop { handle, fade_secs } => {
+                    super::script_sounds::stop(&mut out, *handle, *fade_secs);
+                    continue;
+                }
+                // ClassicAPI's `C_Sound.PlayItemSound`: the item's display's group kit, silent
+                // when its record is not cached.
+                #[cfg(feature = "pfui")]
+                SoundRequest::Item(item) => {
+                    let gesture = match item.kind {
+                        0 => ItemGesture::Pickup,
+                        1 => ItemGesture::PutDown,
+                        2 => ItemGesture::Use,
+                        // `Close`, a column no `ItemGroupSounds` row fills.
+                        _ => continue,
+                    };
+                    let display = script_sounds
+                        .items
+                        .template(item.item_id, 0, Ask::Read)
+                        .map(|t| t.display_info_id);
+                    if let (Some(display), Some(displays), Some(sounds)) = (
+                        display,
+                        script_sounds.displays.as_deref(),
+                        script_sounds.sounds.as_deref(),
+                    ) {
+                        play_item_gesture(
+                            display, gesture, displays, sounds, &mut kits, &assets, &mut out,
+                            &config,
+                        );
+                    }
+                    continue;
+                }
                 SoundRequest::File(path) => {
                     // `PlaySoundFile`: by path, with no kit gates or variation.
                     if let Err(e) = kit::play_file(
@@ -64,6 +114,10 @@ fn drain_ui_sounds(
                     }
                     continue;
                 }
+                // Cargo may unify the UI extension into a client that did not enable its plugin.
+                #[cfg(not(feature = "pfui"))]
+                #[allow(unreachable_patterns)]
+                _ => continue,
             };
             // 2D, on the SFX slider (the client's SoundVolume bucket).
             if let Err(e) = kit::play_kit(
@@ -85,6 +139,23 @@ fn drain_ui_sounds(
 /// The `ItemGroupSounds.dbc` catalog: the pickup, put-down and use kits per item sound group.
 #[derive(Resource)]
 struct ItemSounds(ItemGroupSoundsCatalog);
+
+/// What the drain holds beside the VM: the volumes, and with ClassicAPI's plays the handles and
+/// the item sounds' lookup, which the sound getters read through the host.
+#[cfg(feature = "pfui")]
+type DrainWith = (Res<'static, SoundConfig>, ScriptSoundsParams<'static>);
+#[cfg(not(feature = "pfui"))]
+type DrainWith = Res<'static, SoundConfig>;
+
+/// What the drain reads for ClassicAPI's plays: the handles and the item sounds' lookup.
+#[cfg(feature = "pfui")]
+#[derive(bevy::ecs::system::SystemParam)]
+struct ScriptSoundsParams<'w> {
+    handles: Option<ResMut<'w, super::ScriptSounds>>,
+    items: Res<'w, Items>,
+    displays: Option<Res<'w, ItemDisplays>>,
+    sounds: Option<Res<'w, ItemSounds>>,
+}
 
 fn load_item_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
@@ -195,9 +266,17 @@ fn play_item_gesture_sounds(
 fn gesture_plan(payload: &CursorPayload, gesture: CursorGesture) -> (Option<u32>, Option<u32>) {
     let loss = matches!(gesture, CursorGesture::Loss);
     let preview_drop = loss.then_some(INTERFACESOUND_CURSORDROPOBJECT);
+    let generic = Some(if loss {
+        INTERFACESOUND_CURSORDROPOBJECT
+    } else {
+        INTERFACESOUND_CURSORGRABOBJECT
+    });
     match payload {
         CursorPayload::Item(i) => (Some(i.item_id), None),
         CursorPayload::Merchant(m) => (Some(m.item_id), preview_drop),
+        // ClassicAPI's equipment set, a set's number and no item's (`equipmentset/Action.cpp`).
+        #[cfg(feature = "pfui")]
+        CursorPayload::Action(a) if a.is_equipment_set() => (None, generic),
         // Mode 7 lifts only an item action, its id the item entry.
         CursorPayload::Action(a) => (Some(a.action), preview_drop),
         CursorPayload::Ammo(a) => (Some(a.item_id), preview_drop),
@@ -205,14 +284,7 @@ fn gesture_plan(payload: &CursorPayload, gesture: CursorGesture) -> (Option<u32>
         CursorPayload::Spell(_)
         | CursorPayload::Macro(_)
         | CursorPayload::PetAction(_)
-        | CursorPayload::StablePet(_) => (
-            None,
-            Some(if loss {
-                INTERFACESOUND_CURSORDROPOBJECT
-            } else {
-                INTERFACESOUND_CURSORGRABOBJECT
-            }),
-        ),
+        | CursorPayload::StablePet(_) => (None, generic),
     }
 }
 
@@ -359,6 +431,8 @@ fn play_auto_equip_sounds(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
+    #[cfg(feature = "pfui")]
+    app.init_resource::<super::ScriptSounds>();
     app.add_message::<LootPickupSound>()
         .add_message::<AutoEquipSound>()
         .add_systems(Startup, load_item_sounds.after(AssetSet::Open))

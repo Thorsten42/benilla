@@ -12,6 +12,8 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ui_node_gamma.wesl");
     bevy::asset::embedded_asset!(app, "shaders/ui_slice_gamma.wesl");
     bevy::asset::embedded_asset!(app, "shaders/name_text.wesl");
+    #[cfg(feature = "pfui")]
+    bevy::asset::embedded_asset!(app, "ui_pass/masked.wesl");
 }
 
 #[cfg(test)]
@@ -157,7 +159,11 @@ mod tests {
         let plain = |defs: &[&'static str]| -> Vec<ShaderDefVal> {
             defs.iter().map(|&d| d.into()).collect()
         };
-        let cases: Vec<(&str, Vec<Vec<ShaderDefVal>>)> = vec![
+        #[cfg_attr(
+            not(feature = "pfui"),
+            expect(unused_mut, reason = "the layer adds its shader")
+        )]
+        let mut cases: Vec<(&str, Vec<Vec<ShaderDefVal>>)> = vec![
             (
                 "benilla_app/shaders/ui_quad.wesl",
                 vec![
@@ -249,6 +255,14 @@ mod tests {
                 ],
             ),
         ];
+        #[cfg(feature = "pfui")]
+        cases.push((
+            "benilla_app/ui_pass/masked.wesl",
+            vec![with(
+                2,
+                &["VERTEX_POSITIONS", "VERTEX_UVS", "VERTEX_COLORS"],
+            )],
+        ));
         let mut ours: Vec<&str> = ids
             .keys()
             .map(String::as_str)

@@ -12,6 +12,12 @@ use benilla_ui::script::{ScriptValue, UiScript};
 
 use crate::ui_action::{CastFail, CastFailLines, MessageSink, Shown, Spells};
 
+#[cfg(feature = "nampower")]
+#[path = "pfui/cast_reports.rs"]
+mod pfui;
+#[cfg(feature = "pfui")]
+#[path = "pfui/cast_sent.rs"]
+mod pfui_sent;
 mod views;
 pub(crate) use views::{slot_moves_here, CastLive, CastViews};
 
@@ -63,6 +69,32 @@ pub(crate) enum CastReport {
     /// A line the cast validator shows itself through `CGGameUI::DisplayError 0x496720`, outside
     /// `ReportCastFailure`: a learn rung's, or the tame rung's ahead of its report.
     Line(crate::ui_action::UiError),
+    /// ClassicAPI's `UNIT_SPELLCAST_SENT` (`spell/CastEvents.cpp`, `OnSend`): the player's spell
+    /// send, with its unit target; the pfUI host mints the castGUID the cast then carries.
+    #[cfg(feature = "pfui")]
+    Sent { spell_id: u32, target: Option<u64> },
+    /// ClassicAPI's `UNIT_SPELLCAST_FAILED` / `_QUIET` for the player's cast refused before it
+    /// left the client; the server's refusals come through the pfUI cast feed.
+    #[cfg(feature = "pfui")]
+    LocalFailure { spell_id: u32, reason: u8 },
+}
+
+impl CastReport {
+    /// A report of the pfUI layer's own, outside the reference's stream ([`CastReport::Sent`]).
+    #[cfg(test)]
+    pub(crate) fn is_extension(&self) -> bool {
+        #[cfg(feature = "pfui")]
+        {
+            matches!(
+                self,
+                CastReport::Sent { .. } | CastReport::LocalFailure { .. }
+            )
+        }
+        #[cfg(not(feature = "pfui"))]
+        {
+            false
+        }
+    }
 }
 
 /// Our cast's reports in the order they were made: one lane ([`crate::lanes`]), so a refusal's line
@@ -94,6 +126,18 @@ impl CastReports {
     /// [`CastReport::Line`].
     pub(crate) fn line(&mut self, line: crate::ui_action::UiError) {
         self.push(CastReport::Line(line));
+    }
+
+    /// [`CastReport::Sent`], at the player's spell send.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn sent(&mut self, spell_id: u32, target: Option<u64>) {
+        self.push(CastReport::Sent { spell_id, target });
+    }
+
+    /// [`CastReport::LocalFailure`], at a local refusal of the player's cast.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn pfui_refused(&mut self, spell_id: u32, reason: u8) {
+        self.push(CastReport::LocalFailure { spell_id, reason });
     }
 
     /// `ShowItemCastFailure 0x6e29b0`, run by the item answer of a refused line that waited on
@@ -345,6 +389,9 @@ pub(crate) enum Ready {
     TradeSkillDisarm,
     /// An event and its arguments.
     Event(&'static str, Vec<ScriptValue>),
+    /// ClassicAPI's send event, whose target is named as it goes out.
+    #[cfg(feature = "pfui")]
+    Sent(Option<u64>, Vec<ScriptValue>),
 }
 
 /// Signal `ready` in order.
@@ -354,6 +401,10 @@ pub(crate) fn fire(script: &mut UiScript, ready: Vec<Ready>) {
             Ready::TradeSkillCastFailed(spell_id) => script.trade_skill_cast_failed(spell_id),
             Ready::TradeSkillDisarm => script.trade_skill_disarm(),
             Ready::Event(event, args) => script.fire_event(event, args),
+            #[cfg(feature = "pfui")]
+            Ready::Sent(target, args) => {
+                benilla_ui::script::pfui_host::casts::raise_sent(script.lua(), target, args)
+            }
         }
     }
 }
@@ -411,6 +462,25 @@ impl CastReporter<'_, '_> {
                     if let Some(text) = crate::ui_action::ui_error_text(&e, &get) {
                         out.extend(self.line(script, Shown::keyed(e.key, text)));
                     }
+                }
+                #[cfg(feature = "pfui")]
+                CastReport::Sent { spell_id, target } => {
+                    out.push(pfui_sent::ready(
+                        script,
+                        self.lines.spells(),
+                        spell_id,
+                        target,
+                        self.lines.combo(),
+                    ));
+                }
+                #[cfg(feature = "pfui")]
+                CastReport::LocalFailure { spell_id, reason } => {
+                    out.extend(pfui_sent::refused(
+                        script,
+                        self.lines.spells(),
+                        spell_id,
+                        reason,
+                    ));
                 }
             }
         }

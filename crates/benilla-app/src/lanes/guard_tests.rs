@@ -59,6 +59,10 @@ pub(super) const HOST_HELD_UNREAD: &[&str] = &[
     // reader runs on its own lane at the settling's stamp, inside the packet that settled it
     // (`0x5afaca`, `0x5afd19`), the bindings', the layout's, the macros' and the chat setup's.
     "::account_data::AccountData",
+    // Quiet: ClassicAPI's count of selects the setter's dedup dropped; the soft-target driver
+    // compares it with the frame before's and raises the target's reason, and no getter reads it.
+    #[cfg(feature = "pfui")]
+    "::pfui::soft_target::Reselects",
     // Quiet: StartAttack reads the stop word in its call (`0x5eccda`), the attack stop's handler
     // clears it (`0x624e6b`), and no feed reads it.
     "::creature_anim::AttackStopInFlight",
@@ -437,6 +441,16 @@ pub(super) const BUILT_OUTSIDE_THE_PACKETS_IN_THE_REFERENCE: &[(&str, &[&str], &
 /// the VM fails as stale.
 #[rustfmt::skip]
 pub(super) const WRITES_NO_VIEW: &[(&str, &str)] = &[
+    #[cfg(feature = "nampower")]
+    ("::pfui::spell_queue::release", "Nampower's queue release: its casts go through the call \
+        host as calls, and it pushes no view"),
+    #[cfg(feature = "nampower")]
+    ("::pfui::disenchant::drive_disenchant", "Nampower's `DisenchantAll` run: it takes the VM's \
+        asks and sends its casts through the ladder as the bag click does, and pushes no view"),
+    #[cfg(feature = "pfui")]
+    ("::pfui::bags::drain", "the layer's bag moves: it sends them and locks or unlocks their \
+        items through the engine's lock verbs, as ClassicAPI's sort does in its world tick, and \
+        pushes no view"),
     ("::bindings::begin_dispatch", "the input pass's head: the binding calls Lua made, then the \
         frame's key records"),
     ("::bindings::end_dispatch", "the input pass's tail: the stuck keys' release"),
@@ -501,6 +515,22 @@ pub(super) const WRITES_NO_VIEW: &[(&str, &str)] = &[
 /// message sounds and the unit edits, which raise no event) are not queues here. Each is named
 /// by its path in the crate and matched whole ([`filled_through_a_read`]).
 pub(super) const FILLED_THROUGH_A_READ: &[(&str, Fill)] = &[
+    // pfUI's focus memory, which Nampower's packet events read and the session's end clears
+    // through `&self`.
+    #[cfg(feature = "nampower")]
+    ("::pfui::SessionFocus", Fill::State),
+    // The layer's process-lifetime store, whose completed-quest list Turtle's login, chat and
+    // turn-in handlers fill through `&self` (`quest/Completed.cpp`).
+    #[cfg(feature = "pfui")]
+    ("::pfui::SessionState", Fill::State),
+    // ClassicAPI's count of selects the setter's dedup dropped, which every selection writer
+    // counts through `&self` and the soft-target feed reads (`target/Reason.cpp`).
+    #[cfg(feature = "pfui")]
+    ("::pfui::soft_target::Reselects", Fill::State),
+    // ClassicAPI's owed `UNIT_FACTION("player")`, which the reputation handlers raise through
+    // `&self` on the session bridge and the layer's feed takes (`faction/UnitFactionPolyfill.cpp`).
+    #[cfg(feature = "pfui")]
+    ("::pfui::session_events::FactionSignal", Fill::Sink),
     // The account-data sections, which the download's handler stores through `&self`.
     ("::account_data::AccountData", Fill::State),
     // The far-sight machine the update handler starts and ends (`0x5de0d0`, `0x5fbb1a`,
@@ -574,6 +604,42 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The movement clock a relayed move is due by at its arrival (`@0x618dd2`), which only the
     // movement tick stamps, after the packets (`0x616846`).
     "::net::motion::remote::MoveTick",
+    // The update packet's field edges and aura watcher calls, which the ClassicAPI combat log
+    // reads at the packet's end as the notify pass wrote them; only that pass writes them.
+    #[cfg(feature = "pfui")]
+    "bevy_ecs::message::messages::Messages<benilla_app::net::AuraFieldsChanged>",
+    #[cfg(feature = "pfui")]
+    "bevy_ecs::message::messages::Messages<benilla_app::net::FieldChanged>",
+    // ClassicAPI's sound handles, which only the UI sound drain writes (its own `ResMut`, after
+    // the plays), and the `VocalUISounds` rows `PlayVocalErrorSound` reads, loaded once.
+    #[cfg(feature = "pfui")]
+    "::sound::script_sounds::ScriptSounds",
+    #[cfg(feature = "pfui")]
+    "::sound::vocal::VocalUiSounds",
+    // The looping sound kits a scene's lasting kit asks about, filled once as the kits load.
+    #[cfg(feature = "pfui")]
+    "::sound::kit::LoopingSoundKits",
+    // The soft-target feed's picks, which the spell press and the attack validator read for
+    // ClassicAPI's action targets (`SoftCast.cpp`, `SoftAttack.cpp`); only the feed writes them.
+    #[cfg(feature = "pfui")]
+    "::pfui::soft_target::SoftView",
+    // The create screen's race bodies, which a scene actor's `SetModelByCharacterAppearance`
+    // reads through the host; only the glue's create stage writes them.
+    #[cfg(feature = "pfui")]
+    "::entities::CharCreate",
+    // The scene booths, whose built actors and attachment points a scene actor's
+    // `GetAttachmentPosition` and `IsGeoReady` read through the host; only the scene sync writes
+    // them, after the VM's paint.
+    #[cfg(feature = "pfui")]
+    "::portrait::panes::scenes::SceneBooths",
+    // The layer's switches, which the target setter and the cast path read; only the soft-target
+    // feed stores them, once a frame, from the VM's CVars.
+    #[cfg(feature = "pfui")]
+    "::pfui::switches::LayerSwitches",
+    // Whether the movement combat log file is open, which the cast-start note asks before it
+    // records anything; only the file's writer opens and closes it.
+    #[cfg(feature = "pfui")]
+    "::pfui::combat_file::movement::MovementLog",
     // What a due arrival's catch-up resolves its mover against (`0x618bb0` → `0x616cb0` →
     // `0x634040`): the collision world's trees and scale, the traces it skips, the terrain's
     // residency gate (`0x634154`) and the liquid index a water-walker's plane is read from
@@ -769,6 +835,17 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The frame gate's spatial verdicts, which the gate a packet runs reads through the host
     // (`0x60706a` → `0x60f600`); only the frame's gate writes them, in the world's render.
     "::vplates::PlateSpots",
+    // The roster's character names ClassicAPI's autocomplete lists, copied when the roster
+    // changes; read through the host's live reads.
+    #[cfg(feature = "pfui")]
+    "::pfui::autocomplete::AccountNames",
+    // The cast the in-flight push holds, which the layer's cast feed stamps from (`0x6e4ad0`);
+    // only the cast ladder writes it, inside its own verbs.
+    #[cfg(feature = "pfui")]
+    "::spell::inflight::PendingCast",
+    // The add-on identity `C_AddOns.SaveAddOns` writes the enable state under.
+    #[cfg(feature = "pfui")]
+    "::ui_script::lifecycle::AddOnIdentity",
 ];
 
 /// Every lane's queue, by type: what a handler fills there fires in the packets' order.

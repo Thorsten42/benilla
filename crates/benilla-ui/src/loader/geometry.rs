@@ -196,15 +196,77 @@ impl Loader<'_> {
             let rel_raw = anchor.attr("relativeTo").filter(|r| !r.is_empty());
             let rel_to = rel_raw.map(|r| framexml::resolve_name(r, parent_name));
             let args = (point.to_string(), rel_to, rel_point.to_string());
+            let offset = children_named(anchor, "Offset").next().cloned();
+            // ClassicAPI's `<Anchor x= y=>` is its own offset.
+            #[cfg(feature = "pfui")]
+            let offset =
+                crate::script::pfui_host::xml::anchor_offset(self.lua(), anchor).or(offset);
+            #[cfg(feature = "pfui")]
+            let key = anchor
+                .attr("relativeKey")
+                .filter(|key| !key.is_empty())
+                .filter(|_| crate::script::pfui_host::xml::active(self.lua()));
             let d = super::XmlAnchor {
                 wrapper: wrapper.clone(),
                 region,
                 args,
-                offset: children_named(anchor, "Offset").next().cloned(),
+                offset,
                 rel_raw: rel_raw.unwrap_or_default().to_string(),
                 dbg: dbg.to_string(),
+                #[cfg(feature = "pfui")]
+                rel_object: key.and_then(|key| self.keyed_target(wrapper, key)),
             };
+            // A key naming a nested frame has no object yet: `<Layers>` load before `<Frames>`.
+            #[cfg(feature = "pfui")]
+            if let Some(key) = key.filter(|_| d.rel_object.is_none()) {
+                self.late_relative_keys.push((d.clone(), key.to_string()));
+            }
             self.apply_anchor(d);
         }
+    }
+
+    /// The frame or region a `relativeKey` names for the anchored `wrapper`, itself never.
+    #[cfg(feature = "pfui")]
+    fn keyed_target(&self, wrapper: &Table, key: &str) -> Option<Table> {
+        let target = crate::script::pfui_host::xml::relative_key(self.lua(), wrapper, key)?;
+        let id = object::decode_id(&target).ok()?;
+        (object::decode_id(wrapper).ok() != Some(id)).then_some(target)
+    }
+
+    /// Anchors again what under `frame` waits for a `relativeKey` that now resolves (`RetryUnder`),
+    /// or with no frame everything, warning of what has none still (`Flush`).
+    #[cfg(feature = "pfui")]
+    pub(super) fn apply_late_relative_keys(&mut self, frame: Option<&Table>) {
+        for (mut d, key) in std::mem::take(&mut self.late_relative_keys) {
+            if frame.is_some_and(|frame| !self.is_under(&d.wrapper, frame)) {
+                self.late_relative_keys.push((d, key));
+                continue;
+            }
+            d.rel_object = self.keyed_target(&d.wrapper, &key);
+            // The engine's own target has had its turn.
+            d.args.1 = None;
+            if d.rel_object.is_some() {
+                self.apply_anchor(d);
+            } else if frame.is_some() {
+                self.late_relative_keys.push((d, key));
+            } else {
+                self.status_warning(format!("Couldn't find relativeKey: {key}"));
+            }
+        }
+    }
+
+    /// Whether `object` is `frame` or has it up its line of parents.
+    #[cfg(feature = "pfui")]
+    fn is_under(&self, object: &Table, frame: &Table) -> bool {
+        let root = object::decode_id(frame).ok();
+        let mut at = Some(object.clone());
+        while let Some(object) = at {
+            if object::decode_id(&object).ok() == root {
+                return true;
+            }
+            at = crate::script::pfui_host::own_methods::call(self.lua, &object, "GetParent", ())
+                .unwrap_or(None);
+        }
+        false
     }
 }

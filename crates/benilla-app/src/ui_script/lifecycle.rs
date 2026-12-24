@@ -58,6 +58,8 @@ fn install_glue_vm(world: &mut World, screen: Option<&str>) -> bool {
     let Some(mut script) = new_vm(world, UiScript::new_glue) else {
         return false;
     };
+    #[cfg(feature = "pfui")]
+    crate::pfui::prepare_glue(&script);
     // The build's size and aspect, and its clear of a pending rebuild (`0x46a7e0`, `0x46a81c`).
     super::glue::glue_built(world);
     seat_raster_seam_for_load(world, &mut script);
@@ -179,6 +181,8 @@ fn new_vm<E: std::fmt::Display>(
             return None;
         }
     };
+    #[cfg(feature = "pfui")]
+    crate::pfui::enable_vm(world, &script);
     script.set_european_numbers(european_numbers);
     // `[0xc0e080]`, which start-up sets once from `Wow.ini`, so every VM answers `GetLocale` alike.
     script.set_locale(super::client_locale().index());
@@ -276,6 +280,16 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
     // `SetTexture` runs per frame in the addons that set an icon every `OnUpdate`: the probe
     // keeps what it read of a file.
     let probe = benilla_assets::SpriteProbe::default();
+    // ClassicAPI's `IsLooseFile`: a texture name whose open finds a loose file.
+    #[cfg(feature = "pfui")]
+    {
+        let loose = loose.clone();
+        let _ = benilla_pfui::set_loose_texture_probe(script.lua(), move |path| {
+            benilla_assets::sprite_candidates(path)
+                .iter()
+                .any(|name| loose.find(name, LooseOpen::Index).is_some())
+        });
+    }
     script.set_texture_probe(Box::new(move |path| probe.found(&chain, &loose, path)));
     // Keyed by the path exactly as the region carries it, so a hit allocates nothing (this is
     // asked per zero-size textured region per layout pass); misses are cached too.
@@ -558,6 +572,8 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
     {
         script.note_addon_info_records(super::addons::addon_replies(&reply));
     }
+    #[cfg(feature = "pfui")]
+    crate::pfui::character_cvars::register_reader(world);
     // The CVar table goes in before the UI loads: stock `UIOptionsFrame.xml`'s camera dropdowns
     // read `cameraSmoothStyle` and `cameraSmoothTrackingStyle` in their `OnLoad`, where a nil is a
     // concat error (`UIOptionsFrame.lua:379-384`, `:501-506`), and this VM was born inside this
@@ -600,6 +616,17 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
         .and_then(|roster| record_from_roster(roster, crate::ui_unit::world_unit_names(world)))
     {
         script.set_player_record(record);
+    }
+    #[cfg(feature = "pfui")]
+    if let Some(row) = world
+        .get_resource::<crate::glue_session::roster::Roster>()
+        .and_then(|roster| roster.pending_row())
+    {
+        benilla_ui::script::pfui_host::units::select_character(
+            script.lua(),
+            row.guid,
+            u32::from(row.level),
+        );
     }
     match (seat == LoadSeat::Live)
         .then(|| live_player_seat(world))
@@ -722,6 +749,8 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
                 // The trainer rows the engine holds through a reload, read with the files' strings.
                 if seat == LoadSeat::Live {
                     crate::ui_trainer::seed_reloaded_vm(world, script);
+                    #[cfg(feature = "pfui")]
+                    script.built_by_reload();
                 }
                 // The UI scale lands on `UIParent` once the files, the addons and `VARIABLES_LOADED` are
                 // done, after the chat reader (`0x4900d6`) and before the `PLAYER_LOGIN` arm (`0x49011d`),
@@ -997,13 +1026,19 @@ fn cancel_move_action(world: &mut World) {
 /// [`crate::ui_layout`] is ours).
 ///
 /// `layout_held`: the layout section is pending, its reader held, so its write is skipped
-/// (`0x5afed0` returns at `0x5afee0`).
+/// (`0x5afed0` returns at `0x5afee0`). `closing`: the client quits, which a ClassicAPI client
+/// passes to `ADDONS_UNLOADING(closing)`, signalled right after `PLAYER_LOGOUT`, before any write.
 pub(crate) fn shutdown_ui_state(
     script: &mut UiScript,
     identity: Option<&(String, String)>,
     layout_held: bool,
+    closing: bool,
 ) {
     script.fire_event("PLAYER_LOGOUT", vec![]);
+    #[cfg(feature = "pfui")]
+    benilla_ui::script::pfui_host::addon_load::fire_unloading(script, closing);
+    #[cfg(not(feature = "pfui"))]
+    let _ = closing;
     if !layout_held {
         crate::ui_layout::save_now(script, identity);
     }
@@ -1092,12 +1127,17 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     let layout_held = world
         .get_resource::<crate::account_data::AccountData>()
         .is_some_and(|data| data.pending(crate::account_data::LAYOUT));
+    // A logout that is a quit's first half closes the client (the session's quit byte).
+    let closing = root == ShutdownRoot::WorldTeardown
+        && world
+            .get_resource::<crate::ui_logout::LogoutState>()
+            .is_some_and(crate::ui_logout::LogoutState::quitting);
     if !ui_never_loaded {
         crate::script_calls::with_hosted_vm(world, |script| {
             if let Some(script) = script {
                 within(
                     Origin::Allowed("ui_script::lifecycle::close_ui_session"),
-                    || shutdown_ui_state(script, identity.as_ref(), layout_held),
+                    || shutdown_ui_state(script, identity.as_ref(), layout_held, closing),
                 );
             }
         });
@@ -1115,6 +1155,8 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
     // lands in an engine-side store that survives) and before the VM is replaced.
     crate::cvars::fold_dying_vm_cvars(world);
+    #[cfg(feature = "pfui")]
+    crate::pfui::character_cvars::save(world);
     // The chat cache folds here, not in its own `OnExit(InWorld)` system, which a `/reload` skips.
     crate::ui_chat::settings::fold_dying_vm_chat_cache(world);
     // The item locks too: the reference keeps them on the item objects, which a `/reload` keeps.
@@ -1246,9 +1288,11 @@ pub(crate) fn shutdown_on_exit(
         .is_some_and(|data| data.pending(crate::account_data::LAYOUT));
     crate::script_calls::with_hosted_vm(world, |script| {
         if let Some(script) = script {
-            shutdown_ui_state(script, identity.as_ref(), layout_held);
+            shutdown_ui_state(script, identity.as_ref(), layout_held, true);
         }
     });
+    #[cfg(feature = "pfui")]
+    crate::pfui::character_cvars::save(world);
     if silenced {
         unsilence_ui_shutdown(world);
     }
@@ -1426,6 +1470,7 @@ mod tests {
             spell_id: 2580,
             name: None,
             icon: Some("TRACK".into()),
+            active_icon: None,
             cancelable: false,
         }));
         let sink = notes.clone();
@@ -2168,6 +2213,7 @@ mod tests {
             remaining_ms: 570_000,
             duration_ms: 600_000,
             enabled: true,
+            global: false,
         };
         let triple = armed
             .ui_triple(clock.anchor, clock.ui_now)

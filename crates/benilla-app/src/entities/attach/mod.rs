@@ -35,6 +35,8 @@ use dress::{spawn_group, PartDress};
 pub(super) use merge::MergedFormsCache;
 mod preview;
 pub(super) use preview::build_dressup_preview;
+#[cfg(feature = "pfui")]
+pub(super) use preview::build_scene_outfits;
 pub(crate) use preview::equip_slot;
 /// tortoise: how long a player's body waits for its equipment to settle before it is built with
 /// the armour known so far, seconds (see the gate in [`attach_entity_visuals`]).
@@ -775,6 +777,11 @@ pub(super) fn attach_entity_visuals(
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
             ));
+            // The model's box, which ClassicAPI's priority list reads (`+0xC0`).
+            #[cfg(feature = "pfui")]
+            commands
+                .entity(entity)
+                .insert(super::ModelBox(dm.map_or([[0.0; 3]; 2], |d| d.bbox_local)));
             // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
             commands.entity(entity).insert(super::StandBoxHeight(
                 dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),

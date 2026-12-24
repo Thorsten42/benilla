@@ -119,6 +119,9 @@ pub(crate) struct Row {
     /// The engine's value shown over the player's, `(shown, held)` ([`Cvars::show`]): the save
     /// writes `held` while `value` is still `shown`.
     overlay: Option<(String, String)>,
+    /// ClassicAPI's temporary value (`cvar/Temp.cpp`), `(temp, saved)`: the save writes `saved`
+    /// while the row (its stage, else its value) still holds `temp`.
+    temp: Option<(String, String)>,
 }
 
 /// What a write did.
@@ -179,6 +182,10 @@ pub(crate) struct Cvars {
     /// The old saved-account file, read into the `accountName` row at boot and deleted once a
     /// save succeeds ([`Cvars::adopt_legacy_account`]).
     legacy_account: Option<std::path::PathBuf>,
+    /// A CVar ClassicAPI keeps with the character changed since that file was written
+    /// ([`crate::pfui::character_cvars`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) character_changed: bool,
 }
 
 impl Default for Cvars {
@@ -208,6 +215,8 @@ impl Cvars {
             lua_created: 0,
             read_only: HashSet::new(),
             legacy_account: None,
+            #[cfg(feature = "pfui")]
+            character_changed: false,
         };
         for r in all_rows() {
             let default = r.default_for(locale);
@@ -220,6 +229,7 @@ impl Cvars {
                 check: r.check,
                 reset: None,
                 overlay: None,
+                temp: None,
             });
         }
         cvars
@@ -334,6 +344,36 @@ impl Cvars {
         self.last_change = Some(Instant::now());
     }
 
+    /// The file row `i` is saved in owes a write.
+    fn touch_row(&mut self, i: usize) {
+        #[cfg(feature = "pfui")]
+        if benilla_pfui::character_cvars::is_character_cvar(&self.rows[i].name) {
+            self.character_changed = true;
+            return;
+        }
+        let _ = i;
+        self.touch();
+    }
+
+    /// A CVar ClassicAPI keeps with the character at that character's saved value, or at its
+    /// default: applied, and nothing saved ([`crate::pfui::character_cvars`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn take_character_value(&mut self, name: &str, default: &str, saved: Option<&str>) {
+        self.learn_addon_row(name, default);
+        let value = saved.unwrap_or(default);
+        let Some(i) = self.slot(name).filter(|&i| self.rows[i].value != value) else {
+            return;
+        };
+        let row = &mut self.rows[i];
+        let old = std::mem::replace(&mut row.value, value.to_string());
+        self.events.push(CvarChanged {
+            name: row.name.clone(),
+            old,
+            new: value.to_string(),
+        });
+        self.outbox.push((row.name.clone(), value.to_string()));
+    }
+
     /// Remove a `config.toml` entry no row claims, a setting retired from the table, and return
     /// its value; the next save writes the file without it.
     pub(crate) fn retire_file_entry(&mut self, name: &str) -> Option<String> {
@@ -406,7 +446,7 @@ impl Cvars {
         if !from_vm {
             self.outbox.push((name, value.to_string()));
         }
-        self.touch();
+        self.touch_row(i);
         SetOutcome::Changed
     }
 
@@ -566,6 +606,7 @@ impl Cvars {
             // The saved value is the reset text of the record its line made.
             reset: saved,
             overlay: None,
+            temp: None,
         });
     }
 
@@ -573,6 +614,12 @@ impl Cvars {
     /// reference's `Register` on a record `Config.wtf` created calls the callback); an unknown key
     /// is kept for the save and warned; a session-owned one is skipped. Nothing dirties.
     fn load_file(&mut self, file: BTreeMap<String, String>) {
+        #[cfg(feature = "pfui")]
+        let file = {
+            let mut file = file;
+            file.retain(|name, _| !benilla_pfui::character_cvars::is_character_cvar(name));
+            file
+        };
         for (name, value) in &file {
             let key = name.to_ascii_lowercase();
             let Some(&i) = self.index.get(&key) else {
@@ -632,6 +679,11 @@ impl Cvars {
     pub(crate) fn seed_vm(&self, script: &mut UiScript) {
         script.set_cvar_saved_base(self.orphans());
         script.seed_cvars(self.vm_seed());
+        script.seed_cvar_temps(self.rows.iter().filter_map(|r| {
+            r.temp
+                .as_ref()
+                .map(|(temp, saved)| (r.name.clone(), temp.clone(), saved.clone()))
+        }));
         script.set_cvar_lua_created(self.lua_created);
     }
 
@@ -649,6 +701,16 @@ impl Cvars {
                 CvarWrite::FillReset { name, value } => self.fill_reset(&name, &value),
                 CvarWrite::Restore { name, value } => {
                     self.restore_from_vm(&name, &value);
+                }
+                CvarWrite::Temp { name, temp, saved } => {
+                    if let Some(i) = self.slot(&name) {
+                        self.rows[i].temp = Some((temp, saved));
+                    }
+                }
+                CvarWrite::EndTemp { name } => {
+                    if let Some(i) = self.slot(&name) {
+                        self.rows[i].temp = None;
+                    }
                 }
             }
         }
@@ -726,6 +788,10 @@ impl Cvars {
             if self.session_owned.contains(&key) {
                 continue;
             }
+            #[cfg(feature = "pfui")]
+            if benilla_pfui::character_cvars::is_character_cvar(&key) {
+                continue;
+            }
             // Match any existing entry case-insensitively so a hand-edited spelling doesn't fork.
             let existing = out
                 .keys()
@@ -736,7 +802,16 @@ impl Cvars {
                 .as_ref()
                 .filter(|(shown, _)| *shown == row.value)
                 .map(|(_, held)| held);
-            let text = row.pending.as_ref().or(held).unwrap_or(&row.value);
+            let live = row.pending.as_ref().unwrap_or(&row.value);
+            let temp_saved = row
+                .temp
+                .as_ref()
+                .filter(|(temp, _)| temp == live)
+                .map(|(_, saved)| saved);
+            let text = temp_saved
+                .or(row.pending.as_ref())
+                .or(held)
+                .unwrap_or(&row.value);
             // `SaveConfig` skips a value equal to its default case-blind (`0x63da4a`).
             if same_text(text, &row.default) {
                 if let Some(k) = existing {
@@ -1211,6 +1286,12 @@ fn save_config_when_quiet(mut cvars: ResMut<Cvars>) {
 }
 
 impl Cvars {
+    /// Whether `config.toml` owes a write.
+    #[cfg(all(test, feature = "pfui"))]
+    pub(crate) fn dirty(&self) -> bool {
+        self.dirty
+    }
+
     /// See [`Self::off_disk`].
     #[cfg(test)]
     pub(crate) fn keep_off_disk(&mut self) {
@@ -2603,6 +2684,24 @@ mod tests {
         assert_eq!(out.get("FutureKnob").map(String::as_str), Some("3"));
     }
 
+    /// `config.toml` neither gives nor keeps a CVar ClassicAPI saves with the character; the
+    /// interface hears the character's own value.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_characters_cvars_stay_out_of_the_config_file() {
+        let name = "damageMeterEnabled".to_string();
+        let mut cvars = Cvars::default();
+        cvars.load_file([(name.clone(), "1".to_string())].into());
+        cvars.learn_addon_row(&name, "0");
+        assert_eq!(cvars.get(&name), Some("0"));
+        assert!(!cvars.compose().contains_key(&name));
+        cvars.take_outbox();
+        cvars.take_character_value(&name, "0", Some("1"));
+        assert_eq!(cvars.get(&name), Some("1"));
+        assert!(!cvars.compose().contains_key(&name));
+        assert_eq!(cvars.take_outbox(), [(name, "1".to_string())]);
+    }
+
     /// `gamma` registers `"1.0"` (`0x402d70`, string `0x82e92c`): a fresh `GetCVar` and
     /// `GetCVarDefault` answer that text. `SetGamma` writes `"%f"` of `1 - v` (`0x4891f0`), so a
     /// slider left at its centre reads `"1.000000"`, which `SaveConfig` (`0x63da4a`) finds unequal
@@ -3378,17 +3477,19 @@ mod tests {
             .map(|r| r.name)
             .collect();
         strings.sort_unstable(); // the list is the claim, not where the rows sit in the table
-        assert_eq!(
-            strings,
-            vec![
-                "accountName",
-                "gxApi",
-                "gxResolution",
-                "realmList",
-                "realmName",
-                "upscaler"
-            ]
-        );
+        let mut expected = vec![
+            "accountName",
+            "gxApi",
+            "gxResolution",
+            "realmList",
+            "realmName",
+            "upscaler",
+        ];
+        // ClassicAPI's `lastCharacterGuid` (`charlist/Order.cpp`), its Turtle build only.
+        if cfg!(feature = "pfui") {
+            expected.insert(3, "lastCharacterGuid");
+        }
+        assert_eq!(strings, expected);
         let default_of = |name: &str| {
             REGISTERED
                 .iter()

@@ -9,6 +9,10 @@
 
 use std::borrow::Cow;
 
+#[cfg(feature = "pfui")]
+#[path = "pfui_host/frame_events.rs"]
+pub(crate) mod pfui;
+
 use mlua::{Function, Lua, Table, Value};
 
 use super::{Model, ScriptValue, REG_SCRIPTS};
@@ -59,6 +63,11 @@ pub(super) fn fire_update_handler(lua: &Lua, id: u32, elapsed: f32) -> mlua::Res
         Some(t) => t,
         None => frame_wrapper(lua, id)?,
     };
+    // pfUI's VM also hands its handlers `self, elapsed`, as [`fire`] does.
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::installed(lua)? {
+        return super::pfui_host::invoke_update(lua, id, wrapper, &func, arg1);
+    }
     let globals = [("this", Value::Table(wrapper)), ("arg1", arg1)];
     super::origin::within(super::origin::Origin::Script, || {
         super::stdlib::with_capture(|| lua.call_with_globals(&func, &globals, handler.as_ref()))
@@ -97,6 +106,9 @@ pub(super) fn fire_widget_handler(
     script: &str,
     extra: Vec<Value>,
 ) -> mlua::Result<()> {
+    // A ClassicAPI client's `GetMouseButtonClicked` names a mouse handler's button while it runs.
+    #[cfg(feature = "pfui")]
+    let _clicked = super::pfui_host::click_events::enter(lua, id, script, extra.first());
     fire(lua, id, script, extra)
 }
 
@@ -117,11 +129,15 @@ pub(super) fn fire_size_changes(lua: &Lua) {
 
 /// `OnSizeChanged(width, height)` on frame `id`, its error recorded.
 pub(super) fn fire_size_changed(lua: &Lua, id: u32, w: f32, h: f32) {
+    let (w, h) = (f64::from(w), f64::from(h));
+    // A ClassicAPI client's handler reads them in `GetUnscaledWidth`'s units.
+    #[cfg(feature = "pfui")]
+    let (w, h) = super::pfui_host::sizes::size_changed_args(lua, id, w, h);
     if let Err(e) = fire(
         lua,
         id,
         "OnSizeChanged",
-        vec![Value::Number(f64::from(w)), Value::Number(f64::from(h))],
+        vec![Value::Number(w), Value::Number(h)],
     ) {
         lua.app_data_mut::<Model>()
             .expect("model")
@@ -163,6 +179,17 @@ fn fire(lua: &Lua, id: u32, script: &str, extra: Vec<Value>) -> mlua::Result<()>
     // when the guard drops, unwinds included.
     let _fire =
         super::handler_prof::armed().then(|| super::handler_prof::Fire::open(lua, id, script));
+    // pfUI's VM hands an `OnEvent` `self, event, ...`, and filters unit events; some scripts get
+    // one value more.
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::installed(lua)? {
+        let trailing = super::pfui_host::script_args::trailing(lua, id, script);
+        let is_event = script == "OnEvent";
+        let of = super::pfui_host::addon_times::Of::Frame(id);
+        return super::pfui_host::invoke_handler(
+            lua, of, wrapper, &func, is_event, extra, trailing,
+        );
+    }
     invoke_with_globals(lua, wrapper, &func, extra)
 }
 
@@ -191,6 +218,12 @@ pub(crate) fn invoke_with_globals(
     func: &Function,
     extra: Vec<Value>,
 ) -> mlua::Result<()> {
+    // pfUI's VM also hands its handlers `self, ...` as arguments.
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::installed(lua)? {
+        let of = super::pfui_host::addon_times::Of::Frame(super::object::decode_id(&wrapper)?);
+        return super::pfui_host::invoke_handler(lua, of, wrapper, func, false, extra, None);
+    }
     let mut globals: Vec<(&str, Value)> = Vec::with_capacity(2 + extra.len());
     globals.push(("this", Value::Table(wrapper)));
     let names: Vec<Cow<'static, str>> = (1..=extra.len()).map(arg_name).collect();

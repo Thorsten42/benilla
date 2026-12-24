@@ -153,6 +153,79 @@ live_reads! {
         bank: crate::ui_bank::BankLive<'static, 'static>,
         /// The gossip message's slots and drawn text.
         gossip: crate::ui_gossip::GossipLive<'static>,
+        /// ClassicAPI's spell descriptions at base values.
+        #[cfg(feature = "pfui")]
+        spell_text: crate::pfui::spell_text::SpellTextLive<'static>,
+        /// ClassicAPI's `GetSpellInfo` values for the active player.
+        #[cfg(feature = "pfui")]
+        spell_info: crate::pfui::spell_text::SpellInfoLive<'static, 'static>,
+        /// Nampower's record getters: the item cache, the unit's descriptor or group record, and
+        /// the player's modifiers.
+        #[cfg(feature = "nampower")]
+        nampower: crate::pfui::nampower_records::NampowerLive<'static, 'static>,
+        /// Nampower's held items, visible items and cooldown legs.
+        #[cfg(feature = "nampower")]
+        nampower_items: crate::pfui::nampower_items::NampowerItemsLive<'static, 'static>,
+        /// Nampower's raid board, range pre-check and pending strike; `Option`: the targeting
+        /// inputs hold plain resources a UI-only harness lacks.
+        #[cfg(feature = "nampower")]
+        nampower_player: Option<crate::pfui::nampower_player::NampowerPlayerLive<'static, 'static>>,
+        /// ClassicAPI's `C_Spell.IsSpellInRange`; `Option`: the targeting inputs hold plain
+        /// resources a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        spell_range: Option<crate::pfui::spells::SpellRangeLive<'static, 'static>>,
+        /// ClassicAPI's spell getters' live facts: reach, reactive gates, the healing bonus and
+        /// the control-loss exemptions; `Option`: the relation and range inputs hold plain
+        /// resources a harness may lack.
+        #[cfg(feature = "pfui")]
+        spell_state: Option<crate::pfui::spell_state::SpellStateLive<'static, 'static>>,
+        /// ClassicAPI's `C_SwingTimer.IsTargetWithinSwingRange`, evaluated at the call;
+        /// `Option`: the relations' inputs are plain resources a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        swing_range: Option<crate::target::pfui::SwingRangeLive<'static, 'static>>,
+        /// ClassicAPI's `UnitInLineOfSight`, traced at the call; `Option`: the world's collision
+        /// holds plain resources a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        line_of_sight: Option<crate::pfui::line_of_sight::LineOfSightLive<'static, 'static>>,
+        /// ClassicAPI's `UnitChannelInfo` for a channel seen only through its field; `Option`:
+        /// the object index is a plain resource a UI-only harness lacks.
+        #[cfg(feature = "pfui")]
+        field_channel: Option<crate::pfui::casts::FieldChannelLive<'static, 'static>>,
+        /// ClassicAPI's `LootUnitItem` gate: the open window's row, else the loot sender's
+        /// verdict.
+        #[cfg(feature = "pfui")]
+        area_loot: crate::pfui::area_loot::AreaLootLive<'static, 'static>,
+        /// `CastSpellNoToggle`'s self-aura toggle read.
+        #[cfg(feature = "pfui")]
+        spell_toggle: crate::pfui::clicks::SpellToggleLive<'static, 'static>,
+        /// ClassicAPI's unit world positions.
+        #[cfg(feature = "pfui")]
+        unit_position: crate::pfui::unit_position::UnitPositionLive<'static, 'static>,
+        /// ClassicAPI's player input events: the input word, the facing and the camera's yaw.
+        #[cfg(feature = "pfui")]
+        input_events: crate::pfui::input_events::InputEventsLive<'static, 'static>,
+        /// ClassicAPI's name autocomplete lists: the account's characters and the players in
+        /// view.
+        #[cfg(feature = "pfui")]
+        autocomplete: crate::pfui::autocomplete::AutocompleteLive<'static, 'static>,
+        /// ClassicAPI's model scene actors: a display's model file and a unit's display.
+        #[cfg(feature = "pfui")]
+        model_scene: crate::pfui::model_scene::SceneLive<'static, 'static>,
+        /// ClassicAPI's monitor list.
+        #[cfg(feature = "pfui")]
+        monitors: crate::pfui::monitors::MonitorsLive<'static, 'static>,
+        /// The session's logout byte.
+        #[cfg(feature = "pfui")]
+        session: crate::pfui::session_events::SessionLive<'static>,
+        /// The world cursor's image over any object in view.
+        #[cfg(feature = "pfui")]
+        cursor_image: crate::target::cursor_mode::CursorImageLive<'static, 'static>,
+        /// ClassicAPI's sound handles and vocal error kits.
+        #[cfg(feature = "pfui")]
+        sounds: crate::sound::ScriptSoundsLive<'static, 'static>,
+        /// ClassicAPI's worn list of the dressing room's pane.
+        #[cfg(feature = "pfui")]
+        dressup_worn: crate::ui_dressup::DressUpWornLive<'static, 'static>,
         /// The taxi map's slots and fares.
         taxi: crate::ui_taxi::TaxiLive<'static, 'static>,
         /// The dialogs' latches, clocks, meeting stone, summon and instance terms.

@@ -1,6 +1,7 @@
 //! The lexer: Lua 5.1's `llex.c` with the client's 5.0 long brackets (`GRAMMAR.md`): `[[` opens
 //! a long string that nests `[[`, with no `=` levels (`luaX_lex` `0x6ff610`). As the client's
 //! lexer does, `\n` alone ends a line and a numeral is read decimal only. Source is bytes.
+//! pfUI's 5.1 dialect also reads `0x` numerals and `[=[ … ]=]` (pfUI carry).
 
 use crate::chunkid;
 
@@ -149,6 +150,10 @@ pub struct Lexer<'a> {
     /// 5.0's `buff`: the text of the last string or numeral read, which `luaX_syntaxerror` quotes
     /// for a current string or number token, even when the lookahead has since overwritten it.
     buff: Vec<u8>,
+    /// pfUI carry (pfUI's 5.1 dialect): a `0x` numeral is one hexadecimal number, as 5.1's
+    /// `luaO_str2d` reads it, and a long bracket takes `=` levels ([`Lexer::leveled`]); off on
+    /// every state but the pfUI extension's.
+    lua51: bool,
 }
 
 const EOZ: i32 = -1;
@@ -177,7 +182,8 @@ fn is_alpha(c: i32) -> bool {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(src: &'a [u8], chunkname: &[u8]) -> Result<Self, SyntaxError> {
+    /// `lua51`: pfUI's 5.1 dialect (pfUI carry).
+    pub fn new(src: &'a [u8], chunkname: &[u8], lua51: bool) -> Result<Self, SyntaxError> {
         let mut lx = Lexer {
             src,
             pos: 0,
@@ -193,6 +199,7 @@ impl<'a> Lexer<'a> {
             },
             ahead: None,
             buff: Vec::new(),
+            lua51,
         };
         lx.advance()?;
         Ok(lx)
@@ -302,6 +309,9 @@ impl<'a> Lexer<'a> {
                             self.long_string(false)?;
                             continue;
                         }
+                        if self.leveled().is_some() {
+                            continue;
+                        }
                     }
                     while !self.at_newline() && self.ch() != EOZ {
                         self.pos += 1;
@@ -312,7 +322,12 @@ impl<'a> Lexer<'a> {
                     // string, anything else, `=` too, leaves `[` a token.
                     self.pos += 1;
                     if self.ch() != b'[' as i32 {
-                        return Ok(Self::tok(Tok::Char(b'[')));
+                        let Some(text) = self.leveled() else {
+                            return Ok(Self::tok(Tok::Char(b'[')));
+                        };
+                        let mut t = Self::tok(Tok::String);
+                        t.bytes = text.strip_prefix(b"\n").unwrap_or(text).to_vec();
+                        return Ok(t);
                     }
                     self.buff.clear();
                     let bytes = self.long_string(true)?;
@@ -385,6 +400,29 @@ impl<'a> Lexer<'a> {
         } else {
             Self::tok(Tok::Char(single))
         }
+    }
+
+    /// pfUI carry (pfUI's 5.1 dialect): after a `[`, the text of 5.1's long bracket with `=`
+    /// levels, `[==[ … ]==]`, which ends at the first close of its own level. Any other text, a
+    /// bracket that never closes too, answers nothing and is not read: it stays the client's.
+    fn leveled(&mut self) -> Option<&'a [u8]> {
+        let rest = &self.src[self.pos..];
+        let level = rest.iter().take_while(|&&c| c == b'=').count();
+        if !self.lua51 || level == 0 || rest.get(level) != Some(&b'[') {
+            return None;
+        }
+        let text = &rest[level + 1..];
+        let mut close = vec![b'='; level + 2];
+        close[0] = b']';
+        close[level + 1] = b']';
+        let len = text.windows(close.len()).position(|w| w == close)?;
+        let read = level + 1 + len + close.len();
+        self.buff.clear();
+        self.buff.push(b'[');
+        self.buff.extend_from_slice(&rest[..read]);
+        self.line += text[..len].iter().filter(|&&c| c == b'\n').count() as u32;
+        self.pos += read;
+        Some(&text[..len])
     }
 
     /// 5.0's `read_long_string` (`0x700010`), at the second `[`: a `[[` inside nests one deeper
@@ -534,6 +572,9 @@ impl<'a> Lexer<'a> {
             }
         };
         digits(self);
+        if self.lua51 && self.buff == b"0" && matches!(self.ch(), 0x58 | 0x78) {
+            return self.hex_numeral();
+        }
         if self.ch() == b'.' as i32 {
             self.buff.push(b'.');
             self.pos += 1;
@@ -565,11 +606,71 @@ impl<'a> Lexer<'a> {
             None => Err(self.lex_error("malformed number", false)),
         }
     }
+
+    /// pfUI carry (pfUI's 5.1 dialect): the rest of a `0x` numeral, its hexadecimal digits as
+    /// one number, as 5.1's `luaO_str2d` falls back to `strtoul(s, &end, 16)`.
+    fn hex_numeral(&mut self) -> Result<Token, SyntaxError> {
+        self.buff.push(self.ch() as u8);
+        self.pos += 1;
+        let start = self.buff.len();
+        while (0..256).contains(&self.ch()) && (self.ch() as u8).is_ascii_hexdigit() {
+            self.buff.push(self.ch() as u8);
+            self.pos += 1;
+        }
+        let value = std::str::from_utf8(&self.buff[start..])
+            .ok()
+            .filter(|digits| !digits.is_empty())
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok());
+        match value {
+            Some(n) => {
+                let mut t = Self::tok(Tok::Number);
+                t.num = n as f64;
+                Ok(t)
+            }
+            None => Err(self.lex_error("malformed number", false)),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pfUI's 5.1 dialect: a long bracket with levels ends at its own level's close, a comment
+    /// too; one that never closes stays the client's `[`, or its line comment.
+    #[test]
+    fn the_51_dialect_reads_leveled_brackets() {
+        // Each token, with a string's text or a name, and its line.
+        let read = |src: &str, lua51: bool| -> String {
+            let mut lx = Lexer::new(src.as_bytes(), b"=t", lua51).unwrap();
+            let mut out = Vec::new();
+            while lx.cur.tok != Tok::Eof {
+                let text = match lx.cur.tok {
+                    Tok::Name => lx.name().to_vec(),
+                    Tok::String => [b"'", &lx.cur.bytes[..], b"'"].concat(),
+                    tok => tok.text(),
+                };
+                out.push(format!("{}:{}", String::from_utf8_lossy(&text), lx.line));
+                lx.advance().unwrap();
+            }
+            out.join(" ")
+        };
+        for (src, expected) in [
+            ("[=[a]]b]=] x", "'a]]b':1 x:1"),
+            ("[==[a]=]b[=[]==] x", "'a]=]b[=[':1 x:1"),
+            ("[=[\n\na\n]=] x", "'\na\n':4 x:4"),
+            ("[=[]=]", "'':1"),
+            ("--[=[ a\n]] ]=] x", "x:2"),
+            ("--[==[ a ]=]\n]==] x", "x:2"),
+            ("--[=[ a\nx", "x:2"),
+            ("[=x", "[:1 =:1 x:1"),
+            ("[=[ a ]]", "[:1 =:1 [:1 a:1 ]:1 ]:1"),
+            ("t[ [=[a]=] ]", "t:1 [:1 'a':1 ]:1"),
+        ] {
+            assert_eq!(read(src, true), expected, "{src:?}");
+        }
+        assert_eq!(read("[=[a]=]", false), "[:1 =:1 [:1 a:1 ]:1 =:1 ]:1");
+    }
 
     #[test]
     fn reserved_matches_the_reserved_table() {

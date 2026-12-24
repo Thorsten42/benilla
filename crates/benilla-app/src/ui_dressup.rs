@@ -30,7 +30,12 @@ const HELD_SLOTS: [usize; 3] = [15, 16, 17];
 #[derive(Clone, Copy)]
 struct Lane {
     item: CharEnumItem,
+    /// The item entry the lane holds.
+    entry: u32,
     attached: bool,
+    /// Which try-on put it there (its index in [`DressUpRoom::held`]); `None` for the player's
+    /// own piece.
+    from: Option<usize>,
 }
 
 /// The widget's two held lanes. `TryOn` (`0x504d90` → `0x5048e8`) installs into lane `0x0f`
@@ -46,18 +51,25 @@ struct Lane {
 /// select screen's assembly; the reference clones the live model with its attachments, drawn or
 /// sheathed (`0x5059a0`, `0x70ea00`). A worn ranged weapon, shown only while ranged-drawn, appears
 /// once tried on.
-fn held_lanes(equipment: &mut [CharEnumItem; 19], room: &DressUpRoom, dual_wield: bool) {
+fn held_lanes(
+    equipment: &mut [CharEnumItem; 19],
+    entries: &mut [u32; 19],
+    room: &DressUpRoom,
+    dual_wield: bool,
+) {
     // `SetUnit` seeds both lanes with the player's own pair (`0x5043e2`, `0x504414`); an undressed
     // look has none here, `Undress` having zeroed both (`0x5044f3`, `0x504530`).
     let base = |slot: usize| {
         (equipment[slot].display_id != 0).then_some(Lane {
             item: equipment[slot],
+            entry: entries[slot],
             attached: true,
+            from: None,
         })
     };
     let (mut main, mut off) = (base(15), base(16));
 
-    for &item in &room.held {
+    for (index, &(entry, item)) in room.held.iter().enumerate() {
         let to_off = match item.inventory_type {
             13 => dual_wield && main.is_some_and(|l| matches!(l.item.inventory_type, 13 | 21)),
             14 | 15 | 22 | 23 => true,
@@ -80,8 +92,19 @@ fn held_lanes(equipment: &mut [CharEnumItem; 19], room: &DressUpRoom, dual_wield
         }
         *mine = Some(Lane {
             item,
+            entry,
             attached: true,
+            from: Some(index),
         });
+    }
+    // A ClassicAPI client's `UndressSlot(16)` / `(17)` emptied a lane: what held it then (the
+    // player's own piece or an earlier try-on) is off; a try-on since lands as usual.
+    for (lane, cut) in [(&mut main, room.lane_cut[0]), (&mut off, room.lane_cut[1])] {
+        if let Some(cut) = cut {
+            if lane.is_some_and(|l| l.from.is_none_or(|i| i < cut)) {
+                *lane = None;
+            }
+        }
     }
 
     // Write back by lane, never through `equip_slot`: the index picks the held law `held_wants`
@@ -89,11 +112,14 @@ fn held_lanes(equipment: &mut [CharEnumItem; 19], room: &DressUpRoom, dual_wield
     // one-hander is `INVTYPE_WEAPON` 13, which `equip_slot` maps to the main hand.
     for slot in HELD_SLOTS {
         equipment[slot] = CharEnumItem::default();
+        entries[slot] = 0;
     }
     for (lane, held) in [(15usize, main), (16, off)] {
-        let Some(Lane { item, .. }) = held.filter(|l| l.attached) else {
+        let Some(Lane { item, entry, .. }) = held.filter(|l| l.attached) else {
             continue;
         };
+        // ClassicAPI's worn list keeps a held item at its lane's slot, a ranged one too.
+        entries[lane] = entry;
         let ranged = matches!(item.inventory_type, 15 | 25 | 26);
         equipment[if ranged { 17 } else { lane }] = item;
     }
@@ -115,11 +141,21 @@ pub(crate) struct DressUpRoom {
     /// component slots `0..0xb` (`0x5044b0`) and detaches and zeroes both held lanes
     /// (`0x5044c2`-`0x504532`).
     bare: bool,
-    /// Resolved body substitutions by equipment slot; the held ones are [`Self::held`].
-    worn: [Option<CharEnumItem>; 19],
-    /// Held try-ons in landing order, latest last: each picks its lane from the lanes the earlier
-    /// ones left ([`held_lanes`]).
-    held: Vec<CharEnumItem>,
+    /// The armor slots (bit = slot index) a ClassicAPI client's `UndressSlot` took off, until the
+    /// next `Dress`.
+    bare_slots: u32,
+    /// The main and off lanes `UndressSlot(16)` / `(17)` emptied, each with the try-on count at
+    /// the call ([`held_lanes`] drops what held the lane then).
+    lane_cut: [Option<usize>; 2],
+    /// Resolved body substitutions by equipment slot, each with its item entry; the held ones
+    /// are [`Self::held`].
+    worn: [Option<(u32, CharEnumItem)>; 19],
+    /// Held try-ons in landing order, latest last, each with its item entry: each picks its lane
+    /// from the lanes the earlier ones left ([`held_lanes`]).
+    held: Vec<(u32, CharEnumItem)>,
+    /// A ClassicAPI client's `SetSheathed(sheathed, hideWeapons)`: kept through `Dress`, as the
+    /// DLL keeps it per pane; `None` until the first call (the pane's own placement).
+    sheath: Option<(bool, bool)>,
     /// Try-ons whose record the cache did not hold at the call, each with the callback `0x504ba0`
     /// waiting in the item cache (`0x504579`), whose answer lands it ([`Self::answered`]).
     pending: Vec<u32>,
@@ -140,12 +176,34 @@ impl DressUpRoom {
             DressUpIntent::Dress => {
                 self.open = true;
                 self.bare = false;
+                self.bare_slots = 0;
+                self.lane_cut = [None; 2];
                 self.worn = Default::default();
                 self.held.clear();
+            }
+            // One slot of `Undress` (ClassicAPI's map: the armor slots by their inventory slot,
+            // 16 and 17 the main and off lanes), the base piece and any try-on in it.
+            DressUpIntent::UndressSlot(slot) => {
+                self.open = true;
+                match slot {
+                    1 | 3..=10 | 15 | 19 => {
+                        let idx = usize::from(slot - 1);
+                        self.worn[idx] = None;
+                        self.bare_slots |= 1 << idx;
+                    }
+                    16 => self.lane_cut[0] = Some(self.held.len()),
+                    17 => self.lane_cut[1] = Some(self.held.len()),
+                    _ => {}
+                }
+            }
+            DressUpIntent::Sheathe { sheathed, hide } => {
+                self.open = true;
+                self.sheath = Some((sheathed, hide));
             }
             DressUpIntent::Undress => {
                 self.open = true;
                 self.bare = true;
+                self.lane_cut = [None; 2];
                 // Every piece off, base (`bare`) and tried-on alike, the hands included.
                 self.worn = Default::default();
                 self.held.clear();
@@ -156,7 +214,7 @@ impl DressUpRoom {
             DressUpIntent::TryOn(item) => {
                 self.open = true;
                 match items.template(item, 0, Ask::Event(commands)) {
-                    Some(t) => return self.land(t),
+                    Some(t) => return self.land(item, t),
                     None => {
                         items.wait(item, crate::items::RecordCallback::TryOn);
                         self.pending.push(item);
@@ -172,7 +230,10 @@ impl DressUpRoom {
     /// state is never seen.
     fn close(&mut self) {
         self.open = false;
+        // `sheath` stays: the DLL keeps it per pane until a reload.
         self.bare = false;
+        self.bare_slots = 0;
+        self.lane_cut = [None; 2];
         self.worn = Default::default();
         self.held.clear();
         self.pending.clear();
@@ -203,7 +264,7 @@ impl DressUpRoom {
         self.open = true;
         items
             .template(entry, 0, Ask::Read)
-            .map_or(0, |t| self.land(t))
+            .map_or(0, |t| self.land(entry, t))
     }
 
     /// Every try-on whose record is cached now, in try-on order, as each answer's callback lands
@@ -221,7 +282,7 @@ impl DressUpRoom {
 
     /// `0x504540` with the record in hand, by its inventory type. Returns 1 when it is not
     /// equippable, an `ERR_NOT_EQUIPPABLE` to show ([`not_equippable`]).
-    fn land(&mut self, t: &benilla_protocol::ItemInfo) -> u32 {
+    fn land(&mut self, entry: u32, t: &benilla_protocol::ItemInfo) -> u32 {
         // A record with no display does nothing (`0x50458b`-`0x504590`).
         if t.display_info_id == 0 {
             return 0;
@@ -239,8 +300,8 @@ impl DressUpRoom {
         };
         match equip_slot(item.inventory_type) {
             // The held arms pick their lane as the look is composed.
-            Some(slot) if HELD_SLOTS.contains(&slot) => self.held.push(item),
-            Some(slot) => self.worn[slot] = Some(item),
+            Some(slot) if HELD_SLOTS.contains(&slot) => self.held.push((entry, item)),
+            Some(slot) => self.worn[slot] = Some((entry, item)),
             None => {}
         }
         0
@@ -423,17 +484,83 @@ fn player_look(
     dual_wield: bool,
 ) -> Option<DressUpLook> {
     let s = &store.0;
+    let (mut equipment, entries) = compose(store, pins, room, items, dual_wield);
+    let held_sheath = sheathe(&mut equipment, &entries, room, items);
+    Some(DressUpLook {
+        display_id: net.display_id?,
+        race: s.unit_race()?,
+        sex: s.unit_gender()?,
+        skin: s.player_skin().unwrap_or(0),
+        face: s.player_face().unwrap_or(0),
+        hair_style: s.player_hair_style().unwrap_or(0),
+        hair_color: s.player_hair_color().unwrap_or(0),
+        facial_hair: s.player_facial_hair().unwrap_or(0),
+        equipment,
+        // `feed_dressup` stamps the crest in.
+        emblem: None,
+        held_sheath,
+    })
+}
+
+/// ClassicAPI's `SetSheathed` on the composed look: hidden weapons leave the held slots empty;
+/// sheathed ones hang by their own `SheatheType` (the main hand's, the off hand's, the ranged
+/// item's from the lane that holds it), which the bake's placement reads.
+fn sheathe(
+    equipment: &mut [CharEnumItem; 19],
+    entries: &[u32; 19],
+    room: &DressUpRoom,
+    items: &Items,
+) -> Option<[u8; 3]> {
+    let (sheathed, hide) = room.sheath?;
+    if hide {
+        for slot in HELD_SLOTS {
+            equipment[slot] = CharEnumItem::default();
+        }
+        return None;
+    }
+    if !sheathed {
+        return None;
+    }
+    let sheath_of = |entry: u32| {
+        items
+            .template(entry, 0, Ask::Read)
+            .map_or(0, |t| u8::try_from(t.sheath).unwrap_or(0))
+    };
+    let ranged_lane = |entry: u32| {
+        items
+            .template(entry, 0, Ask::Read)
+            .is_some_and(|t| matches!(t.inventory_type, 15 | 25 | 26))
+    };
+    let ranged = [entries[15], entries[16]]
+        .into_iter()
+        .find(|&e| e != 0 && ranged_lane(e))
+        .map_or(0, sheath_of);
+    Some([sheath_of(entries[15]), sheath_of(entries[16]), ranged])
+}
+
+/// The booth's pieces by equipment slot: the player's own gear with the room's substitutions
+/// written in, and the item entry of each piece the pane shows (0 for none).
+fn compose(
+    store: &ObjectStore,
+    pins: Option<&crate::entities::WornPins>,
+    room: &DressUpRoom,
+    items: &Items,
+    dual_wield: bool,
+) -> ([CharEnumItem; 19], [u32; 19]) {
+    let s = &store.0;
     let (hide_helm, hide_cloak) = crate::entities::WornPins::hidden(pins, s);
     let mut equipment = [CharEnumItem::default(); 19];
+    let mut entries = [0u32; 19];
     for slot in LOOK_SLOTS {
         let idx = slot as usize;
         // A substitution wins over the player's own piece.
-        if let Some(worn) = room.worn[idx] {
+        if let Some((entry, worn)) = room.worn[idx] {
             equipment[idx] = worn;
+            entries[idx] = entry;
             continue;
         }
         // Undressed: the player's own pieces are off, the held ones too.
-        if room.bare {
+        if room.bare || room.bare_slots & (1 << idx) != 0 {
             continue;
         }
         // Hidden in the world, hidden here: `SetUnit` (`0x505d70`) clones the live player's
@@ -452,22 +579,67 @@ fn player_look(
                 display_id: t.display_info_id,
                 inventory_type: t.inventory_type as u8,
             };
+            entries[idx] = entry;
         }
     }
-    held_lanes(&mut equipment, room, dual_wield);
-    Some(DressUpLook {
-        display_id: net.display_id?,
-        race: s.unit_race()?,
-        sex: s.unit_gender()?,
-        skin: s.player_skin().unwrap_or(0),
-        face: s.player_face().unwrap_or(0),
-        hair_style: s.player_hair_style().unwrap_or(0),
-        hair_color: s.player_hair_color().unwrap_or(0),
-        facial_hair: s.player_facial_hair().unwrap_or(0),
-        equipment,
-        // `feed_dressup` stamps the crest in.
-        emblem: None,
-    })
+    held_lanes(&mut equipment, &mut entries, room, dual_wield);
+    (equipment, entries)
+}
+
+/// What the shown booth wears by inventory slot (index 0 is slot 1), as ClassicAPI's worn list
+/// holds it: the armor the pane shows and the item of each attached hand lane at slot 16 or 17;
+/// `None` while no pane is shown.
+#[cfg(feature = "pfui")]
+pub(crate) fn worn_entries(
+    store: &ObjectStore,
+    pins: Option<&crate::entities::WornPins>,
+    room: &DressUpRoom,
+    items: &Items,
+    dual_wield: bool,
+) -> Option<[u32; 19]> {
+    room.open
+        .then(|| compose(store, pins, room, items, dual_wield).1)
+}
+
+/// ClassicAPI's worn list for `GetItemTransmogInfo`, read from the room at the call.
+#[cfg(feature = "pfui")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct DressUpWornLive<'w, 's> {
+    room: Option<Res<'w, DressUpRoom>>,
+    items: Option<Res<'w, Items>>,
+    me: Query<
+        'w,
+        's,
+        (
+            &'static ObjectStore,
+            Option<&'static crate::entities::WornPins>,
+        ),
+        With<SelfPlayer>,
+    >,
+    actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+}
+
+#[cfg(feature = "pfui")]
+impl crate::script_calls::live::LiveFamily for DressUpWornLive<'_, '_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        ask.answer(
+            |_: &benilla_ui::script::pfui_host::dressup_slots::DressUpWornQuery| {
+                let (Some(room), Some(items)) = (self.room.as_deref(), self.items.as_deref())
+                else {
+                    return Some(None);
+                };
+                let Ok((store, pins)) = self.me.single() else {
+                    return Some(None);
+                };
+                let dual_wield = self
+                    .actions
+                    .as_deref()
+                    .is_some_and(|a| a.knows_dual_wield(self.spells.as_deref()));
+                Some(worn_entries(store, pins, room, items, dual_wield))
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -623,6 +795,131 @@ mod tests {
         (look.equipment[15].display_id, look.equipment[16].display_id)
     }
 
+    /// ClassicAPI's `SetSheathed`: sheathed, the held items carry their own sheathe types to the
+    /// bake; hidden, the held slots are empty; in hand again, neither. The choice outlives a
+    /// `Dress`.
+    #[test]
+    fn set_sheathed_hangs_the_held_items_by_their_sheathe_type_or_hides_them() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        let sheathed = |name, display, inv, sheath| ItemInfo {
+            sheath,
+            ..worn(name, display, inv)
+        };
+        items.insert_template(3000, Some(sheathed("Sword", 6000, 13, 3)));
+        items.insert_template(3001, Some(sheathed("Shield", 6001, 14, 4)));
+        let store = player(&[(15, 3000), (16, 3001)]);
+        let mut room = DressUpRoom::default();
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!(look.held_sheath, None, "in hand until the first call");
+
+        room.apply(
+            DressUpIntent::Sheathe {
+                sheathed: true,
+                hide: false,
+            },
+            &items,
+            &cmds,
+        );
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!(
+            look.held_sheath,
+            Some([3, 4, 0]),
+            "the hip and the shield's back"
+        );
+        assert_eq!(hands(&look), (6000, 6001));
+
+        room.apply(
+            DressUpIntent::Sheathe {
+                sheathed: true,
+                hide: true,
+            },
+            &items,
+            &cmds,
+        );
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!((look.held_sheath, hands(&look)), (None, (0, 0)), "hidden");
+
+        room.apply(
+            DressUpIntent::Sheathe {
+                sheathed: false,
+                hide: false,
+            },
+            &items,
+            &cmds,
+        );
+        let look = look_dw(&store, &room, &items, false);
+        assert_eq!((look.held_sheath, hands(&look)), (None, (6000, 6001)));
+    }
+
+    #[test]
+    #[cfg(feature = "pfui")]
+    fn undress_slot_takes_one_piece_off_and_a_try_on_or_reset_puts_it_back() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        items.insert_template(1000, Some(worn("Worn Chest", 5000, 5)));
+        items.insert_template(2000, Some(worn("Shiny Chest", 7000, 5)));
+        items.insert_template(3000, Some(worn("Sword", 6000, 13)));
+        items.insert_template(4000, Some(worn("Worn Helm", 8000, 1)));
+        let store = player(&[(4, 1000), (15, 3000), (0, 4000)]);
+        let mut room = DressUpRoom::default();
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        room.apply(DressUpIntent::UndressSlot(5), &items, &cmds);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(
+            look.equipment[4].display_id, 0,
+            "the chest (inventory slot 5) is off"
+        );
+        assert_eq!(look.equipment[0].display_id, 8000, "the helm stays");
+        assert_eq!(look.equipment[15].display_id, 6000, "the sword stays");
+        room.apply(DressUpIntent::UndressSlot(16), &items, &cmds);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(look.equipment[15].display_id, 0, "the main hand is empty");
+        room.apply(DressUpIntent::TryOn(2000), &items, &cmds);
+        room.resolve_pending(&items);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(
+            look.equipment[4].display_id, 7000,
+            "a try-on lands in the bare slot"
+        );
+        // Dual wield: two one-handers tried on bare-handed, the second in the off lane; each
+        // hand slot takes off what its own lane shows.
+        items.insert_template(5000, Some(worn("Dagger", 6100, 13)));
+        room.apply(DressUpIntent::Undress, &items, &cmds);
+        room.apply(DressUpIntent::TryOn(3000), &items, &cmds);
+        room.apply(DressUpIntent::TryOn(5000), &items, &cmds);
+        room.resolve_pending(&items);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(
+            (look.equipment[15].display_id, look.equipment[16].display_id),
+            (6000, 6100),
+            "sword main, dagger off"
+        );
+        room.apply(DressUpIntent::UndressSlot(17), &items, &cmds);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(
+            (look.equipment[15].display_id, look.equipment[16].display_id),
+            (6000, 0),
+            "the off hand's dagger is off, the sword stays"
+        );
+        room.apply(DressUpIntent::UndressSlot(16), &items, &cmds);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(
+            look.equipment[15].display_id, 0,
+            "and the main hand's sword"
+        );
+        room.apply(DressUpIntent::UndressSlot(2), &items, &cmds);
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        let look = player_look(&store, &net(), None, &room, &items, true).unwrap();
+        assert_eq!(
+            (look.equipment[4].display_id, look.equipment[15].display_id),
+            (5000, 6000),
+            "reset dresses every slot again"
+        );
+    }
+
     #[test]
     fn undress_strips_the_body_and_the_hands_and_a_try_on_lands_on_the_bare_body() {
         let (cmds, _rx) = commands();
@@ -742,6 +1039,40 @@ mod tests {
             "a two-hander is no one-hander: the main hand takes it"
         );
         assert_eq!(tried(&[], true), (7000, 0), "an empty main lane takes it");
+    }
+
+    /// ClassicAPI's worn list off the room: the shown armor and each attached lane's item at slot
+    /// 16 or 17, the engine's lane choice included; nothing while no pane is shown.
+    #[test]
+    #[cfg(feature = "pfui")]
+    fn the_worn_entries_follow_the_rooms_lanes_and_pieces() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        items.insert_template(1000, Some(worn("Worn Chest", 5000, 5)));
+        items.insert_template(1500, Some(worn("Worn Sword", 5500, 13)));
+        items.insert_template(1600, Some(worn("Worn Ring", 5600, 11)));
+        items.insert_template(1700, Some(worn("Worn Bow", 5700, 15)));
+        items.insert_template(2000, Some(worn("New Sword", 7000, 13)));
+        let store = player(&[(4, 1000), (10, 1600), (15, 1500), (17, 1700)]);
+        let mut room = DressUpRoom::default();
+        assert_eq!(worn_entries(&store, None, &room, &items, true), None);
+        room.apply(DressUpIntent::Dress, &items, &cmds);
+        room.apply(DressUpIntent::TryOn(2000), &items, &cmds);
+        let slots = worn_entries(&store, None, &room, &items, true).expect("a shown pane");
+        assert_eq!(slots[4], 1000, "the chest at slot 5");
+        assert_eq!(
+            (slots[15], slots[16]),
+            (1500, 2000),
+            "the new sword beside the old"
+        );
+        assert_eq!(slots[10], 0, "a ring shows nothing");
+        assert_eq!(slots[17], 0, "the ranged slot is no lane");
+        let slots = worn_entries(&store, None, &room, &items, false).unwrap();
+        assert_eq!(
+            (slots[15], slots[16]),
+            (2000, 0),
+            "without dual wield the new sword takes the main hand"
+        );
     }
 
     /// Two one-handers tried on bare-handed under dual wield: the first takes the empty main lane,

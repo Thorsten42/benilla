@@ -130,8 +130,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let max = binding_abi::method_number(lua, &this, max, line)? as f32;
             // A reversed pair is kept, not swapped (`0x789580`). A held value re-clamps and fires
             // on a move; a fresh slider with no value yet fires nothing (bit 2).
-            let changed = with_slider(lua, &this, |s| s.set_min_max(min, max))?;
-            fire_value_changed(lua, &this, changed)
+            set_range(lua, &this, min, max)
         })?,
     )?;
     m.set(
@@ -164,8 +163,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (this, step): (Table, Value)| {
             with_slider(lua, &this, |_| ())?;
             let step = binding_abi::method_number(lua, &this, step, "SetValueStep(value)")? as f32;
-            let changed = with_slider(lua, &this, |s| s.set_value_step(step))?;
-            fire_value_changed(lua, &this, changed)
+            match with_slider(lua, &this, |s| s.store_step(step))? {
+                Some((min, max)) => set_range(lua, &this, min, max),
+                None => Ok(()),
+            }
         })?,
     )?;
     m.set(
@@ -239,15 +240,46 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `CSimpleSlider::SetMinMaxValues` (`0x7898f0`), and `OnValueChanged` where the held value moves.
+fn set_range(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::Result<()> {
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::min_max::set_range(lua, this, min, max)? {
+        return Ok(());
+    }
+    let changed = with_slider(lua, this, |s| s.set_min_max(min, max))?;
+    fire_value_changed(lua, this, changed)
+}
+
+/// A ClassicAPI client's `SetValue(value, treatAsMouseEvent)` (`slider/Value.cpp`): the value as
+/// the player's own drag gives it.
+#[cfg(feature = "pfui")]
+pub(super) fn set_dragged(lua: &Lua, this: &Table, v: Value) -> mlua::Result<()> {
+    with_slider(lua, this, |_| ())?;
+    let v = binding_abi::method_number(lua, this, v, "SetValue(value)")? as f32;
+    if let Some(value) = with_slider(lua, this, |s| s.store_dragged(v))? {
+        run_changed(lua, frame_handle_of(lua, this)?, value, true);
+    }
+    Ok(())
+}
+
 /// Fire `OnValueChanged` (slot `+0x330`) when `changed` carries a new value, outside any model
 /// borrow; errors are recorded in [`Model::errors`].
 fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Result<()> {
     let Some(value) = changed else { return Ok(()) };
-    let id = {
-        let h = frame_handle_of(lua, this)?;
-        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-        model.frame_id(h)
-    };
+    run_changed(lua, frame_handle_of(lua, this)?, value, false);
+    Ok(())
+}
+
+/// Run `OnValueChanged` on the slider `h` with its new value, the player's own input or not.
+pub(super) fn run_changed(lua: &Lua, h: FrameHandle, value: f32, user_input: bool) {
+    let id = lua
+        .app_data_mut::<Model>()
+        .expect("model app_data")
+        .frame_id(h);
+    #[cfg(feature = "pfui")]
+    let _input = super::pfui_host::slider_pages::changing(lua, id, user_input);
+    #[cfg(not(feature = "pfui"))]
+    let _ = user_input;
     if let Err(e) = event::fire_widget_handler(
         lua,
         id,
@@ -258,7 +290,6 @@ fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Re
             .expect("model app_data")
             .record_lua_error(&e);
     }
-    Ok(())
 }
 
 // ── Thumb geometry and drag ──────────────────────────────────────────────────────────────────
@@ -312,6 +343,9 @@ pub(super) fn begin_drag(
     let h = hit?;
     let r = model.frame_rect(h)?;
     let (vertical, fraction, thumb) = match model.arena.frame(h).map(|f| &f.kind_state) {
+        // A ClassicAPI client's disabled slider takes the press as a plain frame does.
+        #[cfg(feature = "pfui")]
+        Some(KindState::Slider(s)) if s.disabled => return None,
         Some(KindState::Slider(s)) => (s.vertical, s.fraction(), s.thumb),
         _ => return None,
     };
@@ -328,6 +362,26 @@ pub(super) fn begin_drag(
     let drawn = thumb.map_or(size, |t| super::region::screen_span(model, t));
     let trect = thumb_rect(r, drawn, vertical, fraction);
     let on_thumb = point_in_rect(trect, x, y);
+    // A ClassicAPI client's paging (`slider/Value.cpp`'s `Page`, 3.80.2's press): off the thumb,
+    // with steps per page 1 or more, the value moves that many steps toward the cursor, rounded
+    // to the step as a script's value is, and no drag starts.
+    #[cfg(feature = "pfui")]
+    if !on_thumb {
+        if let Some(KindState::Slider(s)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+            let pages = s.steps_per_page;
+            if pages >= 1 {
+                let toward_min = if vertical {
+                    trect.top <= y
+                } else {
+                    x <= trect.right
+                };
+                let direction = if toward_min { -1.0 } else { 1.0 };
+                let target = direction * f32::from(pages) * s.step + s.value;
+                let changed = s.store_value(target);
+                return changed.map(|v| (model.frame_id(h), v));
+            }
+        }
+    }
     // Distances from the track's leading edge, where the thumb sits at `min`: `top - y` on a
     // vertical track in this y-up arena, `x - left` on a horizontal one.
     let (cursor, thumb_lead, drawn_len, own_len) = if vertical {
@@ -384,7 +438,7 @@ pub(super) fn drag_move(model: &mut Model, x: f32, y: f32) -> Option<(u32, f32)>
     let fraction = slider_fraction(cursor, grab_offset, track_extent, thumb_len)?;
     let value = min + fraction * (max - min);
     let changed = match model.arena.frame_mut(slider).map(|f| &mut f.kind_state) {
-        Some(KindState::Slider(s)) => s.store_value(value),
+        Some(KindState::Slider(s)) => s.store_dragged(value),
         _ => None,
     };
     changed.map(|v| (model.frame_id(slider), v))
