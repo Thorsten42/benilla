@@ -44,6 +44,8 @@ struct WowLight {
 struct WdlVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
+    // tortoise: how thick the mist's banks are before this corner (`air::banked`).
+    @location(1) bank: vec2<f32>,
 }
 
 struct WdlFsOut {
@@ -58,6 +60,7 @@ fn vertex(in: Vertex) -> WdlVsOut {
     out.world_position =
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -80,7 +83,7 @@ fn fragment(in: WdlVsOut) -> WdlFsOut {
         // tortoise: the mist lies before the far mountains too.
         if (w.mist.state.x > 0.5) {
             let eye = view.world_position.xyz;
-            rgb = air::before(w.mist, rgb, eye, in.world_position.xyz);
+            rgb = air::before(w.mist, rgb, eye, in.world_position.xyz, in.bank);
         }
     }
 

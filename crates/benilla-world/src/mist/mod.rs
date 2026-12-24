@@ -5,8 +5,12 @@
 //! goes to every world shader with the shared light ([`crate::lighting`]) and to the open sky as a
 //! draw of its own ([`sky`]). At 0, the default, none of this runs.
 //!
-//! Deviation (tortoise): the reference fogs by the distance before the eye alone, because its
-//! fixed-function pipeline has no other fog.
+//! The mist does not stand still: banks drift through it with the wind
+//! ([`benilla_farview::drift`]), carried on here by the frame's own time, unless the `fogDrift`
+//! CVar stills them.
+//!
+//! Deviation (tortoise): the reference fogs by the distance before the eye alone, the same at
+//! every place and moment, because its fixed-function pipeline has no other fog.
 
 mod sky;
 
@@ -17,11 +21,12 @@ use bevy::prelude::*;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{AdtTile, AssetSet, LockRecover, WorldAssets};
 use benilla_farview::air::{self, Air, Table, Zone};
+use benilla_farview::drift::Banks;
 use benilla_farview::ring;
 
 use crate::far_view::Horizon;
 use crate::ffx_glow::FfxSwitches;
-use crate::lighting::{GameClock, LightingConsumeSet, WowLighting};
+use crate::lighting::{ClockSource, GameClock, LightingConsumeSet, WowLighting};
 use crate::schedule::WorldStage;
 use crate::terrain_stream::{area_id_under, ground_around, TerrainStreamer, ViewFocus};
 use crate::view::{ViewDistance, Viewer, WorldCamera, CAM_FAR};
@@ -71,11 +76,15 @@ struct Lie {
     /// The most of the setting the glow and the far layer take: past it the near mist alone
     /// thickens, or the whole land would drown in the far layer's colour at 200 %.
     haze: f32,
+    /// The second the banks stand at for the whole session, for a picture that comes out alike
+    /// twice; `None` lets them drift.
+    pinned: Option<f32>,
 }
 
 impl Lie {
     /// `$WOW_MIST_SINK` (0 to 1), `$WOW_MIST_DROP` (yards, 0 for none) and `$WOW_MIST_HAZE` (a
-    /// multiple) set them for the session.
+    /// multiple) set them for the session, and `$WOW_MIST_TIME` (seconds) the moment the banks
+    /// stand at.
     fn get() -> Self {
         static LIE: std::sync::OnceLock<Lie> = std::sync::OnceLock::new();
         let dial = |name: &str, usual: f32| {
@@ -89,6 +98,7 @@ impl Lie {
             sink: dial("WOW_MIST_SINK", 1.0).min(1.0),
             drop: dial("WOW_MIST_DROP", 300.0),
             haze: dial("WOW_MIST_HAZE", 1.0),
+            pinned: Some(dial("WOW_MIST_TIME", -1.0)).filter(|secs| *secs >= 0.0),
         })
     }
 }
@@ -290,9 +300,26 @@ fn resolve_mist(
     (areas, table): (Res<AreaAir>, Res<MistTable>),
     time: Res<Time>,
     mut ground: Local<Ground>,
+    mut banks: Local<Option<Banks>>,
     mut dumped: Local<u32>,
     mut mist: ResMut<Mist>,
 ) {
+    // The banks travel on whether there is mist to see them in or not, faster in a storm.
+    let lie = Lie::get();
+    // A session's banks start where the game's clock stands once it is known, so two logins at
+    // one place do not meet the same ones.
+    let banks = match lie.pinned {
+        Some(secs) => Banks::at(f64::from(secs), 0.0),
+        None => {
+            if banks.is_none() && clock.source != ClockSource::Fallback {
+                *banks = Some(Banks::at(f64::from(clock.minute) * 60.0, 0.0));
+            }
+            banks.as_mut().map_or_else(Banks::default, |banks| {
+                banks.advance(f64::from(time.delta_secs()), light.storm_bcc);
+                *banks
+            })
+        }
+    };
     if view.mist <= 0.0 || viewer.ghost || eye_liquid.submersion().any() {
         if mist.0.is_some() {
             mist.0 = None;
@@ -340,7 +367,6 @@ fn resolve_mist(
     for layer in &mut layers.of {
         layer.strength *= light.cloud_glow_track;
     }
-    let lie = Lie::get();
     let air = Air {
         layers,
         floor,
@@ -348,6 +374,8 @@ fn resolve_mist(
         haze: view.mist.min(lie.haze),
         sink: lie.sink,
         drop: lie.drop,
+        banks,
+        drift: view.drift,
         toward: light.cloud_glow_dir.to_array(),
         sky: horizon.distance().unwrap_or(CAM_FAR),
         // A far view ends as it does under the outdoor fog; without one the world ends at the wall.

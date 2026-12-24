@@ -149,6 +149,8 @@ struct WowVsOut {
 #endif
     // Stage 1's coordinate, generated or the vertex's UV set 1; (0, 0) without a stage 1.
     @location(11) stage1_uv: vec2<f32>,
+    // tortoise: how thick the mist's banks are before this corner (`air::banked`).
+    @location(12) bank: vec2<f32>,
 }
 
 // The generated environment coordinate of `Model2.bls` (its programs for a stage whose coordinate
@@ -651,6 +653,8 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     let probe_slot = ((raw_tag & 0x3fffffffu) >> 6u) & 0x1fffu;
 #endif
     out.primary = vertex_light(out.world_normal, point_lit, vcol, probe_slot, raw_tag);
+    // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
+    out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -901,6 +905,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
                 view.world_position.xyz,
                 in.world_position.xyz,
                 eye_z,
+                in.bank,
             );
             // Its colour comes weighted, the other policies' has to be.
             rgb = rgb * haze.w + select(fog_rgb * (1.0 - haze.w), haze.rgb, fog_policy == 0u);

@@ -88,6 +88,9 @@ pub struct ViewDistance {
     /// tortoise: the `mistDensity` CVar, how thick the mist lies (`crate::mist`), a multiplier in
     /// [`MIST_RANGE`]; 0, the reference, keeps its fog by distance.
     pub mist: f32,
+    /// tortoise: the `fogDrift` CVar, how much the mist's banks count (`benilla_farview::drift`),
+    /// 0 to 1; 0 lays the mist evenly and still. Without mist it changes nothing.
+    pub drift: f32,
 }
 
 /// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
@@ -317,6 +320,15 @@ impl ViewDistance {
         self.mist = v.clamp(*MIST_RANGE.start(), *MIST_RANGE.end());
     }
 
+    /// tortoise: set the banks' share from a `fogDrift` write, clamped to 0 to 1.
+    pub fn set_drift(&mut self, v: f32) {
+        self.drift = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -360,7 +372,15 @@ impl Default for ViewDistance {
             cliff_detail: std::env::var("WOW_CLIFF_DETAIL").is_ok_and(|v| v == "1"),
             horizon: 0.0,
             mist: 0.0,
+            drift: 1.0,
         };
+        // `$WOW_MIST_DRIFT` (0 to 1) sets the banks' share for the session.
+        if let Some(v) = std::env::var("WOW_MIST_DRIFT")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_drift(v);
+        }
         // `$WOW_HORIZON_DISTANCE` (yd) opens the far view for the session.
         if let Some(v) = std::env::var("WOW_HORIZON_DISTANCE")
             .ok()
@@ -611,6 +631,7 @@ mod tests {
             cliff_detail: false,
             horizon: 0.0,
             mist: 0.0,
+            drift: 1.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
