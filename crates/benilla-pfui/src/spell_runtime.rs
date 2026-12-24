@@ -1,132 +1,68 @@
-//! Gameplay queries read snapshots built with the engine's stock spell calculations.
+//! `C_Spell`'s four gameplay getters. What a spell is comes off its `Spell.dbc` record; what the
+//! player's state makes of it is asked at the call: the cost, the cooldown list, the usable walk
+//! and the range measure. With no host lent a getter has the record alone.
 //!
-//! Follows ClassicAPI's `spell/InRange.cpp`, `spell/Usable.cpp`, `spell/Cooldown.cpp`.
+//! Follows ClassicAPI's `spell/InRange.cpp`, `spell/Usable.cpp`, `spell/Cooldown.cpp`,
+//! `spell/PowerCost.cpp`.
 
-use benilla_ui::script::pfui_host::spell_effective::SpellInRangeQuery;
+use super::Spell;
+use benilla_ui::script::live::ask;
+use benilla_ui::script::pfui_host::spell_effective::{spell_effective, SpellInRangeQuery};
 use benilla_ui::script::pfui_host::{self, units};
 use benilla_ui::script::{CooldownQuery, GlobalCooldownQuery};
 use mlua::{Lua, Table, Value};
-use std::collections::HashMap;
-
-#[derive(Clone, Copy)]
-pub struct Cost {
-    pub kind: i32,
-    /// The engine's cost on the stored scale (rage in tenths).
-    pub amount: u32,
-    pub percent: u32,
-}
-
-pub type Cooldown = (i64, u32, bool);
-pub type RangeQuery = Box<dyn Fn(u32, u64) -> Option<bool>>;
-
-#[derive(Default)]
-struct Runtime {
-    costs: HashMap<u32, Cost>,
-    cooldowns: HashMap<u32, Cooldown>,
-    /// How often [`set_cooldowns`] replaced the table: it holds a row per catalog spell, so the
-    /// host's feed must not rebuild it every frame.
-    cooldown_feeds: u64,
-    usable: HashMap<u32, (bool, bool)>,
-    range: Option<RangeQuery>,
-}
-
-/// Whether this VM carries the spell getters: without them nothing reads the snapshots, and the
-/// host's feed skips building them.
-pub fn installed(lua: &Lua) -> bool {
-    lua.app_data_ref::<Runtime>().is_some()
-}
-
-pub fn set_costs(lua: &Lua, costs: HashMap<u32, Cost>) {
-    if let Some(mut state) = lua.app_data_mut::<Runtime>() {
-        state.costs = costs;
-    }
-}
-/// The rows `GetSpellCooldown` answers from where no host is lent to ask, and its list of the
-/// spells it knows: with a host it reads the list as of the call, so the rows need not follow it
-/// frame by frame.
-pub fn set_cooldowns(lua: &Lua, cooldowns: HashMap<u32, Cooldown>) {
-    if let Some(mut state) = lua.app_data_mut::<Runtime>() {
-        state.cooldowns = cooldowns;
-        state.cooldown_feeds += 1;
-    }
-}
-/// [`Runtime::cooldown_feeds`], for the host's tests.
-pub fn cooldown_feeds(lua: &Lua) -> u64 {
-    lua.app_data_ref::<Runtime>()
-        .map_or(0, |state| state.cooldown_feeds)
-}
-pub fn set_usable(lua: &Lua, usable: HashMap<u32, (bool, bool)>) {
-    if let Some(mut state) = lua.app_data_mut::<Runtime>() {
-        state.usable = usable;
-    }
-}
-pub fn set_range_query(lua: &Lua, range: Option<RangeQuery>) {
-    if let Some(mut state) = lua.app_data_mut::<Runtime>() {
-        state.range = range;
-    }
-}
+use std::{collections::BTreeMap, rc::Rc};
 
 /// `Spell::Usable::Compute`: `(usable, noMana)` for spell `id`. A pet-book slot (`pet`) takes the
 /// pet's path (`ComputePet`); a spell the player's book lacks and the pet's holds does too; any
-/// other the player's verdict. Both are asked at the call, the feed's row where no host is lent.
+/// other the player's verdict.
 pub(crate) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
-    if pet || benilla_ui::script::pfui_host::pet_book_spell(lua, id) {
-        return benilla_ui::script::live::ask(
-            lua,
-            &benilla_ui::script::pfui_host::PetSpellUsableQuery(id),
-        )
-        .unwrap_or((false, false));
-    }
-    benilla_ui::script::live::ask(lua, &pfui_host::SpellUsableQuery(id)).unwrap_or_else(|| {
-        lua.app_data_ref::<Runtime>()
-            .expect("spell runtime")
-            .usable
-            .get(&id)
-            .copied()
-            .unwrap_or((false, false))
-    })
+    let answer = if pet || pfui_host::pet_book_spell(lua, id) {
+        ask(lua, &pfui_host::PetSpellUsableQuery(id))
+    } else {
+        ask(lua, &pfui_host::SpellUsableQuery(id))
+    };
+    answer.unwrap_or((false, false))
 }
 
-pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.set_app_data(Runtime::default());
+pub(super) fn install(lua: &Lua, records: Rc<BTreeMap<u32, Spell>>) -> mlua::Result<()> {
     let api: Table = lua.globals().get("C_Spell")?;
+    let r = records.clone();
     api.set(
         "GetSpellPowerCost",
-        lua.create_function(|lua, input: Value| {
+        lua.create_function(move |lua, input: Value| {
             let Some(id) = units::spell_identifier(lua, input)? else {
                 return Ok(None);
             };
-            let row = lua
-                .app_data_ref::<Runtime>()
-                .expect("spell runtime")
-                .costs
-                .get(&id)
-                .copied();
-            let Some(mut cost) = row else {
+            let Some(spell) = r.get(&id) else {
                 return Ok(None);
             };
-            // The player's cost as of the call; the fed row's where no host is lent.
-            if let Some(now) = pfui_host::spell_effective::spell_effective(lua, id) {
-                cost.amount = u32::try_from(now.cost).unwrap_or(0);
+            // The player's cost as of the call, stored (rage in tenths); -1 with no player.
+            let stored =
+                spell_effective(lua, id).map_or(i64::from(spell.cost), |now| now.cost.into());
+            if stored == -1 {
+                return Ok(None);
             }
-            // The engine's cost is stored (rage in tenths); the getter shows it on the display
-            // scale, `0x6e7130`'s table.
-            let divisor = match cost.kind {
+            // Deviation: a cost the cost SpellMod drives below 0 reads 0 (no cost), because the
+            // DLL casts it to unsigned and shows billions.
+            let stored = u32::try_from(stored).unwrap_or(0);
+            // The getter shows it on the display scale, `0x6e7130`'s table.
+            let divisor = match spell.power_type {
                 1 => 10,
                 4 => 1000,
                 _ => 1,
             };
-            let amount = cost.amount / divisor;
-            if amount == 0 && cost.percent == 0 {
+            let amount = stored / divisor;
+            if amount == 0 && spell.record.cost_percent == 0 {
                 return Ok(None);
             }
             let entry = lua.create_table()?;
-            let kind = units::power_type_of_slot(cost.kind);
+            let kind = units::power_type_of_slot(spell.power_type);
             entry.set("type", kind)?;
             entry.set("name", units::power_type_token(kind))?;
             entry.set("cost", amount)?;
             entry.set("minCost", amount)?;
-            entry.set("costPercent", cost.percent)?;
+            entry.set("costPercent", spell.record.cost_percent)?;
             entry.set("costPerSec", 0)?;
             entry.set("requiredAuraID", 0)?;
             entry.set("hasRequiredAura", false)?;
@@ -137,34 +73,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     api.set(
         "GetSpellCooldown",
-        lua.create_function(|lua, input: Value| {
+        lua.create_function(move |lua, input: Value| {
             let Some(id) = units::spell_identifier(lua, input)? else {
                 return Ok(None);
             };
             // `FindSpellbookSlot`: a spell in the pet's book alone reads the pet's list.
-            let pet = benilla_ui::script::pfui_host::pet_book_spell(lua, id);
-            let (start, duration, enabled) = if pet {
-                // `0x6e2ea0` on the pet's list; a cold spell's empty answer is no cooldown.
-                match benilla_ui::script::live::ask(lua, &CooldownQuery::PetSpell(id)) {
-                    Some(live) => live.unwrap_or((0, 0, true)),
+            let pet = pfui_host::pet_book_spell(lua, id);
+            // `0x6e2ea0` on the pet's list or the player's; a cold spell's empty answer is no
+            // cooldown.
+            let live = if pet {
+                match ask(lua, &CooldownQuery::PetSpell(id)) {
+                    Some(live) => live,
                     None => return Ok(None),
                 }
             } else {
-                let fed = lua
-                    .app_data_ref::<Runtime>()
-                    .expect("spell runtime")
-                    .cooldowns
-                    .get(&id)
-                    .copied();
-                // No row: a spell the catalog lacks.
-                let Some(fed) = fed else {
+                if !records.contains_key(&id) {
                     return Ok(None);
-                };
-                // The player's list as of this call, as the stock `GetSpellCooldown` reads it
-                // (`CooldownQuery::Spell`); the fed row where no host is lent.
-                benilla_ui::script::live::ask(lua, &CooldownQuery::Spell(id))
-                    .map_or(fed, |live| live.unwrap_or((0, 0, true)))
+                }
+                ask(lua, &CooldownQuery::Spell(id)).flatten()
             };
+            let (start, duration, enabled) = live.unwrap_or((0, 0, true));
             let now = pfui_host::now(lua);
             let (start, duration) =
                 if enabled && now >= (start as f64 + f64::from(duration)) / 1000.0 {
@@ -177,10 +105,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             result.set("duration", duration)?;
             result.set("isEnabled", enabled)?;
             result.set("modRate", 1.0)?;
-            // Where no host is lent, no global leg is known.
-            let global = duration > 0.0
-                && benilla_ui::script::live::ask(lua, &GlobalCooldownQuery(id, pet))
-                    .unwrap_or(false);
+            let global = duration > 0.0 && ask(lua, &GlobalCooldownQuery(id, pet)).unwrap_or(false);
             result.set("isOnGCD", global)?;
             Ok(Some(result))
         })?,
@@ -213,13 +138,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(spell) = u32::try_from(id).ok().filter(|id| *id > 0) else {
                 return Ok(None);
             };
-            let query = SpellInRangeQuery { spell, guid, pet };
-            if let Some(answer) = benilla_ui::script::live::ask(lua, &query) {
-                return Ok(answer);
-            }
-            // With no host lent, the frame's measure from the player, ungated.
-            let state = lua.app_data_ref::<Runtime>().expect("spell runtime");
-            Ok(state.range.as_ref().and_then(|range| range(spell, guid)))
+            Ok(ask(lua, &SpellInRangeQuery { spell, guid, pet }).flatten())
         })?,
     )
 }
