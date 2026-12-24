@@ -3,7 +3,7 @@ use mlua::{ObjectLike, Table};
 use crate::framexml::{self, Element};
 use crate::status;
 
-use super::{children_named, color_of, Loader};
+use super::{children_named, color_of, Levels, Loader};
 
 /// Whether a region reads its own font attributes, the reference's `FONTSTRING+0x12c`: set by the
 /// ctor (`0x770de7`) and cleared only on a Button's `<NormalText>` (`0x778b7b`), whose string then
@@ -68,13 +68,20 @@ impl Loader<'_> {
         self.build_region(raw, wrapper, parent_name, level, true, dbg)
     }
 
-    /// One `<Layer>` region on `wrapper`, created on `level` and loaded: its name (`$parent`
-    /// expanded, published as a global, read from `raw` alone, `0x6f2751`), then its `LoadXML`
-    /// level by level ([`Loader::levels`], a FontString's up to a font,
-    /// [`Loader::fontstring_levels`]; `inherits=` may name a region template, in the frames' one
-    /// registry, `0x6ee500`), then the implicit creation anchor, run after the region's `LoadXML`
-    /// as the reference does (`0x7701c0`, `0x771480`); an anchored region is left alone. `None`
-    /// when the creation raised.
+    /// The levels a region's load reads: [`Loader::levels`], a FontString's up to a font
+    /// ([`Loader::fontstring_levels`]). `inherits=` may name a region template, in the frames' one
+    /// registry (`0x6ee500`).
+    pub(super) fn region_levels<'a>(&mut self, raw: &'a Element, is_texture: bool) -> Levels<'a> {
+        if is_texture {
+            self.levels(raw)
+        } else {
+            self.fontstring_levels(raw)
+        }
+    }
+
+    /// One `<Layer>` region on `wrapper`, created on `level` and loaded ([`Self::load_region`]): its
+    /// name (`$parent` expanded, published as a global) is `raw`'s alone (`0x6f2751`). `None` when
+    /// the creation raised.
     fn build_region(
         &mut self,
         raw: &Element,
@@ -84,11 +91,7 @@ impl Loader<'_> {
         is_texture: bool,
         dbg: &str,
     ) -> Option<Table> {
-        let levels = if is_texture {
-            self.levels(raw)
-        } else {
-            self.fontstring_levels(raw)
-        };
+        let levels = self.region_levels(raw, is_texture);
         let rname: Option<String> = raw
             .name()
             .map(|raw| framexml::resolve_name(raw, parent_name));
@@ -105,18 +108,31 @@ impl Loader<'_> {
                     return None;
                 }
             };
-        for node in &levels {
+        self.load_region(&levels, &region_wrapper, parent_name, is_texture, dbg);
+        Some(region_wrapper)
+    }
+
+    /// A region's `LoadXML` level by level, then the implicit creation anchor, which the reference
+    /// runs behind it (`0x7701c0`, `0x771480`); an anchored region is left alone.
+    pub(super) fn load_region(
+        &mut self,
+        levels: &Levels,
+        region: &Table,
+        parent_name: &str,
+        is_texture: bool,
+        dbg: &str,
+    ) {
+        for node in levels {
             if is_texture {
-                self.load_texture_level(node, &region_wrapper, parent_name, dbg);
+                self.load_texture_level(node, region, parent_name, dbg);
             } else {
                 let attrs = FontAttrs::Own;
-                self.load_fontstring_level(node, &region_wrapper, parent_name, attrs, true, dbg);
+                self.load_fontstring_level(node, region, parent_name, attrs, true, dbg);
             }
         }
-        if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, &region_wrapper) {
+        if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, region) {
             self.report.fault(format!("{dbg}: implicit anchor: {e}"));
         }
-        Some(region_wrapper)
     }
 
     /// `"<kind> <name>: Missing font height in <tag> element"` at severity 1 into the document's

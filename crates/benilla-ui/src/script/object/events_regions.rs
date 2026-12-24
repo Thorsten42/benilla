@@ -166,10 +166,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             |lua, (this, name, layer, inherits): (Table, Value, Value, Value)| {
                 let name = optional_string(lua, &name);
                 let layer = optional_string(lua, &layer);
+                let inherits = Inherits::read(lua, &this, &inherits, RegionKind::Texture)?;
                 let wrapper = create_region(lua, &this, RegionKind::Texture, name, layer)?;
-                if let Some(from) = strict_string_arg(&inherits).filter(|s| !s.is_empty()) {
-                    apply_region_inherits(lua, &this, &wrapper, &from, "CreateTexture")?;
-                }
+                inherits.apply(lua, &wrapper, RegionKind::Texture)?;
                 Ok(wrapper)
             },
         )?,
@@ -241,10 +240,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             |lua, (this, name, layer, inherits): (Table, Value, Value, Value)| {
                 let name = optional_string(lua, &name);
                 let layer = optional_string(lua, &layer);
+                let inherits = Inherits::read(lua, &this, &inherits, RegionKind::FontString)?;
                 let wrapper = create_region(lua, &this, RegionKind::FontString, name, layer)?;
-                if let Some(from) = strict_string_arg(&inherits).filter(|s| !s.is_empty()) {
-                    apply_region_inherits(lua, &this, &wrapper, &from, "CreateFontString")?;
-                }
+                inherits.apply(lua, &wrapper, RegionKind::FontString)?;
                 Ok(wrapper)
             },
         )?,
@@ -366,51 +364,71 @@ pub(crate) fn broken_handler(lua: &Lua) -> mlua::Result<Function> {
     Ok(f)
 }
 
-/// Apply the `inherits` argument: the font-object registry first (`0x773d39`), then the template
-/// registry (`0x773d47`); a name in neither raises `%s:CreateTexture(): Couldn't find inherited
-/// node "%s"` (`0x879544`, `0x773b4d`) or the `CreateFontString` line (`0x87957c`), naming the
-/// frame `this`. A template that is not a font object only warns: the reference applies the
-/// template, which is not built here.
-fn apply_region_inherits(
-    lua: &Lua,
-    this: &Table,
-    wrapper: &Table,
-    from: &str,
-    verb: &str,
-) -> mlua::Result<()> {
-    use mlua::ObjectLike;
-    // Through `SetFontObject`, the binding the XML `inherits=` path uses.
-    if wrapper.call_method::<()>("SetFontObject", from).is_ok() {
-        return Ok(());
-    }
-    let is_template = lua
-        .app_data_ref::<Model>()
-        .expect("model")
-        .framexml_templates
-        .borrow()
-        .contains(from);
-    if is_template {
-        let mut model = lua.app_data_mut::<Model>().expect("model");
-        model.record_warning(format!(
-            "CreateTexture/CreateFontString: '{from}' is a registered TEMPLATE, not a font object; \
-             the region is created but the template's content is not applied (no corpus caller \
-             does this)"
-        ));
-        return Ok(());
-    }
-    Err(mlua::Error::runtime(format!(
-        "{}:{verb}(): Couldn't find inherited node \"{from}\"",
-        crate::script::binding_abi::name_of(lua, this)
-    )))
+/// What the `inherits` argument of a region constructor names.
+enum Inherits {
+    Nothing,
+    /// A font string's font object.
+    Font(String),
+    /// An element of the template registry.
+    Template(std::rc::Rc<crate::framexml::Element>),
 }
 
-/// The region constructors' strict `lua_type == LUA_TSTRING` gate on `inherits` (`0x773d28`
-/// `CreateFontString`, `0x773b06` `CreateTexture`): unlike [`optional_string`], a number is
-/// ignored, where `CreateFrame` stringifies it first and looks it up as a name.
-fn strict_string_arg(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) => s.to_str().ok().map(|s| s.to_owned()),
-        _ => None,
+impl Inherits {
+    /// Look the argument up, which comes before anything is made. Only a string is read, `lua_type`
+    /// 4 (`0x773b12`, `0x773d25`), so a number is no name here, where `CreateFrame` stringifies it
+    /// first. For a font string a font object of that name comes first (`0x773d39`), then the
+    /// template registry (`0x773b24`, `0x773d47`); a name in neither, the empty one included, raises
+    /// `%s:CreateTexture(): Couldn't find inherited node "%s"` (`0x879544`) or the
+    /// `CreateFontString` line (`0x87957c`), naming the frame `this`.
+    fn read(lua: &Lua, this: &Table, inherits: &Value, kind: RegionKind) -> mlua::Result<Self> {
+        let Value::String(name) = inherits else {
+            return Ok(Inherits::Nothing);
+        };
+        let name = name.to_string_lossy();
+        let strings = kind == RegionKind::FontString;
+        {
+            let model = lua.app_data_ref::<Model>().expect("model");
+            if strings && model.fonts.id(&name).is_some() {
+                return Ok(Inherits::Font(name));
+            }
+            let template = model.framexml_templates.borrow().shared(&name);
+            if let Some(template) = template {
+                return Ok(Inherits::Template(template));
+            }
+        }
+        Err(mlua::Error::runtime(format!(
+            "{}:{}(): Couldn't find inherited node \"{name}\"",
+            crate::script::binding_abi::name_of(lua, this),
+            if strings {
+                "CreateFontString"
+            } else {
+                "CreateTexture"
+            },
+        )))
+    }
+
+    /// Give the region just made what it inherits. A template loads as an XML region's would
+    /// ([`crate::loader::apply_region_template`]), its errors for the error handler.
+    fn apply(&self, lua: &Lua, region: &Table, kind: RegionKind) -> mlua::Result<()> {
+        match self {
+            Inherits::Nothing => {}
+            Inherits::Font(name) => {
+                use mlua::ObjectLike;
+                region.call_method::<()>("SetFontObject", name.as_str())?;
+            }
+            Inherits::Template(template) => {
+                let texture = kind == RegionKind::Texture;
+                let report = crate::loader::apply_region_template(lua, region, template, texture);
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                for error in report.errors {
+                    model.record_error(error);
+                }
+                for warning in report.warnings {
+                    model.record_warning(warning);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
