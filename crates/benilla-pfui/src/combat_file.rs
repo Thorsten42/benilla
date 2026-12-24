@@ -197,7 +197,7 @@ pub(crate) fn guid_part(line: &mut String, guid: u64, cx: &mut Context) {
 
 fn unit_part(line: &mut String, unit: Option<&Unit>, cx: &mut Context) {
     let Some(u) = unit else {
-        line.push_str(",0000000000000000,nil,0x80000000,0x0");
+        line.push_str(",0000000000000000,nil,0x80000000,0x80000000");
         return;
     };
     guid_part(line, u.guid, cx);
@@ -1189,6 +1189,7 @@ mod tests {
             name: Some(name.into()),
             flags,
             raid_flags: 0,
+            controller: None,
         })
     }
 
@@ -1255,7 +1256,7 @@ mod tests {
         };
         assert_eq!(
             line(&died),
-            "UNIT_DIED,0000000000000000,nil,0x80000000,0x0,\
+            "UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,\
              Creature-0-0-1-0-2233-000000002A,\"Pygmy Tide Crawler\",0xa48,0x0,0"
         );
         let energize = Event {

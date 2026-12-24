@@ -5,8 +5,9 @@
 //! units' auras coming, going, stacking and being refreshed; and, from the units' health, deaths.
 //! Each end is named with the `COMBATLOG_OBJECT_*` flags a ClassicAPI client gives it.
 //!
-//! Follows ClassicAPI's `combatlog/Packets.cpp`, `Casts.cpp`, `Miss.cpp`, `Auras.cpp` and
-//! `Entry.cpp`, and for the auras' casters and times `aura/Source.cpp` ([`sources`]),
+//! Follows ClassicAPI's `combatlog/Packets.cpp`, `Casts.cpp`, `Execute.cpp`, `Miss.cpp`,
+//! `Auras.cpp`, `Deaths.cpp` and `Entry.cpp`, and for the auras' casters and times
+//! `aura/Source.cpp` ([`sources`]),
 //! `aura/ComboDuration.cpp`, `aura/Data.cpp`'s duration packet and `ResolveTiming` ([`publish`]),
 //! `aura/AreaCaster.cpp` and `turtle/Carnage.cpp`. The aura getters read the instance table
 //! ([`benilla_ui::script::pfui_host::auras::set_sources`]).
@@ -97,6 +98,7 @@ fn struck(event: &SessionEvent) -> Option<u64> {
         // A shield's damage goes back to the striker.
         SessionEvent::DamageShield(s) => Some(s.attacker),
         SessionEvent::EnvironmentalDamageLog(s) => Some(s.victim),
+        SessionEvent::SpellInstaKillLog(k) => Some(k.victim),
         _ => None,
     }
 }
@@ -527,13 +529,17 @@ struct Describe<'w, 's> {
     /// The player's known spells, the DLL's `Spell::Known`.
     actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    gameobjects: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
+    items: Option<Res<'w, crate::items::Items>>,
     poses: Query<'w, 's, &'static GlobalTransform>,
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
 }
 
-/// `HIGHGUID_UNIT`, `HIGHGUID_GAMEOBJECT` and `HIGHGUID_PET`, the guids' top halves.
+/// `HIGHGUID_UNIT`, `HIGHGUID_GAMEOBJECT`, `HIGHGUID_DYNAMICOBJECT` and `HIGHGUID_PET`, the
+/// guids' top halves.
 const HIGH_CREATURE: u64 = 0xF130;
 const HIGH_GAMEOBJECT: u64 = 0xF110;
+const HIGH_DYNAMICOBJECT: u64 = 0xF100;
 const HIGH_PET: u64 = 0xF140;
 
 impl Describe<'_, '_> {
@@ -541,20 +547,46 @@ impl Describe<'_, '_> {
         self.me.0.unwrap_or(0)
     }
 
+    /// `IsPlayerGuid` (`combatlog/Entry.cpp`): the empty guid is no player's.
     fn is_player(guid: u64) -> bool {
-        guid >> 48 == 0
+        guid != 0 && guid >> 48 == 0
     }
 
+    /// The fields of a unit the client holds.
+    fn held_unit(&self, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
+        use benilla_protocol::messages::ObjectType;
+        self.objects.object(guid).filter(|fields| {
+            matches!(
+                fields.object_type(),
+                Some(ObjectType::Unit | ObjectType::Player)
+            )
+        })
+    }
+
+    /// `OwnerGuid` (`unit/Identity.cpp`): a held unit's charmer, else its creator.
     fn owner(&self, guid: u64) -> Option<u64> {
-        let fields = self.objects.object(guid)?;
-        [
-            fields.unit_charmed_by(),
-            fields.unit_summoned_by(),
-            fields.unit_created_by(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|g| *g != 0)
+        let fields = self.held_unit(guid)?;
+        [fields.unit_charmed_by(), fields.unit_created_by()]
+            .into_iter()
+            .flatten()
+            .find(|owner| *owner != 0)
+    }
+
+    /// `Controller` (`combatlog/Entry.cpp`): the guid an end answers to, whose side it is on: a
+    /// held unit's owner, a held game object's creator (0 for one nobody made), itself for any
+    /// other. A minion's minion, a totem's totem, answers to its master's owner.
+    fn controller(&self, guid: u64) -> u64 {
+        use benilla_protocol::messages::ObjectType;
+        let owner = match self.objects.object(guid) {
+            Some(fields) if fields.object_type() == Some(ObjectType::GameObject) => {
+                fields.gameobject_created_by().unwrap_or(0)
+            }
+            _ => self.owner(guid).unwrap_or(guid),
+        };
+        if owner == guid || Self::is_player(owner) {
+            return owner;
+        }
+        self.owner(owner).unwrap_or(owner)
     }
 
     fn in_party(&self, guid: u64) -> bool {
@@ -565,48 +597,48 @@ impl Describe<'_, '_> {
         self.group.raid_rows().any(|g| g == guid)
     }
 
-    fn flags(&self, guid: u64, focus: Option<u64>) -> u32 {
-        let me = self.me();
-        let owner = self.owner(guid);
+    /// `ObjectFlags` (`combatlog/Entry.cpp`): what the object is, whether a player controls it,
+    /// its controller's group, and how it feels about the player. `controller` is
+    /// [`Self::controller`]'s answer for it.
+    fn flags(&self, guid: u64, controller: u64, focus: Option<u64>) -> u32 {
+        let player = Self::is_player(guid);
         let high = guid >> 48;
-        let player_owned = owner.is_some_and(Self::is_player);
-        let kind = if Self::is_player(guid) {
-            log::TYPE_PLAYER
-        } else if high == HIGH_GAMEOBJECT {
+        let kind = if !player && !matches!(high, HIGH_CREATURE | HIGH_PET) {
             log::TYPE_OBJECT
-        } else if high == HIGH_PET
-            || (player_owned
-                && self
-                    .objects
-                    .object(guid)
-                    .and_then(|f| f.unit_summoned_by())
-                    .is_some_and(|g| g != 0))
-        {
+        } else if controller != guid {
+            // One with a charmer or a summoner is a pet, a charmed player too; another a guardian.
+            let mastered = self.held_unit(guid).is_some_and(|fields| {
+                [fields.unit_charmed_by(), fields.unit_summoned_by()]
+                    .into_iter()
+                    .flatten()
+                    .any(|master| master != 0)
+            });
+            if mastered {
+                log::TYPE_PET
+            } else {
+                log::TYPE_GUARDIAN
+            }
+        } else if player {
+            log::TYPE_PLAYER
+        } else if high == HIGH_PET {
             log::TYPE_PET
-        } else if owner.is_some() {
-            log::TYPE_GUARDIAN
         } else {
             log::TYPE_NPC
         };
-        let control = if Self::is_player(guid) || player_owned {
+        let control = if Self::is_player(controller) {
             log::CONTROL_PLAYER
         } else {
             log::CONTROL_NPC
         };
-        let anchor = if player_owned {
-            owner.unwrap_or(guid)
-        } else {
-            guid
-        };
-        // `combatlog/Entry.cpp`: the player's own are friendly; a hostile unit is an outsider
-        // whatever its group, and a group member that is not hostile is friendly.
-        let felt = reaction_flag(self.reaction(guid));
+        // The player's own are friendly; a hostile unit is an outsider whatever its group, and a
+        // group's that is not hostile is friendly.
+        let felt = reaction_flag(self.held_unit(guid).and_then(|_| self.reaction(guid)));
         let grouped = felt != log::REACTION_HOSTILE;
-        let affiliation = if anchor == me {
+        let affiliation = if controller == self.me() {
             log::AFFILIATION_MINE
-        } else if grouped && self.in_party(anchor) {
+        } else if grouped && self.in_party(controller) {
             log::AFFILIATION_PARTY
-        } else if grouped && self.in_raid(anchor) {
+        } else if grouped && self.in_raid(controller) {
             log::AFFILIATION_RAID
         } else {
             log::AFFILIATION_OUTSIDER
@@ -635,25 +667,49 @@ impl Describe<'_, '_> {
         Some(self.relations.get().reaction(&unit, &me))
     }
 
+    /// `ObjectName` (`combatlog/Entry.cpp`), the steps of the client's own log (`0x6264e0`); `None`
+    /// for an object nothing names.
+    fn name(&self, guid: u64) -> Option<String> {
+        use crate::ui_chat::combat::{object_name, unit_name, NameSources};
+        let held = self.objects.store(guid);
+        let ask = crate::query_cache::Ask::Read;
+        let (Some(gameobjects), Some(items)) = (&self.gameobjects, &self.items) else {
+            return unit_name(guid, held, &self.names, ask);
+        };
+        let sources = NameSources {
+            names: &self.names,
+            gameobjects,
+            items,
+        };
+        object_name(guid, held, &sources, ask)
+    }
+
+    /// `SetItem`'s name: the item cache's record, which a miss does not ask for.
+    fn item_name(&self, entry: i32) -> V {
+        u32::try_from(entry)
+            .ok()
+            .zip(self.items.as_ref())
+            .and_then(|(entry, items)| items.template(entry, 0, crate::query_cache::Ask::Read))
+            .filter(|item| !item.name.is_empty())
+            .map_or(V::Nil, |item| V::Str(item.name.clone()))
+    }
+
     fn unit(&self, guid: u64, focus: Option<u64>) -> Option<Unit> {
         (guid != 0).then(|| {
-            let store = self.objects.store(guid);
-            let name = crate::ui_chat::combat::unit_name(
-                guid,
-                store,
-                &self.names,
-                crate::query_cache::Ask::Read,
-            );
+            let controller = self.controller(guid);
+            // `RaidFlags`: a mark shows in the log only in a group.
             let mark = self.group.raid_target_index(guid);
             Unit {
                 guid,
-                name,
-                flags: self.flags(guid, focus),
-                raid_flags: if (1..=8).contains(&mark) {
+                name: self.name(guid),
+                flags: self.flags(guid, controller, focus),
+                raid_flags: if self.group.in_group && (1..=8).contains(&mark) {
                     1 << (mark - 1)
                 } else {
                     0
                 },
+                controller: (controller != 0 && controller != guid)
+                    .then(|| (controller, self.name(controller))),
             }
         })
     }
@@ -1126,15 +1182,13 @@ fn spell_miss(absorbed: i64, blocked: i64, resisted: i64) -> Option<(&'static st
     }
 }
 
-/// The miss suffix (`Miss` in `combatlog/File.cpp`): the miss type and the off-hand flag, then
-/// the amount after a resist or a block and the amount and base amount after an absorb, 0 where
-/// the writer has none (`SetMissInfo`); nothing more after any other miss.
+/// The miss suffix (`SetMissInfo`, as `Push` hands it out): the miss type and the off-hand flag,
+/// then the amount of a resist, a block or an absorb, 0 where the message has none; nothing more
+/// after any other miss.
 fn miss_suffix(kind: &'static str, off_hand: bool, amount: i64) -> Vec<V> {
     let mut values = vec![V::Str(kind.into()), flag(off_hand)];
-    match kind {
-        "RESIST" | "BLOCK" => values.push(V::Int(amount)),
-        "ABSORB" => values.extend([V::Int(amount), V::Int(amount)]),
-        _ => {}
+    if matches!(kind, "RESIST" | "BLOCK" | "ABSORB") {
+        values.push(V::Int(amount));
     }
     values
 }
@@ -1249,8 +1303,9 @@ fn swing(a: &benilla_protocol::messages::AttackerState, victim_in_view: bool) ->
     })
 }
 
+/// `kMissNames` (`combatlog/Entry.cpp`); a code past the table reads as its first.
 const MISS_TYPES: [&str; 12] = [
-    "", "MISS", "RESIST", "DODGE", "PARRY", "BLOCK", "EVADE", "IMMUNE", "IMMUNE", "DEFLECT",
+    "NONE", "MISS", "RESIST", "DODGE", "PARRY", "BLOCK", "EVADE", "IMMUNE", "IMMUNE", "DEFLECT",
     "ABSORB", "REFLECT",
 ];
 
@@ -1259,6 +1314,8 @@ struct Emit<'a, 'w, 's> {
     d: &'a Describe<'w, 's>,
     focus: Option<u64>,
     predicted: RefCell<Predictions>,
+    /// The units that died this frame and have no line for it yet ([`Self::claim_death`]).
+    held: RefCell<Vec<u64>>,
 }
 
 impl Emit<'_, '_, '_> {
@@ -1302,10 +1359,13 @@ impl Emit<'_, '_, '_> {
     /// (`combatlog/Miss.cpp`): nothing for no miss or a hidden spell; a damage shield's miss when
     /// the caller flags it, else the spell's or the ranged weapon's.
     fn miss_line(&self, source: u64, dest: u64, spell_id: u32, code: u8, shield: bool) {
-        let kind = MISS_TYPES.get(usize::from(code)).copied().unwrap_or("MISS");
-        if kind.is_empty() || self.d.hidden(spell_id) {
+        if code == 0 || self.d.hidden(spell_id) {
             return;
         }
+        let kind = MISS_TYPES
+            .get(usize::from(code))
+            .copied()
+            .unwrap_or(MISS_TYPES[0]);
         let subevent = if shield {
             "DAMAGE_SHIELD_MISSED"
         } else if self.d.ranged(spell_id) {
@@ -1351,6 +1411,38 @@ impl Emit<'_, '_, '_> {
             flag(hit.off_hand),
         ]);
         self.record(subevent, source, dest, spell, values, before);
+        self.claim_death(dest, at);
+    }
+
+    /// `Deaths.cpp`'s `Observe`: the server kills before it sends the message of what killed, so a
+    /// death waits for that line, the first damage or instakill whose packet found the unit at no
+    /// health, and goes right behind it.
+    fn claim_death(&self, unit: u64, at: &Arrival) {
+        if !matches!(at.health, Some((0, _))) {
+            return;
+        }
+        let claimed = {
+            let mut held = self.held.borrow_mut();
+            let at = held.iter().position(|died| *died == unit);
+            at.map(|at| held.remove(at))
+        };
+        if claimed.is_some() {
+            self.death(unit);
+        }
+    }
+
+    /// `UNIT_DIED`, or `UNIT_DESTROYED` for a unit its creating spell summoned, as 1.12 words the
+    /// death.
+    fn death(&self, unit: u64) {
+        let summoned = self.d.objects.object(unit).is_some_and(|fields| {
+            crate::ui_chat::combat::watch::is_summoned(fields, self.d.spells.as_deref())
+        });
+        let subevent = if summoned {
+            "UNIT_DESTROYED"
+        } else {
+            "UNIT_DIED"
+        };
+        self.push(subevent, 0, unit, None, Vec::new());
     }
 
     /// `SpellDamage`: a spell's damage, or with none the absorb, block or resist that ate it; a
@@ -1427,6 +1519,39 @@ impl Emit<'_, '_, '_> {
         self.push(subevent, source, dest, Some(spell), values);
     }
 
+    /// `PowerDrain` (`combatlog/Entry.cpp`) as its two messages call it: a leech when the caster
+    /// gains a whole point of the drain, on the power's display scale, the gain nil for none;
+    /// nothing for no amount or a hidden spell.
+    fn drain(
+        &self,
+        source: u64,
+        dest: u64,
+        spell: u32,
+        power: u32,
+        amount: u32,
+        multiplier: f32,
+        periodic: bool,
+    ) {
+        if amount == 0 || self.d.hidden(spell) {
+            return;
+        }
+        let gain = (amount as f32 * multiplier) as i64;
+        let mut values = self.d.spell(spell).to_vec();
+        values.extend([
+            V::Int(shown(i64::from(amount), power)),
+            power_type(power),
+            nonzero(shown(gain, power)),
+            V::Nil,
+        ]);
+        let subevent = match (periodic, gain != 0) {
+            (true, true) => "SPELL_PERIODIC_LEECH",
+            (true, false) => "SPELL_PERIODIC_DRAIN",
+            (false, true) => "SPELL_LEECH",
+            (false, false) => "SPELL_DRAIN",
+        };
+        self.push(subevent, source, dest, Some(spell), values);
+    }
+
     /// `Energize`: a power gain on its display scale; none for no amount or a hidden spell.
     fn energize(
         &self,
@@ -1485,6 +1610,7 @@ fn feed(
         d: &d,
         focus,
         predicted: RefCell::new(std::mem::take(&mut seen.predicted)),
+        held: RefCell::new(died(&d, seen)),
     };
     let me = d.me();
     // `OnWorldTick`: another map's units are gone with their auras, and no handler said so.
@@ -1639,30 +1765,13 @@ fn feed(
                         PeriodicTick::Energize { power, amount } => {
                             e.energize(p.caster, p.target, p.spell_id, power, amount, true);
                         }
-                        // `Drain`: a leech when the caster gains a whole point of it.
                         PeriodicTick::ManaLeech {
                             power,
                             amount,
                             multiplier,
-                        } => {
-                            if amount == 0 || d.hidden(p.spell_id) {
-                                continue;
-                            }
-                            let extra = (amount as f32 * multiplier) as i64;
-                            let mut values = d.spell(p.spell_id).to_vec();
-                            values.extend([
-                                V::Int(shown(i64::from(amount), power)),
-                                power_type(power),
-                                V::Int(shown(extra, power)),
-                                V::Nil,
-                            ]);
-                            let subevent = if extra != 0 {
-                                "SPELL_PERIODIC_LEECH"
-                            } else {
-                                "SPELL_PERIODIC_DRAIN"
-                            };
-                            e.push(subevent, p.caster, p.target, Some(p.spell_id), values);
-                        }
+                        } => e.drain(
+                            p.caster, p.target, p.spell_id, power, amount, multiplier, true,
+                        ),
                     }
                 }
             }
@@ -1759,7 +1868,7 @@ fn feed(
             SessionEvent::PartyKillLog(k) => {
                 e.push("PARTY_KILL", k.killer, k.victim, None, Vec::new());
             }
-            SessionEvent::SpellInstaKillLog(k) => {
+            SessionEvent::SpellInstaKillLog(k) if !d.hidden(k.spell_id) => {
                 // `InstakillLog`: the packet names no caster; the cast before it does.
                 e.push(
                     "SPELL_INSTAKILL",
@@ -1768,33 +1877,28 @@ fn feed(
                     Some(k.spell_id),
                     d.spell(k.spell_id).to_vec(),
                 );
+                e.claim_death(k.victim, &at);
             }
             // `SendDispel` (`combatlog/Auras.cpp`): 1.12's dispel messages name no dispelling
             // spell; it is the caster's newest cast at the target with a dispel effect (38, or
             // 108 for a mechanic), and none for a dispel that came from an aura.
             SessionEvent::SpellDispelLog(s) => {
-                let prefix = dispel_prefix(&d, &auras.recent, s.caster, s.victim, at.at);
+                let by = dispelled_by(&d, &auras.recent, s.caster, s.victim, at.at);
                 for removed in s.spell_ids.into_iter().filter(|id| !d.hidden(*id)) {
-                    let mut values = prefix.clone();
+                    let mut values = dispel_prefix(&d, by);
                     values.extend(d.spell(removed));
                     // `Harmful`: the slot the dispelled aura held as the message came.
                     let harmful = harmful.contains(&removed);
                     values.push(V::Str(if harmful { "DEBUFF" } else { "BUFF" }.into()));
-                    e.push("SPELL_DISPEL", s.caster, s.victim, Some(removed), values);
+                    e.push("SPELL_DISPEL", s.caster, s.victim, by, values);
                 }
             }
             SessionEvent::DispelFailed(s) => {
-                let prefix = dispel_prefix(&d, &auras.recent, s.caster, s.victim, at.at);
+                let by = dispelled_by(&d, &auras.recent, s.caster, s.victim, at.at);
                 for kept in s.spell_ids.into_iter().filter(|id| !d.hidden(*id)) {
-                    let mut values = prefix.clone();
+                    let mut values = dispel_prefix(&d, by);
                     values.extend(d.spell(kept));
-                    e.push(
-                        "SPELL_DISPEL_FAILED",
-                        s.caster,
-                        s.victim,
-                        Some(kept),
-                        values,
-                    );
+                    e.push("SPELL_DISPEL_FAILED", s.caster, s.victim, by, values);
                 }
             }
             SessionEvent::SpellLogExecute(x) => {
@@ -1883,6 +1987,7 @@ fn feed(
             SessionEvent::Disconnected { .. } | SessionEvent::LoggedOut => {
                 log::clear(lua);
                 seen.alive.clear();
+                e.held.borrow_mut().clear();
                 auras.sources = Sources::default();
                 auras.recent = RecentCasts::default();
                 auras.player_durations.clear();
@@ -1901,7 +2006,10 @@ fn feed(
         e.miss_line(caster, target, miss.spell_id, miss.code, false);
     }
     let now = Instant::now();
-    deaths(&e, &d, seen);
+    // `ReleaseAll`: the deaths no line claimed.
+    for unit in e.held.take() {
+        e.death(unit);
+    }
     // The tick compressions run first, so the sweep and the publish below see a drained end.
     auras.sources.compress(now, d.dark_harvest().as_slice(), &d);
     if auras
@@ -2103,25 +2211,28 @@ fn publish(
     }
 }
 
-/// A dispel entry's spell prefix: the cast that dispelled, when one was seen and is not hidden,
-/// else spell 0 with no name, as a damage shield's.
-fn dispel_prefix(
+/// The cast that dispelled, a dispel entry's own spell: `None` when none was seen or it is hidden.
+fn dispelled_by(
     d: &Describe,
     recent: &RecentCasts,
     caster: u64,
     target: u64,
     now: Instant,
-) -> Vec<V> {
+) -> Option<u32> {
     recent
         .by_effect(caster, target, now, |spell| {
             d.def(spell)
                 .is_some_and(|def| def.effects.contains(&38) || def.effects.contains(&108))
         })
         .filter(|spell| !d.hidden(*spell))
-        .map_or_else(
-            || vec![int(0), V::Nil, int(1)],
-            |spell| d.spell(spell).to_vec(),
-        )
+}
+
+/// A dispel entry's spell prefix, spell 0 with no name and no school when the message names none.
+fn dispel_prefix(d: &Describe, by: Option<u32>) -> Vec<V> {
+    by.map_or_else(
+        || vec![int(0), V::Nil, int(0)],
+        |spell| d.spell(spell).to_vec(),
+    )
 }
 
 /// The test both cast lines share (`combatlog/Casts.cpp`): the cast is not flagged hidden from
@@ -2138,12 +2249,21 @@ fn cast_failed_text(script: &UiScript, reason: Option<u8>) -> String {
         .unwrap_or_default()
 }
 
-/// `SPELL_EFFECT_*` ids whose execute log names the event.
+/// `SPELL_EFFECT_*` ids whose execute log names the event (`combatlog/Execute.cpp`): the
+/// resurrections, and the summons, of a unit or an object by the summoned guid.
 const RESURRECT: [u32; 2] = [18, 113];
-const SUMMON: [u32; 12] = [28, 41, 42, 56, 73, 74, 87, 88, 89, 90, 97, 112];
-const CREATE: [u32; 6] = [50, 76, 104, 105, 106, 107];
+const SUMMON: [u32; 18] = [
+    28, 41, 42, 50, 56, 73, 74, 76, 87, 88, 89, 90, 97, 104, 105, 106, 107, 112,
+];
 
+/// `SpellLogExecute` (`combatlog/Execute.cpp`): one target of one of the cast's effects, nothing
+/// for a hidden spell.
 fn execute(e: &Emit, d: &Describe, caster: u64, spell: u32, effect: u32, entry: ExecuteLog) {
+    /// `ATTR_EX3_TREAT_AS_PERIODIC`: a drain that logs as a periodic one.
+    const TREAT_AS_PERIODIC: u32 = 0x0200_0000;
+    if d.hidden(spell) {
+        return;
+    }
     let prefix = d.spell(spell).to_vec();
     match entry {
         ExecuteLog::PowerDrain {
@@ -2152,25 +2272,18 @@ fn execute(e: &Emit, d: &Describe, caster: u64, spell: u32, effect: u32, entry: 
             power,
             multiplier,
         } => {
-            let mut values = prefix;
-            values.extend([
-                int(amount),
-                power_type(power),
-                V::Int((amount as f32 * multiplier) as i64),
-                V::Nil,
-            ]);
-            let subevent = if multiplier > 0.0 {
-                "SPELL_LEECH"
-            } else {
-                "SPELL_DRAIN"
-            };
-            e.push(subevent, caster, target, Some(spell), values);
+            let periodic = d
+                .def(spell)
+                .is_some_and(|def| def.attributes_ex3 & TREAT_AS_PERIODIC != 0);
+            e.drain(caster, target, spell, power, amount, multiplier, periodic);
         }
+        ExecuteLog::ExtraAttacks { count: 0, .. } => {}
         ExecuteLog::ExtraAttacks { target, count } => {
             let mut values = prefix;
             values.push(int(count));
             e.push("SPELL_EXTRA_ATTACKS", caster, target, Some(spell), values);
         }
+        ExecuteLog::InterruptCast { spell_id, .. } if d.hidden(spell_id) => {}
         ExecuteLog::InterruptCast { target, spell_id } => {
             let mut values = prefix;
             values.extend(d.spell(spell_id));
@@ -2178,38 +2291,39 @@ fn execute(e: &Emit, d: &Describe, caster: u64, spell: u32, effect: u32, entry: 
         }
         ExecuteLog::DurabilityDamage {
             target,
-            item_entry,
-            slot,
+            item_entry: -1,
+            slot: -1,
         } => {
-            if slot < 0 {
-                e.push(
-                    "SPELL_DURABILITY_DAMAGE_ALL",
-                    caster,
-                    target,
-                    Some(spell),
-                    prefix,
-                );
-            } else {
-                let mut values = prefix;
-                values.extend([V::Int(i64::from(item_entry)), V::Nil]);
-                e.push(
-                    "SPELL_DURABILITY_DAMAGE",
-                    caster,
-                    target,
-                    Some(spell),
-                    values,
-                );
-            }
+            e.push(
+                "SPELL_DURABILITY_DAMAGE_ALL",
+                caster,
+                target,
+                Some(spell),
+                prefix,
+            );
+        }
+        ExecuteLog::DurabilityDamage {
+            target, item_entry, ..
+        } => {
+            let mut values = prefix;
+            values.extend([V::Int(i64::from(item_entry)), d.item_name(item_entry)]);
+            e.push(
+                "SPELL_DURABILITY_DAMAGE",
+                caster,
+                target,
+                Some(spell),
+                values,
+            );
         }
         ExecuteLog::Target { target } => {
             let subevent = if RESURRECT.contains(&effect) {
                 "SPELL_RESURRECT"
-            } else if SUMMON.contains(&effect) {
-                "SPELL_SUMMON"
-            } else if CREATE.contains(&effect) {
+            } else if !SUMMON.contains(&effect) || target == 0 {
+                return;
+            } else if matches!(target >> 48, HIGH_GAMEOBJECT | HIGH_DYNAMICOBJECT) {
                 "SPELL_CREATE"
             } else {
-                return;
+                "SPELL_SUMMON"
             };
             e.push(subevent, caster, target, Some(spell), prefix);
         }
@@ -2405,10 +2519,11 @@ fn aura_change(e: &Emit, d: &Describe, auras: &mut Auras, unit: u64, change: Cha
     }
 }
 
-/// The frame's deaths: a unit whose health fell to 0 is `UNIT_DIED`, or `UNIT_DESTROYED` for
-/// one a player summoned.
-fn deaths(e: &Emit, d: &Describe, seen: &mut Seen) {
+/// The units whose health fell to 0 this frame, as the packets left them: what 1.12 presents a
+/// death for (`0x6058ae`). One first seen dead did not die here.
+fn died(d: &Describe, seen: &mut Seen) -> Vec<u64> {
     let mut present = HashSet::new();
+    let mut died = Vec::new();
     for (guid, _, fields) in d.objects.iter() {
         if guid >> 48 == HIGH_GAMEOBJECT || fields.unit_max_health().is_none_or(|m| m == 0) {
             continue;
@@ -2416,21 +2531,478 @@ fn deaths(e: &Emit, d: &Describe, seen: &mut Seen) {
         present.insert(guid);
         let alive = fields.unit_health().is_some_and(|h| h > 0);
         if seen.alive.insert(guid, alive) == Some(true) && !alive {
-            let summoned = d.owner(guid).is_some_and(Describe::is_player);
-            let subevent = if summoned && !Describe::is_player(guid) {
-                "UNIT_DESTROYED"
-            } else {
-                "UNIT_DIED"
-            };
-            e.push(subevent, 0, guid, None, Vec::new());
+            died.push(guid);
         }
     }
     seen.alive.retain(|g, _| present.contains(g));
+    died
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Deaths.cpp`: a death stands right behind its killing blow, whose message comes after the
+    /// death itself; one that no line claims comes last; and a totem is destroyed, by the spell
+    /// that made it, whoever owns it.
+    #[test]
+    fn a_death_follows_its_killing_blow() {
+        use crate::pfui::test_support::{fixture, ME};
+        use benilla_protocol::messages::AttackerState;
+        const PREY: u64 = 0xF130_0000_0100_0001;
+        const TOTEM: u64 = 0xF130_0000_0100_0002;
+        const OTHER: u64 = 0xF130_0000_0100_0003;
+        const TOTEM_SPELL: u32 = 8071;
+        // `UNIT_FIELD_HEALTH`, `UNIT_FIELD_MAXHEALTH`, `UNIT_CREATED_BY_SPELL`.
+        let store = |health: u32, spell: u32| {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (22, health),
+                (28, 100),
+                (146, spell),
+            ]))
+        };
+        let (mut app, _commands) = fixture();
+        let world = app.world_mut();
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(
+                    TOTEM_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effects: [87, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+        let [prey, totem, _] =
+            [(PREY, 0), (TOTEM, TOTEM_SPELL), (OTHER, 0)].map(|(guid, spell)| {
+                let unit = world
+                    .spawn((
+                        crate::net::Guid(guid),
+                        store(100, spell),
+                        Transform::default(),
+                        GlobalTransform::default(),
+                    ))
+                    .id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(guid, unit);
+                unit
+            });
+        let script = world.non_send_resource::<UiScript>();
+        script
+            .run(
+                r#"
+            lines = ""
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+            f:SetScript("OnEvent", function()
+                local _, subevent, _, _, _, _, _, dest = CombatLogGetCurrentEventInfo()
+                lines = lines .. subevent .. " " .. string.sub(dest, -1) .. "\n"
+            end)
+        "#,
+            )
+            .unwrap();
+        world.run_system_cached(feed).unwrap();
+
+        *world
+            .entity_mut(prey)
+            .get_mut::<crate::net::ObjectStore>()
+            .unwrap() = store(0, 0);
+        *world
+            .entity_mut(totem)
+            .get_mut::<crate::net::ObjectStore>()
+            .unwrap() = store(0, TOTEM_SPELL);
+        let hit = |victim: u64, health: u32| {
+            Item::Packet(Box::new(Arrived {
+                event: SessionEvent::AttackerState(AttackerState {
+                    attacker: ME,
+                    victim,
+                    hit_info: 0,
+                    damage: 10,
+                    victim_state: 1,
+                    absorb: 0,
+                    resist: 0,
+                    blocked: 0,
+                    melee_spell_id: 0,
+                    school: 0,
+                }),
+                health: Some((health, 100)),
+                harmful: Vec::new(),
+                at: Instant::now(),
+            }))
+        };
+        // The first hit still found the prey alive.
+        world
+            .resource_mut::<Events>()
+            .0
+            .extend([hit(PREY, 40), hit(PREY, 0), hit(OTHER, 90)]);
+        world.run_system_cached(feed).unwrap();
+        world.run_system_cached(feed).unwrap();
+        assert_eq!(
+            world
+                .non_send_resource::<UiScript>()
+                .eval::<String>("return lines")
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "SWING_DAMAGE 1",
+                "SWING_DAMAGE 1",
+                "UNIT_DIED 1",
+                "SWING_DAMAGE 3",
+                "UNIT_DESTROYED 2",
+            ]
+        );
+    }
+
+    /// A client that holds `held`, each a guid with its fields, and has `spells` in its catalog,
+    /// with a frame that adds each combat event to `lines`: the subevent, its target's last digit
+    /// and the values after the common eleven.
+    fn logging(
+        held: &[(u64, &[(u16, u32)])],
+        spells: Vec<(u32, benilla_formats::SpellDisplay)>,
+    ) -> App {
+        let (mut app, _commands) = crate::pfui::test_support::fixture();
+        let world = app.world_mut();
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(spells.into_iter().collect());
+        for (guid, fields) in held {
+            let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields));
+            let known = world.resource::<crate::net::GuidIndex>().0.get(guid);
+            if let Some(unit) = known.copied() {
+                world.entity_mut(unit).insert(store);
+                continue;
+            }
+            let unit = world
+                .spawn((
+                    crate::net::Guid(*guid),
+                    store,
+                    Transform::default(),
+                    GlobalTransform::default(),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(*guid, unit);
+        }
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"
+            lines = ""
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+            f:SetScript("OnEvent", function()
+                local _, subevent, _, _, _, _, _, dest = CombatLogGetCurrentEventInfo()
+                local line = subevent .. " " .. string.sub(dest, -1) .. ":"
+                for i = 12, select('#', CombatLogGetCurrentEventInfo()) do
+                    line = line .. " " .. tostring((select(i, CombatLogGetCurrentEventInfo())))
+                end
+                lines = lines .. line .. "\n"
+            end)
+        "#,
+            )
+            .unwrap();
+        app
+    }
+
+    /// The lines `events` log, run through the feed in one frame.
+    fn lines(app: &mut App, events: Vec<SessionEvent>) -> Vec<String> {
+        let world = app.world_mut();
+        world
+            .resource_mut::<Events>()
+            .0
+            .extend(events.into_iter().map(|event| {
+                Item::Packet(Box::new(Arrived {
+                    event,
+                    health: None,
+                    harmful: Vec::new(),
+                    at: Instant::now(),
+                }))
+            }));
+        world.run_system_cached(feed).unwrap();
+        let script = world.non_send_resource::<UiScript>();
+        let lines = script.eval::<String>("local l = lines lines = '' return l");
+        lines.unwrap().lines().map(str::to_string).collect()
+    }
+
+    fn named(name: &str) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    const MOB: u64 = 0xF130_0000_0100_0009;
+    const BURN: u32 = 101;
+    const KICK: u32 = 102;
+    const SECRET: u32 = 103;
+
+    /// `SPELL_ATTR_DO_NOT_LOG`: a spell the log never names.
+    fn secret() -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            attributes: 0x100,
+            ..named("Secret")
+        }
+    }
+
+    /// `Execute.cpp`: each effect's line, a drain on its power's display scale with the caster's
+    /// gain nil for none; nothing for a hidden spell, an empty drain, no attacks, a hidden
+    /// interrupted spell, a summon that made nothing or an effect that names no event.
+    #[test]
+    fn a_spells_effects_log_by_the_dlls_rules() {
+        use crate::pfui::test_support::ME;
+        use benilla_protocol::messages::SpellLogExecute;
+        const CHEST: u64 = 0xF110_0000_0100_0008;
+        const SIPHON: u32 = 104;
+        let siphon = benilla_formats::SpellDisplay {
+            attributes_ex3: 0x0200_0000,
+            ..named("Siphon")
+        };
+        let mut app = logging(
+            &[],
+            vec![
+                (BURN, named("Burn")),
+                (KICK, named("Kick")),
+                (SECRET, secret()),
+                (SIPHON, siphon),
+            ],
+        );
+        app.world_mut()
+            .resource_mut::<crate::items::Items>()
+            .insert_template(2589, Some(crate::items::test_template("Linen Cloth")));
+        let drain = |power, amount, multiplier| ExecuteLog::PowerDrain {
+            target: MOB,
+            amount,
+            power,
+            multiplier,
+        };
+        let worn = |item_entry, slot| ExecuteLog::DurabilityDamage {
+            target: MOB,
+            item_entry,
+            slot,
+        };
+        let stopped = |spell_id| ExecuteLog::InterruptCast {
+            target: MOB,
+            spell_id,
+        };
+        let attacks = |count| ExecuteLog::ExtraAttacks { target: MOB, count };
+        let on = |target| ExecuteLog::Target { target };
+        let casts = [
+            (BURN, 8, drain(0, 40, 0.5)),
+            (BURN, 8, drain(0, 40, 0.0)),
+            // A gain below a point of rage shown is still a leech.
+            (BURN, 8, drain(1, 250, 0.03)),
+            (BURN, 8, drain(0, 0, 1.0)),
+            (SIPHON, 8, drain(0, 40, 1.0)),
+            (SIPHON, 8, drain(0, 40, 0.0)),
+            (SECRET, 8, drain(0, 40, 1.0)),
+            (KICK, 19, attacks(2)),
+            (KICK, 19, attacks(0)),
+            (KICK, 68, stopped(BURN)),
+            (KICK, 68, stopped(SECRET)),
+            (KICK, 111, worn(-1, -1)),
+            (KICK, 111, worn(2589, 4)),
+            (KICK, 111, worn(7, -1)),
+            (KICK, 18, on(MOB)),
+            (KICK, 56, on(MOB)),
+            (KICK, 50, on(CHEST)),
+            // The guid says what came, not the effect.
+            (KICK, 104, on(MOB)),
+            (KICK, 56, on(0)),
+            (KICK, 63, on(MOB)),
+            (SECRET, 56, on(MOB)),
+        ];
+        let events = casts.map(|(spell_id, effect, log)| {
+            SessionEvent::SpellLogExecute(SpellLogExecute {
+                caster: ME,
+                spell_id,
+                effects: vec![(effect, vec![log])],
+            })
+        });
+        assert_eq!(
+            lines(&mut app, events.into()),
+            [
+                "SPELL_LEECH 9: 101 Burn 1 40 0 20 nil",
+                "SPELL_DRAIN 9: 101 Burn 1 40 0 nil nil",
+                "SPELL_LEECH 9: 101 Burn 1 25 1 nil nil",
+                "SPELL_PERIODIC_LEECH 9: 104 Siphon 1 40 0 40 nil",
+                "SPELL_PERIODIC_DRAIN 9: 104 Siphon 1 40 0 nil nil",
+                "SPELL_EXTRA_ATTACKS 9: 102 Kick 1 2",
+                "SPELL_INTERRUPT 9: 102 Kick 1 101 Burn 1",
+                "SPELL_DURABILITY_DAMAGE_ALL 9: 102 Kick 1",
+                "SPELL_DURABILITY_DAMAGE 9: 102 Kick 1 2589 Linen Cloth",
+                "SPELL_DURABILITY_DAMAGE 9: 102 Kick 1 7 nil",
+                "SPELL_RESURRECT 9: 102 Kick 1",
+                "SPELL_SUMMON 9: 102 Kick 1",
+                "SPELL_CREATE 8: 102 Kick 1",
+                "SPELL_SUMMON 9: 102 Kick 1",
+            ]
+        );
+    }
+
+    /// A dispel no cast was seen for is spell 0 with no name and no school, and a filter by spell
+    /// asks for the dispelling one, never the removed (`SendDispel`); an instakill by a hidden
+    /// spell is no line (`InstakillLog`).
+    #[test]
+    fn a_dispels_spell_is_its_cast_and_a_hidden_instakill_says_nothing() {
+        use crate::pfui::test_support::ME;
+        use benilla_protocol::messages::{SpellDispelLog, SpellInstaKillLog};
+        let mut app = logging(
+            &[],
+            vec![
+                (BURN, named("Burn")),
+                (KICK, named("Kick")),
+                (SECRET, secret()),
+            ],
+        );
+        let kill = |spell_id| {
+            SessionEvent::SpellInstaKillLog(SpellInstaKillLog {
+                victim: MOB,
+                spell_id,
+            })
+        };
+        let dispel = SessionEvent::SpellDispelLog(SpellDispelLog {
+            victim: MOB,
+            caster: ME,
+            spell_ids: vec![BURN, SECRET],
+        });
+        assert_eq!(
+            lines(&mut app, vec![dispel, kill(SECRET), kill(KICK)]),
+            [
+                "SPELL_DISPEL 9: 0 nil 0 101 Burn 1 BUFF",
+                "SPELL_INSTAKILL 9: 102 Kick 1",
+            ]
+        );
+        let script = app.world().non_send_resource::<UiScript>();
+        script
+            .run(
+                r#"
+            CombatLogAddFilter(nil, nil, nil, 101)
+            assert(CombatLogGetNumEntries() == 0, CombatLogGetNumEntries())
+            CombatLogAddFilter(nil, nil, nil, 102)
+            assert(CombatLogGetNumEntries() == 1, CombatLogGetNumEntries())
+        "#,
+            )
+            .unwrap();
+    }
+
+    /// `ObjectFlags`, `RaidFlags` and `Controller` (`combatlog/Entry.cpp`): an end's side is its
+    /// controller's, a minion's minion answers to its master's, and a raid mark shows only in a
+    /// group.
+    #[test]
+    fn an_ends_flags_follow_the_guid_that_controls_it() {
+        use crate::pfui::test_support::ME;
+        use bevy::ecs::system::RunSystemOnce;
+        const FRIEND: u64 = 5;
+        const CHARMED: u64 = 6;
+        const TOTEM: u64 = 0xF130_0000_0200_0001;
+        const SPRITE: u64 = 0xF130_0000_0200_0002;
+        const SUMMONED: u64 = 0xF130_0000_0200_0003;
+        const WOLF: u64 = 0xF140_0000_0200_0004;
+        const STRAY: u64 = 0xF140_0000_0200_0005;
+        const TRAP: u64 = 0xF110_0000_0200_0006;
+        const DOOR: u64 = 0xF110_0000_0200_0007;
+        // `UNIT_FIELD_CHARMEDBY`, `_SUMMONEDBY`, `_CREATEDBY` and `OBJECT_FIELD_CREATED_BY`.
+        const CHARMED_BY: u16 = 10;
+        const SUMMONED_BY: u16 = 12;
+        const CREATED_BY: u16 = 14;
+        const MADE_BY: u16 = 6;
+        let object = |mask: u32, links: &[(u16, u64)]| {
+            let mut fields = vec![(2, mask), (22, 100), (28, 100)];
+            for &(field, guid) in links {
+                fields.extend([(field, guid as u32), (field + 1, (guid >> 32) as u32)]);
+            }
+            fields
+        };
+        let made = |guid: u64| vec![(2, 0x21), (6, guid as u32), (7, (guid >> 32) as u32)];
+        let mut door = made(0);
+        door.push((benilla_protocol::field::FIELD_OBJECT_ENTRY, 1731));
+        assert_eq!(made(ME)[1].0, MADE_BY);
+        let held = [
+            (ME, object(0x19, &[])),
+            (CHARMED, object(0x19, &[(CHARMED_BY, ME)])),
+            (TOTEM, object(0x9, &[(CREATED_BY, ME)])),
+            (SPRITE, object(0x9, &[(CREATED_BY, TOTEM)])),
+            (SUMMONED, object(0x9, &[(SUMMONED_BY, ME)])),
+            (WOLF, object(0x9, &[(SUMMONED_BY, ME), (CREATED_BY, ME)])),
+            (TRAP, made(ME)),
+            (DOOR, door),
+        ];
+        let held: Vec<(u64, &[(u16, u32)])> = held
+            .iter()
+            .map(|(guid, fields)| (*guid, fields.as_slice()))
+            .collect();
+        let mut app = logging(&held, Vec::new());
+        let world = app.world_mut();
+        world
+            .resource_mut::<crate::go_templates::GameObjectTemplates>()
+            .insert(1731, 0, "Iron Door".into(), &[0; 24]);
+        {
+            let mut group = world.resource_mut::<crate::ui_party::GroupState>();
+            group.raid_targets[7] = ME;
+            group.members = vec![benilla_protocol::messages::GroupMemberEntry {
+                name: "Friend".into(),
+                guid: FRIEND,
+                status: 1,
+                flags: 0,
+            }];
+        }
+        let unit = |world: &mut World, guid: u64| -> Unit {
+            world
+                .run_system_once(move |d: Describe| d.unit(guid, None))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(unit(world, ME).raid_flags, 0, "a mark out of a group");
+        world.resource_mut::<crate::ui_party::GroupState>().in_group = true;
+        assert_eq!(unit(world, ME).raid_flags, 0x80);
+
+        let mine = log::CONTROL_PLAYER | log::AFFILIATION_MINE | log::REACTION_FRIENDLY;
+        for (guid, kind) in [
+            (ME, log::TYPE_PLAYER),
+            (CHARMED, log::TYPE_PET),
+            (TOTEM, log::TYPE_GUARDIAN),
+            (SPRITE, log::TYPE_GUARDIAN),
+            (WOLF, log::TYPE_PET),
+            (TRAP, log::TYPE_OBJECT),
+        ] {
+            let end = unit(world, guid);
+            assert_eq!(end.flags, kind | mine, "{guid:#x}");
+            let controller = end.controller.map(|(guid, _)| guid);
+            assert_eq!(controller, (guid != ME).then_some(ME), "{guid:#x}");
+        }
+        let friend = unit(world, FRIEND);
+        assert_eq!(
+            friend.flags,
+            log::TYPE_PLAYER
+                | log::CONTROL_PLAYER
+                | log::AFFILIATION_PARTY
+                | log::REACTION_FRIENDLY
+        );
+        let nobodys = log::CONTROL_NPC | log::AFFILIATION_OUTSIDER;
+        let stray = unit(world, STRAY);
+        assert_eq!(
+            stray.flags,
+            log::TYPE_PET | nobodys | log::REACTION_NEUTRAL,
+            "a pet out of view"
+        );
+        // Its summoner alone is no controller; how it feels is the faction data's.
+        let summoned = unit(world, SUMMONED);
+        assert_eq!(summoned.flags & !0xF0, log::TYPE_NPC | nobodys);
+        let door = unit(world, DOOR);
+        assert_eq!(
+            door.flags,
+            log::TYPE_OBJECT | nobodys | log::REACTION_NEUTRAL
+        );
+        assert_eq!(door.name.as_deref(), Some("Iron Door"));
+        for end in [stray, summoned, door, friend] {
+            assert_eq!(end.controller, None);
+        }
+    }
 
     /// `RecentCasts`: the newest cast inside the window that hit the target answers.
     #[test]
@@ -2658,7 +3230,7 @@ mod tests {
         assert_eq!(n(&miss_suffix("BLOCK", true, 30)), 3);
         assert!(matches!(
             miss_suffix("ABSORB", false, 55)[2..],
-            [V::Int(55), V::Int(55)]
+            [V::Int(55)]
         ));
         assert_eq!(n(&miss_suffix("DODGE", false, 0)), 2);
         assert_eq!(n(&miss_suffix("IMMUNE", false, 0)), 2);

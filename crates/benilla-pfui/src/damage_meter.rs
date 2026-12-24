@@ -246,22 +246,17 @@ fn unit_of(lua: &Lua, guid: u64, name: Option<&str>, flags: u32) -> MeterUnit {
 }
 
 /// `ActorOf`: a minion's end credited to its controller, with the minion's name kept.
-// Deviation: the controller is a unit's charmer, else its creator; the DLL also takes a game
-// object's creator (a trap's caster), which this client's unit metadata does not carry, so what
-// a trap does stays the trap's own.
 fn actor_of(lua: &Lua, unit: &Unit) -> Actor {
-    let owner = units::owner_guid(lua, unit.guid);
-    if owner == 0 || owner == unit.guid {
+    let Some((owner, owner_name)) = &unit.controller else {
         return Actor {
             unit: unit_of(lua, unit.guid, unit.name.as_deref(), unit.flags),
             pet_name: String::new(),
         };
-    }
-    let owner_name = units::meter_facts(lua, owner).name;
+    };
     Actor {
         unit: unit_of(
             lua,
-            owner,
+            *owner,
             owner_name.as_deref(),
             unit.flags & !(TYPE_PET | TYPE_GUARDIAN),
         ),

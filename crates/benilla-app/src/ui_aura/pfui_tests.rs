@@ -97,6 +97,41 @@ fn overflow_projection_classifies_real_control_and_damage_auras_without_rewritin
     }
 }
 
+/// ClassicAPI's `IsCrowdControl` reads the aura types alone: a mechanic without one of them (a
+/// bleed's, or a snare's on another aura) is none, and neither is the pet's possession (128).
+#[test]
+fn a_spell_is_crowd_control_by_its_aura_types() {
+    let catalog = SpellCatalog::from_displays(
+        [
+            (1, [3, 0, 0], 11),
+            (2, [33, 0, 0], 0),
+            (3, [0, 0, 67], 0),
+            (4, [128, 0, 0], 0),
+            (5, [31, 0, 0], 0),
+        ]
+        .into_iter()
+        .map(|(id, effect_apply_aura, mechanic)| {
+            let spell = SpellDisplay {
+                effect_apply_aura,
+                mechanic,
+                ..Default::default()
+            };
+            (id, spell)
+        })
+        .collect(),
+    );
+    let verdicts: Vec<_> = (1..=6)
+        .map(|spell_id| {
+            let state = AuraState {
+                spell_id,
+                ..Default::default()
+            };
+            project(33, 0, &state, Some(&catalog)).crowd_control
+        })
+        .collect();
+    assert_eq!(verdicts, [false, true, true, false, false, false]);
+}
+
 #[test]
 fn only_active_effects_classify_overflow_and_cancelable_buffs_keep_server_polarity() {
     let catalog = SpellCatalog::from_displays(
@@ -125,8 +160,9 @@ fn only_active_effects_classify_overflow_and_cancelable_buffs_keep_server_polari
         helpful: true,
         ..Default::default()
     };
+    // The filter reads the spell: an active stun or not, the record has one.
     let healing = project(5, 8, &state, Some(&catalog));
-    assert!(healing.state.helpful && !healing.crowd_control);
+    assert!(healing.state.helpful && healing.crowd_control);
     let stun = project(5, 4, &state, Some(&catalog));
     assert!(!stun.state.helpful && stun.crowd_control);
     let roster = project(5, 0, &state, Some(&catalog));

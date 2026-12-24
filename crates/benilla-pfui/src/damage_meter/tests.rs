@@ -164,6 +164,7 @@ fn end(guid: u64, flags: u32) -> crate::combat_log::Unit {
         name: Some(if guid == ME { "Me" } else { "Ogre" }.into()),
         flags,
         raid_flags: 0,
+        controller: None,
     }
 }
 
@@ -283,6 +284,34 @@ fn a_hit_between_two_allies_opens_no_session_and_an_off_meter_counts_nothing() {
     frame(lua);
     script
         .run(r#"assert(table.getn(C_DamageMeter.GetAvailableCombatSessions()) == 0)"#)
+        .unwrap();
+}
+
+/// `ActorOf`: what a minion does counts for its controller, under the minion's own name in the
+/// spell's row.
+#[test]
+fn a_minions_damage_is_its_controllers() {
+    const TOTEM: u64 = 0xF130_0000_0200_0007;
+    let script = vm();
+    let lua = script.lua();
+    script.run(r#"SetCVar("damageMeterEnabled", "1")"#).unwrap();
+    let mut bolt = swing((TOTEM, ALLY), (OGRE, ENEMY), 40);
+    let source = bolt.source.as_mut().unwrap();
+    source.name = Some("Searing Totem".into());
+    source.controller = Some((ME, Some("Me".into())));
+    crate::combat_log::record(lua, bolt);
+    frame(lua);
+    script
+        .run(
+            r#"
+        local s = C_DamageMeter.GetCombatSessionFromType(Enum.DamageMeterSessionType.Current, 0)
+        assert(table.getn(s.combatSources) == 1 and s.totalAmount == 40)
+        local me = s.combatSources[1]
+        assert(me.name == "Me" and me.isLocalPlayer and me.sourceGUID == "0x0000000000000003", me.name)
+        local spells = C_DamageMeter.GetCombatSessionSourceFromID(1, 0, me.sourceGUID).combatSpells
+        assert(table.getn(spells) == 1 and spells[1].creatureName == "Searing Totem", spells[1].creatureName)
+    "#,
+        )
         .unwrap();
 }
 

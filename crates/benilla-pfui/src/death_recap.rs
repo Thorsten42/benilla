@@ -200,9 +200,15 @@ fn event_table(
     {
         t.set(key, at(i)?)?;
     }
+    // `SetUnitFields`: a hit nobody made has no source guid.
+    if matches!(args.get(2), Some(ScriptValue::Bool(true))) {
+        t.set("sourceGUID", Value::Nil)?;
+    }
     let p = prefix_len(subevent);
     let base = 11;
-    if p == 3 {
+    // A damage shield the message names no spell for has none of the spell's fields.
+    let spell = !matches!(args.get(base), Some(ScriptValue::Int(0)));
+    if p == 3 && spell {
         t.set("spellId", at(base)?)?;
         t.set("spellName", at(base + 1)?)?;
         t.set("spellSchool", at(base + 2)?)?;

@@ -1,11 +1,14 @@
 //! The combat log a ClassicAPI client gives addons: `COMBAT_LOG_EVENT_UNFILTERED` for every combat
 //! event the client sees ([`record`]), `COMBAT_LOG_EVENT` for those its filters pass, the event's
 //! values while a handler runs (`CombatLogGetCurrentEventInfo`), and the kept entries.
+//!
+//! Follows ClassicAPI's `combatlog/History.cpp` and `Entry.cpp`'s `Push` and `Send`.
 
 #[path = "death_recap.rs"]
 mod death_recap;
 
-use benilla_ui::script::{pfui_host, ScriptValue};
+use benilla_ui::script::pfui_host::{self, frame_extras::flag_arg as loose_flag};
+use benilla_ui::script::ScriptValue;
 use mlua::{Lua, MultiValue, Value};
 use std::collections::VecDeque;
 
@@ -27,7 +30,9 @@ pub const TYPE_GUARDIAN: u32 = 0x2000;
 pub const TYPE_OBJECT: u32 = 0x4000;
 pub const TARGET: u32 = 0x1_0000;
 pub const FOCUS: u32 = 0x2_0000;
-const SPECIAL: u32 = TARGET | FOCUS | 0x4_0000 | 0x8_0000;
+/// `SPECIAL_MASK` (`combatlog/History.cpp`): the target, focus, main tank and main assist bits, the
+/// raid marks' and [`NONE`].
+const SPECIAL: u32 = 0xFFFF_0000;
 const GROUPS: [u32; 4] = [0xF, 0xF0, 0x300, 0xFC00];
 
 /// A source or target as the log names it.
@@ -38,6 +43,9 @@ pub struct Unit {
     pub name: Option<String>,
     pub flags: u32,
     pub raid_flags: u32,
+    /// The guid the unit answers to when that is another's (`Controller`, `combatlog/Entry.cpp`),
+    /// with its name: the one the damage meter credits.
+    pub controller: Option<(u64, Option<String>)>,
 }
 
 /// One combat event: its subevent, its two ends, the spell it names and the values after the
@@ -63,7 +71,8 @@ struct Entry {
 
 enum Who {
     Mask(u32),
-    Guid(String),
+    /// 0 for a string that names none, which no unit has.
+    Guid(u64),
 }
 
 enum Spell {
@@ -118,31 +127,39 @@ fn retention_cvar(lua: &Lua) -> i32 {
     value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// Whether `flags` match `mask` (`CombatLog_Object_IsA`): a target, focus or main-tank/assist bit
-/// they share, else one bit of each of the four groups; a missing unit by the none bit.
+/// Whether `flags` match `mask` (`CombatLog_Object_IsA`, `FlagsMatch`): one special bit they
+/// share, a missing unit's [`NONE`] among them, else one bit of each of the four groups.
 pub fn object_is_a(flags: u32, mask: u32) -> bool {
-    if flags & NONE != 0 {
-        return mask & NONE != 0;
-    }
-    if flags & mask & SPECIAL != 0 {
-        return true;
-    }
-    GROUPS.iter().all(|group| flags & mask & group != 0)
+    complete(flags & mask)
 }
 
+/// Whether a mask names enough to match anything: a special bit, or one bit of each group.
 fn complete(mask: u32) -> bool {
-    mask & (SPECIAL | NONE) != 0 || GROUPS.iter().all(|group| mask & group != 0)
+    mask & SPECIAL != 0 || GROUPS.iter().all(|group| mask & group != 0)
 }
 
 fn guid_text(guid: u64) -> String {
     format!("0x{guid:016X}")
 }
 
+/// `StringToGuid`: an optional `0x`, then up to 16 hex digits, to the first other character.
+fn guid_of(text: &str) -> u64 {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    digits
+        .chars()
+        .map_while(|c| c.to_digit(16))
+        .take(16)
+        .fold(0, |guid, digit| (guid << 4) | u64::from(digit))
+}
+
 impl Who {
     fn matches(&self, unit: Option<&Unit>) -> bool {
         match self {
             Who::Mask(mask) => object_is_a(unit.map_or(NONE, |u| u.flags), *mask),
-            Who::Guid(guid) => unit.is_some_and(|u| guid_text(u.guid).eq_ignore_ascii_case(guid)),
+            Who::Guid(guid) => *guid != 0 && unit.is_some_and(|u| u.guid == *guid),
         }
     }
 }
@@ -182,22 +199,22 @@ impl Log {
     }
 }
 
+/// `Push`: the event's values. A missing end is the empty guid with no name, and [`NONE`] for both
+/// its flags.
 fn args_of(timestamp: f64, event: &Event) -> Vec<ScriptValue> {
     let end = |unit: Option<&Unit>| -> [ScriptValue; 4] {
         match unit {
             Some(u) => [
                 ScriptValue::Str(guid_text(u.guid)),
-                u.name
-                    .clone()
-                    .map_or(ScriptValue::Str("Unknown".into()), ScriptValue::Str),
+                u.name.clone().map_or(ScriptValue::Nil, ScriptValue::Str),
                 ScriptValue::Int(i64::from(u.flags)),
                 ScriptValue::Int(i64::from(u.raid_flags)),
             ],
             None => [
-                ScriptValue::Str(String::new()),
+                ScriptValue::Str(guid_text(0)),
                 ScriptValue::Nil,
                 ScriptValue::Int(i64::from(NONE)),
-                ScriptValue::Int(0),
+                ScriptValue::Int(i64::from(NONE)),
             ],
         }
     };
@@ -225,9 +242,20 @@ fn unix_time() -> f64 {
         .map_or(0.0, |d| (d.as_millis() as f64) / 1000.0)
 }
 
-/// Keep `event` and raise `COMBAT_LOG_EVENT_UNFILTERED` with its values, then `COMBAT_LOG_EVENT`
-/// when the filters pass it.
+/// Keep `event` and raise `COMBAT_LOG_EVENT` with its values when the filters pass it, then
+/// `COMBAT_LOG_EVENT_UNFILTERED` (`Send`).
 pub fn record(lua: &Lua, mut event: Event) {
+    let names: Vec<(u64, Option<String>)> = [&event.source, &event.dest]
+        .into_iter()
+        .flatten()
+        .map(|u| (u.guid, u.name.clone()))
+        .collect();
+    // `SetName`: a unit nothing names is logged under `UNKNOWNOBJECT`.
+    for end in [&mut event.source, &mut event.dest].into_iter().flatten() {
+        if end.name.is_none() {
+            end.name = Some(pfui_host::units::unknown_name(lua));
+        }
+    }
     // A death's suffix: its recap ID (the player's, made from the log before this entry is kept;
     // -1 for any other) and unconsciousOnDeath, which 1.12 never has.
     if matches!(event.subevent, "UNIT_DIED" | "UNIT_DESTROYED") {
@@ -249,11 +277,6 @@ pub fn record(lua: &Lua, mut event: Event) {
             }
             feed.open
         });
-    let names: Vec<(u64, Option<String>)> = [&event.source, &event.dest]
-        .into_iter()
-        .flatten()
-        .map(|u| (u.guid, u.name.clone()))
-        .collect();
     let at = now(lua);
     let args = args_of(unix_time(), &event);
     // The damage meter's copy, while it is on.
@@ -270,8 +293,11 @@ pub fn record(lua: &Lua, mut event: Event) {
         if log.entries.front().is_some_and(|e| at - e.at >= window) {
             log.entries.pop_front();
             // The selection keeps its entry; when its own goes, it moves to the next one, which
-            // takes the front.
-            log.current = log.current.map(|c| c.saturating_sub(1));
+            // takes the front, and is lost with the last (`DropOldest`).
+            log.current = log
+                .current
+                .filter(|_| !log.entries.is_empty())
+                .map(|c| c.saturating_sub(1));
         }
         let passes = log.passes(&event);
         log.entries.push_back(Entry {
@@ -305,10 +331,10 @@ pub fn record(lua: &Lua, mut event: Event) {
         if let Some(mut log) = lua.app_data_mut::<Log>() {
             log.dispatching.push(args.clone());
         }
-        pfui_host::fire_pfui_event(lua, "COMBAT_LOG_EVENT_UNFILTERED", args.clone());
         if passes {
-            pfui_host::fire_pfui_event(lua, "COMBAT_LOG_EVENT", args);
+            pfui_host::fire_pfui_event(lua, "COMBAT_LOG_EVENT", args.clone());
         }
+        pfui_host::fire_pfui_event(lua, "COMBAT_LOG_EVENT_UNFILTERED", args);
         if let Some(mut log) = lua.app_data_mut::<Log>() {
             log.dispatching.pop();
         }
@@ -366,26 +392,33 @@ fn multi(lua: &Lua, args: &[ScriptValue]) -> mlua::Result<MultiValue> {
         .map(MultiValue::from_vec)
 }
 
-fn truthy(v: &Value) -> bool {
-    !matches!(v, Value::Nil | Value::Boolean(false))
+/// `CombatLogAddFilter`'s source or target: a flag mask by a number, a guid by a string, every
+/// unit by anything else.
+fn who(v: &Value, which: &str) -> mlua::Result<Option<Who>> {
+    let mask = match v {
+        Value::String(s) => return Ok(Some(Who::Guid(guid_of(&s.to_string_lossy())))),
+        Value::Integer(n) => *n as u32,
+        Value::Number(n) => *n as i64 as u32,
+        _ => return Ok(None),
+    };
+    if !complete(mask) {
+        return Err(mlua::Error::runtime(format!(
+            "CombatLogAddFilter(): incomplete filter for {which}"
+        )));
+    }
+    Ok(Some(Who::Mask(mask)))
 }
 
-fn who(lua: &Lua, v: Value, which: &str) -> mlua::Result<Option<Who>> {
-    match v {
-        Value::Nil => Ok(None),
-        Value::String(s) => Ok(Some(Who::Guid(s.to_string_lossy()))),
-        other => {
-            let mask = lua.coerce_number(other)?.ok_or_else(|| {
-                mlua::Error::runtime("Usage: CombatLogAddFilter(events, source, dest, spell)")
-            })? as i64 as u32;
-            if !complete(mask) {
-                return Err(mlua::Error::runtime(format!(
-                    "CombatLogAddFilter(): incomplete filter for {which}"
-                )));
-            }
-            Ok(Some(Who::Mask(mask)))
-        }
-    }
+/// The count or index the two selecting calls take: a number, or a string that reads as one, cut
+/// to an integer.
+fn whole(lua: &Lua, v: &Value, usage: &str) -> mlua::Result<i64> {
+    let number = match v {
+        Value::Integer(_) | Value::Number(_) | Value::String(_) => lua.coerce_number(v.clone())?,
+        _ => None,
+    };
+    number
+        .map(|n| i64::from(n as i32))
+        .ok_or_else(|| mlua::Error::runtime(usage.to_string()))
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -408,22 +441,24 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "CombatLogAddFilter",
         lua.create_function(
             |lua, (events, source, dest, spell): (Value, Value, Value, Value)| {
-                let events = match events {
-                    Value::String(s) => Some(
-                        s.to_string_lossy()
-                            .split([' ', ','])
-                            .filter(|e| !e.is_empty())
-                            .map(str::to_string)
-                            .collect(),
-                    ),
+                // `ToString`: a number is its text, which names no event.
+                let events = match &events {
+                    Value::String(names) => Some(names.to_string_lossy()),
+                    Value::Integer(_) | Value::Number(_) => Some(events.to_string()?),
                     _ => None,
                 };
-                let source = who(lua, source, "srcMask")?;
-                let dest = who(lua, dest, "dstMask")?;
+                let events = events.map(|names| {
+                    let names = names.split([' ', ',']).filter(|name| !name.is_empty());
+                    names.map(str::to_string).collect()
+                });
+                let source = who(&source, "srcMask")?;
+                let dest = who(&dest, "dstMask")?;
+                // The spell ID 0 is every spell's.
                 let spell = match spell {
-                    Value::Nil => None,
                     Value::String(s) => Some(Spell::Name(s.to_string_lossy())),
-                    other => lua.coerce_number(other)?.map(|n| Spell::Id(n as u32)),
+                    Value::Integer(n) => Some(n as u32).filter(|id| *id != 0).map(Spell::Id),
+                    Value::Number(n) => Some(n as i64 as u32).filter(|id| *id != 0).map(Spell::Id),
+                    _ => None,
                 };
                 if let Some(mut log) = lua.app_data_mut::<Log>() {
                     log.filters.push(Filter {
@@ -482,17 +517,19 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ignore: Value| {
             Ok(lua
                 .app_data_ref::<Log>()
-                .map_or(0, |log| log.counted(truthy(&ignore)).len()))
+                .map_or(0, |log| log.counted(loose_flag(&ignore)).len()))
         })?,
     )?;
     // Index 1 is the oldest entry the filter counts, 0 the newest and -1 the one before it.
     g.set(
         "CombatLogSetCurrentEntry",
-        lua.create_function(|lua, (index, ignore): (i64, Value)| {
+        lua.create_function(|lua, (index, ignore): (Value, Value)| {
+            let usage = "Usage: CombatLogSetCurrentEntry(index [,ignoreFilter])";
+            let index = whole(lua, &index, usage)?;
             let Some(mut log) = lua.app_data_mut::<Log>() else {
                 return Ok(None);
             };
-            let counted = log.counted(truthy(&ignore));
+            let counted = log.counted(loose_flag(&ignore));
             let at = if index >= 1 {
                 usize::try_from(index - 1).ok()
             } else {
@@ -504,21 +541,26 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "CombatLogAdvanceEntry",
-        lua.create_function(|lua, (count, ignore): (i64, Value)| {
+        // The walk starts at the selection, which counts when the filter passes it; 0 stays.
+        lua.create_function(|lua, (count, ignore): (Value, Value)| {
+            let usage = "Usage: CombatLogAdvanceEntry(count [,ignoreFilter])";
+            let count = whole(lua, &count, usage)?;
             let Some(mut log) = lua.app_data_mut::<Log>() else {
                 return Ok(None);
             };
-            let counted = log.counted(truthy(&ignore));
             let Some(current) = log.current else {
                 return Ok(None);
             };
-            let position = counted
-                .iter()
-                .position(|&i| i >= current)
-                .unwrap_or(counted.len());
-            log.current = usize::try_from(position as i64 + count)
-                .ok()
-                .and_then(|p| counted.get(p).copied());
+            if count != 0 {
+                let counted = log.counted(loose_flag(&ignore));
+                let steps = usize::try_from(count.unsigned_abs()).unwrap_or(usize::MAX);
+                log.current = if count > 0 {
+                    counted.into_iter().filter(|i| *i >= current).nth(steps)
+                } else {
+                    let back = counted.into_iter().rev();
+                    back.filter(|i| *i <= current).nth(steps)
+                };
+            }
             Ok(log.current.map(|_| 1))
         })?,
     )?;

@@ -45,6 +45,11 @@ pub(crate) fn modern_args(lua: &Lua) -> bool {
     lua.app_data_ref::<ModernArgs>().is_none_or(|on| on.0)
 }
 
+/// `ToFlag(L, index)` of a binding's argument: [`loose_flag`] with false for what reads as neither.
+pub fn flag_arg(value: &Value) -> bool {
+    loose_flag(Some(value), false)
+}
+
 /// The engine's loose flag reader (`0x6F1C10`, ClassicAPI's `ToFlag`), as `modern_widgets.lua`'s
 /// `looseFlag`: no argument is `absent`, nil false, a boolean itself, a number nonzero once
 /// truncated, a string by its first character (0, f, n false; 1-9, t, y true, in any case) or the

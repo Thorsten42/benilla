@@ -1251,6 +1251,7 @@ fn combat_event(
             name: Some("Me".into()),
             flags,
             raid_flags: 0,
+            controller: None,
         }),
         dest: None,
         spell: Some((133, Some("Fireball".into()))),
@@ -1389,8 +1390,8 @@ fn the_combat_log_raises_its_events_with_the_values_and_filters_the_second() {
         .run(
             r#"
         assert(table.getn(seen) == 3, table.concat(seen, " | "))
-        assert(seen[1] == "COMBAT_LOG_EVENT_UNFILTERED:SPELL_DAMAGE:Me:nil:true:Fireball:100:true", seen[1])
-        assert(seen[2] == "COMBAT_LOG_EVENT:SPELL_DAMAGE:Me:nil:true:Fireball:100:true", seen[2])
+        assert(seen[1] == "COMBAT_LOG_EVENT:SPELL_DAMAGE:Me:nil:true:Fireball:100:true", seen[1])
+        assert(seen[2] == "COMBAT_LOG_EVENT_UNFILTERED:SPELL_DAMAGE:Me:nil:true:Fireball:100:true", seen[2])
         assert(string.find(seen[3], "^COMBAT_LOG_EVENT_UNFILTERED:.*:50:"))
         assert(CombatLogGetCurrentEventInfo() == nil)
         -- The kept entries: the filter counts one, both without it.
@@ -1405,6 +1406,157 @@ fn the_combat_log_raises_its_events_with_the_values_and_filters_the_second() {
         assert(CombatLog_Object_IsA(COMBATLOG_OBJECT_NONE, COMBATLOG_FILTER_MINE) == nil)
         CombatLogClearEntries()
         assert(CombatLogGetNumEntries(true) == 0)
+    "#,
+        )
+        .unwrap();
+}
+
+/// `combatlog/History.cpp`: what a filter takes for each argument, and how the selection walks the
+/// entries it passes.
+#[test]
+fn the_combat_logs_filters_and_selection_follow_the_dll() {
+    let script = extended();
+    let lua = script.lua();
+    let mine = 0x1 | 0x10 | 0x100 | 0x400;
+    script
+        .run("function sel() return (select(15, CombatLogGetCurrentEntry())) end")
+        .unwrap();
+    for (subevent, amount) in [
+        ("SPELL_DAMAGE", 1),
+        ("SPELL_HEAL", 2),
+        ("SPELL_DAMAGE", 3),
+        ("SPELL_HEAL", 4),
+        ("SPELL_DAMAGE", 5),
+    ] {
+        super::combat_log::record(lua, combat_event(subevent, 1, mine, amount));
+    }
+    script
+        .run(
+            r#"
+        CombatLogAddFilter("spell_damage,SPELL_MISSED")
+        -- The engine's flag reader: 0 is off.
+        assert(CombatLogGetNumEntries() == 3 and CombatLogGetNumEntries(0) == 3)
+        assert(CombatLogGetNumEntries(1) == 5)
+        -- From an entry the filter drops, the first one it passes only starts the walk.
+        assert(CombatLogSetCurrentEntry(2, 1) == 1 and sel() == 2)
+        assert(CombatLogAdvanceEntry(0) == 1 and sel() == 2)
+        assert(CombatLogAdvanceEntry(1) == 1 and sel() == 5, sel())
+        assert(CombatLogSetCurrentEntry(4, 1) == 1 and sel() == 4)
+        assert(CombatLogAdvanceEntry(-1) == 1 and sel() == 1, sel())
+        assert(CombatLogAdvanceEntry(2) == 1 and sel() == 5, sel())
+        assert(CombatLogAdvanceEntry(1) == nil and sel() == nil)
+        assert(CombatLogSetCurrentEntry(-1) == 1 and sel() == 3)
+        assert(CombatLogSetCurrentEntry("1.9") == 1 and sel() == 1)
+        local _, err = pcall(CombatLogSetCurrentEntry)
+        assert(string.find(err, "Usage: CombatLogSetCurrentEntry(index [,ignoreFilter])", 1, true), err)
+        _, err = pcall(CombatLogAdvanceEntry, {})
+        assert(string.find(err, "Usage: CombatLogAdvanceEntry(count [,ignoreFilter])", 1, true), err)
+
+        local function count(events, source, dest, spell)
+          CombatLogResetFilter()
+          CombatLogAddFilter(events, source, dest, spell)
+          return CombatLogGetNumEntries()
+        end
+        -- A guid is hex digits to the first other character, padded or not.
+        assert(count(nil, "0x0000000000000001") == 5 and count(nil, "1") == 5)
+        assert(count(nil, "0X1 me") == 5 and count(nil, "2") == 0 and count(nil, "me") == 0)
+        -- A mask that names a special bit is complete; anything else than a mask or a guid is all.
+        assert(count(nil, COMBATLOG_FILTER_ME) == 5 and count(nil, 1048576) == 0)
+        assert(count(nil, nil, COMBATLOG_OBJECT_NONE) == 5)
+        assert(count(nil, true, {}, 0) == 5)
+        -- A number as the event list is a name no event has.
+        assert(count(133) == 0 and count("") == 0)
+        assert(count(nil, nil, nil, 133) == 5 and count(nil, nil, nil, "fireBALL") == 5)
+        assert(count(nil, nil, nil, "133") == 0 and count(nil, nil, nil, 134) == 0)
+
+        -- The selection goes with the only entry there was.
+        CombatLogClearEntries()
+        CombatLogResetFilter()
+        SetCVar("combatLogRetentionTime", "0")
+    "#,
+        )
+        .unwrap();
+    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, mine, 6));
+    script
+        .run("assert(CombatLogSetCurrentEntry(1) == 1 and sel() == 6)")
+        .unwrap();
+    super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, mine, 7));
+    script
+        .run("assert(CombatLogGetNumEntries() == 1 and CombatLogGetCurrentEntry() == nil)")
+        .unwrap();
+}
+
+/// `combatlog/Entry.cpp`'s `Push`: an end the client has no name for is `UNKNOWNOBJECT`, and one
+/// that is not there the empty guid with no name and `COMBATLOG_OBJECT_NONE` for both its flags;
+/// the death recap's table leaves its guid out.
+#[test]
+fn a_combat_log_entry_words_its_missing_and_unnamed_ends_as_the_dll_does() {
+    use benilla_ui::script::{ScriptValue as V, UnitGuids};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        held: std::collections::HashMap::from([(3, 0)]),
+        ..Default::default()
+    });
+    let lua = script.lua();
+    script
+        .run(
+            r#"
+        UNKNOWNOBJECT = "Unbekannt"
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+        f:SetScript("OnEvent", function()
+          local _, _, hide, sguid, sname, sflags, sraid, dguid, dname, dflags, draid =
+            CombatLogGetCurrentEventInfo()
+          ends = tostring(hide) .. " " .. sguid .. " " .. tostring(sname) .. " " .. sflags .. " " .. sraid
+            .. "|" .. dguid .. " " .. tostring(dname) .. " " .. dflags .. " " .. draid
+        end)
+    "#,
+        )
+        .unwrap();
+    let mut unnamed = combat_event("SPELL_DAMAGE", 2, 0x511, 1);
+    unnamed.source.as_mut().unwrap().name = None;
+    super::combat_log::record(lua, unnamed);
+    script
+        .run(
+            r#"assert(ends == "false 0x0000000000000002 Unbekannt 1297 0"
+            .. "|0x0000000000000000 nil 2147483648 2147483648", ends)"#,
+        )
+        .unwrap();
+    let player = combat_event("SPELL_DAMAGE", 3, 0x511, 1).source;
+    let fall = super::combat_log::Event {
+        subevent: "ENVIRONMENTAL_DAMAGE",
+        source: None,
+        dest: player.clone(),
+        spell: None,
+        values: vec![V::Str("Falling".into()), V::Int(50), V::Int(10), V::Int(1)],
+        dest_health: Some((40, 100)),
+    };
+    super::combat_log::record(lua, fall);
+    script
+        .run(
+            r#"assert(string.find(ends, "^true 0x0000000000000000 nil 2147483648 2147483648|"), ends)"#,
+        )
+        .unwrap();
+    super::combat_log::record(
+        lua,
+        super::combat_log::Event {
+            subevent: "UNIT_DIED",
+            source: None,
+            dest: player,
+            spell: None,
+            values: Vec::new(),
+            dest_health: Some((0, 100)),
+        },
+    );
+    script
+        .run(
+            r#"
+        local hits = C_DeathRecap.GetRecapEvents()
+        assert(table.getn(hits) == 1 and hits[1].environmentalType == "Falling")
+        assert(hits[1].hideCaster == true and hits[1].sourceGUID == nil and hits[1].sourceName == nil)
+        assert(hits[1].sourceFlags == COMBATLOG_OBJECT_NONE)
+        assert(hits[1].destGUID == "0x0000000000000003")
     "#,
         )
         .unwrap();
@@ -3354,6 +3506,7 @@ fn the_encounter_engages_bosses_from_the_combat_log_and_ends_on_a_wipe_or_a_kill
             name: Some("x".into()),
             flags,
             raid_flags: 0,
+            controller: None,
         };
         super::combat_log::Event {
             subevent,
@@ -3457,6 +3610,7 @@ fn a_death_recap_keeps_the_hits_back_to_the_last_death_the_killing_blow_first() 
         name: Some(if guid == 3 { "Me" } else { "Ogre" }.into()),
         flags,
         raid_flags: 0,
+        controller: None,
     };
     let mob = 0xF130_0000_0100_0009;
     let hit = |subevent, spell: bool, amount: i64, overkill: i64, health| {

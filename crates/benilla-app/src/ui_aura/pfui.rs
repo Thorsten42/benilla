@@ -109,10 +109,21 @@ pub(super) fn unit(
     );
 }
 
+/// The `CROWD_CONTROL` filter's verdict on a spell (ClassicAPI's `spell/CrowdControl.cpp`): the aura
+/// type of one of its effects is a loss of control (possess, confuse, charm, fear, stun, pacify,
+/// root, silence, pacify and silence, disarm) or a slow. The record alone decides, not its mechanic,
+/// nor the aura's polarity or which of its effects are active.
+fn crowd_control(spell: &benilla_formats::SpellDisplay) -> bool {
+    spell
+        .effect_apply_aura
+        .iter()
+        .any(|aura| matches!(aura, 2 | 5 | 6 | 7 | 12 | 25 | 26 | 27 | 33 | 60 | 67))
+}
+
 fn project(slot: u8, flags: u8, state: &AuraState, catalog: Option<&SpellCatalog>) -> Aura {
     use benilla_protocol::messages::AURA_FLAG_EFF_INDEX_MASK;
     let mut state = state.clone();
-    let mut crowd_control = false;
+    let spell_id = state.spell_id;
     let (mut self_only, mut applies_aura) = (false, false);
     let mut immunities = Vec::new();
     if let Some(spell) = catalog.and_then(|catalog| catalog.get(state.spell_id)) {
@@ -120,8 +131,6 @@ fn project(slot: u8, flags: u8, state: &AuraState, catalog: Option<&SpellCatalog
         // Roster-only records carry no flags, so all DBC effects remain candidates there.
         let active = |i: usize| flags & AURA_FLAG_EFF_INDEX_MASK == 0 || flags & (8 >> i) != 0;
         let control = |aura| matches!(aura, 2 | 5 | 6 | 7 | 12 | 25 | 26 | 27 | 33 | 60 | 67 | 128);
-        let mechanic =
-            |mechanic| matches!(mechanic, 1..=3 | 5 | 7..=14 | 17 | 18 | 20 | 23 | 24 | 27 | 30);
         let control_effect = (0..3).any(|i| active(i) && control(spell.effect_apply_aura[i]));
         // The wire has no polarity bit. Keep negative-range and cancelable slots authoritative;
         // identify known overflow debuffs from AURA_IS_DEBUFF or intrinsically harmful effects.
@@ -143,16 +152,14 @@ fn project(slot: u8, flags: u8, state: &AuraState, catalog: Option<&SpellCatalog
             .iter()
             .any(|effect| matches!(effect, 6 | 27 | 35));
         immunities = crate::pfui::interrupts::immunities(spell);
-        crowd_control = !state.helpful
-            && (control_effect
-                || mechanic(spell.mechanic)
-                || (0..3).any(|i| active(i) && mechanic(spell.effect_mechanic[i])));
     }
     Aura {
         slot,
         state,
         source_guid: None,
-        crowd_control,
+        crowd_control: catalog
+            .and_then(|catalog| catalog.get(spell_id))
+            .is_some_and(crowd_control),
         self_only,
         applies_aura,
         immunities,
