@@ -24,6 +24,36 @@ pub(super) fn sun_direction(minute: f32) -> Vec3 {
     wow_to_bevy(wow_dir).normalize()
 }
 
+/// tortoise: the lighting sun while the mist lies ([`crate::mist`]): as low as the visible sun at
+/// dawn and dusk, so flat ground darkens and slopes that face it stand lit out of the mist. `share`
+/// is how much of that, 0 the reference's.
+///
+/// Deviation (tortoise): the reference's light sinks to 20 degrees at 18:00 and climbs again while
+/// the visible sun sets, because its table is a wobble that knows no sunset.
+pub(super) fn low_sun_direction(minute: f32, share: f32) -> Vec3 {
+    /// The lowest it stands, or a level plain would have no light but the sky's.
+    const LOWEST: f32 = 4.0;
+    // By night the light is the moon's, so the reference's height stands from 23:00 to 03:30.
+    let by_day = if minute < 720.0 {
+        ease(210.0, 330.0, minute)
+    } else {
+        ease(1380.0, 1275.0, minute)
+    };
+    let light = -sun_direction(minute);
+    let high = light.y.asin().to_degrees();
+    let visible = celestial_sun_direction(minute).y.asin().to_degrees();
+    let low = visible.clamp(LOWEST, high.max(LOWEST));
+    let to = (high + (low - high) * by_day * share.clamp(0.0, 1.0)).to_radians();
+    let level = Vec3::new(light.x, 0.0, light.z).normalize();
+    -(level * to.cos() + Vec3::Y * to.sin())
+}
+
+/// 0 at `from` to 1 at `to`, level at both ends.
+fn ease(from: f32, to: f32, v: f32) -> f32 {
+    let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The visible sun, body 0 of `0x6d3b80`: on the lighting sun's 45° bearing it rises and sets,
 /// polar angle 5° at solar noon to 100° (10° below the horizon) at night, offset from the camera in
 /// world space with no rotation. Returns the Bevy-space to-sun direction.
@@ -250,6 +280,24 @@ fn interp_daynight(table: &[(f32, f32)], dp: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mist's light stands with the visible sun at dusk, is the reference's at noon, at night
+    /// and at no share, and never jumps.
+    #[test]
+    fn the_low_sun_sets_and_comes_back_as_the_moon() {
+        let height = |m: f32, share: f32| (-low_sun_direction(m, share)).y.asin().to_degrees();
+        let stock = |m: f32| (-sun_direction(m)).y.asin().to_degrees();
+        for m in [0.0, 200.0, 540.0, 720.0, 1000.0, 1400.0] {
+            assert!((height(m, 1.0) - stock(m)).abs() < 0.01, "minute {m}");
+        }
+        assert!((height(1240.0, 1.0) - 4.0).abs() < 0.01);
+        assert!((height(1240.0, 0.0) - stock(1240.0)).abs() < 0.01);
+        for m in 0..1440 {
+            let (a, b) = (height(m as f32, 1.0), height((m + 1) as f32, 1.0));
+            assert!((a - b).abs() < 0.6, "minute {m}: {a} to {b}");
+            assert!(a >= 3.99);
+        }
+    }
 
     /// The cloud glow envelope under `0x6cf6c0`'s scan: full by day, zero at the twilight notches,
     /// and back to 1 past 22:10.
