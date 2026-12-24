@@ -88,6 +88,9 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
 }
 
 @fragment
+#ifdef DEPTH_PROMISE
+@early_depth_test(less_equal)
+#endif
 fn fragment(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
