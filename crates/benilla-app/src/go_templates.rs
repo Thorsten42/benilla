@@ -38,6 +38,12 @@ pub(crate) struct GoTemplate {
     pub(crate) meeting_stone: Option<MeetingStoneTemplate>,
     /// MO_TRANSPORT (type 15) only: the transport timetable's inputs.
     pub(crate) mo_transport: Option<MoTransport>,
+    /// The template's type (`[rec+0x04]`) and its `GameObjectDisplayInfo.dbc` id (`[rec+0x08]`),
+    /// as ClassicAPI's `C_GameObjectInfo.GetGameObjectInfoByID` reads them.
+    #[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+    pub(crate) type_id: u32,
+    #[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+    pub(crate) display_id: u32,
     /// The 24 data dwords (`[rec+0x1c]`), read by semantic through [`GoTemplate::column`].
     data: [i32; 24],
 }
@@ -51,6 +57,14 @@ impl GoTemplate {
             .ok()
             .and_then(|t| data_column(t, id))
             .map_or(0, |c| self.data[c])
+    }
+
+    /// SPELL_FOCUS (type 8): the `SpellFocusObject.dbc` id and the reach in yards, its columns 14
+    /// and 24 (`data[0]` and `data[1]`; the type's list at `0x80d840` is {14, 24, 30, 37}), as
+    /// ClassicAPI's `tradeskill/Tools.cpp` reads them. The caller tests the object's own type.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn spell_focus(&self) -> (u32, f32) {
+        (self.data[0] as u32, self.data[1] as u32 as f32)
     }
 
     /// The first `PageText` id the reader opens on, the pageID column (`GetPageTextId 0x5f5900`):
@@ -219,8 +233,21 @@ impl GameObjectTemplates {
         self.templates.answered_unknown(entry)
     }
 
-    /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE`.
+    /// Records a template with no display id.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, entry: u32, type_id: u32, name: String, data: &[i32; 24]) {
+        self.insert_shown(entry, type_id, 0, name, data);
+    }
+
+    /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE`.
+    pub(crate) fn insert_shown(
+        &mut self,
+        entry: u32,
+        type_id: u32,
+        display_id: u32,
+        name: String,
+        data: &[i32; 24],
+    ) {
         let lock_id = go_lock_slot(type_id)
             .and_then(|slot| data.get(slot))
             .map(|&v| v.max(0) as u32)
@@ -253,6 +280,8 @@ impl GameObjectTemplates {
                 floating_tooltip,
                 meeting_stone,
                 mo_transport,
+                type_id,
+                display_id,
                 data: *data,
             },
         );

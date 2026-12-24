@@ -145,6 +145,8 @@ fn error_handler(lua: &Lua) -> Option<Value> {
 /// 225 (`0x6f65cf`), `error in error handling`. The host's log reads the message from
 /// [`with_capture`], since the call may answer anything.
 fn error_function_native(vm: &mut Vm, nargs: usize) -> Result<usize, LuaError> {
+    #[cfg(feature = "pfui")]
+    super::pfui_host::addon_load::raised();
     let msg = vm.arg(nargs, 0);
     let key = vm.str(super::REG_ERRORHANDLER.as_bytes());
     let held = vm.heap.table(vm.registry).get(key);
@@ -310,11 +312,16 @@ pub(crate) fn execute_buffer_reported(
     match compiled {
         Ok(f) => {
             prepare(&f);
+            // The pfUI build hands an addon file its `(addonName, privateTable)` varargs.
+            #[cfg(feature = "pfui")]
+            let args = super::pfui_host::chunk_args(lua)?;
+            #[cfg(not(feature = "pfui"))]
+            let args = ();
             let mut top = None;
             let ran = with_capture(|| {
                 let r = match error_function(lua) {
-                    Some(h) => f.call_under::<()>(&h, ()),
-                    None => f.call::<()>(()),
+                    Some(h) => f.call_under::<()>(&h, args),
+                    None => f.call::<()>(args),
                 };
                 if let Err(e) = &r {
                     top = Some(stack_text(lua, e));

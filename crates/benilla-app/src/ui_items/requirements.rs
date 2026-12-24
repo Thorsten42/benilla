@@ -260,6 +260,23 @@ impl RequirementsLive<'_, '_> {
     }
 }
 
+impl RequirementsLive<'_, '_> {
+    /// The ClassicAPI layer's question: the known spells whole.
+    #[cfg(feature = "pfui")]
+    fn answer_layer(&self, ask: &mut LiveAsk<'_>) -> bool {
+        ask.answer(
+            |_: &benilla_ui::script::pfui_host::units::KnownSpellsQuery| {
+                Some(self.actions.as_deref()?.spells.iter().copied().collect())
+            },
+        )
+    }
+
+    #[cfg(not(feature = "pfui"))]
+    fn answer_layer(&self, _: &mut LiveAsk<'_>) -> bool {
+        false
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for RequirementsLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
         // A harness without the player's lists answers none of them.
@@ -281,5 +298,6 @@ impl crate::script_calls::live::LiveFamily for RequirementsLive<'_, '_> {
             || ask
                 .answer(|q: &KnowsSpellQuery| Some(self.actions.as_deref()?.spells.contains(&q.0)))
             || ask.answer(|_: &LockOpenersQuery| self.openers())
+            || self.answer_layer(ask)
     }
 }

@@ -60,6 +60,9 @@ pub struct M2Bounds {
     pub seat_z: Option<f32>,
     /// As a mount on a taxi, how far that seat sinks from Stand to Fly (`0x50ce62`-`0x50cf74`).
     pub fly_seat_drop: f32,
+    /// The header's collision box (`MD20+0xD0`, `CM2Model::GetCollisionBox` `0x713700`).
+    pub collision_min: [f32; 3],
+    pub collision_max: [f32; 3],
 }
 
 impl M2Bounds {
@@ -207,5 +210,7 @@ pub fn parse_m2_bounds(bytes: &[u8]) -> Result<M2Bounds> {
         mounted_pivot_drop: pivot_drop(bytes, MOUNT_ANIM_ID),
         seat_z: model.seat_attach_z,
         fly_seat_drop: pivot_drop(bytes, FLY_ANIM_ID),
+        collision_min: h.collision_box_min,
+        collision_max: h.collision_box_max,
     })
 }

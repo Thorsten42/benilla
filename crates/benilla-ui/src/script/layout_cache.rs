@@ -80,17 +80,23 @@ impl super::UiScript {
     ///
     /// `X:`/`Y:` round half away from zero (`0x490fc4`–`0x490fdf`, then `0x40a2b0`'s truncating
     /// `fistp`); `W:`/`H:` add a half and truncate (`0x4910cd`–`0x4910d3`).
+    ///
+    /// With pfUI, a frame ClassicAPI's `SetDontSavePosition` marked writes no row
+    /// (`frame/DontSavePosition.cpp`, its test in front of the writer's).
     pub fn user_placed_layouts(&self) -> Vec<FrameLayout> {
-        let mut candidates: Vec<(u64, FrameHandle, String)> = self
-            .model_ref()
-            .arena
-            .iter_frames()
-            .filter(|(_, f)| f.user_placed && (f.movable || f.resizable))
-            .filter_map(|(h, f)| {
-                let name = f.name.clone().filter(|n| !n.is_empty())?;
-                Some((f.created(), h, name))
-            })
-            .collect();
+        let mut candidates: Vec<(u64, FrameHandle, String)> = {
+            let model = self.model_ref();
+            model
+                .arena
+                .iter_frames()
+                .filter(|(_, f)| f.user_placed && (f.movable || f.resizable))
+                .filter(|&(h, _)| !kept_out(&model, h))
+                .filter_map(|(h, f)| {
+                    let name = f.name.clone().filter(|n| !n.is_empty())?;
+                    Some((f.created(), h, name))
+                })
+                .collect()
+        };
         candidates.sort_unstable_by_key(|c| c.0);
         let mut out = Vec::with_capacity(candidates.len());
         for (_, h, name) in candidates {
@@ -306,6 +312,18 @@ impl super::UiScript {
 
 /// `X:`/`Y:`'s rounding: a half added, or taken off below zero (`fcom 0.0; test ah,0x5; jp`),
 /// then truncated toward zero (`0x40a2b0`), so half rounds away from zero.
+/// A frame ClassicAPI's `SetDontSavePosition` keeps out of the writer.
+#[cfg(feature = "pfui")]
+fn kept_out(model: &super::Model, h: FrameHandle) -> bool {
+    model.dont_save_position.contains(&h)
+}
+
+/// Without the layer every user-placed frame is written.
+#[cfg(not(feature = "pfui"))]
+fn kept_out(_: &super::Model, _: FrameHandle) -> bool {
+    false
+}
+
 fn round_offset(v: f64) -> i32 {
     (if v < 0.0 { v - 0.5 } else { v + 0.5 }).trunc() as i32
 }

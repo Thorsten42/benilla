@@ -25,8 +25,8 @@ use super::{Model, ScriptCall, SoundRequest};
 mod by_name;
 pub use by_name::{resolve_spell_in_books, NamedSpell};
 
-const BOOKTYPE_SPELL: &str = "spell";
-const BOOKTYPE_PET: &str = "pet";
+pub(super) const BOOKTYPE_SPELL: &str = "spell";
+pub(super) const BOOKTYPE_PET: &str = "pet";
 
 /// `Usage: CastSpellByName(name [, onSelf])`, `0x846adc`.
 const USAGE_CAST_SPELL_BY_NAME: &str = "Usage: CastSpellByName(name [, onSelf])";
@@ -422,7 +422,7 @@ fn play_book_kit(lua: &Lua, name: &str) {
 /// is cast; otherwise `ClearCursor(1,1)` (`0x4b3354`) sends any held payload home, whatever the
 /// slot then does. A pet action on the cursor is not a spell there (`0x494e20` writes `0xb4e2f8`,
 /// not `0xb4e2f4`). Returns whether the verb is over.
-fn cast_head(lua: &Lua, id: u32, book_type: &str) -> bool {
+pub(super) fn cast_head(lua: &Lua, id: u32, book_type: &str) -> bool {
     let spell_held = matches!(
         lua.app_data_ref::<Model>().expect("model app_data").cursor,
         Some(CursorPayload::Spell(_))

@@ -48,8 +48,10 @@
 //!    what 1 and 3-4 wrote there, and recomputes the whole product from state.
 //!
 //! A new payload writer claims reserved bits through a typed accessor here, never a whole-payload
-//! convention of its own. Bit 31's one writer, `target::highlight::apply_highlight`, runs in
-//! `PostUpdate` after the `Update` payload writers, which drop the flag, and re-asserts it.
+//! convention of its own. Bit 31's world writer, `target::highlight::apply_highlight`, runs in
+//! `PostUpdate` after the `Update` payload writers, which drop the flag, and re-asserts it; a
+//! ClassicAPI model scene's actors (`portrait::scenes`, booth parts no world writer touches) take
+//! theirs from the actor's `SetHighlight`.
 
 /// The interior probe slot of an instance on the probe payload for good ([`probe_bits`]): every
 /// batch of a lit interior MODD prop. The shade writer skips it even under a WMO-display GameObject,

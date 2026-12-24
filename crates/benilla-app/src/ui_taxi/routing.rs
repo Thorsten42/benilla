@@ -281,6 +281,10 @@ pub(super) fn shown_fare(price: u32, discount: f64) -> u32 {
 pub(super) struct ResolvedTaxiNode {
     pub(super) node: u32,
     pub(super) chain: Vec<u32>,
+    /// A `TaxiPath` row leads straight from the current node here (`0x4dbad0`), which
+    /// `C_TaxiMap.GetTaxiRoute` reads.
+    #[cfg_attr(not(feature = "pfui"), allow(dead_code))]
+    pub(super) direct: bool,
     pub(super) cost: u32,
     /// The price the shown fare takes the discount off at the call: the direct path's, else the
     /// route's sum (`0x4dc44f`).
@@ -394,6 +398,7 @@ pub(super) fn build_nodes_for(
         resolved.push(ResolvedTaxiNode {
             node: n.id,
             chain: route.map_or_else(Vec::new, |route| route.chain),
+            direct: direct.is_some(),
             cost: fare,
             price,
             view: TaxiUiNode { cost: 0, ..view },

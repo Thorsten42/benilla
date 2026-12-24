@@ -45,6 +45,8 @@ mod tests;
 
 use check::{check, Transfer};
 use sections::Identity;
+#[cfg(feature = "pfui")]
+pub(crate) use sections::CONFIG;
 pub(crate) use sections::{BINDINGS, CHAT, LAYOUT, MACROS};
 
 /// The save timer's delay after a section's last write, `0x7530` ms (`0x5aff4e`).
@@ -78,6 +80,18 @@ impl AccountData {
         let mut state = self.lock();
         state.readers[section] = true;
         !state.pending[section]
+    }
+
+    /// `0x5afed0`, a section's write mid-session: whether it goes ahead, which a pending section's
+    /// does not (`0x5afee8`), with its upload timer restarted (`0x5aff30`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn write(&self, section: usize) -> bool {
+        let mut state = self.lock();
+        let goes = !state.pending[section];
+        if goes {
+            state.timers[section] = Some(Instant::now() + SAVE_DELAY);
+        }
+        goes
     }
 
     /// Whether section `section` is pending.
