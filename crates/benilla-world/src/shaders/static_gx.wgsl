@@ -233,7 +233,9 @@ struct GxVsOut {
     @location(4) primary: vec3<f32>,
     @location(5) color: vec4<f32>,
     // tortoise: the mist before a doodad (`air::through`), worked out at its corners: leaves
-    // overlap many times, and their triangles are small beside the mist. A building's walls are not.
+    // overlap many times, and their triangles are small beside the mist. A building's walls are
+    // not: they carry in xy how thick the mist's banks are before the corner (`air::banked`), and
+    // their pixels work out the rest.
     @location(6) haze: vec4<f32>,
 }
 
@@ -278,14 +280,20 @@ fn vertex(v: GxVertex) -> GxVsOut {
     let vc = select(vec4<f32>(1.0), v.color, (v.word & WORD_HAS_VC) != 0u);
     out.primary = vertex_light(v.normal, point_lit, vc, v.word);
     out.haze = vec4<f32>(0.0);
-    if (wow_light.mist.state.x > 0.5 && (v.word & WORD_WMO) == 0u) {
-        out.haze = air::through(
-            wow_light.mist,
-            wow_light.fog_color.xyz,
-            view.world_position.xyz,
-            world,
-            -(view_rot * p_cam).z,
-        );
+    if (wow_light.mist.state.x > 0.5) {
+        let bank = air::banked(wow_light.mist, p_cam);
+        if ((v.word & WORD_WMO) == 0u) {
+            out.haze = air::through(
+                wow_light.mist,
+                wow_light.fog_color.xyz,
+                view.world_position.xyz,
+                world,
+                -(view_rot * p_cam).z,
+                bank,
+            );
+        } else {
+            out.haze = vec4<f32>(bank, 0.0, 0.0);
+        }
     }
     return out;
 }
@@ -380,6 +388,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
                     view.world_position.xyz,
                     in.world_position.xyz,
                     eye_z,
+                    in.haze.xy,
                 );
             }
             rgb = haze.rgb + rgb * haze.w;

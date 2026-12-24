@@ -939,6 +939,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
          its end; a strength here puts mist in that fog's place outdoors, thick on the ground, \
          thin above it and lit from the sun's side, and 0 is the reference",
     ),
+    // tortoise: the mist's drifting banks. The knob is
+    // [`benilla_world::view::ViewDistance::drift`], 0 to 1 (`ViewDistance::set_drift`);
+    // `$WOW_MIST_DRIFT` overrides it for the session.
+    ours(
+        "fogDrift",
+        "1",
+        "tortoise: the reference has no mist and so no banks in it; while `mistDensity` lays mist, \
+         banks a few hundred yards wide drift through it with the wind and open and close the \
+         view, and 0 here lays the mist evenly and still; with `mistDensity` 0, the reference, \
+         this changes nothing",
+    ),
     // tortoise: steep terrain textured from the side. The knob is
     // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
     // session.

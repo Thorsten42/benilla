@@ -5,11 +5,15 @@
 //!
 //! How much of a layer lies between two points has a closed form, so there is no stepping, no noise
 //! and no flicker. `air.wgsl` draws it in every world shader from the rows [`Air::rows`] packs.
+//! The broad layer and the low sheet do not lie evenly: banks drift through them
+//! ([`crate::drift`]), so a view opens and closes again.
 //!
 //! The layers come from the zone's own light ([`Zone::layers`]), so every zone has them, or from a
 //! player's own table ([`Table`]). Colours are 1.12's gamma values, heights and distances yards.
 
 use std::f32::consts::{LOG2_E, PI};
+
+use crate::drift::{self, Banks};
 
 /// The mist one sees: the zone's fog colour, from the eye on.
 pub const BROAD: usize = 0;
@@ -22,8 +26,11 @@ pub const LOW: usize = 3;
 /// How many layers there are.
 pub const LAYERS: usize = 4;
 
-/// The `vec4` rows of `air.wgsl`'s `Air`: six of the whole mist, then three for each layer.
-pub const ROWS: usize = 6 + 3 * LAYERS;
+/// The `vec4` rows of `air.wgsl`'s `Air`: six of the whole mist, three for each layer, then one
+/// for each wave of the banks.
+pub const ROWS: usize = BANK_ROWS + drift::WAVES;
+/// The first of the banks' rows.
+const BANK_ROWS: usize = 6 + 3 * LAYERS;
 
 /// How a layer lies above the valley floor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,7 +68,13 @@ pub struct Layers {
     /// The height of the low one.
     pub low: Height,
     pub of: [Layer; LAYERS],
+    /// How unevenly the broad layer and the low sheet lie: the spread of the banks that drift
+    /// through them ([`crate::drift`]), against the layers' own thickness. 0 is an even mist.
+    pub banks: f32,
 }
+
+/// A table's hour that names no banks of its own: the rule's stand.
+const RULE_S_BANKS: f32 = -1.0;
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -118,7 +131,16 @@ impl Layers {
             high: self.high.lerp(to.high, t),
             low: self.low.lerp(to.low, t),
             of: std::array::from_fn(|i| self.of[i].lerp(to.of[i], t)),
+            banks: mix(self.banks, to.banks, t),
         }
+    }
+
+    /// A table's hour with the `rule`'s banks where it names none.
+    fn with_banks_of(mut self, rule: &Self) -> Self {
+        if self.banks < 0.0 {
+            self.banks = rule.banks;
+        }
+        self
     }
 
     /// The same mist for a frame that 1.12's full-screen glow of this `weight` goes over: it adds
@@ -162,6 +184,10 @@ const FADE: f32 = 100.0;
 const FAR_FADE: f32 = 1000.0;
 /// A storm's rain thickens the air to this many times.
 const STORM_DENSITY: f32 = 2.5;
+/// The banks' spread where the usual hangs in the air, what twice as much adds to it, and what a
+/// low sheet adds: mist drifts in banks most over marsh, old forest and a misty coast, least on a
+/// dry plain in the wind.
+const BANKS: (f32, f32, f32) = (0.4, 0.1, 0.1);
 
 impl Zone {
     /// The rule: the mist a zone's own colours give.
@@ -175,7 +201,9 @@ impl Zone {
         let pale = 0.35 + 0.45 * smooth(0.1, 0.8, self.sun_height);
         let sun = mix3(self.sunlight, [1.0, 0.97, 0.90], pale * (1.0 - night));
         let bright = |by: f32| self.fog.map(|c| 1.0 - (1.0 - c).powf(by));
+        let banks = BANKS.0 + BANKS.1 * self.thick.max(0.01).log2() + BANKS.2 * self.low;
         Layers {
+            banks: banks.clamp(0.0, 0.6),
             high: Height {
                 base: 0.0,
                 fade: FADE * self.tall,
@@ -243,6 +271,10 @@ pub struct Air {
     /// The height the eye stands over what it looks at in which the far layer thins out to a
     /// third; 0 leaves it alone.
     pub drop: f32,
+    /// Where the banks are that drift through the broad layer and the low sheet.
+    pub banks: Banks,
+    /// How much of [`Layers::banks`] is drawn, the player's dial: 0 stills the mist, 1 is all.
+    pub drift: f32,
     /// The unit vector to the sun or the moon.
     pub toward: [f32; 3],
     /// How much mist lies before the open sky, as a distance.
@@ -262,11 +294,12 @@ fn stack(y: f32, fade: f32) -> f32 {
 }
 
 impl Air {
-    /// The rows of `air.wgsl`'s `Air` for an eye at the height `eye_y`. What a pixel would work out
-    /// alike for the whole frame is worked out here, and every exponent is one to the base 2, the
-    /// chip's own.
-    pub fn rows(&self, eye_y: f32) -> [[f32; 4]; ROWS] {
+    /// The rows of `air.wgsl`'s `Air` for an eye at `eye` (x, the height, z). What a pixel would
+    /// work out alike for the whole frame is worked out here, and every exponent is one to the
+    /// base 2, the chip's own.
+    pub fn rows(&self, eye: [f32; 3]) -> [[f32; 4]; ROWS] {
         let l = &self.layers;
+        let eye_y = eye[1];
         let height = |h: Height| {
             let y = eye_y - self.floor - h.base;
             [y, h.fade, stack(y, h.fade), -LOG2_E / h.fade]
@@ -298,6 +331,8 @@ impl Air {
         if self.drop > 0.0 {
             rows[8 + 3 * FAR][3] = -LOG2_E / self.drop;
         }
+        let spread = l.banks.max(0.0) * self.drift.clamp(0.0, 1.0);
+        rows[BANK_ROWS..].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
         rows
     }
 }
@@ -323,6 +358,7 @@ struct Place {
 /// at 20:40 high 0 100 low 0 50     # the base and the fade of the two heights
 /// broad 0.0019 0 0.7 393939 ff6545 2 0.6   # density, start, limit, shade, sun, strength, focus
 /// glow 0.0001 200 1 272727 ff6545 2 0.9
+/// drift 0.6                        # the banks' spread at this hour; without the line, the rule's
 /// ```
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
@@ -378,9 +414,15 @@ impl Table {
                             fade: h[3].max(1.0),
                         },
                         of: Default::default(),
+                        banks: RULE_S_BANKS,
                     };
                     let place = places.last_mut().ok_or_else(bad)?;
                     place.hours.push((time[0] * 60.0 + time[1], layers));
+                }
+                ["drift", spread] => {
+                    let spread = numbers(&[spread])?[0].clamp(0.0, 1.0);
+                    let hour = places.last_mut().and_then(|p| p.hours.last_mut());
+                    hour.ok_or_else(bad)?.1.banks = spread;
                 }
                 [name, density, start, limit, shade, sun, strength, focus] => {
                     let i = ["broad", "glow", "far", "low"]
@@ -425,7 +467,7 @@ impl Table {
             .collect();
         here.sort_by(|a, b| b.0.total_cmp(&a.0));
         here.into_iter().fold(*rule, |under, (d, p)| {
-            let layers = by_hour(&p.hours, minute).unwrap_or(*rule);
+            let layers = by_hour(&p.hours, minute, rule).unwrap_or(*rule);
             let weight = match p.at {
                 None => 1.0,
                 Some(_) => ((p.reach.1 - d) / (p.reach.1 - p.reach.0).max(1.0)).clamp(0.0, 1.0),
@@ -435,8 +477,9 @@ impl Table {
     }
 }
 
-/// The value at a minute between the two hours round it, across midnight too.
-fn by_hour(hours: &[(f32, Layers)], minute: f32) -> Option<Layers> {
+/// The value at a minute between the two hours round it, across midnight too, with the `rule`'s
+/// banks at an hour that names none.
+fn by_hour(hours: &[(f32, Layers)], minute: f32, rule: &Layers) -> Option<Layers> {
     const DAY: f32 = 1440.0;
     if hours.is_empty() {
         return None;
@@ -444,11 +487,12 @@ fn by_hour(hours: &[(f32, Layers)], minute: f32) -> Option<Layers> {
     let next = hours.iter().position(|(t, _)| *t > minute).unwrap_or(0);
     let prev = (next + hours.len() - 1) % hours.len();
     let ((t0, a), (t1, b)) = (&hours[prev], &hours[next]);
+    let (a, b) = (a.with_banks_of(rule), b.with_banks_of(rule));
     let span = (t1 - t0).rem_euclid(DAY);
     if span == 0.0 {
-        return Some(*a);
+        return Some(a);
     }
-    Some(a.lerp(b, (minute - t0).rem_euclid(DAY) / span))
+    Some(a.lerp(&b, (minute - t0).rem_euclid(DAY) / span))
 }
 
 /// The valley floor round an eye, from heights sampled there with their weights: the height a
@@ -486,11 +530,16 @@ mod tests {
             haze: 1.0,
             sink: 0.0,
             drop: 0.0,
+            banks: Banks::at(900.0, 0.0),
+            drift: 0.0,
             toward: [0.6, 0.2, 0.774_596_7],
             sky: 8000.0,
             ends: (1277.0, 8000.0),
         }
     }
+
+    /// Where the tests' eye stands on the map.
+    const EYE: [f32; 2] = [6420.0, 480.0];
 
     /// A colour already weighted, and the share of the surface behind it that stays.
     type Veil = ([f32; 3], f32);
@@ -500,9 +549,44 @@ mod tests {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     }
 
-    /// `air.wgsl`'s `layers`, line for line, from the rows it reads.
-    fn drawn(rows: &[[f32; 4]; ROWS], way: [f32; 3], behind: Veil) -> Veil {
-        const LEAST_RISE: f32 = 0.25;
+    const LEAST_RISE: f32 = 0.25;
+
+    /// `air.wgsl`'s `banked`, line for line: how thick the banks are along `way` for the broad
+    /// layer and for the low sheet.
+    fn banked(rows: &[[f32; 4]; ROWS], way: [f32; 3]) -> [f32; 2] {
+        let [state, _, high, low, exponent, start, ..] = rows;
+        let waves: &[[f32; 4]; drift::WAVES] = rows[BANK_ROWS..].try_into().unwrap();
+        if waves[3][0] == 0.0 {
+            return [1.0; 2];
+        }
+        let banks = |part: (f32, f32)| drift::mean(waves, [way[0], way[2]], part.0, part.1);
+        let within = |lie: &[f32; 4], y: f32, rise: f32, start: f32| {
+            let cross = ((2.0 * lie[1] - y) / rise).clamp(start, 1.0);
+            (
+                if rise < 0.0 { cross } else { start },
+                if rise > 0.0 { cross } else { 1.0 },
+            )
+        };
+        let sunk = |lie: &[f32; 4], rise: f32| (-(lie[0] + rise)).max(0.0) * state[3];
+        let len = along(way, way).sqrt().max(0.001);
+        let rise = if way[1].abs() < LEAST_RISE {
+            LEAST_RISE
+        } else {
+            way[1]
+        };
+        let part = |lie: &[f32; 4], start: f32| {
+            within(lie, lie[0] + sunk(lie, rise), rise, (start / len).min(1.0))
+        };
+        let broad = banks(part(high, start[0]));
+        if exponent[3] >= 0.0 {
+            return [broad; 2];
+        }
+        [broad, banks(part(low, start[3]))]
+    }
+
+    /// `air.wgsl`'s `layers`, line for line, from the rows it reads; `bank` is [`banked`] of the
+    /// way, or of the corners of the surface it ends on.
+    fn drawn(rows: &[[f32; 4]; ROWS], way: [f32; 3], behind: Veil, bank: [f32; 2]) -> Veil {
         let [state, toward, high, low, exponent, start, of @ ..] = rows;
         let stacked =
             |lie: &[f32; 4], y: f32| y.min(0.0) + lie[1] * (1.0 - (y.max(0.0) * lie[3]).exp2());
@@ -544,12 +628,13 @@ mod tests {
             out = veil(out, colour(FAR), limit(FAR) * (1.0 - far.exp2()));
             out = veil(out, colour(GLOW), limit(GLOW) * (1.0 - glow.exp2()));
         }
-        let mut depth = exponent[0] * (len - start[0]).max(0.0) * share;
+        let mut depth = exponent[0] * (len - start[0]).max(0.0) * share * bank[0];
         let mut near = colour(BROAD);
         let mut most = limit(BROAD);
         if exponent[3] < 0.0 {
+            let low_down = sunk(low, rise);
             let sheet =
-                exponent[3] * (len - start[3]).max(0.0) * mean_share(low, rise, sunk(low, rise));
+                exponent[3] * (len - start[3]).max(0.0) * mean_share(low, rise, low_down) * bank[1];
             depth += sheet;
             let part = sheet / depth.min(-0.000_001);
             near = mix3(near, colour(LOW), part);
@@ -561,7 +646,8 @@ mod tests {
     impl Air {
         /// What the mist makes of a surface `way` (east, up, south) from an eye at `eye_y`.
         fn through(&self, eye_y: f32, way: [f32; 3], behind: Veil) -> Veil {
-            drawn(&self.rows(eye_y), way, behind)
+            let rows = self.rows([EYE[0], eye_y, EYE[1]]);
+            drawn(&rows, way, behind, banked(&rows, way))
         }
 
         /// The same from the layers themselves, their thickness added up over small steps.
@@ -570,6 +656,16 @@ mod tests {
             let l = &self.layers;
             let len = along(way, way).sqrt();
             let lit = along(way, self.toward) / len;
+            let waves = self
+                .banks
+                .rows(EYE, l.banks.max(0.0) * self.drift.clamp(0.0, 1.0));
+            // How thick the banks are at the share `t` of the way.
+            let bank = |i: usize, t: f32| {
+                if i == GLOW || i == FAR {
+                    return 1.0;
+                }
+                drift::field(&waves, [way[0] * t, way[2] * t]).max(0.0)
+            };
             let depth = |i: usize, h: Height| {
                 let step = len / STEPS as f32;
                 // The base sinks to a surface that lies under it.
@@ -577,8 +673,8 @@ mod tests {
                 let full: f64 = (0..STEPS)
                     .map(|n| (n as f32 + 0.5) / STEPS as f32)
                     .filter(|t| t * len > l.of[i].start)
-                    .map(|t| eye_y + way[1] * t - self.floor - h.base + down)
-                    .map(|y| f64::from((-y.max(0.0) / h.fade).exp() * step))
+                    .map(|t| (eye_y + way[1] * t - self.floor - h.base + down, bank(i, t)))
+                    .map(|(y, bank)| f64::from((-y.max(0.0) / h.fade).exp() * step * bank))
                     .sum();
                 let times = if i == GLOW || i == FAR {
                     self.haze
@@ -797,16 +893,115 @@ mod tests {
     #[test]
     fn the_rows_carry_the_setting_and_where_the_world_ends() {
         let mut air = air(EVENING);
-        let once = air.rows(130.0);
+        let once = air.rows([0.0, 130.0, 0.0]);
         air.density = 1.5;
-        let more = air.rows(130.0);
+        let more = air.rows([0.0, 130.0, 0.0]);
         assert_eq!(more[0], [1.0, 1277.0, 8000.0, 0.0]);
         assert_eq!((more[1][3], more[2][0]), (8000.0, 90.0));
         assert!((more[4][BROAD] - 1.5 * once[4][BROAD]).abs() < 1e-9);
         assert_eq!(more[7][..3], EVENING.layers().of[BROAD].shade);
         // A wall no farther than the eye divides by nothing.
         air.ends = (0.0, 0.0);
-        assert!(air.rows(130.0)[0].iter().all(|v| v.is_finite()));
+        assert!(air.rows([0.0, 130.0, 0.0])[0].iter().all(|v| v.is_finite()));
+    }
+
+    /// The banks thicken and thin the two near layers and leave the far ones alone: over a way
+    /// of a few hundred yards the mist is now thin, now thick, by where the banks are, and over
+    /// the whole land it is the still mist's again. With the dial at 0, or in a zone without
+    /// banks, the rows are the still mist's to the last digit.
+    #[test]
+    fn banks_drift_through_the_near_layers_alone() {
+        let mut still = air(EVENING);
+        let mut drifting = Air {
+            drift: 1.0,
+            ..still
+        };
+        assert!(drifting.layers.banks > 0.3);
+        let eye = [EYE[0], 45.0, EYE[1]];
+        assert_ne!(still.rows(eye), drifting.rows(eye));
+        assert_eq!(
+            still.rows(eye)[..BANK_ROWS],
+            drifting.rows(eye)[..BANK_ROWS]
+        );
+        drifting.layers.banks = 0.0;
+        still.layers.banks = 0.0;
+        assert_eq!(still.rows(eye), drifting.rows(eye));
+        drifting.layers.banks = 0.5;
+        // Near: the share of a surface left 400 yd away, all round and over an hour.
+        let (mut least, mut most, mut sum, mut n) = (1.0f32, 0.0f32, 0.0f32, 0);
+        for secs in 0..40 {
+            drifting.banks = Banks::at(f64::from(secs) * 97.0, 0.0);
+            for turn in 0..12 {
+                let (sin, cos) = (turn as f32 * std::f32::consts::FRAC_PI_6).sin_cos();
+                let left = drifting
+                    .through(45.0, [400.0 * cos, 0.0, 400.0 * sin], NOTHING)
+                    .1;
+                (least, most) = (least.min(left), most.max(left));
+                sum += left;
+                n += 1;
+            }
+        }
+        let even = air(EVENING).through(45.0, [400.0, 0.0, 0.0], NOTHING).1;
+        assert!(
+            least < even - 0.1 && most > even + 0.1,
+            "{least} {even} {most}"
+        );
+        assert!(
+            (sum / n as f32 - even).abs() < 0.03,
+            "{} {even}",
+            sum / n as f32
+        );
+        // Far: the far layer alone is left out there, and it stands still.
+        let far = |air: &Air| air.through(2000.0, [6000.0, 1500.0, 0.0], NOTHING);
+        let (a, b) = (far(&drifting), far(&air(EVENING)));
+        assert!((a.1 - b.1).abs() < 0.01, "{a:?} {b:?}");
+    }
+
+    /// With banks the shader's sum is no longer exact: it takes each layer's own depth times the
+    /// banks' mean on the part of the way that lies in the layer, where small steps weigh every
+    /// yard by how thick the layer is there. The two stay close: a twentieth of a surface on
+    /// most ways, never a quarter.
+    #[test]
+    fn with_banks_the_shader_stays_near_the_sum_of_small_steps() {
+        let wood = Zone {
+            thick: 2.0,
+            tall: 4.0,
+            low: 1.0,
+            ..EVENING
+        };
+        let (mut worst, mut sum, mut n) = (0.0f32, 0.0f32, 0);
+        for zone in [EVENING, wood] {
+            let air = Air {
+                drift: 1.0,
+                sink: 1.0,
+                ..air(zone)
+            };
+            for eye in [10.0f32, 42.0, 120.0, 700.0] {
+                for (flat, rise) in [
+                    (40.0f32, 0.0f32),
+                    (150.0, 4.0),
+                    (400.0, 90.0),
+                    (400.0, -30.0),
+                    (900.0, -60.0),
+                    (1100.0, 300.0),
+                    (3000.0, -600.0),
+                    (7000.0, 1200.0),
+                ] {
+                    for turn in 0..9 {
+                        let (sin, cos) = (turn as f32 * 0.7).sin_cos();
+                        let way = [flat * cos, rise, flat * sin];
+                        let got = air.through(eye, way, NOTHING);
+                        let want = air.stepped(eye, way, NOTHING);
+                        let off = (got.1 - want.1).abs();
+                        worst = worst.max(off);
+                        sum += off;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert!(sum / (n as f32) < 0.05, "{}", sum / n as f32);
+        assert!(worst < 0.25, "{worst}");
     }
 
     const TWO: &str = "\
@@ -855,6 +1050,23 @@ mod tests {
         let edge = t.over(&sheet, 1, [7000.0, 500.0], 720.0).of[LOW];
         assert!((edge.density - 0.0005).abs() < 1e-6);
         assert_eq!((edge.limit, edge.shade), (0.5, [32.0 / 255.0; 3]));
+    }
+
+    /// An hour's `drift` line sets the banks' spread there; an hour without one keeps the rule's.
+    #[test]
+    fn a_table_s_hour_names_its_banks_or_keeps_the_rule_s() {
+        let text = "place 1\nat 6:00 high 0 90 low 0 40\ndrift 0.2\nat 18:00 high 0 90 low 0 40\n";
+        let t = Table::parse(text).unwrap();
+        let rule = EVENING.layers();
+        assert!((rule.banks - 0.4).abs() < 1e-6);
+        let at = |minute: f32| t.over(&rule, 1, [0.0, 0.0], minute).banks;
+        assert!((at(360.0) - 0.2).abs() < 1e-6);
+        assert!((at(1080.0) - 0.4).abs() < 1e-6);
+        assert!((at(720.0) - 0.3).abs() < 1e-6);
+        assert!(
+            Table::parse("place 1\ndrift 0.2").is_err(),
+            "no hour to set it for"
+        );
     }
 
     #[test]

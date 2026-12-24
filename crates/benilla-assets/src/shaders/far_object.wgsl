@@ -76,6 +76,8 @@ struct FarVsOut {
     @location(2) primary: vec4<f32>,
     // A flat part's colour of this surface, in the texel's place; white for a textured part.
     @location(3) @interpolate(flat) surface: vec3<f32>,
+    // How thick the mist's banks are before this corner (`air::banked`).
+    @location(4) bank: vec2<f32>,
 }
 
 struct FarFsOut {
@@ -131,6 +133,7 @@ fn vertex(in: Vertex) -> FarVsOut {
 #endif
     let lit = select(light_at(n), vec3<f32>(1.0), o.kind.y > 0.5);
     out.primary = vec4<f32>(clamp(vcol.rgb * lit, vec3<f32>(0.0), vec3<f32>(1.0)), vcol.a);
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -177,7 +180,8 @@ fn fragment(in: FarVsOut) -> FarFsOut {
         let none = vec3<f32>(0.0);
         if (w.mist.state.x > 0.5) {
             let eye = view.world_position.xyz;
-            let haze = air::through(w.mist, w.fog_color.xyz, eye, in.world_position.xyz, eye_z);
+            let haze =
+                air::through(w.mist, w.fog_color.xyz, eye, in.world_position.xyz, eye_z, in.bank);
             rgb = rgb * haze.w + select(haze.rgb, none, glows);
         } else {
             let fog = select(w.fog_color.xyz, none, glows);
