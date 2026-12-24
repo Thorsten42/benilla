@@ -61,6 +61,38 @@ impl Mist {
     }
 }
 
+/// How the mist lies for an eye that looks down from a height, and how far the setting reaches.
+#[derive(Clone, Copy)]
+struct Lie {
+    /// [`Air::sink`].
+    sink: f32,
+    /// [`Air::drop`], yards.
+    drop: f32,
+    /// The most of the setting the glow and the far layer take: past it the near mist alone
+    /// thickens, or the whole land would drown in the far layer's colour at 200 %.
+    haze: f32,
+}
+
+impl Lie {
+    /// `$WOW_MIST_SINK` (0 to 1), `$WOW_MIST_DROP` (yards, 0 for none) and `$WOW_MIST_HAZE` (a
+    /// multiple) set them for the session.
+    fn get() -> Self {
+        static LIE: std::sync::OnceLock<Lie> = std::sync::OnceLock::new();
+        let dial = |name: &str, usual: f32| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(usual)
+        };
+        *LIE.get_or_init(|| Lie {
+            sink: dial("WOW_MIST_SINK", 1.0).min(1.0),
+            drop: dial("WOW_MIST_DROP", 300.0),
+            haze: dial("WOW_MIST_HAZE", 1.0),
+        })
+    }
+}
+
 /// A player's own mist in place of the rule's, where it names one ([`Table`]).
 #[derive(Resource, Default)]
 pub struct MistTable(Option<Table>);
@@ -308,10 +340,14 @@ fn resolve_mist(
     for layer in &mut layers.of {
         layer.strength *= light.cloud_glow_track;
     }
+    let lie = Lie::get();
     let air = Air {
         layers,
         floor,
         density: view.mist,
+        haze: view.mist.min(lie.haze),
+        sink: lie.sink,
+        drop: lie.drop,
         toward: light.cloud_glow_dir.to_array(),
         sky: horizon.distance().unwrap_or(CAM_FAR),
         // A far view ends as it does under the outdoor fog; without one the world ends at the wall.

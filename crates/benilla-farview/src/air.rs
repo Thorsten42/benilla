@@ -233,8 +233,16 @@ pub struct Air {
     pub layers: Layers,
     /// The height of the valley floor the layers lie on, in the world's own heights.
     pub floor: f32,
-    /// A multiple of every density, the player's setting.
+    /// A multiple of the broad layer's and the low sheet's density, the player's setting.
     pub density: f32,
+    /// The same for the glow and the far layer.
+    pub haze: f32,
+    /// How far the layers' base sinks to a surface that lies under it, 0 to 1: at 1 the mist lies
+    /// on the lowland one looks down on from a hill, at 0 everything under the base is full of it.
+    pub sink: f32,
+    /// The height the eye stands over what it looks at in which the far layer thins out to a
+    /// third; 0 leaves it alone.
+    pub drop: f32,
     /// The unit vector to the sun or the moon.
     pub toward: [f32; 3],
     /// How much mist lies before the open sky, as a distance.
@@ -265,11 +273,18 @@ impl Air {
         };
         let (from, to) = self.ends;
         let mut rows = [[0.0; 4]; ROWS];
-        rows[0] = [1.0, from, 1.0 / (to - from).max(1.0), 0.0];
+        rows[0] = [1.0, from, 1.0 / (to - from).max(1.0), self.sink];
         rows[1] = [self.toward[0], self.toward[1], self.toward[2], self.sky];
         rows[2] = height(l.high);
         rows[3] = height(l.low);
-        rows[4] = l.of.map(|l| -LOG2_E * l.density * self.density);
+        rows[4] = std::array::from_fn(|i| {
+            let times = if i == GLOW || i == FAR {
+                self.haze
+            } else {
+                self.density
+            };
+            -LOG2_E * l.of[i].density * times
+        });
         rows[5] = l.of.map(|l| l.start);
         for (i, l) in l.of.iter().enumerate() {
             let (g, at) = (l.focus, 6 + 3 * i);
@@ -280,6 +295,9 @@ impl Air {
             rows[at + 2][..3].copy_from_slice(&light);
         }
         rows[7 + 3 * FAR][3] = -LOG2_E / FAR_FADE;
+        if self.drop > 0.0 {
+            rows[8 + 3 * FAR][3] = -LOG2_E / self.drop;
+        }
         rows
     }
 }
@@ -465,6 +483,9 @@ mod tests {
             layers: zone.layers(),
             floor: 40.0,
             density: 1.0,
+            haze: 1.0,
+            sink: 0.0,
+            drop: 0.0,
             toward: [0.6, 0.2, 0.774_596_7],
             sky: 8000.0,
             ends: (1277.0, 8000.0),
@@ -482,11 +503,17 @@ mod tests {
     /// `air.wgsl`'s `layers`, line for line, from the rows it reads.
     fn drawn(rows: &[[f32; 4]; ROWS], way: [f32; 3], behind: Veil) -> Veil {
         const LEAST_RISE: f32 = 0.25;
-        let [_, toward, high, low, exponent, start, of @ ..] = rows;
-        let mean_share = |lie: &[f32; 4], rise: f32| {
-            let end = lie[0] + rise;
-            let under = end.min(0.0) + lie[1] * (1.0 - (end.max(0.0) * lie[3]).exp2());
-            (under - lie[2]) / rise
+        let [state, toward, high, low, exponent, start, of @ ..] = rows;
+        let stacked =
+            |lie: &[f32; 4], y: f32| y.min(0.0) + lie[1] * (1.0 - (y.max(0.0) * lie[3]).exp2());
+        let sunk = |lie: &[f32; 4], rise: f32| (-(lie[0] + rise)).max(0.0) * state[3];
+        let mean_share = |lie: &[f32; 4], rise: f32, down: f32| {
+            let under = if down > 0.0 {
+                stacked(lie, lie[0] + down)
+            } else {
+                lie[2]
+            };
+            (stacked(lie, lie[0] + rise + down) - under) / rise
         };
         let len = along(way, way).sqrt().max(0.001);
         let lit = along(way, [toward[0], toward[1], toward[2]]) / len;
@@ -505,12 +532,14 @@ mod tests {
         } else {
             way[1]
         };
-        let share = mean_share(high, rise);
+        let down = sunk(high, rise);
+        let share = mean_share(high, rise, down);
         let mut out = behind;
         if len > start[1].min(start[2]) {
             let beyond = (len - start[2]).max(0.0);
-            let middle = (high[0] + way[1] * (1.0 - 0.5 * beyond / len)).max(0.0);
-            let far = exponent[2] * beyond * (middle * of[3 * FAR + 1][3]).exp2();
+            let middle = (high[0] + down + way[1] * (1.0 - 0.5 * beyond / len)).max(0.0);
+            let over = (-way[1]).max(0.0) * of[3 * FAR + 2][3];
+            let far = exponent[2] * beyond * (middle * of[3 * FAR + 1][3] + over).exp2();
             let glow = exponent[1] * (len - start[1]).max(0.0) * share;
             out = veil(out, colour(FAR), limit(FAR) * (1.0 - far.exp2()));
             out = veil(out, colour(GLOW), limit(GLOW) * (1.0 - glow.exp2()));
@@ -519,7 +548,8 @@ mod tests {
         let mut near = colour(BROAD);
         let mut most = limit(BROAD);
         if exponent[3] < 0.0 {
-            let sheet = exponent[3] * (len - start[3]).max(0.0) * mean_share(low, rise);
+            let sheet =
+                exponent[3] * (len - start[3]).max(0.0) * mean_share(low, rise, sunk(low, rise));
             depth += sheet;
             let part = sheet / depth.min(-0.000_001);
             near = mix3(near, colour(LOW), part);
@@ -542,13 +572,26 @@ mod tests {
             let lit = along(way, self.toward) / len;
             let depth = |i: usize, h: Height| {
                 let step = len / STEPS as f32;
+                // The base sinks to a surface that lies under it.
+                let down = (-(eye_y + way[1] - self.floor - h.base)).max(0.0) * self.sink;
                 let full: f64 = (0..STEPS)
                     .map(|n| (n as f32 + 0.5) / STEPS as f32)
                     .filter(|t| t * len > l.of[i].start)
-                    .map(|t| eye_y + way[1] * t - self.floor - h.base)
+                    .map(|t| eye_y + way[1] * t - self.floor - h.base + down)
                     .map(|y| f64::from((-y.max(0.0) / h.fade).exp() * step))
                     .sum();
-                l.of[i].density * self.density * full as f32
+                let times = if i == GLOW || i == FAR {
+                    self.haze
+                } else {
+                    self.density
+                };
+                // The far layer thins the higher the eye stands over what it looks at.
+                let seen_from_above = if i == FAR && self.drop > 0.0 {
+                    (-(-way[1]).max(0.0) / self.drop).exp()
+                } else {
+                    1.0
+                };
+                l.of[i].density * times * seen_from_above * full as f32
             };
             let colour = |l: &Layer| {
                 let g = l.focus;
@@ -593,8 +636,20 @@ mod tests {
         for layer in &mut late.layers.of {
             layer.start += 60.0;
         }
+        // The same with the base sinking to what one looks down on, the far layer thinning from
+        // above, and a setting that thickens the near layers alone.
+        let sinking = Air {
+            sink: 1.0,
+            ..air(wood)
+        };
+        let from_above = Air {
+            sink: 1.0,
+            drop: 300.0,
+            density: 2.0,
+            ..air(EVENING)
+        };
         let mut worst = 0.0f32;
-        for air in [air(EVENING), air(wood), late] {
+        for air in [air(EVENING), air(wood), late, sinking, from_above] {
             for eye in [10.0f32, 42.0, 120.0, 700.0] {
                 for (flat, rise) in [
                     (3.0f32, -1.7f32),
@@ -701,7 +756,7 @@ mod tests {
     #[test]
     fn thin_air_changes_nothing() {
         let mut air = air(EVENING);
-        air.density = 0.0;
+        (air.density, air.haze) = (0.0, 0.0);
         let behind = ([0.2, 0.1, 0.05], 0.5);
         assert_eq!(air.through(60.0, [900.0, 5.0, 40.0], behind), behind);
     }
