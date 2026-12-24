@@ -736,6 +736,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set("__framescript_meta", frame_meta)?;
 
     let create_frame = lua.create_function(create_frame)?;
+    lua.set_named_registry_value(REG_CREATE_FRAME, &create_frame)?;
     lua.globals().set("CreateFrame", create_frame)?;
     Ok(())
 }
@@ -812,6 +813,10 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
 
     Ok(())
 }
+
+/// Registry key of the engine's own `CreateFrame`: what the XML loader calls, whatever a script
+/// put in the global's place.
+pub(crate) const REG_CREATE_FRAME: &str = "__benilla_create_frame";
 
 /// Registry key of the per-kind frame metatables, each keyed by its kind's first method-table key,
 /// `""` for a kind with none.
