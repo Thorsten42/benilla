@@ -83,6 +83,7 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: from a hill the mist lies on the land below, not in the air between
 - tortoise: the far view ends at one range from the eye, at the picture's sides too
 - tortoise: the options name the mist Fog, and 1.12's fog Classic Fog Distance
+- tortoise: a ghost keeps the death light's own fog
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

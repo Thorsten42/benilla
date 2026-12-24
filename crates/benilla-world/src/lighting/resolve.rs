@@ -23,17 +23,26 @@ use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLi
 /// `view.fog`, 1 by default, which is the reference's pair. With a far view open (`horizon`, its
 /// distance) the pair is `benilla_farview`'s haze ramp instead, because the ground goes on past
 /// `farclip` then.
+///
+/// A ghost keeps the reference's pair under both: the death profile's near fog is the look of
+/// being dead, a bright veil between the nearest trees, and pushed away the world of the dead
+/// reads as a grey day. `$WOW_GHOST_FOG=0` stretches it like the living's, for a comparison.
 fn scene_fog(
     fog_end_raw: f32,
     fog_start_frac: f32,
     view: &crate::view::ViewDistance,
     horizon: Option<f32>,
+    ghost: bool,
 ) -> (f32, f32) {
-    if let Some(horizon) = horizon {
+    static GHOST_OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let own = ghost
+        && *GHOST_OWN.get_or_init(|| std::env::var("WOW_GHOST_FOG").map_or(true, |v| v != "0"));
+    if let (Some(horizon), false) = (horizon, own) {
         let knee = ring::haze_knee(horizon, view.farclip);
         return ring::far_fog(fog_end_raw, fog_start_frac, view.fog, knee);
     }
-    let end = (fog_end_raw * view.fog).min(view.farclip);
+    let scale = if own { 1.0 } else { view.fog };
+    let end = (fog_end_raw * scale).min(view.farclip);
     (fog_start_frac * end, end)
 }
 
@@ -199,7 +208,7 @@ pub(super) fn setup_lighting(
         "Elwynn noon lighting from Light.dbc: sun diffuse {:?}, ambient {:?}",
         atmo.sun_diffuse, atmo.ambient
     );
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, None);
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, None, false);
     commands.insert_resource(WowLighting {
         ambient: atmo.ambient,
         diffuse: atmo.sun_diffuse,
@@ -352,7 +361,7 @@ pub(super) fn update_time_lighting(
     // the near veil, and the short storm end whites out the middle distance.
     // The underwater fog is the liquid's own, whatever stands on the horizon.
     let far = horizon.distance().filter(|_| !submerged.any());
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, far);
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, far, ghost);
     // The interior crossfade is its own triple; the scene fog stays untouched. Submerged, the
     // underwater param owns the fog and the ramp is bypassed, as the reference snaps it for magma
     // and slime inside an MFOG interior (`0x6cef6f`); the reference's MFOG underwater block
@@ -672,12 +681,23 @@ mod tests {
             (500.0, 0.25, 350.0, (87.5, 350.0)),
             (278.0, -0.5, 777.0, (-139.0, 278.0)),
         ] {
-            assert_eq!(scene_fog(end, frac, &view(farclip, 1.0), None), want);
+            assert_eq!(scene_fog(end, frac, &view(farclip, 1.0), None, false), want);
         }
         assert_eq!(
-            scene_fog(200.0, 0.5, &view(777.0, 2.0), None),
+            scene_fog(200.0, 0.5, &view(777.0, 2.0), None, false),
             (200.0, 400.0)
         );
+    }
+
+    /// tortoise: a ghost's fog is the reference's pair, whatever the fog setting and the far view
+    /// make of the living's.
+    #[test]
+    fn a_ghost_keeps_the_death_profiles_own_fog() {
+        let reference = scene_fog(200.0, 0.5, &view(777.0, 1.0), None, false);
+        for (fog, horizon) in [(1.0, None), (3.75, None), (3.75, Some(8000.0))] {
+            let ghost = scene_fog(200.0, 0.5, &view(777.0, fog), horizon, true);
+            assert_eq!(ghost, reference, "{fog} {horizon:?}");
+        }
     }
 
     /// With a far view the ground at the wall is never fogged out, however short the view, and the
@@ -686,13 +706,13 @@ mod tests {
     fn a_far_view_leaves_ground_to_see_at_the_wall() {
         for farclip in [177.0, 777.0, 1277.0] {
             let at_wall = |fog| {
-                let (start, end) = scene_fog(417.0, 0.0, &view(farclip, fog), Some(6000.0));
+                let (start, end) = scene_fog(417.0, 0.0, &view(farclip, fog), Some(6000.0), false);
                 (end - farclip) / (end - start)
             };
             assert!(at_wall(1.0) > 0.49, "{farclip}: {}", at_wall(1.0));
             assert!(at_wall(4.0) > at_wall(1.0));
         }
-        let (start, end) = scene_fog(417.0, -0.5, &view(777.0, 1.0), Some(6000.0));
+        let (start, end) = scene_fog(417.0, -0.5, &view(777.0, 1.0), Some(6000.0), false);
         assert_eq!(start, -0.5 * end);
     }
 
