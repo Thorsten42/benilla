@@ -1233,11 +1233,23 @@ fn an_npc_stand_in_is_left_to_the_dresser() {
             world.flush();
         }
         let stand_in = slot.expect("the subject has a stand-in");
-        let kids = world
+        let kids: Vec<Entity> = world
             .get::<Children>(stand_in.entity)
-            .map_or(0, |c| c.len());
-        (stand_in.built, kids)
+            .map_or(Vec::new(), |kids| kids.iter().collect());
+        let fades = kids
+            .iter()
+            .filter(|&&kid| {
+                world
+                    .get::<benilla_world::model_fade::FadeMaterials>(kid)
+                    .is_some()
+            })
+            .count();
+        (stand_in.built, kids.len(), fades)
     };
-    assert_eq!(stand(HORSE), (true, 2), "its two batches, once");
-    assert_eq!(stand(NPC), (true, 0));
+    assert_eq!(
+        stand(HORSE),
+        (true, 2, 1),
+        "its two batches, once, the second with its blend record"
+    );
+    assert_eq!(stand(NPC), (true, 0, 0));
 }

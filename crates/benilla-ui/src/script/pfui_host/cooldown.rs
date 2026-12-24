@@ -145,7 +145,7 @@ fn numbers_text(ms: u32, abbreviate_below: f32, tenths_below: f32) -> String {
         format!("{}d", s.div_ceil(86400))
     } else if s >= 3600 {
         format!("{}h", s.div_ceil(3600))
-    } else if s >= 60 && s as f32 >= abbreviate_below.min(3600.0) {
+    } else if s >= 60 && s as f32 >= abbreviate_below {
         format!("{}m", s.div_ceil(60))
     } else if s >= 60 {
         format!("{}:{:02}", s / 60, s % 60)

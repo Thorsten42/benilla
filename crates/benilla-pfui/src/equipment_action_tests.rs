@@ -1,7 +1,9 @@
 //! `equipmentset/Action.cpp`: a set placed, picked up and used on the action bar, what each does
 //! with whatever else the cursor holds, and the events a slot raises.
 
-use benilla_ui::script::{ActionSlot, SpellBookState, SpellSlotView, UiScript, UnitState};
+use benilla_ui::script::{
+    ActionSlot, ContainerSlot, ContainerState, SpellBookState, SpellSlotView, UiScript, UnitState,
+};
 
 /// Fireball (133) in slot 1 and in the book, ten silver in the purse, the sets `First` (1) and
 /// `Second` (2), and a log of the cursor's, the bar's and the sets' events, each with what slot 5
@@ -88,6 +90,38 @@ fn a_set_on_the_cursor_shows_the_grid_as_a_macro_does() {
         text(&script, "return Took()"),
         "HIDEGRID nil slot=133 cursor=nil; CURSOR_UPDATE nil slot=133 cursor=nil"
     );
+}
+
+/// The clear a set's pickup starts with lets go of the item the cursor held, as every setter's but
+/// the item's own does.
+#[test]
+fn a_set_taken_over_a_held_item_unlocks_the_item() {
+    let mut script = stage();
+    let item = ContainerSlot {
+        item_id: 2589,
+        count: 1,
+        guid: 77,
+        ..Default::default()
+    };
+    script.set_container(
+        0,
+        Some(ContainerState {
+            num_slots: 16,
+            slots: [(1, item)].into(),
+            ..Default::default()
+        }),
+    );
+    script
+        .run(
+            r#"
+        function locked() return (select(3, GetContainerItemInfo(0, 1))) end
+        PickupContainerItem(0, 1)
+        assert(locked() and CursorHasItem())
+        Hold(First)
+        assert(not locked() and Held() == "equipmentset First")
+    "#,
+        )
+        .unwrap();
 }
 
 /// `PlaceSet`: the cursor is cleared, what the slot held is picked up as itself (a spell, not a

@@ -2655,6 +2655,24 @@ mod tests {
         assert_eq!(out.get("FutureKnob").map(String::as_str), Some("3"));
     }
 
+    /// `config.toml` neither gives nor keeps a CVar ClassicAPI saves with the character; the
+    /// interface hears the character's own value.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_characters_cvars_stay_out_of_the_config_file() {
+        let name = "damageMeterEnabled".to_string();
+        let mut cvars = Cvars::default();
+        cvars.load_file([(name.clone(), "1".to_string())].into());
+        cvars.learn_addon_row(&name, "0");
+        assert_eq!(cvars.get(&name), Some("0"));
+        assert!(!cvars.compose().contains_key(&name));
+        cvars.take_outbox();
+        cvars.take_character_value(&name, "0", Some("1"));
+        assert_eq!(cvars.get(&name), Some("1"));
+        assert!(!cvars.compose().contains_key(&name));
+        assert_eq!(cvars.take_outbox(), [(name, "1".to_string())]);
+    }
+
     /// `gamma` registers `"1.0"` (`0x402d70`, string `0x82e92c`): a fresh `GetCVar` and
     /// `GetCVarDefault` answer that text. `SetGamma` writes `"%f"` of `1 - v` (`0x4891f0`), so a
     /// slider left at its centre reads `"1.000000"`, which `SaveConfig` (`0x63da4a`) finds unequal

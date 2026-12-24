@@ -513,6 +513,7 @@ mod queue {
     #[test]
     fn a_queued_ground_item_still_lands_at_the_units_feet() {
         let (mut app, rx) = ground_item();
+        pointer(&mut app);
         casting(&app, Some(300.0));
         run(&mut app, "assert(C_Item.UseAtUnit(12345,'target')==false)");
         assert!(uses(&rx).is_empty());
@@ -521,6 +522,39 @@ mod queue {
         run(&mut app, "");
         assert_eq!(uses(&rx), [(255, 23, 1, FEET)]);
         assert!(!reticle(&app));
+    }
+
+    /// Where the pointer is on the ground, in wire coordinates.
+    const POINTER: UseItemTarget = UseItemTarget::Dest([3.0, -2.0, 1.0]);
+
+    fn pointer(app: &mut App) {
+        app.insert_resource(crate::target::PickOcclusion {
+            point: Some(Vec3::new(2.0, 1.0, -3.0)),
+            ..Default::default()
+        });
+    }
+
+    /// A use at the cursor waits with the ground it was over; pressed over none, it lands where
+    /// the pointer is as the queue lets it go.
+    #[test]
+    fn a_queued_item_at_the_cursor_keeps_its_ground_or_takes_the_pointers() {
+        let under = [9.0, 8.0, 7.0];
+        for (point, dest) in [(Some(under), UseItemTarget::Dest(under)), (None, POINTER)] {
+            let (mut app, rx) = ground_item();
+            benilla_ui::script::pfui_host::macro_verbs::set_cursor_point(
+                app.world().non_send_resource::<UiScript>().lua(),
+                point,
+                None,
+            );
+            casting(&app, Some(300.0));
+            run(&mut app, "C_Item.UseAtCursor(12345)");
+            assert!(uses(&rx).is_empty());
+            pointer(&mut app);
+            casting(&app, None);
+            run(&mut app, "");
+            assert_eq!(uses(&rx), [(255, 23, 1, dest)], "{point:?}");
+            assert!(!reticle(&app));
+        }
     }
 
     /// The bind question is asked at the press; the queue's release does not ask again.

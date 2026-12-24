@@ -160,6 +160,7 @@ fn a_types_handlers_take_arguments_and_arm_the_mouse() {
             r#"
         ArgMixin = {}
         function ArgMixin:OnUpdate(elapsed) updated = { self, elapsed } end
+        function ArgMixin:OnEnter(motion) entered = { self, motion } end
     "#,
         )
         .unwrap();
@@ -168,6 +169,9 @@ fn a_types_handlers_take_arguments_and_arm_the_mouse() {
         r#"<Ui>
           <Frame name="ArgType" mixin="ArgMixin" intrinsic="true">
             <Scripts><OnUpdate method="OnUpdate"/></Scripts>
+          </Frame>
+          <Frame name="MotionType" mixin="ArgMixin" intrinsic="true">
+            <Scripts><OnEnter method="OnEnter"/></Scripts>
           </Frame>
         </Ui>"#,
     );
@@ -192,8 +196,17 @@ fn a_types_handlers_take_arguments_and_arm_the_mouse() {
             r#"
         assert(updated[1] == argFrame and updated[2] == 0.25)
         assert(ran() == "type enter,own enter")
+        -- The value a script has beside 1.12's own reaches a type's handler too.
+        motionFrame = CreateFrame("MotionType", nil, UIParent)
+        motionFrame:SetWidth(50); motionFrame:SetHeight(50)
+        motionFrame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 200, 100)
     "#,
         )
+        .unwrap();
+    script.resolve();
+    script.mouse_move(220.0, 120.0);
+    script
+        .run("assert(entered[1] == motionFrame and entered[2] == true, tostring(entered[2]))")
         .unwrap();
 }
 

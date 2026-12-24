@@ -518,9 +518,6 @@ pub(crate) fn settle(script: &UiScript, cast: &mut ScriptCast, aim: &Aim) {
                 ladder.report_local(CastFail::local(spell, NOT_HERE));
                 false
             }
-            // Another cast in flight refuses the commit, as a fresh press is refused (`6e4d97`):
-            // only the cursor's own spell may hold the slot when its click commits.
-            At::Point(_) if ladder.pending.current().is_some_and(|id| id != spell) => false,
             At::Point(point) => {
                 // `BindLocation 0x6e60f0`, as the terrain click runs it.
                 if let Some((spell, commit, bound)) = ladder.ground.location_commit(point) {

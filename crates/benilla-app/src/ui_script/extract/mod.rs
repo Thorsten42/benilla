@@ -2059,6 +2059,12 @@ mod clip_plumb_tests {
     #[test]
     fn a_turned_quad_carries_its_clip_too() {
         let mut app = app_with_scrolled_marker();
+        // Without the client's fonts no text draws.
+        let atlas = crate::ui_text::UiFontAtlas::for_test(1.0);
+        let text = atlas.is_some();
+        if let Some(atlas) = atlas {
+            app.insert_resource(atlas);
+        }
         {
             let script = app.world().non_send_resource::<UiScript>();
             benilla_pfui::install(script).unwrap();
@@ -2075,6 +2081,12 @@ mod clip_plumb_tests {
                 turned:SetTexture(0, 1, 0)
                 turned:SetPoint("TOPLEFT", 150, -150); turned:SetWidth(100); turned:SetHeight(100)
                 turned:SetRotation(0.5)
+                local words = Child:CreateFontString(nil, "OVERLAY")
+                words:SetFont("Fonts\\ARIALN.TTF", 24)
+                words:SetTextColor(1, 1, 0)
+                words:SetPoint("TOPLEFT", 20, -180)
+                words:SetText("turned")
+                words:SetRotation(0.5)
             "#,
                 )
                 .unwrap();
@@ -2084,7 +2096,14 @@ mod clip_plumb_tests {
             .tick(2.0);
         app.update();
         let quads = &app.world().resource::<UiQuads>().quads;
-        for (name, color) in [("sweep", [0.0, 0.0, 1.0]), ("turned", [0.0, 1.0, 0.0])] {
+        for (name, color) in [
+            ("sweep", [0.0, 0.0, 1.0]),
+            ("turned", [0.0, 1.0, 0.0]),
+            ("text", [1.0, 1.0, 0.0]),
+        ] {
+            if name == "text" && !text {
+                continue;
+            }
             let of_color: Vec<&UiQuad> = quads.iter().filter(|q| q.color[..3] == color).collect();
             assert!(!of_color.is_empty(), "{name}: not drawn");
             for q in of_color {

@@ -2890,6 +2890,32 @@ mod tests {
             .unwrap();
     }
 
+    /// `SpellMiss_h` (`combatlog/Miss.cpp`): a damage shield's packet names each end that missed,
+    /// and says nothing for one that did not or for a hidden spell.
+    #[test]
+    fn a_miss_of_no_kind_or_by_a_hidden_spell_says_nothing() {
+        use benilla_protocol::messages::SpellLogMiss;
+        let mut app = logging(&[], vec![(BURN, named("Burn")), (SECRET, secret())]);
+        let missed = |spell_id, reason, extended| {
+            SessionEvent::SpellLogMiss(SpellLogMiss {
+                spell_id,
+                caster: MOB,
+                extended,
+                misses: vec![(MOB, reason)],
+            })
+        };
+        let packets = vec![
+            missed(BURN, 0, false),
+            missed(SECRET, 2, false),
+            missed(BURN, 2, true),
+            missed(BURN, 2, false),
+        ];
+        assert_eq!(
+            lines(&mut app, packets),
+            ["DAMAGE_SHIELD_MISSED 9: 101 Burn 1 RESIST nil 0"]
+        );
+    }
+
     /// `ObjectFlags`, `RaidFlags` and `Controller` (`combatlog/Entry.cpp`): an end's side is its
     /// controller's, a minion's minion answers to its master's, and a raid mark shows only in a
     /// group.

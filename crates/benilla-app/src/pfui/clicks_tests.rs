@@ -85,6 +85,36 @@ fn a_ground_spell_at_a_unit_lands_at_its_feet() {
     }
 }
 
+/// A click frame's `spell` action on a unit places its ground spell there too.
+#[test]
+fn a_click_frames_ground_spell_lands_at_its_unit() {
+    let (mut app, rx) = ground_and_item();
+    run(
+        &mut app,
+        "local b = CreateFrame('Button')
+         b:SetAttribute('type', 'spell') b:SetAttribute('spell', 'Heal2050')
+         b:SetAttribute('unit', 'target') b:Click('LeftButton')",
+    );
+    assert_eq!(sent(&rx), [Sent::Ground(HEAL, FEET_WIRE)]);
+    assert!(!reticle(&app));
+}
+
+/// The dispatcher's second press of the spell whose cursor is up takes it down (`0x4b347d`).
+#[test]
+fn a_second_press_of_a_held_reticles_spell_takes_it_down() {
+    for press in [
+        "assert(C_Spell.CastAtUnit(2050, 'target', false) == true)",
+        "CastSpellByID(2050)",
+    ] {
+        let (mut app, rx) = ground_and_item();
+        run(&mut app, "C_Spell.CastAtUnit(2050, 'target', false)");
+        assert!(reticle(&app));
+        run(&mut app, press);
+        assert!(!reticle(&app), "{press}");
+        assert!(sent(&rx).is_empty(), "{press}");
+    }
+}
+
 /// An explicit false leaves the reticle for the player's click, and the next cast at the unit
 /// takes its place.
 #[test]
@@ -301,11 +331,56 @@ mod queue {
         run(&mut app, "assert(#rows == 0)");
 
         // Pressed before the form was on, released in it.
-        let (mut app, rx) = shifted(true);
+        for press in [
+            "CastSpellByID(2050)",
+            "C_Spell.CastAtUnit(2050, 'target')",
+            "C_Spell.CastAtCursor(2050)",
+        ] {
+            let (mut app, rx) = shifted(true);
+            let world = app.world_mut();
+            let form = std::mem::take(&mut world.resource_mut::<crate::ui_action::Spells>().forms);
+            let me = world.resource::<GuidIndex>().0[&crate::pfui::test_support::ME];
+            let on = world.entity_mut(me).take::<ObjectStore>().unwrap();
+            world
+                .entity_mut(me)
+                .insert(ObjectStore(ObjectFields::from_pairs(&[
+                    (2, 0x19),
+                    (22, 100),
+                    (28, 100),
+                    (16, 4),
+                ])));
+            macro_verbs::set_cursor_point(
+                app.world().non_send_resource::<UiScript>().lua(),
+                Some([3.0, 2.0, 1.0]),
+                None,
+            );
+            casting(&app, Some(300.0));
+            run(&mut app, press);
+            assert!(sent(&rx).is_empty(), "{press}");
+            let world = app.world_mut();
+            world.resource_mut::<crate::ui_action::Spells>().forms = form;
+            world.entity_mut(me).insert(on);
+            casting(&app, None);
+            run(&mut app, "");
+            assert_eq!(sent(&rx), [Sent::Cast(HEAL)], "{press}");
+        }
+    }
+
+    /// The other presses that switch something off pass a running cast and the queue too: the
+    /// spell's own aura and its targeting cursor, and on the bar its running auto-repeat.
+    #[test]
+    fn a_press_that_switches_something_off_is_never_queued() {
+        let queued = |app: &mut App| run(app, "assert(#rows == 0, #rows)");
+
+        let toggle = SpellDisplay {
+            active_icon_id: 1,
+            implicit_target_a1: 1,
+            ..Default::default()
+        };
+        let (mut app, rx) = world(toggle, SpellDisplay::default());
         let world = app.world_mut();
-        let form = std::mem::take(&mut world.resource_mut::<crate::ui_action::Spells>().forms);
         let me = world.resource::<GuidIndex>().0[&crate::pfui::test_support::ME];
-        let on = world.entity_mut(me).take::<ObjectStore>().unwrap();
+        // `UNIT_FIELD_AURA` and its flags: the spell's own, cancelable.
         world
             .entity_mut(me)
             .insert(ObjectStore(ObjectFields::from_pairs(&[
@@ -313,16 +388,105 @@ mod queue {
                 (22, 100),
                 (28, 100),
                 (16, 4),
+                (47, HEAL),
+                (95, 0xb),
             ])));
         casting(&app, Some(300.0));
         run(&mut app, "CastSpellByID(2050)");
+        assert_eq!(sent(&rx), [Sent::CancelAura(HEAL)]);
+        queued(&mut app);
+
+        let (mut app, rx) = ground_and_item();
+        run(&mut app, "C_Spell.CastAtUnit(2050, 'target', false)");
+        casting(&app, Some(300.0));
+        run(&mut app, "CastSpellByID(2050)");
         assert!(sent(&rx).is_empty());
+        assert!(!reticle(&app));
+        queued(&mut app);
+
+        let (mut app, _rx) = world_with_a_bar();
+        casting(&app, Some(300.0));
+        run(&mut app, "UseAction(1)");
+        let repeating = |app: &App| app.world().resource::<crate::spell::AutoRepeatActive>().0;
+        assert_eq!(repeating(&app), None);
+        queued(&mut app);
+        // From the book it is a cast like any other.
+        let (mut app, _rx) = world_with_a_bar();
+        casting(&app, Some(300.0));
+        run(&mut app, "CastSpellByID(2050)");
+        assert_eq!(repeating(&app), Some(HEAL));
+        run(&mut app, "assert(#rows == 1, #rows)");
+    }
+
+    /// [`HEAL`] repeating, on the bar's first button.
+    fn world_with_a_bar() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+        let shot = SpellDisplay {
+            implicit_target_a1: 1,
+            start_recovery_category: 133,
+            start_recovery_ms: 1500,
+            ..Default::default()
+        };
+        let (mut app, rx) = world(shot, SpellDisplay::default());
         let world = app.world_mut();
-        world.resource_mut::<crate::ui_action::Spells>().forms = form;
-        world.entity_mut(me).insert(on);
-        casting(&app, None);
-        run(&mut app, "");
-        assert_eq!(sent(&rx), [Sent::Cast(HEAL)]);
+        world.insert_resource(crate::spell::AutoRepeatActive(Some(HEAL)));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: HEAL,
+                    kind: 0,
+                },
+            );
+        world.non_send_resource_mut::<UiScript>().set_action(
+            1,
+            Some(benilla_ui::script::ActionSlot {
+                kind: 0,
+                action: HEAL,
+                ..Default::default()
+            }),
+        );
+        (app, rx)
+    }
+
+    /// `NP_QuickcastTargetingSpells` lands a ground spell where the pointer is, and
+    /// `NP_QuickcastOnDoubleCast` on its second press; a summoned guardian waits for its click
+    /// under both, its second press taking the cursor down.
+    #[test]
+    fn a_quickcast_lands_at_the_pointer_and_a_guardian_waits_for_its_click() {
+        // The world hit under the pointer, and the same spot in wire coordinates.
+        let pointer = Vec3::new(2.0, 1.0, -3.0);
+        let there = [3.0, -2.0, 1.0];
+        for (effect, lands) in [(0, true), (42, false)] {
+            for (setting, presses) in [
+                ("NP_QuickcastTargetingSpells", 1),
+                ("NP_QuickcastOnDoubleCast", 2),
+            ] {
+                let spell = SpellDisplay {
+                    targets: 0x40,
+                    effects: [effect, 0, 0],
+                    ..Default::default()
+                };
+                let (mut app, rx) = world(spell, SpellDisplay::default());
+                app.insert_resource(crate::target::PickOcclusion {
+                    point: Some(pointer),
+                    ..Default::default()
+                });
+                run(&mut app, &format!("SetCVar('{setting}', 1)"));
+                for _ in 0..presses {
+                    run(&mut app, "CastSpellByID(2050)");
+                }
+                let expected = if lands {
+                    vec![Sent::Ground(HEAL, there)]
+                } else {
+                    vec![]
+                };
+                assert_eq!(sent(&rx), expected, "{setting} {effect}");
+                assert_eq!(reticle(&app), !lands && presses == 1, "{setting} {effect}");
+            }
+        }
     }
 
     /// `NP_QuickcastOnDoubleCast` with a ground spell waiting and a cast running: another press does

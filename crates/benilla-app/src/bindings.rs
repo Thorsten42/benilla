@@ -2903,7 +2903,7 @@ mod tests {
     fn a_sets_files_carry_its_modified_clicks() {
         let tmp = std::env::temp_dir().join(format!("benilla-bind-clicks-{}", std::process::id()));
         std::fs::remove_dir_all(&tmp).ok();
-        let (mut app, account, _) = file_harness(&tmp);
+        let (mut app, account, character) = file_harness(&tmp);
         let run = |app: &App, chunk: &str| {
             app.world()
                 .non_send_resource::<UiScript>()
@@ -2932,7 +2932,36 @@ mod tests {
         run(&app, "LoadBindings(1)");
         assert_eq!(eval_str(&app, selfcast), "SHIFT");
         assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "H");
+
+        crate::local_state::write_atomic(&character, "bind JUMP J\nmodifiedclick ALT SELFCAST\n")
+            .unwrap();
+        app.world()
+            .resource::<crate::account_data::AccountData>()
+            .owe_reader_for_test(3);
+        app.update();
+        assert_eq!(eval_str(&app, selfcast), "ALT", "the character's own set");
+        assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "J");
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A key bound to a direct action hides its own modifiers for the action's run
+    /// (`binding_commands::keyed`); a named command's key is dispatched as it is.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_direct_actions_key_carries_its_modifiers() {
+        let script = core_script();
+        benilla_pfui::install(&script).unwrap();
+        script
+            .run(r#"SetBinding("ALT-G", "SPELL Heal") SetBinding("SHIFT-G", "JUMP")"#)
+            .unwrap();
+        let mut app = vm_harness(script);
+        app.update();
+        let dispatch = app.world().resource::<BindingDispatch>();
+        let of = |key| dispatch.map[&Chord::parse(key).unwrap()].as_str();
+        let keyed = benilla_ui::script::pfui_host::binding_commands::keyed;
+        assert_eq!(of("ALT-G"), keyed("SPELL Heal".into(), "ALT-"));
+        assert_ne!(of("ALT-G"), "SPELL Heal");
+        assert_eq!(of("SHIFT-G"), "JUMP");
     }
 
     /// The reader registers for each section through `0x5afe50` (`0x4b62ef`, `0x4b6300`): a

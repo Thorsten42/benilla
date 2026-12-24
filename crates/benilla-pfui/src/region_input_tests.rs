@@ -579,6 +579,35 @@ fn a_button_takes_the_clicks_of_every_mouse_button_by_one_name() {
     }
 }
 
+/// `frame/RegionVisibility.cpp`: while its frame loads a region's show and hide are not told.
+#[test]
+fn a_loading_frames_regions_hear_no_show_or_hide() {
+    let mut script = extended();
+    setup(&mut script);
+    let doc = benilla_ui::framexml::parse(
+        r#"<Ui>
+          <Frame name="Slow" parent="Under">
+            <Layers><Layer><Texture parentKey="Art"><Scripts>
+              <OnShow>table.insert(Log, "art show")</OnShow>
+              <OnHide>table.insert(Log, "art hide")</OnHide>
+            </Scripts></Texture></Layer></Layers>
+            <Frames><Frame><Scripts><OnLoad>
+              local art = this:GetParent().Art
+              art:Hide() art:Show()
+              Loaded = true
+            </OnLoad></Scripts></Frame></Frames>
+          </Frame>
+        </Ui>"#,
+    )
+    .unwrap();
+    let report = benilla_ui::loader::load(&script, &doc, &|_| None);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    script.run("assert(Loaded)").unwrap();
+    assert_eq!(log(&script), "");
+    script.run("Slow.Art:Hide() Slow.Art:Show()").unwrap();
+    assert_eq!(log(&script), "art hide,art show");
+}
+
 /// `frame/RegionVisibility.cpp`: a region that changes its owner is told once, at the end, and only
 /// when it draws where it did not or the other way round.
 #[test]

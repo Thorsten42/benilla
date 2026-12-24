@@ -459,6 +459,26 @@ fn an_attached_mask_cuts_where_it_lies() {
     let masks = mask(&mut script).expect("a mask");
     let turned = [[161.0, 150.0], [121.0, 150.0], [161.0, 130.0]];
     assert!(close(masks.pieces[0].corners, turned), "{masks:?}");
+    // One made on a frame that was hidden from the start cuts as well.
+    script
+        .run(
+            r#"
+        Away = CreateFrame("Frame")
+        Away:Hide()
+        Off = Away:CreateMaskTexture()
+        Off:SetAllPoints(Box)
+        Off:SetTexture("Probe\\Round")
+        Tex:RemoveMaskTexture(Mask)
+        Tex:AddMaskTexture(Off)
+    "#,
+        )
+        .unwrap();
+    let masks = mask(&mut script).expect("a hidden frame's mask cuts");
+    let whole = [[100.0, 100.0], [200.0, 100.0], [100.0, 200.0]];
+    assert!(close(masks.pieces[0].corners, whole), "{masks:?}");
+    script
+        .run("Tex:RemoveMaskTexture(Off) Tex:AddMaskTexture(Mask)")
+        .unwrap();
     script
         .run("Tex:SetMask('Probe\\\\Square'); Mask:SetTexture(1, 0.5, 0, 0.5)")
         .unwrap();
@@ -554,9 +574,9 @@ fn a_texture_takes_three_masks() {
         &script,
         r#"<Ui><Frame name="Four" parent="UIParent"><Layers><Layer level="ARTWORK">
           <Texture name="$parentFace" parentKey="Face"/>
-          <MaskTexture><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
-          <MaskTexture><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
-          <MaskTexture><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
+          <MaskTexture parentKey="M1"><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
+          <MaskTexture parentKey="M2"><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
+          <MaskTexture parentKey="M3"><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
           <MaskTexture><MaskedTextures><MaskedTexture childKey="Face"/></MaskedTextures></MaskTexture>
         </Layer></Layers></Frame></Ui>"#,
     );
@@ -568,6 +588,7 @@ fn a_texture_takes_three_masks() {
         .run(
             r#"
         assert(FourFace:GetNumMaskTextures() == 3)
+        for i = 1, 3 do assert(FourFace:GetMaskTexture(i) == Four["M" .. i], i) end
         fails("FourFace:AddMaskTexture(): Texture already has the maximum number of mask textures"
             .. " (3)\nNo Lua Taint", FourFace.AddMaskTexture, FourFace, FourFace:GetMaskTexture(1))
     "#,

@@ -2119,12 +2119,28 @@ mod tests {
             Some((mesh.count_vertices(), mesh.indices()?.len()))
         };
         assert_eq!(show(vec![turned(None)]), Some((4, 6)));
-        // A corner cut off leaves the triangle it was on with four corners.
-        let clip = Some(Rect::new(0.0, 10.0, 100.0, 100.0));
-        let (vertices, indices) = show(vec![turned(clip)]).expect("drawn");
-        assert_eq!(indices % 3, 0);
-        assert!(vertices > 4 && indices > 6, "{vertices} {indices}");
+        // The top corner is on both triangles and leaves each with one more, the right one on one:
+        // four and five corners, which make two and three triangles.
+        let clip = Some(Rect::new(0.0, 10.0, 90.0, 100.0));
+        assert_eq!(show(vec![turned(clip)]), Some((9, 15)));
         let away = Some(Rect::new(0.0, 0.0, 20.0, 20.0));
         assert_eq!(show(vec![turned(away)]), None);
+
+        // Nor does one cut away part the quads around it into two runs.
+        let plain = |x: f32| UiQuad {
+            rect: Rect::new(x, 0.0, x + 10.0, 10.0),
+            ..default()
+        };
+        let gone = UiQuad {
+            desaturated: true,
+            ..turned(away)
+        };
+        show(vec![plain(0.0), gone, plain(20.0)]);
+        let runs = app
+            .world_mut()
+            .query_filtered::<(), With<UiQuadBatch>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(runs, 1);
     }
 }

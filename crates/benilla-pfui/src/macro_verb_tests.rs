@@ -230,6 +230,35 @@ fn a_verb_answers_whether_its_cast_landed() {
     }
 }
 
+/// A host whose first call's cursor does not land, and whose reports, signalled as that call
+/// returns, set off another cast that does.
+struct Listened(bool);
+
+impl CallHost for Listened {
+    fn apply(&mut self, script: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+        let inner = std::mem::replace(&mut self.0, true);
+        placement::settled(script.lua(), Some(inner));
+        if inner {
+            return None;
+        }
+        Some(Box::new(|script| {
+            script
+                .run("Inner = C_Spell.CastAtUnit(133, 'target')")
+                .unwrap();
+        }))
+    }
+}
+
+/// A listener's cast inside a verb's call settles its own cursor: each verb answers for its own.
+#[test]
+fn a_listeners_cast_never_answers_for_the_verb_around_it() {
+    let mut script = fixture();
+    script.hosted(&mut Listened(false), |s| {
+        s.run("assert(C_Spell.CastAtUnit(133, 'target') == false and Inner == true)")
+            .unwrap();
+    });
+}
+
 #[test]
 fn an_items_use_spell_and_a_click_frame_resolve() {
     let mut script = fixture();

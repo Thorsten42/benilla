@@ -55,6 +55,8 @@ fn points_keep_their_order_and_read_back_as_copies() {
 
       local copy = c:Copy()
       copy.note = 'mine'
+      copy:AddPoint(7, 7)
+      assert(copy:GetPointCount() == 4 and c:GetPointCount() == 3)
       copy:ClearPoints()
       assert(c:GetPointCount() == 3 and copy:GetPointCount() == 0 and c.note == nil)
       assert(string.find(tostring(copy), '^LuaCurveObject: '))

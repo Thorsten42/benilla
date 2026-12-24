@@ -1573,12 +1573,15 @@ pub(crate) mod display_mirror_tests {
         c
     }
 
-    /// A creature display of two batches, and an NPC's of the same in a baked look.
+    /// A creature display of two batches, the second with a blend twin, and an NPC's of the same in a
+    /// baked look.
     #[cfg(feature = "pfui")]
     pub(crate) fn creature_and_npc(creature: u32, npc: u32) -> Creatures {
         let built = || {
+            let mut faded = part(None);
+            faded.fade_blend = Some(Handle::default());
             let mut dm = crate::entities::display::empty_shell();
-            dm.parts = Some(vec![part(None), part(None)]);
+            dm.parts = Some(vec![part(None), faded]);
             dm
         };
         let mut c = creatures(creature, built());
@@ -1633,6 +1636,20 @@ pub(crate) mod display_mirror_tests {
         let c = creatures(4449, crate::entities::display::empty_shell());
         assert!(c.display_mirror(4449).is_none(), "parts not built yet");
         assert!(c.display_mirror(1).is_none(), "unknown display");
+    }
+
+    /// A display is dressed in its extra record's look only when that names a baked atlas.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_record_without_an_atlas_is_no_look() {
+        let mut c = creature_and_npc(229, 1485);
+        assert!(c.npc_look(229).is_none() && c.npc_look(1485).is_some());
+        let npc = c
+            .models
+            .get_mut(&1485)
+            .and_then(|dm| dm.npc_appearance.as_mut());
+        npc.expect("a record").bake_name = None;
+        assert!(c.npc_look(1485).is_none());
     }
 
     /// The blend records run in the plain batches' order, so a part never fades as another; a batch

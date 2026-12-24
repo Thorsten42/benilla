@@ -709,7 +709,7 @@ fn a_relative_key_anchors_to_a_sibling_and_an_anchor_gives_its_own_offset() {
 fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
     let script = extended();
     script
-        .run("UIParent = CreateFrame('Frame', 'UIParent')")
+        .run("UIParent = CreateFrame('Frame', 'UIParent') KeyTable = {}")
         .unwrap();
     let doc = benilla_ui::framexml::parse(
         r#"<Ui>
@@ -733,6 +733,9 @@ fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
                 <Anchor point="RIGHT" relativeKey="$parent.plain"/>
                 <Anchor point="BOTTOM" relativeKey="$parent.Late.Icon"/>
               </Anchors></Frame>
+              <Frame parentKey="D"><Anchors>
+                <Anchor point="TOP" relativeKey="KeyTable"/>
+              </Anchors></Frame>
               <Frame parentKey="Late">
                 <Layers><Layer><Texture parentKey="Icon"/></Layer></Layers>
               </Frame>
@@ -748,6 +751,7 @@ fn a_relative_key_is_a_path_from_a_global_or_the_parent() {
         "Couldn't find relativeKey: Icon",
         "Couldn't find relativeKey: $parent.C",
         "Couldn't find relativeKey: $parent.plain",
+        "Couldn't find relativeKey: KeyTable",
     ];
     let warnings = report.warnings;
     assert_eq!(warnings.len(), said.len(), "{warnings:#?}");
@@ -1395,6 +1399,23 @@ fn the_combat_logs_filters_and_selection_follow_the_dll() {
     script
         .run("assert(CombatLogGetNumEntries() == 1 and CombatLogGetCurrentEntry() == nil)")
         .unwrap();
+
+    // It stays on its entry as an older one goes, and moves on when its own does.
+    script
+        .run("SetCVar('combatLogRetentionTime', '300')")
+        .unwrap();
+    for amount in [8, 9] {
+        super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, mine, amount));
+    }
+    script
+        .run("assert(CombatLogSetCurrentEntry(2) == 1 and sel() == 8) SetCVar('combatLogRetentionTime', '0')")
+        .unwrap();
+    for (amount, selected) in [(10, 8), (11, 9)] {
+        super::combat_log::record(lua, combat_event("SPELL_DAMAGE", 1, mine, amount));
+        script
+            .run(&format!("assert(sel() == {selected}, sel())"))
+            .unwrap();
+    }
 }
 
 /// `combatlog/Entry.cpp`'s `Push`: an end the client has no name for is `UNKNOWNOBJECT`, and one

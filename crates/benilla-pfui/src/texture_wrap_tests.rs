@@ -118,6 +118,37 @@ fn a_stock_vm_reads_no_wrap_mode() {
     assert!(!drawn(&script, "A").0);
 }
 
+/// A line's image repeats along its length and across its thickness (`TileSize`).
+#[test]
+fn a_tiled_line_counts_its_length_and_its_thickness() {
+    let mut script = extended();
+    script.run(FRAME).unwrap();
+    script
+        .run(
+            r#"
+      l = f:CreateLine(nil, "ARTWORK")
+      l:SetTexture("A")
+      l:SetStartPoint("BOTTOMLEFT", f)
+      l:SetEndPoint("BOTTOMRIGHT", f)
+      l:SetThickness(8)
+      l:SetHorizTile(true)
+      l:SetVertTile(true)
+    "#,
+        )
+        .unwrap();
+    script.tick(0.01);
+    script
+        .run(
+            r#"
+      local c = { l:GetTexCoord() }
+      for i, v in ipairs(c) do c[i] = math.floor(v * 1000 + 0.5) / 1000 end
+      local corners = table.concat(c, " ")
+      assert(corners == "0 0 0 0.5 2 0 2 0.5", corners)
+    "#,
+        )
+        .unwrap();
+}
+
 /// A tiled axis counts at once, and every corner that is not 0 takes the count, so a mirrored
 /// image stays mirrored and a turned one turned.
 #[test]

@@ -186,6 +186,7 @@ fn the_mouse_attributes_add_a_half_and_the_mask_holds_one_back() {
         r#"<Ui>
           <Frame name="MouseHalf" virtual="true" enableMouseMotion="true"/>
           <Frame name="MouseMotion" inherits="MouseHalf" enableMouseClicks="false"/>
+          <Frame name="MouseKept" inherits="MouseHalf" enableMouseMotion="false"/>
           <Frame name="MouseBoth" inherits="MouseHalf" enableMouseClicks="true"/>
           <Frame name="MouseOut" enableMouse="true" propagateMouseInput="both"/>
           <Frame name="MouseMasked" enableMouse="true" propagateMouseInput="Both" propagateMouseInputMask="clicks"/>
@@ -196,6 +197,7 @@ fn the_mouse_attributes_add_a_half_and_the_mask_holds_one_back() {
         .run(
             r#"
         assert(MouseMotion:IsMouseMotionEnabled() and not MouseMotion:IsMouseClickEnabled())
+        assert(MouseKept:IsMouseMotionEnabled(), "a false turns nothing off")
         assert(MouseBoth:IsMouseEnabled() and MouseBoth:IsMouseClickEnabled())
         assert(MouseOut:CanPropagateMouseClicks() and MouseOut:CanPropagateMouseMotion())
         assert(MouseMasked:CanPropagateMouseClicks() == false and MouseMasked:CanPropagateMouseMotion())
@@ -244,6 +246,38 @@ fn a_buttons_font_element_takes_a_style() {
         assert(StyleButton:GetDisabledFontObject() == StyleC)
         assert(StyleGone:GetNormalFontObject() == nil)
         assert(StyleInherits:GetNormalFontObject() ~= StyleA)
+    "#,
+        )
+        .unwrap();
+}
+
+/// A region's handler that does not compile takes the place of its template's, as a frame's does.
+#[test]
+fn a_regions_broken_handler_replaces_its_templates() {
+    let script = extended();
+    let doc = benilla_ui::framexml::parse(
+        r#"<Ui>
+          <Texture name="HeardArt" virtual="true">
+            <Scripts><OnShow>heard = (heard or 0) + 1</OnShow></Scripts>
+          </Texture>
+          <Frame name="BrokenArt" parent="UIParent"><Layers><Layer>
+            <Texture parentKey="Kept" inherits="HeardArt"/>
+            <Texture parentKey="Lost" inherits="HeardArt">
+              <Scripts><OnShow>this is not Lua</OnShow></Scripts>
+            </Texture>
+          </Layer></Layers></Frame>
+        </Ui>"#,
+    )
+    .unwrap();
+    benilla_ui::loader::load(&script, &doc, &|_| None);
+    script
+        .run(
+            r#"
+        heard = 0
+        BrokenArt.Kept:Hide() BrokenArt.Kept:Show()
+        assert(heard == 1 and BrokenArt.Kept:GetScript("OnShow"))
+        BrokenArt.Lost:Hide() BrokenArt.Lost:Show()
+        assert(heard == 1 and BrokenArt.Lost:GetScript("OnShow") == nil)
     "#,
         )
         .unwrap();

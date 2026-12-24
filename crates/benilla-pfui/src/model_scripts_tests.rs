@@ -140,13 +140,15 @@ fn a_characters_copy_loads_and_then_starts_its_stand() {
     let second = build(&script);
     assert_ne!(first, second);
     script.character_copy_built(h, second);
-    script.character_copy_owns(h, second, vec![0]);
     script.tick(0.01);
     took(
         &script,
-        "started loaded started ",
-        "the old copy's play, the new copy",
+        "started ",
+        "the old copy's play, the new one still loading",
     );
+    script.character_copy_owns(h, second, vec![0]);
+    script.tick(0.01);
+    took(&script, "loaded started ", "the new copy");
 }
 
 #[test]

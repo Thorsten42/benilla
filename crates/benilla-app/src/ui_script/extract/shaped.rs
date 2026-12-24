@@ -117,7 +117,9 @@ mod tests {
         let upright = [[10.0, 40.0], [30.0, 40.0], [30.0, 20.0], [10.0, 20.0]];
         let turned = [[20.0, 40.0], [30.0, 30.0], [20.0, 20.0], [10.0, 30.0]];
         let half = [[1.0, 1.0, 1.0, 0.5]; 4];
-        let pieces = vec![piece(upright, None), piece(turned, Some(half))];
+        let mut pieces = vec![piece(upright, None), piece(turned, Some(half))];
+        // The right half of the image, where the first piece shows the left.
+        pieces[1].uv = pieces[1].uv.map(|[u, v]| [u + 0.5, v]);
         let mut out = Vec::new();
         push(&mut out, quad.clone(), Some(pieces), SEAT, |uv| {
             Some([uv.corners[0][0], 0.0, uv.corners[2][0], 1.0])
@@ -133,7 +135,7 @@ mod tests {
             assert!(quad.premultiplied && quad.z_key == 7);
             assert_eq!(
                 quad.uv_clamp,
-                Some([0.0, 0.0, 0.5, 1.0]),
+                Some([0.0, 0.0, 1.0, 1.0]),
                 "one window for both"
             );
         }
