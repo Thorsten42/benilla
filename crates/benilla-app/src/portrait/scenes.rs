@@ -319,6 +319,12 @@ fn actor_origin(actor: &ActorView) -> Transform {
     Transform::from_translation(wow_to_bevy([-x, -y, -z]))
 }
 
+/// Whether an actor is drawn: a rider once it hangs on its parent, and no model at alpha 0, whose
+/// batches the reference skips (`0x707b3a`-`0x707b5c`).
+fn actor_shown(actor: &ActorView, hung: bool) -> bool {
+    (actor.seat.is_none() || hung) && alpha_byte(actor.alpha) != 0
+}
+
 /// The alpha as the byte a rebuild keys on.
 fn alpha_byte(alpha: f32) -> u8 {
     (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -551,11 +557,10 @@ pub(crate) fn sync_scenes(
                 }
             });
             stage.wants_seat = actor.seat;
-            // A rider shows once it hangs on its parent.
-            let shown = if actor.seat.is_some() && stage.seat.is_none() {
-                Visibility::Hidden
-            } else {
+            let shown = if actor_shown(actor, stage.seat.is_some()) {
                 Visibility::Visible
+            } else {
+                Visibility::Hidden
             };
             commands
                 .entity(stage.place)
@@ -974,6 +979,16 @@ pub(super) fn spawn_file_model(
         let order = u16::try_from(i + 1).unwrap_or(u16::MAX);
         let world = render.mats.steady(sub, sub.texture.clone(), order)?;
         let material = render.lights.twin(scene, &world, render.mats.materials())?;
+        let twins = if instance.feathering() {
+            let [blend, zfill] = render.mats.steady_twins(sub, sub.texture.clone(), order)?;
+            let blend = blend.unwrap_or(world);
+            BoothTwins {
+                blend: Some(render.lights.twin(scene, &blend, render.mats.materials())?),
+                zfill,
+            }
+        } else {
+            BoothTwins::default()
+        };
         parts.push(BoothPart {
             skinned: skin_forms.get(i).cloned(),
             static_mesh: stat_forms
@@ -982,7 +997,7 @@ pub(super) fn spawn_file_model(
                 .unwrap_or_default(),
             material,
             alpha_anim: sub.alpha_anim.clone(),
-            twins: BoothTwins::default(),
+            twins,
             mat_anim: false,
         });
     }
@@ -1604,9 +1619,8 @@ mod tests {
         assert!(scene_projection(&v, Vec2::new(10.0, 10.0), 1.0).is_none());
     }
 
-    #[test]
-    fn an_actor_turns_about_the_scenes_axes() {
-        let mut a = ActorView {
+    fn actor() -> ActorView {
+        ActorView {
             id: 1,
             source: ActorSource::Display(1),
             position: [1.0, 2.0, 3.0],
@@ -1627,7 +1641,26 @@ mod tests {
             reticle: None,
             shadow: false,
             twist: [None, None],
-        };
+        }
+    }
+
+    #[test]
+    fn a_rider_not_hung_yet_and_a_model_at_alpha_0_are_not_drawn() {
+        let mut a = actor();
+        assert!(actor_shown(&a, false));
+        a.alpha = 0.5;
+        assert!(actor_shown(&a, false));
+        a.alpha = 0.001;
+        assert!(!actor_shown(&a, false), "below half a step of 255");
+        a.alpha = 1.0;
+        a.seat = Some((2, 0));
+        assert!(!actor_shown(&a, false));
+        assert!(actor_shown(&a, true));
+    }
+
+    #[test]
+    fn an_actor_turns_about_the_scenes_axes() {
+        let mut a = actor();
         let t = actor_place(&a);
         assert_eq!(t.translation, wow_to_bevy([1.0, 2.0, 3.0]));
         // A yaw of 90° turns the model's +x onto the scene's +y.
