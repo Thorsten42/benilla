@@ -66,6 +66,16 @@ impl UiScript {
         let mut out = Vec::with_capacity(list.len());
         // A scroll child's subtree clips to its ScrollFrames' rects, nested ones intersecting.
         let mut clips = DrawClips::new(&model, &list);
+        #[cfg(feature = "pfui")]
+        let mut children_clips: std::collections::HashMap<
+            crate::widget::FrameHandle,
+            Option<Option<crate::layout::Rect>>,
+        > = std::collections::HashMap::new();
+        #[cfg(feature = "pfui")]
+        let mut fades: std::collections::HashMap<
+            crate::widget::FrameHandle,
+            Option<super::types::AlphaFade>,
+        > = std::collections::HashMap::new();
         // Every texture quad's batch and texture, for the batches' End sort below.
         let mut batch_quads: Vec<layer_batch::BatchQuad> = Vec::new();
         for &order::DrawEntry {
@@ -83,6 +93,43 @@ impl UiScript {
             let Some(clip) = clips.clip(scope) else {
                 continue;
             };
+            // A ClassicAPI clipping frame's regions and every frame under it draw only inside its
+            // hit rect; a clip with an unresolved frame or no area draws nothing.
+            #[cfg(feature = "pfui")]
+            let clip = {
+                let owner = match target {
+                    ZTarget::Frame(fh) => Some(fh),
+                    ZTarget::Region(rh) => model.arena.region(rh).map(|r| r.owner),
+                };
+                let own = match owner {
+                    Some(o) if model.clipping_frames > 0 => *children_clips
+                        .entry(o)
+                        .or_insert_with(|| super::clip::children_clip(&model, o)),
+                    _ => Some(None),
+                };
+                let Some(own) = own else {
+                    continue;
+                };
+                let clip = super::clip::both(clip, own);
+                if clip.is_some_and(|c| c.right <= c.left || c.top <= c.bottom) {
+                    continue;
+                }
+                clip
+            };
+            // A ClassicAPI frame's alpha gradient fades what draws under it.
+            #[cfg(feature = "pfui")]
+            let fade = match target {
+                ZTarget::Frame(fh) => Some(fh),
+                ZTarget::Region(rh) => model.arena.region(rh).map(|r| r.owner),
+            }
+            .filter(|_| model.faded_frames > 0)
+            .and_then(|o| {
+                *fades
+                    .entry(o)
+                    .or_insert_with(|| super::clip::children_fade(&model, o))
+            });
+            #[cfg(not(feature = "pfui"))]
+            let fade = None;
             // A region's texture, which ranks it in the batch sort.
             let mut region_tex = None;
             let (rect, alpha, content, clip, scale) = match target {
@@ -115,6 +162,11 @@ impl UiScript {
                             fog: m.scene_fog(),
                             ffx: m.ffx,
                         },
+                        // A ClassicAPI scene, once its step has published a view.
+                        #[cfg(feature = "pfui")]
+                        _ if model.model_scenes.contains_key(&fh) => {
+                            QuadContent::ModelScene { handle: fh }
+                        }
                         // A playing movie's picture, once it has shown one (`0x78d68b`).
                         _ if model.movie_drawn(fh) => QuadContent::Movie { handle: fh },
                         _ => QuadContent::Frame,
@@ -226,6 +278,26 @@ impl UiScript {
                     // Borrowed: only the strings the quad keeps are cloned below.
                     let data = data_ref.unwrap_or(&default_data);
                     region_tex = data.tex.id();
+                    // The text the quad keeps when it differs from the region's (the edit box's
+                    // raw bytes below); the borrowed data is never written.
+                    #[allow(unused_mut)]
+                    let mut text_override: Option<String> = None;
+                    // An EditBox shows inline-texture markup as the bytes it holds; the focused
+                    // box's windowed text is the host's to mark, after its byte window.
+                    #[cfg(feature = "pfui")]
+                    if model.focused_editbox != owner
+                        && owner_frame.is_some_and(|f| {
+                            matches!(f.kind_state, crate::widget::KindState::EditBox(_))
+                        })
+                    {
+                        if let Some(std::borrow::Cow::Owned(raw)) = data
+                            .text
+                            .as_deref()
+                            .map(super::pfui_host::inline_texture::raw)
+                        {
+                            text_override = Some(raw);
+                        }
+                    }
                     // One hop (region combine `0x772180`): the region's alpha times its owner's
                     // byte, which `SetAlpha 0x76a690` already carries down the tree.
                     let alpha = owner_frame.map_or(1.0, |f| crate::color::alpha_f32(f.alpha))
@@ -248,12 +320,33 @@ impl UiScript {
                     {
                         continue;
                     }
-                    if !bar_fill && !thumb_fill && !color_thumb {
-                        rect = model
-                            .region_rect(rh)
-                            .or_else(|| (!is_text).then(|| model.region_kept_rect(rh)).flatten());
+                    // ClassicAPI's: a mask is never drawn, and a line with an end that has no place
+                    // is drawn nowhere.
+                    #[cfg(feature = "pfui")]
+                    if super::pfui_host::mask::is_mask(&model, rh) {
+                        continue;
                     }
-                    if !is_text && data.tex_coord_modifies_rect {
+                    #[cfg(feature = "pfui")]
+                    let keeps = !super::pfui_host::line::is_line(data);
+                    #[cfg(not(feature = "pfui"))]
+                    let keeps = true;
+                    if !bar_fill && !thumb_fill && !color_thumb {
+                        rect = model.region_rect(rh).or_else(|| {
+                            (!is_text && keeps)
+                                .then(|| model.region_kept_rect(rh))
+                                .flatten()
+                        });
+                    }
+                    // A ClassicAPI bar texture draws its fill rect, off 1.12's crop.
+                    #[cfg(feature = "pfui")]
+                    let cut = data.fill_cut.filter(|_| bar_fill);
+                    #[cfg(feature = "pfui")]
+                    if let Some(cut) = cut {
+                        rect = rect.map(|r| super::layout::cut_to_fill(r, cut));
+                    }
+                    #[cfg(not(feature = "pfui"))]
+                    let cut: Option<()> = None;
+                    if cut.is_none() && !is_text && data.tex_coord_modifies_rect {
                         rect = rect.map(|r| modified_rect(r, data.tex_coords));
                     }
                     // A pushed label's text moves by its offset, `x · scale + left`,
@@ -281,8 +374,13 @@ impl UiScript {
                         let text_height = data.text_height(model.layout_units());
                         let font_height = data.font_height_script(model.layout_units());
                         let text_color = data.vertex_color_or_white();
+                        let line_cap = data.line_cap();
+                        #[cfg(feature = "pfui")]
+                        let rotation = super::pfui_host::shape::text_rotation(data);
+                        #[cfg(not(feature = "pfui"))]
+                        let rotation = None;
                         QuadContent::Text {
-                            text: data.text.clone(),
+                            text: text_override.take().or_else(|| data.text.clone()),
                             // The slot's colour as `0x77f8c0` answers it: an empty one, or one
                             // set to white that stored nothing (`0x77f766`), draws white.
                             color: Some(text_color.to_f32()),
@@ -307,7 +405,7 @@ impl UiScript {
                                     if eb.text_region == Some(rh) && !eb.multi_line
                             ),
                             non_space_wrap: model.non_space_wrap_of(rh),
-                            max_lines: data.max_lines,
+                            max_lines: line_cap,
                             // A block of the SimpleHTML's last `SetText` (`0x78b011`).
                             link_owner: owner.filter(|o| {
                                 model
@@ -315,6 +413,7 @@ impl UiScript {
                                     .get(o)
                                     .is_some_and(|st| st.blocks.contains(&rh))
                             }),
+                            rotation,
                         }
                     } else {
                         // The draw gate is the texture slot, never the colour (`0x7706e0`: empty
@@ -323,6 +422,16 @@ impl UiScript {
                         let has_path = data.tex.path().is_some();
                         let has_texture = has_path || fill.is_some();
                         let wrap = data.tex.wrap();
+                        #[cfg(feature = "pfui")]
+                        let (shape, masks) = {
+                            let scale = owner_frame.map_or(1.0, |f| f.effective_scale);
+                            (
+                                super::pfui_host::shape::pieces(&model, data, rect, scale),
+                                super::pfui_host::mask::drawn(&model, data, rect, scale),
+                            )
+                        };
+                        #[cfg(not(feature = "pfui"))]
+                        let (shape, masks) = (None, None);
                         QuadContent::Texture {
                             path: data.tex.path().clone(),
                             color: has_texture
@@ -355,7 +464,8 @@ impl UiScript {
                             wrap,
                             circular: data.circular,
                             portrait_unit: data.portrait_unit.clone(),
-                            rotation: data.rotation,
+                            shape,
+                            masks,
                             // Real art only: a solid here is a tint on a white texel, where the
                             // reference's is a texel block it would grey. No stock caller
                             // desaturates a solid.
@@ -376,6 +486,17 @@ impl UiScript {
                 QuadContent::ModelPane { .. } | QuadContent::Movie { .. } => {
                     zkey.callback(order::DrawLayer::Artwork).raw()
                 }
+                // A ClassicAPI scene's callback, registered for its draw layer
+                // (`model/Scene.cpp`'s `SetDrawLayer`).
+                #[cfg(feature = "pfui")]
+                QuadContent::ModelScene { handle } => zkey
+                    .callback(
+                        model
+                            .model_scenes
+                            .get(handle)
+                            .map_or(order::DrawLayer::Artwork, |v| v.layer),
+                    )
+                    .raw(),
                 _ => zkey.raw(),
             };
             // A slot's texture by its stamp; the colour picker's two images, built when it loads
@@ -400,10 +521,17 @@ impl UiScript {
                 content,
                 clip,
                 scale,
+                fade,
             });
+            // A ClassicAPI cooldown adds its sweep, its edge or its flash.
+            #[cfg(feature = "pfui")]
+            if let (ZTarget::Frame(fh), Some(fr)) = (target, rect) {
+                super::pfui_host::cooldown::emit(&model, fh, fr, zkey, (clip, fade), &mut out);
+            }
             // A ScrollingMessageFrame adds one Text quad per visible ring line, stacked bottom-up
             // with each line's fade alpha; the ring lives in its kind state, not in FontStrings.
             if let (ZTarget::Frame(fh), Some(fr)) = (target, rect) {
+                let first = out.len();
                 // The lines take the ARTWORK content key, where the client's message strings
                 // live, over the BACKGROUND (hover box) art.
                 let paint = super::layout::FramePaint { alpha, scale };
@@ -416,6 +544,9 @@ impl UiScript {
                     clip,
                     &mut out,
                 );
+                for line in &mut out[first..] {
+                    line.fade = fade;
+                }
             }
         }
         // Each layer batch's End sorts its quads by texture (`0x7731a0`).
@@ -475,7 +606,7 @@ fn texture_color(fill: Option<[f32; 4]>, vertex: Option<[f32; 4]>) -> Option<[f3
 /// layout (`0x7706ad`) and coordinate change (`0x770498`): from the bottom-left, the width times
 /// `|URx − ULx|` and the height times `|LLy − ULy|`. A StatusBar's bar texture carries the flag
 /// (`0x783220`), so its fill coordinates also cut its rect.
-fn modified_rect(r: Rect, tex_coords: Option<TexCoords>) -> Rect {
+pub(super) fn modified_rect(r: Rect, tex_coords: Option<TexCoords>) -> Rect {
     let (across, down) = match tex_coords {
         None => (1.0, 1.0),
         Some(TexCoords::Rect([l, rt, t, b])) => ((rt - l).abs(), (b - t).abs()),

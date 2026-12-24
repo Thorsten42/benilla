@@ -20,9 +20,15 @@ use crate::widget::{FrameHandle, FrameKind, KindState};
 // The frame method clusters, split out for size.
 pub(crate) mod anchor_args;
 mod events_regions;
+#[cfg(feature = "pfui")]
+pub(super) use events_regions::new_region;
 pub(crate) use events_regions::{broken_handler, xml_title_region};
+#[cfg(feature = "pfui")]
+pub(crate) use events_regions::{frame_script_name, set_script};
 mod frame_state;
 mod layout_methods;
+#[cfg(feature = "pfui")]
+pub(crate) use layout_methods::classicapi_size_read;
 pub(crate) use layout_methods::{eff_scale, layout_scale};
 pub(in crate::script) use layout_methods::{settle_frame, settle_region};
 pub(crate) mod movable;
@@ -827,7 +833,7 @@ const REG_KIND_METAS: &str = "__benilla_frame_meta_by_kind";
 /// method tables are linked, not merged, in the reference's probe order, each class's lookup
 /// tail-calling its base's (`CheckButton`, `Button`, `Frame`): a later write to a table shows
 /// through, and a plain Frame never reaches `StatusBar`'s methods, so `frame.SetValue` stays nil.
-fn frame_meta_for(lua: &Lua, kind: Option<FrameKind>) -> mlua::Result<Table> {
+pub(super) fn frame_meta_for(lua: &Lua, kind: Option<FrameKind>) -> mlua::Result<Table> {
     let chain = kind_method_registries(kind);
     let key = chain.first().copied().unwrap_or("");
     let metas: Table = lua.named_registry_value(REG_KIND_METAS)?;
@@ -839,15 +845,28 @@ fn frame_meta_for(lua: &Lua, kind: Option<FrameKind>) -> mlua::Result<Table> {
     let mut below = frame_methods.clone();
     for reg in chain.iter().rev() {
         let own: Table = lua.named_registry_value(reg)?;
-        let link = lua.create_table()?;
-        link.set("__index", below)?;
-        own.set_metatable(Some(link))?;
+        link_methods(lua, &own, below)?;
         below = own;
     }
     let meta = lua.create_table()?;
     meta.set("__index", below)?;
     metas.raw_set(key, meta.clone())?;
     Ok(meta)
+}
+
+/// Send what `own`, a class's method table, lacks on to `below`, its base's.
+pub(super) fn link_methods(lua: &Lua, own: &Table, below: Table) -> mlua::Result<()> {
+    let link = lua.create_table()?;
+    link.set("__index", below)?;
+    // ClassicAPI calls `__index`, a function in the reference (`0x7020b0`).
+    #[cfg(feature = "pfui")]
+    link.set(
+        "__call",
+        lua.create_function(|_, (methods, _, key): (Table, Value, Value)| {
+            methods.get::<Value>(key)
+        })?,
+    )?;
+    own.set_metatable(Some(link))
 }
 
 /// The registry keys of a kind's own method tables in the client's lookup order (`CheckButton`'s
@@ -911,9 +930,22 @@ fn kind_method_registries(kind: Option<FrameKind>) -> &'static [&'static str] {
 /// parent that is no frame, an unknown template (`Couldn't find inherited node`, `0x7061dd`), then
 /// an unknown type (`0x7062a0`). A known but unusable template (not virtual, or the wrong shape)
 /// only warns, since the lookup itself succeeded.
-pub(super) fn create_frame(
+pub(super) fn create_frame(lua: &Lua, args: CreateFrameArgs) -> mlua::Result<Table> {
+    create_frame_with_id(
+        lua,
+        args,
+        #[cfg(feature = "pfui")]
+        None,
+    )
+}
+
+type CreateFrameArgs = (Option<Value>, Option<Value>, Option<Value>, Option<Value>);
+
+/// [`create_frame`], in a ClassicAPI client with the `id` of its fifth argument.
+pub(super) fn create_frame_with_id(
     lua: &Lua,
-    (kind, name, parent, inherits): (Option<Value>, Option<Value>, Option<Value>, Option<Value>),
+    (kind, name, parent, inherits): CreateFrameArgs,
+    #[cfg(feature = "pfui")] id: Option<String>,
 ) -> mlua::Result<Table> {
     const USAGE: &str = r#"Usage: CreateFrame("frameType" [, "name"] [, parent] [, "template"])"#;
     // `lua_isstring(1)` (`0x7060d5`), then the parent's tag must be none, nil or a table
@@ -930,6 +962,12 @@ pub(super) fn create_frame(
     // raises as a missing template, where `CreateTexture` ignores one.
     let name: Option<String> = name.as_ref().and_then(|v| optional_string(lua, v));
     let template: Option<String> = inherits.as_ref().and_then(|v| optional_string(lua, v));
+    // A ClassicAPI client reads a list that names no template as none (the pools pass `""`).
+    #[cfg(feature = "pfui")]
+    let template = template.filter(|t| {
+        !crate::script::pfui_host::xml::active(lua)
+            || crate::script::pfui_host::xml::names(t).next().is_some()
+    });
 
     // A table parent is the object in its `[0]` (`0x706162`): none raises `Couldn't find 'this'
     // in parent object` (`0x87303c`), and an object that is no frame (a region, a Font object)
@@ -962,7 +1000,7 @@ pub(super) fn create_frame(
     // The reference silently ignores a fourth argument that is neither string nor number
     // (`0x7061cb`); the warning is ours and changes nothing.
     if template.is_none() {
-        if let Some(v) = inherits.as_ref().filter(|v| !v.is_nil()) {
+        if let Some(v) = inherits.as_ref().filter(|v| !v.is_nil() && !v.is_string()) {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model.record_warning(format!(
                 "CreateFrame: the 4th argument (inherits) must be a template-name string, got {}; \
@@ -986,36 +1024,44 @@ pub(super) fn create_frame(
             .framexml_templates
             .borrow()
             .contains(t);
-        if !known {
+        let missing = (!known).then(|| t.to_string());
+        // A ClassicAPI list, `"A, B"`, each name of it.
+        #[cfg(feature = "pfui")]
+        let missing = missing.and_then(|t| crate::script::pfui_host::xml::unknown_name(lua, t));
+        if let Some(t) = missing {
             return Err(mlua::Error::runtime(format!(
                 "CreateFrame(): Couldn't find inherited node \"{t}\""
             )));
         }
     }
 
+    // The node `CreateFrame` hands the XML builder (`0x70628b` → `0x6ee280`), here for a template.
+    let node = template
+        .as_deref()
+        .map(|template| crate::framexml::inherits_node(&kind, template));
+    #[cfg(feature = "pfui")]
+    let (kind, node) = crate::script::pfui_host::xml::frame_node(lua, kind, node, id);
     // The node build fails for a type no factory knows (`0x70628b` → `0x7062a0`, `0x872fa8`).
     let frame_kind = registered_frame_kind(lua, &kind)
         .ok_or_else(|| mlua::Error::runtime(format!("CreateFrame: Unknown frame type '{kind}'")))?;
 
     // The node gets an empty `parent=` only when a parent is given (`0x706232`, `0x70623b`), so
     // without one the builder takes the template chain's (`0x6ee390`-`0x6ee3c2`).
-    let parent_handle = match (parent_handle, template.as_deref()) {
-        (None, Some(t)) => {
-            let node = crate::framexml::inherits_node(&kind, t);
-            match crate::loader::attr_parent(lua, &node) {
-                Some(Ok(p)) => Some(frame_handle_of(lua, &p)?),
-                Some(Err(line)) => {
-                    // The reference discards the load's messages (`0x7062af`); the warning is ours.
-                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                    model.record_warning(format!(
-                        "CreateFrame(\"{kind}\", \"{}\", inherits=\"{t}\"): {line}",
-                        name.as_deref().unwrap_or(super::binding_abi::UNNAMED)
-                    ));
-                    None
-                }
-                None => None,
+    let parent_handle = match (parent_handle, &node) {
+        (None, Some(node)) => match crate::loader::attr_parent(lua, node) {
+            Some(Ok(p)) => Some(frame_handle_of(lua, &p)?),
+            Some(Err(line)) => {
+                // The reference discards the load's messages (`0x7062af`); the warning is ours.
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.record_warning(format!(
+                    "CreateFrame(\"{kind}\", \"{}\", inherits=\"{}\"): {line}",
+                    name.as_deref().unwrap_or(super::binding_abi::UNNAMED),
+                    node.attr("inherits").unwrap_or_default()
+                ));
+                None
             }
-        }
+            None => None,
+        },
         (given, _) => given,
     };
 
@@ -1068,8 +1114,13 @@ pub(super) fn create_frame(
     // The wrapper exists, published under its name, before the template's `OnLoad` runs inside
     // this call, so the handler can reach the frame by name.
     let wrapper = frame_wrapper(lua, id)?;
-    if let Some(template) = template {
-        let report = crate::loader::apply_template(lua, &wrapper, &kind, &template);
+    // ClassicAPI's source location: the call is open while its template builds.
+    #[cfg(feature = "pfui")]
+    let _source = crate::script::pfui_host::source_location::create_frame_scope(lua);
+    #[cfg(feature = "pfui")]
+    crate::script::pfui_host::source_location::frame_node(lua, &wrapper, None, "");
+    if let Some(node) = node {
+        let report = crate::loader::apply_template(lua, &wrapper, &kind, &node);
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         for log in report.errors {
             model.record_error(log);

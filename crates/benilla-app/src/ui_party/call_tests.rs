@@ -189,6 +189,78 @@ fn do_ready_check_shows_its_start_line_inside_the_call() {
         .any(|c| matches!(c, ClientCommand::ReadyCheckStart)));
 }
 
+/// Out of a group the layer's `SetRaidTarget` keeps the mark on this client's board, one mark a
+/// unit, and sends nothing, where the stock binding sends it (`0x4bc01b`); in a group both send.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_mark_set_out_of_a_group_is_the_clients_own_with_the_layer() {
+    use crate::net::{Guid, GuidIndex, ObjectStore};
+    const ME: u64 = 0x10;
+    const WOLF: u64 = 0xF130_0000_4500_0105;
+    let marks = |layer: bool, grouped: bool| {
+        let (mut app, rx) = client();
+        let world = app.world_mut();
+        if layer {
+            benilla_pfui::install(world.non_send::<UiScript>()).unwrap();
+        }
+        lead(world, ME, &[]);
+        world.resource_mut::<crate::ui_party::GroupState>().in_group = grouped;
+        let wolf = world
+            .spawn((
+                Guid(WOLF),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(2, 0x9)])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(WOLF, wolf);
+        *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+            target: Some(wolf),
+            guid: Some(WOLF),
+            ..Default::default()
+        };
+        world
+            .non_send_mut::<UiScript>()
+            .set_unit_guids(&benilla_ui::script::UnitGuids {
+                player: ME,
+                target: WOLF,
+                ..Default::default()
+            });
+        let mut seen = Vec::new();
+        for index in [8, 3, 0] {
+            with_hosted_vm(world, |script| {
+                let chunk = format!("SetRaidTarget('target', {index})");
+                script.expect("a VM").run(&chunk).expect("the chunk runs")
+            });
+            world
+                .run_system_once(crate::ui_party::drain_party)
+                .expect("the party drain runs on the built client");
+            let sent = rx
+                .try_iter()
+                .filter(|c| matches!(c, ClientCommand::SetRaidTarget { .. }))
+                .count();
+            let board = world
+                .resource::<crate::ui_party::GroupState>()
+                .raid_targets
+                .map(|guid| u8::from(guid == WOLF));
+            seen.push((sent, board));
+        }
+        seen
+    };
+    let none = [0; 8];
+    assert_eq!(
+        marks(true, false),
+        [
+            (0, [0, 0, 0, 0, 0, 0, 0, 1]),
+            (0, [0, 0, 1, 0, 0, 0, 0, 0]),
+            (0, none),
+        ],
+        "alone, with the layer"
+    );
+    // The server's answer would write the board, so a clear finds no mark to take off.
+    let sent = [(1, none), (1, none), (0, none)];
+    assert_eq!(marks(true, true), sent, "in a group, with the layer");
+    assert_eq!(marks(false, false), sent, "alone, in a stock VM");
+}
+
 /// The verbs' gates read the group as it stands at the call, through the lent host, not the
 /// roster the feed last pushed: `SetLootThreshold` (`0x4e9500`-`0x4e9542`), `ConvertToRaid`
 /// (`0x4bbc96`-`0x4bbcbc`) and `DoReadyCheck` (`0x4bb1d6`-`0x4bb1fd`) send for a party the world

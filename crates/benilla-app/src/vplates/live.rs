@@ -28,6 +28,8 @@ pub(crate) struct NamePlateLive<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     mode: Option<Res<'w, super::VPlateMode>>,
     spots: Option<Res<'w, super::PlateSpots>>,
+    #[cfg(feature = "pfui")]
+    soft: Option<Res<'w, crate::pfui::soft_target::SoftView>>,
 }
 
 impl NamePlateLive<'_, '_> {
@@ -76,6 +78,8 @@ impl NamePlateLive<'_, '_> {
             my_drunk,
             group: self.group.as_deref(),
             mode: self.mode.as_deref().copied().unwrap_or_default(),
+            #[cfg(feature = "pfui")]
+            rules: self.soft.as_deref().and_then(|s| s.plate_rules()),
         };
         f(&judge)
     }
@@ -101,8 +105,29 @@ impl NamePlateLive<'_, '_> {
     }
 }
 
+impl NamePlateLive<'_, '_> {
+    /// `NamePlate::Side` as the pfUI layer's plate hit test reads it: the gate's own side test
+    /// (`0x60f6b7`-`0x60f6f1`) on the unit as it stands, false with no active player or no unit.
+    #[cfg(feature = "pfui")]
+    fn friendly(&self, guid: u64) -> bool {
+        let Some(me) = self.relations.me() else {
+            return false;
+        };
+        let Some((is_player, store)) = self.held(guid) else {
+            return false;
+        };
+        let unit = self.relations.unit_of(guid, store);
+        crate::target::ring::plate_is_friendly(&self.relations.get(), &unit, &me, is_player)
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for NamePlateLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+        #[cfg(feature = "pfui")]
+        if ask.answer(|q: &benilla_ui::script::pfui_host::PlateSideQuery| Some(self.friendly(q.0)))
+        {
+            return true;
+        }
         ask.answer(|q: &PlateUnitQuery| self.unit(q.guid, q.party))
             || ask.answer(|q: &PlateGateQuery| Some(self.gate(q.0)))
     }

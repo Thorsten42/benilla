@@ -29,6 +29,7 @@ fn cooldown_facts() -> ModelFileFacts {
             .collect(),
         bbox: ([0.0; 3], [0.0; 3]),
         cameras: 0,
+        motion: None,
     }
 }
 

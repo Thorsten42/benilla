@@ -342,6 +342,8 @@ fn with_button_shown(
 /// `0x77919c`).
 fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
+    #[cfg(feature = "pfui")]
+    let was = is_enabled(&lua.app_data_ref::<Model>().expect("model app_data"), h);
     let hovered_change = {
         let model = lua.app_data_ref::<Model>().expect("model app_data");
         let frame = model
@@ -363,10 +365,23 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
             model.drag = None;
         }
     }
+    // A ClassicAPI client's motion scripts while disabled: the notify that runs on the disabled
+    // side, the leave before an enable and the enter after a disable, fires the bare script.
+    #[cfg(feature = "pfui")]
+    if hovered_change.is_some() && on {
+        super::mouseover::disabled_motion(lua, h, "OnLeave");
+    }
     apply_enabled(lua, h, on)?;
     if let (Some(id), true) = (hovered_change, on) {
         super::mouseover::enter(lua, h, id);
     }
+    #[cfg(feature = "pfui")]
+    if hovered_change.is_some() && !on {
+        super::mouseover::disabled_motion(lua, h, "OnEnter");
+    }
+    // A ClassicAPI client's `OnEnable` and `OnDisable`, run by a call that changed the state.
+    #[cfg(feature = "pfui")]
+    super::pfui_host::extra_scripts::button_enabled(lua, h, was);
     Ok(())
 }
 
@@ -1084,12 +1099,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // the argument mapped to the name the click fires ([`click_arg_name`]).
     m.set(
         "Click",
-        lua.create_function(|lua, (this, button): (Table, Value)| {
+        lua.create_function(|lua, (this, button, _down): (Table, Value, Value)| {
             let h = frame_handle_of(lua, &this)?;
             let id = {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 model.frame_id(h)
             };
+            // A ClassicAPI client's `down`, for the click's scripts.
+            #[cfg(feature = "pfui")]
+            super::pfui_host::click_events::clicking(
+                lua,
+                id,
+                super::binding_abi::bool_or_default(Some(&_down), false),
+            );
             // A released click, flagged as scripted, which a LootButton and a nameplate read.
             click_button(lua, id, click_arg_name(&button), true);
             Ok(())
@@ -1255,17 +1277,13 @@ pub(super) fn click_button(lua: &Lua, id: u32, button: &str, scripted: bool) {
         super::region::apply_shown_writes(&mut model, writes);
         fire
     };
+    // A ClassicAPI client runs `PreClick` and `PostClick` around the base click.
+    #[cfg(feature = "pfui")]
+    super::pfui_host::click_events::click(lua, id, button, fire);
+    #[cfg(not(feature = "pfui"))]
+    base_click(lua, id, button, fire);
     if !fire {
         return;
-    }
-    let btn = match lua.create_string(button) {
-        Ok(s) => Value::String(s),
-        Err(_) => return,
-    };
-    if let Err(e) = event::fire_widget_handler(lua, id, "OnClick", vec![btn]) {
-        lua.app_data_mut::<Model>()
-            .expect("model app_data")
-            .record_lua_error(&e);
     }
     // The take runs whatever the handler did (`0x4c1867`), inside the click: a row whose `OnClick`
     // errored still loots, and the click's next listener reads what the take did.
@@ -1278,4 +1296,36 @@ pub(super) fn click_button(lua: &Lua, id: u32, button: &str, scripted: bool) {
                 .record_lua_error(&e);
         }
     }
+}
+
+/// The base click (`0x779540`): `OnClick` with the button name, unless the button is disabled
+/// (`0x779552`).
+pub(super) fn base_click(lua: &Lua, id: u32, button: &str, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let btn = match lua.create_string(button) {
+        Ok(s) => Value::String(s),
+        Err(_) => return,
+    };
+    if let Err(e) = event::fire_widget_handler(lua, id, "OnClick", vec![btn]) {
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .record_lua_error(&e);
+    }
+}
+
+/// Whether a click of frame `id` runs its `OnClick` now: a Button's while it is enabled, any other
+/// kind's always.
+#[cfg(feature = "pfui")]
+pub(super) fn click_enabled(lua: &Lua, id: u32) -> bool {
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    model
+        .id_to_frame
+        .get(&id)
+        .is_some_and(|&h| match model.arena.frame(h).map(|f| &f.kind_state) {
+            Some(KindState::Button(bs)) => bs.enabled(),
+            Some(_) => true,
+            None => false,
+        })
 }

@@ -16,6 +16,7 @@ fn spec(non_space_wrap: bool, max_lines: u32) -> FontSpec<'static> {
         alpha_gradient: None,
         non_space_wrap,
         max_lines,
+        layout_scale: 1.0,
     }
 }
 
