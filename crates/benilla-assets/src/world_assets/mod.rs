@@ -11,10 +11,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
 
 use crate::materials::{WowModelExt, WowModelMaterial, VANILLA_ALPHA_KEY_REF};
+use crate::texture_size::tga_size;
 use crate::SpatialCache;
-use benilla_formats::{
-    blp_to_rgba, tga_texture_size, tga_to_rgba, Chain, ModelBlend, TGA_GATE_PREFIX,
-};
+use benilla_formats::{blp_to_rgba, tga_to_rgba, Chain, ModelBlend, TGA_GATE_PREFIX};
 pub use benilla_formats::{LooseFile, LooseIndex, LooseIndexCell, LooseOpen};
 
 /// BLP and RGBA to `Image` helpers, re-exported.
@@ -134,7 +133,7 @@ enum OnRefusal {
     /// (`0x44a169`) and decodes later, in the callback `0x44a260`; a refused decode fills opaque
     /// white at the header's size (`0x44a2eb` into `0x448920`) and logs the reference's line
     /// (`0x835538`), with no next candidate. A header that makes no texture (`0x448450`, see
-    /// [`tga_texture_size`]) fails the candidate as a missing file does, whether the pixels would
+    /// [`tga_size`]) fails the candidate as a missing file does, whether the pixels would
     /// decode or not. The BLP loader `0x44a310` returns the texture once the file opens
     /// (`0x44a399`), and a parse, a decode or a size (`0x448450`, see [`benilla_formats::makes_device_texture`]) its
     /// callback refuses (`0x44a560`) leaves the solid green texture (`0x44a50e`), with no next
@@ -288,10 +287,10 @@ fn source_key(file: &LooseFile) -> String {
 }
 
 /// Whether `TextureCreate` (`0x449d90`) makes a texture of a candidate's bytes: a TGA the loader
-/// `0x44a140` reads needs a header that `0x448450` makes a device texture at ([`tga_texture_size`]),
+/// `0x44a140` reads needs a header that `0x448450` makes a device texture at ([`tga_size`]),
 /// decoded or not, whatever the bytes are. A `.blp` candidate makes one once it opens.
 fn makes_texture(candidate: &str, bytes: &[u8]) -> bool {
-    !is_tga_name(candidate) || tga_texture_size(bytes).is_some()
+    !is_tga_name(candidate) || tga_size(bytes).is_some()
 }
 
 /// Whether `candidate` is read by the TGA loader: `TextureCreate` picks the loader by the
@@ -334,7 +333,7 @@ fn turtle_makes_device_texture(width: u32, height: u32) -> bool {
 fn decode_candidate(candidate: &str, bytes: &[u8], on_refusal: OnRefusal) -> Candidate {
     let texture = on_refusal == OnRefusal::WhiteDefault;
     let size = if texture && is_tga_name(candidate) {
-        match tga_texture_size(bytes) {
+        match tga_size(bytes) {
             Some(size) => Some(size),
             None => return Candidate::Next,
         }
@@ -345,9 +344,12 @@ fn decode_candidate(candidate: &str, bytes: &[u8], on_refusal: OnRefusal) -> Can
         // The BLP callback `0x44a560` asks `0x448450` for a texture of the decoded size; a size it
         // or `GxTexCreate` refuses (`0x448665`, `0x58ab40`) returns 0 and `0x44a500` leaves the
         // solid green (`0x44a50e`), with no next candidate.
-        let refused =
-            texture && !is_tga_name(candidate) && !turtle_makes_device_texture(width, height);
-        if !refused {
+        let makes = if cfg!(feature = "classicapi") {
+            crate::texture_size::device_holds(width, height)
+        } else {
+            turtle_makes_device_texture(width, height)
+        };
+        if !texture || is_tga_name(candidate) || makes {
             return Candidate::Pixels(width, height, rgba);
         }
     }
@@ -1631,15 +1633,21 @@ mod tests {
             tga_to_rgba(&wide).is_ok(),
             "it decodes, and still fails the gate"
         );
+        for bytes in [refused_tga(0, 8, &[]), vec![2, 0, 2]] {
+            assert_eq!(white(tga, &bytes), Candidate::Next);
+        }
         for bytes in [
             refused_tga(24, 8, &[0; 24]),
             refused_tga(2048, 8, &[0; 24]),
             refused_tga(4, 8, &[0; 128]),
-            refused_tga(0, 8, &[]),
             wide,
-            vec![2, 0, 2],
         ] {
-            assert_eq!(white(tga, &bytes), Candidate::Next);
+            let made = white(tga, &bytes) != Candidate::Next;
+            assert_eq!(
+                made,
+                cfg!(feature = "classicapi"),
+                "the layer takes them all"
+            );
         }
         // A load that is no `TextureCreate`'s leaves them all to the next candidate.
         for bytes in [&bytes, &refused_tga(24, 8, &[0; 24])] {
@@ -1694,7 +1702,7 @@ mod tests {
         let dir = addons.0.join("Foo");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Icon.tga"), refused_tga(16, 8, &[0; 512])).unwrap();
-        std::fs::write(dir.join("Odd.tga"), refused_tga(6, 8, &[0; 192])).unwrap();
+        std::fs::write(dir.join("Odd.tga"), refused_tga(0, 8, &[0; 192])).unwrap();
         let loose = LooseFiles {
             addons: Some(addons.0.clone()),
             install: None,
@@ -1708,15 +1716,17 @@ mod tests {
         // A load that is not `TextureCreate`'s still gets no pixels.
         assert!(decode_sprite(&chain, &loose, icon, LooseOpen::Index).is_none());
         // Not a size `0x448450` makes (`0x4484ae`-`0x4484d0`): `TextureCreate` fails the candidate
-        // whether its pixels decode or not, and `SetTexture` answers nil.
+        // whether its pixels decode or not, and `SetTexture` answers nil. ClassicAPI's layer takes
+        // all but the one without a width.
+        let layer = cfg!(feature = "classicapi");
         std::fs::write(dir.join("Wide.tga"), decodable_tga(24, 8)).unwrap();
         std::fs::write(dir.join("Small.tga"), decodable_tga(4, 8)).unwrap();
         std::fs::write(dir.join("Zero.tga"), refused_tga(0, 8, &[])).unwrap();
         std::fs::write(dir.join("Fine.tga"), decodable_tga(8, 16)).unwrap();
         for (name, found, size) in [
-            ("Odd", false, None),
-            ("Wide", false, None),
-            ("Small", false, None),
+            ("Odd", layer, layer.then_some((6, 8))),
+            ("Wide", layer, layer.then_some((24, 8))),
+            ("Small", layer, layer.then_some((4, 8))),
             ("Zero", false, None),
             ("Fine", true, Some((8, 16))),
         ] {
@@ -1786,7 +1796,12 @@ mod tests {
             (8, 24),
             (1536, 1024),
         ] {
-            assert_eq!(load(w, h), green(), "{w}x{h} is the solid green");
+            let drawn = load(w, h) != green();
+            assert_eq!(
+                drawn,
+                cfg!(feature = "classicapi"),
+                "{w}x{h}: the layer takes it"
+            );
         }
         // A load that is not `TextureCreate`'s makes no `0x448450` request.
         assert!(matches!(
@@ -2008,7 +2023,7 @@ mod tests {
 
         // Another resolved file under the same name is its own question: the chain's copy, once a
         // loose one shadows it, or the other way round.
-        assert!(!probe.gate("chain", tga, || read(Some(&refused_tga(3, 8, &[])))));
+        assert!(!probe.gate("chain", tga, || read(Some(&refused_tga(0, 8, &[])))));
         assert!(!probe.gate("chain", tga, || read(Some(&good))));
         assert_eq!(reads.get(), 2);
 
@@ -2027,7 +2042,7 @@ mod tests {
         let dir = addons.0.join("Foo");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Icon.tga"), refused_tga(16, 8, &[0; 512])).unwrap();
-        std::fs::write(dir.join("Odd.tga"), refused_tga(6, 8, &[0; 192])).unwrap();
+        std::fs::write(dir.join("Odd.tga"), refused_tga(0, 8, &[0; 192])).unwrap();
         let loose = LooseFiles {
             addons: Some(addons.0.clone()),
             install: None,

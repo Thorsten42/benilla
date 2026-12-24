@@ -102,8 +102,10 @@ fn a_range_check_measures_unit_spells_alone() {
 /// player casts, channels, has a strike waiting and attacks.
 #[test]
 fn the_casting_info_names_the_three_spells_and_the_four_states() {
-    use benilla_ui::script::pfui_host::casts::{set_casts, Cast};
+    use benilla_ui::script::pfui_host::casts::{self, set_casts, Cast};
     let (mut vm, mut host) = (vm(), Host::default());
+    vm.run("C_Spell = {}").unwrap();
+    casts::install(vm.lua()).unwrap();
     let mut info = |host: &mut Host, channel: Option<bool>| -> String {
         let cast = channel.map(|channel| {
             let cast = Cast {

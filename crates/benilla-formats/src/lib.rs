@@ -15,7 +15,7 @@ mod chain;
 pub use chain::{letter_patches, set_letter_patches, Chain, ChainEntry};
 /// Loose `.tga` art, as addon folders ship it.
 mod tga;
-pub use tga::{tga_texture_size, tga_to_rgba, TGA_GATE_PREFIX};
+pub use tga::{tga_header_size, tga_texture_size, tga_to_rgba, TGA_GATE_PREFIX};
 /// Where the WoW install is; [`Chain`] opens it.
 mod install;
 pub use install::{
