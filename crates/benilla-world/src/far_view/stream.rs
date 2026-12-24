@@ -313,7 +313,7 @@ fn stream_far_tiles(
         at: [north, west],
         farclip: view.farclip,
         reach,
-        fog_end: if lighting.fog_end > knee {
+        fog_end: if lighting.fog_end > knee || view.mist > 0.0 {
             distance
         } else {
             lighting.fog_end
