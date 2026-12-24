@@ -10,7 +10,7 @@ pub(crate) mod getters;
 mod legacy;
 pub mod lines;
 #[path = "spell_runtime.rs"]
-pub mod runtime;
+pub(crate) mod runtime;
 #[cfg(feature = "nampower")]
 pub(crate) use runtime::usable;
 mod states;
@@ -28,7 +28,7 @@ pub const LOCKOUTS: &str = "benilla.pfui.spell_lockouts";
 const EFFECT_LEARN_SPELL: f64 = 36.0;
 const EFFECT_CREATE_ITEM: f64 = 24.0;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Spell {
     pub name: String,
     pub rank: String,
@@ -63,7 +63,8 @@ pub struct Spell {
 }
 
 /// `Spell.dbc` columns ClassicAPI's record getters read (`spell/AutoAttack.cpp`,
-/// `BaseCooldown.cpp`, `Level.cpp`, `Radius.cpp`, `Reactive.cpp`, `RecordFields.cpp`, `Info.cpp`).
+/// `BaseCooldown.cpp`, `Level.cpp`, `PowerCost.cpp`, `Radius.cpp`, `Reactive.cpp`,
+/// `RecordFields.cpp`, `Info.cpp`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Record {
     /// `AttributesEx` (column 7) and `AttributesEx2` (8).
@@ -82,6 +83,8 @@ pub struct Record {
     pub max_level: u32,
     pub base_level: u32,
     pub spell_level: u32,
+    /// `ManaCostPercentage` (156), of the base power pool.
+    pub cost_percent: u32,
     /// `EffectImplicitTargetA` (82-84) and `EffectImplicitTargetB` (85-87).
     pub targets_a: [u32; 3],
     pub targets_b: [u32; 3],
@@ -288,6 +291,7 @@ impl Catalog {
                         max_level: number(row, 27)?,
                         base_level: number(row, 28)?,
                         spell_level: number(row, 29)?,
+                        cost_percent: number(row, 156)?,
                         targets_a: [number(row, 82)?, number(row, 83)?, number(row, 84)?],
                         targets_b: [number(row, 85)?, number(row, 86)?, number(row, 87)?],
                         // `MaxBaseRadius`: a row-less index is skipped; the largest base wins.
@@ -674,7 +678,7 @@ impl Catalog {
                 }
             }
         }
-        runtime::install(lua)
+        runtime::install(lua, records)
     }
 }
 
