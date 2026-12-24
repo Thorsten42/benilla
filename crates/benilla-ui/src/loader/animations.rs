@@ -326,7 +326,7 @@ impl Walk {
         let lua = loader.lua;
         let attributes = self.attributes(lua, node)?;
         if let Some(value) = attr(node, "setToFinalAlpha") {
-            attributes.set("finalAlpha", xml::string_flag(lua, value)?)?;
+            attributes.set("finalAlpha", crate::strings::string_to_bool(value))?;
         }
         self.call("group", (group.clone(), attributes))?;
         self.contents(loader, group, node)?;

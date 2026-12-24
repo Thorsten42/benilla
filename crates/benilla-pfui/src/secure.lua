@@ -1,8 +1,10 @@
 -- ClassicAPI's secure-call and hook functions, which it registers in both Lua states:
 -- `securecall`, `securecallfunction`, `securecallmethod`, `secureexecuterange`, `hooksecurefunc`
 -- and `setsecurehookforbidden`. The chunk returns the hook wrapper, which `HookScript` shares, and
--- the call that adds the layer's own forbidden names once its install is done.
+-- the call that adds the layer's own forbidden names once its install is done. `forwards` notes
+-- what a wrapper calls, for the script arguments (`pfui_host::script_args`).
 -- Follows ClassicAPI's `baselib/SecureCall.cpp` and `HookSecureFunc.cpp`.
+local forwards = ...
 local error, type, xpcall, unpack, rawget, select = error, type, xpcall, unpack, rawget, select
 local function isString(v) return type(v) == 'string' or type(v) == 'number' end
 
@@ -64,11 +66,13 @@ local function capture(...) return { n = select('#', ...), ... } end
 -- The wrapper over (original, hook): the original first, its error the caller's, then the hook
 -- with the same arguments; the original's results are returned.
 local function wrap(original, hook)
-  return function(...)
+  local function wrapper(...)
     local results = capture(original(...))
     runHook(hook, ...)
     return unpack(results, 1, results.n)
   end
+  forwards[wrapper] = { original, hook }
+  return wrapper
 end
 
 -- The functions hooksecurefunc refuses, by value: every function the client's state holds once

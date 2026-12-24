@@ -101,33 +101,22 @@ impl Loader<'_> {
         if body.is_empty() {
             return None;
         }
-        // pfUI's VM hands a handler `self, ...` ([`crate::script::pfui_host::invoke_handler`]),
-        // which a modern template's body reads as its `self`; on the body's own first line, so
-        // its line numbers stay.
-        #[cfg(feature = "pfui")]
-        let prefixed = crate::script::pfui_host::installed(self.lua())
-            .unwrap_or(false)
-            .then(|| format!("local self = ...; {body}"));
-        #[cfg(feature = "pfui")]
-        let body = prefixed.as_deref().unwrap_or(body);
-        let chunk = format!("{owner}:{name}");
-        // pfUI carry: ClassicAPI's `xml/ScriptChunkName.cpp` names a handler chunk by its
-        // element's file and opening-tag line, as 3.80.2 does, so an error reads
-        // `[string "*PlayerFrame.xml:42_OnLoad"]:3:`; an inherited handler names its template's.
-        #[cfg(feature = "pfui")]
-        let chunk = match (&handler.source.file, handler.source.line) {
-            (Some(file), line) if line != 0 && prefixed.is_some() => {
-                let base = file.rsplit(['\\', '/']).next().unwrap_or(file);
-                format!("*{base}:{line}_{}", handler.tag)
-            }
-            _ => chunk,
+        let engines = || {
+            self.lua()
+                .load(body)
+                .set_name(format!("{owner}:{name}"))
+                .set_mode(mlua::ChunkMode::Text)
+                .into_function()
         };
-        let compiled = self
-            .lua()
-            .load(body)
-            .set_name(chunk)
-            .set_mode(mlua::ChunkMode::Text)
-            .into_function();
+        // pfUI carry: a ClassicAPI client's body may name its arguments.
+        #[cfg(feature = "pfui")]
+        let compiled = if crate::script::pfui_host::installed(self.lua()).unwrap_or(false) {
+            crate::script::pfui_host::handler_names::compile(self.lua(), handler, owner)
+        } else {
+            engines()
+        };
+        #[cfg(not(feature = "pfui"))]
+        let compiled = engines();
         let f = match compiled {
             Ok(f) => f,
             Err(_) => match crate::script::object::broken_handler(self.lua()) {

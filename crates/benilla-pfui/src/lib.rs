@@ -411,6 +411,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::item_ids::row_item_id(lua, &getter, a, b)
         })?,
     )?;
+    let flag = benilla_ui::script::pfui_host::frame_extras::flag_reader(lua)?;
+    globals.set("flag", flag)?;
     lua.load(include_str!("globals.lua"))
         .set_name("@benilla-pfui/globals.lua")
         .call::<()>(globals.clone())?;
@@ -875,10 +877,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "playermodel",
         lua.named_registry_value::<Option<mlua::Table>>("__benilla_playermodel_methods")?,
     )?;
-    let (tile_pass, arrow_pressed) = lua
+    let run_script = benilla_ui::script::pfui_host::extra_scripts::runner(lua)?;
+    let flag = benilla_ui::script::pfui_host::frame_extras::flag_reader(lua)?;
+    tables.set("flag", flag.clone())?;
+    let tile_pass = lua
         .load(include_str!("modern_widgets.lua"))
         .set_name("@benilla-pfui/modern_widgets.lua")
-        .call::<(mlua::Function, mlua::Function)>((
+        .call::<mlua::Function>((
             tables.clone(),
             lua.named_registry_value::<mlua::Table>(
                 benilla_ui::script::pfui_host::tiling::TILE_ENGINE,
@@ -894,6 +899,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             )?,
             {
                 let host = lua.create_table()?;
+                host.set("run_script", run_script.clone())?;
+                host.set("flag", flag)?;
                 host.set(
                     "slider_obey_step",
                     lua.create_function(|lua, (slider, obey): (mlua::Table, bool)| {
@@ -1050,10 +1057,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         benilla_ui::script::pfui_host::event_callbacks::EVENT_CALLBACKS,
         callbacks,
     )?;
-    lua.set_named_registry_value(
-        benilla_ui::script::pfui_host::editbox_arrows::ARROW_PRESSED,
-        arrow_pressed,
-    )?;
     tables.set(
         "anim_watch",
         lua.create_function(|lua, (frame, on): (mlua::Table, bool)| {
@@ -1185,7 +1188,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     player_events::install(lua)?;
     lua.load(include_str!("cooldown.lua"))
         .set_name("@benilla-pfui/cooldown.lua")
-        .exec()?;
+        .call::<()>(run_script)?;
     character_cvars::install(lua)?;
     lua.load(include_str!("classicapi_cvars.lua"))
         .set_name("@benilla-pfui/classicapi_cvars.lua")
@@ -1631,6 +1634,10 @@ mod records_tests;
 
 #[cfg(test)]
 mod animation_xml_tests;
+#[cfg(test)]
+mod click_script_tests;
+#[cfg(test)]
+mod flag_argument_tests;
 #[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]

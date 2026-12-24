@@ -392,9 +392,8 @@ end)
 -- highest index whose form reads active, else the bar's count plus one for a form no bar spell
 -- shows, else 0; with `requireForm`, 0 while no shapeshift form is up (a stance that grants
 -- none).
-function GetShapeshiftForm(requireForm)
-  -- The engine's loose flag: nil, false and 0 are false.
-  requireForm = requireForm ~= nil and requireForm ~= false and requireForm ~= 0
+function GetShapeshiftForm(...)
+  local requireForm = bridge.flag(arg.n, arg[1], false)
   local form = GetShapeshiftFormID()
   if requireForm and form == 0 then return 0 end
   local count = GetNumShapeshiftForms()

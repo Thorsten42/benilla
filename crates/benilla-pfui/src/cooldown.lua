@@ -8,6 +8,7 @@
 -- of 0 starts nothing, a modRate not above 0 is 1, a pause holds the clock and a resume picks up
 -- where it stopped, a frame shown again after its end hides without a flash.
 -- Follows ClassicAPI's `frame/Cooldown.cpp`.
+local runScript = ...
 BenillaCooldownMixin = {}
 local M = BenillaCooldownMixin
 
@@ -144,14 +145,7 @@ local function drawSwipe(self, finished)
 end
 
 -- The sweep's step, in place of the template's OnUpdateModel; the model plays the end's flash.
-local function cooldownDone(self)
-  local handler = self:GetScript("OnCooldownDone")
-  if not handler then return end
-  local before = this
-  this = self
-  handler(self)
-  this = before
-end
+local function cooldownDone(self) runScript(self, "OnCooldownDone") end
 
 -- The end of the sweep: the flash, or a hide without the bling.
 local function endSweep(self)

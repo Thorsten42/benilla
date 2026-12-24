@@ -279,7 +279,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
 /// `name` in the script map of frame `h`'s type ([`script_name`]).
 fn frame_script_name(model: &Model, h: FrameHandle, name: &str) -> Option<&'static str> {
-    script_name(model.arena.frame(h)?.kind, name)
+    let own = script_name(model.arena.frame(h)?.kind, name);
+    // A ClassicAPI client's frames have some more.
+    #[cfg(feature = "pfui")]
+    let own = own.or_else(|| crate::script::pfui_host::extra_scripts::name(model, h, name));
+    own
 }
 
 /// The script `name` of frame `h`'s type, else the reference's raise (`0x879678`, at `0x7749d1` for

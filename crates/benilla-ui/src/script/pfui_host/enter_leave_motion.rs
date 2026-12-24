@@ -9,7 +9,7 @@
 
 use crate::script::Model;
 use crate::widget::FrameHandle;
-use mlua::{Lua, Value};
+use mlua::Lua;
 
 /// The hover walk in progress.
 #[derive(Clone, Copy, Default)]
@@ -52,17 +52,13 @@ impl Drop for Notifying<'_> {
     }
 }
 
-/// A bare `OnEnter` or `OnLeave` of frame `id` takes `motion` as its one argument where the layer
-/// is installed; every other run keeps `extra`.
-pub(crate) fn with_motion(lua: &Lua, id: u32, script: &str, extra: Vec<Value>) -> Vec<Value> {
-    if !extra.is_empty() || !matches!(script, "OnEnter" | "OnLeave") || !super::xml::active(lua) {
-        return extra;
-    }
+/// `motion`, for the `OnEnter` or `OnLeave` of frame `id` that starts now
+/// ([`super::script_args`]).
+pub(super) fn motion(lua: &Lua, id: u32) -> bool {
     let now = pass(lua);
-    let motion = !now.repick
+    !now.repick
         && now.notifying.is_some()
         && lua
             .app_data_ref::<Model>()
-            .is_some_and(|model| model.id_to_frame.get(&id).copied() == now.notifying);
-    vec![Value::Boolean(motion)]
+            .is_some_and(|model| model.id_to_frame.get(&id).copied() == now.notifying)
 }

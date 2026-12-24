@@ -35,6 +35,7 @@ mod character_order;
 pub mod chat_event;
 pub mod chat_name_colors;
 pub mod chat_tokens;
+pub(crate) mod click_events;
 mod cursor;
 pub mod data_loads;
 mod descriptors;
@@ -48,6 +49,7 @@ mod engine;
 pub(crate) mod enter_leave_motion;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
+pub mod extra_scripts;
 pub(crate) mod font_info;
 pub mod frame_extras;
 pub mod frame_mouseover;
@@ -56,6 +58,7 @@ pub mod gossip_info;
 pub mod group_events;
 mod group_verbs;
 pub(crate) mod guid_events;
+pub(crate) mod handler_names;
 pub mod held_mouse;
 pub mod inline_texture;
 pub mod input_events;
@@ -85,7 +88,6 @@ pub(crate) mod model_scripts;
 pub mod modifier_keys;
 pub mod monitors;
 pub(crate) mod motion_focus;
-pub(crate) mod mouse_button;
 pub mod mouse_pass;
 mod nearest;
 pub(crate) mod override_bindings;
@@ -102,6 +104,7 @@ mod recipes;
 pub mod region_input;
 pub mod registered;
 pub mod scene_mover;
+pub mod script_args;
 pub mod self_resurrect;
 pub mod session;
 pub mod shape;
@@ -775,14 +778,16 @@ pub fn layer_installed(lua: &Lua) -> bool {
 
 /// A handler call on pfUI's VM, by the stock convention (`this` and `arg1..` set around the call,
 /// under the error function) with the modern arguments as well: `self`, then `event` for an
-/// `OnEvent` (the walk's global), then `arg1..`. A unit event a frame filtered to other units
-/// ([`RegisterUnitEvent`]) is dropped.
+/// `OnEvent` (the walk's global), then `arg1..`, then the run's `trailing` value
+/// ([`script_args`]). A unit event a frame filtered to other units ([`RegisterUnitEvent`]) is
+/// dropped.
 pub(crate) fn invoke_handler(
     lua: &Lua,
     wrapper: Table,
     handler: &Function,
     is_event: bool,
     extra: Vec<Value>,
+    trailing: Option<bool>,
 ) -> mlua::Result<()> {
     let g = lua.globals();
     let event = match is_event {
@@ -808,6 +813,7 @@ pub(crate) fn invoke_handler(
             }
         }
     }
+    let extra = script_args::with_trailing(lua, handler, extra, trailing);
     let mut names = vec!["this".to_string()];
     names.extend((1..=extra.len()).map(|i| format!("arg{i}")));
     let saved: Vec<Value> = names
@@ -986,7 +992,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     xml::install(lua)?;
     message_history::install(lua)?;
     editbox_caret::install(lua)?;
-    mouse_button::install(lua)?;
+    click_events::install(lua)?;
     chat_name_colors::install(lua)?;
     interact::install(lua)?;
     held_mouse::install(lua)?;

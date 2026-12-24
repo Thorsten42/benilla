@@ -1056,9 +1056,9 @@ impl Lua {
             .map_err(|e| self.error_from(e))
     }
 
-    /// pfUI carry: chunks this state compiles from now on also take Lua 5.1's `...`
-    /// expression, `#` and `%` (`benilla_lua::heap::Heap::set_pfui_lua51`). Only the pfUI
-    /// extension calls it, on its own state.
+    /// pfUI carry: chunks this state compiles from now on also take the syntax Lua 5.1 added
+    /// (`benilla_lua::heap::Heap::set_pfui_lua51`). Only the pfUI extension calls it, on its own
+    /// state.
     pub fn set_pfui_lua51(&self, on: bool) {
         self.vm().heap.set_pfui_lua51(on);
     }
@@ -1849,6 +1849,19 @@ impl Function {
             .function_profile()
             .map(|p| p.record(f))
             .unwrap_or_default()
+    }
+
+    /// pfUI carry: whether a call's arguments can reach the function: a Lua function that declares
+    /// a parameter or `...`, or any native.
+    pub fn takes_args(&self) -> bool {
+        let lua = &self.0.lua();
+        let Some(f) = self.0.get().as_func() else {
+            return false;
+        };
+        match lua.vm().heap.func(f) {
+            benilla_lua::heap::FuncObj::Lua(l) => l.proto().nparams > 0 || l.proto().vararg,
+            benilla_lua::heap::FuncObj::Native { .. } => true,
+        }
     }
 
     /// pfUI carry: the source id of a Lua function's chunk; `None` for a native.

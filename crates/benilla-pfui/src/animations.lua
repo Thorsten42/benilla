@@ -1391,9 +1391,9 @@ function Group:SetToFinalAlpha(keep)
   S[self].setToFinalAlpha = bool(keep, 2, 'SetToFinalAlpha',
     'Usage: self:SetToFinalAlpha(setToFinalAlpha)')
 end
-function Group:SetIgnoreFramerateThrottle(ignore)
+function Group:SetIgnoreFramerateThrottle(...)
   local g = S[self]
-  if ignore then g.flags = set(g.flags, IGNORE_THROTTLE) else g.flags = clear(g.flags, IGNORE_THROTTLE) end
+  if tables.flag(arg.n, arg[1], false) then g.flags = set(g.flags, IGNORE_THROTTLE) else g.flags = clear(g.flags, IGNORE_THROTTLE) end
 end
 function Group:GetIgnoreFramerateThrottle() return has(S[self].flags, IGNORE_THROTTLE) end
 function Group:GetAnimations() return unpack(S[self].animations) end

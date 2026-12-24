@@ -481,7 +481,7 @@ fn flag_setter(lua: &Lua, apply: fn(&mut State, bool)) -> mlua::Result<Function>
         let mut next = state(lua, rh);
         apply(
             &mut next,
-            super::frame_extras::loose_flag(args.front(), false),
+            crate::script::binding_abi::bool_or_default(args.front(), false),
         );
         set(lua, rh, next);
         Ok(())
@@ -508,7 +508,7 @@ fn propagate_setter(
         let mut next = state(lua, rh);
         apply(
             &mut next,
-            super::frame_extras::loose_flag(args.front(), false),
+            crate::script::binding_abi::bool_or_default(args.front(), false),
         );
         set(lua, rh, next);
         Ok(())

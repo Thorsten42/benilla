@@ -10,17 +10,21 @@
 //! extension is not installed in, every hook does nothing.
 
 use crate::framexml::Element;
+use crate::strings::string_to_bool;
 use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
 
 /// The handlers' Lua side: two handlers run in order, for `inherit=` and the intrinsic scripts.
 const HELPERS: &str = r#"
+local forwards = ...
 local unpack = unpack
 local helpers = {}
 function helpers.chain(first, second)
-  return function(...)
+  local function joined(...)
     first(unpack(arg, 1, arg.n))
     return second(unpack(arg, 1, arg.n))
   end
+  forwards[joined] = { first, second }
+  return joined
 end
 return helpers
 "#;
@@ -36,7 +40,10 @@ const REG_INTRINSIC: &str = "benilla.pfui.intrinsic_scripts";
 // addon loader in the app, which the XML loader cannot call, and no XML of the installed
 // addons carries a directive.
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
-    let helpers: Table = lua.load(HELPERS).set_name("@benilla-pfui/xml.lua").eval()?;
+    let helpers: Table = lua
+        .load(HELPERS)
+        .set_name("@benilla-pfui/xml.lua")
+        .call(super::script_args::forwards(lua)?)?;
     lua.set_named_registry_value(REG_HELPERS, helpers)?;
     let pending = lua.create_table()?;
     let weak = lua.create_table()?;
@@ -244,6 +251,9 @@ pub(crate) fn apply_mixins<'a>(
     }
     let owner = || display_name(object);
     for level in levels {
+        if level.attr_is_true("intrinsic") {
+            super::extra_scripts::made_as(lua, object, level.name().unwrap_or_default());
+        }
         let Some(list) = level.attr("mixin") else {
             continue;
         };
@@ -387,14 +397,13 @@ pub(crate) fn frame_created(
     // Present and not empty, read as the engine's `StringToFlag`, so a node's value overrides its
     // template's (`frame/UseParentLevel.cpp`).
     if let Some(value) = own_attr(levels, "useParentLevel").filter(|v| !v.is_empty()) {
-        let on =
-            super::frame_extras::loose_flag(Some(&Value::String(lua.create_string(value)?)), false);
+        let on = string_to_bool(value);
         frame.call_method::<()>("SetUsingParentLevel", on)?;
     }
     // `clipChildren`, present and not empty (`frame/ClipChildren.cpp`).
     if let Some(value) = own_attr(levels, "clipChildren").filter(|v| !v.is_empty()) {
         if frame.get::<Value>("SetClipsChildren")?.is_function() {
-            let on = string_flag(lua, value)?;
+            let on = string_to_bool(value);
             frame.call_method::<()>("SetClipsChildren", on)?;
         }
     }
@@ -409,7 +418,7 @@ pub(crate) fn frame_created(
     ] {
         if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
             if frame.get::<Value>(setter)?.is_function() {
-                let on = string_flag(lua, value)?;
+                let on = string_to_bool(value);
                 frame.call_method::<()>(setter, on)?;
             }
         }
@@ -422,7 +431,7 @@ pub(crate) fn frame_created(
         ("enableMouseMotion", "SetMouseMotionEnabled"),
     ] {
         if let Some(value) = own_attr(levels, attr) {
-            if string_flag(lua, value)? && frame.get::<Value>(setter)?.is_function() {
+            if string_to_bool(value) && frame.get::<Value>(setter)?.is_function() {
                 frame.call_method::<()>(setter, true)?;
             }
         }
@@ -508,7 +517,7 @@ pub(crate) fn frame_created(
             .get::<Value>("SetCountInvisibleLetters")?
             .is_function()
         {
-            let on = string_flag(lua, value)?;
+            let on = string_to_bool(value);
             frame.call_method::<()>("SetCountInvisibleLetters", on)?;
         }
     }
@@ -516,7 +525,7 @@ pub(crate) fn frame_created(
     // `strtod` reads it, out of the int32 range none.
     if frame.get::<Value>("SetStepsPerPage")?.is_function() {
         if let Some(value) = own_attr(levels, "obeyStepOnDrag") {
-            let on = string_flag(lua, value)?;
+            let on = string_to_bool(value);
             frame.call_method::<()>("SetObeyStepOnDrag", on)?;
         }
         if let Some(value) = own_attr(levels, "stepsPerPage") {
@@ -537,7 +546,7 @@ pub(crate) fn frame_created(
             ("reverseFill", "SetReverseFill"),
         ] {
             if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
-                let on = string_flag(lua, value)?;
+                let on = string_to_bool(value);
                 frame.call_method::<()>(setter, on)?;
             }
         }
@@ -549,14 +558,6 @@ pub(crate) fn frame_created(
         }
     }
     Ok(())
-}
-
-/// An attribute's value read as the engine's `StringToFlag`.
-pub(crate) fn string_flag(lua: &Lua, value: &str) -> mlua::Result<bool> {
-    Ok(super::frame_extras::loose_flag(
-        Some(&Value::String(lua.create_string(value)?)),
-        false,
-    ))
 }
 
 /// A `<MaskTexture>`'s `<MaskedTextures>`, bound once the whole `<Layers>` node is built, so a
@@ -641,7 +642,7 @@ pub(crate) fn region_created(
             ("indented", "SetIndentedWordWrap"),
         ] {
             if let Some(value) = own_attr(levels, attr).filter(|v| !v.is_empty()) {
-                let on = string_flag(lua, value)?;
+                let on = string_to_bool(value);
                 region.call_method::<()>(setter, on)?;
             }
         }
@@ -674,7 +675,7 @@ pub(crate) fn region_created(
     }
     region_scripts(lua, levels, region)?;
     if let Some(atlas) = own_attr(levels, "atlas").filter(|a| !a.is_empty()) {
-        let size = own_attr(levels, "useAtlasSize").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let size = own_attr(levels, "useAtlasSize").is_some_and(string_to_bool);
         if region.get::<Value>("SetAtlas")?.is_function() {
             region.call_method::<()>("SetAtlas", (atlas, size))?;
         }
@@ -682,7 +683,7 @@ pub(crate) fn region_created(
     // `desaturated`, applied whenever it is present, an empty value reading as false, and last: a
     // file's load clears the grey (`texture/Desaturation.cpp`).
     if let Some(value) = own_attr(levels, "desaturated").filter(|_| !font_string) {
-        let on = string_flag(lua, value)?;
+        let on = string_to_bool(value);
         region.call_method::<()>("SetDesaturated", on)?;
     }
     Ok(())
@@ -706,7 +707,7 @@ fn texture_wrap(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Result<
             (1, "vertTile", "SetVertTile"),
         ] {
             if let Some(value) = level.attr(attr).filter(|v| !v.is_empty()) {
-                tiles[axis] = string_flag(lua, value)?;
+                tiles[axis] = string_to_bool(value);
                 region.call_method::<()>(setter, tiles[axis])?;
             }
         }
@@ -787,7 +788,7 @@ fn region_scripts(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Resul
             .iter()
             .map(|e| {
                 let on = match e.attr("autoEnableInput") {
-                    Some(flag) => string_flag(lua, flag)?,
+                    Some(flag) => string_to_bool(flag),
                     None => true,
                 };
                 Ok((e.tag.clone(), on))
@@ -811,13 +812,11 @@ fn region_scripts(lua: &Lua, levels: &[&Element], region: &Table) -> mlua::Resul
             } else if e.body.is_empty() {
                 continue;
             } else {
-                match lua
-                    .load(format!("local self = ...; {}", e.body))
-                    .set_name(format!("{owner}:{}", e.tag))
-                    .set_mode(mlua::ChunkMode::Text)
-                    .into_function()
-                {
-                    Ok(func) => func,
+                match super::handler_names::compile(lua, e, &owner) {
+                    Ok(func) => {
+                        crate::script::taint::tag_for_load(lua, &func);
+                        func
+                    }
                     Err(_) => crate::script::object::broken_handler(lua)?,
                 }
             };

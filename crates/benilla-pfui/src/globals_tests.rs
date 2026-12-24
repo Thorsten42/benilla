@@ -1280,7 +1280,12 @@ fn shapeshift_form_and_equipped_item_type_follow_classicapi() {
     script.set_shapeshift_forms(vec![form(false), form(true), form(false)]);
     units::set_raw_units(script.lua(), [(3, raw(0))]);
     script
-        .run("assert(GetShapeshiftForm() == 2 and GetShapeshiftForm(true) == 0)")
+        .run(
+            "assert(GetShapeshiftForm() == 2 and GetShapeshiftForm(true) == 0)
+             assert(GetShapeshiftForm(1) == 0 and GetShapeshiftForm('yes') == 0)
+             assert(GetShapeshiftForm(nil) == 2 and GetShapeshiftForm(0) == 2)
+             assert(GetShapeshiftForm('0') == 2 and GetShapeshiftForm('off') == 2)",
+        )
         .unwrap();
     script.set_shapeshift_forms(vec![form(false), form(false)]);
     units::set_raw_units(script.lua(), [(3, raw(5))]);

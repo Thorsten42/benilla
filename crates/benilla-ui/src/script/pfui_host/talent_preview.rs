@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
+use super::frame_extras::flag_arg;
 use crate::script::binding_abi::{self, flag};
 use crate::script::talent::{self, TalentCall, TalentReq, TalentTabView, TalentView};
 use crate::script::{Model, ScriptCall, ScriptValue};
@@ -200,13 +201,9 @@ fn fire_changed(lua: &Lua, talent: i64, tab: i64, before: u32, after: u32) {
     }
 }
 
-fn truthy(v: &Value) -> bool {
-    !matches!(v, Value::Nil | Value::Boolean(false))
-}
-
 /// 3.3.5's group arguments: a set `isPet`, or a number other than 1 for the group, names no plan.
 fn is_player_group(lua: &Lua, is_pet: &Value, group: Value) -> bool {
-    !truthy(is_pet) && binding_abi::is_number(lua, group).is_none_or(|g| g.trunc() == 1.0)
+    !flag_arg(is_pet) && binding_abi::is_number(lua, group).is_none_or(|g| g.trunc() == 1.0)
 }
 
 /// A 1-based index argument read 0-based, `None` for zero or less.
@@ -322,7 +319,7 @@ fn group_spent(lua: &Lua, (is_pet, group): (Value, Value)) -> mlua::Result<i64> 
 /// prerequisite in the tab is still unsent waiting for it: the server checks each request against
 /// what it has learned so far, and answers a rejected one with nothing.
 fn learn(lua: &Lua, is_pet: Value) -> mlua::Result<()> {
-    if truthy(&is_pet) || !refresh(lua) {
+    if flag_arg(&is_pet) || !refresh(lua) {
         return Ok(());
     }
     let plan = planned(lua);
@@ -402,7 +399,7 @@ fn info(lua: &Lua, query: Value) -> mlua::Result<Value> {
             "Usage: local result = C_SpecializationInfo.GetTalentInfo(query)",
         ));
     };
-    let flag_of = |key: &str| query.raw_get::<Value>(key).is_ok_and(|v| truthy(&v));
+    let flag_of = |key: &str| query.raw_get::<Value>(key).is_ok_and(|v| flag_arg(&v));
     if flag_of("isInspect") || flag_of("isPet") {
         return Ok(Value::Nil);
     }
@@ -458,7 +455,7 @@ fn prereqs(lua: &Lua, args: MultiValue) -> mlua::Result<MultiValue> {
     let Some(t) = talents.get(index) else {
         return Ok(MultiValue::new());
     };
-    let known = refresh(lua) && !truthy(&inspect) && is_player_group(lua, &is_pet, group);
+    let known = refresh(lua) && !flag_arg(&inspect) && is_player_group(lua, &is_pet, group);
     let plan = planned(lua);
     let mut out = Vec::new();
     for p in &t.prereqs {
@@ -531,7 +528,7 @@ fn set_talent_preview(lua: &Lua, this: &Table, args: &[Value]) -> mlua::Result<O
     ) else {
         return Ok(None);
     };
-    if !truthy(&arg(5)) || truthy(&arg(2)) || !is_player_group(lua, &arg(3), arg(4)) {
+    if !flag_arg(&arg(5)) || flag_arg(&arg(2)) || !is_player_group(lua, &arg(3), arg(4)) {
         return Ok(None);
     }
     if !refresh(lua) {

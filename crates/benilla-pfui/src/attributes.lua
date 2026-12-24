@@ -8,13 +8,12 @@
 -- and the next `type*` set wires it again. A click resolves one verb from the modified
 -- attributes and owns the click when the verb acts; otherwise the chained handler runs.
 -- Follows ClassicAPI's `frame/Attributes.cpp`.
-local native, invoke, actions = ...
+local native, run, actions = ...
 local error = error
 local attributes = setmetatable({}, { __mode = 'k' })
-local handlers = setmetatable({}, { __mode = 'k' })
 -- Our click closures, so a re-wire never wraps its own.
 local ours = setmetatable({}, { __mode = 'k' })
-local getScript, setScript, hasScript = native.GetScript, native.SetScript, native.HasScript
+local getScript, setScript = native.GetScript, native.SetScript
 local methods = {}
 local function store(frame)
   attributes[frame] = attributes[frame] or {}
@@ -56,8 +55,7 @@ local function set(self, fire, usage, name, value, count)
   elseif type(value) == 'string' and isTypeAttribute(key) then
     wireClick(self)
   end
-  local callback = fire and handlers[self]
-  if callback then pcall(invoke, self, callback, key, value) end
+  if fire then run(self, 'OnAttributeChanged', key, value) end
 end
 function methods:SetAttribute(...)
   set(self, true, 'Usage: %s:SetAttribute("name", value)', arg[1], arg[2], arg.n)
@@ -90,22 +88,6 @@ function methods:GetAttribute(...)
   end
   if not isString(arg[1]) then error(string.format('Usage: %s:GetAttribute("name")', frameName(self)), 0) end
   return own[string.lower(tostring(arg[1]))]
-end
-function methods:SetScript(kind, callback)
-  if type(kind) == 'string' and string.lower(kind) == 'onattributechanged' then
-    if callback ~= nil and type(callback) ~= 'function' then error('script must be a function or nil', 0) end
-    handlers[self] = callback
-    return
-  end
-  return setScript(self, kind, callback)
-end
-function methods:GetScript(kind)
-  if type(kind) == 'string' and string.lower(kind) == 'onattributechanged' then return handlers[self] end
-  return getScript(self, kind)
-end
-function methods:HasScript(kind)
-  if type(kind) == 'string' and string.lower(kind) == 'onattributechanged' then return 1 end
-  return hasScript(self, kind)
 end
 -- Defined by the ClassicAPI addon, which replaces this one at its load.
 local dropdown

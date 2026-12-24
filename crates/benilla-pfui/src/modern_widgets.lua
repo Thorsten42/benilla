@@ -359,26 +359,8 @@ for _, methods in ipairs({texture, fontstring}) do
 end
 
 -- Frames.
--- The engine's loose flag reader (`0x6F1C10`, ClassicAPI's `ToFlag`): no argument is `default`,
--- nil false, a boolean itself, a number nonzero once truncated, a string by its first character
--- (0, f, n false; 1-9, t, y true, in any case) or the words off/disabled and on/enabled in any
--- case; anything else `default`.
-local FIRST = {['0'] = false, f = false, n = false, t = true, y = true}
-local WORDS = {off = false, disabled = false, on = true, enabled = true}
-local function looseFlag(count, value, default)
-  if count < 1 then return default end
-  local kind = type(value)
-  if kind == 'nil' then return false end
-  if kind == 'boolean' then return value end
-  if kind == 'number' then return value ~= value or value >= 1 or value <= -1 end
-  if kind ~= 'string' then return default end
-  local first = string.lower(string.sub(value, 1, 1))
-  if first >= '1' and first <= '9' then return true end
-  if FIRST[first] ~= nil then return FIRST[first] end
-  local word = WORDS[string.lower(value)]
-  if word ~= nil then return word end
-  return default
-end
+-- `looseFlag(count, value, default)`: the engine's own flag reader.
+local looseFlag = host.flag
 local function flagSetter(name, default)
   return function(self, ...) flags(self)[name] = looseFlag(arg.n, arg[1], default) end
 end
@@ -1345,72 +1327,19 @@ for _, methods in ipairs({tables.frame, tables.texture, tables.fontstring}) do
   end
 end
 
--- OnEnable and OnDisable (`frame/EnableScripts.cpp`): script slots on every frame. A button runs
--- one when Enable or Disable changes its state; an edit box and a slider on every call.
-local stateScripts = setmetatable({}, {__mode = "k"})
-local stateSlots = {onenable = "OnEnable", ondisable = "OnDisable"}
-local function stateSlot(self, kind)
-  if type(kind) ~= "string" then return nil end
-  kind = string.lower(kind)
-  -- ClassicAPI's DressUpModel script (model/DressUp.cpp), below.
-  if kind == "ondressmodel" then return self.GetItemTransmogInfo ~= nil and "OnDressModel" end
-  -- ClassicAPI's EditBox script (editbox/ArrowPressed.cpp): the engine runs it through
-  -- `arrowPressed` below (`pfui_host::editbox_arrows`).
-  if kind == "onarrowpressed" then return self.SetAltArrowKeyMode ~= nil and "OnArrowPressed" end
-  -- ClassicAPI's Cooldown script (frame/Cooldown.cpp): run by cooldown.lua when a sweep ends.
-  if kind == "oncooldowndone" then return self.SetCooldownFromExpirationTime ~= nil and "OnCooldownDone" end
-  return self.IsObjectType ~= nil and self:IsObjectType("Frame") and stateSlots[kind]
-end
-local base = tables.frame
-local setScript, getScript, hasScript = base.SetScript, base.GetScript, base.HasScript
-base.SetScript = function(self, kind, handler)
-  local slot = stateSlot(self, kind)
-  if not slot then return setScript(self, kind, handler) end
-  stateScripts[self] = stateScripts[self] or {}
-  stateScripts[self][slot] = handler
-end
-base.GetScript = function(self, kind)
-  local slot = stateSlot(self, kind)
-  if not slot then return getScript(self, kind) end
-  return (stateScripts[self] or {})[slot]
-end
-base.HasScript = function(self, kind)
-  if stateSlot(self, kind) then return 1 end
-  return hasScript(self, kind)
-end
-local function fireState(self, slot)
-  local handler = (stateScripts[self] or {})[slot]
-  if not handler then return end
-  local before = this
-  this = self
-  handler(self)
-  this = before
-end
-for key, methods in pairs({button = tables.button, editbox = tables.editbox, slider = tables.slider}) do
-  local enable, disable, isEnabled = methods.Enable, methods.Disable, methods.IsEnabled
-  local always = key ~= "button"
-  if enable and disable and isEnabled then
-    methods.Enable = function(self)
-      local was = isEnabled(self)
-      enable(self)
-      if always or not was then fireState(self, "OnEnable") end
-    end
-    methods.Disable = function(self)
-      local was = isEnabled(self)
-      disable(self)
-      if always or was then fireState(self, "OnDisable") end
-    end
+-- OnEnable and OnDisable (`editbox/Enable.cpp`, `slider/Enable.cpp`): an edit box and a slider run
+-- one on every call. A button's are the engine's (`button_enabled`).
+local runScript = host.run_script
+for _, methods in ipairs({tables.editbox, tables.slider}) do
+  local enable, disable = methods.Enable, methods.Disable
+  methods.Enable = function(self)
+    enable(self)
+    runScript(self, "OnEnable")
   end
-end
-
--- The arrow key the focused box took, for its OnArrowPressed(self, key).
-local function arrowPressed(self, key)
-  local handler = (stateScripts[self] or {}).OnArrowPressed
-  if not handler then return end
-  local before, beforeArg = this, arg1
-  this, arg1 = self, key
-  handler(self, key)
-  this, arg1 = before, beforeArg
+  methods.Disable = function(self)
+    disable(self)
+    runScript(self, "OnDisable")
+  end
 end
 
 -- ClassicAPI's DressUpModel methods (model/DressUp.cpp) over the dressing room: what the pane
@@ -1494,7 +1423,7 @@ do
     return out
   end
   local function steps(self, n)
-    for _ = 1, n do fireState(self, "OnDressModel") end
+    for _ = 1, n do runScript(self, "OnDressModel") end
   end
   -- A build's steps with auto-dress: two per armor slot it fills, one per hand.
   local function buildSteps(self)
@@ -1804,4 +1733,4 @@ indentedPair(tables.messageframe)
 indentedPair(tables.scrollingmessageframe)
 indentedPair(tables.simplehtml, true)
 
-return tilePass, arrowPressed
+return tilePass

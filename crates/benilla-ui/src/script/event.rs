@@ -108,10 +108,7 @@ pub(super) fn fire_widget_handler(
 ) -> mlua::Result<()> {
     // A ClassicAPI client's `GetMouseButtonClicked` names a mouse handler's button while it runs.
     #[cfg(feature = "pfui")]
-    let _clicked = super::pfui_host::mouse_button::enter(lua, script, extra.first());
-    // A ClassicAPI client's `OnEnter` and `OnLeave` take `motion`.
-    #[cfg(feature = "pfui")]
-    let extra = super::pfui_host::enter_leave_motion::with_motion(lua, id, script, extra);
+    let _clicked = super::pfui_host::click_events::enter(lua, id, script, extra.first());
     fire(lua, id, script, extra)
 }
 
@@ -182,10 +179,13 @@ fn fire(lua: &Lua, id: u32, script: &str, extra: Vec<Value>) -> mlua::Result<()>
     // when the guard drops, unwinds included.
     let _fire =
         super::handler_prof::armed().then(|| super::handler_prof::Fire::open(lua, id, script));
-    // pfUI's VM hands an `OnEvent` `self, event, ...`, and filters unit events.
+    // pfUI's VM hands an `OnEvent` `self, event, ...`, and filters unit events; some scripts get
+    // one value more.
     #[cfg(feature = "pfui")]
-    if script == "OnEvent" && super::pfui_host::installed(lua)? {
-        return super::pfui_host::invoke_handler(lua, wrapper, &func, true, extra);
+    if super::pfui_host::installed(lua)? {
+        let trailing = super::pfui_host::script_args::trailing(lua, id, script);
+        let is_event = script == "OnEvent";
+        return super::pfui_host::invoke_handler(lua, wrapper, &func, is_event, extra, trailing);
     }
     invoke_with_globals(lua, wrapper, &func, extra)
 }
@@ -218,7 +218,7 @@ pub(crate) fn invoke_with_globals(
     // pfUI's VM also hands its handlers `self, ...` as arguments.
     #[cfg(feature = "pfui")]
     if super::pfui_host::installed(lua)? {
-        return super::pfui_host::invoke_handler(lua, wrapper, func, false, extra);
+        return super::pfui_host::invoke_handler(lua, wrapper, func, false, extra, None);
     }
     let mut globals: Vec<(&str, Value)> = Vec::with_capacity(2 + extra.len());
     globals.push(("this", Value::Table(wrapper)));

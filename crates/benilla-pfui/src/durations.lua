@@ -439,8 +439,8 @@ function Binding:SetTimeModifier(modifier)
   update(b)
 end
 function Binding:GetTimeModifier() return bself(self, "local modifier = self:GetTimeModifier()").modifier end
-function Binding:SetEnabled(enabled)
-  setEnabled(self, bself(self, "self:SetEnabled(enabled)"), enabled ~= nil and enabled ~= false)
+function Binding:SetEnabled(...)
+  setEnabled(self, bself(self, "self:SetEnabled(enabled)"), tables.flag(arg.n, arg[1], false))
 end
 function Binding:Enable() setEnabled(self, bself(self, "self:Enable()"), true) end
 function Binding:Disable() setEnabled(self, bself(self, "self:Disable()"), false) end

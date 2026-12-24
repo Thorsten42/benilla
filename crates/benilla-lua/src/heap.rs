@@ -653,8 +653,8 @@ impl Default for Heap {
 
 impl Heap {
     /// pfUI carry (pfUI's dialect): chunks compiled from now on also take Lua 5.1's `...`
-    /// expression, `#` and `%`, which the 1.12 grammar rejects. Off on every state but the one
-    /// the pfUI extension installs into.
+    /// expression, `#`, `%`, `0x` numerals and `[=[ … ]=]`, which the 1.12 grammar rejects. Off on
+    /// every state but the one the pfUI extension installs into.
     pub fn set_pfui_lua51(&mut self, on: bool) {
         self.src.pfui_lua51 = on;
     }

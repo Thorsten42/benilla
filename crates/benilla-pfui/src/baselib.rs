@@ -260,7 +260,7 @@ pub(super) fn install_secure(lua: &Lua) -> mlua::Result<()> {
     let secure: mlua::Table = lua
         .load(include_str!("secure.lua"))
         .set_name("@benilla-pfui/secure.lua")
-        .eval()?;
+        .call(benilla_ui::script::pfui_host::script_args::forwards(lua)?)?;
     lua.set_named_registry_value(SECURE, secure)
 }
 

@@ -8,7 +8,7 @@
 //! - `IsDraggingThumb()`: whether a press on the slider holds its drag now.
 //! - `SetValue(value [, treatAsMouseEvent])`: a true second argument makes the value the player's
 //!   own ([`crate::widget::SliderState::store_dragged`]), which `OnValueChanged(self, value,
-//!   userInput)` tells.
+//!   userInput)` tells ([`changing`]).
 //! - A disabled slider (`Disable()`) takes a press as a plain frame does: no drag, no value
 //!   ([`set_disabled`]).
 //!
@@ -18,6 +18,39 @@ use mlua::{Function, Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
+
+/// The slider whose `OnValueChanged` runs, and whether the player moved it.
+#[derive(Clone, Copy, Default)]
+struct Change(Option<(u32, bool)>);
+
+fn change(lua: &Lua) -> Change {
+    lua.app_data_ref::<Change>().map(|c| *c).unwrap_or_default()
+}
+
+/// Puts an outer change back when the fire ends.
+pub(crate) struct Changing<'a> {
+    lua: &'a Lua,
+    outer: Change,
+}
+
+/// Slider `id` is about to run `OnValueChanged`, for the player's own input or a script's change.
+pub(crate) fn changing(lua: &Lua, id: u32, user_input: bool) -> Changing<'_> {
+    let outer = change(lua);
+    lua.set_app_data(Change(Some((id, user_input))));
+    Changing { lua, outer }
+}
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.lua.set_app_data(self.outer);
+    }
+}
+
+/// `userInput`, for the `OnValueChanged` of slider `id` that is running ([`super::script_args`]).
+pub(super) fn user_input(lua: &Lua, id: u32) -> Option<bool> {
+    let running = change(lua).0;
+    running.filter(|(of, _)| *of == id).map(|(_, input)| input)
+}
 
 /// `Disable()` and `Enable()`'s engine half.
 pub fn set_disabled(lua: &Lua, slider: &Table, disabled: bool) -> mlua::Result<()> {

@@ -1,6 +1,5 @@
 //! ClassicAPI's EditBox `OnArrowPressed(self, key)` script: after the focused box took an arrow
-//! key, the dispatch `benilla-pfui`'s `modern_widgets.lua` keeps under [`ARROW_PRESSED`] runs the
-//! box's handler with the key's name. LEFT and RIGHT run in every box; UP and DOWN only in a
+//! key, its handler runs with the key's name. LEFT and RIGHT run in every box; UP and DOWN only in a
 //! single-line box with Alt up (a multi-line box moves a row there). A box in alt-arrow mode
 //! declines the arrows without Alt, so it runs the script only for LEFT and RIGHT with Alt down.
 //! A handler's return does nothing: the arrow stays with the box.
@@ -9,17 +8,11 @@
 
 use crate::script::Model;
 use crate::widget::KindState;
-use mlua::{Function, Lua};
-
-/// Registry key of the dispatch, `function(editBox, key)`.
-pub const ARROW_PRESSED: &str = "benilla.pfui.editbox_arrow_pressed";
+use mlua::{Lua, Value};
 
 /// After the focused box took the arrow `key` ("LEFT", "RIGHT", "UP" or "DOWN") with `alt` down
 /// or up: its `OnArrowPressed`, when the key is one the script follows.
 pub(crate) fn after_key(lua: &Lua, key: &str, alt: bool) {
-    let Ok(Some(dispatch)) = lua.named_registry_value::<Option<Function>>(ARROW_PRESSED) else {
-        return;
-    };
     let id = {
         let mut model = lua.app_data_mut::<Model>().expect("model");
         let Some(h) = model.focused_editbox else {
@@ -36,9 +29,11 @@ pub(crate) fn after_key(lua: &Lua, key: &str, alt: bool) {
         }
         model.frame_id(h)
     };
-    let result = crate::script::object::frame_wrapper(lua, id)
-        .and_then(|frame| dispatch.call::<()>((frame, key)));
-    if let Err(e) = result {
+    let fired = lua.create_string(key).and_then(|key| {
+        let key = vec![Value::String(key)];
+        crate::script::event::fire_widget_handler(lua, id, "OnArrowPressed", key)
+    });
+    if let Err(e) = fired {
         lua.app_data_mut::<Model>()
             .expect("model")
             .record_lua_error(&e);

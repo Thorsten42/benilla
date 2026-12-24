@@ -41,6 +41,8 @@ pub(crate) struct Parser<'a> {
     /// The name of the single target the next expression is assigned to, for the key of a
     /// function or constructor it opens with (`t.x = function`, `local f = function`).
     name_hint: Option<Vec<u8>>,
+    /// pfUI carry: whether the main chunk reads its own `...` ([`Parser::pfui_vararg`]).
+    main_dots: bool,
 }
 
 /// `sep` then `name` onto a function's name for its key, cut where a key cuts a name
@@ -76,11 +78,13 @@ pub(crate) fn parse(src: &[u8], chunkname: &[u8], heap: &mut Heap) -> R<Rc<Proto
         heap,
         nestlevel: 0,
         name_hint: None,
+        main_dots: false,
     };
     p.fs.push(FuncState::new(Rc::from(chunkname), 0, Key::default()));
     // pfUI carry (pfUI's 5.1 dialect): 5.1 makes a main chunk vararg, its arguments `...`. A
     // 5.0 vararg function collects them into its `arg` local; the main chunk's local is named so
-    // no source can reach it, and `arg` at chunk level stays the global it is in 5.0.
+    // no source can reach it, and `arg` at chunk level stays the global it is in 5.0. A chunk
+    // that reads no `...` takes no arguments, as in 5.0, and makes no table for them.
     if p.heap.pfui_lua51() {
         p.fs().vararg = true;
         p.new_localvar(MAIN_VARARG, 0)?;
@@ -93,6 +97,7 @@ pub(crate) fn parse(src: &[u8], chunkname: &[u8], heap: &mut Heap) -> R<Rc<Proto
     if p.tok() != Tok::Eof {
         return Err(p.lx.error("<eof> expected"));
     }
+    p.fs().vararg &= p.main_dots;
     let fs = p.close_func()?;
     let mut root = fs.into_proto(p.heap);
     crate::compile::finish_keys(&mut root);
@@ -1384,6 +1389,7 @@ impl<'a> Parser<'a> {
         if !self.fsr().vararg {
             return Err(self.lx.error("cannot use `...' outside a vararg function"));
         }
+        self.main_dots |= main;
         let line = self.lx.line;
         self.next()?;
         let k = self.string_k(b"unpack")?;

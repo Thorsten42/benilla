@@ -81,6 +81,12 @@ fn the_profiler_splits_own_and_inclusive_time_and_charges_the_defining_addon() {
         assert(outerCalls == 3, outerCalls)
         -- The caller's own time leaves the callee out; its inclusive time holds it.
         assert(outerTotal >= total and outerOwn < total, outerOwn .. ' ' .. outerTotal)
+        -- The argument is read as the engine reads a flag: a nil that is given is false.
+        for _, no in ipairs({ false, 0, '0', 'off' }) do
+          assert(GetFunctionCPUUsage(Outer, no) == outerOwn, tostring(no))
+        end
+        assert(GetFunctionCPUUsage(Outer, nil) == outerOwn)
+        assert(GetFunctionCPUUsage(Outer) == outerTotal and GetFunctionCPUUsage(Outer, 1) == outerTotal)
         UpdateAddOnCPUUsage()
         local alpha = GetAddOnCPUUsage('Alpha')
         assert(alpha >= own, alpha .. ' ' .. own)

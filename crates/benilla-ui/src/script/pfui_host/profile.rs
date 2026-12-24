@@ -30,6 +30,7 @@ use std::time::Instant;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
+use crate::script::binding_abi::bool_or_default;
 use crate::script::taint::{self, Context};
 use crate::script::{Model, REG_SCRIPTS};
 
@@ -204,15 +205,6 @@ fn tag_text(context: Context) -> Option<String> {
     }
 }
 
-/// `ToFlag(L, index, default)`: nil or none is the default, anything else its truth.
-fn flag(v: Option<Value>, default: bool) -> bool {
-    match v {
-        None | Some(Value::Nil) => default,
-        Some(Value::Boolean(b)) => b,
-        Some(_) => true,
-    }
-}
-
 /// The frame ids whose scripts `GetFrameCPUUsage` sums: the frame, then (`children`) its child
 /// frames' the same way, depth first in link order.
 fn frame_ids(model: &mut Model, id: u32, children: bool, out: &mut Vec<u32>) {
@@ -249,9 +241,13 @@ pub fn install(lua: &Lua, bridge: &Table) -> mlua::Result<()> {
 
     bridge.set(
         "functionUsage",
-        lua.create_function(|_, (f, sub): (Function, Option<Value>)| {
+        lua.create_function(|_, (f, sub): (Function, MultiValue)| {
             let r = f.profile();
-            let ns = if flag(sub, true) { r.total } else { r.time };
+            let ns = if bool_or_default(sub.front(), true) {
+                r.total
+            } else {
+                r.time
+            };
             Ok((ms(ns), f64::from(r.calls)))
         })?,
     )?;
@@ -360,7 +356,7 @@ pub fn install(lua: &Lua, bridge: &Table) -> mlua::Result<()> {
                 ));
             };
             let id = id.0 as usize as u32;
-            let children = flag(args.next(), true);
+            let children = bool_or_default(args.next().as_ref(), true);
             let ids = {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
                 if !model.id_to_frame.contains_key(&id) {

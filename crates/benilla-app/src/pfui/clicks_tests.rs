@@ -152,7 +152,7 @@ fn a_cast_at_the_cursor_lands_on_the_ground_there_or_fails() {
                      f:RegisterEvent('SPELLCAST_FAILED')
                      f:SetScript('OnEvent', function() refused = refused + 1 end)
                      assert({answer} == {landed}, 'the answer')
-                     assert(refused == {refused}, 'the refusal')"
+                     assert(refused == {refused}, 'refusals: ' .. refused .. ' for {refused}')"
                 ),
             );
             assert_eq!(sent(&rx), expected, "{answer}");

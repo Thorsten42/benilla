@@ -328,11 +328,13 @@ impl UiScript {
         };
         // A thumb drag fires `OnValueChanged`, outside the borrow.
         if let Some((id, value)) = slider_change {
+            #[cfg(feature = "pfui")]
+            let _input = super::pfui_host::slider_pages::changing(&self.lua, id, true);
             if let Err(e) = event::fire_widget_handler(
                 &self.lua,
                 id,
                 "OnValueChanged",
-                super::slider::changed_args(&self.lua, value, true),
+                vec![Value::Number(f64::from(value))],
             ) {
                 self.push_error(e);
             }
@@ -925,12 +927,16 @@ impl UiScript {
         // A track press's value jump fires `OnValueChanged` first, outside the borrow.
         if let Some((id, value)) = slider_jump {
             // A ClassicAPI client's paging press starts no drag, and is no input of the player's.
-            let dragged = self.model_ref().slider_drag.is_some();
+            #[cfg(feature = "pfui")]
+            let _input = {
+                let dragged = self.model_ref().slider_drag.is_some();
+                super::pfui_host::slider_pages::changing(&self.lua, id, dragged)
+            };
             if let Err(e) = event::fire_widget_handler(
                 &self.lua,
                 id,
                 "OnValueChanged",
-                super::slider::changed_args(&self.lua, value, dragged),
+                vec![Value::Number(f64::from(value))],
             ) {
                 self.push_error(e);
             }
@@ -998,6 +1004,8 @@ impl UiScript {
             // Button. The mouse raises the gate's click flag around the slot
             // (`0x779275`-`0x77928b`); `Click()` does not.
             let _click = protected::raise(&self.lua, protected::Event::Click);
+            #[cfg(feature = "pfui")]
+            super::pfui_host::click_events::clicking(&self.lua, id, true);
             button::click_button(&self.lua, id, button, false);
         }
         // The press art last (`0x7792b1` follows the Down click `0x779285`): `OnMouseDown`
@@ -1100,6 +1108,8 @@ impl UiScript {
                     self.push_error(e);
                 }
             } else {
+                #[cfg(feature = "pfui")]
+                super::pfui_host::click_events::clicking(&self.lua, id, false);
                 button::click_button(&self.lua, id, button, false);
             }
             // A double clears the stamp (`0x779393`), so clicks pair: four fast clicks are click,

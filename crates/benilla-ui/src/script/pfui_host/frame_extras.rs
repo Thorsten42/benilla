@@ -25,6 +25,7 @@ use std::collections::HashSet;
 
 use mlua::{Lua, Table, Value};
 
+use crate::script::binding_abi::bool_or_default;
 use crate::script::object::{decode_id, frame_handle_of};
 use crate::script::Model;
 use crate::widget::FrameHandle;
@@ -47,36 +48,18 @@ pub(crate) fn modern_args(lua: &Lua) -> bool {
     lua.app_data_ref::<ModernArgs>().is_none_or(|on| on.0)
 }
 
-/// `ToFlag(L, index)` of a binding's argument: [`loose_flag`] with false for what reads as neither.
+/// A binding's yes or no argument as the engine reads it (`0x6f1c10`, ClassicAPI's `ToFlag`), false
+/// for what reads as neither ([`bool_or_default`]).
 pub fn flag_arg(value: &Value) -> bool {
-    loose_flag(Some(value), false)
+    bool_or_default(Some(value), false)
 }
 
-/// The engine's loose flag reader (`0x6F1C10`, ClassicAPI's `ToFlag`), as `modern_widgets.lua`'s
-/// `looseFlag`: no argument is `absent`, nil false, a boolean itself, a number nonzero once
-/// truncated, a string by its first character (0, f, n false; 1-9, t, y true, in any case) or the
-/// words off/disabled and on/enabled in any case; anything else `absent`.
-pub(crate) fn loose_flag(value: Option<&Value>, absent: bool) -> bool {
-    match value {
-        None => absent,
-        Some(Value::Nil) => false,
-        Some(Value::Boolean(b)) => *b,
-        Some(Value::Integer(i)) => *i != 0,
-        Some(Value::Number(n)) => n.is_nan() || *n >= 1.0 || *n <= -1.0,
-        Some(Value::String(s)) => {
-            let s = s.to_string_lossy().to_ascii_lowercase();
-            match s.bytes().next() {
-                Some(b'1'..=b'9' | b't' | b'y') => true,
-                Some(b'0' | b'f' | b'n') => false,
-                _ => match s.as_str() {
-                    "off" | "disabled" => false,
-                    "on" | "enabled" => true,
-                    _ => absent,
-                },
-            }
-        }
-        Some(_) => absent,
-    }
+/// [`bool_or_default`] for the layer's Lua files: `flag(count, value, default)`, where a `count` of
+/// zero is no argument.
+pub fn flag_reader(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_function(|_, (count, value, default): (i64, Value, bool)| {
+        Ok(bool_or_default((count > 0).then_some(&value), default))
+    })
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -87,7 +70,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetUsingParentLevel",
         lua.create_function(|lua, (this, using): (Table, mlua::MultiValue)| {
             let h = frame_handle_of(lua, &this)?;
-            let on = loose_flag(using.front(), false);
+            let on = bool_or_default(using.front(), false);
             lua.app_data_mut::<Model>()
                 .expect("model")
                 .arena
@@ -122,7 +105,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(|lua, (this, enabled): (Table, mlua::MultiValue)| {
                 let h = frame_handle_of(lua, &this)?;
                 let mut off = lua.app_data_mut::<LinksOff>().expect("installed");
-                if loose_flag(enabled.front(), true) {
+                if bool_or_default(enabled.front(), true) {
                     off.0.remove(&h);
                 } else {
                     off.0.insert(h);

@@ -25,11 +25,11 @@ end
 
 -- `GetFunctionCPUUsage(func[, includeSubroutines])`: milliseconds and calls; the inclusive time
 -- unless told not to.
-function GetFunctionCPUUsage(func, includeSubroutines)
+function GetFunctionCPUUsage(func, ...)
   if type(func) ~= 'function' then
     error('Usage: GetFunctionCPUUsage(function[, includeSubroutines])', 0)
   end
-  return bridge.functionUsage(func, includeSubroutines)
+  return bridge.functionUsage(func, ...)
 end
 
 function UpdateAddOnCPUUsage()
@@ -61,8 +61,8 @@ end
 
 -- `GetFrameCPUUsage(frame[, includeChildren])`: the inclusive time and calls of the frame's
 -- scripts, its child frames' with them unless told not to.
-function GetFrameCPUUsage(frame, includeChildren)
-  return bridge.frameUsage(frame, includeChildren)
+function GetFrameCPUUsage(...)
+  return bridge.frameUsage(...)
 end
 
 function _classicapi_GcTagOf(value)

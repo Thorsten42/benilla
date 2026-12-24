@@ -16,6 +16,7 @@
 
 use mlua::{Lua, Value};
 
+use super::frame_extras::flag_arg;
 use crate::script::keybind::{normalize_binding_key, KeyBinding};
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
@@ -129,15 +130,6 @@ fn reduced_keys(key: &str) -> Vec<String> {
         .collect()
 }
 
-fn flag(value: &Value) -> bool {
-    match value {
-        Value::Nil | Value::Boolean(false) => false,
-        Value::Integer(n) => *n != 0,
-        Value::Number(n) => *n != 0.0,
-        _ => true,
-    }
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(Overrides::default());
     lua.globals().set(
@@ -168,7 +160,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         list.retain(|(o, _)| *o != owner);
                     }
                     if !command.is_empty() {
-                        entry.lists[usize::from(flag(&priority))].insert(0, (owner, command));
+                        entry.lists[usize::from(flag_arg(&priority))].insert(0, (owner, command));
                     }
                 }
                 changed(lua);
@@ -206,11 +198,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetBindingAction",
         lua.create_function(move |lua, (key, check): (Value, Value)| {
-            if flag(&check) {
-                if let Value::String(k) = &key {
-                    if let Some(command) = active(lua, &k.to_string_lossy()) {
-                        return Ok(Value::String(lua.create_string(command)?));
-                    }
+            if let Some(k) = string(&key).filter(|_| flag_arg(&check)) {
+                if let Some(command) = active(lua, &k) {
+                    return Ok(Value::String(lua.create_string(command)?));
                 }
             }
             saved.call::<Value>(key)

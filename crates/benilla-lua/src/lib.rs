@@ -8,7 +8,7 @@ mod compile;
 pub mod fprof;
 pub mod heap;
 mod ld12;
-mod lex;
+pub mod lex;
 mod lib_base;
 mod lib_coroutine;
 mod lib_math;
