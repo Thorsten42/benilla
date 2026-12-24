@@ -34,6 +34,15 @@ pub enum SessionRequest {
     /// binding, so ESC reaches it only through `CinematicFrame`'s `OnKeyDown`; playback therefore
     /// waits for the in-game UI.
     StopCinematic,
+    /// ClassicAPI's `C_AddOns.SaveAddOns` (`addons/EnableState.cpp`): the enable list written
+    /// now, as the session end writes it.
+    #[cfg(feature = "pfui")]
+    SaveAddOns,
+    /// ClassicAPI's `QueryQuestsCompleted` on a Turtle client (`quest/Completed.cpp`): the
+    /// server's `.queststatuses` command, sent as `SendChatMessage(".queststatuses", "GUILD")`
+    /// sends it, in language 0 and without that verb's AFK clear.
+    #[cfg(feature = "pfui")]
+    QueryQuestsCompleted,
 }
 
 impl super::UiScript {
@@ -59,6 +68,14 @@ impl super::UiScript {
     /// this VM, so each load arms its own and a worldport, which loads nothing, re-arms nothing.
     pub fn arm_player_login(&mut self) {
         self.model_mut().player_login_armed = true;
+    }
+
+    /// A `/reload` built this VM, where a login from the glue screens builds one too: a
+    /// ClassicAPI client's `PLAYER_ENTERING_WORLD` tells the two apart
+    /// ([`super::pfui_host::player_status`]).
+    #[cfg(feature = "pfui")]
+    pub fn built_by_reload(&mut self) {
+        super::pfui_host::player_status::built_by_reload(&self.lua);
     }
 
     /// The bag watchers' set-up in the world-enter cascade (`0x4f8cc0`): the bag cache zeroed,
@@ -132,14 +149,33 @@ impl super::UiScript {
     /// (`0x49096f`), inside the bracket [`Self::open_world_enter`] opened. The chat release follows
     /// it (`0x490974`), the caller's.
     pub fn fire_world_enter_events(&mut self) {
+        #[cfg(feature = "pfui")]
+        super::pfui_host::player_status::world_entering(&self.lua);
         self.seat_reputation();
         let armed = std::mem::take(&mut self.model_mut().player_login_armed);
         // `0x703bc0` with 1: the threshold set to 0 (`0x703bd6`), so the collection runs now.
         self.lua.set_gc_threshold_kb(0);
         if armed {
+            // ClassicAPI's login fire of the scale pair, right before `PLAYER_LOGIN`.
+            #[cfg(feature = "pfui")]
+            if self.model_ref().arena.lookup("UIParent").is_some() {
+                self.ui_scale_applied();
+            }
+            #[cfg(feature = "pfui")]
+            super::pfui_host::player_status::login_firing(&self.lua);
             self.fire_event("PLAYER_LOGIN", Vec::new());
         }
-        self.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
+        // A ClassicAPI client's carries `isInitialLogin` and `isReloadingUi`; 1.12's nothing.
+        #[cfg(feature = "pfui")]
+        let fired = super::pfui_host::player_status::fire_entering_world(
+            &self.lua,
+            "PLAYER_ENTERING_WORLD",
+        );
+        #[cfg(not(feature = "pfui"))]
+        let fired = false;
+        if !fired {
+            self.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
+        }
         self.minimap_enter_world();
     }
 

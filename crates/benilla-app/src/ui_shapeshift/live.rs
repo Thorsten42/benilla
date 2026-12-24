@@ -2,7 +2,8 @@
 //! [`benilla_ui::script::ShapeshiftList`] and [`benilla_ui::script::ShapeshiftForm`]: the stored
 //! form list as the registrar's learns leave it ([`crate::ui_action::PlayerActions::forms`]), and
 //! each entry's four values off the active player's store as of the drain's place, as `0x4b45c0`
-//! reads the form byte, the aura slots and the usability walk `0x6e3d60` inside the call.
+//! reads the form byte, the aura slots and the usability walk `0x6e3d60` inside the call; with
+//! pfUI, ClassicAPI's read of the form byte as well.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -76,6 +77,7 @@ impl StanceLive<'_, '_> {
                 control_lost: self.own_control.as_deref().is_some_and(|c| c.0),
                 skill_lines: self.skill_lines.as_deref().map(|s| &s.catalog),
                 sub_classes: self.sub_classes.as_deref().map(|s| &s.0),
+                auto_unshift: false,
             };
             usable::spell_usable(id, d, spells, &ctx, &self.objects, items).0
         };
@@ -93,6 +95,41 @@ impl StanceLive<'_, '_> {
 impl crate::script_calls::live::LiveFamily for StanceLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
         if ask.answer(|_: &ShapeshiftList| self.list()) {
+            return true;
+        }
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::units::PlayerFormQuery| {
+                Some(
+                    self.objects
+                        .player()
+                        .and_then(|e| self.stores.get(e).ok())
+                        .map(|store| store.0.unit_shapeshift_form()),
+                )
+            },
+        ) {
+            return true;
+        }
+        // ClassicAPI's `player/Display.cpp`: the display fields and the race at the call.
+        #[cfg(feature = "pfui")]
+        if ask.answer(
+            |_: &benilla_ui::script::pfui_host::player_info::PlayerDisplayQuery| {
+                Some(
+                    self.objects
+                        .player()
+                        .and_then(|e| self.stores.get(e).ok())
+                        .map(|store| {
+                            let fields = &store.0;
+                            benilla_ui::script::pfui_host::player_info::PlayerDisplay {
+                                display_id: fields.unit_displayid().unwrap_or(0) as u32,
+                                native_display_id: fields.unit_native_displayid().unwrap_or(0)
+                                    as u32,
+                                race: fields.unit_bytes_0().unwrap_or(0) & 0xFF,
+                            }
+                        }),
+                )
+            },
+        ) {
             return true;
         }
         ask.answer(|q: &ShapeshiftForm| self.form(q.0))

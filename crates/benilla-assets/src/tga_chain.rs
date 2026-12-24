@@ -2,7 +2,8 @@
 //! the file, the next levels from `<name>_mip<n>.tga` where those exist (`0x4493a0`), and every
 //! level below from the last of those by an alpha-weighted box filter (`0x44aec0`, `0x5a4c30`).
 
-use benilla_formats::{full_mip_count, tga_texture_size, tga_to_rgba, BlpMipChain, BlpTexels};
+use crate::texture_size::tga_size;
+use benilla_formats::{full_mip_count, tga_to_rgba, BlpMipChain, BlpTexels};
 
 /// The file of level `n` for the TGA `stem` names (`0x449550`): the name cut at its last dot.
 pub(crate) fn mip_file_name(stem: &str, n: u32) -> String {
@@ -68,7 +69,7 @@ pub(crate) fn tga_texture_chain(
     bytes: &[u8],
     read_mip: impl FnMut(u32) -> Option<Vec<u8>>,
 ) -> Option<BlpMipChain> {
-    let (gw, gh) = tga_texture_size(bytes)?;
+    let (gw, gh) = tga_size(bytes)?;
     Some(match tga_to_rgba(bytes) {
         Ok(base) => tga_chain(base, read_mip),
         Err(_) => white_chain(gw, gh),

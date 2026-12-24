@@ -77,10 +77,54 @@ impl Chord {
         })
     }
 
+    /// The chord's modifier prefixes, "ALT-CTRL-SHIFT-" for all three.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn modifiers(self) -> String {
+        [
+            (self.alt, "ALT-"),
+            (self.ctrl, "CTRL-"),
+            (self.shift, "SHIFT-"),
+        ]
+        .into_iter()
+        .filter_map(|(on, prefix)| on.then_some(prefix))
+        .collect()
+    }
+
+    /// The chords a press tries under ClassicAPI's key dispatch, 4.3.4's `GetReducedKeyBinding`:
+    /// the press's modifiers in prefix order (ALT, CTRL, SHIFT), then each subset of them in its
+    /// fixed order, where bit `j` keeps modifier `j` (ALT-SHIFT-Q: ALT-SHIFT-Q, SHIFT-Q, ALT-Q, Q).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn reduced(self) -> Vec<Chord> {
+        const COMBINATIONS: [&[u8]; 4] = [&[0], &[1, 0], &[3, 2, 1, 0], &[7, 6, 5, 3, 4, 2, 1, 0]];
+        let held: Vec<u8> = [self.alt, self.ctrl, self.shift]
+            .iter()
+            .enumerate()
+            .filter(|(_, on)| **on)
+            .map(|(i, _)| i as u8)
+            .collect();
+        COMBINATIONS[held.len()]
+            .iter()
+            .map(|&bits| {
+                let keeps = |modifier: u8| {
+                    held.iter()
+                        .position(|&m| m == modifier)
+                        .is_some_and(|j| bits & (1 << j) != 0)
+                };
+                Chord {
+                    alt: keeps(0),
+                    ctrl: keeps(1),
+                    shift: keeps(2),
+                    key: self.key,
+                }
+            })
+            .collect()
+    }
+
     /// The one retry after an exact miss: drop the leftmost modifier (ALT, then CTRL, then SHIFT).
     /// `0x4b7990` re-probes the text after the first `'-'` (`0x4b7a2b`-`0x4b7a49`) and never
     /// again (`0x4b7b41`), so `ALT-CTRL-Z` reaches `CTRL-Z` and stops. A bare `-` retries the
     /// empty string there and misses, the `None` here.
+    #[cfg_attr(feature = "pfui", allow(dead_code))]
     pub(crate) fn fallback(self) -> Option<Chord> {
         if self.alt {
             Some(Chord { alt: false, ..self })

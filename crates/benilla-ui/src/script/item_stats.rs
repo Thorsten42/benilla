@@ -41,8 +41,21 @@ pub struct ItemTemplateView {
     /// `(spell name, charges)` for each of the five spell slots whose id names a `Spell.dbc` row,
     /// in slot order (`+0x11c`, `+0x144`): `GetTradeSkillItemStats`' `ITEM_SPELL_EFFECT` lines.
     pub spell_slots: Vec<(String, i32)>,
+    /// The five spell slots' nonzero ids in slot order, whether or not a row names them
+    /// (ClassicAPI's `IsDressableItem` walks them, `item/Dressable.cpp`).
+    pub spell_ids: Vec<u32>,
     /// `ItemSubClass.dbc` displayFlags bit 0: the type cell never prints (rings, trinkets, …).
     pub hide_subclass: bool,
+    /// `ItemSubClass.dbc`'s `Flags` (row `+0x10`); bit `0x1` keeps the subclass name out of the
+    /// bag search (ClassicAPI's `container/Search.cpp`).
+    pub sub_class_flags: u32,
+    /// The first on-use (trigger 0) spell, ClassicAPI's `GetItemSpell` answer (`item/Spell.cpp`).
+    pub use_spell: Option<u32>,
+    /// That block's `SpellCharges` (negative: the item is used up as the charges go), 0 for none;
+    /// ClassicAPI's `GetItemCount` counts charges for it (`item/Count.cpp`).
+    pub use_spell_charges: i32,
+    /// `BagFamily` (`ItemBagFamily.dbc` id, 0 none), `GetItemFamily`'s bit.
+    pub bag_family: u32,
     /// Template flags; `0x2` prints "Conjured Item".
     pub flags: u32,
     /// 1 binds on pickup, 2 on equip, 3 on use, 4 and 5 quest item.
@@ -519,6 +532,11 @@ impl super::UiScript {
         model.item_stat_reads.remove(&item_id);
         model.item_templates.insert(item_id, view);
         model.quest_store.item_landed(item_id);
+        #[cfg(feature = "pfui")]
+        {
+            drop(model);
+            super::pfui_host::item_received(&self.lua, item_id);
+        }
     }
 
     /// Removes an item's template view: the app's cache lost the record to a refusal.

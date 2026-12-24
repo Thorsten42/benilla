@@ -149,6 +149,12 @@ impl Fonts {
         self.by_handle.get(&handle).copied()
     }
 
+    /// The names of the named fonts, in creation order (ClassicAPI's `GetFonts`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.nodes.iter().filter_map(|n| n.name.as_deref())
+    }
+
     /// The block of the named font `name`.
     pub(crate) fn block_of(&self, name: &str) -> Option<&FontObject> {
         self.id(name).map(|id| &self.get(id).block)

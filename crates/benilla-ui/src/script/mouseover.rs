@@ -52,6 +52,15 @@ fn leave_class(model: &Model, h: FrameHandle) -> LeaveClass {
 /// a motion leave and 1 for a removal, only clears the drag arm (`0x76b725`); `OnLeave` runs
 /// through the plain runner (`0x76b753` → `0x702690`), which sets no arg global.
 pub(super) fn leave(lua: &Lua, h: FrameHandle, script: Option<u32>) {
+    engine_leave(lua, h, script);
+    #[cfg(feature = "pfui")]
+    if script.is_none() {
+        disabled_motion(lua, h, "OnLeave");
+    }
+}
+
+/// [`leave`]'s engine notify.
+fn engine_leave(lua: &Lua, h: FrameHandle, script: Option<u32>) {
     // An enabled Button's leave refreshes its label after the base leave and its `OnLeave`
     // (`0x7794f4` → `0x76b6f0`, then `0x779502`).
     let refresh = |lua: &Lua| {
@@ -119,12 +128,31 @@ fn set_hover_highlight(model: &mut Model, h: FrameHandle, on: bool) {
     frame.set_layer_enabled(DrawLayer::Highlight, on);
 }
 
+/// A ClassicAPI client's motion scripts while disabled ([`super::pfui_host::input_flags`]): where
+/// the engine's notify ran nothing for a disabled Button, one with the flag runs its bare `script`
+/// (`OnEnter` or `OnLeave`), after the notify.
+#[cfg(feature = "pfui")]
+pub(super) fn disabled_motion(lua: &Lua, h: FrameHandle, script: &str) {
+    let id = {
+        let model = model(lua);
+        (!super::button::is_enabled(&model, h)
+            && super::pfui_host::input_flags::motion_while_disabled(&model, h))
+        .then(|| model.frame_to_id.get(&h).copied())
+        .flatten()
+    };
+    if let Some(id) = id {
+        if let Err(e) = event::fire_widget_handler(lua, id, script, Vec::new()) {
+            model(lua).record_lua_error(&e);
+        }
+    }
+}
+
 /// The publisher behind the change check: an unchanged mouseover does nothing (`0x4820b5`). A
 /// change away from a published one requests the fade on `GameTooltip` (`0x4928d5`, `0x492909` →
 /// `0x530ae0`), whoever holds it, after `"mouseover"` stops naming the old unit (the pair is zeroed
 /// at `0x4928e8` first). Returns whether it changed.
 pub(super) fn publish(lua: &Lua, guid: Option<u64>) -> bool {
-    let (prev, tooltip) = {
+    let (prev, tooltip, _unit_lost) = {
         let mut model = model(lua);
         if model.world_mouseover == guid {
             return false;
@@ -140,16 +168,22 @@ pub(super) fn publish(lua: &Lua, guid: Option<u64>) -> bool {
             model.units_by_lower.remove("mouseover");
         }
         let old = model.unit_guids.mouseover;
-        if old != 0 && Some(old) != guid {
+        let unit_lost = old != 0 && Some(old) != guid;
+        if unit_lost {
             model.unit_guids.mouseover = 0;
             if old != model.unit_guids.target {
                 model.unit_guids.held.remove(&old);
             }
         }
-        (prev, model.arena.lookup("GameTooltip"))
+        (prev, model.arena.lookup("GameTooltip"), unit_lost)
     };
     if let (Some(_), Some(h)) = (prev, tooltip) {
         super::tooltip::fade_out(lua, h);
+    }
+    // A ClassicAPI client hears the loss of a unit too; 1.12 signals only the gain.
+    #[cfg(feature = "pfui")]
+    if _unit_lost {
+        super::pfui_host::frame_mouseover::unit_lost(lua, guid);
     }
     true
 }
