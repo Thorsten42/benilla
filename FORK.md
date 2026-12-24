@@ -77,6 +77,7 @@ by default, and the picture is then unchanged.
 - tortoise: a far view's landmarks burn past the wall
 - tortoise: a far city keeps its walls' textures and shows one cathedral at a time
 - tortoise: one fog function for every world shader
+- tortoise: a far view shades no pixel the land before it hides
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
