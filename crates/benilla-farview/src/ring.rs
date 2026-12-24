@@ -118,7 +118,9 @@ pub fn far_fog(zone_end: f32, start_fraction: f32, scale: f32, knee: f32) -> (f3
 }
 
 /// How much of the ground's own colour comes through at `z` yards, 0 to 1: the ramp `(start, end)`
-/// up to `knee`, then that share easing out to nothing at `horizon`.
+/// up to `knee`, then that share easing out to nothing at `horizon`. This is the eye's own way,
+/// where a yard from the eye is a yard before its plane; to its sides the shaders turn `horizon`,
+/// a range from the eye, into yards of eye-Z (`air.wgsl`'s `along`).
 pub fn far_visibility(z: f32, (start, end): (f32, f32), knee: f32, horizon: f32) -> f32 {
     let ramp = ((end - z.min(knee)) / (end - start).max(0.001)).clamp(0.0, 1.0);
     let t = ((z - knee) / (horizon - knee).max(0.001)).clamp(0.0, 1.0);

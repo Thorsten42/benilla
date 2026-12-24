@@ -19,17 +19,26 @@ fn knee(fog: vec4<f32>) -> f32 {
     return max(min(HAZE_KNEE, fog.z * 0.5), fog.w);
 }
 
-/// The share left on the last of the way, easing out to nothing at the horizon.
-fn closing(fog: vec4<f32>, eye_z: f32) -> f32 {
+/// How much of the way `way` to a surface runs before the eye's plane, its eye-Z over its length:
+/// 1 on the eye's own way, less to its sides. It turns a range from the eye into yards of eye-Z.
+fn along(way: vec3<f32>, eye_z: f32) -> f32 {
+    return eye_z / max(length(way), max(eye_z, 0.001));
+}
+
+/// The share left on the last of the way, easing out to nothing at the horizon. The horizon is a
+/// range from the eye, whatever way the eye looks: a far tile past it is an outline in the sky's
+/// colour, and what stands on that tile has to be gone with its ground, at the sides of the
+/// picture as in its middle. `run` is the way's `along`.
+fn closing(fog: vec4<f32>, eye_z: f32, run: f32) -> f32 {
     let bend = knee(fog);
-    let t = clamp((eye_z - bend) / max(fog.z - bend, 0.001), 0.0, 1.0);
+    let t = clamp((eye_z - bend) / max(fog.z * run - bend, 0.001), 0.0, 1.0);
     return 1.0 - t * t;
 }
 
 /// `benilla_farview::ring::far_visibility`: the scene's own ramp up to the knee, the share of
 /// colour it leaves there easing out to nothing at the horizon.
-fn far_visibility(fog: vec4<f32>, eye_z: f32) -> f32 {
-    return ramp(fog.xy, min(eye_z, knee(fog))) * closing(fog, eye_z);
+fn far_visibility(fog: vec4<f32>, eye_z: f32, run: f32) -> f32 {
+    return ramp(fog.xy, min(eye_z, knee(fog))) * closing(fog, eye_z, run);
 }
 
 // ---- the mist ----
@@ -51,8 +60,8 @@ struct Layer {
 /// low sheet. All zero, it is off.
 struct Air {
     // x = on (>0.5); y = the yards before the eye's plane where the world begins to fade into the
-    // sky behind it, z = one over the yards that takes; w = how far the layers' base sinks to a
-    // surface that lies under it, 0 to 1.
+    // sky behind it, z = the yards from the eye where it is gone; w = how far the layers' base
+    // sinks to a surface that lies under it, 0 to 1.
     state: vec4<f32>,
     // xyz = the unit vector to the sun or the moon; w = the mist before the open sky as a distance.
     toward: vec4<f32>,
@@ -157,8 +166,10 @@ fn sky(a: Air, way: vec3<f32>) -> vec4<f32> {
 /// colour, already weighted, and in w the share of the surface's own that stays. `fog` is the
 /// scene's fog colour, the sky's own at the horizon.
 fn through(a: Air, fog: vec3<f32>, eye: vec3<f32>, at: vec3<f32>, eye_z: f32) -> vec4<f32> {
-    // The world ends into the sky behind it, at the far view's horizon or at the wall.
-    let t = clamp((eye_z - a.state.y) * a.state.z, 0.0, 1.0);
+    // The world ends into the sky behind it, at the far view's horizon or at the wall: a range
+    // from the eye, as in `closing`.
+    let gone = a.state.z * along(at - eye, eye_z);
+    let t = clamp((eye_z - a.state.y) / max(gone - a.state.y, 0.001), 0.0, 1.0);
     return layers(a, vec4<f32>(fog * (t * t), 1.0 - t * t), at - eye);
 }
 
