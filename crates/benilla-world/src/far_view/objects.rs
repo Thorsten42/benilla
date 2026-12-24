@@ -85,8 +85,9 @@ struct Standing {
     /// A ball around all of it, Bevy world space.
     centre: Vec3,
     radius: f32,
-    /// All of it lies before the wall, where the detailed model is drawn: its far copy is not.
-    inside: bool,
+    /// All of it lies before the wall, where the detailed model is drawn, or past the far view's
+    /// end, where it has faded into the sky: its far copy is not drawn.
+    unseen: bool,
     gate: Option<Gate>,
     /// The gate shows the eye its show piece.
     through: bool,
@@ -99,6 +100,12 @@ impl Standing {
         self.centre.distance(eye) + self.radius < wall - WALL_OVERLAP
     }
 
+    /// Whether all of it lies more than `end` yards from `eye`, where the far view is gone into
+    /// the sky (`air.wgsl`'s `closing`): no pixel of it would show.
+    fn beyond(&self, eye: Vec3, end: f32) -> bool {
+        self.centre.distance(eye) - self.radius > end
+    }
+
     /// Whether its gate shows its show piece to an eye at `eye`.
     fn shows_through_gate(&self, eye: Vec3) -> bool {
         self.gate.as_ref().is_some_and(|gate| {
@@ -109,7 +116,7 @@ impl Standing {
 
     /// Whether a part that is drawn `when` is drawn now.
     fn draws(&self, when: When) -> bool {
-        !self.inside
+        !self.unseen
             && match when {
                 When::Always => true,
                 When::Through => self.through,
@@ -203,13 +210,14 @@ impl Objects {
 
     /// Takes up finished far copies, sets up the landmarks anew when something changed, lights
     /// those whose effects have loaded by `now`, hides those that lie whole before the wall
-    /// `wall` yards from `eye`, and shows a gate's show piece or the part it copies.
+    /// `wall` yards from `eye` or whole past the view's end `end` yards from it, and shows a
+    /// gate's show piece or the part it copies. `view` is `(eye, wall, end)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
         workers: &Workers,
         light: &Buffer,
-        view: Option<(Vec3, f32)>,
+        view: Option<(Vec3, f32, f32)>,
         now: f32,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
@@ -222,13 +230,14 @@ impl Objects {
                 self.loading |= standing.kindle(commands, stores, now);
             }
         }
-        let Some((eye, wall)) = view else {
+        let Some((eye, wall, end)) = view else {
             return;
         };
         for standing in self.standing.values_mut() {
-            let state = (standing.within(eye, wall), standing.shows_through_gate(eye));
-            if state != (standing.inside, standing.through) {
-                (standing.inside, standing.through) = state;
+            let unseen = standing.within(eye, wall) || standing.beyond(eye, end);
+            let state = (unseen, standing.shows_through_gate(eye));
+            if state != (standing.unseen, standing.through) {
+                (standing.unseen, standing.through) = state;
                 for &(entity, when) in &standing.entities {
                     show(&mut commands.entity(entity), standing.draws(when));
                 }
@@ -408,7 +417,7 @@ impl Objects {
                                 effects,
                                 centre,
                                 radius,
-                                inside: false,
+                                unseen: false,
                                 gate: gate.clone(),
                                 through: false,
                             },
@@ -635,7 +644,7 @@ mod tests {
         for line in [
             "const FAR_OVERLAP: f32 = 33.0;",
             "depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);",
-            "air::far_visibility(w.fog_params, eye_z)",
+            "air::far_visibility(w.fog_params, eye_z, along)",
         ] {
             assert!(far.contains(line) && tile.contains(line), "{line}");
         }
@@ -864,7 +873,7 @@ mod tests {
             effects: Effects::Loading(file.clone()),
             centre: Vec3::ZERO,
             radius: 0.0,
-            inside: false,
+            unseen: false,
             gate: None,
             through: false,
         }));
@@ -923,7 +932,7 @@ mod tests {
             effects: Effects::None,
             centre,
             radius,
-            inside: false,
+            unseen: false,
             gate: None,
             through: false,
         };
@@ -934,6 +943,9 @@ mod tests {
         assert!(!tree.within(eye, 560.0));
         // and through one 500 yd out.
         assert!(!tree.within(eye, 500.0));
+        // Its nearest point is 269 yd off: gone with a view that ends before it, and no sooner.
+        assert!(tree.beyond(eye, 260.0));
+        assert!(!tree.beyond(eye, 280.0));
         // A copy without parts is a point.
         assert_eq!(ball(std::iter::empty(), &at), (at.translation, 0.0));
     }
