@@ -655,6 +655,7 @@ mod tests {
             fog,
             cliff_detail: false,
             horizon: 0.0,
+            mist: 0.0,
         }
     }
 

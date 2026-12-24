@@ -69,6 +69,41 @@ pub fn area_id_under(
     benilla_formats::area_id_at(&adt.chunks, wow).filter(|&id| id != 0)
 }
 
+/// tortoise: the streamed ground within `reach` yards of a raw WoW `[x, y]`, a height every 66
+/// yards: `take(distance, height)`, the water's where water stands over the ground.
+pub(crate) fn ground_around(
+    streamer: &TerrainStreamer,
+    adt_tiles: &Assets<AdtTile>,
+    at: [f32; 2],
+    reach: f32,
+    mut take: impl FnMut(f32, f32),
+) {
+    /// The middle of a chunk's 145 vertices: row 8 of the 17.
+    const MIDDLE: usize = 72;
+    let near = world_to_tile(at[0] + reach, at[1] + reach);
+    let far = world_to_tile(at[0] - reach, at[1] - reach);
+    for tx in near.0.min(far.0)..=near.0.max(far.0) {
+        for ty in near.1.min(far.1)..=near.1.max(far.1) {
+            let tile = streamer.tiles.get(&(tx as i32, ty as i32));
+            let Some(adt) = tile.and_then(|t| adt_tiles.get(&t.handle)) else {
+                continue;
+            };
+            // Every other chunk of every other row.
+            let chunks = adt.chunks.chunks(32).flat_map(|two| two.iter().take(16));
+            for chunk in chunks.step_by(2) {
+                let Some(&[x, y, ground]) = chunk.positions.get(MIDDLE) else {
+                    continue;
+                };
+                let d = (x - at[0]).hypot(y - at[1]);
+                if d < reach {
+                    let water = chunk.liquids.iter().filter_map(|l| l.positions.first());
+                    take(d, water.map(|p| p[2]).fold(ground, f32::max));
+                }
+            }
+        }
+    }
+}
+
 /// The `GroundEffectTexture` id under a Bevy-space position, the footstep terrain type.
 pub fn ground_effect_under(
     streamer: &TerrainStreamer,
