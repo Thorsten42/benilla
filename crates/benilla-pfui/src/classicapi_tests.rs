@@ -2044,9 +2044,10 @@ fn derived_events_fire_on_change_with_their_payloads() {
 /// `unit/SpellHaste.cpp` and `player/MountDisplay.cpp` fire from the field feeds on a change.
 #[test]
 fn polled_and_field_unit_events_follow_the_dll() {
-    use benilla_ui::script::pfui_host::{player_stats, units};
+    use benilla_ui::script::pfui_host::{player_stats, player_status, units};
     use benilla_ui::script::{UnitGuids, UnitState};
     let mut script = extended();
+    player_status::world_entering(script.lua());
     script.set_unit_guids(&UnitGuids {
         player: 3,
         target: 7,

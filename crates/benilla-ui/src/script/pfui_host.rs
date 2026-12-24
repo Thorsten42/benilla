@@ -937,15 +937,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitGUID",
         lua.create_function(|lua, token: Value| {
             let token = units::token_arg(&token, "Usage: UnitGUID(\"unit\")")?;
-            let guid = match units::custom_guid(lua, &token) {
-                Some(guid) => guid,
-                // An unknown string names nobody (`unit/TokenExtensions.cpp`, "Unknown strings").
-                None => {
-                    let model = lua.app_data_ref::<super::Model>().expect("model");
-                    super::unit::guid_of(lua, &model, &token).unwrap_or(None)
-                }
-            };
-            Ok(guid
+            Ok(units::guid(lua, &token)?
                 .filter(|guid| *guid != 0)
                 .map(|guid| format!("0x{guid:016X}")))
         })?,

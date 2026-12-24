@@ -647,6 +647,10 @@ pub(crate) fn id(lua: &Lua, value: &Value, wrong: &str) -> mlua::Result<u32> {
 
 /// `GetUnitGuidFromString`: the token resolver, which raises for a name it does not know, then any
 /// hexadecimal string.
+///
+/// Deviation: `"player"` names the entering character while the addons load, where Nampower asks
+/// 1.12's resolver and gets nobody, because the layer has one resolver and ClassicAPI's, the one
+/// it follows, answers from then on.
 pub(crate) fn unit_guid(lua: &Lua, unit: &str) -> mlua::Result<Option<u64>> {
     if unit.is_empty() {
         return Ok(None);

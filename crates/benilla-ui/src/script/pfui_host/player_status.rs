@@ -102,11 +102,6 @@ pub fn world_left(lua: &Lua) {
     }
 }
 
-fn player_guid(lua: &Lua) -> u64 {
-    lua.app_data_ref::<Model>()
-        .map_or(0, |model| model.unit_guids.player)
-}
-
 /// A `PlayerLocation`'s GUID: its `unit` token through the token table, else its `guid` string;
 /// `None` for any other kind, an empty field, or a token naming nobody.
 fn location_guid(lua: &Lua, location: &Table) -> Option<u64> {
@@ -132,19 +127,43 @@ fn held_unit(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
     super::units::unit_state(lua, guid).filter(|state| state.has_object)
 }
 
-/// `classFile`'s `ChrClasses` ID, through the same rows `C_CreatureInfo.GetClassInfo` reads.
-fn class_id(lua: &Lua, class_file: &str) -> Option<u32> {
+/// The ID of the `C_CreatureInfo` row whose file string is `file`: `getter`'s rows, by `field`.
+fn row_id(lua: &Lua, getter: &str, field: &str, file: &str) -> Option<u8> {
     let info = lua
         .globals()
         .get::<Table>("C_CreatureInfo")
-        .and_then(|t| t.get::<mlua::Function>("GetClassInfo"))
+        .and_then(|t| t.get::<mlua::Function>(getter))
         .ok()?;
-    (1..=31u32).find(|id| {
+    (1..=31u8).find(|id| {
         info.call::<Option<Table>>(*id)
             .ok()
             .flatten()
-            .and_then(|row| row.get::<String>("classFile").ok())
-            .is_some_and(|file| file == class_file)
+            .and_then(|row| row.get::<String>(field).ok())
+            .is_some_and(|row| row == file)
+    })
+}
+
+/// The unit a location's class, race and sex are read from: a held one, and the player at any
+/// time, from the record of the character the world is entered with while the player is not in it
+/// (`UnitByte`, `player/LocationInfo.cpp`).
+fn identity(lua: &Lua, guid: u64) -> Option<crate::script::UnitState> {
+    if guid != super::units::own_guid(lua) {
+        return held_unit(lua, guid);
+    }
+    if let Some(state) = super::units::unit_state(lua, guid) {
+        return Some(state);
+    }
+    let record = lua.app_data_ref::<Model>()?.player_record.clone();
+    let (class, class_file) = record.class.unzip();
+    let race_id = record
+        .race
+        .and_then(|(_, file)| row_id(lua, "GetRaceInfo", "clientFileString", &file));
+    Some(crate::script::UnitState {
+        class,
+        class_file,
+        race_id: race_id.unwrap_or(0),
+        sex: record.sex,
+        ..Default::default()
     })
 }
 
@@ -231,15 +250,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(guid) = location_arg(lua, location) else {
                 return Ok(MultiValue::new());
             };
-            let state = if guid == player_guid(lua) {
-                super::units::unit_state(lua, guid)
-            } else {
-                held_unit(lua, guid)
-            };
-            let Some((name, file)) = state.and_then(|s| Some((s.class, s.class_file?))) else {
+            let Some((name, file)) =
+                identity(lua, guid).and_then(|s| Some((s.class, s.class_file?)))
+            else {
                 return Ok(MultiValue::new());
             };
-            let Some(id) = class_id(lua, &file) else {
+            let Some(id) = row_id(lua, "GetClassInfo", "classFile", &file) else {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_iter([
@@ -255,12 +271,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(guid) = location_arg(lua, location) else {
                 return Ok(MultiValue::new());
             };
-            let state = if guid == player_guid(lua) {
-                super::units::unit_state(lua, guid)
-            } else {
-                held_unit(lua, guid)
-            };
-            nothing_or(lua, state.map(|s| s.race_id).filter(|race| *race > 0))
+            nothing_or(
+                lua,
+                identity(lua, guid)
+                    .map(|s| s.race_id)
+                    .filter(|race| *race > 0),
+            )
         })?,
     )?;
     info.set(
@@ -269,15 +285,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(guid) = location_arg(lua, location) else {
                 return Ok(MultiValue::new());
             };
-            let state = if guid == player_guid(lua) {
-                super::units::unit_state(lua, guid)
-            } else {
-                held_unit(lua, guid)
-            };
             // Deviation: a creature with neither sex answers `UnitSex`'s 1, because ClassicAPI's
             // 4 (the byte plus 2) is a value its documentation, which says "the same as UnitSex",
             // does not know. An unfilled 0 is that function's 2.
-            nothing_or(lua, state.map(|s| if s.sex == 0 { 2 } else { s.sex }))
+            nothing_or(
+                lua,
+                identity(lua, guid).map(|s| if s.sex == 0 { 2 } else { s.sex }),
+            )
         })?,
     )?;
     info.set(
@@ -288,7 +302,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Some(guid) => guid,
                     None => return Ok(MultiValue::new()),
                 },
-                _ => player_guid(lua),
+                _ => super::units::own_guid(lua),
             };
             if guid == 0 {
                 return Ok(MultiValue::new());

@@ -238,7 +238,7 @@ fn best_map_for_unit(lua: &Lua, token: Value) -> mlua::Result<Option<u32>> {
         let Some(guid) = guid.filter(|g| *g != 0) else {
             return Ok(None);
         };
-        if guid == benilla_ui::script::pfui_host::units::player_guid(lua) {
+        if guid == benilla_ui::script::pfui_host::units::own_guid(lua) {
             UnitZoneQuery(None)
         } else {
             UnitZoneQuery(Some(guid))

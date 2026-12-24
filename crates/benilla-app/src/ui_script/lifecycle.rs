@@ -622,7 +622,11 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
         .get_resource::<crate::glue_session::roster::Roster>()
         .and_then(|roster| roster.pending_row())
     {
-        benilla_ui::script::pfui_host::units::select_level(script.lua(), u32::from(row.level));
+        benilla_ui::script::pfui_host::units::select_character(
+            script.lua(),
+            row.guid,
+            u32::from(row.level),
+        );
     }
     match (seat == LoadSeat::Live)
         .then(|| live_player_seat(world))

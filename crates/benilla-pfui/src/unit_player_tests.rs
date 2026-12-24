@@ -4,7 +4,7 @@
 
 use benilla_ui::script::pfui_host::{items, player_status, units};
 use benilla_ui::script::{
-    GlueCharacter, GlueRequest, PvpCall, ScriptCall, UiScript, UnitGuids, UnitState,
+    GlueCharacter, GlueRequest, PlayerRecord, PvpCall, ScriptCall, UiScript, UnitGuids, UnitState,
 };
 
 const PLAYER: u64 = 3;
@@ -48,7 +48,7 @@ fn the_level_is_the_character_lists_until_the_player_exists() {
             .unwrap()
     };
     let mut s = fixture();
-    units::select_level(s.lua(), 23);
+    units::select_character(s.lua(), PLAYER, 23);
     assert_eq!(level(&s, "player"), 23);
     assert_eq!(level(&s, "target"), 0);
     s.set_unit(
@@ -63,7 +63,7 @@ fn the_level_is_the_character_lists_until_the_player_exists() {
     assert_eq!(level(&s, "player"), 24, "the object's own from then on");
 
     let stock = UiScript::new().unwrap();
-    units::select_level(stock.lua(), 23);
+    units::select_character(stock.lua(), PLAYER, 23);
     assert_eq!(
         level(&stock, "player"),
         0,
@@ -228,6 +228,56 @@ fn the_readers_answer_with_nothing_in_view() {
             .unwrap(),
         0
     );
+}
+
+/// `PlayerGuid()` (`unit/Identity.cpp`): `"player"` is the character the world is entered with
+/// while the addons load, by token and back, and its class, race and sex are the ones chosen on
+/// the character screen; the unit itself is not there yet.
+#[test]
+fn the_player_is_known_by_guid_before_the_world_is_entered() {
+    let mut s = fixture();
+    s.set_unit_guids(&UnitGuids::default());
+    assert!(s
+        .eval::<bool>("return UnitGUID('player') == nil and C_PlayerInfo.IsConnected() == nil")
+        .unwrap());
+    units::select_character(s.lua(), 0x2A, 23);
+    s.set_player_record(PlayerRecord {
+        name: "Zed".into(),
+        race: Some(("Nachtelf".into(), "NightElf".into())),
+        class: Some(("Druide".into(), "DRUID".into())),
+        sex: 3,
+    });
+    s.run(
+        r#"
+        C_CreatureInfo = {
+          GetClassInfo = function(id) if id == 11 then return { classFile = "DRUID" } end end,
+          GetRaceInfo = function(id) if id == 4 then return { clientFileString = "NightElf" } end end,
+        }
+        local guid = "0x000000000000002A"
+        assert(UnitGUID("player") == guid and UnitGUID("PLAYER") == guid)
+        assert(UnitTokenFromGUID(guid) == "player")
+        assert(UnitGUID("target") == nil and UnitGUID("pet") == nil and UnitGUID("playertarget") == nil)
+        assert(UnitExists("player") == nil and UnitName("player") == "Zed")
+        local info, me = C_PlayerInfo, { unit = "player" }
+        local name, file, id = info.GetClass(me)
+        assert(name == "Druide" and file == "DRUID" and id == 11, tostring(id))
+        assert(info.GetRace(me) == 4 and info.GetSex({ guid = guid }) == 3)
+        assert((info.GetName(me)) == nil and info.IsConnected() == false)
+        "#,
+    )
+    .unwrap();
+    // In the world the active player answers, whoever the list named.
+    s.set_unit_guids(&UnitGuids {
+        player: PLAYER,
+        ..Default::default()
+    });
+    assert_eq!(
+        s.eval::<String>("return UnitGUID('player')").unwrap(),
+        format!("0x{PLAYER:016X}")
+    );
+    assert!(s
+        .eval::<bool>("return UnitTokenFromGUID('0x000000000000002A') == nil")
+        .unwrap());
 }
 
 /// `C_PlayerInfo`'s location getters (`player/LocationInfo.cpp`): the unit a `unit` token or a

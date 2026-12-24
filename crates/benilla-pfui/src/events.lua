@@ -233,7 +233,7 @@ end)
 local function poller(name, check)
   local answers = {}
   return function()
-    if not UnitGUID("player") then answers = {}; return end
+    if not IsPlayerInWorld() then answers = {}; return end
     if not bridge.unit_listened(name) then return end
     local tokens, lower = {}, {}
     for _, events in pairs(bridge.unit_filters) do

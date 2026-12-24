@@ -39,12 +39,16 @@ struct Metadata {
     boss_creatures: Vec<u32>,
 }
 
-/// The level of the character that enters the world, from its row of the character list.
-struct SelectedLevel(u32);
+/// The character that enters the world, from its row of the character list.
+struct Selected {
+    guid: u64,
+    level: u32,
+}
 
-/// Tell a fresh VM the level of the character it loads for.
-pub fn select_level(lua: &Lua, level: u32) {
-    lua.set_app_data(SelectedLevel(level));
+/// Tell a fresh VM which character it loads for: `"player"`'s GUID and level until the player is
+/// in the world.
+pub fn select_character(lua: &Lua, guid: u64, level: u32) {
+    lua.set_app_data(Selected { guid, level });
 }
 
 /// `UnitLevel("player")` while addons load: the player has no object yet, and the character's own
@@ -53,7 +57,7 @@ pub(crate) fn level_before_the_object(lua: &Lua, token: Option<&str>) -> Option<
     if !token?.eq_ignore_ascii_case("player") {
         return None;
     }
-    let level = lua.app_data_ref::<SelectedLevel>()?.0;
+    let level = lua.app_data_ref::<Selected>()?.level;
     let in_world = crate::script::unit::read_object(lua, "player", |u, _| u.has_object);
     let layer = lua.app_data_ref::<Model>()?.classicapi;
     (layer && in_world != Some(true)).then_some(i64::from(level))
@@ -157,13 +161,28 @@ pub struct RawUnit {
     pub applications: Vec<u8>,
 }
 
-/// The player's real descriptor snapshot for extension-owned form, mount and stealth helpers.
 /// The active player's guid, 0 before the world entry.
 pub fn player_guid(lua: &Lua) -> u64 {
     lua.app_data_ref::<Model>()
         .map_or(0, |model| model.unit_guids.player)
 }
 
+/// ClassicAPI's `PlayerGuid()` (`unit/Identity.cpp`), who `"player"` is at any time: the active
+/// player, else the character the world is entered with, known before any addon loads; 0 with
+/// neither. The stock resolver answers nobody until the player is in the world.
+pub fn own_guid(lua: &Lua) -> u64 {
+    let active = lua.app_data_ref::<Model>().and_then(|model| {
+        crate::script::unit::guid_of(lua, &model, "player")
+            .ok()
+            .flatten()
+    });
+    active
+        .filter(|guid| *guid != 0)
+        .or_else(|| Some(lua.app_data_ref::<Selected>()?.guid))
+        .unwrap_or(0)
+}
+
+/// The player's real descriptor snapshot for extension-owned form, mount and stealth helpers.
 pub fn player_raw(lua: &Lua) -> Option<RawUnit> {
     let player = lua.app_data_ref::<Model>()?.unit_guids.player;
     lua.app_data_ref::<Metadata>()?.raw.get(&player).cloned()
@@ -317,10 +336,14 @@ pub(super) fn stock_token(lua: &Lua, guid: u64) -> Option<String> {
 
 /// The complete token resolver. A string no grammar knows names nobody: 1.12's resolver raises
 /// `Unknown unit name` for it, and the DLL asks it under protection and turns the raise into
-/// "no unit", as 4.3.4's answers (`unit/TokenExtensions.cpp`, "Unknown strings").
+/// "no unit", as 4.3.4's answers (`unit/TokenExtensions.cpp`, "Unknown strings"). `"player"`,
+/// whole and in any case, is [`own_guid`] (`GuidForToken`, `unit/Identity.cpp`).
 pub fn guid(lua: &Lua, token: &str) -> mlua::Result<Option<u64>> {
     if let Some(guid) = custom_guid(lua, token) {
         return Ok(guid);
+    }
+    if token.eq_ignore_ascii_case("player") {
+        return Ok(Some(own_guid(lua)).filter(|guid| *guid != 0));
     }
     let model = lua.app_data_ref::<Model>().expect("model");
     Ok(crate::script::unit::guid_of(lua, &model, token).unwrap_or(None))

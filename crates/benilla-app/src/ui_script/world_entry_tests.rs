@@ -2648,7 +2648,7 @@ fn fire_lanes(app: &mut App) {
 /// Records what file scope and the two cascade events see of `"player"`, in order.
 const LOGIN_PROBE_LUA: &str = "\
 LoginProbe = { order = \"\", fileExists = tostring(UnitExists(\"player\")),
-    fileLevel = UnitLevel(\"player\") }
+    fileLevel = UnitLevel(\"player\"), fileGuid = UnitGUID and UnitGUID(\"player\") }
 local f = CreateFrame(\"Frame\")
 f:RegisterEvent(\"PLAYER_LOGIN\")
 f:RegisterEvent(\"PLAYER_ENTERING_WORLD\")
@@ -2737,6 +2737,11 @@ fn player_login_fires_from_the_world_entry_with_the_player_seated() {
     assert_eq!(
         login_probe(&app, "fileLevel"),
         if layer { "60" } else { "0" }
+    );
+    // Who the player is, too (`unit/Identity.cpp`); 1.12 has no `UnitGUID`.
+    assert_eq!(
+        login_probe(&app, "fileGuid"),
+        if layer { "0x0000000000000001" } else { "nil" }
     );
     assert_eq!(
         login_probe(&app, "order"),

@@ -403,19 +403,7 @@ pub fn set_auras(lua: &Lua, guid: u64, mut auras: Option<Vec<Aura>>) {
 
 /// The GUID `token` names, itself a GUID string or any unit token; none for no unit.
 pub fn unit_guid(lua: &Lua, token: &str) -> Option<u64> {
-    if let Some(guid) = super::units::custom_guid(lua, token) {
-        return guid;
-    }
-    if let Some(hex) = token
-        .strip_prefix("0x")
-        .or_else(|| token.strip_prefix("0X"))
-    {
-        return u64::from_str_radix(hex, 16).ok().filter(|guid| *guid != 0);
-    }
-    let model = lua.app_data_ref::<Model>()?;
-    crate::script::unit::guid_of(lua, &model, token)
-        .ok()
-        .flatten()
+    super::units::guid(lua, token).ok().flatten()
 }
 
 /// The auras a unit wears, by GUID.
