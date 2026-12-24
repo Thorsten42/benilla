@@ -55,6 +55,193 @@ mod tests {
         // One per `embedded_asset!` line in `plugin`.
         assert_eq!(found, 8, "the engine's shader set changed size");
     }
+
+    /// Every `.wgsl` file under `dir` of the embedded source.
+    fn embedded_shaders(
+        source: &bevy::asset::io::AssetSource,
+        dir: &std::path::Path,
+        out: &mut Vec<(String, String)>,
+    ) {
+        use bevy::tasks::futures_lite::StreamExt;
+        let reader = source.reader();
+        let entries: Vec<std::path::PathBuf> = bevy::tasks::block_on(async {
+            match reader.read_directory(dir).await {
+                Ok(stream) => stream.collect().await,
+                Err(_) => Vec::new(),
+            }
+        });
+        for path in entries {
+            if bevy::tasks::block_on(reader.is_directory(&path)).unwrap_or(false) {
+                embedded_shaders(source, &path, out);
+            } else if path.extension().is_some_and(|e| e == "wgsl") {
+                let text = bevy::tasks::block_on(async {
+                    let mut bytes = Vec::new();
+                    reader
+                        .read(&path)
+                        .await
+                        .ok()?
+                        .read_to_end(&mut bytes)
+                        .await
+                        .ok()?;
+                    String::from_utf8(bytes).ok()
+                });
+                let name: Vec<_> = path
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect();
+                out.push((name.join("/"), text.expect("a shader is text")));
+            }
+        }
+    }
+
+    /// tortoise: every world shader takes its fog from one module (`air.wgsl`), and no gate draws
+    /// a frame: each is composed with it here as the pipeline cache does, in every variant that
+    /// changes the code around the fog, and must validate and translate.
+    #[test]
+    #[expect(
+        clippy::result_large_err,
+        reason = "bevy's `ShaderCache` fixes the module loader's `PipelineCacheError` return"
+    )]
+    fn every_fogged_shader_composes_with_the_air() {
+        use bevy::shader::{Shader, ShaderCache, ShaderCacheSource, ShaderDefVal};
+        let mut app = App::new();
+        app.add_plugins(
+            crate::boot::tuned_default_plugins(Window::default())
+                .disable::<bevy::winit::WinitPlugin>()
+                .disable::<bevy::log::LogPlugin>()
+                .set(bevy::window::WindowPlugin {
+                    primary_window: None,
+                    exit_condition: bevy::window::ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings {
+                        backends: None,
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                }),
+        );
+        benilla_assets::materials::register_shaders(&mut app);
+        app.add_plugins(super::plugin);
+        // Some of bevy's shader libraries register as their plugins finish.
+        app.finish();
+        let server = app.world().resource::<AssetServer>();
+        let source = server.get_source(AssetSourceId::from("embedded")).unwrap();
+        let mut files = Vec::new();
+        embedded_shaders(source, std::path::Path::new(""), &mut files);
+
+        let mut cache: ShaderCache<naga::Module, ()> = ShaderCache::new(
+            bevy::render::render_resource::WgpuFeatures::empty(),
+            bevy::render::render_resource::DownlevelFlags::all(),
+            |_, source, _| match source {
+                ShaderCacheSource::Naga(module) => Ok(module),
+                _ => panic!("a WGSL shader composes to a naga module"),
+            },
+        );
+        let mut ids = std::collections::BTreeMap::new();
+        for (i, (path, text)) in files.into_iter().enumerate() {
+            let id = AssetId::<Shader>::Uuid {
+                uuid: bevy::asset::uuid::Uuid::from_u128(i as u128 + 1),
+            };
+            cache.set_shader(id, Shader::from_wgsl(text, format!("embedded://{path}")));
+            ids.insert(path, id);
+        }
+
+        // The vertex layouts of bevy's mesh pipeline, and each shader's own switches.
+        const MESH: &[&str] = &[
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+            "VERTEX_COLORS",
+        ];
+        /// A shader, its vertex layout and each of its variants.
+        type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a [&'a str]]);
+        let shaders: &[Case] = &[
+            ("benilla_assets/shaders/terrain.wgsl", MESH, &[&[]]),
+            (
+                "benilla_assets/shaders/wow_model.wgsl",
+                MESH,
+                &[
+                    &[],
+                    &["WOW_RIG_SKIN"],
+                    &["WOW_MERGED_FADE", "WOW_MERGED_SLOT"],
+                ],
+            ),
+            ("benilla_assets/shaders/liquid.wgsl", MESH, &[&[]]),
+            ("benilla_assets/shaders/wdl.wgsl", MESH, &[&[]]),
+            ("benilla_assets/shaders/far_tile.wgsl", MESH, &[&[]]),
+            ("benilla_assets/shaders/far_water.wgsl", MESH, &[&[]]),
+            ("benilla_assets/shaders/far_object.wgsl", MESH, &[&[]]),
+            (
+                "benilla_world/shaders/static_gx.wgsl",
+                &[],
+                &[&[], &["GX_CUTOUT"]],
+            ),
+            (
+                "benilla_world/shaders/wow_effect.wgsl",
+                &[],
+                &[
+                    &["BLEND_ADD"],
+                    &["BLEND_OPAQUE"],
+                    &["BLEND_ALPHAKEY", "EFFECT_LIT"],
+                    &["BLEND_MULTIPLY", "DECAL_WORLD_CLIP"],
+                    &["BLEND_MOD2X", "WOW_PARTICLE_FLAT"],
+                ],
+            ),
+        ];
+        let limits = bevy::render::settings::WgpuLimits::default();
+        for &(path, layout, variants) in shaders {
+            let id = *ids
+                .get(path)
+                .unwrap_or_else(|| panic!("{path} is embedded"));
+            for variant in variants {
+                let mut defs: Vec<ShaderDefVal> = layout
+                    .iter()
+                    .chain(*variant)
+                    .chain(&["MESH_PIPELINE", "VERTEX_OUTPUT_INSTANCE_INDEX"])
+                    .map(|&d| d.into())
+                    .collect();
+                for (name, value) in [
+                    (
+                        "MATERIAL_BIND_GROUP",
+                        bevy::pbr::MATERIAL_BIND_GROUP_INDEX as u32,
+                    ),
+                    (
+                        "AVAILABLE_STORAGE_BUFFER_BINDINGS",
+                        limits.max_storage_buffers_per_shader_stage,
+                    ),
+                    ("MAX_DIRECTIONAL_LIGHTS", 10),
+                    ("MAX_CASCADES_PER_LIGHT", 4),
+                ] {
+                    defs.push(ShaderDefVal::UInt(name.into(), value));
+                }
+                let module = cache
+                    .get(&(), 0, id, &defs)
+                    .unwrap_or_else(|e| panic!("{path} {variant:?} does not compose: {e:?}"));
+                let info = naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{path} {variant:?} does not validate: {e:?}"));
+                naga::back::spv::write_vec(
+                    &module,
+                    &info,
+                    &naga::back::spv::Options {
+                        capabilities: None,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("{path} {variant:?} does not translate: {e:?}"));
+            }
+        }
+    }
+
     /// The lines of `src` that take an implicit derivative (`textureSample`, `textureSampleBias`,
     /// `textureSampleCompare`, and the explicit builtins `dpdx`, `dpdy`, `fwidth` with their
     /// `Coarse` and `Fine` variants) below a function body's top level. WGSL allows them only in

@@ -838,25 +838,10 @@ mod tests {
         assert_eq!(fog_rows()[EffectFog::Rain.slot() as usize].y, 1.0);
 
         let effect = include_str!("../shaders/wow_effect.wgsl");
-        let landmark = benilla_assets::materials::FAR_OBJECT_WGSL;
-        for (here, there) in [
-            (
-                "const HAZE_KNEE: f32 = 1277.0;",
-                "const HAZE_KNEE: f32 = 1277.0;",
-            ),
-            (
-                "let knee = max(min(HAZE_KNEE, horizon * 0.5), wow_light.fog_params.w);",
-                "let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);",
-            ),
-            (
-                "let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);",
-                "let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);",
-            ),
-            ("* (1.0 - t * t);", "return ramp * (1.0 - t * t);"),
-        ] {
-            assert!(effect.contains(here), "{here}");
-            assert!(landmark.contains(there), "{there}");
-        }
+        assert!(effect.contains("air::far_visibility(wow_light.fog_params, in.view_z)"));
+        assert!(effect.contains("air::closing(wow_light.fog_params, in.view_z)"));
+        assert!(benilla_assets::materials::FAR_OBJECT_WGSL
+            .contains("air::far_visibility(w.fog_params, eye_z)"));
         // One plane cuts both: a near effect ends where its far one begins.
         assert!(effect.contains("(in.view_z > wow_light.fog_params.w) != past_wall"));
     }

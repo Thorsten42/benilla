@@ -20,6 +20,11 @@ use bevy::shader::ShaderRef;
 /// Compile the WGSL files into the binary under `embedded://benilla_assets/shaders/…`. Call
 /// after Bevy's `AssetPlugin`, whose registry this fills; [`crate::register_asset_loaders`] does.
 pub fn register_shaders(app: &mut App) {
+    // tortoise: an import is looked up among the loaded shaders, so the module every world shader
+    // imports is loaded here and kept; a loader test without a renderer has no shaders to load.
+    if app.world().contains_resource::<Assets<Shader>>() {
+        bevy::shader::load_shader_library!(app, "shaders/air.wgsl");
+    }
     bevy::asset::embedded_asset!(app, "shaders/terrain.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/wdl.wgsl");
@@ -28,6 +33,9 @@ pub fn register_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/far_object.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/liquid.wgsl");
 }
+
+/// tortoise: the shared fog function's source, for the tests that hold every world shader to it.
+pub const AIR_WGSL: &str = include_str!("shaders/air.wgsl");
 
 /// The WDL far-band shader's source, for the tests that live beside the renderer (`wdl.rs`).
 pub const WDL_WGSL: &str = include_str!("shaders/wdl.wgsl");

@@ -21,6 +21,7 @@
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
     mesh_view_bindings::view,
 }
+#import benilla::air
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var albedo: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var albedo_samp: sampler;
@@ -55,10 +56,9 @@ struct WowLight {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> w: WowLight;
 
-// The handover at the wall and the haze, as in `far_tile.wgsl`.
+// The handover at the wall, as in `far_tile.wgsl`.
 const FAR_OVERLAP: f32 = 33.0;
 const FAR_DEPTH_PUSH: f32 = 0.999;
-const HAZE_KNEE: f32 = 1277.0;
 
 // A cutout's alpha test at the wall, the detailed models' 224/255, and the distance past the wall
 // over which the test eases to a blend.
@@ -131,17 +131,6 @@ fn vertex(in: Vertex) -> FarVsOut {
     return out;
 }
 
-/// `benilla_farview::ring::far_visibility`: the scene's own fog ramp up to the knee, the share of
-/// colour it leaves there easing out to nothing at the horizon.
-fn visibility(eye_z: f32) -> f32 {
-    let horizon = w.fog_params.z;
-    let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);
-    let denom = max(w.fog_params.y - w.fog_params.x, 0.001);
-    let ramp = clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
-    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
-    return ramp * (1.0 - t * t);
-}
-
 @fragment
 fn fragment(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
@@ -169,7 +158,7 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     rgb = rgb * in.primary.rgb;
     cover = cover * in.primary.a;
     var alpha = 1.0;
-    let seen = select(1.0, visibility(eye_z), w.fog_color.w > 0.5);
+    let seen = select(1.0, air::far_visibility(w.fog_params, eye_z), w.fog_color.w > 0.5);
     if (o.kind.w > 1.5) {
         // Glow fades into the haze by fading out: it is added to a frame already fogged. The
         // blend adds what is written here and keeps the frame under it.

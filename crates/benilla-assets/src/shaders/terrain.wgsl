@@ -16,6 +16,7 @@
     view_transformations::position_world_to_clip,
     mesh_view_bindings::{view, globals},
 }
+#import benilla::air
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -370,8 +371,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // distance. Per pixel matches its per-vertex fog, since a linear factor interpolates exactly.
     if (wow_light.fog_color.w > 0.5) {
         let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-        let factor = clamp((wow_light.fog_params.y - eye_z) / denom, 0.0, 1.0);
+        let factor = air::ramp(wow_light.fog_params.xy, eye_z);
         tuned = mix(wow_light.fog_color.xyz, tuned, factor);
     }
 
