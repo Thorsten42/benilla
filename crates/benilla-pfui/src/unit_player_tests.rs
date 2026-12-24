@@ -42,6 +42,36 @@ fn player_state(script: &UiScript, player_flags: u32, flags: u32) {
 }
 
 #[test]
+fn the_level_is_the_character_lists_until_the_player_exists() {
+    let level = |s: &UiScript, unit: &str| {
+        s.eval::<i64>(&format!("return UnitLevel('{unit}')"))
+            .unwrap()
+    };
+    let mut s = fixture();
+    units::select_level(s.lua(), 23);
+    assert_eq!(level(&s, "player"), 23);
+    assert_eq!(level(&s, "target"), 0);
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            exists: true,
+            has_object: true,
+            level: 24,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(level(&s, "player"), 24, "the object's own from then on");
+
+    let stock = UiScript::new().unwrap();
+    units::select_level(stock.lua(), 23);
+    assert_eq!(
+        level(&stock, "player"),
+        0,
+        "1.12 answers 0 without an object"
+    );
+}
+
+#[test]
 fn the_pvp_timer_runs_from_clearing_the_wish_while_flagged_until_the_flag_drops() {
     let mut s = fixture();
     s.run(

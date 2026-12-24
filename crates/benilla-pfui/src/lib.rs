@@ -9,6 +9,7 @@ mod attributes;
 pub mod bags;
 mod baselib;
 pub mod bindings;
+pub mod character_cvars;
 pub mod clock;
 mod color_watch;
 pub mod combat_file;
@@ -451,6 +452,11 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             let text = read_only.and(benilla_ui::script::cvar_text(lua, &name));
             Ok((text, read_only))
         })?,
+    )?;
+    // Whether a CVar is kept with the character (`CVar::Character::Is`).
+    engine.set(
+        "character_cvar",
+        lua.create_function(|_, name: String| Ok(character_cvars::is_character_cvar(&name)))?,
     )?;
     engine.set(
         "knows_spell",
@@ -1180,6 +1186,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
     lua.load(include_str!("cooldown.lua"))
         .set_name("@benilla-pfui/cooldown.lua")
         .exec()?;
+    character_cvars::install(lua)?;
     lua.load(include_str!("classicapi_cvars.lua"))
         .set_name("@benilla-pfui/classicapi_cvars.lua")
         .call::<()>(
@@ -1303,9 +1310,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         nampower_player::install(lua)?;
     }
     lua.set_named_registry_value("benilla.pfui.addon_privates", lua.create_table()?)?;
-    lua.load("function UnitClassBase(unit) local _, token = UnitClass(unit); return token end")
-        .set_name("@benilla-pfui/units.lua")
-        .exec()?;
+    creature::install_class_base(lua)?;
     lua.load(include_str!("enums.lua"))
         .set_name("@benilla-pfui/enums.lua")
         .exec()?;

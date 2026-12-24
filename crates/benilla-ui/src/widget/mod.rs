@@ -363,6 +363,9 @@ pub struct ChildWalk {
 /// head insert walked tail to head, the same order as the ascending [`Frame::insertion_seq`].
 #[derive(Clone)]
 pub struct WidgetArena {
+    /// A ClassicAPI client's frames, made and kept by the rules its DLL puts in place of 1.12's.
+    #[cfg(feature = "pfui")]
+    pub(crate) layer: bool,
     frames: Arena<Frame>,
     regions: Arena<Region>,
     names: HashMap<String, FrameHandle>,
@@ -437,6 +440,8 @@ pub fn mouse_enabled_by_ctor(kind: FrameKind) -> bool {
 impl WidgetArena {
     pub fn new() -> WidgetArena {
         WidgetArena {
+            #[cfg(feature = "pfui")]
+            layer: false,
             frames: Arena::new(),
             regions: Arena::new(),
             names: HashMap::new(),
@@ -747,7 +752,11 @@ impl WidgetArena {
                 }
                 FrameKind::MessageFrame => KindState::Message(kinds::MessageFrameState::default()),
                 FrameKind::ScrollFrame => KindState::Scroll(kinds::ScrollFrameState::default()),
-                FrameKind::Slider => KindState::Slider(kinds::SliderState::default()),
+                FrameKind::Slider => KindState::Slider(kinds::SliderState {
+                    #[cfg(feature = "pfui")]
+                    layer: self.layer,
+                    ..Default::default()
+                }),
                 FrameKind::ColorSelect => {
                     KindState::ColorSelect(kinds::ColorSelectState::default())
                 }

@@ -55,7 +55,7 @@ fn facts(ids: &[u16]) -> ModelFileFacts {
 fn took(script: &UiScript, expected: &str, why: &str) {
     script
         .run(&format!(
-            "local r = took() assert(r == '{expected}', '{why}: ' .. r)"
+            "local r = took() assert(r == {expected:?}, {why:?} .. ': ' .. r)"
         ))
         .unwrap();
 }

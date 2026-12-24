@@ -60,8 +60,8 @@ impl ModelState {
         self.events.loaded || self.events.started
     }
 
-    /// The model raises `script`: kept only while the pane has a handler for it.
-    pub(super) fn raise(&mut self, script: ModelScript) {
+    /// The model owes `script`: kept only while the pane has a handler for it.
+    pub(super) fn owe(&mut self, script: ModelScript) {
         let handled = match script {
             ModelScript::Loaded => self.events.loaded,
             ModelScript::Started => self.events.started,
@@ -76,9 +76,9 @@ impl ModelState {
     /// the model is ready (`0x7102bc`).
     pub(crate) fn raise_streamed(&mut self, facts: &ModelFileFacts) {
         if facts.stand_id().is_some() {
-            self.raise(ModelScript::Started);
+            self.owe(ModelScript::Started);
         }
-        self.raise(ModelScript::Loaded);
+        self.owe(ModelScript::Loaded);
     }
 
     /// Raise what a character pane's copy did since the last look: its load, then a start for each
@@ -96,10 +96,10 @@ impl ModelState {
         let (build, arms) = (copy.build, c.arms);
         if self.events.build != build {
             self.events.build = build;
-            self.raise(ModelScript::Loaded);
+            self.owe(ModelScript::Loaded);
         }
         for _ in self.events.arms..arms {
-            self.raise(ModelScript::Started);
+            self.owe(ModelScript::Started);
         }
         self.events.arms = arms;
     }

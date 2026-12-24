@@ -11,6 +11,7 @@ pub(crate) mod autocomplete;
 mod bags;
 pub(crate) mod casts;
 mod catalogs;
+pub(crate) mod character_cvars;
 pub(crate) mod character_order;
 pub(crate) mod clamp;
 pub(crate) mod clicks;
@@ -294,6 +295,7 @@ impl Plugin for PfuiPlugin {
         focus_reach::register(app);
         frame_cap::register(app);
         switches::register(app);
+        character_cvars::register(app);
         action_cam::register(app);
         input::register(app);
         combat_file::register(app);

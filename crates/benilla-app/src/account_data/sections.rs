@@ -18,6 +18,10 @@ use crate::local_state;
 pub(crate) const ACCOUNT_WIDE: [bool; ACCOUNT_DATA_SECTIONS] =
     [true, false, true, false, true, false, false, false];
 
+/// The per-character `config-cache.wtf`, which only ClassicAPI's CVars use
+/// ([`crate::pfui::character_cvars`]).
+#[cfg(feature = "pfui")]
+pub(crate) const CONFIG: usize = 1;
 /// The account-wide and per-character `bindings-cache.wtf`.
 pub(crate) const BINDINGS: [usize; 2] = [2, 3];
 /// The account-wide and per-character `macros-cache.txt`.

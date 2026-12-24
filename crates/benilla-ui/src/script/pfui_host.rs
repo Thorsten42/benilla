@@ -979,6 +979,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         // ClassicAPI's engine rules the base's own code asks about: the grammar pass's `|4`
         // plural rule, a macro's spell from the layer's cast calls.
         model.classicapi = true;
+        // And the frames' own: a slider's values.
+        model.arena.layer = true;
     }
     xml::install(lua)?;
     message_history::install(lua)?;

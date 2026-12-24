@@ -2723,10 +2723,21 @@ fn player_login_fires_from_the_world_entry_with_the_player_seated() {
         "nil",
         "a fresh login's file scope runs before the player object exists"
     );
-    // The stock client's level is the descriptor's, 0 without one; the ClassicAPI layer's is the
-    // character list's until the player exists (`unit/Level.cpp`).
-    let early = if cfg!(feature = "pfui") { "60" } else { "0" };
-    assert_eq!(login_probe(&app, "fileLevel"), early);
+    // The stock client's level is the descriptor's, 0 without one; under the ClassicAPI layer,
+    // which goes in with the install's data alone, it is the character list's until the player
+    // exists (`unit/Level.cpp`).
+    #[cfg(feature = "pfui")]
+    let layer = benilla_ui::script::pfui_host::layer_installed(
+        app.world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .lua(),
+    );
+    #[cfg(not(feature = "pfui"))]
+    let layer = false;
+    assert_eq!(
+        login_probe(&app, "fileLevel"),
+        if layer { "60" } else { "0" }
+    );
     assert_eq!(
         login_probe(&app, "order"),
         "",

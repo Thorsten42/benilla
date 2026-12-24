@@ -188,17 +188,7 @@ function C_CVar.DoesCVarExist(name)
   if not isString(name) then return false end
   return (select(2, cvar(tostring(name)))) ~= nil
 end
--- The CVars ClassicAPI keeps per character (`CVar::Character::Register` across its modules).
-local characterCVars = {}
-for _, name in ipairs({
-  "backpackAutosortDisabled", "bankAutosortDisabled", "stopAutoAttackOnTargetChange",
-  "bagSlotFlags1", "bagSlotFlags2", "bagSlotFlags3", "bagSlotFlags4", "bankBagSlotFlags1",
-  "bankBagSlotFlags2", "bankBagSlotFlags3", "bankBagSlotFlags4", "bankBagSlotFlags5",
-  "bankBagSlotFlags6", "damageMeterEnabled", "damageMeterResetOnNewInstance",
-  "nameplateSelectedAlpha", "TargetEnemyAttacker", "TargetAutoEnemy", "TargetAutoFriend",
-}) do
-  characterCVars[string.lower(name)] = true
-end
+local isCharacterCVar = bridge.character_cvar
 -- `GetCVarInfo(name)`: value, default, isStoredServerAccount (never), isStoredServerCharacter,
 -- isLockedFromUser and isSecure (never), isReadOnly; nil for no such CVar (`cvar/Info.cpp`).
 function C_CVar.GetCVarInfo(name)
@@ -208,7 +198,7 @@ function C_CVar.GetCVarInfo(name)
   if readOnly == nil then return nil end
   local default = cvarDefault(name)
   return value or "", type(default) == "string" and default or "", false,
-    characterCVars[string.lower(name)] == true, false, false, readOnly and true or false
+    isCharacterCVar(name), false, false, readOnly and true or false
 end
 -- `AreCVarsLoaded()`: the registry is up before any Lua state exists.
 function C_CVar.AreCVarsLoaded() return true end

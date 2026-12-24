@@ -13,7 +13,7 @@ use benilla_ui::script::pfui_host::player_info::{PlayerDisplay, PlayerDisplayQue
 use benilla_ui::script::pfui_host::target_item::{self, EnchantTarget};
 use benilla_ui::script::{
     CallHost, CallTail, CastView, ContainerSlot, ContainerState, InvSlotView, ItemPick,
-    ItemTemplateView, PlayerNameQuery, RecordAsk, ScriptCall, UiScript, EQUIPMENT_BAG,
+    ItemTemplateView, PlayerNameQuery, RecordAsk, ScriptCall, UiScript, UnitState, EQUIPMENT_BAG,
 };
 
 fn extended() -> UiScript {
@@ -199,6 +199,47 @@ fn the_class_family_and_type_lookups_read_their_rows() {
         local humanoid = C_CreatureInfo.GetCreatureTypeInfo(7)
         assert(humanoid.id == 7 and humanoid.name == 'Humanoid')
         assert(C_CreatureInfo.GetCreatureTypeInfo(2) == nil)
+        "#,
+        )
+        .unwrap();
+}
+
+/// `UnitClassBase` answers a unit's class token and its ID from the class rows, nil for both with
+/// no class, and raises its usage with no unit.
+#[test]
+fn a_units_base_class_is_its_token_and_its_id() {
+    let mut script = extended();
+    super::creature::Catalog {
+        class_ids: [
+            (1, ("Krieger".to_string(), "WARRIOR".to_string())),
+            (11, ("Druide".to_string(), "DRUID".to_string())),
+        ]
+        .into(),
+        ..Default::default()
+    }
+    .install(script.lua())
+    .unwrap();
+    let unit = |class: Option<(&str, &str)>| UnitState {
+        exists: true,
+        has_object: true,
+        class: class.map(|(name, _)| name.into()),
+        class_file: class.map(|(_, file)| file.into()),
+        ..Default::default()
+    };
+    script.set_unit("target", Some(unit(Some(("Druide", "DRUID")))));
+    script.set_unit("pet", Some(unit(None)));
+    script
+        .run(
+            r#"
+        local token, id = UnitClassBase('target')
+        assert(token == 'DRUID' and id == 11, tostring(token) .. tostring(id))
+        assert(select('#', UnitClassBase('pet')) == 2 and UnitClassBase('pet') == nil)
+        assert(select('#', UnitClassBase('party1')) == 2)
+        for _, bad in ipairs({ false, {}, print }) do
+            local ok, err = pcall(UnitClassBase, bad)
+            assert(not ok and string.find(err, 'Usage: UnitClassBase("unit")', 1, true), err)
+        end
+        assert(not pcall(UnitClassBase))
         "#,
         )
         .unwrap();

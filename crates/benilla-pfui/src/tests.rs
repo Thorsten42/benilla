@@ -4021,9 +4021,14 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
         enchant_target: None,
         record: Default::default(),
     };
+    let rankless = Spell {
+        rank: String::new(),
+        ..spell.clone()
+    };
     Catalog(std::collections::BTreeMap::from([
         (1, spell.clone()),
         (2, spell),
+        (3, rankless),
     ]))
     .install(script.lua())
     .unwrap();
@@ -4043,6 +4048,11 @@ fn structured_spell_metadata_and_aura_lookup_include_hidden_known_spells() {
         assert(C_Spell.GetSpellInfo(" 2abc").spellID==2 and C_Spell.GetSpellInfo(1.9).spellID==1)
         assert(C_Spell.GetSpellInfo("Nothing")==nil and C_Spell.GetSpellInfo({})==nil)
         assert(C_Spell.GetSpellName("spell:2")=="Fireball" and C_Spell.IsSpellPassive("1"))
+        -- No rank is nil as the subtext and "" in the info.
+        assert(C_Spell.GetSpellSubtext(1)=="Rank 1" and C_Spell.GetSpellSubtext(3)==nil)
+        assert(C_Spell.GetSpellInfo(3).rank=="")
+        SPELL_SCHOOL2_CAP="Fire"
+        assert(C_Spell.GetSchoolString(4.9)=="Fire" and C_Spell.GetSchoolString(6)=="Unknown")
         assert(C_Spell.IsSpellDataCached("spell:1") and not C_Spell.IsSpellDataCached("spell:0"))
         local known=C_SpellBook.GetPlayerSpellsByAura(254)
         assert(#known==2 and known[1]==1 and known[2]==2)

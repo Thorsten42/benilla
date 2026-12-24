@@ -182,6 +182,10 @@ pub(crate) struct Cvars {
     /// The old saved-account file, read into the `accountName` row at boot and deleted once a
     /// save succeeds ([`Cvars::adopt_legacy_account`]).
     legacy_account: Option<std::path::PathBuf>,
+    /// A CVar ClassicAPI keeps with the character changed since that file was written
+    /// ([`crate::pfui::character_cvars`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) character_changed: bool,
 }
 
 impl Default for Cvars {
@@ -211,6 +215,8 @@ impl Cvars {
             lua_created: 0,
             read_only: HashSet::new(),
             legacy_account: None,
+            #[cfg(feature = "pfui")]
+            character_changed: false,
         };
         for r in all_rows() {
             let default = r.default_for(locale);
@@ -338,6 +344,36 @@ impl Cvars {
         self.last_change = Some(Instant::now());
     }
 
+    /// The file row `i` is saved in owes a write.
+    fn touch_row(&mut self, i: usize) {
+        #[cfg(feature = "pfui")]
+        if benilla_pfui::character_cvars::is_character_cvar(&self.rows[i].name) {
+            self.character_changed = true;
+            return;
+        }
+        let _ = i;
+        self.touch();
+    }
+
+    /// A CVar ClassicAPI keeps with the character at that character's saved value, or at its
+    /// default: applied, and nothing saved ([`crate::pfui::character_cvars`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn take_character_value(&mut self, name: &str, default: &str, saved: Option<&str>) {
+        self.learn_addon_row(name, default);
+        let value = saved.unwrap_or(default);
+        let Some(i) = self.slot(name).filter(|&i| self.rows[i].value != value) else {
+            return;
+        };
+        let row = &mut self.rows[i];
+        let old = std::mem::replace(&mut row.value, value.to_string());
+        self.events.push(CvarChanged {
+            name: row.name.clone(),
+            old,
+            new: value.to_string(),
+        });
+        self.outbox.push((row.name.clone(), value.to_string()));
+    }
+
     /// Remove a `config.toml` entry no row claims, a setting retired from the table, and return
     /// its value; the next save writes the file without it.
     pub(crate) fn retire_file_entry(&mut self, name: &str) -> Option<String> {
@@ -410,7 +446,7 @@ impl Cvars {
         if !from_vm {
             self.outbox.push((name, value.to_string()));
         }
-        self.touch();
+        self.touch_row(i);
         SetOutcome::Changed
     }
 
@@ -578,6 +614,12 @@ impl Cvars {
     /// reference's `Register` on a record `Config.wtf` created calls the callback); an unknown key
     /// is kept for the save and warned; a session-owned one is skipped. Nothing dirties.
     fn load_file(&mut self, file: BTreeMap<String, String>) {
+        #[cfg(feature = "pfui")]
+        let file = {
+            let mut file = file;
+            file.retain(|name, _| !benilla_pfui::character_cvars::is_character_cvar(name));
+            file
+        };
         for (name, value) in &file {
             let key = name.to_ascii_lowercase();
             let Some(&i) = self.index.get(&key) else {
@@ -744,6 +786,10 @@ impl Cvars {
         for row in &self.rows {
             let key = row.name.to_ascii_lowercase();
             if self.session_owned.contains(&key) {
+                continue;
+            }
+            #[cfg(feature = "pfui")]
+            if benilla_pfui::character_cvars::is_character_cvar(&key) {
                 continue;
             }
             // Match any existing entry case-insensitively so a hand-edited spelling doesn't fork.
@@ -1232,6 +1278,12 @@ fn save_config_when_quiet(mut cvars: ResMut<Cvars>) {
 }
 
 impl Cvars {
+    /// Whether `config.toml` owes a write.
+    #[cfg(all(test, feature = "pfui"))]
+    pub(crate) fn dirty(&self) -> bool {
+        self.dirty
+    }
+
     /// See [`Self::off_disk`].
     #[cfg(test)]
     pub(crate) fn keep_off_disk(&mut self) {

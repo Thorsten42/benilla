@@ -45,12 +45,14 @@ pub(crate) fn write_range(lua: &Lua, frame: FrameHandle, min: f32, max: f32) -> 
     run_fire(lua, frame, BarFire::Range(min, max));
     // The value held before, or set by the script.
     let value = with_state(lua, frame, |state| match state {
-        KindState::StatusBar(bar) => bar.reapply(had_value),
-        KindState::Slider(slider) => slider.reapply(),
+        KindState::StatusBar(bar) => bar.reapply(had_value).map(|value| (value, false)),
+        KindState::Slider(slider) => slider.reapply().map(|value| (value, true)),
         _ => None,
     });
-    if let Some(value) = value {
-        run_fire(lua, frame, BarFire::Value(value));
+    match value {
+        Some((value, true)) => crate::script::slider::run_changed(lua, frame, value, false),
+        Some((value, false)) => run_fire(lua, frame, BarFire::Value(value)),
+        None => {}
     }
     true
 }

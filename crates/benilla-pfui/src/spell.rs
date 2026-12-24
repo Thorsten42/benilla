@@ -428,11 +428,13 @@ impl Catalog {
                 name,
                 lua.create_function(move |lua, id: Value| {
                     let spell = resolved(lua, &id)?.and_then(|id| records.get(&id));
+                    // An empty string of the record is none.
                     Ok(spell
-                        .and_then(|s| match name {
-                            "GetSpellName" => Some(s.name.as_str()).filter(|s| !s.is_empty()),
-                            _ => Some(s.rank.as_str()),
+                        .map(|s| match name {
+                            "GetSpellName" => s.name.as_str(),
+                            _ => s.rank.as_str(),
                         })
+                        .filter(|text| !text.is_empty())
                         .map(str::to_owned))
                 })?,
             )?;
@@ -682,7 +684,7 @@ function C_Spell.CastingInfo() return C_Spell.UnitCastingInfo("player") end
 
 -- A single school's name; a mask of more than one school has none here.
 function C_Spell.GetSchoolString(mask)
-  mask = tonumber(mask) or 0
+  mask = math.floor(tonumber(mask) or 0)
   local masks = {1, 2, 4, 8, 16, 32, 64}
   for school = 0, 6 do
     if mask == masks[school + 1] then return getglobal("SPELL_SCHOOL" .. school .. "_CAP") or "Unknown" end

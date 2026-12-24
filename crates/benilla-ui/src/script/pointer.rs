@@ -332,7 +332,7 @@ impl UiScript {
                 &self.lua,
                 id,
                 "OnValueChanged",
-                vec![Value::Number(f64::from(value))],
+                super::slider::changed_args(&self.lua, value, true),
             ) {
                 self.push_error(e);
             }
@@ -924,11 +924,13 @@ impl UiScript {
         };
         // A track press's value jump fires `OnValueChanged` first, outside the borrow.
         if let Some((id, value)) = slider_jump {
+            // A ClassicAPI client's paging press starts no drag, and is no input of the player's.
+            let dragged = self.model_ref().slider_drag.is_some();
             if let Err(e) = event::fire_widget_handler(
                 &self.lua,
                 id,
                 "OnValueChanged",
-                vec![Value::Number(f64::from(value))],
+                super::slider::changed_args(&self.lua, value, dragged),
             ) {
                 self.push_error(e);
             }

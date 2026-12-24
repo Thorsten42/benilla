@@ -6,12 +6,15 @@
 //!   range and is kept as its low byte, read back signed, so 200 reads -56 and pages nothing. The
 //!   XML `stepsPerPage` sets it.
 //! - `IsDraggingThumb()`: whether a press on the slider holds its drag now.
+//! - `SetValue(value [, treatAsMouseEvent])`: a true second argument makes the value the player's
+//!   own ([`crate::widget::SliderState::store_dragged`]), which `OnValueChanged(self, value,
+//!   userInput)` tells.
 //! - A disabled slider (`Disable()`) takes a press as a plain frame does: no drag, no value
 //!   ([`set_disabled`]).
 //!
 //! Follows ClassicAPI's `slider/Value.cpp`, `slider/Enable.cpp`.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Function, Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
 use crate::script::Model;
@@ -23,6 +26,16 @@ pub fn set_disabled(lua: &Lua, slider: &Table, disabled: bool) -> mlua::Result<(
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let methods: Table = lua.named_registry_value("__benilla_slider_methods")?;
+    let set_value: Function = methods.get("SetValue")?;
+    methods.set(
+        "SetValue",
+        lua.create_function(move |lua, (this, value, mouse): (Table, Value, Value)| {
+            if matches!(mouse, Value::Nil | Value::Boolean(false)) {
+                return set_value.call::<()>((this, value));
+            }
+            crate::script::slider::set_dragged(lua, &this, value)
+        })?,
+    )?;
     methods.set(
         "SetStepsPerPage",
         lua.create_function(|lua, (this, n): (Table, Value)| {

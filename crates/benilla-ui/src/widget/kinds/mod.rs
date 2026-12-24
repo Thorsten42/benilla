@@ -722,7 +722,7 @@ impl ModelState {
             // A resident file's model has made its Stand before the pane owns it (`0x76cd01`,
             // `0x76cd0d`), so the load alone is raised.
             #[cfg(feature = "pfui")]
-            self.raise(ModelScript::Loaded);
+            self.owe(ModelScript::Loaded);
         }
     }
 
@@ -758,7 +758,7 @@ impl ModelState {
         // A file still streaming defers the play.
         #[cfg(feature = "pfui")]
         if facts.is_some() && self.armed.is_some() {
-            self.raise(ModelScript::Started);
+            self.owe(ModelScript::Started);
         }
     }
 
@@ -1700,8 +1700,12 @@ pub struct SliderState {
     pub vertical: bool,
     /// The thumb texture (`<ThumbTexture>`), placed at [`Self::fraction`] along the track.
     pub thumb: Option<RegionHandle>,
+    /// A ClassicAPI client's slider, whose values settle by [`Self::settle`].
+    #[cfg(feature = "pfui")]
+    pub layer: bool,
     /// Whether a drag rounds onto the step, as 1.12 rounds every drag; only a ClassicAPI client's
     /// `SetObeyStepOnDrag(false)` clears it (`slider/Value.cpp`).
+    #[cfg(feature = "pfui")]
     pub obey_step_on_drag: bool,
     /// A ClassicAPI client's `SetStepsPerPage` (`slider/Value.cpp`), kept as its low byte: a press
     /// off the thumb moves the value that many steps toward the cursor instead of dragging; below
@@ -1725,6 +1729,9 @@ impl Default for SliderState {
             step: 0.0,
             vertical: true,
             thumb: None,
+            #[cfg(feature = "pfui")]
+            layer: false,
+            #[cfg(feature = "pfui")]
             obey_step_on_drag: true,
             #[cfg(feature = "pfui")]
             steps_per_page: 0,
@@ -1828,31 +1835,62 @@ impl SliderState {
     /// never without a range, always the first time, else only on a change, which is what ends the
     /// scrollbar's `SetVerticalScroll` loop. The span is derived as `0x7898f0` computes it.
     pub fn store_value(&mut self, v: f32) -> Option<f32> {
-        self.store_with_step(v, self.step)
-    }
-
-    /// A drag's [`Self::store_value`]: onto the step unless [`Self::obey_step_on_drag`] is off,
-    /// then clamped alone, as ClassicAPI's user input rounds only with the flag.
-    pub fn store_dragged(&mut self, v: f32) -> Option<f32> {
-        let step = if self.obey_step_on_drag {
-            self.step
-        } else {
-            0.0
-        };
-        self.store_with_step(v, step)
-    }
-
-    fn store_with_step(&mut self, v: f32, step: f32) -> Option<f32> {
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            return self.settle(v, false);
+        }
         if !self.range_valid {
             return None;
         }
-        let settled = slider_set_value(v, self.min, self.span(), step);
+        let settled = slider_set_value(v, self.min, self.span(), self.step);
         let first = !self.has_value;
         self.has_value = true;
         (first || settled != self.value).then(|| {
             self.value = settled;
             settled
         })
+    }
+
+    /// [`Self::store_value`] for a value the player's drag gives.
+    pub fn store_dragged(&mut self, v: f32) -> Option<f32> {
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            return self.settle(v, true);
+        }
+        self.store_value(v)
+    }
+
+    /// ClassicAPI's `SetValue` over 1.12's fields (`slider/Value.cpp`, 3.80.2's `0x140591a60`): a
+    /// value below the maximum rounds onto the step first and is clamped after, so the maximum is
+    /// always reachable. The player's own input rounds only with [`Self::obey_step_on_drag`], and
+    /// always stores and fires; any other value within 2^-22 of the held one changes nothing. No
+    /// number is the minimum.
+    #[cfg(feature = "pfui")]
+    pub fn settle(&mut self, v: f32, user_input: bool) -> Option<f32> {
+        const EPSILON: f32 = 1.0 / 4_194_304.0;
+        if !self.range_valid {
+            return None;
+        }
+        let (min, step) = (self.min, self.step);
+        let max = min + self.span();
+        let mut value = v;
+        if (!user_input || self.obey_step_on_drag) && step != 0.0 && value < max {
+            let from_min = value - min;
+            let half = if from_min <= 0.0 { -0.5 } else { 0.5 };
+            value = ((from_min + step * half) * (1.0 / step)).trunc() * step + min;
+        }
+        if value.is_nan() || value < min {
+            value = min;
+        }
+        if value > max {
+            value = max;
+        }
+        if self.has_value && !user_input && (value - self.value).abs() < EPSILON {
+            return None;
+        }
+        self.has_value = true;
+        self.value = value;
+        Some(value)
     }
 
     /// `SetValueStep` (`0x789a60`): stores the step, then with a range answers the one the caller

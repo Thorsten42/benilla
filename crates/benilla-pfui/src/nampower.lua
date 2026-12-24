@@ -4,12 +4,12 @@ local bridge = ...
 local error = error
 local register = bridge.registerCVar
 local originalStopCasting = SpellStopCasting
-local originalSetRaidTarget = SetRaidTarget
 local type, tonumber, tostring, floor = type, tonumber, tostring, math.floor
 
 -- Nampower 4.6.1's settings, registered as engine CVars with its defaults (`main.cpp`), so they
 -- are saved with the others and `GetCVar`/`SetCVar` answer them as any CVar. A value is kept as
--- written; Nampower reads its integer (`atoi`).
+-- written; Nampower reads its integer (`atoi`). `NP_EnableLocalSetRaidTarget` decides nothing here,
+-- as beside ClassicAPI: its `SetRaidTarget` keeps every mark set out of a group local by itself.
 for _, row in ipairs({
   { "NP_QueueCastTimeSpells", "1" }, { "NP_QueueInstantSpells", "1" },
   { "NP_QueueChannelingSpells", "1" }, { "NP_QueueTargetingSpells", "1" },
@@ -86,14 +86,6 @@ function SpellStopTargeting()
 end
 -- The red line of a mount spell held back (`NP_PreventMountingWhenBuffCapped`, `spellcast.cpp`).
 NP_MOUNT_BUFF_CAP = "Preventing mounting due to buff cap (breaks dismount)"
--- Outside a group the server takes no mark, so the client keeps its own.
-function SetRaidTarget(unit, index)
-  if (int(GetCVar("NP_EnableLocalSetRaidTarget")) or 0) ~= 0
-    and GetNumRaidMembers() == 0 and GetNumPartyMembers() == 0 then
-    return SetLocalRaidTargetIndex(unit, index)
-  end
-  return originalSetRaidTarget(unit, index)
-end
 BenillaNampowerCompatibility = {
   implementation = "Benilla", apiVersion = "4.6.1", emulated = true,
   spellEvents = true, auraEvents = true, healEvents = true, spellQueue = true,

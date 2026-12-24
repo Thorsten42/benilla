@@ -146,7 +146,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             with_slider(lua, &this, |_| ())?;
             let v = binding_abi::method_number(lua, &this, v, "SetValue(value)")? as f32;
             let changed = with_slider(lua, &this, |s| s.store_value(v))?;
-            fire_value_changed(lua, &this, changed)
+            fire_value_changed(lua, &this, changed, false)
         })?,
     )?;
     m.set(
@@ -247,29 +247,58 @@ fn set_range(lua: &Lua, this: &Table, min: f32, max: f32) -> mlua::Result<()> {
         return Ok(());
     }
     let changed = with_slider(lua, this, |s| s.set_min_max(min, max))?;
-    fire_value_changed(lua, this, changed)
+    fire_value_changed(lua, this, changed, false)
+}
+
+/// A ClassicAPI client's `SetValue(value, treatAsMouseEvent)` (`slider/Value.cpp`): the value as
+/// the player's own drag gives it.
+#[cfg(feature = "pfui")]
+pub(super) fn set_dragged(lua: &Lua, this: &Table, v: Value) -> mlua::Result<()> {
+    with_slider(lua, this, |_| ())?;
+    let v = binding_abi::method_number(lua, this, v, "SetValue(value)")? as f32;
+    let changed = with_slider(lua, this, |s| s.store_dragged(v))?;
+    fire_value_changed(lua, this, changed, true)
+}
+
+/// `OnValueChanged`'s arguments: the value and, in a ClassicAPI client, whether the player moved it
+/// (`slider/Value.cpp`'s trailing `userInput`).
+pub(super) fn changed_args(lua: &Lua, value: f32, user_input: bool) -> Vec<Value> {
+    #[cfg(feature = "pfui")]
+    if lua
+        .app_data_ref::<Model>()
+        .is_some_and(|model| model.classicapi)
+    {
+        return vec![Value::Number(f64::from(value)), Value::Boolean(user_input)];
+    }
+    let _ = (lua, user_input);
+    vec![Value::Number(f64::from(value))]
 }
 
 /// Fire `OnValueChanged` (slot `+0x330`) when `changed` carries a new value, outside any model
 /// borrow; errors are recorded in [`Model::errors`].
-fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Result<()> {
+fn fire_value_changed(
+    lua: &Lua,
+    this: &Table,
+    changed: Option<f32>,
+    user_input: bool,
+) -> mlua::Result<()> {
     let Some(value) = changed else { return Ok(()) };
-    let id = {
-        let h = frame_handle_of(lua, this)?;
-        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-        model.frame_id(h)
-    };
-    if let Err(e) = event::fire_widget_handler(
-        lua,
-        id,
-        "OnValueChanged",
-        vec![Value::Number(f64::from(value))],
-    ) {
+    run_changed(lua, frame_handle_of(lua, this)?, value, user_input);
+    Ok(())
+}
+
+/// Run `OnValueChanged` on the slider `h` with its new value.
+pub(super) fn run_changed(lua: &Lua, h: FrameHandle, value: f32, user_input: bool) {
+    let id = lua
+        .app_data_mut::<Model>()
+        .expect("model app_data")
+        .frame_id(h);
+    let args = changed_args(lua, value, user_input);
+    if let Err(e) = event::fire_widget_handler(lua, id, "OnValueChanged", args) {
         lua.app_data_mut::<Model>()
             .expect("model app_data")
             .record_lua_error(&e);
     }
-    Ok(())
 }
 
 // ── Thumb geometry and drag ──────────────────────────────────────────────────────────────────

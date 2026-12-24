@@ -157,6 +157,8 @@ fn a_setters_build_runs_the_script_of_what_it_drew() {
         ("Other:SetSpellByID(133)", "Other Spell".into()),
         ("GameTooltip:SetUnit('target')", "GameTooltip Unit".into()),
     ] {
+        // `SetHyperlink` closes the tooltip that already shows the link's item.
+        script.run("own(GameTooltip) own(Other)").unwrap();
         script.run(call).unwrap();
         assert_eq!(log(&script), ran, "{call}");
     }
@@ -264,13 +266,15 @@ fn an_item_object_names_its_equipment_sets_before_its_script() {
       Other:SetInventoryItem("player", 1)
       local seen = plain(log())
       assert(seen == "Equipment Sets: Hat Set", seen)
+      own(Other)
       Other:SetHyperlink("item:123:0:0:0")
       seen = plain(log())
-      assert(not string.find(seen, "Hat Set"), seen)
+      assert(seen ~= "" and not string.find(seen, "Hat Set"), seen)
       SetCVar("dontShowEquipmentSetsOnItems", "1")
+      own(Other)
       Other:SetInventoryItem("player", 1)
       seen = plain(log())
-      assert(not string.find(seen, "Hat Set"), seen)
+      assert(seen ~= "" and not string.find(seen, "Hat Set"), seen)
     "#,
         )
         .unwrap();

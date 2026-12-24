@@ -518,6 +518,88 @@ fn a_message_frame_inserts_removes_and_reports_refreshes() {
     script.run("assert(D7Refreshed >= 1, D7Refreshed)").unwrap();
 }
 
+/// A slider's value as the later clients set it (`slider/Value.cpp`): it rounds onto the step before
+/// it is clamped, so the maximum is reachable, and a value a rounding hair from the held one runs
+/// nothing. `OnValueChanged(self, value, userInput)` tells the player's own moves, a drag or a
+/// `SetValue(value, true)`, which always run it; a press that pages is not one.
+#[test]
+fn a_sliders_handler_learns_whether_the_player_moved_it() {
+    let made = |mut script: UiScript| {
+        script.set_screen_size(1024.0, 768.0);
+        script
+            .run(
+                r#"
+            S = CreateFrame("Slider", "Moved")
+            S:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+            S:SetWidth(16) S:SetHeight(100)
+            S:SetThumbTexture("Interface\\Buttons\\UI-ScrollBar-Knob")
+            local thumb = S:GetThumbTexture()
+            thumb:SetWidth(16) thumb:SetHeight(16)
+            Log = {}
+            S:SetScript("OnValueChanged", function(self, value, userInput)
+              table.insert(Log, string.format("%.4g %s", arg1, tostring(userInput)))
+            end)
+            function log()
+              local s = table.concat(Log, ", ")
+              Log = {}
+              return s
+            end
+        "#,
+            )
+            .unwrap();
+        script.resolve();
+        script
+    };
+    let mut script = made(extended());
+    for (step, expected) in [
+        ("SetMinMaxValues(0, 7)", ""),
+        ("SetValueStep(2)", ""),
+        ("SetValue(7)", "7 false"),
+        ("SetValue(7)", ""),
+        ("SetValue(7, true)", "7 true"),
+        ("SetValue(6.9, false)", "6 false"),
+        ("SetValueStep(0)", ""),
+        ("SetMinMaxValues(0, 1)", "1 false"),
+        ("SetValue(0.25)", "0.25 false"),
+        ("SetValue(0.2500001)", ""),
+        ("SetMinMaxValues(0, 100)", ""),
+        ("SetValue(0)", "0 false"),
+    ] {
+        script.run(&format!("S:{step}")).unwrap();
+        let log = script.eval::<String>("return log()").unwrap();
+        assert_eq!(log, expected, "{step}");
+    }
+    // The thumb's centre is (108, 192); halfway down the track is value 50.
+    script.mouse_button(108.0, 192.0, "LeftButton", true);
+    script.mouse_move(108.0, 150.0);
+    script.mouse_button(108.0, 150.0, "LeftButton", false);
+    assert_eq!(script.eval::<String>("return log()").unwrap(), "50 true");
+    script
+        .run("S:SetValue(0) S:SetValueStep(10) S:SetStepsPerPage(2) log()")
+        .unwrap();
+    script.resolve();
+    script.mouse_button(108.0, 120.0, "LeftButton", true);
+    assert!(!script.eval::<bool>("return S:IsDraggingThumb()").unwrap());
+    script.mouse_button(108.0, 120.0, "LeftButton", false);
+    assert_eq!(script.eval::<String>("return log()").unwrap(), "20 false");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+
+    // 1.12 clamps first and rounds after, past an uneven maximum, and tests for the same value.
+    let script = made(UiScript::new().unwrap());
+    script
+        .run(
+            r#"
+        S:SetMinMaxValues(0, 7) S:SetValueStep(2) S:SetValue(7)
+        assert(S:GetValue() == 8, S:GetValue())
+        S:SetValueStep(0) S:SetMinMaxValues(0, 1)
+        log()
+        S:SetValue(0.25) S:SetValue(0.2500001)
+        assert(log() == "0.25 nil, 0.25 nil")
+    "#,
+        )
+        .unwrap();
+}
+
 #[test]
 fn a_slider_keeps_its_page_steps_from_lua_and_xml() {
     let script = extended();

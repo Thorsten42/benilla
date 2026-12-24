@@ -4,7 +4,9 @@
 //! whose localized name is not empty. The creature cache's calls are the host's
 //! ([`benilla_ui::script::pfui_host::data_loads::install_creatures`]).
 //!
-//! Follows ClassicAPI's `creature/Info.cpp`, `guid/CreatureInfo.cpp`.
+//! `UnitClassBase` names a unit's class by the same class rows.
+//!
+//! Follows ClassicAPI's `creature/Info.cpp`, `guid/CreatureInfo.cpp`, `unit/ClassBase.cpp`.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -264,6 +266,34 @@ impl Catalog {
 pub(crate) fn class_token(lua: &Lua, id: u32) -> Option<String> {
     let catalog = lua.app_data_ref::<Catalog>()?;
     catalog.class_ids.get(&id).map(|(_, file)| file.clone())
+}
+
+/// `UnitClassBase(unit)`: the unit's class as its file string and its ID, the unit and the class
+/// found as `UnitClass` finds them; nil for both with none.
+pub(crate) fn install_class_base(lua: &Lua) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let unit_class: mlua::Function = globals.get("UnitClass")?;
+    globals.set(
+        "UnitClassBase",
+        lua.create_function(move |lua, unit: mlua::Value| {
+            if lua.coerce_string(unit.clone())?.is_none() {
+                return Err(mlua::Error::runtime("Usage: UnitClassBase(\"unit\")"));
+            }
+            let (_, token) = unit_class.call::<(mlua::Value, Option<String>)>(unit)?;
+            let id = token.as_deref().and_then(|token| class_id(lua, token));
+            Ok((token, id))
+        })?,
+    )
+}
+
+/// The ID of the class whose file string is `token`.
+fn class_id(lua: &Lua, token: &str) -> Option<u32> {
+    let catalog = lua.app_data_ref::<Catalog>()?;
+    let row = catalog
+        .class_ids
+        .iter()
+        .find(|(_, (_, file))| file == token);
+    row.map(|(id, _)| *id)
 }
 
 /// `Creature::Info::FactionGroupForRace`'s English group ("Alliance"), `None` for none.

@@ -2,7 +2,8 @@
 -- Settings window and the addons that read them find every one. They are the engine's, as
 -- ClassicAPI's are, so they leave the scripts' RegisterCVar budget of 30 to the addons; a CVar the
 -- client already has keeps its own. `SURFACE.tsv` says which ones the layer acts on; the others
--- are stored for the FINAL.md session that builds their feature.
+-- are stored for the FINAL.md session that builds their feature. Those kept with the character are
+-- `character_cvars.rs`'s.
 -- Follows ClassicAPI's CVar registrations (`CVar::Factory::Register` and the modules' helpers).
 local register = ...
 local cvars = {
@@ -28,31 +29,25 @@ local cvars = {
   nameplateShowFriendlyPlayerGuardians = "1", nameplateShowFriendlyPlayerMinions = "1",
   nameplateShowFriendlyPlayerPets = "1", nameplateShowFriendlyPlayerTotems = "0",
   nameplateShowFriendlyPlayers = "1", nameplateUseClassColorForFriendlyPlayerUnitNames = "0",
-  nameplateNotSelectedAlpha = "0.5", nameplateSelectedAlpha = "1",
-  -- target/SoftCast.cpp, Reason.cpp, AutoTarget.cpp, Tab.cpp, Priority.cpp
-  TargetAutoEnemy = "1", TargetAutoFriend = "0", TargetAutoLock = "1", TargetEnemyAttacker = "1",
+  nameplateNotSelectedAlpha = "0.5",
+  -- target/Tab.cpp, Priority.cpp
   TargetNearestUseNew = "0", TargetPriorityAllowAnyOnScreen = "0",
   TargetPriorityAutoTargetIgnoreWindow = "500", TargetPriorityCombatLock = "1",
   TargetPriorityCombatLockContextualRelaxation = "1", TargetPriorityContinueFromManualTarget = "1",
   TargetPriorityPvp = "1", TargetPriorityPvpLock = "0",
-  -- combatlog/File.cpp, Movement.cpp, History.cpp; damagemeter/Live.cpp
+  -- combatlog/File.cpp, Movement.cpp, History.cpp
   advancedCombatLogging = "0", advancedCombatLoggingMovement = "0", combatLogRetentionTime = "300",
-  damageMeterEnabled = "0", damageMeterResetOnNewInstance = "0",
   -- xml/ScriptInherit.cpp
   frameScriptFunctionInheritanceWarningMode = "0",
   -- container/SortBags.cpp
-  sortBagsRightToLeft = "0", backpackAutosortDisabled = "0", bankAutosortDisabled = "0",
-  -- container/SlotFlags.cpp
-  bagSlotFlags1 = "0", bagSlotFlags2 = "0", bagSlotFlags3 = "0", bagSlotFlags4 = "0",
-  bankBagSlotFlags1 = "0", bankBagSlotFlags2 = "0", bankBagSlotFlags3 = "0",
-  bankBagSlotFlags4 = "0", bankBagSlotFlags5 = "0", bankBagSlotFlags6 = "0",
+  sortBagsRightToLeft = "0",
   -- autocomplete/Names.cpp, localization/Numbers.cpp, equipmentset/Tooltip.cpp, cursor/Extended.cpp
   autoCompleteResortNamesOnRecency = "1", autoCompleteUseContext = "1",
   autoCompleteWhenEditingFromCenter = "1", breakUpLargeNumbers = "1",
   dontShowEquipmentSetsOnItems = "0", expandedCursors = "0",
-  -- spell/AutoPrepare.cpp, Placement.cpp; combat/TargetChange.cpp; frame/Cooldown.cpp
+  -- spell/AutoPrepare.cpp, Placement.cpp; frame/Cooldown.cpp
   autoDismount = "0", autoStand = "0", autoUnshift = "0", spellClampingEnable = "1",
-  spellClampingMinRange = "0.0f", stopAutoAttackOnTargetChange = "0", countdownForCooldowns = "0",
+  spellClampingMinRange = "0.0f", countdownForCooldowns = "0",
   -- voicechat/Tts.cpp (registered through named constants)
   ttsVoice = "0", ttsSpeed = "0", ttsVolume = "100",
   -- gx/MaxFps.cpp, MaxFpsLoading.cpp; profile/Cpu.cpp

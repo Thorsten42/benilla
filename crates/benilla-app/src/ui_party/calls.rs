@@ -28,6 +28,19 @@ pub(crate) struct GroupEdits {
     pub(super) sandbox: Vec<SandboxEcho>,
 }
 
+#[cfg(feature = "pfui")]
+impl GroupEdits {
+    /// The unit `guid` marked with `icon` on this client's board alone, a guid of 0 clearing the
+    /// icon's slot.
+    ///
+    /// Deviation: ClassicAPI and Nampower write the board inside the call; here the mark lands, and
+    /// `RAID_TARGET_UPDATE` with it, at the next party drain, because a call's host only reads the
+    /// group.
+    fn mark_here(&mut self, icon: u8, guid: u64) {
+        self.sandbox.push(SandboxEcho::RaidTarget { icon, guid });
+    }
+}
+
 /// One sandboxed call for the drain to echo.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SandboxEcho {
@@ -172,6 +185,15 @@ impl PartyCalls<'_, '_> {
                             .sandbox
                             .push(SandboxEcho::RaidTarget { icon, guid });
                     }
+                    // ClassicAPI's `SetRaidTarget` out of a group (`unit/RaidTargetSet.cpp`): the
+                    // mark is this client's own, with nothing sent.
+                    #[cfg(feature = "pfui")]
+                    RaidTargetMark::Send { icon, guid }
+                        if !self.group.in_group
+                            && benilla_ui::script::pfui_host::layer_installed(script.lua()) =>
+                    {
+                        self.edits.mark_here(icon, guid);
+                    }
                     RaidTargetMark::Send { icon, guid } => {
                         send(ClientCommand::SetRaidTarget { icon, guid });
                     }
@@ -188,9 +210,7 @@ impl PartyCalls<'_, '_> {
                         .map(|held| (held, 0)),
                 };
                 if let Some((icon, guid)) = icon {
-                    self.edits
-                        .sandbox
-                        .push(SandboxEcho::RaidTarget { icon, guid });
+                    self.edits.mark_here(icon, guid);
                 }
             }
             // The stored method and looter with the new threshold (`0x4e95aa`-`0x4e95b8`).

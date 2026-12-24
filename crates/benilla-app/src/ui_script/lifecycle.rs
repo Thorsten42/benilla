@@ -572,6 +572,8 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
     {
         script.note_addon_info_records(super::addons::addon_replies(&reply));
     }
+    #[cfg(feature = "pfui")]
+    crate::pfui::character_cvars::register_reader(world);
     // The CVar table goes in before the UI loads: stock `UIOptionsFrame.xml`'s camera dropdowns
     // read `cameraSmoothStyle` and `cameraSmoothTrackingStyle` in their `OnLoad`, where a nil is a
     // concat error (`UIOptionsFrame.lua:379-384`, `:501-506`), and this VM was born inside this
@@ -1149,6 +1151,8 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
     // lands in an engine-side store that survives) and before the VM is replaced.
     crate::cvars::fold_dying_vm_cvars(world);
+    #[cfg(feature = "pfui")]
+    crate::pfui::character_cvars::save(world);
     // The chat cache folds here, not in its own `OnExit(InWorld)` system, which a `/reload` skips.
     crate::ui_chat::settings::fold_dying_vm_chat_cache(world);
     // The item locks too: the reference keeps them on the item objects, which a `/reload` keeps.
@@ -1283,6 +1287,8 @@ pub(crate) fn shutdown_on_exit(
             shutdown_ui_state(script, identity.as_ref(), layout_held, true);
         }
     });
+    #[cfg(feature = "pfui")]
+    crate::pfui::character_cvars::save(world);
     if silenced {
         unsilence_ui_shutdown(world);
     }
