@@ -1041,6 +1041,8 @@ impl Plate {
         // Anonymous, as the reference's name is zeroed (`0x76c50b`): plate addons reject a named
         // `WorldFrame` child.
         let frame = model.arena.create(FrameKind::Button, None, Some(world));
+        #[cfg(feature = "pfui")]
+        model.arena.mark_nameplate(frame);
         let strata = model
             .arena
             .frame(world)

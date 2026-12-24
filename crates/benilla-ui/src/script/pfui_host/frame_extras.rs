@@ -9,6 +9,8 @@
 //!   SimpleHTML: with links off the frame's `OnHyperlinkEnter` and `OnHyperlinkClick` do not run
 //!   ([`hyperlinks_off`]); `OnHyperlinkLeave` always runs, so a tooltip an enter showed is never
 //!   stranded. The argument is the engine's loose boolean, none meaning on.
+//! - `frame:GetEffectiveAlpha()`: the alpha the frame draws at, its own times its parent's
+//!   (`widget::own_alpha`).
 //! - `region:IsDragging()`: whether the region is the frame being moved or sized now; a texture or
 //!   font string never is.
 //! - `SetModernScriptArgs(enabled)` / `GetModernScriptArgs()`: whether handlers also get their
@@ -17,7 +19,7 @@
 //! - `LE_SCRIPT_BINDING_TYPE_*`: the three script bindings' numbers.
 //!
 //! Follows ClassicAPI's `frame/UseParentLevel.cpp`, `frame/HyperlinksEnabled.cpp`,
-//! `frame/Modern.cpp`, `frame/ScriptArgs.cpp`, `frame/ScriptBindings.cpp`.
+//! `frame/Modern.cpp`, `frame/Alpha.cpp`, `frame/ScriptArgs.cpp`, `frame/ScriptBindings.cpp`.
 
 use std::collections::HashSet;
 
@@ -99,6 +101,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model");
             Ok(model.arena.frame(h).is_some_and(|f| f.use_parent_level))
+        })?,
+    )?;
+    frames.set(
+        "GetEffectiveAlpha",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            let drawn = model.arena.frame(h).map_or(255, |f| f.alpha);
+            Ok(crate::color::alpha_f64(drawn))
         })?,
     )?;
     for registry in [

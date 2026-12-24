@@ -319,7 +319,19 @@ impl WidgetArena {
     /// frame (`+0xc8`), with no draw-time product, so a child's own later `SetAlpha` holds until an
     /// ancestor's next. A frame whose byte is already `alpha` ends the walk there, its subtree
     /// untouched (`0x76a69a`), at every level.
+    ///
+    /// In a ClassicAPI client the byte is the frame's own alpha and draws times its parent's.
     pub fn set_alpha(&mut self, h: FrameHandle, alpha: u8) {
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            self.set_own_alpha(h, alpha);
+            return;
+        }
+        self.copy_alpha(h, alpha);
+    }
+
+    /// The walk itself.
+    pub(super) fn copy_alpha(&mut self, h: FrameHandle, alpha: u8) {
         let Some(f) = self.frame_mut(h) else { return };
         if f.alpha == alpha {
             return;
@@ -327,7 +339,7 @@ impl WidgetArena {
         f.alpha = alpha;
         let children = self.frame(h).expect("just wrote it").children.clone();
         for c in children {
-            self.set_alpha(c, alpha);
+            self.copy_alpha(c, alpha);
         }
     }
 
@@ -416,6 +428,10 @@ impl WidgetArena {
         // child mark stays (`0x76ab8c`–`0x76abcb`: `0x76a400(parent & 0x2000, -1)`).
         let member = new_parent.is_some_and(|np| self.frame(np).is_some_and(|f| f.scroll_member));
         self.set_scroll_flags(h, member, None);
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            self.inherit_alpha(h);
+        }
     }
 
     /// `SetScrollChild` (`0x786ce0`) on the ScrollFrame `sf`: the old child's subtree leaves the

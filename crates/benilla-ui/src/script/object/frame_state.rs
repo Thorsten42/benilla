@@ -401,20 +401,22 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let Some(alpha) = lua.coerce_number(alpha)? else {
                 return Err(binding_abi::usage(lua, &this, "SetAlpha(alpha 0 to 1)"));
             };
-            lua.app_data_mut::<Model>()
-                .expect("model")
-                .arena
-                .set_alpha(h, crate::color::frame_alpha_byte(alpha));
+            let alpha = crate::color::frame_alpha_byte(alpha);
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            #[cfg(feature = "pfui")]
+            let alpha = crate::script::nameplate::pfui::alpha_written(&model, h, alpha);
+            model.arena.set_alpha(h, alpha);
             Ok(())
         })?,
     )?;
     m.set(
         "GetAlpha",
         getter(lua, Class::Frame, |model, h| {
-            Ok(model
-                .arena
-                .frame(h)
-                .map_or(1.0, |f| crate::color::alpha_f64(f.alpha)))
+            #[cfg(feature = "pfui")]
+            let alpha = model.arena.own_alpha(h);
+            #[cfg(not(feature = "pfui"))]
+            let alpha = model.arena.frame(h).map(|f| f.alpha);
+            Ok(alpha.map_or(1.0, crate::color::alpha_f64))
         })?,
     )?;
     // `SetBackdrop(table|nil)` (`0x7776e0` → `0x76a5d0`) installs or removes the tiled background

@@ -202,18 +202,25 @@ fn a_verb_answers_whether_its_cast_landed() {
         };
         let answers: String = script.hosted(&mut host, |s| {
             s.eval(
-                r#"return table.concat({
-            tostring(C_Spell.CastAtUnit(133, "target")),
-            tostring(C_Item.UseAtUnit(12345, "target")),
-            tostring(C_Spell.CastAtCursor(2120)),
-            tostring(C_Item.UseAtCursor(12345)),
-            tostring(CastSpellByID(133, "target")),
-            tostring(CastSpellByID(2120, "cursor")),
-        }, " ")"#,
+                r#"local function said(...)
+                    return arg.n == 0 and 'nothing' or tostring(arg[1])
+                end
+                return table.concat({
+                    said(C_Spell.CastAtUnit(133, "target")),
+                    said(C_Item.UseAtUnit(12345, "target")),
+                    said(C_Spell.CastAtCursor(2120)),
+                    said(C_Item.UseAtCursor(12345)),
+                    said(CastSpellByID(133, "target")),
+                    said(CastSpellByID(2120, "cursor")),
+                }, " ")"#,
             )
             .unwrap()
         });
-        let by_id = if landed == Some(false) { "nil" } else { "true" };
+        let by_id = if landed == Some(false) {
+            "nothing"
+        } else {
+            "true"
+        };
         assert_eq!(
             answers,
             format!("{at_unit} {at_unit} {at_cursor} {at_cursor} {by_id} true"),

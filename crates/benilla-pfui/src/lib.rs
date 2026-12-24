@@ -1596,6 +1596,8 @@ mod durations_tests;
 mod aura_tests;
 
 #[cfg(test)]
+mod frame_alpha_tests;
+#[cfg(test)]
 mod globals_tests;
 
 #[cfg(test)]

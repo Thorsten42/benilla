@@ -177,7 +177,8 @@ pub struct Frame {
     pub level: u16,
     /// This frame's alpha byte (`+0xc8`, default 255). It cascades at set time
     /// ([`WidgetArena::set_alpha`]), and at draw a region multiplies only its owner frame's
-    /// (`0x772180`/`0x77fac0`).
+    /// (`0x772180`/`0x77fac0`). In a ClassicAPI client it is what the frame draws at, off
+    /// `own_alpha` and its parent's byte.
     pub alpha: u8,
     /// The frame's own Show/Hide bit (`+0xd0`, default true).
     pub shown: bool,
@@ -298,6 +299,13 @@ pub struct Frame {
     /// while it clips its children or is a scroll child.
     #[cfg(feature = "pfui")]
     pub alpha_fade: Option<[f32; 4]>,
+    /// The alpha byte a ClassicAPI client's `SetAlpha` or XML `alpha` gave the frame itself
+    /// (`frame/Alpha.cpp`); `None` until one did, which reads as 255.
+    #[cfg(feature = "pfui")]
+    pub own_alpha: Option<u8>,
+    /// A default nameplate, under which a ClassicAPI client keeps 1.12's alpha rule.
+    #[cfg(feature = "pfui")]
+    pub nameplate: bool,
 }
 
 impl Frame {
@@ -739,6 +747,10 @@ impl WidgetArena {
             propagates_keys: false,
             #[cfg(feature = "pfui")]
             alpha_fade: None,
+            #[cfg(feature = "pfui")]
+            own_alpha: None,
+            #[cfg(feature = "pfui")]
+            nameplate: false,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,
@@ -808,6 +820,11 @@ impl WidgetArena {
         }
         if matches!(kind, FrameKind::Minimap) {
             self.minimap_kinds.push(handle);
+        }
+        // The ctor's `SetParent` takes the parent's alpha in a ClassicAPI client.
+        #[cfg(feature = "pfui")]
+        if self.layer {
+            self.inherit_alpha(handle);
         }
         self.order_changed();
         handle
@@ -959,6 +976,8 @@ impl WidgetArena {
     }
 }
 
+#[cfg(feature = "pfui")]
+mod own_alpha;
 mod propagation;
 
 #[cfg(test)]

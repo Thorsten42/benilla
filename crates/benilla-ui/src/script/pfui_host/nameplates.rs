@@ -2,11 +2,11 @@
 //! shows a unit, `NAME_PLATE_UNIT_ADDED` and `_REMOVED` per unit-to-frame binding, and the
 //! `nameplateN` tokens in slots that never shift (a new binding takes the lowest free one). Also
 //! the plates in use by frame and by GUID, the size every plate takes (which the seat, the hit
-//! rect, the health bar and the level text follow), and how far in from each edge a friendly or
-//! an enemy plate stops taking the mouse.
+//! rect, the health bar and the level text follow), how far in from each edge a friendly or an
+//! enemy plate stops taking the mouse, and what an alpha a script writes on a plate stands for.
 //!
 //! Follows ClassicAPI's `nameplate/Info.cpp`, `nameplate/Events.cpp`, `nameplate/Size.cpp`,
-//! `nameplate/HitTest.cpp`.
+//! `nameplate/HitTest.cpp`, `frame/Alpha.cpp`.
 
 use super::{Model, Plate, PlateGeometry, PlateState};
 use crate::{script::ScriptValue, widget::FrameHandle};
@@ -52,6 +52,25 @@ pub struct PlateSideQuery(pub u64);
 
 impl crate::script::live::LiveQuery for PlateSideQuery {
     type Answer = bool;
+}
+
+/// The byte a script's alpha on `frame` stands for: on a default nameplate the fade's own two, 0xFF
+/// and 0x7F, are the alphas of the target's plate and of the others
+/// (`nameplateSelectedAlpha`, `nameplateNotSelectedAlpha`).
+pub(crate) fn alpha_written(model: &Model, frame: FrameHandle, alpha: u8) -> u8 {
+    let key = match alpha {
+        0xff => "nameplateselectedalpha",
+        0x7f => "nameplatenotselectedalpha",
+        _ => return alpha,
+    };
+    if !model.arena.frame(frame).is_some_and(|f| f.nameplate) {
+        return alpha;
+    }
+    let set = model
+        .cvars
+        .get(key)
+        .and_then(|slot| slot.value.trim().parse::<f32>().ok());
+    set.map_or(alpha, |set| (set.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
 /// The bind's fractions of the plate's width and height (`0x7cb6d0`): the bar's offset

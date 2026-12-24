@@ -472,17 +472,6 @@ function frame:GetBoundsRect()
   local scale = self:GetEffectiveScale()
   return box[1] / scale, box[2] / scale, (box[3] - box[1]) / scale, (box[4] - box[2]) / scale
 end
--- `GetEffectiveAlpha()`: the byte the frame draws with, own alpha times the parent's drawn byte,
--- truncated at each level, over 255.
-function frame:GetEffectiveAlpha()
-  local function drawn(at)
-    local own = math.floor(at:GetAlpha() * 255)
-    local parent = at:GetParent()
-    if not parent then return own end
-    return math.floor(own * drawn(parent) / 255)
-  end
-  return drawn(self) / 255
-end
 -- `SetAlphaGradient(index, gradient)` (`frame/AlphaGradient.cpp`): an index in int range and a
 -- table with finite `x` and `y`; indices 0 and 1 store their vector, any other only marks the
 -- frame. `ClearAlphaGradient()` drops it, `HasAlphaGradient()` answers whether one is set. Index
