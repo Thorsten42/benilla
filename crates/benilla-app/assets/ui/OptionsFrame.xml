@@ -469,6 +469,14 @@
             .. "zone; the fog never reaches past Terrain Distance.\n\n"
             .. "With the fog farther out more of the world is drawn, which costs frame rate. "
             .. "Applies when you click Apply."
+        -- tortoise: 1.12 fogs by distance alone, in one flat colour.
+        BENILLA_TOOLTIP_MIST =
+            "Puts mist on the land: thick on the ground and over water, thin above it, brighter "
+            .. "toward the sun. Hills and towers stand out of it. 100% is the usual amount, 0% is "
+            .. "the original game's fog.\n\n"
+            .. "While it is on it takes the place of the distance fog outdoors, so Fog Distance "
+            .. "only counts under water and in dungeons. It looks best with a Horizon Distance. "
+            .. "Applies when you click Apply."
         -- tortoise: 1.12 lays every ground texture straight down.
         BENILLA_TOOLTIP_CLIFF_DETAIL =
             "Lays the ground textures on cliffs and steep mountainsides from the side, so they "
@@ -519,6 +527,7 @@
             },
             Graphics = {
                 "RowUiScale", "RowFarclip", "RowHorizonDistance", "RowFogDistance",
+                "RowMist",
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail",
@@ -2031,10 +2040,25 @@
                                                 this.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowWorldDetail" inherits="BenillaOptionsSliderRowTemplate">
+                                        <!-- tortoise: our own row; 1.12 has no mist. Deferred
+                                             like its neighbours. -->
+                                        <Frame name="$parentRowMist" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowFogDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowFogDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "mistDensity", "Mist",
+                                                    "BENILLA_TOOLTIP_MIST")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                                this.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowWorldDetail" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowMist" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowMist" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "WorldDetail", "Environment Detail",

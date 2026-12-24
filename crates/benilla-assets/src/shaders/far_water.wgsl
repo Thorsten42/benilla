@@ -25,6 +25,9 @@ struct WowLight {
     _sh: array<vec4<f32>, 7>, // 6-12
     water_river: array<vec4<f32>, 2>, // 13-14 shallow, deep
     water_ocean: array<vec4<f32>, 2>, // 15-16 shallow, deep
+    _rows: array<vec4<f32>, 4>, // 17-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> w: WowLight;
 
@@ -120,7 +123,18 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     }
 
     if (w.fog_color.w > 0.5) {
-        rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z));
+        if (w.mist.state.x > 0.5) {
+            rgb = air::seen(
+                w.mist,
+                w.fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+                rgb,
+            );
+        } else {
+            rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z));
+        }
     }
 
     var out: FarFsOut;

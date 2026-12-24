@@ -31,6 +31,9 @@ struct WowLight {
     fog_params: vec4<f32>,    // 5 x = start yd; y = end yd; z = horizon yd; w = farclip wall
     _rows: array<vec4<f32>, 13>, // 6-18
     cliff: vec4<f32>,         // 19 z = the `cliffDetail` switch
+    _point_count: vec4<f32>,  // 20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> w: WowLight;
 
@@ -139,7 +142,18 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     var rgb = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
     if (w.fog_color.w > 0.5) {
-        rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z));
+        if (w.mist.state.x > 0.5) {
+            rgb = air::seen(
+                w.mist,
+                w.fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+                rgb,
+            );
+        } else {
+            rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z));
+        }
     }
 
     var out: FarFsOut;

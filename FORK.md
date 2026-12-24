@@ -67,8 +67,8 @@ git log --oneline --reverse $(git merge-base tortoise_version upstream/main)..to
 
 ## The branch `tortoise_far_view`
 
-An extra branch on top of `tortoise_version` for a view past the far-clip wall. Both options are off
-by default, and the picture is then unchanged.
+An extra branch on top of `tortoise_version` for a view past the far-clip wall and for mist on the
+land. Its three options are off by default, and the picture is then unchanged.
 
 - tortoise: a far-data crate and its picture tool, for a far view from the installed terrain
 - tortoise: a Cliff Detail option lays the ground textures on cliffs from the side
@@ -78,6 +78,7 @@ by default, and the picture is then unchanged.
 - tortoise: a far city keeps its walls' textures and shows one cathedral at a time
 - tortoise: one fog function for every world shader
 - tortoise: a far view shades no pixel the land before it hides
+- tortoise: a Mist option lays mist on the land in place of the outdoor fog
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

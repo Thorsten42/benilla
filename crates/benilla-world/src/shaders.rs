@@ -17,6 +17,7 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ffx_glow.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/wow_effect.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/static_gx.wgsl");
+    bevy::asset::embedded_asset!(app, "shaders/mist.wgsl");
 }
 
 #[cfg(test)]
@@ -53,7 +54,7 @@ mod tests {
             );
         }
         // One per `embedded_asset!` line in `plugin`.
-        assert_eq!(found, 8, "the engine's shader set changed size");
+        assert_eq!(found, 9, "the engine's shader set changed size");
     }
 
     /// Every `.wgsl` file under `dir` of the embedded source.
@@ -179,6 +180,11 @@ mod tests {
             ("benilla_assets/shaders/far_water.wgsl", MESH, FAR),
             ("benilla_assets/shaders/far_object.wgsl", MESH, FAR),
             (
+                "benilla_world/shaders/mist.wgsl",
+                &["VERTEX_POSITIONS"],
+                &[&[]],
+            ),
+            (
                 "benilla_world/shaders/static_gx.wgsl",
                 &[],
                 &[&[], &["GX_CUTOUT"]],
@@ -229,6 +235,16 @@ mod tests {
                     .iter()
                     .any(|e| e.early_depth_test.is_some());
                 assert_eq!(promises, variant.contains(&"DEPTH_PROMISE"), "{path}");
+                // The mist's rows stand where `LightStd430` writes them, and are as many.
+                let mist = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+                    naga::TypeInner::Struct { members, .. } => {
+                        members.iter().find(|m| m.name.as_deref() == Some("mist"))
+                    }
+                    _ => None,
+                });
+                let mist = mist.unwrap_or_else(|| panic!("{path} reads the mist"));
+                let bytes = module.types[mist.ty].inner.size(module.to_ctx());
+                assert_eq!((mist.offset, bytes), crate::lighting::MIST_ROWS, "{path}");
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
                     naga::valid::Capabilities::all(),

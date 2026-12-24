@@ -59,6 +59,9 @@ struct WowLight {
     _grade: vec4<f32>,             // 17
     wmo_fog_color: vec4<f32>,      // 18 rgb = interior fog (block 2); w = enable
     wmo_fog_params: vec4<f32>,     // 19 x = start yd; y = end yd
+    _point_count: vec4<f32>,       // 20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
 
@@ -117,7 +120,8 @@ fn apply_scroll(uv: vec2<f32>) -> vec2<f32> {
 fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32) -> vec3<f32> {
     var fog_color = wow_light.fog_color;
     var fog_span = wow_light.fog_params.xy;
-    if (w.kind.z > 0.5 && room_fog != 0u) {
+    let in_room = w.kind.z > 0.5 && room_fog != 0u;
+    if (in_room) {
         fog_color = wow_light.wmo_fog_color;
         fog_span = wow_light.wmo_fog_params.xy;
     }
@@ -125,6 +129,10 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32) -> vec3<f32> {
         return rgb;
     }
     let eye_z = -(view.view_from_world * vec4<f32>(world_pos, 1.0)).z;
+    if (wow_light.mist.state.x > 0.5 && !in_room) {
+        let eye = view.world_position.xyz;
+        return air::seen(wow_light.mist, fog_color.xyz, eye, world_pos, eye_z, rgb);
+    }
     return mix(fog_color.xyz, rgb, air::ramp(fog_span, eye_z));
 }
 

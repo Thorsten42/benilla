@@ -142,7 +142,7 @@ impl Default for FfxSwitches {
 
 impl FfxSwitches {
     /// Whether the pass the slot holds runs: the death pass while a ghost, else the glow pass.
-    fn runs(self, death_pass: bool) -> bool {
+    pub(crate) fn runs(self, death_pass: bool) -> bool {
         self.master && if death_pass { self.death } else { self.glow }
     }
 }

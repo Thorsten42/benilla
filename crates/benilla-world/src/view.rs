@@ -85,10 +85,16 @@ pub struct ViewDistance {
     /// tortoise: the `horizonDistance` CVar, how far lit and coloured terrain is drawn past
     /// `farclip` (`crate::far_view`), yards; 0, the reference, draws the flat `.wdl` hull there.
     pub horizon: f32,
+    /// tortoise: the `mistDensity` CVar, how thick the mist lies (`crate::mist`), a multiplier in
+    /// [`MIST_RANGE`]; 0, the reference, keeps its fog by distance.
+    pub mist: f32,
 }
 
 /// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
 const HORIZON_RANGE: std::ops::RangeInclusive<f32> = 1000.0..=8000.0;
+
+/// tortoise: the settable range of [`ViewDistance::mist`].
+const MIST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
 
 /// tortoise: the settable range of [`ViewDistance::environment`], from the reference's distances
 /// to four times them.
@@ -306,6 +312,11 @@ impl ViewDistance {
         };
     }
 
+    /// tortoise: set the mist from a `mistDensity` write, clamped to its range.
+    pub fn set_mist(&mut self, v: f32) {
+        self.mist = v.clamp(*MIST_RANGE.start(), *MIST_RANGE.end());
+    }
+
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -348,6 +359,7 @@ impl Default for ViewDistance {
             // `$WOW_CLIFF_DETAIL=1` arms it for the session.
             cliff_detail: std::env::var("WOW_CLIFF_DETAIL").is_ok_and(|v| v == "1"),
             horizon: 0.0,
+            mist: 0.0,
         };
         // `$WOW_HORIZON_DISTANCE` (yd) opens the far view for the session.
         if let Some(v) = std::env::var("WOW_HORIZON_DISTANCE")
@@ -355,6 +367,13 @@ impl Default for ViewDistance {
             .and_then(|v| v.parse::<f32>().ok())
         {
             view.set_horizon(v);
+        }
+        // `$WOW_MIST_DENSITY` lays the mist for the session.
+        if let Some(v) = std::env::var("WOW_MIST_DENSITY")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_mist(v);
         }
         view
     }
@@ -591,6 +610,7 @@ mod tests {
             fog: 1.0,
             cliff_detail: false,
             horizon: 0.0,
+            mist: 0.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
