@@ -276,6 +276,12 @@ pub(crate) fn camera_character_path(realm: &str, character: &str) -> Option<Path
     character_path(CharacterFile::Camera, realm, character)
 }
 
+/// tortoise: `benilla-config/mist.txt`, a player's own values for the mist, read once at the start
+/// and never written ([`benilla_world::mist::MistTable`]).
+pub(crate) fn mist_table_path() -> Option<PathBuf> {
+    home().map(|h| h.join("mist.txt"))
+}
+
 /// `benilla-config/account`, where earlier builds kept the account name the login screen
 /// remembers. It is now the `accountName` CVar in `config.toml`, as the reference's is in
 /// `Config.wtf`: [`crate::cvars`] reads this file once into it and deletes it after the save.
