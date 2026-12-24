@@ -141,6 +141,13 @@ impl RangeUnits<'_, '_> {
     pub(crate) fn caster_attack_target(&self) -> Option<RangeUnit> {
         self.attack_target(self.caster.iter().next()?)
     }
+
+    /// The auto-attack target of the unit `guid` names, `None` before it streams.
+    #[cfg(feature = "pfui")]
+    pub(crate) fn attack_target_of(&self, guid: u64) -> Option<RangeUnit> {
+        let entity = *self.index.as_ref()?.0.get(&guid)?;
+        self.attack_target(entity)
+    }
 }
 
 #[cfg(test)]

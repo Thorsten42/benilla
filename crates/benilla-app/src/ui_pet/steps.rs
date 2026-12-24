@@ -55,6 +55,15 @@ impl PetSteps<'_, '_> {
                     pet_guid,
                     entries: vec![(slot - 1, flipped.packed)],
                 });
+                #[cfg(feature = "nampower")]
+                crate::pfui::nampower_pet::save(
+                    script,
+                    self.pet
+                        .store(pet_guid)
+                        .and_then(|pet| pet.0.unit_displayid()),
+                    slot - 1,
+                    flipped.packed,
+                );
             }
             // The drag's write, gated where the VM applied it (`0x4bc9d0`), mirrored here and sent
             // as one batch.

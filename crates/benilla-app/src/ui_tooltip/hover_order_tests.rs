@@ -242,3 +242,43 @@ fn a_retired_hovered_plate_is_not_published_again() {
     );
     assert!(script(&mut app).take_errors().is_empty());
 }
+
+/// A unit a script or a hovered unit frame holds as the mouseover stands while a window has the
+/// cursor, its plate up, and the world's next pick takes the mouseover back.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_held_mouseover_stands_over_a_window_until_the_world_picks() {
+    use benilla_ui::script::pfui_host::frame_mouseover;
+    const BOAR: u64 = 0xB0A2;
+    let (mut app, wolf, boar) = mouseover_app();
+    app.init_resource::<crate::ui_script::PointerOverUi>();
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(BOAR, boar);
+    world_and_bag(&mut app, "ANCHOR_NONE");
+    script(&mut app).mouse_move(120.0, 120.0);
+    app.world_mut()
+        .resource_mut::<crate::ui_script::PointerOverUi>()
+        .0 = true;
+    frame_mouseover::frame_unit(script(&mut app).lua(), Some(BOAR));
+    for _ in 0..2 {
+        hover(&mut app, Hovered::default(), HoveredObject::default());
+        assert_eq!(script(&mut app).world_mouseover(), Some(BOAR));
+        assert_eq!(eval(&mut app, "return UnitExists('mouseover')"), Some(1));
+    }
+    frame_mouseover::frame_unit(script(&mut app).lua(), None);
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    assert_eq!(script(&mut app).world_mouseover(), None);
+
+    frame_mouseover::set(script(&mut app).lua(), Some(BOAR));
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    assert_eq!(script(&mut app).world_mouseover(), Some(BOAR));
+    app.world_mut()
+        .resource_mut::<crate::ui_script::PointerOverUi>()
+        .0 = false;
+    hover_unit(&mut app, wolf, WOLF);
+    assert_eq!(script(&mut app).world_mouseover(), Some(WOLF));
+    hover(&mut app, Hovered::default(), HoveredObject::default());
+    assert_eq!(script(&mut app).world_mouseover(), None);
+}

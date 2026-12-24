@@ -14,7 +14,7 @@ use super::{decode_id, draw_layer_from_str, frame_handle_of, publish_global};
 
 /// Append `h` to `event`'s listener list unless it is there (`0x7021a8` → `0x702264`): the walk
 /// (`0x703e50`) follows registration order, and a re-register keeps its place and never fires twice.
-fn register(model: &mut Model, h: FrameHandle, event: &'static str) {
+fn register(model: &mut Model, h: FrameHandle, event: &str) {
     if !model.event_to_frames.contains_key(event) {
         model.event_to_frames.insert(event.to_string(), Vec::new());
     }
@@ -45,10 +45,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let event = method_string(lua, &this, event, r#"RegisterEvent("event")"#)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             // A name the VM's event table lacks registers nothing and raises nothing (`0x702140`).
-            let Some(event) = model.vm.event_key(&event) else {
+            let key = model.vm.event_key(&event).map(str::to_string);
+            // The extension's own events are not in the 1.12 table.
+            #[cfg(feature = "pfui")]
+            let key = key.or_else(|| crate::script::pfui_host::extension_event(&model, &event));
+            let Some(event) = key else {
                 return Ok(());
             };
-            register(&mut model, h, event);
+            register(&mut model, h, &event);
+            #[cfg(feature = "pfui")]
+            model.pfui_order.registered(&event);
             Ok(())
         })?,
     )?;
@@ -59,7 +65,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let event = method_string(lua, &this, event, r#"UnregisterEvent("event")"#)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             // Matched as `RegisterEvent` matches (`0x702280`).
-            let Some(event) = model.vm.event_key(&event).map(str::to_string) else {
+            let key = model.vm.event_key(&event).map(str::to_string);
+            // The extension's own events are not in the 1.12 table.
+            #[cfg(feature = "pfui")]
+            let key = key.or_else(|| crate::script::pfui_host::extension_event(&model, &event));
+            let Some(event) = key else {
                 return Ok(());
             };
             if let Some(list) = model.event_to_frames.get_mut(&event) {
@@ -252,8 +262,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 }
 
 /// `name` in the script map of frame `h`'s type ([`script_name`]).
-fn frame_script_name(model: &Model, h: FrameHandle, name: &str) -> Option<&'static str> {
-    script_name(model.arena.frame(h)?.kind, name)
+pub(crate) fn frame_script_name(model: &Model, h: FrameHandle, name: &str) -> Option<&'static str> {
+    let own = script_name(model.arena.frame(h)?.kind, name);
+    // A ClassicAPI client's frames have some more.
+    #[cfg(feature = "pfui")]
+    let own = own.or_else(|| crate::script::pfui_host::extra_scripts::name(model, h, name));
+    own
 }
 
 /// The script `name` of frame `h`'s type, else the reference's raise (`0x879678`, at `0x7749d1` for
@@ -272,10 +286,18 @@ fn typed_script(lua: &Lua, this: &Table, h: FrameHandle, name: &str) -> mlua::Re
 
 /// `SetScript(name, func)`: stores the closure under a name of the frame's type
 /// ([`script_name`]), else raises. `OnAttributeChanged` is 2.0's, with no 1.12 slot.
-fn set_script(lua: &Lua, this: &Table, name: &str, func: Option<Function>) -> mlua::Result<()> {
+pub(crate) fn set_script(
+    lua: &Lua,
+    this: &Table,
+    name: &str,
+    func: Option<Function>,
+) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     let kind = typed_script(lua, this, h, name)?;
     let id = lua.app_data_mut::<Model>().expect("model").frame_id(h);
+    // A ClassicAPI frame type's own handlers stay beside the frame's.
+    #[cfg(feature = "pfui")]
+    let func = crate::script::pfui_host::script_bindings::adopt(lua, id, kind, func)?;
 
     // The closure lives Lua-side in `REG_SCRIPTS[id][kind]`; Rust keeps a presence mirror.
     let scripts: Table = lua.named_registry_value(REG_SCRIPTS)?;
@@ -303,6 +325,10 @@ fn set_script(lua: &Lua, this: &Table, name: &str, func: Option<Function>) -> ml
                     }
                     "OnSizeChanged" => model.on_size_changed_frames.push(h),
                     "OnUpdateModel" => model.on_update_model_frames.push(h),
+                    #[cfg(feature = "pfui")]
+                    "OnModelLoaded" | "OnAnimStarted" => {
+                        crate::script::pfui_host::model_scripts::listen(&mut model, h, kind, true);
+                    }
                     _ => {}
                 }
             }
@@ -323,6 +349,12 @@ fn set_script(lua: &Lua, this: &Table, name: &str, func: Option<Function>) -> ml
                             model.on_size_changed_frames.retain(|&x| x != h);
                         }
                         "OnUpdateModel" => model.on_update_model_frames.retain(|&x| x != h),
+                        #[cfg(feature = "pfui")]
+                        "OnModelLoaded" | "OnAnimStarted" => {
+                            crate::script::pfui_host::model_scripts::listen(
+                                &mut model, h, kind, false,
+                            );
+                        }
                         _ => {}
                     }
                 }
@@ -410,6 +442,15 @@ impl Inherits {
     /// Give the region just made what it inherits. A template loads as an XML region's would
     /// ([`crate::loader::apply_region_template`]), its errors for the error handler.
     fn apply(&self, lua: &Lua, region: &Table, kind: RegionKind) -> mlua::Result<()> {
+        #[cfg(feature = "pfui")]
+        crate::script::pfui_host::source_location::script_region(
+            lua,
+            region,
+            match self {
+                Inherits::Template(template) => Some(template),
+                _ => None,
+            },
+        );
         match self {
             Inherits::Nothing => {}
             Inherits::Font(name) => {
@@ -455,6 +496,17 @@ pub(crate) fn xml_title_region(lua: &Lua, this: &Table) -> mlua::Result<Table> {
         model.arena.detach_region(old);
     }
     Ok(wrapper)
+}
+
+/// An unnamed region of `this` on `layer`, as an engine frame's constructor makes its own.
+#[cfg(feature = "pfui")]
+pub(in crate::script) fn new_region(
+    lua: &Lua,
+    this: &Table,
+    kind: RegionKind,
+    layer: &str,
+) -> mlua::Result<Table> {
+    create_region(lua, this, kind, None, Some(layer.to_string()))
 }
 
 fn create_region(

@@ -396,12 +396,23 @@ impl Model {
         name: &str,
         filter: Filter,
     ) -> Option<u64> {
+        self.closest_player_matching(lua, name, filter, Match::PrefixOk)
+    }
+
+    /// [`Self::closest_player`] with the exact-only flag `exact` (`0x493aa0`'s fourth argument).
+    pub(crate) fn closest_player_matching(
+        &self,
+        lua: &mlua::Lua,
+        name: &str,
+        filter: Filter,
+        exact: Match,
+    ) -> Option<u64> {
         let live = crate::script::live::ask(lua, &HeldCandidatesQuery);
         let search = Search {
             query: name,
             kinds: Kinds::PlayerOnly,
             filter,
-            exact: Match::PrefixOk,
+            exact,
             active_player: match &live {
                 Some(live) => live.active_player,
                 None => self.snapshot_unit("player").is_some_and(|u| u.has_object),

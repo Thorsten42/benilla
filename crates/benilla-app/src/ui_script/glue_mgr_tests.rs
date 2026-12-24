@@ -1675,12 +1675,19 @@ fn enter_world_writes_the_index_and_picks_in_state_8() {
     settle(&mut m);
     assert_eq!(m.state, ScreenState::EnterWorld);
     assert_eq!(m.last_character, Some(2));
+    #[allow(unused_mut)]
+    let mut expected = vec![Outgoing::Cvar {
+        name: "lastCharacterIndex",
+        value: "2".into(),
+    }];
+    // ClassicAPI's `lastCharacterGuid` beside it (`charlist/Order.cpp`).
+    #[cfg(feature = "pfui")]
+    expected.push(Outgoing::Cvar {
+        name: "lastCharacterGuid",
+        value: "0x0000000000000013".into(),
+    });
     assert_eq!(
-        m.outbox,
-        [Outgoing::Cvar {
-            name: "lastCharacterIndex",
-            value: "2".into()
-        }],
+        m.outbox, expected,
         "the CVar in the call (`0x46b5fa`), and no dialog of its own"
     );
     m.outbox.clear();

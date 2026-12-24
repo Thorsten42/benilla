@@ -35,8 +35,8 @@ pub struct MerchantItem {
     pub item_id: u32,
     /// The hover tooltip's stat head; `None` while the template is in flight.
     pub stats: Option<ItemStatsHead>,
-    /// `GetMerchantItemLink`'s answer; `None` while in flight and on a buyback row, as 1.12 has no
-    /// `GetBuybackItemLink` and the buyback click takes no modifier (`MerchantFrame.lua:358-361`).
+    /// `GetMerchantItemLink`'s answer, and on a buyback row the object's link the layer's
+    /// `GetBuybackItemLink` answers (1.12 has no getter for it); `None` while in flight.
     pub link: Option<String>,
     /// The template's `stackable`, `GetMerchantItemMaxStack`'s answer for a row sold singly;
     /// `None` while in flight and on a buyback row.

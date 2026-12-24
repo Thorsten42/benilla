@@ -14,6 +14,12 @@ impl WorldWriter {
         self.send(opcode::CMSG_TOGGLE_PVP, &[])
     }
 
+    /// `CMSG_TOGGLE_PVP` with its state byte: vmangos's `HandleTogglePvP` reads a present byte as
+    /// the wish to set instead of toggling it (3.3.5's `SetPVP`, ClassicAPI's `pvp/Flag.cpp`).
+    pub fn set_pvp(&mut self, on: bool) -> Result<()> {
+        self.send(opcode::CMSG_TOGGLE_PVP, &[u8::from(on)])
+    }
+
     /// `CMSG_TOGGLE_HELM`: answered by the `PLAYER_FLAGS` `HIDE_HELM` bit, which every client in
     /// range dresses our body from.
     pub fn toggle_helm(&mut self) -> Result<()> {

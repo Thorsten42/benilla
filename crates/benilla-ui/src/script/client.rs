@@ -157,45 +157,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `RunScript(text)` (`0x48b980`) runs a chunk in the shared global state with full API
-    // access, no `setfenv`. Its contract:
-    // 1. The chunk name is the source itself: the one `lua_tostring` result is passed as both
-    //    code and name to `FrameScript_Execute` (`0x704cd0`), so an error renders
-    //    `[string "…"]`, as `loadstring`'s default does.
-    // 2. An argument that is neither a string nor a number, or is empty, is a silent no-op, never
-    //    a raise (`0x48b98f`, `0x48b99f`, `0x48b9a1`); `lua_isstring` (`0x6f3510`) passes a number.
-    // 3. An error never reaches the caller: `0x704ae0` runs the chunk under `lua_pcall` with the
-    //    registered error handler (`0x704b68`), and a compile failure goes to the same handler
-    //    (`0x704b42`).
-    // 4. It returns zero values on every path.
-    g.set(
-        "RunScript",
-        lua.create_function(|lua, text: Value| {
-            // `lua_isstring` and `lua_tostring` in one: strings and numbers coerce, anything else
-            // is the silent return (2).
-            let Some(s) = lua.coerce_string(text)? else {
-                return Ok(());
-            };
-            let raw = s.as_bytes();
-            if raw.is_empty() {
-                return Ok(());
-            }
-            // The chunk name is the source bytes as given (1).
-            let name = raw.to_vec();
-            // The chunk and every call it makes run under `[0x83de24]` (`0x48b9bb`), the macro
-            // context the protected-action gate refuses ([`super::taint`]).
-            let ran = super::execute_buffer(lua, &raw, name, |chunk| {
-                super::taint::tag(lua, chunk, &super::taint::Context::Macro);
-            });
-            if let Err(e) = ran {
-                let bare = super::stdlib::lua_message(&e);
-                lua.app_data_mut::<crate::script::Model>()
-                    .expect("model")
-                    .record_error(bare);
-            }
-            Ok(())
-        })?,
-    )?;
+    install_run_script(lua)?;
 
     // `GetRealmName()`: the realm as the realm list spells it; `""` until the app pushes one, the
     // glue screen's answer, never nil, as addons index saved variables with it at file scope.
@@ -404,6 +366,52 @@ impl UiScript {
 pub(super) fn locale_name(lua: &Lua) -> &'static str {
     let index = lua.app_data_ref::<Model>().map_or(0, |m| m.locale);
     crate::toc::LOCALES[index]
+}
+
+/// `RunScript`, which the in-game state registers and the glue state lacks (ClassicAPI adds it
+/// there, `script/Run.cpp`).
+pub(super) fn install_run_script(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // `RunScript(text)` (`0x48b980`) runs a chunk in the shared global state with full API
+    // access, no `setfenv`. Its contract:
+    // 1. The chunk name is the source itself: the one `lua_tostring` result is passed as both
+    //    code and name to `FrameScript_Execute` (`0x704cd0`), so an error renders
+    //    `[string "…"]`, as `loadstring`'s default does.
+    // 2. An argument that is neither a string nor a number, or is empty, is a silent no-op, never
+    //    a raise (`0x48b98f`, `0x48b99f`, `0x48b9a1`); `lua_isstring` (`0x6f3510`) passes a number.
+    // 3. An error never reaches the caller: `0x704ae0` runs the chunk under `lua_pcall` with the
+    //    registered error handler (`0x704b68`), and a compile failure goes to the same handler
+    //    (`0x704b42`).
+    // 4. It returns zero values on every path.
+    g.set(
+        "RunScript",
+        lua.create_function(|lua, text: Value| {
+            // `lua_isstring` and `lua_tostring` in one: strings and numbers coerce, anything else
+            // is the silent return (2).
+            let Some(s) = lua.coerce_string(text)? else {
+                return Ok(());
+            };
+            let raw = s.as_bytes();
+            if raw.is_empty() {
+                return Ok(());
+            }
+            // The chunk name is the source bytes as given (1).
+            let name = raw.to_vec();
+            // The chunk and every call it makes run under `[0x83de24]` (`0x48b9bb`), the macro
+            // context the protected-action gate refuses ([`super::taint`]).
+            let ran = super::execute_buffer(lua, &raw, name, |chunk| {
+                super::taint::tag(lua, chunk, &super::taint::Context::Macro);
+            });
+            if let Err(e) = ran {
+                let bare = super::stdlib::lua_message(&e);
+                lua.app_data_mut::<crate::script::Model>()
+                    .expect("model")
+                    .record_error(bare);
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -28,6 +28,9 @@ pub(crate) struct Judge<'a> {
     pub(crate) my_drunk: u8,
     pub(crate) group: Option<&'a crate::ui_party::GroupState>,
     pub(crate) mode: VPlateMode,
+    /// ClassicAPI's plate CVars (`nameplate/Filter.cpp`, `NameColor.cpp`, `frame/Alpha.cpp`).
+    #[cfg(feature = "pfui")]
+    pub(crate) rules: Option<crate::pfui::plate_rules::PlateRules>,
 }
 
 impl Judge<'_> {
@@ -99,7 +102,24 @@ impl Judge<'_> {
         // Only on the friendly side, a totem has no plate (the type `0x605570` resolves); an
         // enemy totem keeps its plate.
         if friendly && store.is_some_and(|s| self.types.of(s) == CREATURE_TYPE_TOTEM) {
-            return None;
+            // ClassicAPI reads a player's totem as no totem with its CVar on.
+            #[cfg(feature = "pfui")]
+            let passes = self
+                .rules
+                .zip(store)
+                .is_some_and(|(r, s)| r.passes_friendly_totem(s));
+            #[cfg(not(feature = "pfui"))]
+            let passes = false;
+            if !passes {
+                return None;
+            }
+        }
+        // ClassicAPI's filter by side and kind (`nameplate/Filter.cpp`'s `TurnedAway`).
+        #[cfg(feature = "pfui")]
+        if let (Some(rules), Some(s)) = (self.rules, store) {
+            if rules.turned_away(self, guid, is_player, s, friendly) {
+                return None;
+            }
         }
         Some(self.rank(guid, store))
     }
