@@ -123,16 +123,7 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
     if template.is_empty() {
         return LoadReport::default();
     }
-    // A template never reads a file: `<Include>` and `<Script file=>` are top-level only.
-    let no_files = |_: &str| -> Option<Vec<u8>> { None };
-    let mut loader = Loader {
-        lua,
-        files: &no_files,
-        path: String::new(),
-        status_root: "",
-        report: LoadReport::default(),
-        warned: HashSet::new(),
-    };
+    let mut loader = Loader::bare(lua);
 
     let (own_name, parent_name) = loader.frame_names(wrapper);
     let self_name = own_name.clone().unwrap_or_else(|| parent_name.clone());
@@ -186,6 +177,30 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
 
     loader.decorate(&levels, kind, wrapper, &self_name, &parent_name, &dbg);
 
+    loader.report
+}
+
+/// Load a virtual element onto `region`, a texture or a font string `CreateTexture` or
+/// `CreateFontString` just made for it: what it inherits, itself, then the anchors a region without
+/// any is given, which one made with no template is not (`0x773ba8`-`0x773bf4`,
+/// `0x773ddc`-`0x773e2a`).
+pub fn apply_region_template(
+    lua: &mlua::Lua,
+    region: &Table,
+    template: &Element,
+    is_texture: bool,
+) -> LoadReport {
+    let mut loader = Loader::bare(lua);
+    let name = template.name().unwrap_or_default();
+    let verb = if is_texture {
+        "CreateTexture"
+    } else {
+        "CreateFontString"
+    };
+    let dbg = format!("{verb}(inherits=\"{name}\")");
+    let parent_name = crate::script::region_parent_name(lua, region);
+    let levels = loader.region_levels(template, is_texture);
+    loader.load_region(&levels, region, &parent_name, is_texture, &dbg);
     loader.report
 }
 
@@ -261,6 +276,24 @@ struct Loader<'a> {
     pub(super) report: LoadReport,
     /// Warn-once keys.
     pub(super) warned: HashSet<String>,
+}
+
+impl<'a> Loader<'a> {
+    /// A loader of no document, for a template a script names: it reads no file, as `<Include>` and
+    /// `<Script file=>` are top-level only.
+    fn bare(lua: &'a mlua::Lua) -> Self {
+        fn no_files(_: &str) -> Option<Vec<u8>> {
+            None
+        }
+        Loader {
+            lua,
+            files: &no_files,
+            path: String::new(),
+            status_root: "",
+            report: LoadReport::default(),
+            warned: HashSet::new(),
+        }
+    }
 }
 
 /// The nodes an element's `LoadXML` reads, in the order it reads them: the reference merges no
