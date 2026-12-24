@@ -961,6 +961,13 @@ pub(super) fn region_ladder_context(lua: &Lua, rh: RegionHandle) -> (String, Str
     (who, base)
 }
 
+/// What `$parent` expands to in the names a region's own load reads: its owner frame's.
+pub(crate) fn region_parent_name(lua: &Lua, region: &Table) -> String {
+    region_handle_of(lua, region)
+        .map(|rh| region_ladder_context(lua, rh).1)
+        .unwrap_or_default()
+}
+
 /// Bit-exact size equality, the layout gate's own test, so a setter's no-op check agrees with it.
 pub(super) fn size_bits_eq(a: Option<(Len, Len)>, b: Option<(Len, Len)>) -> bool {
     match (a, b) {

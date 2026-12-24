@@ -413,6 +413,44 @@ fn a_regions_on_load_may_anchor_it() {
         .unwrap();
 }
 
+/// A script's region loads its template as an XML's does: `CreateTexture` and `CreateFontString`
+/// run the template through the region's own load.
+#[test]
+fn a_region_made_of_a_template_takes_the_templates_further_attributes() {
+    let script = extended();
+    script
+        .run("MadeMixin = { mixed = true }; loads = {}")
+        .unwrap();
+    load(
+        &script,
+        r#"<Ui>
+          <Texture name="MadeArt" virtual="true" atlas="checkmark-minimal" mixin="MadeMixin"
+              parentKey="Mark" parentArray="Marks" rotation="90deg">
+            <KeyValues><KeyValue key="rank" value="3" type="number"/></KeyValues>
+            <Scripts>
+              <OnLoad>table.insert(loads, self.rank .. " " .. self:GetNumPoints())</OnLoad>
+            </Scripts>
+          </Texture>
+          <FontString name="MadeLabel" virtual="true" mixin="MadeMixin" text="words"
+              wordwrap="false" parentKey="Label"/>
+        </Ui>"#,
+    );
+    script
+        .run(
+            r#"
+        local f = CreateFrame("Frame", nil, UIParent)
+        local t = f:CreateTexture("MadeMark", "ARTWORK", "MadeArt")
+        assert(f.Mark == t and f.Marks[1] == t and t.mixed and t.rank == 3)
+        assert(t:GetAtlas() == "checkmark-minimal" and t:GetNumPoints() == 2)
+        assert(math.abs(t:GetRotation() - math.pi / 2) < 0.001)
+        assert(table.getn(loads) == 1 and loads[1] == "3 0", loads[1])
+        local s = f:CreateFontString(nil, "ARTWORK", "MadeLabel")
+        assert(f.Label == s and s.mixed and s:GetText() == "words" and s:CanWordWrap() == nil)
+    "#,
+        )
+        .unwrap();
+}
+
 /// The loader calls the engine's own methods, past a mixin's of the same name.
 #[test]
 fn a_mixins_methods_are_not_the_loaders() {

@@ -24,25 +24,6 @@ pub enum ActorTemplate {
     Loaded(Element),
 }
 
-impl<'a> Loader<'a> {
-    /// A loader of no document, for a template a script names: it reads no file.
-    pub(super) fn bare(lua: &'a Lua) -> Self {
-        fn no_files(_: &str) -> Option<Vec<u8>> {
-            None
-        }
-        Loader {
-            lua,
-            files: &no_files,
-            path: String::new(),
-            status_root: "",
-            report: LoadReport::default(),
-            warned: HashSet::new(),
-            late_relative_keys: Vec::new(),
-            defining: false,
-        }
-    }
-}
-
 /// The template chain of `name`, the named node first; `Err(true)` for a cycle.
 fn chain(lua: &Lua, name: &str) -> Result<Vec<Element>, bool> {
     let model = lua

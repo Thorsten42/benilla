@@ -174,24 +174,16 @@ pub(crate) fn region_node(lua: &Lua, wrapper: &Table, element: &Element, file: &
     }
 }
 
-/// A script `CreateTexture` / `CreateFontString`: its template's element when it names a
-/// registered one, else the calling line.
-pub(crate) fn script_region(lua: &Lua, wrapper: &Table, template: Option<&str>) {
+/// A script `CreateTexture` / `CreateFontString`: its template's element when it names one, else the
+/// calling line.
+pub(crate) fn script_region(lua: &Lua, wrapper: &Table, template: Option<&Element>) {
     if lua.app_data_ref::<SourceLocations>().is_none() {
         return;
     }
     let Some(h) = region_of(lua, wrapper) else {
         return;
     };
-    let from_template = template.and_then(|names| {
-        let model = lua.app_data_ref::<Model>()?;
-        let templates = model.framexml_templates.borrow();
-        names
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .find_map(|n| templates.get(n).and_then(|el| el.location("")))
-    });
+    let from_template = template.and_then(|el| el.location(""));
     let Some(at) = from_template.or_else(|| caller(lua)) else {
         return;
     };

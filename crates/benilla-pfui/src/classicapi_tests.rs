@@ -696,6 +696,32 @@ fn a_relative_key_anchors_to_a_sibling_and_an_anchor_gives_its_own_offset() {
         .unwrap();
 }
 
+/// `texture/Atlas.cpp`, `LiveEntry`: an atlas is a texture's while it shows the atlas's image, so one
+/// given another by the engine's own setters has none.
+#[test]
+fn a_texture_given_another_image_has_no_atlas() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        C_Texture.RegisterAtlas("live-gem", "Interface\\Test\\sheet", 32, 16, 0, 0.25, 0.5, 1)
+        local b = CreateFrame("Button")
+        b:SetNormalTexture("Interface\\Test\\first")
+        local t = b:GetNormalTexture()
+        t:SetAtlas("live-gem")
+        assert(t:GetAtlas() == "live-gem")
+        b:SetNormalTexture("interface/test/SHEET.blp")
+        assert(t:GetAtlas() == "live-gem", "the same image by another spelling")
+        b:SetNormalTexture("Interface\\Test\\second")
+        assert(t:GetAtlas() == nil)
+        assert(t:GetTexture() == "Interface\\Test\\second")
+        b:SetNormalTexture("Interface\\Test\\sheet")
+        assert(t:GetAtlas() == nil, "dropped for good")
+    "#,
+        )
+        .unwrap();
+}
+
 #[test]
 fn an_atlas_points_a_texture_at_its_rectangle() {
     let script = extended();

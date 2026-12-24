@@ -331,7 +331,15 @@ impl Loader<'_> {
         // CENTER (`0x212`); the justify still reaches the paint (`0x784111`).
         self.call_region(&region, "ClearAllPoints", (), dbg);
         #[cfg(feature = "pfui")]
-        self.extended_region(&label_levels, bt, &region, dbg);
+        {
+            crate::script::pfui_host::source_location::region_node(
+                self.lua,
+                &region,
+                bt,
+                &self.status_path(&self.path),
+            );
+            self.extended_region(&label_levels, &region, dbg);
+        }
         for level in &label_levels {
             self.load_fontstring_level(level, &region, self_name, font_attrs, false, dbg);
             #[cfg(feature = "pfui")]

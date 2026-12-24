@@ -307,6 +307,13 @@ impl Templates {
             .map(|t| &*t.element)
     }
 
+    /// [`Self::get`], shared.
+    pub fn shared(&self, name: &str) -> Option<std::rc::Rc<Element>> {
+        self.entries
+            .get(&name.to_ascii_lowercase())
+            .map(|t| t.element.clone())
+    }
+
     /// The templates `element`'s load runs before its own body, in the order the reference runs
     /// them: each level's `inherits` template is loaded through its own recursive load first
     /// (`0x76fe5b`), the most distant first; nothing is merged, so per-level state (a texture's

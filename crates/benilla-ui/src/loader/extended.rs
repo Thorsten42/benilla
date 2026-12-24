@@ -6,7 +6,7 @@ use mlua::Table;
 
 use super::{Levels, Loader};
 use crate::framexml::Element;
-use crate::script::pfui_host::{frame_attributes, region_attributes, source_location, xml};
+use crate::script::pfui_host::{frame_attributes, region_attributes, xml};
 
 impl Loader<'_> {
     fn extended(&mut self, dbg: &str, done: mlua::Result<()>) {
@@ -28,17 +28,9 @@ impl Loader<'_> {
         self.extended(dbg, done);
     }
 
-    /// Ahead of a region's first node: where its element `raw` stands, and the `mixin=` of each
-    /// level, so that all its load reads has them.
-    pub(super) fn extended_region(
-        &mut self,
-        levels: &Levels,
-        raw: &Element,
-        region: &Table,
-        dbg: &str,
-    ) {
-        let file = self.status_path(&self.path);
-        source_location::region_node(self.lua, region, raw, &file);
+    /// Ahead of a region's first node: the `mixin=` of each level, so that all its load reads has
+    /// them.
+    pub(super) fn extended_region(&mut self, levels: &Levels, region: &Table, dbg: &str) {
         let done = xml::apply_mixins(self.lua, levels, region);
         self.extended(dbg, done);
     }
