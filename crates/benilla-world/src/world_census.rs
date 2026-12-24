@@ -130,6 +130,8 @@ impl WorldCensus<'_, '_> {
         Self::count_churn::<benilla_assets::materials::TerrainMaterial>(app, "terrain");
         Self::count_churn::<WowModelMaterial>(app, "model");
         Self::count_churn::<benilla_assets::materials::WdlMaterial>(app, "wdl");
+        Self::count_churn::<benilla_assets::materials::FarTileMaterial>(app, "far");
+        Self::count_churn::<benilla_assets::materials::FarWaterMaterial>(app, "farwater");
         Self::count_churn::<benilla_assets::materials::LiquidMaterial>(app, "liquid");
         Self::count_churn::<crate::sky::SkyMaterial>(app, "sky");
         Self::count_churn::<crate::sun::CelestialMaterial>(app, "celestial");
