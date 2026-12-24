@@ -15,9 +15,10 @@ use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
 
-use benilla_assets::coords::{placement_rotation, wow_to_bevy};
+use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::materials::{FarObjectExt, FarObjectMaterial};
 use benilla_assets::{m2_url, texture_url, M2Model};
+use benilla_farview::gate::{Gate, When};
 use benilla_farview::landmark::{self, Blend, Draw, EffectSize, Key, Kind};
 use benilla_farview::ring::{TileId, WALL_OVERLAP};
 use benilla_farview::Landmark;
@@ -50,6 +51,7 @@ struct Look {
 /// One draw of a far copy, uploaded.
 struct Part {
     draw: Draw,
+    when: When,
     mesh: Handle<Mesh>,
     bounds: Aabb,
 }
@@ -61,6 +63,7 @@ enum FarCopy {
     Ready {
         parts: Vec<Part>,
         effect: EffectSize,
+        gate: Option<Gate>,
     },
 }
 
@@ -77,13 +80,16 @@ enum Effects {
 struct Standing {
     at: Transform,
     shaded: bool,
-    entities: Vec<Entity>,
+    entities: Vec<(Entity, When)>,
     effects: Effects,
     /// A ball around all of it, Bevy world space.
     centre: Vec3,
     radius: f32,
     /// All of it lies before the wall, where the detailed model is drawn: its far copy is not.
     inside: bool,
+    gate: Option<Gate>,
+    /// The gate shows the eye its show piece.
+    through: bool,
 }
 
 impl Standing {
@@ -91,6 +97,24 @@ impl Standing {
     /// across the view, so nothing nearer than it in any direction is past it.
     fn within(&self, eye: Vec3, wall: f32) -> bool {
         self.centre.distance(eye) + self.radius < wall - WALL_OVERLAP
+    }
+
+    /// Whether its gate shows its show piece to an eye at `eye`.
+    fn shows_through_gate(&self, eye: Vec3) -> bool {
+        self.gate.as_ref().is_some_and(|gate| {
+            let local = self.at.compute_affine().inverse().transform_point3(eye);
+            gate.shows(bevy_to_wow(local))
+        })
+    }
+
+    /// Whether a part that is drawn `when` is drawn now.
+    fn draws(&self, when: When) -> bool {
+        !self.inside
+            && match when {
+                When::Always => true,
+                When::Through => self.through,
+                When::Otherwise => !self.through,
+            }
     }
 
     /// Lights its effects once their file is here; whether it still waits for it. They hide
@@ -116,7 +140,8 @@ impl Standing {
             Effects::Burning(effects) => &effects[..],
             Effects::None | Effects::Loading(_) => &[],
         };
-        for &entity in self.entities.iter().chain(effects) {
+        let parts = self.entities.iter().map(|(entity, _)| entity);
+        for &entity in parts.chain(effects) {
             commands.entity(entity).despawn();
         }
     }
@@ -177,8 +202,8 @@ impl Objects {
     }
 
     /// Takes up finished far copies, sets up the landmarks anew when something changed, lights
-    /// those whose effects have loaded by `now`, and hides those that lie whole before the wall
-    /// `wall` yards from `eye`.
+    /// those whose effects have loaded by `now`, hides those that lie whole before the wall
+    /// `wall` yards from `eye`, and shows a gate's show piece or the part it copies.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
@@ -201,11 +226,11 @@ impl Objects {
             return;
         };
         for standing in self.standing.values_mut() {
-            let inside = standing.within(eye, wall);
-            if inside != standing.inside {
-                standing.inside = inside;
-                for &entity in &standing.entities {
-                    show(&mut commands.entity(entity), !inside);
+            let state = (standing.within(eye, wall), standing.shows_through_gate(eye));
+            if state != (standing.inside, standing.through) {
+                (standing.inside, standing.through) = state;
+                for &(entity, when) in &standing.entities {
+                    show(&mut commands.entity(entity), standing.draws(when));
                 }
             }
         }
@@ -288,12 +313,14 @@ impl Objects {
             if let Some(copy) = self.copies.get_mut(&made.id) {
                 let part = |p: ModelPart| Part {
                     draw: p.draw,
+                    when: p.when,
                     mesh: meshes.add(p.mesh),
                     bounds: p.bounds,
                 };
                 *copy = FarCopy::Ready {
                     parts: made.parts.into_iter().map(part).collect(),
                     effect: made.effect,
+                    gate: made.gate,
                 };
                 self.changed = true;
             }
@@ -327,7 +354,11 @@ impl Objects {
                     ask.push(id.clone());
                 }
                 Some(FarCopy::Asked) => {}
-                Some(FarCopy::Ready { parts, effect }) => {
+                Some(FarCopy::Ready {
+                    parts,
+                    effect,
+                    gate,
+                }) => {
                     looks.extend(parts.iter().map(|part| Look {
                         kind: landmark.kind,
                         shaded,
@@ -351,16 +382,15 @@ impl Objects {
                                         stores.materials.add(material(look, light, &stores.server))
                                     })
                                     .clone();
-                                commands
-                                    .spawn((
-                                        Mesh3d(part.mesh.clone()),
-                                        MeshMaterial3d(material),
-                                        part.bounds,
-                                        NoAutoAabb,
-                                        at,
-                                        ExteriorScene,
-                                    ))
-                                    .id()
+                                let mut entity = commands.spawn((
+                                    Mesh3d(part.mesh.clone()),
+                                    MeshMaterial3d(material),
+                                    part.bounds,
+                                    NoAutoAabb,
+                                    at,
+                                ));
+                                show(&mut entity, part.when != When::Through);
+                                (entity.id(), part.when)
                             })
                             .collect();
                         let effects = if effect.shows(landmark.scale) {
@@ -379,6 +409,8 @@ impl Objects {
                                 centre,
                                 radius,
                                 inside: false,
+                                gate: gate.clone(),
+                                through: false,
                             },
                         );
                     }
@@ -432,6 +464,7 @@ fn primer(flat: bool, colours: bool) -> landmark::Part {
             unlit: false,
             cut: [0; 3],
         },
+        when: When::Always,
         positions: vec![[0.0; 3]; 3],
         normals: vec![[0.0, 0.0, 1.0]; 3],
         uvs: if flat { Vec::new() } else { vec![[0.0; 2]; 3] },
@@ -832,6 +865,8 @@ mod tests {
             centre: Vec3::ZERO,
             radius: 0.0,
             inside: false,
+            gate: None,
+            through: false,
         }));
 
         assert!(world.run_system_once(kindle).unwrap(), "it waits");
@@ -889,6 +924,8 @@ mod tests {
             centre,
             radius,
             inside: false,
+            gate: None,
+            through: false,
         };
         let eye = Vec3::new(600.0, 105.0, 0.0);
         // 400 yd to its centre and 131 yd of tree: whole before a wall 777 yd out,
