@@ -37,7 +37,10 @@ mod tests {
             found += 1;
             let path = format!("benilla_app/shaders/{name}");
             let read = bevy::tasks::block_on(async {
-                source.reader().read(std::path::Path::new(&path)).await
+                source
+                    .reader()
+                    .read(bevy::asset::CowArc::Borrowed(std::path::Path::new(&path)))
+                    .await
             });
             assert!(
                 read.is_ok(),
@@ -68,7 +71,10 @@ mod tests {
             } else if path.extension().is_some_and(|e| e == "wesl") {
                 let text = bevy::tasks::block_on(async {
                     let mut bytes = Vec::new();
-                    let mut r = reader.read(&path).await.ok()?;
+                    let mut r = reader
+                        .read(bevy::asset::CowArc::Borrowed(&path))
+                        .await
+                        .ok()?;
                     r.read_to_end(&mut bytes).await.ok()?;
                     String::from_utf8(bytes).ok()
                 });

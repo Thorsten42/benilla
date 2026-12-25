@@ -134,7 +134,9 @@ pub(crate) fn collect_input_records(
     for event in events {
         match event {
             WindowEvent::CursorMoved(m) => {
-                at = Some(m.position);
+                // The stream's move is in physical pixels.
+                let scale = window.single().map_or(1.0, |w| w.resolution.scale_factor());
+                at = Some((m.physical_position / f64::from(scale)).as_vec2());
                 out.push(InputRecord {
                     record: Record::Move,
                     mods: mods_of(&held),
@@ -255,7 +257,8 @@ mod tests {
     use bevy::ecs::system::SystemId;
     use bevy::input::keyboard::Key;
     use bevy::input::mouse::{MouseButtonInput, MouseWheel};
-    use bevy::window::CursorMoved;
+    use bevy::math::DVec2;
+    use bevy::window::RawCursorMoved;
 
     /// The world and the collector as one system kept across frames, so its reader moves on.
     fn world() -> (World, SystemId) {
@@ -278,6 +281,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: std::time::Duration::ZERO,
         })
     }
 
@@ -286,14 +290,14 @@ mod tests {
             button: MouseButton::Left,
             state,
             window: Entity::PLACEHOLDER,
+            timestamp: std::time::Duration::ZERO,
         })
     }
 
     fn moved(x: f32) -> WindowEvent {
-        WindowEvent::CursorMoved(CursorMoved {
+        WindowEvent::CursorMoved(RawCursorMoved {
             window: Entity::PLACEHOLDER,
-            position: Vec2::new(x, 10.0),
-            delta: None,
+            physical_position: DVec2::new(f64::from(x), 10.0),
         })
     }
 
@@ -334,6 +338,7 @@ mod tests {
             y,
             window: Entity::PLACEHOLDER,
             phase: bevy::input::touch::TouchPhase::Moved,
+            timestamp: std::time::Duration::ZERO,
         })
     }
 
@@ -459,6 +464,7 @@ mod tests {
             y: 0.0,
             window: Entity::PLACEHOLDER,
             phase: bevy::input::touch::TouchPhase::Moved,
+            timestamp: std::time::Duration::ZERO,
         });
         assert!(collect(&mut w, vec![sideways]).is_empty());
     }

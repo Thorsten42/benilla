@@ -523,7 +523,7 @@ impl OutputBackend {
         });
         Window {
             cycles: m.cycles.swap(0, Ordering::Relaxed),
-            lead_min_ms: (lead_min != i64::MAX).then(|| lead_min as f64 / 1e6),
+            lead_min_ms: (lead_min != i64::MAX).then_some(lead_min as f64 / 1e6),
             io_wall_max_ms: ns_ms(m.io_wall_max_ns.swap(0, Ordering::Relaxed)),
             gap_max_ms: ns_ms(m.gap_max_ns.swap(0, Ordering::Relaxed)),
             underruns: m.underruns.swap(0, Ordering::Relaxed),

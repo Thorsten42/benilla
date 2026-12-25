@@ -145,5 +145,5 @@ fn texel_density(sub: &benilla_formats::RenderSubmesh, atlas: f32) -> Option<f32
     // The tuft's tallest axis in world space (WoW +Z is up) against the same axis in UV (V).
     let world = span(&mut sub.positions.iter().map(|p| p[2]));
     let uv = span(&mut sub.uvs.iter().map(|t| t[1]));
-    (world > 1e-3).then(|| uv * atlas / world)
+    (world > 1e-3).then_some(uv * atlas / world)
 }

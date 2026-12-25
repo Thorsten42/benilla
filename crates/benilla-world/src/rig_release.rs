@@ -6,7 +6,6 @@
 //!
 //! A released part draws its static mesh under slot 0, its tag's other fields kept.
 
-use bevy::app::AnimationSystems;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::MeshTag;
@@ -16,7 +15,7 @@ use bevy::prelude::*;
 use crate::doodad_anim::{REAP_LOW_BONES, REAP_LOW_WATER};
 use crate::mesh_tag::{rig_of, with_rig};
 use crate::model_render::park::ParkedMesh;
-use crate::rig_anim::{AnimParked, RigPose};
+use crate::rig_anim::{AnimParked, AnimationSystems, RigPose};
 use crate::rig_palette::{RigPalettes, RigPart, RigSkin};
 use crate::rig_rider::RigRider;
 
@@ -436,7 +435,7 @@ mod tests {
         frame(&mut app, 0.1);
         frame(&mut app, 3.0);
         assert!(!is_rigged(&app, unit));
-        let tag = |app: &App| app.world().get::<MeshTag>(card).unwrap().0;
+        let tag = |app: &App| app.world().get::<MeshTag>(card).unwrap().value;
         assert_eq!(tag(&app), with_rig(lit, 0), "the card let the slot go");
 
         // The old slot goes to someone else meanwhile.

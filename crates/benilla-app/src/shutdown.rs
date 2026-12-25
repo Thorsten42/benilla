@@ -246,6 +246,7 @@ mod tests {
                     text: None,
                     repeat: false,
                     window,
+                    timestamp: std::time::Duration::ZERO,
                 });
             }
             app.world_mut().write_message(KeyboardInput {
@@ -255,6 +256,7 @@ mod tests {
                 text: None,
                 repeat: false,
                 window,
+                timestamp: std::time::Duration::ZERO,
             });
             app.update();
             let sent: Vec<Entity> = app

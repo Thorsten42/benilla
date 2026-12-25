@@ -454,7 +454,7 @@ pub fn blp_mip_stats(blp_bytes: &[u8]) -> Result<Vec<BlpMipStats>> {
                 acc.3 = acc.3.max(luma);
             }
             let fold = |(n, lo, sum, hi): (usize, u8, u64, u8)| {
-                (n > 0).then(|| (lo, sum as f32 / n as f32, hi))
+                (n > 0).then_some((lo, sum as f32 / n as f32, hi))
             };
             BlpMipStats {
                 level: level as u32,

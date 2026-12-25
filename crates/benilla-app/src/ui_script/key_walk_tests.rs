@@ -22,6 +22,7 @@ fn ev(code: KeyCode, state: ButtonState, repeat: bool, text: Option<&str>) -> Ke
         text: text.map(Into::into),
         repeat,
         window: Entity::PLACEHOLDER,
+        timestamp: std::time::Duration::ZERO,
     }
 }
 

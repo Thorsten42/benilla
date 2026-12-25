@@ -220,8 +220,8 @@ pub fn polygon_toi(
     use crate::resolve_toolkit::ray_plane_t;
     let mut tbest = *out_t;
     let mut flag = true;
-    for i in 0..poly.count as usize {
-        let t = ray_plane_t(&poly.verts[i], &planes[self_idx], dir);
+    for vert in poly.verts.iter().take(poly.count as usize) {
+        let t = ray_plane_t(vert, &planes[self_idx], dir);
         if t < f(tbest) {
             tbest = if t > 0.0 { t as f32 } else { 0.0 };
         }
@@ -234,8 +234,8 @@ pub fn polygon_toi(
         if !clip_confirm(poly, planes, self_idx) {
             return false;
         }
-        for i in 0..poly.count as usize {
-            let t = ray_plane_t(&poly.verts[i], &planes[self_idx], dir);
+        for vert in poly.verts.iter().take(poly.count as usize) {
+            let t = ray_plane_t(vert, &planes[self_idx], dir);
             if !(t <= NEG_36TH) && !t.is_nan() {
                 flag = false;
             }

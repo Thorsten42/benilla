@@ -763,7 +763,7 @@ impl super::UiScript {
         }
         let r = model.frame_rect(fh)?;
         let (w, h) = (r.right - r.left, r.top - r.bottom);
-        (w > 0.0 && h > 0.0).then(|| ((x - r.left) / w, (r.top - y) / h))
+        (w > 0.0 && h > 0.0).then_some(((x - r.left) / w, (r.top - y) / h))
     }
 }
 
