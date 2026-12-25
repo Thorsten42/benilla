@@ -16,6 +16,7 @@ import bevy_pbr::render::{
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
     mesh_view_bindings::view,
 };
+import benilla_assets::shaders::air;
 
 /// How far the band reaches inside the far-clip wall: the reference's far-band near plane
 /// `farclip - 33.0` (`[0x8101b0]`, about one WDL outer cell).
@@ -34,12 +35,17 @@ struct WowLight {
     _light_spec: vec4<f32>,    // 3
     fog_color: vec4<f32>,      // 4 rgb = Light.dbc row 7 (gamma 0..1); w = enable (>0.5 ⇒ blend)
     fog_params: vec4<f32>,     // 5 xy = scene fog start/end (unread); w = farclip wall (0 = off)
+    _rows: array<vec4<f32>, 15>, // 6-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> w: WowLight;
 
 struct WdlVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
+    // tortoise: how thick the mist's banks are before this corner (`air::banked`).
+    @location(1) bank: vec2<f32>,
 }
 
 struct WdlFsOut {
@@ -54,6 +60,7 @@ fn vertex(in: Vertex) -> WdlVsOut {
     out.world_position =
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -73,6 +80,11 @@ fn fragment(in: WdlVsOut) -> WdlFsOut {
     var rgb = vec3<f32>(1.0);
     if (w.fog_color.w > 0.5) {
         rgb = w.fog_color.xyz;
+        // tortoise: the mist lies before the far mountains too.
+        if (w.mist.state.x > 0.5) {
+            let eye = view.world_position.xyz;
+            rgb = air::before(w.mist, rgb, eye, in.world_position.xyz, in.bank);
+        }
     }
 
     var out: WdlFsOut;

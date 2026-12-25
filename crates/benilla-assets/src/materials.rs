@@ -4,6 +4,8 @@
 //! The WGSL is embedded (`embedded://benilla_assets/shaders/…`), not served: a relative path would
 //! resolve against the host binary's `AssetPlugin::file_path` and render nothing elsewhere.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use bevy::image::Image;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
@@ -13,8 +15,9 @@ use bevy::pbr::{
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, ColorWrites,
-    CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError, WgpuFeatures,
 };
+use bevy::render::renderer::RenderDevice;
 use bevy::shader::ShaderRef;
 
 /// Compile the WESL files into the binary under `embedded://benilla_assets/shaders/…`. Call
@@ -29,6 +32,9 @@ pub fn register_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/far_object.wesl");
     bevy::asset::embedded_asset!(app, "shaders/liquid.wesl");
 }
+
+/// tortoise: the shared fog function's source, for the tests that hold every world shader to it.
+pub const AIR_WGSL: &str = include_str!("shaders/air.wesl");
 
 /// The WDL far-band shader's source, for the tests that live beside the renderer (`wdl.rs`).
 pub const WDL_WGSL: &str = include_str!("shaders/wdl.wesl");
@@ -368,6 +374,30 @@ impl MaterialExtension for WdlExt {
     }
 }
 
+/// tortoise: whether the device takes a shader's word on the depth it writes
+/// (`SHADER_EARLY_DEPTH_TEST`: Vulkan and OpenGL do, Metal and DirectX do not). The far view asks it
+/// before its first pipeline is made; a shader that gives its word elsewhere does not compile.
+static DEPTH_PROMISES: AtomicBool = AtomicBool::new(false);
+
+/// Sets [`DEPTH_PROMISES`] by what `device` can.
+pub fn ask_for_depth_promises(device: &RenderDevice) {
+    let can = device
+        .features()
+        .contains(WgpuFeatures::SHADER_EARLY_DEPTH_TEST);
+    DEPTH_PROMISES.store(can, Ordering::Relaxed);
+}
+
+/// The far shaders write a depth of their own at the wall, so the chip cannot tell what the land
+/// before them hides until each pixel is shaded. They only ever push it back, and say so under this
+/// switch: what is hidden already is then skipped, unshaded.
+fn promise_depth(descriptor: &mut RenderPipelineDescriptor) {
+    if DEPTH_PROMISES.load(Ordering::Relaxed) {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("DEPTH_PROMISE".into());
+        }
+    }
+}
+
 /// tortoise: a far view's terrain, one material per map tile.
 pub type FarTileMaterial = ExtendedMaterial<StandardMaterial, FarTileExt>;
 
@@ -390,7 +420,7 @@ pub struct FarTileExt {
     /// picture is, whose pixels are dark there.
     #[texture(105, visibility(fragment))]
     pub glow: Handle<Image>,
-    #[storage(90, read_only, buffer, visibility(fragment))]
+    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
 }
 
@@ -401,6 +431,16 @@ impl MaterialExtension for FarTileExt {
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/far_tile.wesl".into()
     }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        promise_depth(descriptor);
+        Ok(())
+    }
 }
 
 /// tortoise: a far view's water. One material for every tile; a quad's liquid is in its vertices.
@@ -409,7 +449,7 @@ pub type FarWaterMaterial = ExtendedMaterial<StandardMaterial, FarWaterExt>;
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 pub struct FarWaterExt {
     /// The shared global light: the zone's water colours, its light and its fog.
-    #[storage(90, read_only, buffer, visibility(fragment))]
+    #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
 }
 
@@ -431,6 +471,7 @@ impl MaterialExtension for FarWaterExt {
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.bias.constant = 0;
         }
+        promise_depth(descriptor);
         Ok(())
     }
 }
@@ -477,6 +518,7 @@ impl MaterialExtension for FarObjectExt {
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.bias.constant = 0;
         }
+        promise_depth(descriptor);
         Ok(())
     }
 }

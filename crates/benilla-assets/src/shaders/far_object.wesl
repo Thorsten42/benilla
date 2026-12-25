@@ -21,6 +21,7 @@ import bevy_pbr::render::{
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
     mesh_view_bindings::view,
 };
+import benilla_assets::shaders::air;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var albedo: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var albedo_samp: sampler;
@@ -52,13 +53,15 @@ struct WowLight {
     sh_c16: vec4<f32>,
     _water: array<vec4<f32>, 4>, // 13-16
     grade: vec4<f32>,         // 17 yzw = the sun's constant term
+    _rows: array<vec4<f32>, 3>, // 18-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> w: WowLight;
 
-// The handover at the wall and the haze, as in `far_tile.wgsl`.
+// The handover at the wall, as in `far_tile.wgsl`.
 const FAR_OVERLAP: f32 = 33.0;
 const FAR_DEPTH_PUSH: f32 = 0.999;
-const HAZE_KNEE: f32 = 1277.0;
 
 // A cutout's alpha test at the wall, the detailed models' 224/255, and the distance past the wall
 // over which the test eases to a blend.
@@ -73,6 +76,8 @@ struct FarVsOut {
     @location(2) primary: vec4<f32>,
     // A flat part's colour of this surface, in the texel's place; white for a textured part.
     @location(3) @interpolate(flat) surface: vec3<f32>,
+    // How thick the mist's banks are before this corner (`air::banked`).
+    @location(4) bank: vec2<f32>,
 }
 
 struct FarFsOut {
@@ -124,22 +129,11 @@ fn vertex(in: Vertex) -> FarVsOut {
     n = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
     let lit = select(light_at(n), vec3<f32>(1.0), o.kind.y > 0.5);
     out.primary = vec4<f32>(clamp(vcol.rgb * lit, vec3<f32>(0.0), vec3<f32>(1.0)), vcol.a);
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
-/// `benilla_farview::ring::far_visibility`: the scene's own fog ramp up to the knee, the share of
-/// colour it leaves there easing out to nothing at the horizon.
-fn visibility(eye_z: f32) -> f32 {
-    let horizon = w.fog_params.z;
-    let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);
-    let denom = max(w.fog_params.y - w.fog_params.x, 0.001);
-    let ramp = clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
-    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
-    return ramp * (1.0 - t * t);
-}
-
-@fragment
-fn fragment(in: FarVsOut) -> FarFsOut {
+fn shade(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
     // A part that blends may not overlap its detailed model, or the band shows twice.
@@ -165,16 +159,26 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     rgb = rgb * in.primary.rgb;
     cover = cover * in.primary.a;
     var alpha = 1.0;
-    let seen = select(1.0, visibility(eye_z), w.fog_color.w > 0.5);
-    if (o.kind.w > 1.5) {
-        // Glow fades into the haze by fading out: it is added to a frame already fogged. The
-        // blend adds what is written here and keeps the frame under it.
-        rgb = rgb * cover * seen;
+    // Glow fades into the haze by fading out: it is added to a frame already fogged. The blend adds
+    // what is written here and keeps the frame under it.
+    let glows = o.kind.w > 1.5;
+    if (glows) {
+        rgb = rgb * cover;
         alpha = 0.0;
-    } else {
-        rgb = mix(w.fog_color.xyz, rgb, seen);
-        if (o.kind.w > 0.5) {
-            alpha = cover;
+    } else if (o.kind.w > 0.5) {
+        alpha = cover;
+    }
+    if (w.fog_color.w > 0.5) {
+        let none = vec3<f32>(0.0);
+        if (w.mist.state.x > 0.5) {
+            let eye = view.world_position.xyz;
+            let haze =
+                air::through(w.mist, w.fog_color.xyz, eye, in.world_position.xyz, eye_z, in.bank);
+            rgb = rgb * haze.w + select(haze.rgb, none, glows);
+        } else {
+            let fog = select(w.fog_color.xyz, none, glows);
+            let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);
+            rgb = mix(fog, rgb, air::far_visibility(w.fog_params, eye_z, along));
         }
     }
 
@@ -187,4 +191,19 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     }
     out.depth = depth;
     return out;
+}
+
+// The promise that the written depth is never nearer than the surface's own, so the chip may test
+// before it shades (`promise_depth`). It stands on the entry point, which a condition can only
+// switch as a whole: two entry points over one body.
+@if(DEPTH_PROMISE)
+@fragment
+@early_depth_test(less_equal)
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
+}
+@else
+@fragment
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
 }

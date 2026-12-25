@@ -12,6 +12,7 @@ import bevy_pbr::render::{
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
     mesh_view_bindings::view,
 };
+import benilla_assets::shaders::air;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var ground: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var ground_samp: sampler;
@@ -30,6 +31,9 @@ struct WowLight {
     fog_params: vec4<f32>,    // 5 x = start yd; y = end yd; z = horizon yd; w = farclip wall
     _rows: array<vec4<f32>, 13>, // 6-18
     cliff: vec4<f32>,         // 19 z = the `cliffDetail` switch
+    _point_count: vec4<f32>,  // 20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> w: WowLight;
 
@@ -37,8 +41,6 @@ struct WowLight {
 // and stay behind the detailed world there. Past the wall they keep their own depth.
 const FAR_OVERLAP: f32 = 33.0;
 const FAR_DEPTH_PUSH: f32 = 0.999;
-
-const HAZE_KNEE: f32 = 1277.0;
 
 // Rock grain on steep ground, laid on from the side at two repeat lengths, the longer one turned so
 // that they never line up into a visible repeat. The slope limits are `terrain.wgsl`'s.
@@ -55,6 +57,8 @@ struct FarVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    // How thick the mist's banks are before this corner (`air::banked`).
+    @location(2) bank: vec2<f32>,
 }
 
 struct FarFsOut {
@@ -70,18 +74,8 @@ fn vertex(in: Vertex) -> FarVsOut {
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.uv = in.uv;
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
-}
-
-/// `benilla_farview::ring::far_visibility`: the scene's own fog ramp up to the knee, the share of
-/// colour it leaves there easing out to nothing at the horizon.
-fn visibility(eye_z: f32) -> f32 {
-    let horizon = w.fog_params.z;
-    let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);
-    let denom = max(w.fog_params.y - w.fog_params.x, 0.001);
-    let ramp = clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
-    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
-    return ramp * (1.0 - t * t);
 }
 
 /// The grain at two scales off one side plane, a half where it is neutral.
@@ -98,8 +92,7 @@ fn no_finer(d: vec2<f32>, least: f32) -> vec2<f32> {
     return d * max(1.0, least / max(length(d), 1e-6));
 }
 
-@fragment
-fn fragment(in: FarVsOut) -> FarFsOut {
+fn shade(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
     if (wall > 0.0 && eye_z < wall - FAR_OVERLAP) {
@@ -148,7 +141,20 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     var rgb = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
     if (w.fog_color.w > 0.5) {
-        rgb = mix(w.fog_color.xyz, rgb, visibility(eye_z));
+        if (w.mist.state.x > 0.5) {
+            rgb = air::seen(
+                w.mist,
+                w.fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+                rgb,
+                in.bank,
+            );
+        } else {
+            let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);
+            rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z, along));
+        }
     }
 
     var out: FarFsOut;
@@ -160,4 +166,19 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     }
     out.depth = depth;
     return out;
+}
+
+// The promise that the written depth is never nearer than the surface's own, so the chip may test
+// before it shades (`promise_depth`). It stands on the entry point, which a condition can only
+// switch as a whole: two entry points over one body.
+@if(DEPTH_PROMISE)
+@fragment
+@early_depth_test(less_equal)
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
+}
+@else
+@fragment
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
 }
