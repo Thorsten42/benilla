@@ -82,6 +82,9 @@ pub struct ViewDistance {
     /// tortoise: the `cliffDetail` CVar: steep terrain takes its textures from the side
     /// (`terrain.wesl`), where the reference lays them straight down; off is the reference.
     pub cliff_detail: bool,
+    /// tortoise: the `lightTable` CVar: a player's own light tables light the world
+    /// (`crate::lighting::OwnLightTables`), where there are any; off is the reference.
+    pub light_table: bool,
     /// tortoise: the `horizonDistance` CVar, how far lit and coloured terrain is drawn past
     /// `farclip` (`crate::far_view`), yards; 0, the reference, draws the flat `.wdl` hull there.
     pub horizon: f32,
@@ -369,6 +372,8 @@ impl Default for ViewDistance {
                 }),
             // `$WOW_CLIFF_DETAIL=1` arms it for the session.
             cliff_detail: std::env::var("WOW_CLIFF_DETAIL").is_ok_and(|v| v == "1"),
+            // `$WOW_LIGHT_TABLE`, a folder of light tables, chooses them for the session.
+            light_table: std::env::var_os("WOW_LIGHT_TABLE").is_some(),
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
@@ -628,6 +633,7 @@ mod tests {
             environment: 1.0,
             fog: 1.0,
             cliff_detail: false,
+            light_table: false,
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
