@@ -150,6 +150,7 @@ mod tests {
             haze: 1.0,
             sink: 0.0,
             drop: 0.0,
+            near: 0.0,
             banks: Default::default(),
             drift: 0.0,
             fair: 1.0,
