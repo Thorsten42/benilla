@@ -360,6 +360,8 @@ fn resolve_mist(
         own.over(&rule, map, [at[0], at[1]], clock.minute as f32)
             .lerp(&rule, light.storm_bcc)
     });
+    // Rain and snow lay the mist evenly: the banks are fine weather's, as the clear spells are.
+    layers.banks *= air::calm(light.storm_bcc);
     if ffx.runs(false) {
         layers = layers.under_glow(light.glow);
     }
@@ -376,6 +378,7 @@ fn resolve_mist(
         drop: lie.drop,
         banks,
         drift: view.drift,
+        fair: air::calm(light.storm_bcc),
         toward: light.cloud_glow_dir.to_array(),
         sky: horizon.distance().unwrap_or(CAM_FAR),
         // A far view ends as it does under the outdoor fog; without one the world ends at the wall.

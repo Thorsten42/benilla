@@ -187,7 +187,17 @@ const STORM_DENSITY: f32 = 2.5;
 /// The banks' spread where the usual hangs in the air, what twice as much adds to it, and what a
 /// low sheet adds: mist drifts in banks most over marsh, old forest and a misty coast, least on a
 /// dry plain in the wind.
-const BANKS: (f32, f32, f32) = (0.4, 0.1, 0.1);
+const BANKS: (f32, f32, f32) = (0.6, 0.1, 0.1);
+/// The most the rule spreads them: a view through a few hundred yards of mist then opens about
+/// every six minutes for a good minute.
+const MOST_BANKS: f32 = 0.75;
+
+/// How much of the banks and the clear spells a `storm` (0 to 1) leaves: in rain and snow the
+/// mist lies thick and even and nothing opens, and they are gone when the weather is four tenths
+/// of a storm. It is fine weather in which mist drifts away.
+pub fn calm(storm: f32) -> f32 {
+    smooth(0.4, 0.0, storm)
+}
 
 impl Zone {
     /// The rule: the mist a zone's own colours give.
@@ -203,7 +213,7 @@ impl Zone {
         let bright = |by: f32| self.fog.map(|c| 1.0 - (1.0 - c).powf(by));
         let banks = BANKS.0 + BANKS.1 * self.thick.max(0.01).log2() + BANKS.2 * self.low;
         Layers {
-            banks: banks.clamp(0.0, 0.6),
+            banks: banks.clamp(0.0, MOST_BANKS),
             high: Height {
                 base: 0.0,
                 fade: FADE * self.tall,
@@ -275,6 +285,8 @@ pub struct Air {
     pub banks: Banks,
     /// How much of [`Layers::banks`] is drawn, the player's dial: 0 stills the mist, 1 is all.
     pub drift: f32,
+    /// How fine the weather is, 1 to 0 ([`calm`]): the clear spells' share. In rain nothing clears.
+    pub fair: f32,
     /// The unit vector to the sun or the moon.
     pub toward: [f32; 3],
     /// How much mist lies before the open sky, as a distance.
@@ -294,6 +306,16 @@ fn stack(y: f32, fade: f32) -> f32 {
 }
 
 impl Air {
+    /// What a clear spell leaves of the two near layers and of the two far ones for an eye at `x`
+    /// and `z`, both 1 nearly all the time. The whole frame takes it alike: a spell is miles wide.
+    /// It comes in fine weather, wherever there is mist and whether banks drift there or not, and
+    /// never in rain or with the drift switched off. The far haze goes with it in part, or the
+    /// evening's glow would stand alone over the opened land as a yellow band.
+    pub fn thinned(&self, at: [f32; 2]) -> (f32, f32) {
+        let spell = self.drift.clamp(0.0, 1.0) * self.fair.clamp(0.0, 1.0) * self.banks.clear(at);
+        (1.0 - drift::CLEARS * spell, 1.0 - drift::CLEARS_FAR * spell)
+    }
+
     /// The rows of `air.wgsl`'s `Air` for an eye at `eye` (x, the height, z). What a pixel would
     /// work out alike for the whole frame is worked out here, and every exponent is one to the
     /// base 2, the chip's own.
@@ -310,11 +332,12 @@ impl Air {
         rows[1] = [self.toward[0], self.toward[1], self.toward[2], self.sky];
         rows[2] = height(l.high);
         rows[3] = height(l.low);
+        let (near, far) = self.thinned([eye[0], eye[2]]);
         rows[4] = std::array::from_fn(|i| {
             let times = if i == GLOW || i == FAR {
-                self.haze
+                self.haze * far
             } else {
-                self.density
+                self.density * near
             };
             -LOG2_E * l.of[i].density * times
         });
@@ -530,8 +553,13 @@ mod tests {
             haze: 1.0,
             sink: 0.0,
             drop: 0.0,
-            banks: Banks::at(900.0, 0.0),
+            // A moment between two clear spells.
+            banks: (3..)
+                .map(|i| Banks::at(f64::from(i) * 300.0, 0.0))
+                .find(|banks| banks.clear(EYE) == 0.0)
+                .unwrap(),
             drift: 0.0,
+            fair: 1.0,
             toward: [0.6, 0.2, 0.774_596_7],
             sky: 8000.0,
             ends: (1277.0, 8000.0),
@@ -676,10 +704,11 @@ mod tests {
                     .map(|t| (eye_y + way[1] * t - self.floor - h.base + down, bank(i, t)))
                     .map(|(y, bank)| f64::from((-y.max(0.0) / h.fade).exp() * step * bank))
                     .sum();
+                let (near, far) = self.thinned(EYE);
                 let times = if i == GLOW || i == FAR {
-                    self.haze
+                    self.haze * far
                 } else {
-                    self.density
+                    self.density * near
                 };
                 // The far layer thins the higher the eye stands over what it looks at.
                 let seen_from_above = if i == FAR && self.drop > 0.0 {
@@ -931,6 +960,10 @@ mod tests {
         let (mut least, mut most, mut sum, mut n) = (1.0f32, 0.0f32, 0.0f32, 0);
         for secs in 0..40 {
             drifting.banks = Banks::at(f64::from(secs) * 97.0, 0.0);
+            // A clear spell is another test's.
+            if drifting.banks.clear(EYE) > 0.0 {
+                continue;
+            }
             for turn in 0..12 {
                 let (sin, cos) = (turn as f32 * std::f32::consts::FRAC_PI_6).sin_cos();
                 let left = drifting
@@ -955,6 +988,54 @@ mod tests {
         let far = |air: &Air| air.through(2000.0, [6000.0, 1500.0, 0.0], NOTHING);
         let (a, b) = (far(&drifting), far(&air(EVENING)));
         assert!((a.1 - b.1).abs() < 0.01, "{a:?} {b:?}");
+    }
+
+    /// A clear spell takes most of the two near layers away for the whole view and two thirds of
+    /// the far ones; it comes with or without banks, half of it in weather half fine, and neither in
+    /// rain nor with the dial at 0.
+    #[test]
+    fn a_clear_spell_thins_the_near_mist_where_banks_drift() {
+        let eye = [EYE[0], 45.0, EYE[1]];
+        let moment = |wanted: fn(f32) -> bool| {
+            (0..4000)
+                .map(|i| Banks::at(f64::from(i) * 30.0, 0.0))
+                .find(|b| wanted(b.clear(EYE)))
+                .unwrap()
+        };
+        let mut air = Air {
+            drift: 1.0,
+            ..air(EVENING)
+        };
+        air.banks = moment(|clear| clear == 0.0);
+        let usual = air.rows(eye);
+        air.banks = moment(|clear| clear > 0.95);
+        let clear = air.rows(eye);
+        for near in [BROAD, LOW] {
+            assert!(usual[4][near] <= 0.0);
+            assert!(clear[4][near].abs() <= 0.2 * usual[4][near].abs());
+        }
+        for far in [GLOW, FAR] {
+            let left = clear[4][far] / usual[4][far];
+            assert!((0.3..0.45).contains(&left), "{left}");
+        }
+        air.layers.banks = 0.0;
+        assert_eq!(air.rows(eye)[4], clear[4]);
+        air.fair = 0.5;
+        let half = air.rows(eye)[4][BROAD] / usual[4][BROAD];
+        assert!((0.55..0.62).contains(&half), "{half}");
+        air.fair = 0.0;
+        assert_eq!(air.rows(eye)[4], usual[4]);
+        air.fair = 1.0;
+        air.drift = 0.0;
+        assert_eq!(air.rows(eye)[4], usual[4]);
+    }
+
+    /// Fine weather has the banks and the clear spells in full, and by four tenths of a storm
+    /// the mist lies even.
+    #[test]
+    fn rain_lays_the_mist_evenly() {
+        assert_eq!((calm(0.0), calm(0.4), calm(1.0)), (1.0, 0.0, 0.0));
+        assert!((0.3..0.7).contains(&calm(0.2)));
     }
 
     /// With banks the shader's sum is no longer exact: it takes each layer's own depth times the
@@ -1058,11 +1139,11 @@ mod tests {
         let text = "place 1\nat 6:00 high 0 90 low 0 40\ndrift 0.2\nat 18:00 high 0 90 low 0 40\n";
         let t = Table::parse(text).unwrap();
         let rule = EVENING.layers();
-        assert!((rule.banks - 0.4).abs() < 1e-6);
+        assert!((rule.banks - 0.6).abs() < 1e-6);
         let at = |minute: f32| t.over(&rule, 1, [0.0, 0.0], minute).banks;
         assert!((at(360.0) - 0.2).abs() < 1e-6);
-        assert!((at(1080.0) - 0.4).abs() < 1e-6);
-        assert!((at(720.0) - 0.3).abs() < 1e-6);
+        assert!((at(1080.0) - 0.6).abs() < 1e-6);
+        assert!((at(720.0) - 0.4).abs() < 1e-6);
         assert!(
             Table::parse("place 1\ndrift 0.2").is_err(),
             "no hour to set it for"

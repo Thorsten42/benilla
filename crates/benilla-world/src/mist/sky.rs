@@ -152,6 +152,7 @@ mod tests {
             drop: 0.0,
             banks: Default::default(),
             drift: 0.0,
+            fair: 1.0,
             toward: [0.0, 1.0, 0.0],
             sky: 1000.0,
             ends: (500.0, 1000.0),
