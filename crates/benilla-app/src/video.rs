@@ -444,6 +444,8 @@ impl VideoKnobs<'_> {
             "cliffdetail" => view.cliff_detail = ev.flag(),
             // tortoise: the player's own light tables or the game's, read by the next resolve.
             "lighttable" => view.light_table = ev.flag(),
+            // tortoise: lightning and thunder in heavy rain, read by the weather's next tick.
+            "thunder" => view.thunder = ev.flag(),
             // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the
             // change.
             "groundcoverdensity" => clutter.set_boost(v),

@@ -282,9 +282,10 @@ pub(super) fn update_time_lighting(
     eye_liquid: crate::liquid::EyeLiquid,
     viewer: Res<crate::view::Viewer>,
     weather: Option<Res<crate::weather::WeatherState>>,
-    (view, horizon): (
+    (view, horizon, thunder): (
         Res<crate::view::ViewDistance>,
         Res<crate::far_view::Horizon>,
+        Option<Res<crate::weather::Thunder>>,
     ),
     time: Res<Time>,
     wmo_fog: Res<crate::wmo_portal::CameraWmoFog>,
@@ -406,7 +407,7 @@ pub(super) fn update_time_lighting(
     let (fac1, fac2) = submerged
         .ocean_depth_factors(eye_liquid.eye_z())
         .unwrap_or((1.0, 1.0));
-    let resolved = WowLighting {
+    let mut resolved = WowLighting {
         ambient: hsv_value_scale(atmo.ambient, fac1),
         diffuse: hsv_value_scale(atmo.sun_diffuse, fac2),
         spec: atmo.sun_color, // row 9, the specular colour
@@ -449,6 +450,10 @@ pub(super) fn update_time_lighting(
         },
         cloud_glow_track: daynight::cloud_glow_track(minute_f),
     };
+    // tortoise: a strike of lightning lights the frame; without the `thunder` CVar there is none.
+    if let Some(flash) = thunder.as_ref().map(|t| t.flash).filter(|f| *f > 0.0) {
+        crate::weather::lit(&mut resolved, flash);
+    }
     // Assigned only on a change: the deref marks the resource changed, and readers gate on that.
     if *lighting != resolved {
         *lighting = resolved;
@@ -690,6 +695,7 @@ mod tests {
             fog,
             cliff_detail: false,
             light_table: false,
+            thunder: false,
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
