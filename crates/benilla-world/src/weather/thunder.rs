@@ -2,8 +2,9 @@
 //! (`SMSG_WEATHER`), and its rain never thunders; later clients have a thunderstorm of their own.
 //! With the `thunder` CVar on, heavy rain strikes: a strike is two or three pulses of light within
 //! a third of a second, which the frame's light takes ([`Thunder::flash`]), and its thunder
-//! follows by its distance at the speed of sound ([`Thunderclap`]). Off, the reference, nothing
-//! here runs and the light is the reference's.
+//! follows by its distance at the speed of sound ([`Thunderclap`]). The sky draws the brightest
+//! strike's channel where it fell ([`Thunder::bolt`]). Off, the reference, nothing here runs and
+//! the light is the reference's.
 //!
 //! Deviation (tortoise, the `thunder` CVar): lightning and thunder in heavy rain, because the
 //! reference has none and a storm without them is only a darker rain; off by default.
@@ -23,6 +24,8 @@ const RANGE: (f32, f32) = (150.0, 2600.0);
 const SOUND: f32 = 375.0;
 /// The thunder's recordings, the game's own four.
 const CLAPS: u8 = 4;
+/// The shapes a strike's channel is drawn in (`sun::bolt`).
+pub(crate) const BOLT_SHAPES: u8 = 4;
 
 /// A thunder that has reached the listener: the app's sound plays it.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
@@ -62,6 +65,31 @@ struct Strike {
     /// 0 to 1 by its distance.
     power: f32,
     pulses: [Pulse; 3],
+    /// Where it fell: the way there along the ground (a unit vector) and how far, yards.
+    toward: Vec3,
+    yards: f32,
+    /// Which of the [`BOLT_SHAPES`] its channel has.
+    shape: u8,
+}
+
+/// A strike's channel for the sky to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Bolt {
+    /// The way to it along the ground, a unit vector.
+    pub(crate) toward: Vec3,
+    /// How far off it fell, yards.
+    pub(crate) yards: f32,
+    /// Its light, 0 to 1.
+    pub(crate) light: f32,
+    /// Which of the [`BOLT_SHAPES`].
+    pub(crate) shape: u8,
+}
+
+/// The way along the ground at the compass bearing `degrees`, clockwise from north.
+fn bearing(degrees: f32) -> Vec3 {
+    let b = degrees.to_radians();
+    // North is the map's +x, which is the scene's -z; east the scene's +x.
+    Vec3::new(b.sin(), 0.0, -b.cos())
 }
 
 impl Strike {
@@ -77,6 +105,19 @@ impl Strike {
         let t = (now - self.at) as f32;
         self.power * self.pulses.iter().map(|p| p.light(t)).fold(0.0, f32::max)
     }
+
+    /// Its channel at `now`. The channel itself is bright at any distance, where the light it
+    /// throws on the sky falls off: a far one keeps four tenths of a near one's.
+    fn bolt(&self, now: f64) -> Bolt {
+        let t = (now - self.at) as f32;
+        let pulse = self.pulses.iter().map(|p| p.light(t)).fold(0.0, f32::max);
+        Bolt {
+            toward: self.toward,
+            yards: self.yards,
+            light: (pulse * (0.4 + 0.6 * self.power)).min(1.0),
+            shape: self.shape,
+        }
+    }
 }
 
 /// The storm's lightning: when the next strike falls, the strikes alight and the thunders on
@@ -86,6 +127,8 @@ pub struct Thunder {
     /// The light of this frame's strikes, 0 to 1: lighting adds it to the sky, the clouds, the
     /// fog and the ambient light.
     pub(crate) flash: f32,
+    /// The channel of the brightest strike alight, for the sky to draw (`sun::bolt`).
+    pub(crate) bolt: Option<Bolt>,
     /// The generator's state; 0 until the first roll seeds it from the clock.
     seed: u32,
     /// When the next strike falls; `None` while it does not thunder.
@@ -161,12 +204,17 @@ impl Thunder {
             // The next one begins before this one is out.
             at += length * (0.5 + 0.45 * self.roll(now));
         }
+        let variant = ((self.roll(now) * f32::from(CLAPS)) as u8).min(CLAPS - 1);
+        let toward = bearing(360.0 * self.roll(now));
+        let shape = ((self.roll(now) * f32::from(BOLT_SHAPES)) as u8).min(BOLT_SHAPES - 1);
         self.strikes.push(Strike {
             at: now,
             power,
             pulses,
+            toward,
+            yards,
+            shape,
         });
-        let variant = ((self.roll(now) * f32::from(CLAPS)) as u8).min(CLAPS - 1);
         self.claps.push((
             now + f64::from(yards / SOUND),
             Thunderclap { loudness, variant },
@@ -201,6 +249,12 @@ impl Thunder {
             .map(|s| s.light(now))
             .fold(0.0, f32::max)
             .min(1.0);
+        self.bolt = self
+            .strikes
+            .iter()
+            .max_by(|a, b| a.light(now).total_cmp(&b.light(now)))
+            .map(|s| s.bolt(now))
+            .filter(|b| b.light > 0.0);
         let mut arrived = Vec::new();
         self.claps.retain(|(due, clap)| {
             let here = *due <= now;
@@ -255,6 +309,34 @@ fn pinned() -> Option<f32> {
     })
 }
 
+/// `$WOW_THUNDER_BOLT=<bearing>,<yards>[,<shape>]` holds a channel in the sky for the session, at
+/// the compass bearing in degrees and that far off, for a picture of one; its light is
+/// `$WOW_THUNDER_FLASH`'s, or full without.
+fn pinned_bolt() -> Option<Bolt> {
+    static PIN: std::sync::OnceLock<Option<Bolt>> = std::sync::OnceLock::new();
+    *PIN.get_or_init(|| {
+        let v = std::env::var("WOW_THUNDER_BOLT").ok()?;
+        let mut parts = v.split(',').map(str::trim);
+        let degrees = parts
+            .next()?
+            .parse::<f32>()
+            .ok()
+            .filter(|d| d.is_finite())?;
+        let yards = parts
+            .next()?
+            .parse::<f32>()
+            .ok()
+            .filter(|y| y.is_finite())?;
+        let shape = parts.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+        Some(Bolt {
+            toward: bearing(degrees),
+            yards: yards.clamp(RANGE.0, RANGE.1),
+            light: pinned().unwrap_or(1.0),
+            shape: shape % BOLT_SHAPES,
+        })
+    })
+}
+
 /// The frame's lightning, after the weather's own tick and before lighting's resolve.
 pub(super) fn thunder_tick(
     time: Res<Time<Real>>,
@@ -265,7 +347,11 @@ pub(super) fn thunder_tick(
 ) {
     if !view.thunder {
         // Nothing alight, nothing under way: the reference's rain.
-        if thunder.flash != 0.0 || thunder.next.is_some() || !thunder.claps.is_empty() {
+        if thunder.flash != 0.0
+            || thunder.bolt.is_some()
+            || thunder.next.is_some()
+            || !thunder.claps.is_empty()
+        {
             *thunder = Thunder {
                 seed: thunder.seed,
                 ..Default::default()
@@ -283,6 +369,9 @@ pub(super) fn thunder_tick(
     }
     if let Some(flash) = pinned() {
         state.flash = flash;
+    }
+    if let Some(bolt) = pinned_bolt() {
+        state.bolt = Some(bolt);
     }
     if state.flash != before {
         thunder.set_changed();
@@ -405,6 +494,30 @@ mod tests {
         // Half a flash is half the way.
         let half = toward([0.1; 3], SKY, 0.5);
         assert!((half[0] - (0.1 + sky[0]) / 2.0).abs() < 1e-6);
+    }
+
+    /// While a strike is alight the sky has its channel: at a bearing along the ground, within
+    /// the strikes' range, in one of the shapes, and gone with the strike.
+    #[test]
+    fn a_strike_alight_has_its_channel() {
+        let mut thunder = seeded();
+        let (mut seen, mut shapes) = (0, [false; BOLT_SHAPES as usize]);
+        for frame in 0..(600 * 60) {
+            thunder.step(f64::from(frame) / 60.0, 1.0);
+            assert_eq!(thunder.bolt.is_some(), thunder.flash > 0.0);
+            let Some(bolt) = thunder.bolt else { continue };
+            seen += 1;
+            assert!((bolt.toward.length() - 1.0).abs() < 1e-5 && bolt.toward.y == 0.0);
+            assert!((RANGE.0..=RANGE.1).contains(&bolt.yards));
+            assert!(bolt.light > 0.0 && bolt.light <= 1.0);
+            // The channel is brighter than the light its strike throws on the sky.
+            assert!(bolt.light >= thunder.flash - 1e-6);
+            shapes[usize::from(bolt.shape)] = true;
+        }
+        assert!(seen > 100 && shapes.iter().all(|s| *s), "{seen} {shapes:?}");
+        // North is the scene's -z, east its +x.
+        assert!((bearing(0.0) - Vec3::NEG_Z).length() < 1e-6);
+        assert!((bearing(90.0) - Vec3::X).length() < 1e-6);
     }
 
     /// Near strikes are bright and loud, far ones a quarter as bright and faint.

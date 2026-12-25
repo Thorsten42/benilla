@@ -12,7 +12,7 @@ use benilla_formats::load_m2_mesh;
 
 use super::materials::{CelestialExt, CelestialMaterial, StarExt, StarMaterial, DISC_HORIZON_FADE};
 use super::mesh::{quad_mesh, radial_sprite, star_field_mesh};
-use super::{MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
+use super::{bolt, MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
 use crate::sky_order;
 
 pub(super) fn setup_sun(
@@ -94,6 +94,29 @@ pub(super) fn setup_sun(
             part: SunPart::Glare,
         },
     ));
+    // tortoise: the lightning's channels (`bolt`), a quad a shape, out of the frame until a
+    // strike is alight. Each has a material of its own: the follow writes each one's light.
+    let channels = images.add(bolt::channels());
+    for shape in 0..bolt::SHAPES {
+        let channel = disc_mats.add(glare(StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 0.0), // per-frame: the strike's light
+            base_color_texture: Some(channels.clone()),
+            unlit: true,
+            cull_mode: None,
+            alpha_mode: AlphaMode::Add,
+            depth_bias: sky_order::GLARE_BIAS,
+            ..default()
+        }));
+        commands.spawn((
+            Mesh3d(meshes.add(bolt::quad(shape))),
+            MeshMaterial3d(channel),
+            Transform::default(),
+            Visibility::Hidden,
+            SunSprite {
+                part: SunPart::Bolt(shape),
+            },
+        ));
+    }
     // The white moon, `moon.blp`, opaque but for its feathered texture alpha.
     let moon_tex = world_assets
         .as_mut()

@@ -18,7 +18,7 @@ use crate::wmo_portal::CameraInteriorClaim;
 use benilla_assets::AdtTile;
 
 use super::materials::{CelestialMaterial, StarMaterial};
-use super::{MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
+use super::{bolt, MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
 
 /// Every disc and glare is a unit quad at radius 12 (`[0x80c4e8]`), 4.77° per world unit, so a
 /// billboard at distance `d` scales by `0.0833 × size × d`.
@@ -266,10 +266,12 @@ pub(super) fn follow_sun(
     mut gate: FlareGate,
     mut mats: ResMut<Assets<CelestialMaterial>>,
     mut sprites: BodySprites<SunSprite>,
+    thunder: Option<Res<crate::weather::Thunder>>,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {
         return;
     };
+    let alight = thunder.as_ref().and_then(|t| t.bolt);
     // The visible sun, which rises and sets, not the near-fixed lighting sun.
     let to_light = light.celestial_dir.normalize_or_zero();
     if to_light == Vec3::ZERO {
@@ -345,6 +347,30 @@ pub(super) fn follow_sun(
                     0.0
                 };
                 let color = Color::srgba(tint[0], tint[1], tint[2], env);
+                benilla_assets::write_gated(
+                    &mut mats,
+                    &mat.0,
+                    |m| m.base.base_color != color,
+                    |m| m.base.base_color = color,
+                );
+            }
+            // tortoise: the channel of the strike alight stands where it fell, at its light;
+            // the other shapes are nothing.
+            SunPart::Bolt(shape) => {
+                let light = match alight.filter(|b| b.shape == shape && !hidden) {
+                    Some(b) => {
+                        let (at, facing, scale) = bolt::place(cam_pos, b.toward, b.yards);
+                        tf.translation = at;
+                        tf.rotation = facing;
+                        tf.scale = scale;
+                        benilla_assets::quantize(b.light, 255.0)
+                    }
+                    None => {
+                        tf.scale = Vec3::ZERO;
+                        0.0
+                    }
+                };
+                let color = Color::srgba(1.0, 1.0, 1.0, light);
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
