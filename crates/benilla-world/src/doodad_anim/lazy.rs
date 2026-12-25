@@ -67,7 +67,7 @@ fn dress(parts: &mut TwinParts, part: Entity, slot: u16) {
     if let Some(mut parked) = parked {
         parked.0 = want.clone();
     }
-    tag.0 = crate::mesh_tag::with_rig(tag.0, slot);
+    tag.value = crate::mesh_tag::with_rig(tag.value, slot);
 }
 
 /// The wake edge: allocate the slot, seed its rows from the pose buffer, then swap the parts, so
@@ -91,7 +91,7 @@ pub(super) fn promote_lazy_rig(
         let root_g = worlds.get(root).copied().unwrap_or_default();
         crate::rig_anim::seed_rig_rows(pose, root_g, &rig, ibp, palettes);
     }
-    // Liveness-checked at apply: only `RigSkin`'s `on_replace` hook frees the slot, so an insert
+    // Liveness-checked at apply: only `RigSkin`'s `on_discard` hook frees the slot, so an insert
     // (or a failed `try_insert`) racing this frame's tile-unload despawn would leak it.
     commands.queue(
         move |world: &mut bevy::ecs::world::World| match world.get_entity_mut(root) {
@@ -190,7 +190,7 @@ mod tests {
             .world_mut()
             .spawn((
                 Mesh3d(stat.clone()),
-                MeshTag(crate::mesh_tag::alpha_bits(1.0)),
+                MeshTag::new(crate::mesh_tag::alpha_bits(1.0)),
                 SkinnedTwin {
                     skinned,
                     stat: stat.clone(),
@@ -249,7 +249,7 @@ mod tests {
         let e = app.world().entity(part);
         (
             e.get::<Mesh3d>().unwrap().0.clone(),
-            crate::mesh_tag::rig_of(e.get::<MeshTag>().unwrap().0),
+            crate::mesh_tag::rig_of(e.get::<MeshTag>().unwrap().value),
         )
     }
 
@@ -493,7 +493,7 @@ mod bound_survives_the_twin_swap {
 
     /// A 1 yd cube, the skinned twin's bind-pose bound.
     fn tiny_mesh() -> Mesh {
-        Mesh::from(bevy::math::primitives::Cuboid::new(1.0, 1.0, 1.0))
+        Mesh::from(bevy::shape::Cuboid::new(1.0, 1.0, 1.0))
     }
 
     /// The authored all-animation bound: a bird's 67 yd circuit around that 1 yd body.

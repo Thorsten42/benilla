@@ -77,7 +77,7 @@ fn dress(parts: &mut Parts, part: Entity, slot: u16) {
     let Ok((_, mut tag, mesh, parked, twin, _)) = parts.get_mut(part) else {
         return; // despawned while released
     };
-    tag.0 = with_rig(tag.0, slot);
+    tag.value = with_rig(tag.value, slot);
     let Some(twin) = twin else {
         return; // a static part carries the slot for its tint alone
     };
@@ -150,7 +150,7 @@ fn release_parked_rigs(
     }
     let mut kept: EntityHashSet = EntityHashSet::default();
     for (part, tag, _, _, twin, skinned) in &parts {
-        if let Some((model, tagged)) = batch.get_mut(&rig_of(tag.0)) {
+        if let Some((model, tagged)) = batch.get_mut(&rig_of(tag.value)) {
             tagged.push(part);
             if skinned && twin.is_none() {
                 kept.insert(*model);
@@ -228,7 +228,7 @@ fn reclaim_woken_rigs(
         for part in children.get(model).into_iter().flatten().copied() {
             let fresh = parts
                 .get(part)
-                .is_ok_and(|(_, tag, _, _, twin, _)| twin.is_some() && rig_of(tag.0) != slot);
+                .is_ok_and(|(_, tag, _, _, twin, _)| twin.is_some() && rig_of(tag.value) != slot);
             if fresh {
                 dress(&mut parts, part, slot);
                 commands.entity(part).try_insert(RigPart(model));
@@ -321,7 +321,7 @@ mod tests {
             .world_mut()
             .spawn((
                 Mesh3d(mesh(SKINNED)),
-                MeshTag(rig_bits(slot) | alpha_bits(1.0)),
+                MeshTag::new(rig_bits(slot) | alpha_bits(1.0)),
                 RigTwin {
                     skinned: mesh(SKINNED),
                     stat: mesh(STATIC),
@@ -365,7 +365,7 @@ mod tests {
         let part = app.world().entity(part_of(app, model));
         let (mesh_now, tagged) = (
             part.get::<Mesh3d>().unwrap().0.clone(),
-            rig_of(part.get::<MeshTag>().unwrap().0),
+            rig_of(part.get::<MeshTag>().unwrap().value),
         );
         let slot = slot_of(app, model);
         assert_eq!(tagged, slot.unwrap_or(0), "the tag names the slot held");
@@ -429,7 +429,7 @@ mod tests {
         let lit = crate::mesh_tag::with_interior_probe(rig_bits(old), 8191);
         let card = app
             .world_mut()
-            .spawn((Mesh3d(mesh(STATIC)), MeshTag(lit)))
+            .spawn((Mesh3d(mesh(STATIC)), MeshTag::new(lit)))
             .id();
         app.world_mut().entity_mut(unit).insert(AnimParked);
         let _hoard = hoard(&mut app, 8);
@@ -464,7 +464,7 @@ mod tests {
             app.world_mut()
                 .spawn((
                     Mesh3d(mesh(STATIC)),
-                    MeshTag(rig_bits(slot)),
+                    MeshTag::new(rig_bits(slot)),
                     RigTwin {
                         skinned: mesh(SKINNED),
                         stat: mesh(STATIC),
@@ -480,7 +480,7 @@ mod tests {
         assert_ne!(new, old);
         for part in late {
             let part = app.world().entity(part);
-            assert_eq!(rig_of(part.get::<MeshTag>().unwrap().0), new);
+            assert_eq!(rig_of(part.get::<MeshTag>().unwrap().value), new);
             assert_eq!(part.get::<Mesh3d>().unwrap().0, mesh(SKINNED));
         }
     }
