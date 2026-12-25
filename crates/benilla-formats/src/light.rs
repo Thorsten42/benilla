@@ -231,10 +231,43 @@ fn blend_alpha(dist: f32, start: f32, end: f32) -> f32 {
 impl LightCatalog {
     /// Read the lighting DBCs off the patch chain.
     pub fn load(chain: &mut Chain) -> Result<Self> {
+        Self::load_with(&mut |name| chain.read_file(name))
+    }
+
+    /// tortoise: the lighting DBCs with those a folder holds in the chain's place, by file name
+    /// (`Light.dbc`, `LightParams.dbc`, `LightIntBand.dbc`, `LightFloatBand.dbc`,
+    /// `LightSkybox.dbc`): a player's own light tables. `None` if the folder holds none of them.
+    pub fn load_over(chain: &mut Chain, folder: &std::path::Path) -> Result<Option<Self>> {
+        Self::over(folder, &mut |name| chain.read_file(name))
+    }
+
+    /// [`Self::load_over`] with `game` answering for the files the folder does not hold.
+    fn over(
+        folder: &std::path::Path,
+        game: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Result<Option<Self>> {
+        let own = |name: &str| folder.join(name.rsplit('\\').next().unwrap_or(name));
+        if ![LIGHT, INT_BAND, FLOAT_BAND, LIGHT_PARAMS, LIGHT_SKYBOX]
+            .iter()
+            .any(|name| own(name).is_file())
+        {
+            return Ok(None);
+        }
+        Self::load_with(&mut |name| {
+            let path = own(name);
+            if path.is_file() {
+                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
+            } else {
+                game(name)
+            }
+        })
+        .map(Some)
+    }
+
+    /// The lighting DBCs from `read`, which answers a chain path with the file's bytes.
+    fn load_with(read: &mut dyn FnMut(&str) -> Result<Vec<u8>>) -> Result<Self> {
         let lights = {
-            let bytes = chain
-                .read_file(LIGHT)
-                .with_context(|| format!("reading {LIGHT}"))?;
+            let bytes = read(LIGHT).with_context(|| format!("reading {LIGHT}"))?;
             let rs = parse(&bytes, light_schema(), "Light")?;
             let mut v = Vec::with_capacity(rs.records().len());
             for r in rs.records() {
@@ -271,12 +304,12 @@ impl LightCatalog {
             v
         };
         let int_bands = load_bands(
-            chain,
+            read,
             INT_BAND,
             band_schema("LightIntBand", FieldType::UInt32),
         )?;
         let float_bands = load_float_bands(
-            chain,
+            read,
             FLOAT_BAND,
             band_schema("LightFloatBand", FieldType::Float32),
         )?;
@@ -286,9 +319,7 @@ impl LightCatalog {
             light_params_water_alpha,
             light_params_skybox,
         ) = {
-            let bytes = chain
-                .read_file(LIGHT_PARAMS)
-                .with_context(|| format!("reading {LIGHT_PARAMS}"))?;
+            let bytes = read(LIGHT_PARAMS).with_context(|| format!("reading {LIGHT_PARAMS}"))?;
             let rs = parse(&bytes, light_params_schema(), "LightParams")?;
             let mut glow = HashMap::with_capacity(rs.records().len());
             let mut highlight = HashMap::with_capacity(rs.records().len());
@@ -321,9 +352,7 @@ impl LightCatalog {
             (glow, highlight, water_alpha, skybox)
         };
         let skyboxes = {
-            let bytes = chain
-                .read_file(LIGHT_SKYBOX)
-                .with_context(|| format!("reading {LIGHT_SKYBOX}"))?;
+            let bytes = read(LIGHT_SKYBOX).with_context(|| format!("reading {LIGHT_SKYBOX}"))?;
             let mut schema = Schema::new("LightSkybox");
             schema.add_field(SchemaField::new("ID", FieldType::UInt32));
             schema.add_field(SchemaField::new("Name", FieldType::String));
@@ -836,6 +865,75 @@ mod ocean_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A DBC file of `fields` dwords a row and no strings but the empty one.
+    fn dbc(fields: usize, rows: &[Vec<u32>]) -> Vec<u8> {
+        let mut out = b"WDBC".to_vec();
+        for v in [rows.len(), fields, 4 * fields, 1] {
+            out.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        for row in rows {
+            assert_eq!(row.len(), fields);
+            out.extend(row.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        out.push(0);
+        out
+    }
+
+    /// One band row: a single key at midnight.
+    fn band(id: u32, value: u32) -> Vec<u32> {
+        let mut row = vec![id, 1];
+        row.extend([0; 16]);
+        row.push(value);
+        row.extend([0; 15]);
+        row
+    }
+
+    /// A game of one light over the whole of map 0, its sunlight `sun`.
+    fn game(sun: u32) -> impl FnMut(&str) -> Result<Vec<u8>> {
+        move |name| {
+            Ok(match name {
+                LIGHT => dbc(12, &[vec![1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]]),
+                LIGHT_PARAMS => dbc(9, &[vec![1, 0, 0, 0, 0, 0, 0, 0, 0]]),
+                INT_BAND => dbc(34, &[band(1, sun)]),
+                FLOAT_BAND => dbc(34, &[band(1, 36_000.0f32.to_bits())]),
+                LIGHT_SKYBOX => dbc(2, &[]),
+                other => anyhow::bail!("not a light table: {other}"),
+            })
+        }
+    }
+
+    // tortoise: a player's own tables stand in the game's place file by file.
+    #[test]
+    fn a_folder_s_tables_stand_in_the_game_s_place_file_by_file() {
+        let folder = std::env::temp_dir().join(format!("benilla-light-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let sun = |cat: &LightCatalog| cat.sample(0, [0.0; 3], 1440, false).sun_diffuse;
+        let plain = LightCatalog::load_with(&mut game(0x00ff_8000)).unwrap();
+        assert_eq!(sun(&plain), [1.0, 128.0 / 255.0, 0.0]);
+
+        // An empty folder is no table at all.
+        assert!(LightCatalog::over(&folder, &mut game(0x00ff_8000))
+            .unwrap()
+            .is_none());
+
+        // One file in it: that one from the folder, the others from the game.
+        std::fs::write(
+            folder.join("LightIntBand.dbc"),
+            dbc(34, &[band(1, 0x0000_00ff)]),
+        )
+        .unwrap();
+        let own = LightCatalog::over(&folder, &mut game(0x00ff_8000))
+            .unwrap()
+            .expect("the folder holds a table");
+        assert_eq!(sun(&own), [0.0, 0.0, 1.0]);
+        assert_eq!(own.sample(0, [0.0; 3], 1440, false).fog_end, 1000.0);
+
+        // A file that is no table fails the whole set, so the game's stays.
+        std::fs::write(folder.join("Light.dbc"), b"not a table").unwrap();
+        assert!(LightCatalog::over(&folder, &mut game(0x00ff_8000)).is_err());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn dbc_to_world_matches_wiki_convertdbtogamecoords() {
