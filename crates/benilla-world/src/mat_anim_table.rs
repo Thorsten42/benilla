@@ -4,7 +4,7 @@
 //! Rows are deltas from the material's build-time seed (`sun_scale.zw = sample(0.0)`, the `tint`
 //! first key), and row 0 is pinned to zero, so a static material (`anim_slots = 0`), a zeroed
 //! studio buffer, a skipped tick and an exhausted table all read the seed. The region sits between
-//! the rig-origin table and the straddle clip table, the palette last; `wow_model.wgsl`'s struct
+//! the rig-origin table and the straddle clip table, the palette last; `wow_model.wesl`'s struct
 //! mirrors this order.
 
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub(crate) const MAX_MAT_ANIM_SLOTS: usize = 2048;
 /// Rows [`MatAnimTable::alloc_spare`] leaves for the lanes that freeze without one.
 const RESERVED_SLOTS: usize = 512;
 
-/// Byte offset of the region in a `wow_light`-layout buffer, in `wow_model.wgsl`'s struct order.
+/// Byte offset of the region in a `wow_light`-layout buffer, in `wow_model.wesl`'s struct order.
 pub(crate) fn region_offset() -> u64 {
     crate::rig_palette::rig_origin_region_offset() + crate::rig_palette::rig_origin_region_bytes()
 }
@@ -36,6 +36,7 @@ pub(crate) fn region_bytes() -> u64 {
 /// bind their own light buffer (the UI model tiles) reads `matanim[slot]` from it, so the table is
 /// uploaded there too. The portrait booths are not on it: their zeroed region is the seed pose.
 #[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct MatAnimMirrors(
     pub std::collections::HashMap<&'static str, bevy::render::render_resource::Buffer>,
 );
@@ -43,6 +44,7 @@ pub struct MatAnimMirrors(
 /// The live delta table, `Arc`-shared for a cheap extract and generation-stamped so an unchanged
 /// table uploads nothing.
 #[derive(Resource, Clone, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct MatAnimTable {
     rows: Arc<Vec<[f32; 4]>>,
     generation: u64,
