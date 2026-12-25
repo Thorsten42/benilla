@@ -70,8 +70,8 @@ git log --oneline --reverse bevy-next..tortoise-next \
 
 ## The branch `tortoise_far_view`
 
-An extra branch on top of `tortoise_version` for a view past the far-clip wall. Both options are off
-by default, and the picture is then unchanged.
+An extra branch on top of `tortoise_version` for a view past the far-clip wall and for mist on the
+land. Its three options are off by default, and the picture is then unchanged.
 
 - tortoise: a far-data crate and its picture tool, for a far view from the installed terrain
 - tortoise: a Cliff Detail option lays the ground textures on cliffs from the side
@@ -79,6 +79,17 @@ by default, and the picture is then unchanged.
 - tortoise: a far view shows its landmarks, the map's largest models and buildings
 - tortoise: a far view's landmarks burn past the wall
 - tortoise: a far city keeps its walls' textures and shows one cathedral at a time
+- tortoise: one fog function for every world shader
+- tortoise: a far view shades no pixel the land before it hides
+- tortoise: a Mist option lays mist on the land in place of the outdoor fog
+- tortoise: under the mist the evening's light comes from the setting sun
+- tortoise: from a hill the mist lies on the land below, not in the air between
+- tortoise: the far view ends at one range from the eye, at the picture's sides too
+- tortoise: the options name the mist Fog, and 1.12's fog Classic Fog Distance
+- tortoise: a ghost keeps the death light's own fog
+- tortoise: banks drift through the mist, so a view opens and closes again
+- tortoise: in fine weather the mist clears for a while, and in rain nothing opens
+- tortoise: the near mist sets in softly, so what stands close keeps its colours
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

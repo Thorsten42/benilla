@@ -7,9 +7,11 @@
 //! Axes are raw WoW world coordinates (+X north, +Y west, +Z up), as `benilla_formats` gives them;
 //! a tile's rows run north to south and its columns west to east, as its ADT's do.
 
+pub mod air;
 pub mod baker;
 pub mod colour;
 pub mod draw;
+pub mod drift;
 pub mod gate;
 pub mod grain;
 pub mod landmark;
