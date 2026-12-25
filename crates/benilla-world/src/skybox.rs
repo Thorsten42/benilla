@@ -128,7 +128,7 @@ fn resolve_camera_skybox(
         let ghost_sky = sampler.as_ref().and_then(|s| {
             let pos = bevy_to_wow(cam.single().ok()?.translation());
             let map = current_map.as_ref().map_or(0, |m| m.0);
-            s.0.ghost_skybox(map, pos)
+            s.game.ghost_skybox(map, pos)
         });
         if let Some(sky) = ghost_sky {
             if want.0.as_deref() != Some(sky) {

@@ -87,6 +87,7 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: banks drift through the mist, so a view opens and closes again
 - tortoise: in fine weather the mist clears for a while, and in rain nothing opens
 - tortoise: the near mist sets in softly, so what stands close keeps its colours
+- tortoise: a player's own light tables can light the world, the Light Tables option
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

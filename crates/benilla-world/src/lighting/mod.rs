@@ -138,7 +138,28 @@ pub(crate) fn quantize_glow(glow: f32) -> f32 {
 
 /// The parsed `Light.dbc` family, resident for the per-frame resample; absent without client data.
 #[derive(Resource)]
-pub(crate) struct LightSampler(pub(crate) LightCatalog);
+pub(crate) struct LightSampler {
+    /// The game's own tables.
+    pub(crate) game: LightCatalog,
+    /// tortoise: a player's own ([`OwnLightTables`]), if their folder holds any.
+    pub(crate) own: Option<LightCatalog>,
+}
+
+impl LightSampler {
+    /// The tables that light the world: the player's own while `own` asks for them and there are
+    /// any, else the game's.
+    pub(crate) fn pick(&self, own: bool) -> &LightCatalog {
+        self.own.as_ref().filter(|_| own).unwrap_or(&self.game)
+    }
+}
+
+/// tortoise: the folder of a player's own light tables, `benilla-config/light`: `Light.dbc`,
+/// `LightParams.dbc`, `LightIntBand.dbc` and `LightFloatBand.dbc` in the game's own format, read
+/// once at the start in the game's place where the folder holds them and never written. The
+/// `lightTable` CVar ([`crate::view::ViewDistance::light_table`]) chooses between them and the
+/// game's. `$WOW_LIGHT_TABLE` names a folder for the session and chooses it.
+#[derive(Resource, Default)]
+pub struct OwnLightTables(pub Option<std::path::PathBuf>);
 
 /// Where the lighting's time of day comes from, for the debug panel.
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
@@ -211,7 +232,12 @@ impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
         // Readers of the resolve run after it.
         configure_lighting_sets(app);
+        // `$WOW_LIGHT_TABLE` names a folder of light tables for the session.
+        if let Some(folder) = std::env::var_os("WOW_LIGHT_TABLE") {
+            app.insert_resource(OwnLightTables(Some(folder.into())));
+        }
         app.init_resource::<WowLighting>()
+            .init_resource::<OwnLightTables>()
             .init_resource::<PropProbes>()
             .init_resource::<GameClock>()
             .init_resource::<WorldTime>()
