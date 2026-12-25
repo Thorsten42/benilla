@@ -99,7 +99,11 @@ impl WaterClips {
 }
 
 /// On an instance root: whether it straddles, a change edge that re-classifies its subtree.
+///
+/// A sparse set: an instance takes it when it first straddles a water plane, and as a table column
+/// each change would move its host to another table.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
 pub struct ModelWaterBand {
     pub straddles: bool,
 }
