@@ -489,7 +489,11 @@ struct FxInstance {
 }
 
 /// A unit's effect instances (the client's per-unit `+0xb4` effect list).
+///
+/// A sparse set: only a unit an effect was attached to carries it, and as a table column it would
+/// split its hosts' table in two.
 #[derive(Component, Default)]
+#[component(storage = "SparseSet")]
 pub(super) struct FxAttached {
     instances: Vec<FxInstance>,
 }

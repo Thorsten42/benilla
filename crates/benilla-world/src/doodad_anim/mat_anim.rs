@@ -173,7 +173,11 @@ pub fn sample_mat_anim(time: Res<Time>, hosts: Query<AlphaHost>, mut q: Query<&m
 
 /// The scan marker: a part whose material can be a [`UvAnimMaterials`] or [`TintAnimMaterials`]
 /// key, inserted at spawn beside the registration, so the draw scan visits only animated parts.
+///
+/// A sparse set: only a part with an animated material carries it, and as a table column it would
+/// split its hosts' table in two.
 #[derive(bevy::prelude::Component)]
+#[component(storage = "SparseSet")]
 pub struct AnimMatPart;
 
 /// Which loop a registered UV material animates on. A material-keyed row serves every instance of

@@ -237,8 +237,11 @@ pub(super) fn upload_prop_probes(
 /// On one entity per lit interior prop; its hook returns the slot to the table. `on_replace`, not
 /// `on_remove`: an insert over a live slot must free the old one, and `on_remove` never fires on
 /// an overwrite.
+///
+/// A sparse set: only a lit interior prop carries it, and as a table column it would split its
+/// hosts' table in two.
 #[derive(Component)]
-#[component(on_replace = free_prop_probe_slot)]
+#[component(storage = "SparseSet", on_replace = free_prop_probe_slot)]
 pub struct PropProbeSlot(pub u16);
 
 fn free_prop_probe_slot(mut world: DeferredWorld, ctx: HookContext) {
