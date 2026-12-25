@@ -190,6 +190,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("view::WorldCamera", "record"),
     ("vis_chain::VisChainOnly", "record"),
     ("water_fx::WaterRipples", "record"),
+    ("weather::Thunderclap", "record"),
     ("weather::WeatherMessage", "record"),
     ("weather::WeatherState", "record"),
     ("wmo_portal::EntityOutdoors", "record"),
