@@ -1,7 +1,7 @@
 # benilla's `wgpu-hal` fork — what differs from upstream, and how to check
 
 Upstream: [`gfx-rs/wgpu`](https://github.com/gfx-rs/wgpu) (`wgpu-hal`), MIT OR Apache-2.0, version
-`30.0.2`, the version the workspace lock resolves to. Wired in through `[patch.crates-io]` in the
+`31.0.1`, the version the workspace lock resolves to. Wired in through `[patch.crates-io]` in the
 workspace root. The crate is copied from the cargo registry as published (`src/`, `build.rs`,
 `Cargo.toml`, `README.md`, the two licence files), except that the three `[[example]]` targets
 are dropped from `Cargo.toml` and `examples/` is not copied. Every hunk is marked `BENILLA:`.
@@ -20,7 +20,7 @@ used to end the process:
   `SurfaceError::Timeout`, which Bevy panics on off Linux.
 
 Upstream tracks it as [gfx-rs/wgpu#9029](https://github.com/gfx-rs/wgpu/issues/9029), still open
-in wgpu 30. 1.12.1 has no such timeout: its frame pass presents when the swap chain is ready.
+in wgpu 31. 1.12.1 has no such timeout: its frame pass presents when the swap chain is ready.
 Found in `pkuzic/benilla-everwood_graphics@6fe464d896`.
 
 ## The patch — `src/vulkan/swapchain/native.rs`, `NativeSwapchain::acquire`
@@ -53,7 +53,7 @@ now waits up to the budget instead of one timeout, so `SurfaceError::Timeout` co
 
 ## How to check
 
-`diff -u <registry>/wgpu-hal-30.0.2/src/vulkan/swapchain/native.rs third_party/wgpu-hal/src/vulkan/swapchain/native.rs`
+`diff -u <registry>/wgpu-hal-31.0.1/src/vulkan/swapchain/native.rs third_party/wgpu-hal/src/vulkan/swapchain/native.rs`
 shows the patch and nothing else; `diff -r` of the two trees shows only that file, the dropped
 `[[example]]` blocks in `Cargo.toml`, and the files not copied (`examples/`, `Cargo.lock`,
 `Cargo.toml.orig`, `.cargo-ok`).
@@ -63,4 +63,4 @@ this path, at the lock's version, with the hunks present.
 ## When to drop it
 
 When wgpu-hal handles the timeout itself ([gfx-rs/wgpu#9029](https://github.com/gfx-rs/wgpu/issues/9029)),
-or when wgpu leaves 30: delete this directory and the `wgpu-hal` line under `[patch.crates-io]`.
+or when wgpu leaves 31: delete this directory and the `wgpu-hal` line under `[patch.crates-io]`.

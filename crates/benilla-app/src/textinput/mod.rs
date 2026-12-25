@@ -26,7 +26,7 @@ impl Plugin for TextInputPlugin {
 /// drops that copy with no error; and Mutter offers the selection only to a data device that was
 /// there when the window took the focus, so every paste would read an empty one.
 fn open_for_window(
-    added: On<Add, RawHandleWrapper>,
+    added: On<Add<RawHandleWrapper>>,
     windows: Query<&RawHandleWrapper, With<PrimaryWindow>>,
     mut clipboard: NonSendMut<HostClipboard>,
 ) {

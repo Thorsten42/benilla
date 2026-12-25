@@ -20,7 +20,7 @@ anyhow = "1.0.102"
 # bevy's default features spelled out: the members of `2d`, `3d` and `ui` less `bevy_ui_widgets`,
 # which nothing here uses, and no `audio`, since the client mixes through kira. Add a feature by
 # name; a plugin that takes bevy with its default features brings the audio stack back.
-bevy = { version = "0.20.1", default-features = false, features = [
+bevy = { version = "0.20", default-features = false, features = [
     "default_app",
     "default_platform",
     "2d_bevy_render",
@@ -30,8 +30,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "scene",
     "picking",
 ] }
-# For the `WOW_GPU_MS` meter's query set, which bevy 0.20 does not wrap; must match bevy's wgpu.
-wgpu = "30"
+# For the `WOW_GPU_MS` meter's query set, which bevy does not wrap; must match bevy's wgpu.
+wgpu = "31"
 clap = { version = "4.6.1", features = ["derive"] }
 sha1 = "0.10.6"
 
@@ -39,9 +39,42 @@ sha1 = "0.10.6"
 # kira 0.12.4, patched to compute spatial gains and the volume tween per output chunk and
 # interpolate them, not per sample frame (`third_party/kira/BENILLA.md`).
 kira = { path = "third_party/kira" }
-# wgpu-hal 30.0.2, patched so a presentation stall past wgpu-core's 1 s frame timeout is waited out
+# wgpu-hal 31.0.1, patched so a presentation stall past wgpu-core's 1 s frame timeout is waited out
 # and not turned into a lost device (`third_party/wgpu-hal/BENILLA.md`).
 wgpu-hal = { path = "third_party/wgpu-hal" }
+# avian3d 0.8.0 and bevy_egui 0.43.2, patched to build on Bevy's main branch
+# (`third_party/avian3d/BENILLA.md`, `third_party/bevy_egui/BENILLA.md`).
+avian3d = { path = "third_party/avian3d" }
+bevy_egui = { path = "third_party/bevy_egui" }
+# Bevy's main branch, numbered 0.20.99 so a `^0.20` requirement takes it: every Bevy crate that a
+# crates.io crate asks for by name, all at one commit.
+bevy = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_app = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_asset = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_camera = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_color = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_core_pipeline = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_curve = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_derive = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_ecs = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_extract = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_image = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_input = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_log = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_math = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_mesh = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_picking = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_platform = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_reflect = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_render = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_shader = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_shape = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_time = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_transform = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_ui_render = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_utils = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_window = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+bevy_winit = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
 
 # Dependencies at opt-level 3 in dev: at opt-level 0, avian/parry collision drops a run to <1 fps.
 [profile.dev.package."*"]
