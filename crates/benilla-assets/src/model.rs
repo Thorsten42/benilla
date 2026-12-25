@@ -5,8 +5,8 @@ use benilla_formats::{
     BillboardKind, BoneScaleAnim, CharSkinSlot, M2Attachment, ModelAnimation, ModelBlend,
     RenderSubmesh, Skeleton,
 };
-use bevy::animation::animatable::Animatable;
-use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
+use bevy::animation::animation_curves::{BlendableCurve, BlendableKeyframeCurve};
+use bevy::animation::blendable::Blendable;
 use bevy::animation::{animated_field, AnimationClip, AnimationTargetId};
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Mat3;
@@ -421,18 +421,18 @@ fn wow_to_bevy_quat() -> Quat {
 }
 
 /// A keyframe curve; one key becomes a flat curve over `[0, duration]`, as Bevy needs two.
-fn keyframe_curve<T: Animatable + Clone>(
+fn keyframe_curve<T: Blendable + Clone>(
     duration: f32,
     keys: Vec<(f32, T)>,
-) -> Option<AnimatableKeyframeCurve<T>> {
+) -> Option<BlendableKeyframeCurve<T>> {
     match keys.len() {
         0 => None,
-        1 => AnimatableKeyframeCurve::new([
+        1 => BlendableKeyframeCurve::new([
             (0.0, keys[0].1.clone()),
             (duration.max(1e-3), keys[0].1.clone()),
         ])
         .ok(),
-        _ => AnimatableKeyframeCurve::new(keys).ok(),
+        _ => BlendableKeyframeCurve::new(keys).ok(),
     }
 }
 
@@ -463,7 +463,7 @@ pub(crate) fn build_animation_clip(
         if let Some(c) = keyframe_curve(anim.duration, trans) {
             clip.add_curve_to_target(
                 target,
-                AnimatableCurve::new(animated_field!(Transform::translation), c),
+                BlendableCurve::new(animated_field!(Transform::translation), c),
             );
             any = true;
         }
@@ -481,7 +481,7 @@ pub(crate) fn build_animation_clip(
         if let Some(c) = keyframe_curve(anim.duration, rot) {
             clip.add_curve_to_target(
                 target,
-                AnimatableCurve::new(animated_field!(Transform::rotation), c),
+                BlendableCurve::new(animated_field!(Transform::rotation), c),
             );
             any = true;
         }
@@ -494,7 +494,7 @@ pub(crate) fn build_animation_clip(
         if let Some(c) = keyframe_curve(anim.duration, scale) {
             clip.add_curve_to_target(
                 target,
-                AnimatableCurve::new(animated_field!(Transform::scale), c),
+                BlendableCurve::new(animated_field!(Transform::scale), c),
             );
             any = true;
         }
@@ -522,7 +522,7 @@ pub(crate) fn build_grip_clip(poses: &[(u16, [f32; 4])]) -> (AnimationClip, Pose
         if let Some(c) = keyframe_curve(0.033, vec![(0.0, rot)]) {
             clip.add_curve_to_target(
                 bone_target_id(bone),
-                AnimatableCurve::new(animated_field!(Transform::rotation), c),
+                BlendableCurve::new(animated_field!(Transform::rotation), c),
             );
             pose.push(PoseBone {
                 bone,

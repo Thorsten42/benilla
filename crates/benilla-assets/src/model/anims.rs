@@ -2,7 +2,7 @@
 
 use benilla_formats::AnimDataCatalog;
 pub use benilla_formats::PlayableAnim;
-use bevy::animation::graph::{AnimationGraph, AnimationNodeIndex};
+use bevy::animation::graph::{BlendGraph, BlendNodeIndex};
 use bevy::prelude::*;
 
 /// One event keyframe on a clip, with where as well as when: the reference's event kernel
@@ -31,10 +31,10 @@ pub struct AnimClip {
     pub anim_id: u16,
     /// The file slot the per-sequence bakes key on, not the index in [`ModelAnimations::clips`].
     pub seq_index: usize,
-    pub node: AnimationNodeIndex,
+    pub node: BlendNodeIndex,
     /// A second full-body node on the same clip, so a key bone's blend slot can run this sequence
     /// on a clock of its own while the primary re-arms it (`+0xc4`, copied whole at `0x7125ea`).
-    pub blend_node: Option<AnimationNodeIndex>,
+    pub blend_node: Option<BlendNodeIndex>,
     pub looping: bool,
     /// Length in seconds; a unit streamed in dead seeks its one-shot to the end pose.
     pub duration: f32,
@@ -58,9 +58,9 @@ pub struct AnimClip {
     pub events: std::sync::Arc<[ClipEvent]>,
     /// Right- and left-arm masked nodes for the sheath family (89/90), so a draw or stow plays
     /// on one arm over the gait.
-    pub arm_nodes: Option<(AnimationNodeIndex, AnimationNodeIndex)>,
+    pub arm_nodes: Option<(BlendNodeIndex, BlendNodeIndex)>,
     /// The upper-body masked node, so a swing or emote plays over the legs' own animation.
-    pub upper_node: Option<AnimationNodeIndex>,
+    pub upper_node: Option<BlendNodeIndex>,
     /// This variation's weight in the reference's per-play roll (`M2Sequence+0x14`, `0x71248a`).
     pub frequency: u16,
     /// The id's next variation (`M2Sequence+0x40`, a file slot) as an index into
@@ -74,14 +74,14 @@ pub struct AnimClip {
     pub poses_bones: bool,
 }
 
-/// A model's animations: one `AnimationGraph` shared by its instances, each with its own player.
+/// A model's animations: one `BlendGraph` shared by its instances, each with its own player.
 #[derive(Clone, Component)]
 pub struct ModelAnimations {
-    pub graph: Handle<AnimationGraph>,
+    pub graph: Handle<BlendGraph>,
     pub clips: Vec<AnimClip>,
     /// The `HandsClosed` grip nodes `(right, left)`, overlaid while that hand holds a weapon
     /// (`0x479660`/`0x60b590`); an empty hand or a forearm shield stays open.
-    pub hand_close: [Option<AnimationNodeIndex>; 2],
+    pub hand_close: [Option<BlendNodeIndex>; 2],
     /// The header's PlayableAnimationLookup (`+0x2c/+0x30`): row `i` substitutes for requested id
     /// `i`. Empty without a table, and [`Self::resolve`] then returns the id itself.
     pub playable_animation_lookup: Vec<PlayableAnim>,
@@ -168,7 +168,7 @@ impl ModelAnimations {
     }
 
     /// The clip a graph node plays as its full-body pose, on either of its two tracks.
-    pub fn clip_at(&self, node: AnimationNodeIndex) -> Option<&AnimClip> {
+    pub fn clip_at(&self, node: BlendNodeIndex) -> Option<&AnimClip> {
         self.clips
             .iter()
             .find(|c| c.node == node || c.blend_node == Some(node))
@@ -271,13 +271,13 @@ mod tests {
 
     // ── ModelAnimations::resolve ──────────────────────────────────────────────
 
-    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::animation::graph::BlendNodeIndex;
 
     fn test_clip(anim_id: u16) -> AnimClip {
         AnimClip {
             anim_id,
             seq_index: 0,
-            node: AnimationNodeIndex::new(0),
+            node: BlendNodeIndex::new(0),
             blend_node: None,
             looping: true,
             duration: 1.0,

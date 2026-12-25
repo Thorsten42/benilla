@@ -1,6 +1,6 @@
 //! Headless tests of [`super::drive_animations`] on synthetic units, across frames.
 
-use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::graph::BlendNodeIndex;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
 
@@ -36,7 +36,7 @@ fn clip(anim_id: u16, node: u32, looping: bool) -> AnimClip {
     AnimClip {
         anim_id,
         seq_index: 0,
-        node: AnimationNodeIndex::new(node as usize),
+        node: BlendNodeIndex::new(node as usize),
         blend_node: None,
         looping,
         duration: 1.0,
@@ -59,7 +59,7 @@ fn clip(anim_id: u16, node: u32, looping: bool) -> AnimClip {
 /// A staff caster: Stand, Run, the staff Ready idle and the precast hold, with a masked variant.
 fn caster_model() -> ModelAnimations {
     let mut hold = clip(51, 3, true); // ReadySpellDirected, the precast hold
-    hold.upper_node = Some(AnimationNodeIndex::new(5));
+    hold.upper_node = Some(BlendNodeIndex::new(5));
     ModelAnimations {
         graph: Handle::default(),
         clips: vec![
@@ -141,6 +141,8 @@ fn app() -> App {
         AssetPlugin::default(),
         bevy::animation::AnimationPlugin,
     ));
+    // Players advance in `PostUpdate`, after the driver seats them, as in the client.
+    benilla_world::rig_anim::plugin(&mut app);
     app.init_resource::<Time>();
     app.init_resource::<NextStep>();
     app.add_systems(bevy::app::First, step_clock);
@@ -312,8 +314,8 @@ fn moving_cast_hold_keeps_its_stow_between_plays() {
 
 /// A fidgeter on real clip assets: Stand's zero-frequency head and max-frequency look-around (the
 /// LCG's first roll, 38, lands on it) and a short ShuffleLeft. Nodes: head, look, shuffle.
-fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<BlendNodeIndex>) {
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     const STAND_SPAN: f32 = 4.0;
@@ -328,10 +330,10 @@ fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
                 .add(c)
         })
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let (graph, nodes) = BlendGraph::from_clips(handles);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     let seq = |id: u16, node, duration: f32, frequency: u16| AnimClip {
         node,
@@ -364,7 +366,7 @@ fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
             anims,
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
         ))
         .id();
@@ -377,7 +379,7 @@ fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
 fn relaxed_base_arms_roll_variations_and_the_shuffle_drives_them() {
     let mut app = app();
     let (unit, nodes) = spawn_fidgeter(&mut app);
-    let active = |app: &App, node: AnimationNodeIndex| {
+    let active = |app: &App, node: BlendNodeIndex| {
         app.world()
             .entity(unit)
             .get::<AnimationPlayer>()
@@ -741,7 +743,7 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
             .entity(unit)
             .get::<AnimationPlayer>()
             .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+            .animation(BlendNodeIndex::new(node as usize))
             .expect("one-shot in flight")
             .speed()
     };
@@ -834,7 +836,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
             .entity(unit)
             .get::<AnimationPlayer>()
             .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+            .animation(BlendNodeIndex::new(node as usize))
             .expect("armed clip in flight")
             .speed()
     };
@@ -909,7 +911,7 @@ fn deferred_combat_clip_plays_once_the_body_frees() {
         .entity(unit)
         .get::<AnimationPlayer>()
         .unwrap()
-        .animation(AnimationNodeIndex::new(3))
+        .animation(BlendNodeIndex::new(3))
         .expect("swing in flight")
         .speed();
     assert_eq!(speed, 1.0, "a consumed clip plays at normal rate");
@@ -1123,7 +1125,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     );
     let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
     let kick = player
-        .animation(AnimationNodeIndex::new(4))
+        .animation(BlendNodeIndex::new(4))
         .expect("the held JumpStart is still the armed clip");
     assert_eq!(
         kick.speed(),
@@ -1144,7 +1146,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     );
     let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
     let kick = player
-        .animation(AnimationNodeIndex::new(4))
+        .animation(BlendNodeIndex::new(4))
         .expect("the cut JumpStart still fades under the transition");
     assert_eq!(
         kick.speed(),
@@ -1315,7 +1317,7 @@ fn the_creep_vis_flag_prowls_the_body() {
 /// The watchdog (`0x719370`) re-arms a loop at each window's end through the variation walk.
 #[test]
 fn a_looping_arm_advances_through_its_variations_at_window_end() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     let mut app = app();
@@ -1329,10 +1331,10 @@ fn a_looping_arm_advances_through_its_variations_at_window_end() {
                 .add(c)
         })
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(clip_handles);
+    let (graph, nodes) = BlendGraph::from_clips(clip_handles);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     // Two Stand variations, equal weight, replay (1,1): every window is exactly one pass.
     let variation = |node| {
@@ -1361,7 +1363,7 @@ fn a_looping_arm_advances_through_its_variations_at_window_end() {
             anims,
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
         ))
         .id();
@@ -1388,7 +1390,7 @@ fn a_looping_arm_advances_through_its_variations_at_window_end() {
 /// A jumper: the airborne clips, Stand and Run, a kit cast with a masked variant, a combat pair.
 fn jumper_model() -> ModelAnimations {
     let mut cast = clip(54, 7, false); // SpellCastOmni, a kit's release anim
-    cast.upper_node = Some(AnimationNodeIndex::new(8));
+    cast.upper_node = Some(BlendNodeIndex::new(8));
     ModelAnimations {
         graph: Handle::default(),
         clips: vec![
@@ -1754,7 +1756,7 @@ fn a_jump_over_a_live_cast_transplants_it_to_the_torso() {
     let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
     assert_eq!(
         drv.overlay.map(|ov| (ov.id, ov.node)),
-        Some((54, AnimationNodeIndex::new(8))),
+        Some((54, BlendNodeIndex::new(8))),
         "the cast transplants onto the SpineLow overlay instead of being replaced"
     );
     assert_eq!(
@@ -1826,7 +1828,7 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
 /// secondary slot and fades it to the base over 150 ms.
 #[test]
 fn a_finished_masked_cast_fades_out_instead_of_snapping() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     let mut app = app();
@@ -1846,10 +1848,10 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
             .add(c)
     };
     // Three nodes: the run base, the cast's full-body node, and the cast's masked twin.
-    let (graph, nodes) = AnimationGraph::from_clips([run_handle, cast_handle.clone(), cast_handle]);
+    let (graph, nodes) = BlendGraph::from_clips([run_handle, cast_handle.clone(), cast_handle]);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     let mut run = clip(5, 0, true);
     run.node = nodes[0];
@@ -1873,7 +1875,7 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
             },
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             MovementState {
                 flags: move_flags::FORWARD,
@@ -2190,7 +2192,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
 /// finish drawer (`0x5fc920` at `0x5fca8c`, `0x5fcaa1`) reach for the bow.
 #[test]
 fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     let mut app = app();
@@ -2204,10 +2206,10 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
                 .add(c)
         })
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let (graph, nodes) = BlendGraph::from_clips(handles);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     // Per-arm masked pairs; with no `$SHL`/`$SHR` a weapon moves at the halfway fallback.
     let family = |id: u16, right: usize, left: usize| {
@@ -2240,7 +2242,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
             anims,
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             // The Z toggle is the local player's alone.
             crate::net::SelfPlayer,
@@ -2326,7 +2328,7 @@ fn lookup(ids: &[u16]) -> Vec<u16> {
 /// meets neither.
 #[test]
 fn the_toggle_draws_nothing_on_a_model_without_sheathe_animations_or_mid_shot() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     let mut app = app();
@@ -2340,10 +2342,10 @@ fn the_toggle_draws_nothing_on_a_model_without_sheathe_animations_or_mid_shot() 
                     .add(c)
             })
             .collect();
-        let (graph, nodes) = AnimationGraph::from_clips(handles);
+        let (graph, nodes) = BlendGraph::from_clips(handles);
         let graph = app
             .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
+            .resource_mut::<Assets<BlendGraph>>()
             .add(graph);
         let mut clips = vec![clip(0, 0, true), clip(46, 0, false)];
         for (c, n) in clips.iter_mut().zip(nodes) {
@@ -2364,7 +2366,7 @@ fn the_toggle_draws_nothing_on_a_model_without_sheathe_animations_or_mid_shot() 
                 },
                 AnimationPlayer::default(),
                 AnimationTransitions::new(),
-                AnimationGraphHandle(graph),
+                BlendGraphHandle(graph),
                 AnimDriver::default(),
                 Wielded {
                     main: Some((2, 0x7)), // a one-handed sword
@@ -2646,7 +2648,7 @@ fn walk_rate(app: &App, unit: Entity) -> f32 {
         .entity(unit)
         .get::<AnimationPlayer>()
         .unwrap()
-        .animation(AnimationNodeIndex::new(2))
+        .animation(BlendNodeIndex::new(2))
         .expect("the walk node is playing")
         .speed()
 }
@@ -2761,7 +2763,7 @@ fn a_mounted_landing_runs_at_the_gaits_rate_not_at_one_times() {
             .entity(unit)
             .get::<AnimationPlayer>()
             .unwrap()
-            .animation(AnimationNodeIndex::new(2)) // the Run node
+            .animation(BlendNodeIndex::new(2)) // the Run node
             .map(|a| a.speed())
     };
     let expected = 14.0 / 9.028;
@@ -2898,8 +2900,8 @@ fn the_mount_transition_takes_bone_0_back_from_a_full_body_one_shot() {
 fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
     const FIELD_MOUNTDISPLAYID: u16 = 133;
     const MOUNT: u16 = 91;
-    let stand_node = AnimationNodeIndex::new(1);
-    let mount_node = AnimationNodeIndex::new(2);
+    let stand_node = BlendNodeIndex::new(1);
+    let mount_node = BlendNodeIndex::new(2);
 
     let mut app = app();
     // A long blend, so a fade cannot pass for a cut.
@@ -3094,7 +3096,7 @@ fn the_precast_bit_alone_never_puts_a_shooter_in_the_drawn_idle() {
 /// the Hold (slots 11/12/15).
 #[test]
 fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     // Stand-in spans; only the order of completions matters.
@@ -3115,10 +3117,10 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
         asset(&mut app, FIRE),
         asset(&mut app, 1.0),
     );
-    let (graph, nodes) = AnimationGraph::from_clips([stand, pull, fire, hold]);
+    let (graph, nodes) = BlendGraph::from_clips([stand, pull, fire, hold]);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
 
     // HumanMale authors all four; only 109 is a loop.
@@ -3149,7 +3151,7 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
             },
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -3237,7 +3239,7 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
 /// fast path (`0x5fe43c`) never parks it, and the same-id dedup (`0x5fdba0`) finds it finished.
 #[test]
 fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     /// Stand-in spans; a fire clip only has to be far shorter than a bow's ~3 s between shots.
@@ -3257,10 +3259,10 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
         asset(&mut app, PULL),
         asset(&mut app, FIRE),
     );
-    let (graph, nodes) = AnimationGraph::from_clips([stand, pull, fire]);
+    let (graph, nodes) = BlendGraph::from_clips([stand, pull, fire]);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
 
     // Unlike `archer_model`, this authors 46, as HumanMale.m2 does.
@@ -3288,7 +3290,7 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
             },
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -3390,9 +3392,9 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
 /// A vendor on real clip assets with HumanMale's timings: Stand 2.667 s (blend 0.5 s), the shuffles
 /// 0.5 s (blend 0.25 s) with `replay = (0,0)`, as all 1130 shipped shuffle records carry, so a
 /// window is one span. Nodes: Stand, ShuffleLeft, ShuffleRight.
-fn spawn_vendor(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
+fn spawn_vendor(app: &mut App) -> (Entity, Vec<BlendNodeIndex>) {
     use benilla_protocol::EntityKind;
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     let handles: Vec<_> = [2.667f32, 0.5, 0.5]
@@ -3405,10 +3407,10 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
                 .add(c)
         })
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let (graph, nodes) = BlendGraph::from_clips(handles);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     let seq = |id: u16, node, duration: f32, blend_time: f32| AnimClip {
         node,
@@ -3439,7 +3441,7 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
             anims,
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             crate::net::NetEntity {
                 kind: EntityKind::Unit,
@@ -3590,7 +3592,7 @@ fn a_disarmed_attacker_swings_and_stands_unarmed() {
             .entity(unit)
             .get::<AnimationPlayer>()
             .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+            .animation(BlendNodeIndex::new(node as usize))
             .is_some()
     };
 
@@ -3706,7 +3708,7 @@ fn an_off_hand_only_fighter_is_the_case_that_punches_off_hand() {
             .entity(unit)
             .get::<AnimationPlayer>()
             .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+            .animation(BlendNodeIndex::new(node as usize))
             .is_some()
     };
     assert!(playing(7), "AttackUnarmedOff(117)");
@@ -3781,7 +3783,7 @@ fn a_special_goes_unarmed_only_when_both_hands_are_empty() {
             .entity(unit)
             .get::<AnimationPlayer>()
             .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+            .animation(BlendNodeIndex::new(node as usize))
             .is_some()
     };
     assert!(playing(&app, armed, 2), "control: the weapon spin");
@@ -4117,7 +4119,7 @@ mod base_anim_lock {
             .id()
     }
 
-    fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
+    fn main_node(app: &App, unit: Entity) -> Option<BlendNodeIndex> {
         app.world()
             .entity(unit)
             .get::<AnimationTransitions>()
@@ -4151,7 +4153,7 @@ mod base_anim_lock {
         oneshot(&mut app, unit, 121);
         assert_eq!(
             main_node(&app, unit),
-            Some(AnimationNodeIndex::new(KNOCKDOWN_NODE as usize)),
+            Some(BlendNodeIndex::new(KNOCKDOWN_NODE as usize)),
             "the impact kit's Knockdown holds the base"
         );
 
@@ -4159,7 +4161,7 @@ mod base_anim_lock {
 
         assert_eq!(
             main_node(&app, unit),
-            Some(AnimationNodeIndex::new(KNOCKDOWN_NODE as usize)),
+            Some(BlendNodeIndex::new(KNOCKDOWN_NODE as usize)),
             "the recompute fires, resolves Stand, and the lock refuses it — the clip stays"
         );
         assert_eq!(
@@ -4188,7 +4190,7 @@ mod base_anim_lock {
 
         assert_eq!(
             main_node(&app, unit),
-            Some(AnimationNodeIndex::new(STAND_NODE as usize)),
+            Some(BlendNodeIndex::new(STAND_NODE as usize)),
             "nothing refused the Stand, so it took the slot"
         );
     }
@@ -4250,7 +4252,7 @@ mod base_anim_lock {
         let unit = knocked_jumper(&mut app);
         app.update(); // settle: Stand
         oneshot(&mut app, unit, 121);
-        let knockdown = AnimationNodeIndex::new(KNOCKDOWN_NODE as usize);
+        let knockdown = BlendNodeIndex::new(KNOCKDOWN_NODE as usize);
         assert_eq!(
             main_node(&app, unit),
             Some(knockdown),
@@ -4318,7 +4320,7 @@ mod routing {
 
     fn masked(anim_id: u16, node: u32, upper: u32) -> AnimClip {
         let mut c = clip(anim_id, node, false);
-        c.upper_node = Some(AnimationNodeIndex::new(upper as usize));
+        c.upper_node = Some(BlendNodeIndex::new(upper as usize));
         c
     }
 
@@ -4568,7 +4570,7 @@ mod routing {
             });
             app.update();
         };
-        let node = AnimationNodeIndex::new(12);
+        let node = BlendNodeIndex::new(12);
         let speed = |app: &App| {
             app.world()
                 .entity(unit)
@@ -4613,13 +4615,8 @@ mod emote_state {
 
     /// Real graph nodes, so loop windows complete: every clip lasts 0.1 s, and the loops are one
     /// pass per window.
-    fn model(
-        app: &mut App,
-    ) -> (
-        ModelAnimations,
-        bevy::animation::graph::AnimationGraphHandle,
-    ) {
-        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    fn model(app: &mut App) -> (ModelAnimations, bevy::animation::graph::BlendGraphHandle) {
+        use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
         use bevy::animation::AnimationClip;
         let ids: [(u16, bool); 6] = [
             (0, true),    // Stand
@@ -4639,10 +4636,10 @@ mod emote_state {
                     .add(c)
             })
             .collect();
-        let (graph, nodes) = AnimationGraph::from_clips(handles);
+        let (graph, nodes) = BlendGraph::from_clips(handles);
         let graph = app
             .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
+            .resource_mut::<Assets<BlendGraph>>()
             .add(graph);
         let clips = ids
             .iter()
@@ -4668,7 +4665,7 @@ mod emote_state {
                 first_seq: None,
                 pose: Default::default(),
             },
-            AnimationGraphHandle(graph),
+            BlendGraphHandle(graph),
         )
     }
 
@@ -4889,7 +4886,7 @@ mod emote_state {
 /// anim (`0x5fe2f0` directly) takes no such test, only `PlayTrack`'s same-id drop.
 #[test]
 fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::AnimationClip;
 
     let mut app = app();
@@ -4901,10 +4898,10 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
             .add(c)
     };
     let (stand, dance, wave) = (asset(10.0), asset(10.0), asset(10.0));
-    let (graph, nodes) = AnimationGraph::from_clips([stand, dance, wave]);
+    let (graph, nodes) = BlendGraph::from_clips([stand, dance, wave]);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     let mut clips = vec![clip(0, 0, true), clip(69, 0, true), clip(67, 0, false)];
     for (c, n) in clips.iter_mut().zip(nodes.iter().copied()) {
@@ -4926,7 +4923,7 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
             },
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
         ))
         .id();

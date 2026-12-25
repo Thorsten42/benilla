@@ -440,7 +440,7 @@ pub(super) fn arm_effect_rig(
             // The clips beside the player: a trail's gate reads the playing sequence off both.
             commands.entity(root).insert((
                 player,
-                AnimationGraphHandle(anims.graph.clone()),
+                BlendGraphHandle(anims.graph.clone()),
                 anims.clone(),
             ));
             // The lifecycle watcher, on a `CEffect` only.

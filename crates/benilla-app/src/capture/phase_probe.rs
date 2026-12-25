@@ -325,7 +325,7 @@ fn report_phases(
 }
 
 /// The entity's draw position within the largest binned phase for `BPI`, in bin iteration order.
-/// A multidrawable batch set keeps its entities private in Bevy 0.20: its entities are neither
+/// A multidrawable batch set keeps its entities private in Bevy: its entities are neither
 /// counted nor found.
 fn binned_position<BPI>(phases: &ViewBinnedRenderPhases<BPI>, main: MainEntity) -> Option<usize>
 where

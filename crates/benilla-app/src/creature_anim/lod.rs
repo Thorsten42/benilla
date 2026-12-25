@@ -11,7 +11,7 @@
 //! are outside the PVS: a body pokes out of its room only through a portal. The PVS is built in
 //! `Update`, before this gate, so a reveal wakes the same frame; every lookup seam fails open.
 
-use bevy::app::AnimationSystems;
+use benilla_world::rig_anim::AnimationSystems;
 use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -143,8 +143,8 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 #[allow(deprecated)] // glam 0.33's `Mat4::*_rh`, kept so the test matrices stay bit-identical
 mod tests {
-    use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::animation_curves::{BlendableCurve, BlendableKeyframeCurve};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
     use bevy::animation::{animated_field, AnimationClip};
 
     use benilla_assets::{
@@ -177,9 +177,9 @@ mod tests {
         let mut clip = AnimationClip::default();
         clip.add_curve_to_target(
             bone_target_id(0),
-            AnimatableCurve::new(
+            BlendableCurve::new(
                 animated_field!(Transform::translation),
-                AnimatableKeyframeCurve::new([(0.0, Vec3::ZERO), (DUR, Vec3::X)])
+                BlendableKeyframeCurve::new([(0.0, Vec3::ZERO), (DUR, Vec3::X)])
                     .expect("two keyframes build"),
             ),
         );
@@ -187,11 +187,11 @@ mod tests {
             .world_mut()
             .resource_mut::<Assets<AnimationClip>>()
             .add(clip);
-        let (graph, node) = AnimationGraph::from_clip(clip_handle);
+        let (graph, node) = BlendGraph::from_clip(clip_handle);
         pose.set_node(node, 0, 0);
         let graph_handle = app
             .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
+            .resource_mut::<Assets<BlendGraph>>()
             .add(graph);
 
         let mut player = AnimationPlayer::default();
@@ -245,7 +245,7 @@ mod tests {
                 Transform::from_translation(at),
                 GlobalTransform::from_translation(at),
                 player,
-                AnimationGraphHandle(graph_handle),
+                BlendGraphHandle(graph_handle),
                 anims,
                 driver,
             ))

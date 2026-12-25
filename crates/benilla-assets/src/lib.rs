@@ -10,7 +10,7 @@ use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, ErasedAssetReader, PathStream, Reader,
     VecReader,
 };
-use bevy::asset::AssetApp;
+use bevy::asset::{AssetApp, CowArc};
 use bevy::prelude::*;
 
 pub mod column_grid;
@@ -186,14 +186,21 @@ fn or_error_cube(
 }
 
 impl AssetReader for MpqAssetReader {
-    async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+    async fn read<'a>(
+        &'a self,
+        path: CowArc<'a, Path>,
+    ) -> Result<impl Reader + 'a, AssetReaderError> {
+        let path: &Path = &path;
         let bytes = or_error_cube(path, self.read_bytes(path), |cube| {
             self.read_candidate(cube)
         })?;
         Ok(VecReader::new(bytes))
     }
 
-    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+    async fn read_meta<'a>(
+        &'a self,
+        path: CowArc<'a, Path>,
+    ) -> Result<impl Reader + 'a, AssetReaderError> {
         // MPQ assets carry no sidecar `.meta`; Bevy falls back to default meta on `NotFound`.
         Err::<VecReader, _>(AssetReaderError::NotFound(path.to_path_buf()))
     }
@@ -226,7 +233,11 @@ pub struct LooseAssetReader {
 }
 
 impl AssetReader for LooseAssetReader {
-    async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+    async fn read<'a>(
+        &'a self,
+        path: CowArc<'a, Path>,
+    ) -> Result<impl Reader + 'a, AssetReaderError> {
+        let path: &Path = &path;
         // The URL holds `/` where the model's name held `\` ([`m2_url`] writes every separator
         // as `/`), so it is turned back for the index.
         let found = first_candidate(path, |name| {
@@ -242,7 +253,10 @@ impl AssetReader for LooseAssetReader {
         Ok(VecReader::new(bytes))
     }
 
-    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+    async fn read_meta<'a>(
+        &'a self,
+        path: CowArc<'a, Path>,
+    ) -> Result<impl Reader + 'a, AssetReaderError> {
         Err::<VecReader, _>(AssetReaderError::NotFound(path.to_path_buf()))
     }
 
@@ -409,6 +423,18 @@ pub fn register_asset_loaders(app: &mut App) {
     app.register_asset_loader(WmoModelLoader);
     app.register_asset_loader(AdtLoader);
     app.register_asset_loader(WdtIndexLoader);
+}
+
+/// The whole file at `path`, read beside the asset `ctx` loads, as its dependency; `None` when it
+/// is missing or unreadable.
+pub(crate) async fn read_bytes(
+    ctx: &mut bevy::asset::LoadContext<'_>,
+    path: impl Into<bevy::asset::AssetPath<'static>>,
+) -> Option<Vec<u8>> {
+    let mut reader = ctx.read_asset(path.into()).await.ok()?;
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -653,7 +679,9 @@ mod tests {
         let read = |url: &str| {
             let url = url.strip_prefix("mpq://").unwrap().to_string();
             block_on(async {
-                let mut out = AssetReader::read(&reader, Path::new(&url)).await.ok()?;
+                let mut out = AssetReader::read(&reader, CowArc::Borrowed(Path::new(&url)))
+                    .await
+                    .ok()?;
                 let mut buf = Vec::new();
                 out.read_to_end(&mut buf).await.ok()?;
                 Some(buf)
@@ -702,7 +730,7 @@ mod tests {
         };
         let read = |r: &dyn ErasedAssetReader, path: &str| {
             block_on(async {
-                let mut out = r.read(Path::new(path)).await.ok()?;
+                let mut out = r.read(CowArc::Borrowed(Path::new(path))).await.ok()?;
                 let mut buf = Vec::new();
                 out.read_to_end(&mut buf).await.ok()?;
                 Some(buf)
@@ -729,9 +757,12 @@ mod tests {
         let reader = MpqAssetReader::open(&data).expect("open mpq reader");
 
         let bytes = block_on(async {
-            let mut r = AssetReader::read(&reader, Path::new("DBFilesClient/Spell.dbc"))
-                .await
-                .expect("read Spell.dbc via AssetReader");
+            let mut r = AssetReader::read(
+                &reader,
+                CowArc::Borrowed(Path::new("DBFilesClient/Spell.dbc")),
+            )
+            .await
+            .expect("read Spell.dbc via AssetReader");
             let mut buf = Vec::new();
             r.read_to_end(&mut buf).await.expect("drain reader");
             buf
@@ -740,7 +771,10 @@ mod tests {
         assert!(bytes.len() > 1_000_000, "Spell.dbc should be sizable");
 
         // A missing path is `NotFound`, which Bevy's meta fallback relies on.
-        let missing = block_on(AssetReader::read(&reader, Path::new("does/not/exist.blp")));
+        let missing = block_on(AssetReader::read(
+            &reader,
+            CowArc::Borrowed(Path::new("does/not/exist.blp")),
+        ));
         assert!(
             matches!(missing, Err(AssetReaderError::NotFound(_))),
             "missing path should be NotFound"
@@ -878,11 +912,11 @@ mod tests {
         app.add_plugins(bevy::asset::AssetPlugin::default());
         app.init_asset::<Image>();
         app.init_asset::<Mesh>();
-        // The M2 loader emits inverse bind poses, an `AnimationClip` and an `AnimationGraph`, which
+        // The M2 loader emits inverse bind poses, an `AnimationClip` and an `BlendGraph`, which
         // `DefaultPlugins` would register.
         app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
         app.init_asset::<bevy::animation::AnimationClip>();
-        app.init_asset::<bevy::animation::graph::AnimationGraph>();
+        app.init_asset::<bevy::animation::graph::BlendGraph>();
         register_asset_loaders(&mut app);
 
         // The campfire: a doodad with embedded textures.

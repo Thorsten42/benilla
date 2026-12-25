@@ -71,6 +71,10 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ),
     // ── Not input at all ────────────────────────────────────────────────────────────────────
     ("ButtonState", Plumbing),
+    // What `WindowEvent`'s variants carry; the stream itself is the channel, and it is swallowed.
+    ("CursorLeft", Plumbing),
+    ("RawCursorMoved", Plumbing),
+    ("WindowResized", Plumbing),
     // Cursor outputs benilla writes; nothing arrives through them.
     ("CursorGrabMode", Plumbing),
     ("CursorIcon", Plumbing),
@@ -99,6 +103,8 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("VideoMode", Plumbing),
     ("Window", Plumbing),
     ("WindowCreated", Plumbing),
+    // Where bevy splits the window's stream into the typed messages.
+    ("WindowEventSystems", Plumbing),
     ("WindowLevel", Plumbing),
     ("WindowMode", Plumbing),
     ("WindowPlugin", Plumbing),

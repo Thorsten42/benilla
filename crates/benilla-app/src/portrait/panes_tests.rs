@@ -10,9 +10,9 @@ fn turning_model() -> benilla_assets::ModelAnimations {
     let clip = |anim_id, node, blend_time, frequency| benilla_assets::AnimClip {
         anim_id,
         seq_index: 0,
-        node: AnimationNodeIndex::new(node),
+        node: BlendNodeIndex::new(node),
         // The blend slot's own track of each, nodes 5 to 8.
-        blend_node: Some(AnimationNodeIndex::new(node + 4)),
+        blend_node: Some(BlendNodeIndex::new(node + 4)),
         looping: true,
         duration: 0.5,
         move_speed: 0.0,
@@ -48,8 +48,8 @@ fn turning_model() -> benilla_assets::ModelAnimations {
     anims
 }
 
-fn node(n: usize) -> AnimationNodeIndex {
-    AnimationNodeIndex::new(n)
+fn node(n: usize) -> BlendNodeIndex {
+    BlendNodeIndex::new(n)
 }
 
 fn weight(player: &AnimationPlayer, n: usize) -> Option<f32> {

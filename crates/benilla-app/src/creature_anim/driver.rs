@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
-use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::graph::BlendNodeIndex;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
 
@@ -70,7 +70,7 @@ fn live_oneshot(
     tr: &AnimationTransitions,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
-) -> Option<(u16, AnimationNodeIndex)> {
+) -> Option<(u16, BlendNodeIndex)> {
     if let Some(ov) = drv.overlay {
         if player.animation(ov.node).is_some_and(|a| !a.is_finished()) {
             return Some((ov.id, ov.node));

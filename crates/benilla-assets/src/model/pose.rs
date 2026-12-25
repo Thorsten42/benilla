@@ -2,8 +2,8 @@
 //! walk, flattened per clip, graph node and bone. The evaluator (`benilla_world::rig_anim::pose`)
 //! reproduces Bevy's `animate_targets` output exactly, so these must match the clips key for key.
 
-use bevy::animation::animatable::Animatable;
-use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::blendable::Blendable;
+use bevy::animation::graph::BlendNodeIndex;
 use bevy::prelude::*;
 
 /// One channel's keyframes, normalized as `UnevenCore::new` does (stable sort by time, the first
@@ -25,7 +25,7 @@ impl<T> Default for PoseTrack<T> {
     }
 }
 
-impl<T: Animatable + Clone> PoseTrack<T> {
+impl<T: Blendable + Clone> PoseTrack<T> {
     /// Mirrors `keyframe_curve`: one key is a constant, and keys that dedup to fewer than two
     /// times are absent, since Bevy's constructor refuses them.
     pub fn new(keys: &[(f32, T)]) -> Self {
@@ -108,12 +108,12 @@ pub struct PoseNode {
     pub mask: u64,
 }
 
-/// A model's baked pose source, filled beside the `AnimationGraph` it mirrors.
+/// A model's baked pose source, filled beside the `BlendGraph` it mirrors.
 #[derive(Clone, Default)]
 pub struct PoseSource {
     /// The pose twin of each built clip (sequence clips in build order, then the grip clip).
     pub clips: Vec<PoseClip>,
-    /// Dense by `AnimationNodeIndex::index()`; `None` for the root/unused slots.
+    /// Dense by `BlendNodeIndex::index()`; `None` for the root/unused slots.
     pub nodes: Vec<Option<PoseNode>>,
     /// Per bone: the mask-group bits it belongs to (the `add_target_to_mask_group` calls).
     pub bone_masks: Vec<u64>,
@@ -121,7 +121,7 @@ pub struct PoseSource {
 
 impl PoseSource {
     /// Record `node` as playing `clip` under `mask`; call it beside each `graph.add_clip*`.
-    pub fn set_node(&mut self, node: AnimationNodeIndex, clip: u32, mask: u64) {
+    pub fn set_node(&mut self, node: BlendNodeIndex, clip: u32, mask: u64) {
         let i = node.index();
         if self.nodes.len() <= i {
             self.nodes.resize(i + 1, None);
@@ -131,7 +131,7 @@ impl PoseSource {
 
     /// The [`PoseNode`] for a graph node, if the evaluator knows it.
     #[inline]
-    pub fn node(&self, node: AnimationNodeIndex) -> Option<PoseNode> {
+    pub fn node(&self, node: BlendNodeIndex) -> Option<PoseNode> {
         self.nodes.get(node.index()).copied().flatten()
     }
 }
@@ -139,7 +139,7 @@ impl PoseSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::animation::animation_curves::AnimatableKeyframeCurve;
+    use bevy::animation::animation_curves::BlendableKeyframeCurve;
     use bevy::curve::Curve;
 
     #[test]
@@ -151,7 +151,7 @@ mod tests {
             (1.2, Vec3::new(5.0, -1.0, 2.0)),
         ];
         let track = PoseTrack::new(&vkeys);
-        let curve = AnimatableKeyframeCurve::new(vkeys).unwrap();
+        let curve = BlendableKeyframeCurve::new(vkeys).unwrap();
         for i in 0..=1400 {
             let t = -0.1 + i as f32 * 0.001;
             assert_eq!(
@@ -168,7 +168,7 @@ mod tests {
             (0.6, Quat::from_axis_angle(Vec3::new(0.6, 0.8, 0.0), 2.9)),
         ];
         let track = PoseTrack::new(&qkeys);
-        let curve = AnimatableKeyframeCurve::new(qkeys).unwrap();
+        let curve = BlendableKeyframeCurve::new(qkeys).unwrap();
         for i in 0..=800 {
             let t = -0.05 + i as f32 * 0.001;
             assert_eq!(
@@ -194,7 +194,7 @@ mod tests {
             (0.5, Vec3::Z),
             (1.0, Vec3::X),
         ]);
-        let curve = AnimatableKeyframeCurve::new([
+        let curve = BlendableKeyframeCurve::new([
             (0.0, Vec3::X),
             (0.5, Vec3::Y),
             (0.5, Vec3::Z),

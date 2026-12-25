@@ -176,11 +176,9 @@ fn arm_sequence_clock(
             }
         }
     }
-    commands.entity(entity).insert((
-        player,
-        AnimationGraphHandle(anims.graph.clone()),
-        anims.clone(),
-    ));
+    commands
+        .entity(entity)
+        .insert((player, BlendGraphHandle(anims.graph.clone()), anims.clone()));
     match kind {
         EntityKind::GameObject if go_state_machine => {
             commands.entity(entity).insert((

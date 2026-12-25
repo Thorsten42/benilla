@@ -37,8 +37,8 @@ pub(crate) fn enabled() -> bool {
 #[derive(Resource, Clone)]
 pub(crate) struct GpuMsShared(pub Arc<AtomicU64>);
 
-/// The wgpu resource census: live buffers, textures and bind groups from wgpu-core's registry
-/// report, refreshed once a frame. Every pass wgpu encodes sizes its usage trackers to these
+/// The wgpu resource census: live buffers, textures and bind groups from wgpu's own counters
+/// (its `counters` feature, which `dev` turns on), refreshed once a frame. Every pass wgpu encodes sizes its usage trackers to these
 /// counts, so pass-encode CPU scales with residency as well as with what is drawn.
 #[derive(Resource, Clone)]
 pub(crate) struct WgpuCensusShared(pub Arc<WgpuCensus>);
@@ -55,19 +55,17 @@ pub(crate) struct WgpuCensus {
     pub draws_ui: AtomicU64,
 }
 
-/// Render world, `Cleanup`: refresh the census from wgpu-core's report.
-fn census(instance: Res<bevy::render::renderer::RenderInstance>, shared: Res<WgpuCensusShared>) {
-    let Some(report) = instance.generate_report() else {
-        return;
-    };
-    let hub = &report.hub;
+/// Render world, `Cleanup`: refresh the census from wgpu's counters.
+fn census(device: Res<RenderDevice>, shared: Res<WgpuCensusShared>) {
+    let live = device.wgpu_device().get_internal_counters().hal;
     let c = &shared.0;
-    c.buffers
-        .store(hub.buffers.num_allocated as u64, Ordering::Relaxed);
-    c.textures
-        .store(hub.textures.num_allocated as u64, Ordering::Relaxed);
-    c.bind_groups
-        .store(hub.bind_groups.num_allocated as u64, Ordering::Relaxed);
+    for (count, counter) in [
+        (&c.buffers, &live.buffers),
+        (&c.textures, &live.textures),
+        (&c.bind_groups, &live.bind_groups),
+    ] {
+        count.store(counter.read().max(0) as u64, Ordering::Relaxed);
+    }
 }
 
 /// Render world, `Cleanup`: the frame's draw calls per phase family. A binned phase draws once
@@ -91,7 +89,7 @@ fn count_draws(
             .map(|p| {
                 p.0.values()
                     .map(|phase| {
-                        // A multidrawable batch set keeps its bins private in Bevy 0.20, so each
+                        // A multidrawable batch set keeps its bins private in Bevy, so each
                         // counts once, as the one multi-draw that encodes it.
                         let multi = phase.multidrawable_meshes.len();
                         let unbatchable: usize = phase
@@ -293,6 +291,7 @@ fn init_stamp(
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
     commands.insert_resource(GpuStamp {
         query_set,

@@ -1,5 +1,5 @@
 //! WMO asset loader: a root file plus its group files (`<stem>_NNN.wmo`), one [`ModelSubmesh`] per
-//! group render batch. Groups are read with [`LoadContext::read_asset_bytes`], not `load()`, which
+//! group render batch. Groups are read with [`crate::read_bytes`], not `load()`, which
 //! would recurse into this loader. The app builds the meshes, paced, as a city's thousands of
 //! batches would land in one frame.
 
@@ -420,7 +420,7 @@ impl AssetLoader for WmoModelLoader {
             (0..root.group_count()).map(|_| None).collect();
         for gi in 0..root.group_count() {
             let group_url = format!("mpq://{stem}_{gi:03}.wmo");
-            let Ok(gbytes) = ctx.read_asset_bytes(group_url).await else {
+            let Some(gbytes) = crate::read_bytes(ctx, group_url).await else {
                 continue; // a missing or unreadable group is skipped
             };
             if let (Some(h), Some(nav)) =

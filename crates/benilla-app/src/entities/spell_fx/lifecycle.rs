@@ -12,7 +12,7 @@
 //! -1, a weighted random pick, because at most one `Spells\` model authors several variations.
 
 use benilla_assets::ModelAnimations;
-use bevy::animation::{graph::AnimationNodeIndex, RepeatAnimation};
+use bevy::animation::{graph::BlendNodeIndex, RepeatAnimation};
 use bevy::prelude::*;
 
 use crate::creature_anim::FxStage;
@@ -28,9 +28,9 @@ pub(crate) const ANIM_DECAY: u16 = 159;
 #[derive(Component)]
 pub(crate) enum FxAnimLife {
     /// Stage 2's birth, waiting for `0x5ff170`'s handover to `Hold`.
-    Birth(AnimationNodeIndex),
+    Birth(BlendNodeIndex),
     /// Nothing left to advance; the node is kept so a reap can stop it before arming `Decay`.
-    Settled(AnimationNodeIndex),
+    Settled(BlendNodeIndex),
 }
 
 impl FxAnimLife {
@@ -52,7 +52,7 @@ impl FxAnimLife {
         }
     }
 
-    fn armed(&self) -> AnimationNodeIndex {
+    fn armed(&self) -> BlendNodeIndex {
         match self {
             Self::Birth(n) | Self::Settled(n) => *n,
         }
@@ -124,7 +124,7 @@ pub(super) fn trace_leg(leg: &str, root: Entity, anim_id: u16) {
 
 /// The reap's decay-out (`0x614150`, gates `0x614187`–`0x6141a1`): arm `Decay` if the model authors
 /// it; otherwise the caller's immediate expiry stands (`0x6141d6`, straight to the destructor).
-fn arm_decay(player: &mut AnimationPlayer, armed: AnimationNodeIndex, anims: &ModelAnimations) {
+fn arm_decay(player: &mut AnimationPlayer, armed: BlendNodeIndex, anims: &ModelAnimations) {
     let Some(decay) = anims.find(ANIM_DECAY) else {
         return;
     };
@@ -153,7 +153,7 @@ mod tests {
         AnimClip {
             anim_id,
             seq_index: node,
-            node: AnimationNodeIndex::new(node),
+            node: BlendNodeIndex::new(node),
             blend_node: None,
             looping,
             duration: 1.0,
@@ -175,7 +175,7 @@ mod tests {
 
     fn repeat(player: &AnimationPlayer, node: usize) -> RepeatAnimation {
         player
-            .animation(AnimationNodeIndex::new(node))
+            .animation(BlendNodeIndex::new(node))
             .expect("armed")
             .repeat_mode()
     }
@@ -185,7 +185,7 @@ mod tests {
     fn state_arms_the_birth_and_watches_for_the_handover() {
         let mut player = AnimationPlayer::default();
         let life = FxAnimLife::arm(&mut player, &clip(0, 0, false), FxStage::State);
-        assert!(matches!(life, FxAnimLife::Birth(n) if n == AnimationNodeIndex::new(0)));
+        assert!(matches!(life, FxAnimLife::Birth(n) if n == BlendNodeIndex::new(0)));
         assert_eq!(repeat(&player, 0), RepeatAnimation::Never);
     }
 
@@ -305,7 +305,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
             .init_asset::<bevy::animation::AnimationClip>()
-            .init_asset::<bevy::animation::graph::AnimationGraph>();
+            .init_asset::<bevy::animation::graph::BlendGraph>();
         benilla_assets::register_asset_loaders(&mut app);
         let server = app.world().resource::<AssetServer>().clone();
         let handles = paths.map(|p| server.load::<M2Model>(m2_url(p)));

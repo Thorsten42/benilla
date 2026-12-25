@@ -480,7 +480,7 @@ struct Tile {
     /// The perspective slot, and so the render layer, it holds; `None` on the orthographic leg.
     cam_slot: Option<usize>,
     /// The graph node per `AnimationData` id the file keys a bone for, and its file slot.
-    clips: HashMap<u16, (AnimationNodeIndex, usize)>,
+    clips: HashMap<u16, (BlendNodeIndex, usize)>,
     /// The id the player has armed, re-armed only on change.
     armed: Option<u16>,
     /// The mat-anim row its materials read their cell clip from (`anim_slots.w`); `None` when the
@@ -712,7 +712,7 @@ fn setup_tiles(
 }
 
 /// `pipe_warm`'s orthographic twin of [`setup_tiles`]' camera, kept in its shape: bevy_pbr keys
-/// mesh pipelines on the projection class (`bevy_pbr-0.20.1` `render/mesh.rs:465`). The real one
+/// mesh pipelines on the projection class (`check_views_need_specialization`). The real one
 /// is not borrowed, since switching it on would draw the warm models into the live atlas.
 pub(crate) fn spawn_warm_tile_cam(
     commands: &mut Commands,
@@ -1805,7 +1805,7 @@ fn uv_stage_rows(
 
 /// What [`build_tile`] made.
 struct BuiltTile {
-    clips: HashMap<u16, (AnimationNodeIndex, usize)>,
+    clips: HashMap<u16, (BlendNodeIndex, usize)>,
     clip_slot: Option<u16>,
     alpha_parts: Vec<AlphaPart>,
     uv_parts: Vec<UvPart>,
@@ -1922,7 +1922,7 @@ fn build_tile(
     // are not applied, since the tile camera is not the world's; no shipped UI file has one.
     let mut pose: Option<RigPose> = None;
     let mut slot: u16 = 0;
-    let mut clips: HashMap<u16, (AnimationNodeIndex, usize)> = HashMap::new();
+    let mut clips: HashMap<u16, (BlendNodeIndex, usize)> = HashMap::new();
     if !model.skeleton.joints.is_empty() {
         let p = RigPose::new(root, &model.skeleton).without_camera_billboards();
         slot = RigSkin::allocate_bones(
@@ -1945,7 +1945,7 @@ fn build_tile(
             player.stop_all();
             commands.entity(root).insert((
                 player,
-                AnimationGraphHandle(anims.graph.clone()),
+                BlendGraphHandle(anims.graph.clone()),
                 anims.clone(),
             ));
             if let Some(drive) = GlobalSeqDrive::new_rig(&anims.global_bones, p.locals.len()) {

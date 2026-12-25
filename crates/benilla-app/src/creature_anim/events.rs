@@ -2,7 +2,7 @@
 //! clip crossed this frame as [`AnimSoundEvent`]s.
 
 use benilla_assets::{AnimClip, ModelAnimations};
-use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::graph::BlendNodeIndex;
 use bevy::prelude::*;
 
 use super::{resolved_id, AnimData, AnimDriver};
@@ -90,7 +90,7 @@ const FRESH_CLIP_HEAD: f32 = 0.25;
 /// One scanned track's memory: the playing node, its last seek, and whether that seek is the arm.
 #[derive(Clone, Copy)]
 pub(crate) struct TrackSeek {
-    node: AnimationNodeIndex,
+    node: BlendNodeIndex,
     seek: f32,
     armed: bool,
 }
@@ -187,7 +187,7 @@ pub(super) fn fire_anim_events(
 pub(crate) fn advance_track(
     last: &mut TrackMemory,
     entity: Entity,
-    node: AnimationNodeIndex,
+    node: BlendNodeIndex,
     cur: f32,
 ) -> Option<f32> {
     let was = last.get(&entity).copied().filter(|t| t.node == node);
@@ -340,12 +340,12 @@ mod tests {
         String::from_utf8_lossy(t).into_owned()
     }
 
-    fn track() -> (TrackMemory, Entity, AnimationNodeIndex, AnimationNodeIndex) {
+    fn track() -> (TrackMemory, Entity, BlendNodeIndex, BlendNodeIndex) {
         (
             TrackMemory::default(),
             Entity::from_raw_u32(1).expect("valid entity id"),
-            AnimationNodeIndex::new(7),  // ShuffleLeft, say
-            AnimationNodeIndex::new(11), // Stand
+            BlendNodeIndex::new(7),  // ShuffleLeft, say
+            BlendNodeIndex::new(11), // Stand
         )
     }
 
@@ -412,7 +412,7 @@ mod tests {
         AnimClip {
             anim_id: 11,
             seq_index: 38,
-            node: AnimationNodeIndex::new(7),
+            node: BlendNodeIndex::new(7),
             blend_node: None,
             looping: true,
             duration: 0.5,

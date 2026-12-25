@@ -408,7 +408,7 @@ fn spawn_slot(
         }
         commands.entity(root).insert((
             player,
-            AnimationGraphHandle(anims.graph.clone()),
+            BlendGraphHandle(anims.graph.clone()),
             anims.clone(),
         ));
         if flexes && rider.is_some() {
@@ -1184,7 +1184,7 @@ mod tests {
         benilla_assets::AnimClip {
             anim_id,
             seq_index: 0,
-            node: bevy::animation::graph::AnimationNodeIndex::new(0),
+            node: bevy::animation::graph::BlendNodeIndex::new(0),
             blend_node: None,
             looping: true,
             duration: 1.0,

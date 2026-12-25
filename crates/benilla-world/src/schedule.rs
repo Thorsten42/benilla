@@ -61,7 +61,7 @@ impl Plugin for SchedulePlugin {
         );
         // The camera's projection and viewport, updated before the transforms propagate, so every
         // system after the propagation reads this frame's. Bevy's UI chain (`CameraUpdateSystems`
-        // → `UiSystems::Layout`, before `Propagate`) made this order and is weak since 0.20.
+        // → `UiSystems::Layout`, before `Propagate`) orders them too, but weakly.
         app.configure_sets(
             PostUpdate,
             bevy::camera::CameraUpdateSystems.before(bevy::transform::TransformSystems::Propagate),
@@ -71,7 +71,7 @@ impl Plugin for SchedulePlugin {
 }
 
 /// Run the initial state's `OnEnter` after startup. `bevy_state` seeds the startup
-/// `StateTransition` before `PreStartup` (`bevy_state-0.20.1/src/app.rs:336`), so an `OnEnter`
+/// `StateTransition` before `PreStartup` (`bevy_state`'s `StatesPlugin`), so an `OnEnter`
 /// for the boot state would run before the patch chain, the Lua VM, the mixer and every catalog;
 /// this moves it after `PostStartup`. Safe while no `Startup` system writes `NextState`;
 /// `insert_state`/`init_state` insert `State<S>` at plugin build either way.

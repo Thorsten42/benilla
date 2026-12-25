@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::graph::BlendNodeIndex;
 use bevy::animation::RepeatAnimation;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{PerspectiveProjection, Projection, RenderTarget};
@@ -180,7 +180,7 @@ pub(super) struct Turn {
     played: Option<u64>,
     /// The node the primary runs, either of its clip's two tracks; the spawn's idle Stand until
     /// the first arm (`0x70ebd0`).
-    pub(super) playing: Option<AnimationNodeIndex>,
+    pub(super) playing: Option<BlendNodeIndex>,
     pub(super) fade: Option<Fade>,
     /// When the primary's window closes, `start + span·R` (`0x712692`); `None` once reported.
     ends: Option<f64>,
@@ -192,7 +192,7 @@ pub(super) struct Turn {
 /// and a track the primary is not using, faded out by λ.
 #[derive(Clone, Copy)]
 pub(super) struct Fade {
-    pub(super) node: AnimationNodeIndex,
+    pub(super) node: BlendNodeIndex,
     /// When λ reaches 0 (`[blk+0x100]`).
     pub(super) until: f64,
     /// The incoming clip's `M2Sequence.blendTime` (`0x7125f2`).

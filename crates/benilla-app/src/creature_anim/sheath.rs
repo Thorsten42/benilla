@@ -104,7 +104,7 @@ impl VisualSheath {
 
 /// A ceremony leg in flight: a masked one-shot on one arm over whatever the body does (`0x60b770`).
 pub(super) struct SheathArm {
-    node: bevy::animation::graph::AnimationNodeIndex,
+    node: bevy::animation::graph::BlendNodeIndex,
     /// The authored `$SHL`/`$SHR` time, when this arm's weapon moves.
     swap_at: f32,
     /// The clip ends with the weapon in hand (the client's `+0xd58` phase bit); a stow is `false`.

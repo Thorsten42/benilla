@@ -208,7 +208,7 @@ impl BoothRig {
 pub(super) fn clear_booth_rig(commands: &mut Commands, root: Entity) {
     commands.entity(root).remove::<(
         AnimationPlayer,
-        AnimationGraphHandle,
+        BlendGraphHandle,
         benilla_assets::ModelAnimations,
         benilla_world::rig_anim::GlobalSeqDrive,
         benilla_world::rig_anim::RigPose,
@@ -266,7 +266,7 @@ pub(super) fn spawn_booth_effects(
             }
             commands.entity(host).insert((
                 player,
-                AnimationGraphHandle(r.animations.graph.clone()),
+                BlendGraphHandle(r.animations.graph.clone()),
                 r.animations.clone(),
             ));
             benilla_world::rig_anim::RigPose::new(host, &r.skeleton).without_camera_billboards()
@@ -549,7 +549,7 @@ pub(super) fn spawn_booth_model(
             set_grip(&mut player, anims.hand_close, grip);
             commands.entity(root).insert((
                 player,
-                AnimationGraphHandle(anims.graph.clone()),
+                BlendGraphHandle(anims.graph.clone()),
                 anims.clone(),
             ));
         }
@@ -786,7 +786,7 @@ impl BoothRig {
 /// repeated because it is a one-key clamp pose.
 pub(super) fn set_grip(
     player: &mut AnimationPlayer,
-    hand_close: [Option<bevy::animation::graph::AnimationNodeIndex>; 2],
+    hand_close: [Option<bevy::animation::graph::BlendNodeIndex>; 2],
     grip: [bool; 2],
 ) {
     for (hand, want) in grip.into_iter().enumerate() {
@@ -1189,7 +1189,7 @@ mod tests {
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node: bevy::animation::graph::AnimationNodeIndex::new(1),
+                node: bevy::animation::graph::BlendNodeIndex::new(1),
                 blend_node: None,
                 looping: true,
                 duration: 0.5,

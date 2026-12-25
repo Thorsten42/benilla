@@ -15,16 +15,19 @@ use bevy::ecs::world::{DeferredWorld, World};
 /// Gather the access of `P`, one member of a set, alone, check it against what the system holds
 /// outside the set, as `ParamSet` does, and add it to `gathered`. Members may conflict with one
 /// another: the set lends one at a time.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error `SystemParam::init_access` itself returns"
+)]
 pub(crate) fn gather<P: SystemParam>(
     state: &P::State,
     meta: &mut SystemMeta,
     outside: &SystemAccess,
     gathered: &mut SystemAccess,
-    world: &mut World,
     member: &str,
-) {
+) -> Result<(), bevy::ecs::system::SystemParamAccessConflict> {
     let mut alone = SystemAccess::default();
-    P::init_access(state, meta, &mut alone, world);
+    P::init_access(state, meta, &mut alone)?;
     assert!(
         outside.is_compatible(&alone),
         "{member} in {} conflicts with a parameter outside its set: {:?}",
@@ -32,20 +35,24 @@ pub(crate) fn gather<P: SystemParam>(
         outside.get_conflicts(&alone),
     );
     gathered.extend(alone);
+    Ok(())
 }
+
+/// The resources and non-send values a set's members declare, each as `(id, is non-send)`.
+type Declared = Box<[(ComponentId, bool)]>;
 
 /// A set's verdict on whether its members can be fetched, kept between runs. A member's fetch
 /// fails only when a resource or non-send value it declares is absent (no member is a
 /// `Single`, `Populated`, `If` or `When`), so the verdict is a function of which declared ones
 /// exist: each run tests their existence, an O(1) lookup apiece, and fetches every member again
-/// only when that changed. Bevy 0.20 has no cheap `validate_param`; fetching each member every
+/// only when that changed. Bevy has no cheap `validate_param`; fetching each member every
 /// run cost the main thread about 4 ms a frame in motion across the call host's sets.
-/// The resources and non-send values a set's members declare, each as `(id, is non-send)`.
-type Declared = Box<[(ComponentId, bool)]>;
-
 #[doc(hidden)]
 #[derive(Default)]
 pub(crate) struct Validity {
+    /// The access gathered for the members, which the first check turns into `declared`:
+    /// `init_access` sees no world to look the resources up in.
+    pub(crate) pending: std::sync::OnceLock<SystemAccess>,
     /// What the members declare, as `(id, is non-send)`, gathered once; `None` for an access
     /// unbounded by name, which fetches every run.
     declared: std::sync::OnceLock<Option<Declared>>,
@@ -99,6 +106,13 @@ impl Validity {
         world: UnsafeWorldCell,
         mut fetch_all: impl FnMut() -> Result<(), SystemParamValidationError>,
     ) -> Result<(), SystemParamValidationError> {
+        if self.declared.get().is_none() {
+            if let Some(gathered) = self.pending.get() {
+                // SAFETY: reads the component registry only.
+                let metadata = unsafe { world.world_metadata() };
+                self.declare(gathered, metadata);
+            }
+        }
         let Some(Some(declared)) = self.declared.get() else {
             return fetch_all();
         };
@@ -201,8 +215,7 @@ macro_rules! disjoint_set {
                 state: &Self::State,
                 meta: &mut bevy::ecs::system::SystemMeta,
                 access: &mut bevy::ecs::system::SystemAccess,
-                world: &mut bevy::ecs::world::World,
-            ) {
+            ) -> Result<(), bevy::ecs::system::SystemParamAccessConflict> {
                 let mut gathered = bevy::ecs::system::SystemAccess::default();
                 $(
                     $(#[cfg($cfg)])?
@@ -211,12 +224,12 @@ macro_rules! disjoint_set {
                         meta,
                         access,
                         &mut gathered,
-                        world,
                         stringify!($field),
-                    );
+                    )?;
                 )*
-                state.validity.declare(&gathered, world);
+                let _ = state.validity.pending.set(gathered.clone());
                 access.extend(gathered);
+                Ok(())
             }
 
             fn apply(
@@ -389,13 +402,13 @@ unsafe impl<A: SystemParam, B: SystemParam> SystemParam for Pair<'_, '_, A, B> {
         state: &Self::State,
         meta: &mut SystemMeta,
         access: &mut SystemAccess,
-        world: &mut World,
-    ) {
+    ) -> Result<(), bevy::ecs::system::SystemParamAccessConflict> {
         let mut gathered = SystemAccess::default();
-        gather::<A>(&state.first, meta, access, &mut gathered, world, "p0");
-        gather::<B>(&state.second, meta, access, &mut gathered, world, "p1");
-        state.validity.declare(&gathered, world);
+        gather::<A>(&state.first, meta, access, &mut gathered, "p0")?;
+        gather::<B>(&state.second, meta, access, &mut gathered, "p1")?;
+        let _ = state.validity.pending.set(gathered.clone());
         access.extend(gathered);
+        Ok(())
     }
 
     fn apply(state: &mut Self::State, meta: &SystemMeta, world: &mut World) {

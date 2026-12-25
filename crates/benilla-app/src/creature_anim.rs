@@ -1038,7 +1038,7 @@ pub(crate) struct AnimDriver {
     deferred: Option<u16>,
     /// The looping arm's node and rolled budget `R` (`block+0xbc`, `0x7126d8`): the watchdog
     /// (`0x719370`) re-picks after `R` passes. `None` for a one-shot or a freeze.
-    loop_window: Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    loop_window: Option<(bevy::animation::graph::BlendNodeIndex, u32)>,
     /// The rate last written to the base slot, recorded for the hover inspector.
     gait_rate: f32,
     /// The last mount display id: any change arms bone 0, like the reference's field watcher
@@ -1051,7 +1051,7 @@ pub(crate) struct AnimDriver {
     /// restart it (a standing locomotion clip also reads rate 0). A symptom fix for the swim hop's
     /// short kick, its mechanism open: the reference's blend source keeps running, so it stays
     /// scoped to the airborne cut.
-    frozen: Option<bevy::animation::graph::AnimationNodeIndex>,
+    frozen: Option<bevy::animation::graph::BlendNodeIndex>,
     /// When the armed Death clip's pass ends, at which the death settles ([`DeathStamps`]).
     death_end: Option<f32>,
 }
@@ -1080,7 +1080,7 @@ impl AnimDriver {
 /// only by the driver's hold logic.
 #[derive(Clone, Copy)]
 struct Overlay {
-    node: bevy::animation::graph::AnimationNodeIndex,
+    node: bevy::animation::graph::BlendNodeIndex,
     id: u16,
     looping: bool,
 }
@@ -1089,7 +1089,7 @@ struct Overlay {
 /// `left`/`total` span 150 ms or the incoming clip's blendTime.
 #[derive(Clone, Copy)]
 struct OverlayFade {
-    out: Option<bevy::animation::graph::AnimationNodeIndex>,
+    out: Option<bevy::animation::graph::BlendNodeIndex>,
     /// Seconds left; λ = `select::blend_lambda(left / total)`.
     left: f32,
     total: f32,
@@ -1099,7 +1099,7 @@ struct OverlayFade {
 /// self-releases (`0x7147b9`).
 #[derive(Clone, Copy)]
 struct Wound {
-    node: bevy::animation::graph::AnimationNodeIndex,
+    node: bevy::animation::graph::BlendNodeIndex,
     /// The wound clip's length in seconds.
     span: f32,
     /// Masked to the upper body, where the base and a one-shot overlay also blend.

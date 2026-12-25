@@ -609,7 +609,7 @@ mod tests {
         app.init_asset::<Mesh>();
         app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
         app.init_asset::<bevy::animation::AnimationClip>();
-        app.init_asset::<bevy::animation::graph::AnimationGraph>();
+        app.init_asset::<bevy::animation::graph::BlendGraph>();
         register_asset_loaders(&mut app);
         let server = app.world().resource::<AssetServer>().clone();
         let display = new_creature_display(&catalog, 4, &server);

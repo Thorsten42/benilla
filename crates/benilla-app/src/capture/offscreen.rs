@@ -196,7 +196,7 @@ mod tests {
             .resource::<Assets<Image>>()
             .get(target.handle.id())
             .unwrap();
-        assert!(image.texture_descriptor.format.is_srgb());
+        assert!(image.texture_descriptor.format.has_srgb_suffix());
         assert!(image
             .texture_descriptor
             .usage

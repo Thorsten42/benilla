@@ -1,6 +1,6 @@
 //! The stationary state-kit pin (`0x5fde80`): a live aura state kit's id takes a still unit's plays.
 
-use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex};
+use bevy::animation::graph::{BlendGraph, BlendGraphHandle, BlendNodeIndex};
 use bevy::animation::transition::AnimationTransitions;
 use bevy::animation::AnimationClip;
 use bevy::prelude::*;
@@ -22,7 +22,7 @@ const SPAN: f32 = 1.0;
 
 /// `OrcMale.m2`'s shape: Stand, Sleep and Cheer, no EmoteSleep, and a baked lookup row sending 71
 /// to Sleep (100) with play code 0, as the shipped model has it. Nodes: Stand, Sleep, Cheer.
-fn spawn_orc(app: &mut App) -> (Entity, [AnimationNodeIndex; 3]) {
+fn spawn_orc(app: &mut App) -> (Entity, [BlendNodeIndex; 3]) {
     let handles: Vec<_> = (0..3)
         .map(|_| {
             let mut c = AnimationClip::default();
@@ -32,10 +32,10 @@ fn spawn_orc(app: &mut App) -> (Entity, [AnimationNodeIndex; 3]) {
                 .add(c)
         })
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let (graph, nodes) = BlendGraph::from_clips(handles);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     let seq = |id: u16, node, looping| AnimClip {
         node,
@@ -72,7 +72,7 @@ fn spawn_orc(app: &mut App) -> (Entity, [AnimationNodeIndex; 3]) {
             anims,
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             MovementState::default(),
         ))
@@ -93,7 +93,7 @@ fn base(app: &App, unit: Entity) -> Option<u16> {
         .0
 }
 
-fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
+fn main_node(app: &App, unit: Entity) -> Option<BlendNodeIndex> {
     app.world()
         .entity(unit)
         .get::<AnimationTransitions>()
@@ -101,7 +101,7 @@ fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
         .get_main_animation()
 }
 
-fn elapsed(app: &App, unit: Entity, node: AnimationNodeIndex) -> f32 {
+fn elapsed(app: &App, unit: Entity, node: BlendNodeIndex) -> f32 {
     app.world()
         .entity(unit)
         .get::<AnimationPlayer>()
@@ -375,7 +375,7 @@ const SPELL_CAST_DIRECTED: u16 = 53;
 
 /// Stand, Run, a one-shot AttackUnarmed, the staff Ready idle, the spell-ready stance and a cast,
 /// on real clip assets. Nodes in that order.
-fn spawn_runner(app: &mut App) -> (Entity, [AnimationNodeIndex; 6]) {
+fn spawn_runner(app: &mut App) -> (Entity, [BlendNodeIndex; 6]) {
     let handles: Vec<_> = (0..6)
         .map(|_| {
             let mut c = AnimationClip::default();
@@ -385,10 +385,10 @@ fn spawn_runner(app: &mut App) -> (Entity, [AnimationNodeIndex; 6]) {
                 .add(c)
         })
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let (graph, nodes) = BlendGraph::from_clips(handles);
     let graph_handle = app
         .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
+        .resource_mut::<Assets<BlendGraph>>()
         .add(graph);
     let seq = |id: u16, node, looping| AnimClip {
         node,
@@ -421,7 +421,7 @@ fn spawn_runner(app: &mut App) -> (Entity, [AnimationNodeIndex; 6]) {
             anims,
             AnimationPlayer::default(),
             AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            BlendGraphHandle(graph_handle),
             AnimDriver::default(),
             MovementState::default(),
         ))

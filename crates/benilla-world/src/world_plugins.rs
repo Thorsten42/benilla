@@ -211,7 +211,7 @@ impl Plugin for WorldFoundation {
         }
     }
 
-    /// Clustering on the CPU, as before Bevy 0.20: no Bevy light reaches a view, and Bevy's GPU
+    /// Clustering on the CPU: no Bevy light reaches a view, and Bevy's GPU
     /// path sizes a zero-sized target for a `ClusterConfig::None` view, which fails validation.
     /// After `PbrPlugin::finish`, which inserts the settings.
     fn finish(&self, app: &mut App) {

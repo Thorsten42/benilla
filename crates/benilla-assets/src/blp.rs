@@ -71,7 +71,7 @@ impl AssetLoader for BlpImageLoader {
                     let name = crate::tga_chain::mip_file_name(&stem, n);
                     let path = AssetPath::from_path_buf(PathBuf::from(name))
                         .with_source(ctx.path().source().clone().into_owned());
-                    let Ok(file) = ctx.read_asset_bytes(path).await else {
+                    let Some(file) = crate::read_bytes(ctx, path).await else {
                         break;
                     };
                     mip_files.push(Some(file));

@@ -27,7 +27,14 @@ pub struct LayoutKeysPlugin;
 impl Plugin for LayoutKeysPlugin {
     #[cfg(not(target_os = "macos"))]
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, remap.before(bevy::input::InputSystems));
+        // After `WindowEventSystems`, where bevy makes the typed messages from the window's
+        // stream, so both are here to rewrite.
+        app.add_systems(
+            PreUpdate,
+            remap
+                .after(bevy::window::WindowEventSystems)
+                .before(bevy::input::InputSystems),
+        );
     }
 
     #[cfg(target_os = "macos")]

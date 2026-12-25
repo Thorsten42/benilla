@@ -228,13 +228,13 @@ fn remaining(player: &AnimationPlayer, anims: &ModelAnimations, anim_id: u16) ->
 mod tests {
     use super::*;
     use benilla_assets::AnimClip;
-    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::animation::graph::BlendNodeIndex;
 
     fn clip(anim_id: u16, node: u32, duration: f32, looping: bool) -> AnimClip {
         AnimClip {
             anim_id,
             seq_index: 0,
-            node: AnimationNodeIndex::new(node as usize),
+            node: BlendNodeIndex::new(node as usize),
             blend_node: None,
             looping,
             duration,
@@ -309,7 +309,7 @@ mod tests {
         body: u16,
         body_clip: Option<(AnimClip, f32)>,
         tag: &[u8; 4],
-    ) -> Option<(AnimationNodeIndex, f32)> {
+    ) -> Option<(BlendNodeIndex, f32)> {
         let mut app = App::new();
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
@@ -356,19 +356,19 @@ mod tests {
         // AttackRifle(49) → 161 on the gun.
         assert_eq!(
             fire(gun(), 49, None, b"$BWR"),
-            Some((AnimationNodeIndex::new(2), 1.0)),
+            Some((BlendNodeIndex::new(2), 1.0)),
             "a rifle-family body clip fires the prop's BowRelease at the literal 1.0"
         );
         // AttackBow(46) → Stand(0) on the bow.
         assert_eq!(
             fire(bow(), 46, None, b"$BWR").map(|(n, _)| n),
-            Some(AnimationNodeIndex::new(1)),
+            Some(BlendNodeIndex::new(1)),
             "a bow-family body clip relaxes the prop to Stand, NOT to its authored 161"
         );
         // The Load/Hold ids are in the same two sets (`0x5fcfb0`/`0x5fcfd0` each test three).
         assert_eq!(
             fire(gun(), 106, None, b"$BWR").map(|(n, _)| n),
-            Some(AnimationNodeIndex::new(2)),
+            Some(BlendNodeIndex::new(2)),
             "LoadRifle is in the rifle family"
         );
         // Neither family: the reference touches no prop at all.
@@ -429,7 +429,7 @@ mod tests {
         let load = |id: u16| Some((clip(id, 9, 1.0, false), 0.433));
         assert_eq!(
             fire(bow(), 105, load(105), b"$BWP").map(|(n, _)| n),
-            Some(AnimationNodeIndex::new(2)),
+            Some(BlendNodeIndex::new(2)),
             "a bow draws on the pull key"
         );
         assert_eq!(
@@ -451,7 +451,7 @@ mod tests {
     fn the_pull_is_rate_matched_to_the_rest_of_the_load_clip() {
         let load = clip(105, 9, 1.0, false);
         let (node, speed) = fire(bow(), 105, Some((load, 0.434)), b"$BWP").expect("armed");
-        assert_eq!(node, AnimationNodeIndex::new(2));
+        assert_eq!(node, BlendNodeIndex::new(2));
         assert!(
             (speed - 1.0 / 0.566).abs() < 1e-3,
             "BowPull fits the 0.566 s left of LoadBow, got {speed}"
@@ -462,7 +462,7 @@ mod tests {
     /// a gun's blast would die the frame it starts.
     #[test]
     fn the_unnock_resets_a_drawn_prop_but_never_a_releasing_one() {
-        fn unnock(prop_anims: ModelAnimations, armed: u16) -> Option<AnimationNodeIndex> {
+        fn unnock(prop_anims: ModelAnimations, armed: u16) -> Option<BlendNodeIndex> {
             let mut app = App::new();
             app.add_systems(Update, reset_ranged_props_on_unnock);
             let wearer = app.world_mut().spawn(crate::creature_anim::NockLatch).id();

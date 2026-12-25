@@ -286,6 +286,7 @@ impl GxTexturePool {
             format: key.1,
             usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = array.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),

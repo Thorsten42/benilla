@@ -1,7 +1,7 @@
 //! Tests for the pure animation selection in [`super`].
 
 use super::*;
-use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::graph::BlendNodeIndex;
 
 fn moving_forward(speed: f32) -> MovementState {
     MovementState {
@@ -15,7 +15,7 @@ fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
     AnimClip {
         anim_id,
         seq_index: 0,
-        node: AnimationNodeIndex::new(0),
+        node: BlendNodeIndex::new(0),
         blend_node: None,
         looping: true,
         duration: 1.0,

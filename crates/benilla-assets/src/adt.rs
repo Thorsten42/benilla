@@ -248,7 +248,7 @@ impl AssetLoader for AdtLoader {
 /// alpha); the base BLP alone is flagged `matte`.
 async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<RawLayer> {
     if let Some(spec) = key.strip_suffix(".blp").map(|stem| format!("{stem}_s.blp")) {
-        if let Ok(bytes) = ctx.read_asset_bytes(mpq_url(&spec)).await {
+        if let Some(bytes) = crate::read_bytes(ctx, mpq_url(&spec)).await {
             if let Ok(chain) = blp_bytes_to_native_chain(&bytes) {
                 return Some(RawLayer {
                     chain,
@@ -257,7 +257,7 @@ async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<RawLayer> {
             }
         }
     }
-    let bytes = ctx.read_asset_bytes(mpq_url(key)).await.ok()?;
+    let bytes = crate::read_bytes(ctx, mpq_url(key)).await?;
     let chain = blp_bytes_to_native_chain(&bytes).ok()?;
     Some(RawLayer { chain, matte: true })
 }
