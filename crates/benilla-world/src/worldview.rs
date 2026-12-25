@@ -3,6 +3,8 @@
 //! so a game concept wired back into the engine breaks it. A crate boundary alone cannot hold that
 //! line: two Bevy systems couple through a runtime resource with no symbol crossing between them.
 
+mod fsr_view;
+
 use bevy::camera::Hdr;
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -216,6 +218,8 @@ fn plugin(app: &mut App) {
         spawn_view_camera.after(benilla_assets::AssetSet::Open),
     )
     .add_systems(Update, fly.in_set(crate::schedule::WorldStage::Input));
+
+    app.add_plugins(fsr_view::plugin);
 
     // `WOW_WORLDVIEW_SHOT=<png>` (at `WOW_WORLDVIEW_SHOT_AT` seconds, default 20) writes one frame
     // and exits, with no subject gate: the client's live shot needs a player the engine lacks.
