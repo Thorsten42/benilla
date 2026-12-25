@@ -16,6 +16,10 @@ use bevy::prelude::*;
 use crate::dev_state::DebugState;
 
 mod precip;
+mod thunder;
+
+pub(crate) use thunder::lit;
+pub use thunder::{Thunder, Thunderclap};
 
 /// Rain's forced-fog window, read by the effect lane's `EffectFog::Rain` row.
 pub(crate) use precip::{RAIN_FOG_END, RAIN_FOG_START};
@@ -313,6 +317,15 @@ impl Plugin for WeatherPlugin {
                 weather_tick
                     .in_set(WeatherTick)
                     .after(crate::schedule::WorldStage::Present),
+            )
+            // tortoise: the storm's lightning, on this frame's rain and before lighting's resolve.
+            .init_resource::<Thunder>()
+            .add_message::<Thunderclap>()
+            .add_systems(
+                Update,
+                thunder::thunder_tick
+                    .in_set(WeatherTick)
+                    .after(weather_tick),
             );
         precip::register(app);
     }

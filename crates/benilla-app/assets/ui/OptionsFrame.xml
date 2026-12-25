@@ -492,6 +492,12 @@
             .. "of the game's own: the colours of the sky, the sunlight, the shade and the fog "
             .. "for every zone and hour.\n\n"
             .. "Without that folder, or with this off, the world is lit as in the original game."
+        -- tortoise: 1.12's rain never thunders.
+        BENILLA_TOOLTIP_THUNDER =
+            "Heavy rain becomes a thunderstorm: lightning lights the sky, the clouds, the fog "
+            .. "and the land for a moment, and its thunder follows, sooner and louder the "
+            .. "nearer it struck.\n\n"
+            .. "With this off, rain is as in the original game."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -540,7 +546,7 @@
                 "RowFogDistance",
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
-                "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable",
+                "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -2152,12 +2158,24 @@
                                                     "BENILLA_TOOLTIP_LIGHT_TABLE")
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the weather's tick reads it
+                                             live. -->
+                                        <Frame name="$parentRowThunder" inherits="BenillaOptionsCheckboxRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLightTable" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLightTable" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "thunder", "Thunderstorms",
+                                                    "BENILLA_TOOLTIP_THUNDER")
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLightTable" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLightTable" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowThunder" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowThunder" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,
