@@ -219,6 +219,9 @@ impl TileState {
 pub(crate) struct Placements {
     /// By MDDF/MODF uniqueId.
     by_id: HashMap<u32, Placement>,
+    /// The uniqueIds of the WMO placements in [`Self::by_id`], a few among thousands of doodads:
+    /// what the interior sync walks each frame. Kept by `register_wmo` and the release.
+    wmos: bevy::platform::collections::HashSet<u32>,
     /// The material dedup, so submeshes sharing a look share one handle and batch.
     materials: MaterialCache,
     /// Placements awaiting their model plus WMO props awaiting their M2s; at zero the spawner skips
@@ -1304,6 +1307,7 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
     );
     placements.pending_spawns += 1;
     placements.unsettled.insert(w.unique_id);
+    placements.wmos.insert(w.unique_id);
 }
 
 /// Drop every streamed tile and the placements they reference, on a cross-map teleport or on
@@ -1460,17 +1464,22 @@ fn rescatter_clutter(
 }
 
 /// Mirror the spawned WMO placements into [`WmoResidency`] each frame, so the interior classifier
-/// re-tests when a building streams in or out; rebuilt whole, as few WMOs are resident.
+/// re-tests when a building streams in or out; rebuilt whole, as few WMOs are resident. It walks
+/// [`Placements::wmos`], not the whole registry, which is doodads but for a few dozen.
 fn sync_interior_volumes(placements: Res<Placements>, mut vols: ResMut<WmoResidency>) {
-    vols.update(
-        placements
-            .by_id
-            .values()
-            .filter_map(|p| match (&p.model, p.spawned) {
-                (ModelHandle::Wmo(h), true) => Some(h.id()),
-                _ => None,
-            }),
-    );
+    vols.update(spawned_wmos(&placements));
+}
+
+/// The models of the WMO placements that are in the world.
+fn spawned_wmos(placements: &Placements) -> impl Iterator<Item = AssetId<WmoModel>> + '_ {
+    placements
+        .wmos
+        .iter()
+        .filter_map(|uid| placements.by_id.get(uid))
+        .filter_map(|p| match (&p.model, p.spawned) {
+            (ModelHandle::Wmo(h), true) => Some(h.id()),
+            _ => None,
+        })
 }
 
 /// Hand the dead tile's surviving M2 placements to a still-loaded referrer and queue a respawn:
@@ -1578,6 +1587,7 @@ fn release_placement(
     };
     if drop_it {
         if let Some(p) = placements.by_id.remove(&uid) {
+            placements.wmos.remove(&uid);
             // Its unspawned model and props leave the pending count with it.
             placements.pending_spawns -=
                 usize::from(!p.spawned) + p.doodads.iter().filter(|d| !d.spawned).count();
@@ -1905,6 +1915,58 @@ mod straddler_tests {
         register_doodad(&mut placements, &server, &d, (3, 5));
         assert!(placements.unsettled.is_empty(), "a second referrer");
         assert_eq!(placements.by_id[&7].refs, 2);
+    }
+
+    /// The interior sync walks the buildings' own list: a building is in it from its registration
+    /// to its release, reads as resident once it has spawned, and no doodad is ever in it.
+    #[test]
+    fn the_interior_sync_walks_the_buildings_alone() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<M2Model>()
+            .init_asset::<WmoModel>();
+        let server = app.world().resource::<AssetServer>().clone();
+        let mut placements = Placements::default();
+        let d = Doodad {
+            model: "d.mdx".into(),
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            unique_id: 7,
+        };
+        register_doodad(&mut placements, &server, &d, (3, 4));
+        let w = WmoInstance {
+            model: "w.wmo".into(),
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            unique_id: 9,
+            doodad_set: 0,
+            name_set: 0,
+            bounds: [[0.0; 3], [1.0; 3]],
+        };
+        register_wmo(&mut placements, &server, &w);
+        register_wmo(&mut placements, &server, &w);
+        assert_eq!(placements.wmos.iter().copied().collect::<Vec<_>>(), [9]);
+        assert_eq!(spawned_wmos(&placements).count(), 0, "not in the world yet");
+        placements.by_id.get_mut(&7).unwrap().spawned = true;
+        placements.by_id.get_mut(&9).unwrap().spawned = true;
+        let ModelHandle::Wmo(model) = &placements.by_id[&9].model else {
+            panic!("a building");
+        };
+        assert_eq!(spawned_wmos(&placements).collect::<Vec<_>>(), [model.id()]);
+
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, app.world());
+        let mut activity = StreamActivity::default();
+        release_placement(&mut commands, &mut placements, 9, &mut activity);
+        assert_eq!(
+            spawned_wmos(&placements).count(),
+            1,
+            "its second referrer holds it"
+        );
+        release_placement(&mut commands, &mut placements, 9, &mut activity);
+        assert!(placements.wmos.is_empty());
+        assert_eq!(spawned_wmos(&placements).count(), 0);
     }
 
     /// A chunk's MCRF files its doodads under the chunk its vertices cover: the key of a point
