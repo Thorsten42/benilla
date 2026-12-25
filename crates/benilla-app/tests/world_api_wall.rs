@@ -116,6 +116,10 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("final_pass::FinalPassTarget", "record"),
     ("final_pass::OutputBlit", "record"),
     ("frame_pace::FrameStep", "record"),
+    // The upscaler slot: the client owns the setting and the camera, the engine the chain.
+    ("fsr::FsrView", "record"),
+    ("fsr::UpscalerKind", "record"),
+    ("fsr::resolve_upscaler", "record"),
     ("instance_tint::InstanceTintMirrors", "record"),
     ("instance_tint::InstanceTints", "record"),
     ("interact::DoodadOccluders", "wall"),
