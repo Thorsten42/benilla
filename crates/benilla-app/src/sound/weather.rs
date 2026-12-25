@@ -37,31 +37,37 @@ const THUNDER: [&str; 4] = [
     r"Sound\Doodad\BlastedLandsLightningbolt01Stand-Bolt3.wav",
 ];
 
-/// tortoise: a strike's thunder as it arrives, with the ambience's volume (the `thunder` CVar;
-/// without it no strike falls and nothing is sent).
-fn play_thunder(
-    mut claps: MessageReader<Thunderclap>,
-    kits: Option<ResMut<SoundKits>>,
-    assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
+/// tortoise: under a roof a thunder keeps this share of its loudness. The rain's loop is replaced
+/// indoors by the room's own; a thunder is heard through the walls.
+const INDOORS: f32 = 0.4;
+
+/// tortoise: the strikes' thunders that arrived this frame, with the ambience's volume, muffled
+/// when the player is `indoors` (the `thunder` CVar; without it no strike falls and nothing is
+/// sent). The zone's ambience calls it: that system knows the room and holds the sound's output.
+pub(super) fn play_thunder(
+    claps: &mut MessageReader<Thunderclap>,
+    kits: &mut SoundKits,
+    assets: &WorldAssets,
+    out: &mut SoundOutput,
+    config: &SoundConfig,
+    indoors: bool,
 ) {
-    let (Some(mut kits), Some(assets)) = (kits, assets) else {
-        claps.clear();
-        return;
-    };
     for clap in claps.read() {
         let path = THUNDER[usize::from(clap.variant) % THUNDER.len()];
+        let loudness = clap.loudness * if indoors { INDOORS } else { 1.0 };
         match kit::play_file_on(
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
+            kits,
+            assets,
+            out,
+            config,
             path,
             kit::SoundCategory::Ambience,
-            (kit::Bus::DEFAULT, clap.loudness),
+            (kit::Bus::DEFAULT, loudness),
         ) {
-            Ok(()) => debug!("sound(thunder): {path} at {:.2}", clap.loudness),
+            Ok(()) => debug!(
+                "sound(thunder): {path} at {loudness:.2}{}",
+                if indoors { ", indoors" } else { "" }
+            ),
             Err(e) => debug!("sound(thunder): {path}: {e:#}"),
         }
     }
@@ -69,8 +75,6 @@ fn play_thunder(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<WeatherAmbience>().add_systems(
-        Update,
-        (track_weather_kit, play_thunder).in_set(WorldStage::Present),
-    );
+    app.init_resource::<WeatherAmbience>()
+        .add_systems(Update, track_weather_kit.in_set(WorldStage::Present));
 }

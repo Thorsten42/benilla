@@ -297,6 +297,7 @@ fn zone_audio(
     interior: Res<super::interior::CurrentInterior>,
     weather: Res<super::weather::WeatherAmbience>,
     self_store: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    mut claps: MessageReader<benilla_world::weather::Thunderclap>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -314,6 +315,20 @@ fn zone_audio(
     if config.world_hold {
         stop_world_soundscape(zone, "loading cover");
         return;
+    }
+
+    // tortoise: the storm's thunders that arrived (the `thunder` CVar), muffled under a roof by
+    // the same indoor verdict that takes the rain's loop away. Read only when one came, so the
+    // kits and the output read as unchanged on every other frame.
+    if !claps.is_empty() {
+        super::weather::play_thunder(
+            &mut claps,
+            &mut kits,
+            &assets,
+            &mut out,
+            &config,
+            world.area_interior().is_some(),
+        );
     }
 
     // ---- area or interior change (the WMO row overrides the terrain chain where nonzero) ----
