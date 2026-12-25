@@ -790,11 +790,24 @@ pub(crate) fn play_file(
     let Some(bus) = sound_file_bus(out.channels.iter().map(|c| c.bus)) else {
         return Ok(());
     };
-    if super::refused(path) {
+    play_file_on(kits, assets, out, config, path, category, (bus, 1.0))
+}
+
+/// [`play_file`]'s play on a bus of the caller's at `gain` of the category's volume.
+pub(super) fn play_file_on(
+    kits: &mut SoundKits,
+    assets: &WorldAssets,
+    out: &mut SoundOutput,
+    config: &SoundConfig,
+    path: &str,
+    category: SoundCategory,
+    (bus, gain): (Bus, f32),
+) -> Result<()> {
+    if config.world_hold || super::refused(path) {
         return Ok(());
     }
     let data = kits.sfx(assets, path)?;
-    let amp = config.category_amp(category);
+    let amp = config.category_amp(category) * gain;
     let data = data.volume(mixer::amp_to_db(amp));
     if !claim_voice(out, amp) {
         return Ok(());

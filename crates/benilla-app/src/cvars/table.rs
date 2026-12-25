@@ -961,6 +961,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
          ambient and fog colours by place and hour, in the game's own format), and 0 is the \
          reference",
     ),
+    // tortoise: thunderstorms. The knob is [`benilla_world::view::ViewDistance::thunder`];
+    // `$WOW_THUNDER=1` arms it for the session.
+    ours(
+        "thunder",
+        "0",
+        "tortoise: the reference's rain never thunders; 1 has heavy rain strike lightning, which \
+         lights the sky, the clouds, the fog and the ground for a moment, with its thunder \
+         following by its distance, and 0 is the reference",
+    ),
     // tortoise: steep terrain textured from the side. The knob is
     // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
     // session.
