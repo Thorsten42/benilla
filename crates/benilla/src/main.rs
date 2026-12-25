@@ -10,6 +10,10 @@ use benilla_app::BuildId;
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// A debug build keeps the system's, and names the crate so cargo does not call it unused.
+#[cfg(debug_assertions)]
+use mimalloc as _;
+
 fn main() -> benilla_app::AppExit {
     benilla_app::run(BuildId {
         version: env!("CARGO_PKG_VERSION"),

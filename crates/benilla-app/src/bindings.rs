@@ -1190,6 +1190,7 @@ mod tests {
                 text: None,
                 repeat,
                 window: Entity::PLACEHOLDER,
+                timestamp: std::time::Duration::ZERO,
             },
         );
     }
@@ -1217,6 +1218,7 @@ mod tests {
             button,
             state,
             window: Entity::PLACEHOLDER,
+            timestamp: std::time::Duration::ZERO,
         };
         app.world_mut().write_message(ev);
         app.world_mut()
@@ -1234,6 +1236,7 @@ mod tests {
                         y: notches.signum() as f32,
                         window: Entity::PLACEHOLDER,
                         phase: bevy::input::touch::TouchPhase::Moved,
+                        timestamp: std::time::Duration::ZERO,
                     },
                 ));
         }
@@ -2194,6 +2197,7 @@ mod tests {
                 text: Some(logical.into()),
                 repeat: false,
                 window: Entity::PLACEHOLDER,
+                timestamp: std::time::Duration::ZERO,
             },
         );
     }

@@ -102,7 +102,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
             .init_asset::<bevy::animation::AnimationClip>()
-            .init_asset::<bevy::animation::graph::AnimationGraph>();
+            .init_asset::<bevy::animation::graph::BlendGraph>();
         benilla_assets::register_asset_loaders(&mut app);
         let server = app.world().resource::<AssetServer>().clone();
         let handles = paths.map(|p| server.load::<M2Model>(m2_url(p)));

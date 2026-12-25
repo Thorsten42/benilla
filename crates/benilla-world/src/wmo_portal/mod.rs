@@ -1002,7 +1002,9 @@ fn compute_pvs_fixed<T: FloodTrace>(
         // The rooms around the camera, when it is in no room and the player in one: no doorway
         // test, drawn when the frustum holds their box.
         if seeds.in_group.is_none() {
-            let frustum = Frustum::from_clip_from_world(clip_from_world);
+            let frustum = Frustum(bevy::shape::ViewFrustum::from_clip_from_world(
+                clip_from_world,
+            ));
             for (to, n) in nav.iter().enumerate() {
                 if flood.visible[to] {
                     continue;
@@ -1936,8 +1938,8 @@ mod tests {
         model.group_nav[0].ref_count = 2;
         model.group_nav[1].flags = 0x2000;
         (model.group_nav[1].ref_start, model.group_nav[1].ref_count) = (2, 1);
-        for g in 2..5 {
-            model.group_nav[g].ref_count = 0;
+        for nav in &mut model.group_nav[2..5] {
+            nav.ref_count = 0;
         }
         let view = Mat4::look_at_rh(
             bevy::math::Vec3::new(0.0, 1.0, 3.0),

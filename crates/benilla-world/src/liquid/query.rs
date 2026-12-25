@@ -358,7 +358,7 @@ impl WaterChunkInfo {
                 origin,
                 u,
                 v,
-                inv_det: (det.abs() > 1e-9).then(|| 1.0 / det),
+                inv_det: (det.abs() > 1e-9).then_some(1.0 / det),
                 fallback_z,
             },
         }

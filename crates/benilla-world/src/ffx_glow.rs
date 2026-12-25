@@ -498,6 +498,7 @@ fn init_pipelines(
                 format: TextureFormat::Rg8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             TextureDataOrder::LayerMajor,
             &wave_lut_texels(),
@@ -683,6 +684,7 @@ fn prepare_textures(
                     format: TextureFormat::Rgba16Float,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
             )
         };

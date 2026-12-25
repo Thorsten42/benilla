@@ -293,7 +293,7 @@ fn report_glue_draw(
 }
 
 /// Whether `main` sits in any view's binned phase for `BPI` this frame. A multidrawable batch set
-/// keeps its entities private in Bevy 0.20, so an entity drawn there reads as not submitted.
+/// keeps its entities private in Bevy, so an entity drawn there reads as not submitted.
 fn in_binned<BPI: BinnedPhaseItem>(phases: &ViewBinnedRenderPhases<BPI>, main: MainEntity) -> bool {
     phases.values().any(|p| {
         p.batchable_meshes

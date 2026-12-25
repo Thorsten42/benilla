@@ -5027,6 +5027,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: std::time::Duration::ZERO,
         });
         crate::bindings::dispatch_once(world);
         assert_eq!(global(&mut f, "ARMED"), Some(1));

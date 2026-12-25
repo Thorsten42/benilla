@@ -1921,10 +1921,10 @@ mod tests {
                     &MeshMaterial3d<benilla_assets::materials::WowModelMaterial>,
                 ), With<Mesh3d>>()
                 .single(app.world())
-                .map(|(tag, mat)| (tag.0, mat.0.clone()))
+                .map(|(tag, mat)| (tag.value, mat.0.clone()))
                 .expect("the model's one part");
             let mut alphas = bevy::ecs::system::SystemState::<ModelAlphas>::new(app.world_mut());
-            (tag, mat, alphas.get(app.world()).get(missile))
+            (tag, mat, alphas.get(app.world()).unwrap().get(missile))
         };
         let tag = |alpha| benilla_world::mesh_tag::spawn_tag(0, alpha);
         let (mut app, target) = stuck_with_its_model();
@@ -2090,7 +2090,7 @@ mod tests {
         anims.clips = [(INFLIGHT_ANIM, 1, true), (IMPACT_ANIM, 2, false)]
             .map(|(anim_id, node, looping)| benilla_assets::AnimClip {
                 anim_id,
-                node: AnimationNodeIndex::new(node),
+                node: bevy::animation::graph::BlendNodeIndex::new(node),
                 looping,
                 ..clip.clone()
             })
@@ -2099,7 +2099,9 @@ mod tests {
         anims.animation_lookup[INFLIGHT_ANIM as usize] = 0;
         anims.animation_lookup[IMPACT_ANIM as usize] = 1;
         let mut player = AnimationPlayer::default();
-        player.play(AnimationNodeIndex::new(1)).repeat();
+        player
+            .play(bevy::animation::graph::BlendNodeIndex::new(1))
+            .repeat();
 
         let (mut app, _) = sticking_app(chested, None, true);
         let missile = app
@@ -2137,7 +2139,7 @@ mod tests {
             anims.clips = [(INFLIGHT_ANIM, 1, true), (0, 2, false)]
                 .map(|(anim_id, node, looping)| benilla_assets::AnimClip {
                     anim_id,
-                    node: AnimationNodeIndex::new(node),
+                    node: bevy::animation::graph::BlendNodeIndex::new(node),
                     looping,
                     ..clip.clone()
                 })
@@ -2150,7 +2152,9 @@ mod tests {
                 192
             ];
             let mut player = AnimationPlayer::default();
-            player.play(AnimationNodeIndex::new(1)).repeat();
+            player
+                .play(bevy::animation::graph::BlendNodeIndex::new(1))
+                .repeat();
             let (mut app, _) = sticking_app(chested, None, true);
             app.insert_resource(AnimData(benilla_formats::AnimDataCatalog::from_rows([])));
             let missile = app

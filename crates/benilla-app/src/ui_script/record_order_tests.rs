@@ -7,7 +7,7 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
-use bevy::window::{CursorMoved, WindowEvent};
+use bevy::window::{CursorMoved, RawCursorMoved, WindowEvent};
 
 use benilla_ui::script::UiScript;
 
@@ -106,8 +106,13 @@ fn send(app: &mut App, event: WindowEvent) {
         WindowEvent::MouseButtonInput(e) => {
             world.write_message(e);
         }
+        // At a scale factor of one, where physical and logical pixels agree.
         WindowEvent::CursorMoved(e) => {
-            world.write_message(e);
+            world.write_message(CursorMoved {
+                window: e.window,
+                position: e.physical_position.as_vec2(),
+                delta: None,
+            });
         }
         WindowEvent::MouseWheel(e) => {
             world.write_message(e);
@@ -133,6 +138,7 @@ fn typed(app: &mut App, code: KeyCode, state: ButtonState, text: Option<&str>) {
             text: text.map(Into::into),
             repeat: false,
             window,
+            timestamp: std::time::Duration::ZERO,
         }),
     );
 }
@@ -142,10 +148,9 @@ fn move_to(app: &mut App, at: Vec2) {
     let window = app.world().resource::<PrimaryId>().0;
     send(
         app,
-        WindowEvent::CursorMoved(CursorMoved {
+        WindowEvent::CursorMoved(RawCursorMoved {
             window,
-            position: at,
-            delta: None,
+            physical_position: at.as_dvec2(),
         }),
     );
     app.world_mut()
@@ -163,6 +168,7 @@ fn button(app: &mut App, state: ButtonState) {
             button: MouseButton::Left,
             state,
             window,
+            timestamp: std::time::Duration::ZERO,
         }),
     );
 }
@@ -178,6 +184,7 @@ fn wheel_up(app: &mut App) {
             y: 1.0,
             window,
             phase: bevy::input::touch::TouchPhase::Moved,
+            timestamp: std::time::Duration::ZERO,
         }),
     );
 }
@@ -223,10 +230,9 @@ fn a_click_lands_where_the_cursor_was_at_the_press() {
     let off = Vec2::new(900.0, 100.0);
     send(
         &mut app,
-        WindowEvent::CursorMoved(CursorMoved {
+        WindowEvent::CursorMoved(RawCursorMoved {
             window,
-            position: off,
-            delta: None,
+            physical_position: off.as_dvec2(),
         }),
     );
     app.world_mut()

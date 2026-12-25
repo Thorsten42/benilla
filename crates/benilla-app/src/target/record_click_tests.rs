@@ -12,7 +12,7 @@ use bevy::camera::RenderTargetInfo;
 use bevy::input::mouse::MouseButtonInput;
 use bevy::input::ButtonState;
 use bevy::prelude::*;
-use bevy::window::{CursorMoved, WindowEvent};
+use bevy::window::{CursorMoved, RawCursorMoved, WindowEvent};
 
 use benilla_ui::script::UiScript;
 use benilla_world::interact::CreaturePickPart;
@@ -232,8 +232,13 @@ fn send(app: &mut App, event: WindowEvent) {
         WindowEvent::MouseButtonInput(e) => {
             world.write_message(e);
         }
+        // At a scale factor of one, where physical and logical pixels agree.
         WindowEvent::CursorMoved(e) => {
-            world.write_message(e);
+            world.write_message(CursorMoved {
+                window: e.window,
+                position: e.physical_position.as_vec2(),
+                delta: None,
+            });
         }
         _ => unreachable!("the fixture sends buttons and moves"),
     }
@@ -244,10 +249,9 @@ fn move_to(app: &mut App, at: Vec2) {
     let window = app.world().resource::<PrimaryId>().0;
     send(
         app,
-        WindowEvent::CursorMoved(CursorMoved {
+        WindowEvent::CursorMoved(RawCursorMoved {
             window,
-            position: at,
-            delta: None,
+            physical_position: at.as_dvec2(),
         }),
     );
     app.world_mut()
@@ -269,6 +273,7 @@ fn press_button(app: &mut App, button: MouseButton, state: ButtonState) {
             button,
             state,
             window,
+            timestamp: std::time::Duration::ZERO,
         }),
     );
 }
@@ -417,6 +422,7 @@ fn press_f(app: &mut App) {
         text: None,
         repeat: false,
         window: app.world().resource::<PrimaryId>().0,
+        timestamp: std::time::Duration::ZERO,
     };
     app.world_mut().write_message(ev.clone());
     app.world_mut()
@@ -921,6 +927,7 @@ fn a_drag_whose_last_motion_is_in_the_release_frame_clicks_nothing() {
     app.world_mut()
         .write_message(bevy::input::mouse::MouseMotion {
             delta: Vec2::new(200.0, 0.0),
+            timestamp: std::time::Duration::ZERO,
         });
     button(&mut app, ButtonState::Released);
     app.update();

@@ -882,7 +882,7 @@ pub(super) fn playback_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> f3
 /// `abs()`: `moveSpeed` is signed, and a backwards gait (-2.5) must stay at 1×.
 pub(super) fn scaled_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> Option<f32> {
     let divisor = clip.move_speed * model_scale.abs();
-    (divisor > 0.0 && RATE_SCALED.contains(&clip.anim_id)).then(|| speed / divisor)
+    (divisor > 0.0 && RATE_SCALED.contains(&clip.anim_id)).then_some(speed / divisor)
 }
 
 /// The unified movement view, first present winning: the controller's [`MovementState`], a

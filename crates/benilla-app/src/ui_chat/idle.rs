@@ -448,6 +448,7 @@ mod tests {
                     text: None,
                     repeat: false,
                     window: Entity::PLACEHOLDER,
+                    timestamp: std::time::Duration::ZERO,
                 });
             }),
             touched,
@@ -462,6 +463,7 @@ mod tests {
                     text: None,
                     repeat: false,
                     window: Entity::PLACEHOLDER,
+                    timestamp: std::time::Duration::ZERO,
                 });
             }),
             touched,
@@ -473,6 +475,7 @@ mod tests {
                     button: MouseButton::Left,
                     state: ButtonState::Pressed,
                     window: Entity::PLACEHOLDER,
+                    timestamp: std::time::Duration::ZERO,
                 });
             }),
             touched,
@@ -486,6 +489,7 @@ mod tests {
                     y: 1.0,
                     window: Entity::PLACEHOLDER,
                     phase: bevy::input::touch::TouchPhase::Moved,
+                    timestamp: std::time::Duration::ZERO,
                 });
             }),
             touched,
@@ -501,6 +505,7 @@ mod tests {
                     y,
                     window: Entity::PLACEHOLDER,
                     phase: bevy::input::touch::TouchPhase::Moved,
+                    timestamp: std::time::Duration::ZERO,
                 });
             })
         };
@@ -534,6 +539,7 @@ mod tests {
                     text: None,
                     repeat: true,
                     window: Entity::PLACEHOLDER,
+                    timestamp: std::time::Duration::ZERO,
                 });
             }),
             Duration::ZERO,

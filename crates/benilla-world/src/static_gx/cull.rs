@@ -715,8 +715,9 @@ mod tests {
             far: 1000.0,
             ..default()
         });
-        let frustum =
-            bevy::camera::primitives::Frustum::from_clip_from_world(&proj.get_clip_from_view());
+        let frustum = bevy::camera::primitives::Frustum(
+            bevy::shape::ViewFrustum::from_clip_from_world(&proj.get_clip_from_view()),
+        );
         app.world_mut().spawn((
             crate::view::WorldCamera,
             GlobalTransform::IDENTITY,

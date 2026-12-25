@@ -60,7 +60,7 @@ pub(crate) struct GoAnim {
     transient: Option<Transient>,
     /// The rest pose's armed clip while it is on the re-arm cycle; `None` while a transient owns
     /// the model, on a frozen leg, and once the already-playing skip has refused a re-arm.
-    rest_window: Option<AnimationNodeIndex>,
+    rest_window: Option<BlendNodeIndex>,
     /// The state last dispatched (`0x5f3cb0(old, new)`, [`GoStateDispatch`]); the retire's
     /// re-resolve is not a dispatch.
     dispatched: Option<u32>,
@@ -92,7 +92,7 @@ fn completion_redispatches(id: u16) -> bool {
 struct Transient {
     /// The `AnimationData.dbc` id, the reference's `[handler+0x10]` substate.
     id: u16,
-    node: AnimationNodeIndex,
+    node: BlendNodeIndex,
 }
 
 impl GoAnim {
@@ -176,7 +176,7 @@ impl GoAnim {
             dispatched: Some(GO_STATE_READY),
             transient: Some(Transient {
                 id: ANIM_DESPAWN,
-                node: AnimationNodeIndex::new(0),
+                node: BlendNodeIndex::new(0),
             }),
             ..Default::default()
         }
@@ -210,7 +210,7 @@ pub(crate) fn owned_anims(ids: &[u16]) -> ModelAnimations {
             .map(|&id| benilla_assets::AnimClip {
                 anim_id: id,
                 seq_index: 0,
-                node: AnimationNodeIndex::new(0),
+                node: BlendNodeIndex::new(0),
                 blend_node: None,
                 looping: false,
                 duration: 1.0,
@@ -952,7 +952,7 @@ mod tests {
 
     /// [`crate_app`] for a model that authors only `authored`.
     fn model_app(authored: &[(u16, f32, u16)]) -> (App, Entity) {
-        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+        use bevy::animation::graph::{BlendGraph, BlendGraphHandle};
         use bevy::animation::AnimationClip;
 
         let mut app = App::new();
@@ -961,6 +961,8 @@ mod tests {
             AssetPlugin::default(),
             bevy::animation::AnimationPlugin,
         ));
+        // Players advance in `PostUpdate`, as in the client.
+        benilla_world::rig_anim::plugin(&mut app);
         app.init_resource::<Time>();
         app.init_resource::<NextStep>();
         app.init_resource::<benilla_assets::AnimRng>();
@@ -983,10 +985,10 @@ mod tests {
                     .add(c)
             })
             .collect();
-        let (graph, nodes) = AnimationGraph::from_clips(handles);
+        let (graph, nodes) = BlendGraph::from_clips(handles);
         let graph = app
             .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
+            .resource_mut::<Assets<BlendGraph>>()
             .add(graph);
 
         let mut lookup = vec![0xffffu16; 160];
@@ -1041,7 +1043,7 @@ mod tests {
                 anims,
                 AnimationPlayer::default(),
                 AnimationTransitions::new(),
-                AnimationGraphHandle(graph),
+                BlendGraphHandle(graph),
                 GoAnim {
                     state: Some(GO_STATE_READY),
                     ..Default::default()
@@ -1147,7 +1149,7 @@ mod tests {
                 e.get::<ModelAnimations>().unwrap().clone(),
                 AnimationPlayer::default(),
                 AnimationTransitions::new(),
-                e.get::<bevy::animation::graph::AnimationGraphHandle>()
+                e.get::<bevy::animation::graph::BlendGraphHandle>()
                     .unwrap()
                     .clone(),
             )

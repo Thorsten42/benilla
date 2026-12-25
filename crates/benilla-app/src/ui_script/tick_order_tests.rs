@@ -331,6 +331,7 @@ fn left_record(world: &mut World, state: bevy::input::ButtonState) {
             button: MouseButton::Left,
             state,
             window: Entity::PLACEHOLDER,
+            timestamp: std::time::Duration::ZERO,
         },
     ));
 }
@@ -420,6 +421,7 @@ fn freelook_walks_no_hover_at_its_records_but_a_shown_frame_re_picks() {
         text: None,
         repeat: false,
         window: Entity::PLACEHOLDER,
+        timestamp: std::time::Duration::ZERO,
     });
     super::feed_input_once(world);
     assert_eq!(log(world), "enter;leave;", "no record walked the hover");

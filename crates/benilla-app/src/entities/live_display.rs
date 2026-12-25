@@ -183,7 +183,7 @@ pub(super) fn refresh_live_display(
                     super::mount::MountChild,
                     AnimationPlayer,
                     bevy::animation::transition::AnimationTransitions,
-                    AnimationGraphHandle,
+                    BlendGraphHandle,
                     benilla_assets::ModelAnimations,
                     crate::creature_anim::AnimDriver,
                     (
@@ -347,7 +347,7 @@ pub(super) fn heal_rig_starved(
                 super::mount::MountChild,
                 AnimationPlayer,
                 bevy::animation::transition::AnimationTransitions,
-                AnimationGraphHandle,
+                BlendGraphHandle,
                 benilla_assets::ModelAnimations,
                 crate::creature_anim::AnimDriver,
                 (
