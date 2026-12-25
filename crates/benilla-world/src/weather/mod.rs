@@ -18,7 +18,7 @@ use crate::dev_state::DebugState;
 mod precip;
 mod thunder;
 
-pub(crate) use thunder::lit;
+pub(crate) use thunder::{lit, BOLT_SHAPES};
 pub use thunder::{Thunder, Thunderclap};
 
 /// Rain's forced-fog window, read by the effect lane's `EffectFog::Rain` row.
