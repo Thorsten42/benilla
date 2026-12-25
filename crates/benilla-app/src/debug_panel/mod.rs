@@ -170,6 +170,13 @@ impl Plugin for DebugPanelPlugin {
             )
             // No ordering against `UiInput`: a dev chord cannot be typed text.
             .add_systems(Update, (toggle_panel, gate_egui_lane).chain())
+            // bevy_egui's pass loop runs the pass schedule for a `run_manually` primary context
+            // too, and builds two query states on the way, each a walk over every archetype the
+            // world has made. A gated lane skips the whole set.
+            .configure_sets(
+                PostUpdate,
+                EguiPostUpdateSet::EndPass.run_if(any_egui_context_runs),
+            )
             // A gated frame still owes bevy_egui a prepared empty output, between the end pass it
             // skipped and the output consumer that still runs.
             .add_systems(
@@ -209,6 +216,12 @@ fn feed_gated_egui_output(
     }
 }
 
+/// Whether any egui context wants its pass this frame: the run condition of bevy_egui's end-pass
+/// set, false while [`gate_egui_lane`] holds every context `run_manually`.
+fn any_egui_context_runs(contexts: Query<&EguiContextSettings>) -> bool {
+    contexts.iter().any(|settings| !settings.run_manually)
+}
+
 /// The full-window overlay camera hosting the primary egui context, order 2: above the player-UI
 /// pass (order 1) and the world camera (order 0), so dev overlays always sit on top.
 fn spawn_egui_camera(mut commands: Commands) {
@@ -241,8 +254,9 @@ fn spawn_egui_camera(mut commands: Commands) {
 }
 
 /// Demand-gate the egui lane: with the panel closed and inspect off, the primary context goes
-/// `run_manually` (bevy_egui skips its pass) and the overlay camera sleeps, so a hidden dev surface
-/// costs nothing. `EguiPointerOver` clears on the way down: its writer runs inside the gated pass.
+/// `run_manually`, [`any_egui_context_runs`] holds bevy_egui's pass loop back and the overlay
+/// camera sleeps, so a hidden dev surface costs nothing. `EguiPointerOver` clears on the way down:
+/// its writer runs inside the gated pass.
 fn gate_egui_lane(
     debug: Res<DebugState>,
     inspect: Res<crate::ui_script::InspectMode>,
@@ -618,4 +632,31 @@ fn debug_panel_ui(
             }
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A world whose one context is gated runs no egui pass; an ungated one does.
+    #[test]
+    fn the_egui_pass_waits_for_a_context_that_runs() {
+        let mut world = World::new();
+        assert!(!world.run_system_once(any_egui_context_runs).unwrap());
+
+        let gated = world
+            .spawn(EguiContextSettings {
+                run_manually: true,
+                ..default()
+            })
+            .id();
+        assert!(!world.run_system_once(any_egui_context_runs).unwrap());
+
+        world
+            .get_mut::<EguiContextSettings>(gated)
+            .unwrap()
+            .run_manually = false;
+        assert!(world.run_system_once(any_egui_context_runs).unwrap());
+    }
 }
