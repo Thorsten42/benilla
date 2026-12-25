@@ -57,8 +57,12 @@ pub(super) struct CompositeRig {
     pub(super) image: Handle<Image>,
     camera: Entity,
     quad: Handle<Mesh>,
-    /// Materials by tile texture; a building's tile set is small, so this fills once per building.
-    materials: bevy::platform::collections::HashMap<AssetId<Image>, Handle<UiQuadMaterial>>,
+    /// Materials by tile texture, each with the frame that last drew it. One whose tile left the
+    /// target goes: it holds the texture, a bind group and a buffer per uniform, and a city's
+    /// tiles run to hundreds.
+    materials: bevy::platform::collections::HashMap<AssetId<Image>, (Handle<UiQuadMaterial>, u32)>,
+    /// Frames composited, the clock [`Self::materials`] is stamped by.
+    frame: u32,
     pool: Vec<Entity>,
 }
 
@@ -127,6 +131,7 @@ pub(super) fn setup_composite(
         camera,
         quad,
         materials: bevy::platform::collections::HashMap::default(),
+        frame: 0,
         pool: Vec::new(),
     });
 }
@@ -141,6 +146,7 @@ pub(super) fn drive_composite(
     mut cameras: Query<&mut Camera>,
 ) {
     let Some(mut rig) = rig else { return };
+    let rig = &mut *rig;
     if let Ok(mut cam) = cameras.get_mut(rig.camera) {
         let want = composite.active;
         if cam.is_active != want {
@@ -151,23 +157,23 @@ pub(super) fn drive_composite(
         for e in rig.pool.drain(..) {
             commands.entity(e).despawn();
         }
+        rig.materials.clear();
         composite.tiles.clear();
         return;
     }
+    rig.frame = rig.frame.wrapping_add(1);
+    let frame = rig.frame;
 
     // Ascending order draws later; z stays within -50..50 whatever the tile count.
     let count = composite.tiles.len().max(1);
     for (i, tile) in composite.tiles.iter().enumerate() {
-        let material = rig
-            .materials
-            .entry(tile.texture.id())
-            .or_insert_with(|| {
-                materials.add(UiQuadMaterial::interior_tile(
-                    tile.texture.clone(),
-                    super::INTERIOR_TILE_ALPHA_REF,
-                ))
-            })
-            .clone();
+        let (material, drawn) = rig.materials.entry(tile.texture.id()).or_insert_with(|| {
+            let material =
+                UiQuadMaterial::interior_tile(tile.texture.clone(), super::INTERIOR_TILE_ALPHA_REF);
+            (materials.add(material), frame)
+        });
+        *drawn = frame;
+        let material = material.clone();
         #[allow(clippy::cast_precision_loss)] // tile counts are in the tens
         let z = -50.0 + (tile.order as f32 / count as f32) * 100.0;
         let transform = Transform {
@@ -201,5 +207,81 @@ pub(super) fn drive_composite(
     for e in rig.pool.drain(used..) {
         commands.entity(e).despawn();
     }
+    rig.materials.retain(|_, (_, drawn)| *drawn == frame);
     composite.tiles.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composite_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<UiQuadMaterial>()
+            .init_resource::<MinimapComposite>()
+            .add_systems(Startup, setup_composite)
+            .add_systems(Update, drive_composite);
+        app.update();
+        app
+    }
+
+    /// Draw one frame of `textures`, a tile each, then two for the assets to settle: a freed
+    /// material may let its texture go a frame later. Answers the live materials.
+    fn draw(app: &mut App, active: bool, textures: &[Handle<Image>]) -> usize {
+        for _ in 0..3 {
+            let mut composite = app.world_mut().resource_mut::<MinimapComposite>();
+            composite.active = active;
+            composite.tiles = textures
+                .iter()
+                .enumerate()
+                .map(|(order, texture)| CompositeTile {
+                    texture: texture.clone(),
+                    center: Vec2::ZERO,
+                    size: Vec2::splat(8.0),
+                    rotation: 0.0,
+                    order,
+                })
+                .collect();
+            app.update();
+        }
+        app.world().resource::<Assets<UiQuadMaterial>>().len()
+    }
+
+    fn textures(app: &mut App, n: usize) -> Vec<Handle<Image>> {
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        (0..n).map(|_| images.add(Image::default())).collect()
+    }
+
+    /// Every material holds its tile's texture and GPU buffers, so a walk through building after
+    /// building holds the ones in the target and no more.
+    #[test]
+    fn a_tile_out_of_the_target_lets_its_material_and_texture_go() {
+        let mut app = composite_app();
+        let images = app.world().resource::<Assets<Image>>().len();
+        for _ in 0..5 {
+            let building = textures(&mut app, 8);
+            assert_eq!(draw(&mut app, true, &building), 8, "a material a tile");
+            assert_eq!(draw(&mut app, true, &building[..3]), 3, "five tiles left");
+        }
+        assert_eq!(draw(&mut app, false, &[]), 0, "outdoors holds none");
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), images);
+    }
+
+    /// A tile that stays keeps its material, so a still map re-prepares none.
+    #[test]
+    fn a_tile_that_stays_keeps_its_material() {
+        let mut app = composite_app();
+        let building = textures(&mut app, 4);
+        draw(&mut app, true, &building);
+        let ids = |app: &App| -> bevy::platform::collections::HashSet<_> {
+            let materials = app.world().resource::<Assets<UiQuadMaterial>>();
+            materials.ids().collect()
+        };
+        let first = ids(&app);
+        draw(&mut app, true, &building);
+        assert_eq!(ids(&app), first);
+    }
 }
