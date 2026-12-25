@@ -46,7 +46,11 @@ const EMOTE_PERMITS_FACING: u32 = benilla_formats::EMOTE_FLAG_INTERACTION;
 
 /// A stationary unit's display-facing state, the client's `CGUnit+0xc98` goal and
 /// `+0xc9c..+0xca8` delta ring; present only while [`drive_display_facing`] governs the unit.
+///
+/// A sparse set: it comes and goes as a unit stops and moves, and as a table column each change
+/// would move its host to another table.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 pub(crate) struct DisplayFacing {
     /// The raw facing of a unit with no mover state; one with it reads its mover's
     /// ([`RemoteMotion::orientation`]).
