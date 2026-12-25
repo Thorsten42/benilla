@@ -22,6 +22,15 @@ pub static STILL_INPUTS_CHANGED: [std::sync::atomic::AtomicU32; 7] = [
     std::sync::atomic::AtomicU32::new(0),
 ];
 
+/// Whether the live frame probe (`$WOW_LIVE_FPS`) runs: it is the one reader of
+/// [`STILL_INPUTS_CHANGED`], and [`count_still_inputs`]'s two `Changed` walks visit every portal
+/// instance and every `InheritedVisibility` in a still frame, so they run for it alone.
+pub(crate) fn still_inputs_are_read() -> bool {
+    static READ: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("WOW_LIVE_FPS").is_some());
+    *READ
+}
+
 /// `Last`: count this frame's changed still-frame inputs into [`STILL_INPUTS_CHANGED`].
 pub(crate) fn count_still_inputs(
     cam: Query<Ref<GlobalTransform>, With<crate::view::WorldCamera>>,
