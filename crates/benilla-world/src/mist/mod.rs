@@ -66,6 +66,10 @@ impl Mist {
     }
 }
 
+/// The yards over which the two near layers set in ([`Air::near`]): a dock sixty yards off keeps
+/// most of its colours in the thickest mist, and the far shore is the wall it was.
+const NEAR: f32 = 150.0;
+
 /// How the mist lies for an eye that looks down from a height, and how far the setting reaches.
 #[derive(Clone, Copy)]
 struct Lie {
@@ -73,6 +77,8 @@ struct Lie {
     sink: f32,
     /// [`Air::drop`], yards.
     drop: f32,
+    /// [`Air::near`], yards.
+    near: f32,
     /// The most of the setting the glow and the far layer take: past it the near mist alone
     /// thickens, or the whole land would drown in the far layer's colour at 200 %.
     haze: f32,
@@ -82,8 +88,9 @@ struct Lie {
 }
 
 impl Lie {
-    /// `$WOW_MIST_SINK` (0 to 1), `$WOW_MIST_DROP` (yards, 0 for none) and `$WOW_MIST_HAZE` (a
-    /// multiple) set them for the session, and `$WOW_MIST_TIME` (seconds) the moment the banks
+    /// `$WOW_MIST_SINK` (0 to 1), `$WOW_MIST_DROP` (yards, 0 for none), `$WOW_MIST_NEAR` (yards, 0
+    /// for a mist that begins before the eye) and `$WOW_MIST_HAZE` (a multiple) set them for the
+    /// session, and `$WOW_MIST_TIME` (seconds) the moment the banks
     /// stand at.
     fn get() -> Self {
         static LIE: std::sync::OnceLock<Lie> = std::sync::OnceLock::new();
@@ -97,6 +104,7 @@ impl Lie {
         *LIE.get_or_init(|| Lie {
             sink: dial("WOW_MIST_SINK", 1.0).min(1.0),
             drop: dial("WOW_MIST_DROP", 300.0),
+            near: dial("WOW_MIST_NEAR", NEAR),
             haze: dial("WOW_MIST_HAZE", 1.0),
             pinned: Some(dial("WOW_MIST_TIME", -1.0)).filter(|secs| *secs >= 0.0),
         })
@@ -376,6 +384,7 @@ fn resolve_mist(
         haze: view.mist.min(lie.haze),
         sink: lie.sink,
         drop: lie.drop,
+        near: lie.near,
         banks,
         drift: view.drift,
         fair: air::calm(light.storm_bcc),
