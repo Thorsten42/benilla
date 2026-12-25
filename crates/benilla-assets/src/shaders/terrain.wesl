@@ -16,6 +16,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
     mesh_view_bindings::{view, globals},
 };
+import benilla_assets::shaders::air;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -49,6 +50,7 @@ struct WowLight {
     // then two rows per light, `[pos.xyz, range]` and `[rgb, 0]`.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> wow_light: WowLight;
 
@@ -67,6 +69,8 @@ struct TerrainVsOut {
     @location(6) primary: vec3<f32>,
     // The MCNR normal, read by the cliff projection alone.
     @location(7) world_normal: vec3<f32>,
+    // tortoise: how thick the mist's banks are before this corner (`air::banked`).
+    @location(8) bank: vec2<f32>,
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
@@ -168,6 +172,8 @@ fn vertex(in: Vertex) -> TerrainVsOut {
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
+    // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
+    out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -370,9 +376,20 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // distance. Per pixel matches its per-vertex fog, since a linear factor interpolates exactly.
     if (wow_light.fog_color.w > 0.5) {
         let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-        let factor = clamp((wow_light.fog_params.y - eye_z) / denom, 0.0, 1.0);
-        tuned = mix(wow_light.fog_color.xyz, tuned, factor);
+        if (wow_light.mist.state.x > 0.5) {
+            tuned = air::seen(
+                wow_light.mist,
+                wow_light.fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+                tuned,
+                in.bank,
+            );
+        } else {
+            let factor = air::ramp(wow_light.fog_params.xy, eye_z);
+            tuned = mix(wow_light.fog_color.xyz, tuned, factor);
+        }
     }
 
     // Raw gamma out: the framebuffer holds gamma bytes and blends in gamma like the reference's;

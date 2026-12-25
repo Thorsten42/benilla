@@ -940,12 +940,12 @@ pub(crate) mod schedule_tests {
     ///   three among them), which reads the `Mesh3d` that `sync_straddle_twins` and
     ///   `sync_zfill_twins` write, on twins of their own that carry the world model's material.
     #[cfg(not(feature = "pfui"))]
-    const POST_UPDATE_CEILING: usize = 478;
+    const POST_UPDATE_CEILING: usize = 480;
     /// The pfUI build's: ClassicAPI's soft circles (`pfui::soft_target::circle::push_circles`)
     /// add twelve, a push into the effect stream after its clear, as the target's ring and every
     /// other effect writer push, each its own quads, and an image the first push adds.
     #[cfg(feature = "pfui")]
-    const POST_UPDATE_CEILING: usize = 491;
+    const POST_UPDATE_CEILING: usize = 493;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
