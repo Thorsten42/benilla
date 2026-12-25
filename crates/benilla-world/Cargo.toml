@@ -49,3 +49,7 @@ objc2-app-kit = { version = "0.2", features = [
 objc2-foundation = "0.2"
 # `sel!`, for the two selectors `mac_quit` swaps; the objc2 that objc2-app-kit 0.2 builds against.
 objc2 = "0.5"
+
+[dev-dependencies]
+# Validates every FSR shader permutation, at wgpu's own version.
+naga = { version = "31", features = ["wgsl-in"] }
