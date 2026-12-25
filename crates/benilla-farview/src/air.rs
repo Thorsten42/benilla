@@ -281,6 +281,10 @@ pub struct Air {
     /// The height the eye stands over what it looks at in which the far layer thins out to a
     /// third; 0 leaves it alone.
     pub drop: f32,
+    /// The yards over which the broad layer and the low sheet set in: the first yards of a way
+    /// count for little, so what stands close keeps its colours and the mist is a wall farther
+    /// out, where 0 has it begin at full thickness before the eye ([`eased`]).
+    pub near: f32,
     /// Where the banks are that drift through the broad layer and the low sheet.
     pub banks: Banks,
     /// How much of [`Layers::banks`] is drawn, the player's dial: 0 stills the mist, 1 is all.
@@ -294,6 +298,12 @@ pub struct Air {
     /// Where the world ends: from the first, in yards before the eye's plane, every surface fades
     /// into the sky behind it; the second, in yards from the eye, is where it is gone.
     pub ends: (f32, f32),
+}
+
+/// The yards of a way `run` long that count for a layer setting in over `soft` yards: next to
+/// nothing of the first of them, and all but `soft` of a long one.
+pub fn eased(run: f32, soft: f32) -> f32 {
+    run * run / (run + soft).max(0.001)
 }
 
 /// How much of a layer lies under the height `y` over its base, in yards of its full thickness.
@@ -351,6 +361,7 @@ impl Air {
             rows[at + 2][..3].copy_from_slice(&light);
         }
         rows[7 + 3 * FAR][3] = -LOG2_E / FAR_FADE;
+        rows[7 + 3 * BROAD][3] = self.near.max(0.0);
         if self.drop > 0.0 {
             rows[8 + 3 * FAR][3] = -LOG2_E / self.drop;
         }
@@ -553,6 +564,7 @@ mod tests {
             haze: 1.0,
             sink: 0.0,
             drop: 0.0,
+            near: 0.0,
             // A moment between two clear spells.
             banks: (3..)
                 .map(|i| Banks::at(f64::from(i) * 300.0, 0.0))
@@ -656,13 +668,16 @@ mod tests {
             out = veil(out, colour(FAR), limit(FAR) * (1.0 - far.exp2()));
             out = veil(out, colour(GLOW), limit(GLOW) * (1.0 - glow.exp2()));
         }
-        let mut depth = exponent[0] * (len - start[0]).max(0.0) * share * bank[0];
+        let soft = of[3 * BROAD + 1][3];
+        let mut depth = exponent[0] * eased((len - start[0]).max(0.0), soft) * share * bank[0];
         let mut near = colour(BROAD);
         let mut most = limit(BROAD);
         if exponent[3] < 0.0 {
             let low_down = sunk(low, rise);
-            let sheet =
-                exponent[3] * (len - start[3]).max(0.0) * mean_share(low, rise, low_down) * bank[1];
+            let sheet = exponent[3]
+                * eased((len - start[3]).max(0.0), soft)
+                * mean_share(low, rise, low_down)
+                * bank[1];
             depth += sheet;
             let part = sheet / depth.min(-0.000_001);
             near = mix3(near, colour(LOW), part);
@@ -698,10 +713,23 @@ mod tests {
                 let step = len / STEPS as f32;
                 // The base sinks to a surface that lies under it.
                 let down = (-(eye_y + way[1] - self.floor - h.base)).max(0.0) * self.sink;
+                // A near layer sets in over `near` yards: a step counts by how fast [`eased`] grows
+                // at its place on the way.
+                let sets_in = |t: f32| {
+                    let (run, soft) = (t * len - l.of[i].start, self.near);
+                    if i == GLOW || i == FAR || soft <= 0.0 {
+                        1.0
+                    } else {
+                        run * (run + 2.0 * soft) / ((run + soft) * (run + soft))
+                    }
+                };
                 let full: f64 = (0..STEPS)
                     .map(|n| (n as f32 + 0.5) / STEPS as f32)
                     .filter(|t| t * len > l.of[i].start)
-                    .map(|t| (eye_y + way[1] * t - self.floor - h.base + down, bank(i, t)))
+                    .map(|t| {
+                        let y = eye_y + way[1] * t - self.floor - h.base + down;
+                        (y, bank(i, t) * sets_in(t))
+                    })
                     .map(|(y, bank)| f64::from((-y.max(0.0) / h.fade).exp() * step * bank))
                     .sum();
                 let (near, far) = self.thinned(EYE);
@@ -773,8 +801,22 @@ mod tests {
             density: 2.0,
             ..air(EVENING)
         };
+        // The same with near layers that set in over ninety yards.
+        let setting_in = Air {
+            sink: 1.0,
+            near: 90.0,
+            density: 2.0,
+            ..air(wood)
+        };
         let mut worst = 0.0f32;
-        for air in [air(EVENING), air(wood), late, sinking, from_above] {
+        for air in [
+            air(EVENING),
+            air(wood),
+            late,
+            sinking,
+            from_above,
+            setting_in,
+        ] {
             for eye in [10.0f32, 42.0, 120.0, 700.0] {
                 for (flat, rise) in [
                     (3.0f32, -1.7f32),
