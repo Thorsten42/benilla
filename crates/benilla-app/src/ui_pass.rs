@@ -208,38 +208,42 @@ struct UiWhiteTexture(Handle<Image>);
 /// The quad material: a texture and the [`UiQuad`] flags as uniforms, drawn through the
 /// premultiplied-alpha pipeline (`ui_quad.wgsl`), or the multiply one for `MOD` ([`UiQuadKey`]). It
 /// holds no colour, so it is its identity key alone and a steady frame re-prepares none.
+///
+/// Every flag packs into binding 0, one buffer a material: wgpu sizes each pass's usage tracker to
+/// the live buffers, and an interface draws hundreds of materials. `QuadParams` in `ui_quad.wgsl`
+/// must match the field order.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 #[bind_group_data(UiQuadKey)]
 pub(crate) struct UiQuadMaterial {
+    /// The mask span in physical px (the shader compares `@builtin(position)`); `z <= x` disables.
+    #[uniform(0)]
+    mask_rect: Vec4,
+    /// `(u_min, v_min, u_max, v_max)`; `min > max` on an axis disables that axis.
+    #[uniform(0)]
+    uv_clamp: Vec4,
     /// The EGxBlend, 0 to 4 ([`UiQuad::blend`]).
     #[uniform(0)]
     blend: u32,
+    #[uniform(0)]
+    circular: u32,
+    #[uniform(0)]
+    desaturate: u32,
+    #[uniform(0)]
+    premultiplied: u32,
+    /// `<= 0` disables the alpha test.
+    #[uniform(0)]
+    alpha_ref: f32,
+    #[uniform(0)]
+    gamma_texel: u32,
+    /// The mask texel's RGB multiplies the colour ([`UiQuadMask::modulate_rgb`]).
+    #[uniform(0)]
+    mask_rgb: u32,
     #[texture(1)]
     #[sampler(2)]
     texture: Option<Handle<Image>>,
-    #[uniform(3)]
-    circular: u32,
-    #[uniform(7)]
-    desaturate: u32,
-    #[uniform(8)]
-    premultiplied: u32,
-    /// `<= 0` disables the alpha test.
-    #[uniform(9)]
-    alpha_ref: f32,
-    #[uniform(10)]
-    gamma_texel: u32,
-    /// The mask span in physical px (the shader compares `@builtin(position)`); `z <= x` disables.
-    #[uniform(4)]
-    mask_rect: Vec4,
-    #[texture(5)]
-    #[sampler(6)]
+    #[texture(3)]
+    #[sampler(4)]
     mask: Option<Handle<Image>>,
-    /// The mask texel's RGB multiplies the colour ([`UiQuadMask::modulate_rgb`]).
-    #[uniform(12)]
-    mask_rgb: u32,
-    /// `(u_min, v_min, u_max, v_max)`; `min > max` on an axis disables that axis.
-    #[uniform(11)]
-    uv_clamp: Vec4,
 }
 
 /// The pipeline axis of [`UiQuadMaterial`]: `MOD` alone needs a blend state of its own, since the

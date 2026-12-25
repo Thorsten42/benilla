@@ -144,6 +144,16 @@ mod tests {
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{layout:?}: ui_quad.wgsl does not validate: {e:?}"));
+            // One buffer a material (`UiQuadMaterial`): the flags share binding 0.
+            let buffers: Vec<u32> = module
+                .global_variables
+                .iter()
+                .filter(|(_, v)| v.space == naga::AddressSpace::Uniform)
+                .filter_map(|(_, v)| v.binding.as_ref())
+                .filter(|b| b.group == 2)
+                .map(|b| b.binding)
+                .collect();
+            assert_eq!(buffers, [0], "{layout:?}: the material's uniform buffers");
             #[cfg(target_os = "macos")]
             naga::back::msl::write_string(
                 &module,
