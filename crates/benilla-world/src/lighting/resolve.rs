@@ -13,7 +13,9 @@ use benilla_assets::{LockRecover, WorldAssets};
 use benilla_farview::ring;
 use benilla_formats::{Atmosphere, LightCatalog};
 
-use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLighting};
+use super::{
+    daynight, quantize_glow, ClockSource, GameClock, LightSampler, OwnLightTables, WowLighting,
+};
 
 /// The scene-fog stage (`0x6cee30`): the pushed pair `end = min(zone end, farclip)` and
 /// `start = frac × end`, unclamped. The storm's negative fraction (Elwynn −0.5) floors the near
@@ -174,11 +176,27 @@ pub(super) fn setup_lighting(
     mut commands: Commands,
     world_assets: Option<ResMut<WorldAssets>>,
     view: Res<crate::view::ViewDistance>,
+    own_tables: Res<OwnLightTables>,
 ) {
     let Some(world_assets) = world_assets else {
         return;
     };
     let mut chain = world_assets.chain.lock_recover();
+    // tortoise: a player's own tables beside the game's; a folder that does not read is named in
+    // the log and leaves the game's alone.
+    let own = own_tables.0.as_deref().and_then(|folder| {
+        match LightCatalog::load_over(&mut chain, folder) {
+            Ok(Some(cat)) => {
+                info!("light tables: {}", folder.display());
+                Some(cat)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                warn!("light tables {}: {e:#}", folder.display());
+                None
+            }
+        }
+    });
     let catalog = match LightCatalog::load(&mut chain) {
         Ok(cat) => Some(cat),
         Err(e) => {
@@ -201,8 +219,8 @@ pub(super) fn setup_lighting(
             )
         })
         .unwrap_or(Atmosphere::DEFAULT);
-    if let Some(cat) = catalog {
-        commands.insert_resource(LightSampler(cat));
+    if let Some(game) = catalog {
+        commands.insert_resource(LightSampler { game, own });
     }
     info!(
         "Elwynn noon lighting from Light.dbc: sun diffuse {:?}, ambient {:?}",
@@ -327,11 +345,14 @@ pub(super) fn update_time_lighting(
     let atmo = sampler
         .as_ref()
         .map(|s| {
-            let clear =
-                s.0.sample_blended(map, wow_pos, minute * 2, false, submerged, ghost);
+            // Deviation (tortoise, the `lightTable` CVar): a player's own light tables stand in
+            // the game's place while the setting asks for them, because the sky, the sunlight and
+            // the mist's colours belong together and a player may bring a set of their own; off,
+            // the reference's tables light the world.
+            let cat = s.pick(view.light_table);
+            let clear = cat.sample_blended(map, wow_pos, minute * 2, false, submerged, ghost);
             if storm > 0.0 {
-                let stormy =
-                    s.0.sample_blended(map, wow_pos, minute * 2, true, submerged, ghost);
+                let stormy = cat.sample_blended(map, wow_pos, minute * 2, true, submerged, ghost);
                 clear.lerp(&stormy, storm)
             } else {
                 clear
@@ -668,6 +689,7 @@ mod tests {
             environment: 1.0,
             fog,
             cliff_detail: false,
+            light_table: false,
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
