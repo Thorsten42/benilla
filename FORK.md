@@ -85,6 +85,7 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: the options name the mist Fog, and 1.12's fog Classic Fog Distance
 - tortoise: a ghost keeps the death light's own fog
 - tortoise: banks drift through the mist, so a view opens and closes again
+- tortoise: in fine weather the mist clears for a while, and in rain nothing opens
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
