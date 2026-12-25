@@ -137,6 +137,7 @@ pub mod model_forms;
 pub mod model_render;
 pub mod modkeys;
 pub mod particles;
+mod physics_sync;
 pub mod ribbons;
 pub mod ride_frame;
 pub mod rig_anim;

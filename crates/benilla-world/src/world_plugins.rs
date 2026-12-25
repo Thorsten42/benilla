@@ -167,12 +167,20 @@ impl Plugin for WorldFoundation {
             .add_systems(First, crate::collision::track_collider_removals);
         // No pre-step transform propagation: movers write `Position`/`Rotation` directly, so a
         // second whole-world sweep buys nothing; an opening door's hull reaches physics a frame
-        // late. `WOW_PHYS_PREPROP=1` restores avian's default.
+        // late. And the transform sync visits the moved transforms alone (`physics_sync`), where
+        // avian's walks every collider each tick. `WOW_PHYS_PREPROP=1` restores avian's defaults.
         if std::env::var_os("WOW_PHYS_PREPROP").is_none() {
             app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
                 propagate_before_physics: false,
+                transform_to_position: false,
                 ..Default::default()
-            });
+            })
+            .add_systems(
+                bevy::app::FixedPostUpdate,
+                crate::physics_sync::moved_transforms_to_position.in_set(
+                    avian3d::physics_transform::PhysicsTransformSystems::TransformToPosition,
+                ),
+            );
         }
         // `WOW_PHYS_HZ=<hz>`: the fixed loop's rate, a measurement lever and never a setting (at
         // 8 Hz streamed colliders reach the spatial trees up to 125 ms late).
