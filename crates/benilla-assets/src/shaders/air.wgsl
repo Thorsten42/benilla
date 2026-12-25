@@ -48,7 +48,8 @@ struct Layer {
     // The light it scatters: x = 1 + g² and y = 2 g for its focus g, z = the share it scatters
     // evenly. w = the most of a surface it hides.
     scatter: vec4<f32>,
-    // Its colour away from the sun. w of the far one = its exponent per yard of height.
+    // Its colour away from the sun. w of the far one = its exponent per yard of height; w of the
+    // broad one = the yards over which it and the low sheet set in.
     shade: vec4<f32>,
     // What the light adds towards the sun. w of the far one = its exponent per yard the eye stands
     // over what it looks at.
@@ -159,6 +160,12 @@ fn within(lie: vec4<f32>, y: f32, rise: f32, start: f32) -> vec2<f32> {
     return vec2<f32>(select(start, cross, rise < 0.0), select(1.0, cross, rise > 0.0));
 }
 
+/// `benilla_farview::air::eased`: the yards of a way `run` long that count for a layer setting in
+/// over `soft` yards. What stands close keeps its colours, and the mist is a wall farther out.
+fn eased(run: f32, soft: f32) -> f32 {
+    return run * run / max(run + soft, 0.001);
+}
+
 /// A layer's colour where the way to the surface and the way to the sun enclose the cosine `lit`.
 fn colour(l: Layer, lit: f32) -> vec3<f32> {
     let d = l.scatter.x - l.scatter.y * lit;
@@ -215,13 +222,16 @@ fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>, bank: vec2<f32>) -> vec4<f3
     }
     // The broad layer and the low sheet lie in one another, so they count by their depths. Banks
     // drift through both: each is as thick as the banks are on its part of the way.
-    var depth = a.depth.x * max(len - a.start.x, 0.0) * share * bank.x;
+    let soft = a.layer[0].shade.w;
+    var depth = a.depth.x * eased(max(len - a.start.x, 0.0), soft) * share * bank.x;
     var near = colour(a.layer[0], lit);
     var limit = a.layer[0].scatter.w;
     if (a.depth.w < 0.0) {
         let low_down = sunk(a, a.low, rise);
-        let sheet =
-            a.depth.w * max(len - a.start.w, 0.0) * mean_share(a.low, rise, low_down) * bank.y;
+        let sheet = a.depth.w
+            * eased(max(len - a.start.w, 0.0), soft)
+            * mean_share(a.low, rise, low_down)
+            * bank.y;
         depth += sheet;
         let part = sheet / min(depth, -0.000001);
         near = mix(near, colour(a.layer[3], lit), part);
