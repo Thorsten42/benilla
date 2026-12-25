@@ -161,6 +161,7 @@
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
+            BENILLA_OPTION_LIGHT_TABLE = "Light Tables"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
             BENILLA_OPTION_HD_PATCHES = "HD Patches"
             BENILLA_OPTION_AUTO_LOOT = "Auto Loot"
@@ -242,6 +243,11 @@
                 name = "BENILLA_OPTION_CLIFF_DETAIL",
                 desc = Desc(BENILLA_TOOLTIP_CLIFF_DETAIL, "off"),
                 type = "checkbutton", cvar = "cliffDetail",
+            })
+            Insert(world, "cliffDetail", {
+                name = "BENILLA_OPTION_LIGHT_TABLE",
+                desc = Desc(BENILLA_TOOLTIP_LIGHT_TABLE, "off"),
+                type = "checkbutton", cvar = "lightTable",
             })
 
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
