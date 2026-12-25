@@ -5,6 +5,7 @@
 // and must stay in sync: naga_oil cannot import functions that use another module's bindings.
 
 import bevy_render::view::View;
+import benilla_assets::shaders::air;
 
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -29,6 +30,7 @@ struct WowLight {
     wmo_fog_params: vec4<f32>,
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
+    mist: air::Air,
     // lighting::prop_probes: 8192 slots of 7 rows; the buffer's later regions are not mirrored.
     prop_probes: array<vec4<f32>, 57344>,
 }
@@ -230,6 +232,11 @@ struct GxVsOut {
     // The lit colour from `vertex_light`, clamped at the vertex and interpolated.
     @location(4) primary: vec3<f32>,
     @location(5) color: vec4<f32>,
+    // tortoise: the mist before a doodad (`air::through`), worked out at its corners: leaves
+    // overlap many times, and their triangles are small beside the mist. A building's walls are
+    // not: they carry in xy how thick the mist's banks are before the corner (`air::banked`), and
+    // their pixels work out the rest.
+    @location(6) haze: vec4<f32>,
 }
 
 @vertex
@@ -244,6 +251,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
         out.word = v.word;
         out.primary = vec3<f32>(0.0);
         out.color = vec4<f32>(1.0);
+        out.haze = vec4<f32>(0.0);
         return out;
     }
     // Camera-relative for f32 precision: the recentred vertex plus (cell origin - camera).
@@ -271,6 +279,22 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // A colour-less batch takes a constant 1.0 (WORD_HAS_VC).
     let vc = select(vec4<f32>(1.0), v.color, (v.word & WORD_HAS_VC) != 0u);
     out.primary = vertex_light(v.normal, point_lit, vc, v.word);
+    out.haze = vec4<f32>(0.0);
+    if (wow_light.mist.state.x > 0.5) {
+        let bank = air::banked(wow_light.mist, p_cam);
+        if ((v.word & WORD_WMO) == 0u) {
+            out.haze = air::through(
+                wow_light.mist,
+                wow_light.fog_color.xyz,
+                view.world_position.xyz,
+                world,
+                -(view_rot * p_cam).z,
+                bank,
+            );
+        } else {
+            out.haze = vec4<f32>(bank, 0.0, 0.0);
+        }
+    }
     return out;
 }
 
@@ -348,14 +372,28 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // `[0xca7f00]` (`0x6b5190` for surfaces, `0x6b62e0` for the group's doodads).
     var fog_color = wow_light.fog_color;
     var fog_span = wow_light.fog_params.xy;
-    if ((recs[in.word & 0xffffu].w & 16384u) != 0u) {
+    let interior_fogged = (recs[in.word & 0xffffu].w & 16384u) != 0u;
+    if (interior_fogged) {
         fog_color = wow_light.wmo_fog_color;
         fog_span = wow_light.wmo_fog_params.xy;
     }
     if (fog_color.w > 0.5 && (in.word & WORD_FOG_OFF) == 0u) {
-        let denom = max(fog_span.y - fog_span.x, 0.001);
-        let factor = clamp((fog_span.y - eye_z) / denom, 0.0, 1.0);
-        rgb = mix(fog_color.xyz, rgb, factor);
+        if (wow_light.mist.state.x > 0.5 && !interior_fogged) {
+            var haze = in.haze;
+            if ((in.word & WORD_WMO) != 0u) {
+                haze = air::through(
+                    wow_light.mist,
+                    fog_color.xyz,
+                    view.world_position.xyz,
+                    in.world_position.xyz,
+                    eye_z,
+                    in.haze.xy,
+                );
+            }
+            rgb = haze.rgb + rgb * haze.w;
+        } else {
+            rgb = mix(fog_color.xyz, rgb, air::ramp(fog_span, eye_z));
+        }
     }
     // Gamma-space output; alpha pinned 1.0, every draw here is opaque.
     return vec4<f32>(rgb, 1.0);

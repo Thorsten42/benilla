@@ -12,6 +12,7 @@
 // - BLEND_MOD2X:    (rgb, 1) under (Dst, Src) = `2·src·dst`, rain's state; reads no alpha.
 
 import bevy_render::view::View;
+import benilla_assets::shaders::air;
 
 // Prefix of `lighting::global_light`'s buffer; keep in sync with wow_model.wesl's copy.
 struct WowLight {
@@ -30,6 +31,9 @@ struct WowLight {
     sh_c16: vec4<f32>,
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
+    _rows: array<vec4<f32>, 3>, // 18-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -65,6 +69,8 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
     // Planar eye-Z for fog and the farclip wall, positive in front of the camera.
     @location(2) view_z: f32,
+    // tortoise: from the eye to here, for the mist.
+    @location(3) from_eye: vec3<f32>,
 };
 
 @vertex
@@ -77,6 +83,7 @@ fn vertex(v: Vertex) -> VertexOutput {
         out.clip_position = view.clip_from_world * vec4<f32>(v.position, 1.0);
         // Eye-Z via the full affine transform; its rounding is yard-scale and harmless.
         out.view_z = -(view.view_from_world * vec4<f32>(v.position, 1.0)).z;
+        out.from_eye = v.position - view.world_position;
     } @else {
         // Cam-relative verts: view_from_world is [R | −R·cam] and the rebase already subtracted cam,
         // so only the rotation applies.
@@ -87,22 +94,11 @@ fn vertex(v: Vertex) -> VertexOutput {
         ) * v.position;
         out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
         out.view_z = -view_pos.z;
+        out.from_eye = v.position;
     }
     out.uv = v.uv;
     out.color = v.color;
     return out;
-}
-
-// tortoise: the haze past a far view's wall, `far_object.wgsl`'s `visibility`. A draw the scene's
-// fog does not reach (`fogged` false) fades out over the last of the way to the horizon alone.
-const HAZE_KNEE: f32 = 1277.0;
-fn past_wall_visibility(eye_z: f32, fogged: bool) -> f32 {
-    let horizon = wow_light.fog_params.z;
-    let knee = max(min(HAZE_KNEE, horizon * 0.5), wow_light.fog_params.w);
-    let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-    let ramp = clamp((wow_light.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
-    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
-    return select(1.0, ramp, fogged) * (1.0 - t * t);
 }
 
 @fragment
@@ -155,23 +151,42 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // Scene fog: the world's linear fog (same start and end, planar eye-Z) in gamma space before
         // the blend; only its colour follows the per-blend policy in `wow_params.fog.x`.
         if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
-            let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-            var factor = clamp((wow_light.fog_params.y - in.view_z) / denom, 0.0, 1.0);
+            var factor = air::ramp(wow_light.fog_params.xy, in.view_z);
+            // tortoise: past the wall, the haze of the landmark it burns on. A draw the scene's fog
+            // does not reach fades out over the last of the way to the horizon alone.
+            let fogged = !past_wall || wow_params.fog.z > 0.5;
             if (past_wall) {
-                factor = past_wall_visibility(in.view_z, wow_params.fog.z > 0.5);
+                let along = air::along(in.from_eye, in.view_z);
+                factor = select(
+                    air::closing(wow_light.fog_params, in.view_z, along),
+                    air::far_visibility(wow_light.fog_params, in.view_z, along),
+                    fogged,
+                );
             }
             var fog_rgb = wow_light.fog_color.xyz;
             if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
             else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
             else if (wow_params.fog.x > 3.5) { fog_rgb = RAIN_FOG_GREY; }
-            rgb = mix(fog_rgb, rgb, factor);
+            if (fogged && wow_light.mist.state.x > 0.5) {
+                let haze = air::through(
+                    wow_light.mist,
+                    wow_light.fog_color.xyz,
+                    view.world_position,
+                    view.world_position + in.from_eye,
+                    in.view_z,
+                    air::banked(wow_light.mist, in.from_eye),
+                );
+                // Its colour comes weighted, the other policies' has to be.
+                let own = wow_params.fog.x < 1.5;
+                rgb = rgb * haze.w + select(fog_rgb * (1.0 - haze.w), haze.rgb, own);
+            } else {
+                rgb = mix(fog_rgb, rgb, factor);
+            }
         }
         // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
         // neutral under Mod2x, so this is the streaks' distance fade.
         if (wow_params.fog.y > 0.5 && !past_wall) {
-            let denom = max(wow_params.fog.w - wow_params.fog.z, 0.001);
-            let factor = clamp((wow_params.fog.w - in.view_z) / denom, 0.0, 1.0);
-            rgb = mix(RAIN_FOG_GREY, rgb, factor);
+            rgb = mix(RAIN_FOG_GREY, rgb, air::ramp(wow_params.fog.zw, in.view_z));
         }
         // Premultiplied in gamma, so stacked quads sum like the reference's bytes.
         @if(BLEND_ADD)

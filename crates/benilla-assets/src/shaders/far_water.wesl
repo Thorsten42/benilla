@@ -12,6 +12,7 @@ import bevy_pbr::render::{
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
     mesh_view_bindings::view,
 };
+import benilla_assets::shaders::air;
 
 // The shared global light (`lighting::global_light`), mirrored up to the rows read here.
 struct WowLight {
@@ -24,12 +25,14 @@ struct WowLight {
     _sh: array<vec4<f32>, 7>, // 6-12
     water_river: array<vec4<f32>, 2>, // 13-14 shallow, deep
     water_ocean: array<vec4<f32>, 2>, // 15-16 shallow, deep
+    _rows: array<vec4<f32>, 4>, // 17-20
+    _points: array<vec4<f32>, 512>,
+    mist: air::Air,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> w: WowLight;
 
 // As in `far_tile.wgsl`.
 const FAR_DEPTH_PUSH: f32 = 0.999;
-const HAZE_KNEE: f32 = 1277.0;
 
 /// Water's own shininess (`lighting::WATER_SHININESS`).
 const SHININESS: f32 = 6.0;
@@ -44,6 +47,8 @@ struct FarVsOut {
     @location(2) @interpolate(flat) sheet: vec4<f32>,
     // The depth coordinate, 0 at the shore to 1.
     @location(3) depth: f32,
+    // How thick the mist's banks are before this corner (`air::banked`).
+    @location(4) bank: vec2<f32>,
 }
 
 struct FarFsOut {
@@ -62,6 +67,7 @@ fn vertex(in: Vertex) -> FarVsOut {
     out.depth = in.uv.y;
 @if(VERTEX_COLORS)
     out.sheet = in.color;
+    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -86,19 +92,7 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
     );
 }
 
-/// `benilla_farview::ring::far_visibility`: the scene's own fog ramp up to the knee, the share of
-/// colour it leaves there easing out to nothing at the horizon.
-fn visibility(eye_z: f32) -> f32 {
-    let horizon = w.fog_params.z;
-    let knee = max(min(HAZE_KNEE, horizon * 0.5), w.fog_params.w);
-    let denom = max(w.fog_params.y - w.fog_params.x, 0.001);
-    let ramp = clamp((w.fog_params.y - min(eye_z, knee)) / denom, 0.0, 1.0);
-    let t = clamp((eye_z - knee) / max(horizon - knee, 0.001), 0.0, 1.0);
-    return ramp * (1.0 - t * t);
-}
-
-@fragment
-fn fragment(in: FarVsOut) -> FarFsOut {
+fn shade(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
     let open_sea = in.kind > 2.5;
@@ -127,7 +121,20 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     }
 
     if (w.fog_color.w > 0.5) {
-        rgb = mix(w.fog_color.xyz, rgb, visibility(eye_z));
+        if (w.mist.state.x > 0.5) {
+            rgb = air::seen(
+                w.mist,
+                w.fog_color.xyz,
+                view.world_position.xyz,
+                in.world_position.xyz,
+                eye_z,
+                rgb,
+                in.bank,
+            );
+        } else {
+            let along = air::along(in.world_position.xyz - view.world_position.xyz, eye_z);
+            rgb = mix(w.fog_color.xyz, rgb, air::far_visibility(w.fog_params, eye_z, along));
+        }
     }
 
     var out: FarFsOut;
@@ -138,4 +145,19 @@ fn fragment(in: FarVsOut) -> FarFsOut {
     }
     out.depth = depth;
     return out;
+}
+
+// The promise that the written depth is never nearer than the surface's own, so the chip may test
+// before it shades (`promise_depth`). It stands on the entry point, which a condition can only
+// switch as a whole: two entry points over one body.
+@if(DEPTH_PROMISE)
+@fragment
+@early_depth_test(less_equal)
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
+}
+@else
+@fragment
+fn fragment(in: FarVsOut) -> FarFsOut {
+    return shade(in);
 }
