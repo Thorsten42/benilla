@@ -1,0 +1,414 @@
+//! AMD FidelityFX Super Resolution 3.1.5 on the world camera: temporal upscaling below a render
+//! scale of 1. Not a 1.12 feature; benilla's own, and inert unless the app puts an [`FsrView`] on
+//! the world camera.
+//!
+//! - [`caps`]: the device's narrow storage formats.
+//! - [`upscaler`]: the upscaler chain, `Core3d` systems on views carrying [`FsrView`].
+//!
+//! The world reprojects from depth alone, by the camera's movement. What moves by itself needs a
+//! pass that draws its motion into [`FsrVelocityTarget`], between the transparent pass and
+//! [`upscaler::fsr_upscale_pass`].
+//!
+//! From tripleslash's benilla-bourbon, over physics-rs's WGSL port of the FidelityFX SDK (MIT,
+//! `LICENSE-FIDELITYFX.txt`).
+
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
+use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::prelude::*;
+use bevy::render::camera::TemporalJitter;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureUsages};
+use bevy::render::renderer::{render_system, RenderAdapter, RenderDevice};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+
+pub mod caps;
+pub mod upscaler;
+
+pub use upscaler::{FsrOutput, FsrState, FsrVelocityTarget};
+
+/// Which temporal upscaler fills the slot on a view: the jitter, the depth, the motion adapter and
+/// the display-size output are any upscaler's, so another one joins here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UpscalerKind {
+    Fsr,
+}
+
+/// The upscaler `choice` names: `fsr`, or `off` for none, the bilinear stretch. Anything else is
+/// `off` with a warning.
+pub fn resolve_upscaler(choice: &str) -> Option<UpscalerKind> {
+    match choice.trim().to_ascii_lowercase().as_str() {
+        "fsr" => Some(UpscalerKind::Fsr),
+        "off" | "" => None,
+        other => {
+            warn!("upscaler `{other}` is not one of `off` and `fsr`: off");
+            None
+        }
+    }
+}
+
+/// Base jitter sequence length at 1:1, before the upscale ratio lengthens it.
+const JITTER_BASE_PERIOD: u32 = 8;
+
+/// `ffxFsr3UpscalerGetJitterPhaseCount`: the base period times the *width* ratio squared, so every
+/// output pixel is eventually sampled directly.
+pub fn jitter_period(render: UVec2, display: UVec2) -> u32 {
+    let ratio = display.x.max(1) as f32 / render.x.max(1) as f32;
+    ((JITTER_BASE_PERIOD as f32 * ratio * ratio) as u32).max(1)
+}
+
+/// The `i`-th radical-inverse term in `base`, the Halton sequence's building block.
+fn halton(mut index: u32, base: u32) -> f32 {
+    let mut result = 0.0;
+    let mut fraction = 1.0 / base as f32;
+    while index > 0 {
+        result += (index % base) as f32 * fraction;
+        index /= base;
+        fraction /= base as f32;
+    }
+    result
+}
+
+/// The jitter of phase `phase`, as FSR's sample offset in render pixels: Halton(2, 3), 1-based so
+/// the first sample is not the pixel centre, recentred on the pixel (`ffxFsr3UpscalerGetJitterOffset`).
+pub fn jitter_at(phase: u32, period: u32) -> Vec2 {
+    let index = phase % period.max(1) + 1;
+    Vec2::new(halton(index, 2) - 0.5, halton(index, 3) - 0.5)
+}
+
+/// FSR's jitter (pixel `p` sampled the scene at `p + 0.5 − jitter`) as Bevy's
+/// [`TemporalJitter::offset`], which shifts the image the other way: pixel `p` samples
+/// `p + 0.5 + offset`.
+pub fn bevy_offset(fsr_jitter: Vec2) -> Vec2 {
+    -fsr_jitter
+}
+
+/// FSR on this camera: its display size, history epoch and upscaler, which the app sets, and the
+/// jitter sequence, which [`advance_jitter`] runs. Extracted every frame; its
+/// removal takes the render world's FSR state with it.
+#[derive(Component, Clone, Copy, Debug, ExtractComponent)]
+#[extract_app(bevy::render::RenderApp)]
+#[extract_component_sync_target((Self, FsrState, FsrOutput, FsrVelocityTarget))]
+pub struct FsrView {
+    /// The display resolution the chain reconstructs, in physical px.
+    pub display: UVec2,
+    /// Bumped by the app to reset the history: world entry, a loading screen.
+    pub epoch: u32,
+    /// The upscaler in the slot.
+    pub upscaler: UpscalerKind,
+    pub(crate) phase: u32,
+    pub(crate) period: u32,
+    pub(crate) jitter: Vec2,
+    pub(crate) prev_jitter: Vec2,
+}
+
+impl FsrView {
+    pub fn new(display: UVec2, epoch: u32, upscaler: UpscalerKind) -> Self {
+        Self {
+            display,
+            epoch,
+            upscaler,
+            phase: 0,
+            period: 1,
+            jitter: Vec2::ZERO,
+            prev_jitter: Vec2::ZERO,
+        }
+    }
+}
+
+/// The chain's shaders, built once for this device's formats (`caps`).
+#[derive(Resource, Clone)]
+pub struct FsrShaders {
+    pub formats: caps::Formats,
+    /// `motion`, `prepare_inputs`, `shading_change_pyramid`, `shading_change`,
+    /// `prepare_reactivity`, `luma_instability`, `accumulate`, `rcas`.
+    pub upscaler: [Handle<Shader>; 8],
+}
+
+const COMMON: &str = include_str!("../shaders/fsr/common.wgsl");
+const PASSES: [(&str, &str); 8] = [
+    ("motion", include_str!("../shaders/fsr/motion.wgsl")),
+    (
+        "prepare_inputs",
+        include_str!("../shaders/fsr/prepare_inputs.wgsl"),
+    ),
+    (
+        "shading_change_pyramid",
+        include_str!("../shaders/fsr/shading_change_pyramid.wgsl"),
+    ),
+    (
+        "shading_change",
+        include_str!("../shaders/fsr/shading_change.wgsl"),
+    ),
+    (
+        "prepare_reactivity",
+        include_str!("../shaders/fsr/prepare_reactivity.wgsl"),
+    ),
+    (
+        "luma_instability",
+        include_str!("../shaders/fsr/luma_instability.wgsl"),
+    ),
+    ("accumulate", include_str!("../shaders/fsr/accumulate.wgsl")),
+    ("rcas", include_str!("../shaders/fsr/rcas.wgsl")),
+];
+
+/// One upscaler pass's full source: the shared prelude, then the pass with its placeholders
+/// resolved.
+pub fn pass_source(pass: &str, formats: caps::Formats) -> String {
+    format!("{COMMON}\n{}", formats.preprocess(pass))
+}
+
+/// Advance each FSR camera's jitter by one phase, once per world frame, and put it on the camera
+/// as [`TemporalJitter`], which every lane's projection then carries.
+pub fn advance_jitter(
+    mut commands: Commands,
+    mut cameras: Query<(Entity, &Camera, &mut FsrView)>,
+    mut removed: RemovedComponents<FsrView>,
+) {
+    for (entity, camera, mut fsr) in &mut cameras {
+        let Some(render) = camera.physical_viewport_size() else {
+            continue;
+        };
+        fsr.period = jitter_period(render, fsr.display);
+        fsr.prev_jitter = fsr.jitter;
+        fsr.jitter = jitter_at(fsr.phase, fsr.period);
+        fsr.phase = fsr.phase.wrapping_add(1);
+        commands.entity(entity).insert(TemporalJitter {
+            offset: bevy_offset(fsr.jitter),
+        });
+    }
+    for entity in removed.read() {
+        if let Ok(mut e) = commands.get_entity(entity) {
+            e.remove::<TemporalJitter>();
+        }
+    }
+}
+
+/// Makes the depth image of a camera with [`FsrView`] readable: the chain samples it, and Bevy's
+/// default is a render attachment alone. Written once per camera; the usage stays when the view goes.
+fn sample_depth(mut cameras: Query<&mut Camera3d, Added<FsrView>>) {
+    for mut camera in &mut cameras {
+        let usage = TextureUsages::from(camera.depth_texture_usages);
+        if !usage.contains(TextureUsages::TEXTURE_BINDING) {
+            camera.depth_texture_usages = (usage | TextureUsages::TEXTURE_BINDING).into();
+        }
+    }
+}
+
+/// `WOW_FSR_DEBUG=views`: every two seconds, one line per FSR view and one for the chain, so an
+/// upscaler that never lands is read from numbers, not guessed at.
+fn debug_views(
+    views: Query<(Entity, &FsrView, &FsrState)>,
+    pipelines: Option<Res<upscaler::FsrPipelines>>,
+    pipeline_cache: Res<PipelineCache>,
+    mut last: Local<Option<bevy::platform::time::Instant>>,
+) {
+    if last.is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
+        return;
+    }
+    *last = Some(bevy::platform::time::Instant::now());
+    for (entity, view, state) in &views {
+        info!(
+            "FSR_VIEW {entity} display={} epoch={} period={} out={}",
+            view.display,
+            view.epoch,
+            view.period,
+            state.output().is_some(),
+        );
+    }
+    let [ran, compiling, unbindable] = upscaler::UPSCALE_COUNTS
+        .each_ref()
+        .map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    let pending: Vec<String> = pipelines.map_or_else(
+        || vec!["no FsrPipelines".into()],
+        |p| {
+            p.ids()
+                .iter()
+                .map(|&id| pipeline_cache.get_compute_pipeline_state(id))
+                .filter(|state| !matches!(state, CachedPipelineState::Ok(_)))
+                .map(|state| format!("{state:?}"))
+                .collect()
+        },
+    );
+    info!(
+        "FSR_UPSCALE ran={ran} compiling={compiling} depth_unbindable={unbindable} pending={pending:?}"
+    );
+}
+
+pub struct FsrPlugin;
+
+impl Plugin for FsrPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(ExtractComponentPlugin::<FsrView>::default())
+            // `Last`: after the camera's viewport and every transform are final, before extraction.
+            .add_systems(Last, (advance_jitter, sample_depth));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            // Startup runs again when the renderer is rebuilt, which leaves cached ids stale.
+            .add_systems(RenderStartup, |mut commands: Commands| {
+                commands.remove_resource::<upscaler::FsrPipelines>();
+            })
+            .add_systems(
+                Render,
+                (
+                    upscaler::init_pipelines
+                        .run_if(any_with_component::<FsrView>)
+                        .run_if(not(resource_exists::<upscaler::FsrPipelines>)),
+                    upscaler::prepare_fsr,
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
+            )
+            .add_systems(
+                Core3d,
+                (
+                    // The colour with every opaque surface in it, before anything blends over it.
+                    // The static pass draws before the opaque one, so it is in the copy.
+                    upscaler::fsr_opaque_copy
+                        .in_set(Core3dSystems::MainPass)
+                        .after(main_opaque_pass_3d)
+                        .before(bevy::pbr::main_transmissive_pass_3d)
+                        .before(main_transparent_pass_3d),
+                    // Before the FFXGlow filter, which reads the upscaled image.
+                    upscaler::fsr_upscale_pass.in_set(Core3dSystems::EarlyPostProcess),
+                ),
+            );
+        if std::env::var("WOW_FSR_DEBUG").is_ok_and(|v| v == "views") {
+            render_app.add_systems(
+                Render,
+                debug_views
+                    .in_set(RenderSystems::Render)
+                    .after(render_system),
+            );
+        }
+    }
+
+    /// The shaders depend on the device's formats, which exist once the renderer has.
+    fn finish(&self, app: &mut App) {
+        let world = app.world();
+        let (Some(device), Some(adapter)) = (
+            world.get_resource::<RenderDevice>(),
+            world.get_resource::<RenderAdapter>(),
+        ) else {
+            return;
+        };
+        let formats = caps::Formats::new(caps::narrow_storage(device, adapter));
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        let upscaler = PASSES.map(|(name, pass)| {
+            shaders.add(Shader::from_wgsl(
+                pass_source(pass, formats),
+                format!("benilla_fsr/{name}.wgsl"),
+            ))
+        });
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.insert_resource(FsrShaders { formats, upscaler });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bevy's jitter applied to a reverse-Z projection puts pixel `p`'s sample at
+    /// `p + 0.5 − jitter`, FSR's convention, in both axes.
+    #[test]
+    fn the_jitter_sign_matches_fsr() {
+        let size = Vec2::new(1280.0, 720.0);
+        let proj = bevy::math::proj::perspective_infinite_reverse(1.0, size.x / size.y, 0.2);
+        let jitter = Vec2::new(0.3, -0.2);
+        let mut jittered = proj;
+        TemporalJitter {
+            offset: bevy_offset(jitter),
+        }
+        .jitter_projection(&mut jittered, size);
+        // A point that projects to the centre of pixel (640, 360) unjittered…
+        let point = Vec4::new(0.0, 0.0, -10.0, 1.0);
+        let px = |m: Mat4| {
+            let c = m * point;
+            let ndc = c.xy() / c.w;
+            Vec2::new((ndc.x * 0.5 + 0.5) * size.x, (0.5 - ndc.y * 0.5) * size.y)
+        };
+        let (plain, moved) = (px(proj), px(jittered));
+        // …is drawn `jitter` further along, so the pixel centre that shows it sampled
+        // `centre − jitter`.
+        assert!(
+            (moved - plain - jitter).length() < 1e-3,
+            "{plain} → {moved}"
+        );
+    }
+
+    /// The period is the base 8 at 1:1 and grows with the area ratio; the sequence repeats with it
+    /// and never sits on the pixel centre.
+    #[test]
+    fn the_jitter_period_scales_with_the_ratio() {
+        assert_eq!(
+            jitter_period(UVec2::new(1920, 1080), UVec2::new(1920, 1080)),
+            8
+        );
+        assert_eq!(
+            jitter_period(UVec2::new(1280, 720), UVec2::new(1920, 1080)),
+            18
+        );
+        assert_eq!(
+            jitter_period(UVec2::new(960, 540), UVec2::new(1920, 1080)),
+            32
+        );
+        let period = 18;
+        for phase in 0..period {
+            let j = jitter_at(phase, period);
+            assert_eq!(j, jitter_at(phase + period, period));
+            assert!(j.x.abs() <= 0.5 && j.y.abs() <= 0.5);
+            assert_ne!(j, Vec2::ZERO);
+        }
+    }
+
+    /// Every FSR shader, in both format sets, parses and validates with naga: no placeholder
+    /// survives, and each binds what its Rust layout declares.
+    #[test]
+    fn every_fsr_shader_validates_in_both_format_sets() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let validate = |name: &str, source: &str| {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
+            Validator::new(ValidationFlags::all(), Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        };
+        for narrow in [false, true] {
+            let formats = caps::Formats::new(narrow);
+            for (name, pass) in PASSES {
+                validate(name, &pass_source(pass, formats));
+            }
+        }
+    }
+
+    /// `off`, an empty value and an unknown one leave the slot empty; `fsr` fills it.
+    #[test]
+    fn the_upscaler_resolves_two_ways() {
+        assert_eq!(resolve_upscaler("fsr"), Some(UpscalerKind::Fsr));
+        assert_eq!(resolve_upscaler(" FSR "), Some(UpscalerKind::Fsr));
+        for off in ["off", "", "dlss"] {
+            assert_eq!(resolve_upscaler(off), None, "{off}");
+        }
+    }
+
+    /// The depth of a camera with an FSR view gains `TEXTURE_BINDING` and keeps what it had; a
+    /// camera without one keeps Bevy's default.
+    #[test]
+    fn only_an_fsr_cameras_depth_becomes_sampleable() {
+        let mut app = App::new();
+        app.add_systems(Update, sample_depth);
+        let usage = |app: &App, e: Entity| {
+            TextureUsages::from(app.world().get::<Camera3d>(e).unwrap().depth_texture_usages)
+        };
+        let fsr = FsrView::new(UVec2::new(1920, 1080), 0, UpscalerKind::Fsr);
+        let plain = app.world_mut().spawn(Camera3d::default()).id();
+        let with = app.world_mut().spawn((Camera3d::default(), fsr)).id();
+        let before = usage(&app, plain);
+        app.update();
+        assert_eq!(usage(&app, plain), before);
+        assert_eq!(usage(&app, with), before | TextureUsages::TEXTURE_BINDING);
+    }
+}
