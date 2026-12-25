@@ -75,7 +75,8 @@ fn retire_failed_placements(placements: &mut Placements, asset_server: &AssetSer
         })
     };
     for p in by_id.values_mut() {
-        if !p.spawned {
+        // A doodad held for its ground tile is not counted as pending: it retires once queued.
+        if !p.spawned && p.awaits_ground.is_none() {
             let id = match &p.model {
                 ModelHandle::M2(h) => h.id().untyped(),
                 ModelHandle::Wmo(h) => h.id().untyped(),
@@ -151,6 +152,10 @@ pub(super) fn spawn_loaded_placements(
     let deadline = Instant::now() + SPAWN_BUDGET;
 
     'placements: for (&unique_id, p) in by_id.iter_mut() {
+        // Held for the ground tile it stands on (`Placements::hold_for_ground`).
+        if p.awaits_ground.is_some() {
+            continue;
+        }
         // 1. The model's own geometry, once; a WMO also resolves its doodad props for step 2.
         if !p.spawned {
             let entities = match &p.model {
@@ -958,6 +963,7 @@ mod retire_tests {
             map_box: None,
             chunks: Vec::new(),
             root_entities: 0,
+            awaits_ground: None,
         }
     }
 
@@ -992,7 +998,12 @@ mod retire_tests {
         let m2: Handle<M2Model> = server.load("mpq://missing/tree.m2");
         let wmo: Handle<WmoModel> = server.load("mpq://missing/hall.wmo");
         let loading: Handle<M2Model> = Handle::default();
-        let ids = [m2.id().untyped(), wmo.id().untyped()];
+        let held_m2: Handle<M2Model> = server.load("mpq://missing/held.m2");
+        let ids = [
+            m2.id().untyped(),
+            wmo.id().untyped(),
+            held_m2.id().untyped(),
+        ];
         {
             let mut pl = app.world_mut().resource_mut::<Placements>();
             pl.by_id.insert(1, placement(ModelHandle::M2(m2), vec![]));
@@ -1000,12 +1011,17 @@ mod retire_tests {
             // A handle that was never loaded is not a failure: it keeps waiting.
             pl.by_id
                 .insert(3, placement(ModelHandle::M2(loading), vec![]));
+            // A doodad held for its ground tile is not pending, so it is not retired here.
+            let mut held = placement(ModelHandle::M2(held_m2), vec![]);
+            held.awaits_ground = Some((1, 1));
+            pl.by_id.insert(4, held);
             pl.pending_spawns = 3;
         }
         settle(&mut app, &ids);
         let pl = app.world().resource::<Placements>();
         assert!(pl.by_id[&1].spawned && pl.by_id[&2].spawned);
         assert!(!pl.by_id[&3].spawned);
+        assert!(!pl.by_id[&4].spawned);
         assert_eq!(pl.pending_spawns, 1);
     }
 
