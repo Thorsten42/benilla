@@ -57,7 +57,11 @@ pub(crate) struct SplineStopped(pub(crate) u32);
 /// carries a path does (`0x619387`), and a path's end frees it only for the active player
 /// (`0x619de0`, `0x619dff`-`0x619e70`). It forces the next relayed move's apply (`0x618c43`), which frees it
 /// (`0x618f43` → `0x7c6310`), as a create without a path does (`0x61940c`).
+///
+/// A sparse set: it comes with a monster move and goes with the next relayed one, and as a table
+/// column each change would move its host to another table.
 #[derive(Component, Debug, Clone, Copy)]
+#[component(storage = "SparseSet")]
 pub(crate) struct HeldSpline;
 
 impl Spline {
@@ -1477,7 +1481,11 @@ type SwimMarkQuery = (
 
 /// The stamp [`mark_swimming_creatures`] leaves once a unit's room claim settles; 1.12 water is
 /// static, so it holds until the unit moves or the `ColliderEpoch` bumps.
+///
+/// A sparse set: it is stamped and cleared as the unit moves, and as a table column each change
+/// would move its host to another table.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 pub(in crate::net) struct SwimEvaluated;
 
 /// The exit band (yd) below the swim boundary: the player boundary's 1/36-yd hysteresis
@@ -1495,7 +1503,11 @@ const CREATURE_SWIM_EXIT_BAND: f32 = 1.0 / 36.0;
 /// The levitating bail (`0x400`) is not read: a spline-walked unit has no live flag word, and
 /// vmangos sets the bit on a creature only from a script (`boss_onyxia.cpp:679`). The splash
 /// (`sound::water`) sits outside the flag gate, as `0x60314a` does.
+///
+/// A sparse set: it is set and cleared as the body crosses the swim boundary, and as a table column
+/// each change would move its host to another table.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 pub(crate) struct CreatureSwimming;
 
 /// A body a create or movement block has just posed ([`crate::net::objects`]): the block's status

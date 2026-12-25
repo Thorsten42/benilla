@@ -24,7 +24,11 @@ pub use pick::{ray_member, ray_mesh_bounds, ray_posed_mesh, RayHit};
 
 /// Marks a static doodad's drawn batch that occludes the mouse pick ([`occludes_pick`]): an
 /// entity part of blend 0, so [`DoodadOccluders`] walks these alone, never every model part.
+///
+/// A sparse set: only a static doodad's opaque batches carry it, and as a table column it would
+/// split its hosts' table in two.
 #[derive(Component, Clone, Copy)]
+#[component(storage = "SparseSet")]
 pub struct PickOccluderPart;
 
 impl PickOccluderPart {

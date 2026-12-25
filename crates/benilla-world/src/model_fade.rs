@@ -70,7 +70,11 @@ pub fn fade_band(radius: f32) -> Option<(f32, f32)> {
 /// ([`apply_render_fade`]). The appear ramp is `FadeTo` (`0x614f80`), cubic over 2 s from first
 /// visibility; the teardown is the `SWModelFadeout` pump (`0x672ef0`) on the model an object left
 /// behind ([`DespawnFade`]). The interior classifier keeps the light law through either.
+///
+/// A sparse set: a part carries it for the length of one ramp, and as a table column each change
+/// would move its host to another table.
 #[derive(Component, Clone)]
+#[component(storage = "SparseSet")]
 pub struct RenderFade {
     /// `Time::elapsed_secs` the ramp runs from: its arming, or an appear ramp's arrival.
     pub started: f32,
@@ -501,7 +505,11 @@ pub fn apply_render_fade(
 /// object's create block is processed (`0x4651a0` → `0x465c50` → the type's appear handler →
 /// `0x613af0`), so the ramp runs from the arrival; here it is held while a loading cover is up,
 /// so it never plays behind one.
+///
+/// A sparse set: a part carries it only until its fade arms, and as a table column each change
+/// would move its host to another table.
 #[derive(Component, Clone)]
+#[component(storage = "SparseSet")]
 pub struct PendingAppearFade {
     /// `Time::elapsed_secs` when the part began waiting, the backstop timeout's origin.
     pub since: f32,
@@ -515,7 +523,11 @@ const PENDING_TIMEOUT_SECS: f32 = 8.0;
 /// The appear fade's clock on a streamed unit's root. The reference fades a unit and its attached
 /// models as one, so a part that resolves later (a held item) joins this ramp; it is dropped when
 /// the ramp ends, after which a new part spawns steady.
+///
+/// A sparse set: a unit carries it only until its ramp ends, and as a table column each change
+/// would move its host to another table.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[component(storage = "SparseSet")]
 pub enum UnitAppearFade {
     /// Waiting for the world to be shown: since `since`, the backstop's origin, with the ramp
     /// running from `arrived`.
@@ -738,7 +750,11 @@ impl PartFade {
 /// type-4/5 block arm `0x465fd0` only discards its guids) reach the object destroy `0x464920`,
 /// whose vtable slot 1 (base `0x6145e0`) hands the model to the `SWModelFadeout` scheduler
 /// (`0x672df0`): the object is freed at once and its orphaned model fades out.
+///
+/// A sparse set: an object carries it only while it fades out, and as a table column each change
+/// would move its host to another table.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 pub struct DespawnFade {
     pub(crate) started: f32,
 }

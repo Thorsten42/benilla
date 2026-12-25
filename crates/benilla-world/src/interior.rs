@@ -138,8 +138,12 @@ pub struct LitParts(Vec<Entity>);
 pub struct EmitterLitBy(pub Entity);
 
 /// An anchor's lit emitters, maintained by [`EmitterLitBy`]; never edited by hand.
+///
+/// A sparse set: only an anchor with a lit emitter carries it, and as a table column it would split
+/// its hosts' table in two.
 #[derive(Component)]
 #[relationship_target(relationship = EmitterLitBy)]
+#[component(storage = "SparseSet")]
 pub struct LitEmitters(Vec<Entity>);
 
 /// The constant a lit particle of this anchor multiplies by: the anchor's whole committed term
