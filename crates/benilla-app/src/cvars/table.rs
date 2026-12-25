@@ -950,6 +950,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
          view, and 0 here lays the mist evenly and still; with `mistDensity` 0, the reference, \
          this changes nothing",
     ),
+    // tortoise: a player's own light tables. The knob is
+    // [`benilla_world::view::ViewDistance::light_table`]; `$WOW_LIGHT_TABLE`, a folder of them,
+    // chooses them for the session.
+    ours(
+        "lightTable",
+        "0",
+        "tortoise: the reference lights the world from the game's own light tables; 1 takes the \
+         tables in `benilla-config/light` in their place where that folder holds any (sky, sun, \
+         ambient and fog colours by place and hour, in the game's own format), and 0 is the \
+         reference",
+    ),
     // tortoise: steep terrain textured from the side. The knob is
     // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
     // session.
