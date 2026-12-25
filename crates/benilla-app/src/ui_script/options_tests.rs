@@ -1645,6 +1645,7 @@ fn the_extended_rows_name_the_original_values() {
     s.set_cvar_host("farclip", "777");
     s.set_cvar_host("horizonDistance", "0");
     s.set_cvar_host("fogDistance", "1");
+    s.set_cvar_host("mistDensity", "0");
     s.set_cvar_host("environmentDistance", "1");
     s.set_cvar_host("groundCoverDensity", "2");
     let mut s = harness_on(s);
@@ -1659,6 +1660,7 @@ fn the_extended_rows_name_the_original_values() {
     assert_eq!(text(&s, "RowFarclip"), "777 (Classic max)");
     assert_eq!(text(&s, "RowHorizonDistance"), "0 (Classic)");
     assert_eq!(text(&s, "RowFogDistance"), "100% (Classic)");
+    assert_eq!(text(&s, "RowMist"), "0% (Classic)");
     assert_eq!(text(&s, "RowEnvironmentDistance"), "100% (Classic)");
     assert_eq!(text(&s, "RowGroundCoverDensity"), "200%");
     assert!(s
@@ -1698,6 +1700,29 @@ fn the_extended_rows_name_the_original_values() {
         s.take_cvar_changes(),
         vec![("fogDistance".to_string(), "2.5".to_string())]
     );
+    // tortoise: the two fog rows read as one pair, the new fog and under it the original's
+    // distance, which is dead while the new fog is on, a staged value counted.
+    let label = |s: &UiScript, row: &str| {
+        s.eval::<String>(&format!("return {body}{row}Label:GetText()"))
+            .unwrap()
+    };
+    assert_eq!(label(&s, "RowMist"), "Fog");
+    assert_eq!(label(&s, "RowFogDistance"), "Classic Fog Distance");
+    let live = |s: &UiScript| {
+        s.eval::<bool>(&format!(
+            "return {body}RowFogDistanceControlSliderThumb:IsShown() and true or false"
+        ))
+        .unwrap()
+    };
+    assert!(live(&s), "the original's fog is drawn while Fog is at 0%");
+    s.run(&format!("{body}RowMistControlSlider:SetValue(1)"))
+        .unwrap();
+    assert_eq!(text(&s, "RowMist"), "100%");
+    assert!(!live(&s), "a staged Fog takes the original fog's place");
+    s.run(&format!("{body}RowMistControlSlider:SetValue(0)"))
+        .unwrap();
+    assert!(live(&s));
+    assert!(s.take_cvar_changes().is_empty());
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -2588,6 +2613,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "GraphicsRowHorizonDistance",
             ),
             ("BENILLA_TOOLTIP_FOG_DISTANCE", "GraphicsRowFogDistance"),
+            ("BENILLA_TOOLTIP_MIST", "GraphicsRowMist"),
             (
                 "BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE",
                 "GraphicsRowEnvironmentDistance",
@@ -2626,10 +2652,11 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 93 rows less the three untipped below; thirteen of the 90 carry a `BENILLA_` key (six of them
-    // tortoise's: HD Patches, Horizon Distance, Fog Distance, Environment Distance, Ground Cover
-    // Density, Cliff Detail), and a dropdown row is checked on the key it wears at rest.
-    assert_eq!(checked, 90, "every tipped row carries a live key");
+    // 94 rows less the three untipped below; fourteen of the 91 carry a `BENILLA_` key (seven of
+    // them tortoise's: HD Patches, Horizon Distance, Fog, Classic Fog Distance, Environment
+    // Distance, Ground Cover Density, Cliff Detail), and a dropdown row is checked on the key it
+    // wears at rest.
+    assert_eq!(checked, 91, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2725,8 +2752,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 90 the key census counts.
-    assert_eq!(raised, 90, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 91 the key census counts.
+    assert_eq!(raised, 91, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
