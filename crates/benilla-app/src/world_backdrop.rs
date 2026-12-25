@@ -15,6 +15,9 @@
 //! [`RenderScale`] renders the world at `window × scale` while the UI stays native. At exactly 2.0
 //! the combine's bilinear read is a 2×2 box average, so supersampling needs no filter of its own.
 //! The camera's logical viewport must not move with it ([`render_target_for`]).
+//!
+//! Below 1.0, with an upscaler chosen ([`UpscalerChoice`]), the upscaler reconstructs the
+//! display-size image instead of the bilinear stretch ([`sync_fsr_view`]).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::RenderTarget;
@@ -25,6 +28,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::ui_pass::PlayerUiCamera;
 use benilla_world::ffx_glow::FfxBackdrop;
+use benilla_world::fsr::{resolve_upscaler, FsrView, UpscalerKind};
 use benilla_world::view::WorldCamera;
 
 /// The render scale, the `renderScale` CVar, not a 1.12 CVar: it scales the 3D and keeps the
@@ -51,6 +55,21 @@ impl Default for RenderScale {
                 v.clamp(*RENDER_SCALE_RANGE.start(), *RENDER_SCALE_RANGE.end())
             });
         Self(scale)
+    }
+}
+
+/// The upscaler that fills in below a [`RenderScale`] of 1.0, `None` for the bilinear stretch.
+/// `$WOW_UPSCALER` (`off` or `fsr`) picks it for the session; unset is off.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+struct UpscalerChoice(Option<UpscalerKind>);
+
+impl Default for UpscalerChoice {
+    fn default() -> Self {
+        Self(
+            std::env::var("WOW_UPSCALER")
+                .ok()
+                .and_then(|v| resolve_upscaler(&v)),
+        )
     }
 }
 
@@ -88,6 +107,17 @@ fn mip_bias(effective: f32) -> f32 {
     effective.log2().min(0.0)
 }
 
+/// FSR's texture LOD bias while it runs: one level sharper than the render scale owes,
+/// `log2(scale) − 1`, as the SDK prescribes for its jittered input.
+fn fsr_mip_bias(effective: f32) -> f32 {
+    effective.log2() - 1.0
+}
+
+/// FSR runs below 1:1, and needs a single-sampled world.
+fn fsr_active(choice: UpscalerChoice, effective: f32, msaa: Msaa) -> bool {
+    choice.0.is_some() && effective < 1.0 && msaa == Msaa::Off
+}
+
 /// The world camera's target, the size-carrier, in physical px × [`RenderScale`]; at 1.0 the
 /// combine's read of the world is an identity resample.
 #[derive(Resource)]
@@ -97,9 +127,10 @@ pub(crate) struct WorldBackdrop {
     pub(crate) image: Handle<Image>,
     /// The size the image was last built at, in physical px: the resize gate.
     size: UVec2,
-    /// The image and scale factor the camera was last stamped with. Both gate the re-stamp: a
-    /// rebuilt backdrop is a new asset ([`track_render_size`]). `None` until the first stamp.
-    stamped: Option<(AssetId<Image>, f32)>,
+    /// The image and scale factor the camera was last stamped with, and whether FSR ran. All gate
+    /// the re-stamp: a rebuilt backdrop is a new asset ([`track_render_size`]), and FSR moves the
+    /// mip bias. `None` until the first stamp.
+    stamped: Option<(AssetId<Image>, f32, bool)>,
 }
 
 impl WorldBackdrop {
@@ -199,28 +230,41 @@ fn track_render_size(
 /// viewport the physical size and throws every pick ray and `world_to_viewport` off by the display
 /// scale. With the window's factor the logical viewport stays the window's, and render scale moves
 /// size and factor together, so projection and picking never see it. Re-stamped when the image or
-/// the factor changes, with the [`MipBias`] ([`mip_bias`]) inserted on every stamp.
+/// the factor changes, with the [`MipBias`] ([`mip_bias`], [`fsr_mip_bias`] under FSR) inserted on
+/// every stamp.
 fn retarget_world_camera(
     mut commands: Commands,
     mut backdrop: ResMut<WorldBackdrop>,
     windows: Query<&Window, With<PrimaryWindow>>,
     added: Query<(), Added<WorldCamera>>,
-    mut cameras: Query<(Entity, &mut RenderTarget), With<WorldCamera>>,
+    choice: Res<UpscalerChoice>,
+    mut cameras: Query<(Entity, &mut RenderTarget, Option<&Msaa>), With<WorldCamera>>,
 ) {
     let (px, window_factor) = windows.single().map_or((UVec2::ONE, 1.0), |w| {
         (window_physical_size(w), w.resolution.scale_factor())
     });
     // The built size, not the requested one: `track_render_size` may have clamped.
     let scale_factor = window_factor * backdrop.size.x as f32 / px.x.max(1) as f32;
+    let effective = scale_factor / window_factor;
+    let msaa = cameras
+        .iter()
+        .next()
+        .and_then(|(_, _, msaa)| msaa.copied())
+        .unwrap_or_default();
+    let fsr = fsr_active(*choice, effective, msaa);
     // The image as well as the factor: a pure window resize rebuilds without moving the factor.
-    let want = (backdrop.image.id(), scale_factor);
+    let want = (backdrop.image.id(), scale_factor, fsr);
     let moved = backdrop.stamped != Some(want);
     if !moved && added.is_empty() {
         return;
     }
     backdrop.stamped = Some(want);
-    let bias = MipBias(mip_bias(scale_factor / window_factor));
-    for (entity, mut current) in &mut cameras {
+    let bias = MipBias(if fsr {
+        fsr_mip_bias(effective)
+    } else {
+        mip_bias(effective)
+    });
+    for (entity, mut current, _) in &mut cameras {
         *current = RenderTarget::Image(bevy::camera::ImageRenderTarget {
             handle: backdrop.image.clone(),
             scale_factor,
@@ -246,6 +290,53 @@ fn claim_backdrop(
     }
 }
 
+/// FSR on the world camera: an [`FsrView`] at the window's size while it runs ([`fsr_active`]),
+/// none otherwise. Its epoch moves when the camera comes back from being gated (world entry, a
+/// loading screen), which resets the history.
+#[allow(clippy::type_complexity)]
+fn sync_fsr_view(
+    mut commands: Commands,
+    backdrop: Res<WorldBackdrop>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    choice: Res<UpscalerChoice>,
+    mut cameras: Query<(Entity, &Camera, Option<&Msaa>, Option<&mut FsrView>), With<WorldCamera>>,
+    mut was_active: Local<bevy::ecs::entity::EntityHashMap<bool>>,
+) {
+    let Some(kind) = choice.0 else {
+        return; // fixed for the session, so there is no view to take away
+    };
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let display = window_physical_size(window);
+    let effective = backdrop.size.x as f32 / display.x as f32;
+    for (entity, camera, msaa, view) in &mut cameras {
+        let returned =
+            camera.is_active && !was_active.insert(entity, camera.is_active).unwrap_or(false);
+        let on = fsr_active(*choice, effective, msaa.copied().unwrap_or_default());
+        match (on, view) {
+            (true, Some(mut view)) => {
+                if view.display != display || view.upscaler != kind || returned {
+                    view.display = display;
+                    view.upscaler = kind;
+                    if returned {
+                        view.epoch = view.epoch.wrapping_add(1);
+                    }
+                }
+            }
+            (true, None) => {
+                commands
+                    .entity(entity)
+                    .insert(FsrView::new(display, 0, kind));
+            }
+            (false, Some(_)) => {
+                commands.entity(entity).remove::<FsrView>();
+            }
+            (false, None) => {}
+        }
+    }
+}
+
 /// Owns the world camera's target (the size-carrier) and the UI camera's claim on the world.
 pub(crate) struct WorldBackdropPlugin;
 
@@ -265,10 +356,16 @@ pub(crate) fn on_cvar(
 impl Plugin for WorldBackdropPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderScale>()
+            .init_resource::<UpscalerChoice>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 Update,
-                (track_render_size, retarget_world_camera, claim_backdrop)
+                (
+                    track_render_size,
+                    retarget_world_camera,
+                    claim_backdrop,
+                    sync_fsr_view,
+                )
                     .chain()
                     // After the calls, whose `renderScale` callback writes the knob.
                     .after(crate::vm_pass::VmPass::End),
@@ -343,6 +440,7 @@ mod tests {
         };
         app.world_mut().spawn((window(2.0), PrimaryWindow));
         app.init_resource::<RenderScale>()
+            .insert_resource(UpscalerChoice(None))
             .add_systems(Startup, setup_backdrop)
             // Chained as the plugin chains them: the stamp reads the size the resize pass settled.
             .add_systems(Update, (track_render_size, retarget_world_camera).chain());
@@ -472,6 +570,7 @@ mod tests {
         w.resolution.set_scale_factor(2.0);
         app.world_mut().spawn((w, PrimaryWindow));
         app.insert_resource(RenderScale(1.0))
+            .insert_resource(UpscalerChoice(None))
             .add_systems(Startup, setup_backdrop)
             .add_systems(Update, (track_render_size, retarget_world_camera).chain());
         let cam = app
@@ -482,7 +581,8 @@ mod tests {
         let first = app.world().resource::<WorldBackdrop>().image.id();
 
         // Move the render scale while the world is up.
-        app.insert_resource(RenderScale(0.5));
+        app.insert_resource(RenderScale(0.5))
+            .insert_resource(UpscalerChoice(None));
         app.update();
 
         let second = app.world().resource::<WorldBackdrop>().image.id();
@@ -516,6 +616,7 @@ mod tests {
         w.resolution.set_scale_factor(2.0);
         let win = app.world_mut().spawn((w, PrimaryWindow)).id();
         app.insert_resource(RenderScale(1.0))
+            .insert_resource(UpscalerChoice(None))
             .add_systems(Startup, setup_backdrop)
             .add_systems(Update, (track_render_size, retarget_world_camera).chain());
         let cam = app
@@ -565,6 +666,7 @@ mod tests {
         let px = window_physical_size(&w);
         app.world_mut().spawn((w, PrimaryWindow));
         app.insert_resource(RenderScale(0.5))
+            .insert_resource(UpscalerChoice(None))
             .add_systems(Startup, setup_backdrop)
             .add_systems(Update, (track_render_size, retarget_world_camera).chain());
         let cam = app
@@ -589,5 +691,66 @@ mod tests {
             "half scale owes one mip level: {}",
             bias.0
         );
+    }
+
+    /// The world camera after two frames of the plugin's chain at half scale, with `choice`.
+    fn half_scale_camera(choice: Option<UpscalerKind>, msaa: Msaa) -> (Option<FsrView>, f32) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .insert_resource(RenderScale(0.5))
+            .insert_resource(UpscalerChoice(choice))
+            .add_systems(Startup, setup_backdrop)
+            .add_systems(
+                Update,
+                (track_render_size, retarget_world_camera, sync_fsr_view).chain(),
+            );
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let camera = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera::default(),
+                RenderTarget::default(),
+                msaa,
+            ))
+            .id();
+        app.update();
+        app.update();
+        let camera = app.world().entity(camera);
+        (
+            camera.get::<FsrView>().copied(),
+            camera.get::<MipBias>().expect("stamped").0,
+        )
+    }
+
+    /// With no upscaler chosen a scaled world camera is the bilinear stretch's, bias and all.
+    #[test]
+    fn no_upscaler_leaves_the_world_camera_alone() {
+        let (view, bias) = half_scale_camera(None, Msaa::Off);
+        assert!(view.is_none());
+        assert_eq!(bias, -1.0);
+    }
+
+    /// Chosen, it reconstructs the window's size, on FSR's sharper bias; a multisampled world has
+    /// none.
+    #[test]
+    fn fsr_reconstructs_the_windows_size() {
+        let (view, bias) = half_scale_camera(Some(UpscalerKind::Fsr), Msaa::Off);
+        let window = window_physical_size(&Window::default());
+        assert_eq!(view.expect("FSR runs below 1:1").display, window);
+        assert_eq!(bias, -2.0);
+        let (view, bias) = half_scale_camera(Some(UpscalerKind::Fsr), Msaa::Sample4);
+        assert!(view.is_none());
+        assert_eq!(bias, -1.0);
+    }
+
+    /// At 1:1 and above there is nothing to upscale.
+    #[test]
+    fn fsr_needs_a_scale_below_one() {
+        let fsr = UpscalerChoice(Some(UpscalerKind::Fsr));
+        assert!(fsr_active(fsr, 0.99, Msaa::Off));
+        assert!(!fsr_active(fsr, 1.0, Msaa::Off));
+        assert!(!fsr_active(fsr, 2.0, Msaa::Off));
     }
 }
