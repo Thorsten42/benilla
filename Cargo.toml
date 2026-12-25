@@ -47,34 +47,35 @@ wgpu-hal = { path = "third_party/wgpu-hal" }
 avian3d = { path = "third_party/avian3d" }
 bevy_egui = { path = "third_party/bevy_egui" }
 # Bevy's main branch, numbered 0.20.99 so a `^0.20` requirement takes it: every Bevy crate that a
-# crates.io crate asks for by name, all at one commit.
-bevy = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_app = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_asset = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_camera = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_color = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_core_pipeline = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_curve = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_derive = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_ecs = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_extract = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_image = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_input = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_log = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_math = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_mesh = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_picking = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_platform = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_reflect = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_render = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_shader = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_shape = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_time = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_transform = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_ui_render = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_utils = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_window = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-bevy_winit = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+# crates.io crate asks for by name, all at one commit. On top of main it carries four changes
+# meant for Bevy itself (branch `benilla-next` there).
+bevy = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_app = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_asset = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_camera = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_color = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_core_pipeline = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_curve = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_derive = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_ecs = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_extract = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_image = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_input = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_log = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_math = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_mesh = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_picking = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_platform = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_reflect = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_render = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_shader = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_shape = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_time = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_transform = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_ui_render = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_utils = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_window = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+bevy_winit = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
 
 # Dependencies at opt-level 3 in dev: at opt-level 0, avian/parry collision drops a run to <1 fps.
 [profile.dev.package."*"]
