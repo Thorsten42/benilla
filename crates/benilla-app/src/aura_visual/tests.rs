@@ -749,7 +749,7 @@ fn rig_playing(speeds: &[(u32, f32)]) -> AnimationPlayer {
     let mut player = AnimationPlayer::default();
     for (node, speed) in speeds {
         player
-            .play(AnimationNodeIndex::new(*node as usize))
+            .play(BlendNodeIndex::new(*node as usize))
             .set_speed(*speed);
     }
     player
@@ -762,7 +762,7 @@ fn clip(app: &App, rig: Entity, node: u32) -> (bool, f32) {
         .entity(rig)
         .get::<AnimationPlayer>()
         .expect("the rig kept its player")
-        .animation(AnimationNodeIndex::new(node as usize))
+        .animation(BlendNodeIndex::new(node as usize))
         .expect("the clip is still armed");
     (a.is_paused(), a.speed())
 }
@@ -843,13 +843,13 @@ fn a_clip_armed_under_the_freeze_comes_back_at_its_own_speed() {
         .entity(unit)
         .get::<AnimationPlayer>()
         .unwrap()
-        .animation(AnimationNodeIndex::new(54))
+        .animation(BlendNodeIndex::new(54))
         .unwrap()
         .seek_time();
     {
         let mut ent = app.world_mut().entity_mut(unit);
         let mut player = ent.get_mut::<AnimationPlayer>().unwrap();
-        let upper = player.play(AnimationNodeIndex::new(156));
+        let upper = player.play(BlendNodeIndex::new(156));
         upper.seek_to(seek);
         upper.set_speed(speed);
     }

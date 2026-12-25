@@ -275,18 +275,16 @@ struct ProbeKeyTap {
     released: bool,
 }
 
-/// Presses and releases due taps through `ButtonInput` (held-state readers), a raw
-/// [`KeyboardInput`] message and its window event (the input records, whose binding leg takes the
-/// press and release edges), as winit hands a key over; all are needed.
+/// Presses and releases due taps through `ButtonInput` (held-state readers) and on the window's
+/// stream (the input records, whose binding leg takes the press and release edges), as winit
+/// hands a key over; both are needed. Bevy makes the typed [`KeyboardInput`] from the stream at
+/// the next frame's start.
 fn fire_probe_key(
     mut probe: ResMut<ProbeKeys>,
     time: ProbeClock,
     self_player: Query<(), With<crate::net::SelfPlayer>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut events: (
-        MessageWriter<bevy::input::keyboard::KeyboardInput>,
-        MessageWriter<bevy::window::WindowEvent>,
-    ),
+    mut events: MessageWriter<bevy::window::WindowEvent>,
     mut hold: ResMut<benilla_world::modkeys::SyntheticHold>,
 ) {
     probe.armed |= !self_player.is_empty();
@@ -295,8 +293,7 @@ fn fire_probe_key(
     }
     let now = time.elapsed_secs();
     let mut write = |ev: bevy::input::keyboard::KeyboardInput| {
-        events.0.write(ev.clone());
-        events.1.write(bevy::window::WindowEvent::KeyboardInput(ev));
+        events.write(bevy::window::WindowEvent::KeyboardInput(ev));
     };
     for step in probe.texts.iter_mut().filter(|t| !t.sent && now >= t.at) {
         info!("probe-key: typing {:?} ({now:.1}s)", step.text);
@@ -768,10 +765,10 @@ struct ProbeDrag {
 /// scale: the edges answer in the frame's own units, the cursor is fed in the root's.
 /// `WOW_PROBE_CLICK="<Frame>@<secs>[:Right][;…]"`: clicks each named frame's centre at its time,
 /// once in-world (at boot with `WOW_PROBE_INPUT_GLUE=1`), through the window's own events: the
-/// cursor move onto the frame and the button's press and release in one frame, typed and on the
-/// window's stream as winit writes them. The OS pointer is never warped, so the frame's last move
-/// is back to it. Runs in `PreUpdate` before [`bevy::input::InputSystems`], so the button plane
-/// takes the same edges that frame.
+/// cursor move onto the frame and the button's press and release in one frame, on the window's
+/// stream as winit writes them. The OS pointer is never warped, so the frame's last move is back
+/// to it. Runs in `PreUpdate` before [`bevy::window::WindowEventSystems`], which makes the typed
+/// messages from that stream, so the button plane takes the same edges that frame.
 pub(crate) struct ProbeClickPlugin;
 
 impl Plugin for ProbeClickPlugin {
@@ -802,7 +799,7 @@ impl Plugin for ProbeClickPlugin {
         })
         .add_systems(
             bevy::app::PreUpdate,
-            fire_probe_click.before(bevy::input::InputSystems),
+            fire_probe_click.before(bevy::window::WindowEventSystems),
         );
     }
 }
@@ -820,18 +817,14 @@ struct ProbeClickStep {
     done: bool,
 }
 
-/// Writes each due click as the window's cursor move, press and release.
+/// Writes each due click as the window's cursor move, press and release, and a move back.
 fn fire_probe_click(
     mut probe: ResMut<ProbeClicks>,
     time: ProbeClock,
     self_player: Query<(), With<crate::net::SelfPlayer>>,
     script: Option<NonSend<benilla_ui::script::UiScript>>,
     window: Query<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
-    mut events: (
-        MessageWriter<bevy::window::CursorMoved>,
-        MessageWriter<bevy::input::mouse::MouseButtonInput>,
-        MessageWriter<bevy::window::WindowEvent>,
-    ),
+    mut events: MessageWriter<bevy::window::WindowEvent>,
     // `widescreen`, which shapes the interface's screen the frame sits on.
     widescreen: Option<Res<crate::video::Widescreen>>,
 ) {
@@ -860,15 +853,16 @@ fn fire_probe_click(
             "probe-click: {} {:?} at ui ({x:.0},{y:.0}) window ({:.0},{:.0}) ({now:.1}s)",
             step.frame, step.button, position.x, position.y
         );
-        let moved = bevy::window::CursorMoved {
-            window: entity,
-            position,
-            delta: None,
+        // The stream's move is in physical pixels, and bevy leaves the `Window`'s cursor there.
+        let move_to = |physical_position| {
+            bevy::window::WindowEvent::CursorMoved(bevy::window::RawCursorMoved {
+                window: entity,
+                physical_position,
+            })
         };
-        events.0.write(moved.clone());
-        events
-            .2
-            .write(bevy::window::WindowEvent::CursorMoved(moved));
+        events.write(move_to(
+            position.as_dvec2() * f64::from(window.resolution.scale_factor()),
+        ));
         for state in [
             bevy::input::ButtonState::Pressed,
             bevy::input::ButtonState::Released,
@@ -878,11 +872,14 @@ fn fire_probe_click(
                 state,
                 window: entity,
             };
-            events.1.write(ev);
-            events
-                .2
-                .write(bevy::window::WindowEvent::MouseButtonInput(ev));
+            events.write(bevy::window::WindowEvent::MouseButtonInput(ev));
         }
+        events.write(match window.physical_cursor_position() {
+            Some(live) => move_to(live.as_dvec2()),
+            None => {
+                bevy::window::WindowEvent::CursorLeft(bevy::window::CursorLeft { window: entity })
+            }
+        });
     }
 }
 
