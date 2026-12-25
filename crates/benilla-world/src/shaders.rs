@@ -44,7 +44,10 @@ mod tests {
             found += 1;
             let path = format!("benilla_world/shaders/{name}");
             let read = bevy::tasks::block_on(async {
-                source.reader().read(std::path::Path::new(&path)).await
+                source
+                    .reader()
+                    .read(bevy::asset::CowArc::Borrowed(std::path::Path::new(&path)))
+                    .await
             });
             assert!(
                 read.is_ok(),

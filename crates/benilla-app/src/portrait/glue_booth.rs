@@ -2880,8 +2880,8 @@ mod tests {
     const STAND_NODE: usize = 1;
     const GRIP_NODE: usize = 2;
 
-    fn node(n: usize) -> bevy::animation::graph::AnimationNodeIndex {
-        bevy::animation::graph::AnimationNodeIndex::new(n)
+    fn node(n: usize) -> bevy::animation::graph::BlendNodeIndex {
+        bevy::animation::graph::BlendNodeIndex::new(n)
     }
 
     fn body_anims() -> benilla_assets::ModelAnimations {
@@ -3287,17 +3287,17 @@ mod tests {
     struct Stage {
         app: App,
         models: [Entity; 3],
-        stand: bevy::animation::graph::AnimationNodeIndex,
+        stand: bevy::animation::graph::BlendNodeIndex,
     }
 
     impl Stage {
         fn new(frame: std::time::Duration) -> Self {
-            use bevy::animation::{graph::AnimationGraph, AnimationClip};
+            use bevy::animation::{graph::BlendGraph, AnimationClip};
             let mut app = App::new();
             app.add_plugins(MinimalPlugins)
                 .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(frame))
                 .init_resource::<Assets<AnimationClip>>()
-                .init_resource::<Assets<AnimationGraph>>()
+                .init_resource::<Assets<BlendGraph>>()
                 .init_resource::<GluePreview>()
                 .add_systems(
                     Update,
@@ -3309,16 +3309,16 @@ mod tests {
                 .world_mut()
                 .resource_mut::<Assets<AnimationClip>>()
                 .add(clip);
-            let (graph, stand) = AnimationGraph::from_clip(clip);
+            let (graph, stand) = BlendGraph::from_clip(clip);
             let graph = app
                 .world_mut()
-                .resource_mut::<Assets<AnimationGraph>>()
+                .resource_mut::<Assets<BlendGraph>>()
                 .add(graph);
             let mut model = || {
                 let mut player = AnimationPlayer::default();
                 player.play(stand).repeat();
                 app.world_mut()
-                    .spawn((player, AnimationGraphHandle(graph.clone())))
+                    .spawn((player, BlendGraphHandle(graph.clone())))
                     .id()
             };
             let models = [model(), model(), model()];

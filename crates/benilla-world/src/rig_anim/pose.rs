@@ -3,9 +3,9 @@
 //! contributing nodes (weight not 0, mask clear, channel keyed) fold in ascending node index by
 //! `acc = interpolate(acc, v, w / total)`, and an unkeyed property keeps its value.
 
+use super::AnimationSystems;
 use benilla_assets::{ModelAnimations, ModelSkeleton, PoseSource};
-use bevy::animation::animatable::Animatable;
-use bevy::app::AnimationSystems;
+use bevy::animation::blendable::Blendable;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
@@ -166,7 +166,7 @@ pub struct RigFrame(pub Entity);
 
 /// One active animation's evaluation inputs, resolved against the rig's [`PoseSource`].
 struct Active {
-    /// `AnimationNodeIndex::index()`, the sort key that reproduces Bevy's blend order.
+    /// `BlendNodeIndex::index()`, the sort key that reproduces Bevy's blend order.
     node: usize,
     clip: usize,
     mask: u64,
@@ -291,7 +291,7 @@ fn blend_rig(src: &PoseSource, active: &mut [Active], rig: &mut RigPose) {
 
 /// Bevy's blend register: the first contribution lands whole, each later one at `w / total`.
 #[inline]
-fn fold<T: Animatable>(register: &mut Option<(T, f32)>, sample: Option<T>, weight: f32) {
+fn fold<T: Blendable>(register: &mut Option<(T, f32)>, sample: Option<T>, weight: f32) {
     let Some(v) = sample else { return };
     *register = Some(match register.take() {
         None => (v, weight),
@@ -318,8 +318,8 @@ mod tests {
     use std::time::Duration;
 
     use benilla_assets::{bone_target_id, PoseBone, PoseClip, PoseTrack};
-    use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex};
+    use bevy::animation::animation_curves::{BlendableCurve, BlendableKeyframeCurve};
+    use bevy::animation::graph::{BlendGraph, BlendGraphHandle, BlendNodeIndex};
     use bevy::animation::transition::AnimationTransitions;
     use bevy::animation::{animated_field, AnimatedBy, AnimationClip};
 
@@ -343,8 +343,8 @@ mod tests {
         app: &mut App,
         specs: &[ClipSpec],
         bone_masks: Vec<u64>,
-    ) -> (Handle<AnimationGraph>, Vec<AnimationNodeIndex>, PoseSource) {
-        let mut graph = AnimationGraph::new();
+    ) -> (Handle<BlendGraph>, Vec<BlendNodeIndex>, PoseSource) {
+        let mut graph = BlendGraph::new();
         let root = graph.root;
         let mut pose = PoseSource {
             bone_masks,
@@ -367,27 +367,27 @@ mod tests {
                 if bs.t.len() >= 2 {
                     clip.add_curve_to_target(
                         target,
-                        AnimatableCurve::new(
+                        BlendableCurve::new(
                             animated_field!(Transform::translation),
-                            AnimatableKeyframeCurve::new(bs.t.iter().copied()).unwrap(),
+                            BlendableKeyframeCurve::new(bs.t.iter().copied()).unwrap(),
                         ),
                     );
                 }
                 if bs.r.len() >= 2 {
                     clip.add_curve_to_target(
                         target,
-                        AnimatableCurve::new(
+                        BlendableCurve::new(
                             animated_field!(Transform::rotation),
-                            AnimatableKeyframeCurve::new(bs.r.iter().copied()).unwrap(),
+                            BlendableKeyframeCurve::new(bs.r.iter().copied()).unwrap(),
                         ),
                     );
                 }
                 if bs.s.len() >= 2 {
                     clip.add_curve_to_target(
                         target,
-                        AnimatableCurve::new(
+                        BlendableCurve::new(
                             animated_field!(Transform::scale),
-                            AnimatableKeyframeCurve::new(bs.s.iter().copied()).unwrap(),
+                            BlendableKeyframeCurve::new(bs.s.iter().copied()).unwrap(),
                         ),
                     );
                 }
@@ -426,12 +426,12 @@ mod tests {
         }
         let graph = app
             .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
+            .resource_mut::<Assets<BlendGraph>>()
             .add(graph);
         (graph, nodes, pose)
     }
 
-    fn model_anims(graph: Handle<AnimationGraph>, pose: PoseSource) -> ModelAnimations {
+    fn model_anims(graph: Handle<BlendGraph>, pose: PoseSource) -> ModelAnimations {
         ModelAnimations {
             graph,
             clips: Vec::new(),
@@ -448,7 +448,7 @@ mod tests {
     fn twin_rigs(
         app: &mut App,
         nbones: u16,
-        graph: &Handle<AnimationGraph>,
+        graph: &Handle<BlendGraph>,
         pose: &PoseSource,
     ) -> (Entity, Vec<Entity>, Entity) {
         let spawn_root = |app: &mut App| {
@@ -457,7 +457,7 @@ mod tests {
                     Transform::default(),
                     AnimationPlayer::default(),
                     AnimationTransitions::new(),
-                    AnimationGraphHandle(graph.clone()),
+                    BlendGraphHandle(graph.clone()),
                 ))
                 .id()
         };
@@ -567,7 +567,7 @@ mod tests {
         };
         let (graph, nodes, pose) = build(&mut app, &[spec], vec![0, 0, 0]);
         let (oracle, oj, ours) = twin_rigs(&mut app, 3, &graph, &pose);
-        // One warm-up frame: Bevy's `ThreadedAnimationGraphs` builds on the graph asset's `Added`
+        // One warm-up frame: Bevy's `ThreadedBlendGraphs` builds on the graph asset's `Added`
         // event, so `animate_targets` skips the spawn frame.
         app.update();
         drive(&mut app, &[oracle, ours], |p, _| {
@@ -778,7 +778,7 @@ mod tests {
         let (graph, nodes, pose) = build(&mut app, &[spec_a, spec_b], vec![0, 0]);
         let (oracle, oj, ours) = twin_rigs(&mut app, 2, &graph, &pose);
         let rigs = [oracle, ours];
-        app.update(); // ThreadedAnimationGraphs warm-up (see single_clip's note)
+        app.update(); // ThreadedBlendGraphs warm-up (see single_clip's note)
 
         // 1 · the FirstSeq arm, mid-loop and across the loop wrap.
         drive(&mut app, &rigs, |p, _| {

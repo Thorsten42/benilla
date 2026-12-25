@@ -14,19 +14,17 @@
 //!
 //! Here the destination streams in over frames under the settle hold, so the frame is frozen
 //! instead: while [`PresentHold`] is up the render world draws no camera and withholds the
-//! present, so the window keeps the last frame it presented, and the raw input messages are kept
-//! back and handed in, in order, on the first frame after. The pointer the pick and hover read
-//! holds where it was on the last frame shown, so no `OnEnter`, `OnLeave` or tooltip fires under
-//! the frozen frame. The hold ends with the settle hold, on the destination's residency
+//! present, so the window keeps the last frame it presented, and the input in the window's stream
+//! is kept back and handed in, in order, on the first frame after. bevy makes its typed input
+//! messages and the window's cursor from that stream (`send_typed_window_events`), so the pointer
+//! the pick and hover read holds where it was on the last frame shown, and no `OnEnter`,
+//! `OnLeave` or tooltip fires under the frozen frame. The hold ends with the settle hold, on the destination's residency
 //! (`WorldLoadProgress::presentable`) or its stall budget.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use bevy::ecs::message::{Message, MessageCursor};
-use bevy::ecs::system::SystemParam;
-use bevy::input::keyboard::{KeyboardFocusLost, KeyboardInput};
-use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseWheel};
+use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 use bevy::render::camera::SortedCameras;
 use bevy::render::extract_resource::{extract_resource, ExtractResource};
@@ -34,7 +32,7 @@ use bevy::render::render_resource::SurfaceTexture;
 use bevy::render::renderer::render_system;
 use bevy::render::view::ExtractedWindow;
 use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
-use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
+use bevy::window::{PrimaryWindow, RawCursorMoved, WindowEvent, WindowEventSystems};
 
 /// Whether this frame is withheld from the window: decided in `PostUpdate` from the settle hold of
 /// a snap that reloads the world ([`crate::player::Player::holds_the_frame`]), and extracted with
@@ -163,206 +161,104 @@ fn restore_withheld(mut windows: Query<&mut ExtractedWindow>, mut withheld: ResM
     }
 }
 
-/// One raw input queue's messages from held frames, read past and hidden from every reader.
-struct Deferred<M: Message> {
-    cursor: MessageCursor<M>,
-    held: Vec<M>,
-}
-
-impl<M: Message> Default for Deferred<M> {
-    fn default() -> Self {
-        Self {
-            cursor: MessageCursor::default(),
-            held: Vec::new(),
-        }
-    }
-}
-
-impl<M: Message + Clone> Deferred<M> {
-    /// A held frame: keep what arrived since the last look, and leave the queue empty.
-    fn hold(&mut self, queue: &mut Messages<M>) {
-        self.held.extend(self.cursor.read(queue).cloned());
-        queue.clear();
-    }
-
-    /// A shown frame: hand back what was kept, ahead of what arrived since, in arrival order.
-    fn release(&mut self, queue: &mut Messages<M>) {
-        if !self.held.is_empty() {
-            let fresh: Vec<M> = self.cursor.read(queue).cloned().collect();
-            queue.clear();
-            queue.write_batch(self.held.drain(..).chain(fresh));
-        }
-        self.cursor.clear(queue);
-    }
-
-    fn step(&mut self, held: bool, queue: &mut Messages<M>) {
-        if held {
-            self.hold(queue);
-        } else {
-            self.release(queue);
-        }
-    }
-}
-
-/// The pointer a held frame's systems read: winit writes the window's position straight in, and
-/// the pick and hover read it there, so a held frame reads [`Self::shown`] in its place.
-#[derive(Resource, Default)]
-struct HeldPointer {
-    /// Where the pointer was on the last frame shown, in physical pixels.
-    shown: Option<Vec2>,
-    /// winit's position, set aside for the held frame and handed back at its end. Read and written
-    /// at `f32`, the precision `changed_windows` compares at, so the hand-back reads unchanged.
-    live: Option<Option<Vec2>>,
-}
-
-/// The keys and the window's focus losses, deferred in one order. Bevy's keyboard pass applies a
-/// frame's keys and then releases everything on a focus loss (`keyboard_input_system`), so a loss
-/// is handed back in a frame of its own with the keys that came before it, and the keys after it
-/// follow on the next frame.
-#[derive(Default)]
-struct DeferredKeys {
-    keys: Deferred<KeyboardInput>,
-    losses: Deferred<KeyboardFocusLost>,
-    /// How many of the held keys came before the last focus loss under the hold.
-    lost_after: Option<usize>,
-}
-
-impl DeferredKeys {
-    fn step(
-        &mut self,
-        held: bool,
-        keys: &mut Messages<KeyboardInput>,
-        losses: &mut Messages<KeyboardFocusLost>,
-    ) {
-        if held {
-            self.keys.hold(keys);
-            let lost = self.losses.cursor.read(losses).count() > 0;
-            losses.clear();
-            if lost {
-                self.lost_after = Some(self.keys.held.len());
-            }
-            return;
-        }
-        let Some(cut) = self.lost_after.take() else {
-            self.keys.release(keys);
-            self.losses.release(losses);
-            return;
-        };
-        // The keys up to the loss, then the loss; the rest, and whatever arrived since, wait a
-        // frame behind it.
-        let fresh: Vec<KeyboardInput> = self.keys.cursor.read(keys).cloned().collect();
-        keys.clear();
-        let after = self.keys.held.split_off(cut);
-        keys.write_batch(self.keys.held.drain(..));
-        self.keys.held = after.into_iter().chain(fresh).collect();
-        self.keys.cursor.clear(keys);
-        losses.write(KeyboardFocusLost);
-        self.losses.cursor.clear(losses);
-    }
-}
-
-/// The raw queues the input plane is built from, as the cover's input rule takes them.
+/// The input the window queued on held frames, taken off its stream ahead of every reader.
 #[derive(Resource, Default)]
 struct HeldInput {
-    keyboard: DeferredKeys,
-    buttons: Deferred<MouseButtonInput>,
-    motion: Deferred<MouseMotion>,
-    wheel: Deferred<MouseWheel>,
-    moved: Deferred<CursorMoved>,
-    /// The window's stream, which the input records are read from
-    /// ([`crate::ui_script::InputRecords`]): a move, a key, a button or a wheel turn under the
-    /// hold is a record of the first frame shown.
-    window: Deferred<WindowEvent>,
+    cursor: MessageCursor<WindowEvent>,
+    held: Vec<WindowEvent>,
+    /// [`Self::held`] is what came after a focus loss handed in last frame, so its moves have
+    /// given way already ([`one_move_to_the_live_cursor`]).
+    behind_a_loss: bool,
 }
 
-#[derive(SystemParam)]
-struct RawQueues<'w> {
-    keyboard: ResMut<'w, Messages<KeyboardInput>>,
-    focus_lost: ResMut<'w, Messages<KeyboardFocusLost>>,
-    buttons: ResMut<'w, Messages<MouseButtonInput>>,
-    motion: ResMut<'w, Messages<MouseMotion>>,
-    wheel: ResMut<'w, Messages<MouseWheel>>,
-    moved: ResMut<'w, Messages<CursorMoved>>,
-    window: Option<ResMut<'w, Messages<WindowEvent>>>,
+/// Input, which the reference's input step would pump, and not the window's own state (its size,
+/// focus, scale and close request), which passes a held frame as it comes.
+fn is_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput(_)
+            | WindowEvent::KeyboardFocusLost(_)
+            | WindowEvent::MouseButtonInput(_)
+            | WindowEvent::MouseMotion(_)
+            | WindowEvent::MouseWheel(_)
+            | WindowEvent::CursorMoved(_)
+            | WindowEvent::CursorEntered(_)
+            | WindowEvent::CursorLeft(_)
+    )
 }
 
-/// `PreUpdate`, ahead of `InputSystems`: while the frame is held keep the raw input back, and on
-/// the first frame shown deliver it. The held key tables are left as they stand, as the
-/// reference's are until its pump runs.
+/// `PreUpdate`, ahead of [`WindowEventSystems`], where bevy splits the window's stream into the
+/// typed messages and moves the window's cursor: while the frame is held keep the input off the
+/// stream, and on the first frame shown put it back ahead of what arrived since, so every reader
+/// takes it once and in order. The held key tables are left as they stand, as the reference's are
+/// until its pump runs.
+///
+/// bevy's keyboard pass applies a frame's keys and then releases everything on a focus loss
+/// (`keyboard_input_system`), so the held input goes in up to its last loss, and what came after
+/// the loss waits one more frame behind it.
 fn defer_input_through_the_hold(
     hold: Res<PresentHold>,
     mut deferred: ResMut<HeldInput>,
-    mut queues: RawQueues,
-    mut pointer: ResMut<HeldPointer>,
-    mut window: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+    stream: Option<ResMut<Messages<WindowEvent>>>,
+    window: Query<(Entity, &Window), With<PrimaryWindow>>,
 ) {
-    let held = hold.held;
-    if !held {
-        let live = window
-            .single()
-            .ok()
-            .and_then(|(e, w)| w.cursor_position().map(|at| (e, at)));
-        at_the_live_cursor(&mut deferred.window.held, live);
-    }
-    if let (true, Ok((_, mut window))) = (held, window.single_mut()) {
-        pointer.live = Some(window.physical_cursor_position());
-        // Unchanged, so `changed_windows` does not read it as a warp; handed back in `PostUpdate`.
-        window
-            .bypass_change_detection()
-            .set_physical_cursor_position(pointer.shown.map(|p| p.as_dvec2()));
-    }
-    deferred
-        .keyboard
-        .step(held, &mut queues.keyboard, &mut queues.focus_lost);
-    deferred.buttons.step(held, &mut queues.buttons);
-    deferred.motion.step(held, &mut queues.motion);
-    deferred.wheel.step(held, &mut queues.wheel);
-    deferred.moved.step(held, &mut queues.moved);
-    if let Some(window) = queues.window.as_deref_mut() {
-        deferred.window.step(held, window);
-    }
-}
-
-/// The window's stream held through the frozen frames, as the first frame shown reads it. The
-/// reference's records each take the cursor when the window procedure queues them (`0x42dd00`
-/// reads `GetCursorPos`), which is after the load, and the queued moves are one: so the held moves
-/// give way to one move to where the cursor is now, ahead of the held records, which all take it.
-fn at_the_live_cursor(held: &mut Vec<WindowEvent>, live: Option<(Entity, Vec2)>) {
-    if held.is_empty() {
-        return;
-    }
-    held.retain(|e| !matches!(e, WindowEvent::CursorMoved(_)));
-    if let Some((window, position)) = live {
-        held.insert(
-            0,
-            WindowEvent::CursorMoved(CursorMoved {
-                window,
-                position,
-                delta: None,
-            }),
-        );
-    }
-}
-
-/// The set of [`hand_back_the_pointer`], which the loading cover's own hand-back runs ahead of
-/// ([`super::input`]), so the two restore in reverse order of their blanks.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct PointerHandBack;
-
-/// `PostUpdate`, after every reader: a held frame hands winit's position back, so the window
-/// leaves the frame as winit left it; a frame shown notes where the pointer was.
-fn hand_back_the_pointer(
-    mut pointer: ResMut<HeldPointer>,
-    mut window: Query<&mut Window, With<PrimaryWindow>>,
-) {
-    let Ok(mut window) = window.single_mut() else {
+    let Some(mut stream) = stream else {
         return;
     };
-    match pointer.live.take() {
-        Some(live) => window
-            .bypass_change_detection()
-            .set_physical_cursor_position(live.map(|p| p.as_dvec2())),
-        None => pointer.shown = window.physical_cursor_position(),
+    let deferred = &mut *deferred;
+    if !hold.held && deferred.held.is_empty() {
+        deferred.cursor.clear(&stream);
+        return;
+    }
+    let mut fresh: Vec<WindowEvent> = deferred.cursor.read(&stream).cloned().collect();
+    stream.clear();
+    if hold.held {
+        deferred.held.extend(fresh.extract_if(.., |e| is_input(e)));
+    } else {
+        if !std::mem::take(&mut deferred.behind_a_loss) {
+            one_move_to_the_live_cursor(&mut deferred.held, &fresh, window.single().ok());
+        }
+        let lost = deferred
+            .held
+            .iter()
+            .rposition(|e| matches!(e, WindowEvent::KeyboardFocusLost(_)));
+        if let Some(lost) = lost {
+            let mut after = deferred.held.split_off(lost + 1);
+            after.extend(fresh.extract_if(.., |e| is_input(e)));
+            stream.write_batch(std::mem::replace(&mut deferred.held, after));
+            deferred.behind_a_loss = !deferred.held.is_empty();
+        } else {
+            stream.write_batch(deferred.held.drain(..));
+        }
+    }
+    stream.write_batch(fresh);
+    deferred.cursor.clear(&stream);
+}
+
+/// The reference's records each take the cursor when the window procedure queues them (`0x42dd00`
+/// reads `GetCursorPos`), which is after the load, and the queued moves are one: so the held moves
+/// give way to one move to where the cursor is now, ahead of the held records, which all take it.
+/// A cursor that left the window last has no such place.
+fn one_move_to_the_live_cursor(
+    held: &mut Vec<WindowEvent>,
+    fresh: &[WindowEvent],
+    window: Option<(Entity, &Window)>,
+) {
+    let last = held.iter().chain(fresh).rev().find_map(|e| match e {
+        WindowEvent::CursorMoved(m) => Some(Some(m.clone())),
+        WindowEvent::CursorLeft(_) => Some(None),
+        _ => None,
+    });
+    let live = last.unwrap_or_else(|| {
+        let (window, at) = window.and_then(|(e, w)| Some((e, w.physical_cursor_position()?)))?;
+        Some(RawCursorMoved {
+            window,
+            physical_position: at.as_dvec2(),
+        })
+    });
+    held.retain(|e| !matches!(e, WindowEvent::CursorMoved(_)));
+    if let Some(live) = live {
+        held.insert(0, WindowEvent::CursorMoved(live));
     }
 }
 
@@ -371,17 +267,10 @@ pub(super) fn build(app: &mut App) {
     app.insert_resource(presents.clone())
         .init_resource::<PresentHold>()
         .init_resource::<HeldInput>()
-        .init_resource::<HeldPointer>()
-        .add_systems(
-            PostUpdate,
-            (
-                hand_back_the_pointer.in_set(PointerHandBack),
-                decide_present_hold,
-            ),
-        )
+        .add_systems(PostUpdate, decide_present_hold)
         .add_systems(
             PreUpdate,
-            defer_input_through_the_hold.before(bevy::input::InputSystems),
+            defer_input_through_the_hold.before(WindowEventSystems),
         );
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
@@ -411,18 +300,55 @@ pub(super) fn build(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::input::keyboard::Key;
+    use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
+    use bevy::input::mouse::MouseButtonInput;
     use bevy::input::ButtonState;
+    use bevy::math::DVec2;
+    use bevy::window::{WindowPlugin, WindowResized};
 
-    fn key(state: ButtonState) -> KeyboardInput {
-        KeyboardInput {
+    fn key(state: ButtonState) -> WindowEvent {
+        WindowEvent::KeyboardInput(KeyboardInput {
             key_code: KeyCode::KeyW,
             logical_key: Key::Character("w".into()),
             state,
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
-        }
+        })
+    }
+
+    /// bevy's window and input plugins with the hold ahead of them; the window is the one the
+    /// plugin spawned.
+    fn held_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::input::InputPlugin,
+            WindowPlugin::default(),
+        ))
+        .init_resource::<PresentHold>()
+        .init_resource::<HeldInput>()
+        .add_systems(
+            PreUpdate,
+            defer_input_through_the_hold.before(WindowEventSystems),
+        );
+        let window = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(app.world())
+            .expect("the plugin's window");
+        (app, window)
+    }
+
+    fn hold(app: &mut App, held: bool) {
+        app.world_mut().resource_mut::<PresentHold>().held = held;
+    }
+
+    fn moved(window: Entity, x: f64) -> WindowEvent {
+        WindowEvent::CursorMoved(RawCursorMoved {
+            window,
+            physical_position: DVec2::new(x, 100.0),
+        })
     }
 
     #[derive(Resource, Default)]
@@ -440,28 +366,20 @@ mod tests {
     /// in order, so the key ends released, as the window's own order releases it.
     #[test]
     fn a_press_then_a_focus_loss_under_the_hold_ends_released() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
-            .add_message::<CursorMoved>()
-            .init_resource::<PresentHold>()
-            .init_resource::<HeldInput>()
-            .init_resource::<HeldPointer>()
-            .add_systems(
-                PreUpdate,
-                defer_input_through_the_hold.before(bevy::input::InputSystems),
-            );
+        let (mut app, _) = held_app();
         let pressed = |app: &App| {
             app.world()
                 .resource::<ButtonInput<KeyCode>>()
                 .pressed(KeyCode::KeyW)
         };
 
-        app.world_mut().resource_mut::<PresentHold>().held = true;
+        hold(&mut app, true);
         app.world_mut().write_message(key(ButtonState::Pressed));
         app.update();
-        app.world_mut().write_message(KeyboardFocusLost);
+        app.world_mut()
+            .write_message(WindowEvent::KeyboardFocusLost(KeyboardFocusLost));
         app.update();
-        app.world_mut().resource_mut::<PresentHold>().held = false;
+        hold(&mut app, false);
         for _ in 0..3 {
             app.update();
         }
@@ -471,30 +389,43 @@ mod tests {
         );
     }
 
+    /// A key pressed after the focus came back is held on the frame behind the loss, and stays
+    /// pressed: the loss releases only what came before it.
+    #[test]
+    fn a_press_after_the_focus_loss_ends_pressed() {
+        let (mut app, _) = held_app();
+        hold(&mut app, true);
+        for event in [
+            key(ButtonState::Pressed),
+            WindowEvent::KeyboardFocusLost(KeyboardFocusLost),
+            key(ButtonState::Pressed),
+        ] {
+            app.world_mut().write_message(event);
+        }
+        app.update();
+        hold(&mut app, false);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app
+            .world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW));
+    }
+
     /// The reference pumps no window message while its reload blocks (`0x42c9f0` runs only from
     /// the input step), and the next tick delivers all of them in order.
     #[test]
     fn input_through_a_held_frame_waits_and_arrives_in_order() {
-        let mut app = App::new();
-        app.add_message::<KeyboardInput>()
-            .add_message::<KeyboardFocusLost>()
-            .add_message::<MouseButtonInput>()
-            .add_message::<MouseMotion>()
-            .add_message::<MouseWheel>()
-            .add_message::<CursorMoved>()
-            .init_resource::<PresentHold>()
-            .init_resource::<HeldInput>()
-            .init_resource::<HeldPointer>()
-            .init_resource::<Seen>()
-            .add_systems(PreUpdate, defer_input_through_the_hold)
-            .add_systems(Update, see);
+        let (mut app, _) = held_app();
+        app.init_resource::<Seen>().add_systems(Update, see);
 
         // A key pressed before the hold arrives at once.
         app.world_mut().write_message(key(ButtonState::Pressed));
         app.update();
         assert_eq!(take_seen(&mut app), [ButtonState::Pressed]);
 
-        app.world_mut().resource_mut::<PresentHold>().held = true;
+        hold(&mut app, true);
         app.world_mut().write_message(key(ButtonState::Released));
         app.update();
         app.world_mut().write_message(key(ButtonState::Pressed));
@@ -505,7 +436,7 @@ mod tests {
         );
 
         // The first shown frame delivers what waited, ahead of what arrived with it.
-        app.world_mut().resource_mut::<PresentHold>().held = false;
+        hold(&mut app, false);
         app.world_mut().write_message(key(ButtonState::Released));
         app.update();
         assert_eq!(
@@ -516,139 +447,100 @@ mod tests {
                 ButtonState::Released
             ]
         );
-        app.update();
+        for _ in 0..3 {
+            app.update();
+        }
         assert!(take_seen(&mut app).is_empty(), "and delivers it once");
     }
-    /// The window's stream waits through the hold with the typed queues, so the input records read
-    /// from it (a move among them, whose walk would fire `OnEnter` under the frozen frame) are the
-    /// first shown frame's, in arrival order. The held moves are one, to where the cursor is when
-    /// the frame is shown, ahead of every held record; what arrives with that frame is as it came.
+
+    /// The window's stream waits through the hold, so the input records read from it (a move
+    /// among them, whose walk would fire `OnEnter` under the frozen frame) are the first shown
+    /// frame's, in arrival order. The held moves are one, to where the cursor is when the frame is
+    /// shown, ahead of every held record; what arrives with that frame is as it came. The window's
+    /// own state is not input, and passes.
     #[test]
     fn the_window_stream_waits_through_a_held_frame_and_takes_the_live_cursor() {
         #[derive(Resource, Default)]
         struct Streamed(Vec<String>);
         fn read(mut events: MessageReader<WindowEvent>, mut seen: ResMut<Streamed>) {
             seen.0.extend(events.read().filter_map(|e| match e {
-                WindowEvent::CursorMoved(m) => Some(format!("move {}", m.position.x)),
+                WindowEvent::CursorMoved(m) => Some(format!("move {}", m.physical_position.x)),
                 WindowEvent::MouseButtonInput(b) => Some(format!("{:?}", b.state)),
+                WindowEvent::WindowResized(_) => Some("resized".into()),
                 _ => None,
             }));
         }
-        let moved = |x: f32| {
-            WindowEvent::CursorMoved(CursorMoved {
-                window: Entity::PLACEHOLDER,
-                position: Vec2::new(x, 0.0),
-                delta: None,
-            })
-        };
+        let (mut app, window) = held_app();
+        app.init_resource::<Streamed>().add_systems(Update, read);
         let press = WindowEvent::MouseButtonInput(MouseButtonInput {
             button: MouseButton::Left,
             state: ButtonState::Pressed,
-            window: Entity::PLACEHOLDER,
+            window,
         });
-        let mut app = App::new();
-        app.add_message::<KeyboardInput>()
-            .add_message::<KeyboardFocusLost>()
-            .add_message::<MouseButtonInput>()
-            .add_message::<MouseMotion>()
-            .add_message::<MouseWheel>()
-            .add_message::<CursorMoved>()
-            .add_message::<WindowEvent>()
-            .init_resource::<PresentHold>()
-            .init_resource::<HeldInput>()
-            .init_resource::<HeldPointer>()
-            .init_resource::<Streamed>()
-            .add_systems(PreUpdate, defer_input_through_the_hold)
-            .add_systems(Update, read)
-            .add_systems(PostUpdate, hand_back_the_pointer);
-        let window = app
-            .world_mut()
-            .spawn((Window::default(), PrimaryWindow))
-            .id();
+        let resized = WindowEvent::WindowResized(WindowResized {
+            window,
+            width: 800.0,
+            height: 600.0,
+        });
         let seen =
             |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Streamed>().0);
 
-        app.world_mut().resource_mut::<PresentHold>().held = true;
-        app.world_mut().write_message(moved(1.0));
+        hold(&mut app, true);
+        app.world_mut().write_message(moved(window, 1.0));
         app.world_mut().write_message(press.clone());
         app.update();
-        app.world_mut().write_message(moved(2.0));
+        app.world_mut().write_message(moved(window, 2.0));
+        app.world_mut().write_message(resized);
         app.update();
-        assert!(
-            seen(&mut app).is_empty(),
+        assert_eq!(
+            seen(&mut app),
+            ["resized"],
             "no record while the frame is held"
         );
-        app.world_mut().resource_mut::<PresentHold>().held = false;
-        app.world_mut()
-            .get_mut::<Window>(window)
-            .unwrap()
-            .set_cursor_position(Some(Vec2::new(40.0, 5.0)));
-        app.world_mut().write_message(moved(50.0));
+        hold(&mut app, false);
+        app.world_mut().write_message(moved(window, 50.0));
         app.update();
-        assert_eq!(seen(&mut app), ["move 40", "Pressed", "move 50"]);
+        assert_eq!(seen(&mut app), ["move 50", "Pressed", "move 50"]);
         app.update();
         assert!(seen(&mut app).is_empty(), "and delivers it once");
     }
 
     /// The pick and hover read the window's pointer; while the frame is held they read where it
     /// was on the last frame shown, as the reference's pick waits for the queued moves, and the
-    /// first frame shown reads where it is now. The window keeps winit's position outside the
-    /// frame's systems, so the pointer is never warped.
+    /// first frame shown reads where it is now. No write asks for a warp of the OS cursor.
     #[test]
     fn the_pointer_the_pick_reads_holds_still_through_a_held_frame() {
         #[derive(Resource, Default)]
-        struct Picked(Vec<Option<Vec2>>);
+        struct Picked(Vec<Option<f32>>);
         fn pick(window: Single<&Window>, mut picked: ResMut<Picked>) {
-            picked.0.push(window.physical_cursor_position());
+            picked
+                .0
+                .push(window.physical_cursor_position().map(|p| p.x));
         }
-        let at = |x: f64| Some(Vec2::new(x as f32, 100.0));
-        let mut app = App::new();
-        app.add_message::<KeyboardInput>()
-            .add_message::<KeyboardFocusLost>()
-            .add_message::<MouseButtonInput>()
-            .add_message::<MouseMotion>()
-            .add_message::<MouseWheel>()
-            .add_message::<CursorMoved>()
-            .init_resource::<PresentHold>()
-            .init_resource::<HeldInput>()
-            .init_resource::<HeldPointer>()
-            .init_resource::<Picked>()
-            .add_systems(PreUpdate, defer_input_through_the_hold)
-            .add_systems(Update, pick)
-            .add_systems(PostUpdate, hand_back_the_pointer);
-        let window = app
-            .world_mut()
-            .spawn((Window::default(), PrimaryWindow))
-            .id();
-        // What winit does between frames: write the pointer straight into the window.
-        let winit_moves_to = |app: &mut App, x: f64| {
-            app.world_mut()
-                .get_mut::<Window>(window)
-                .unwrap()
-                .set_physical_cursor_position(at(x).map(|p| p.as_dvec2()));
-        };
+        let (mut app, window) = held_app();
+        app.init_resource::<Picked>().add_systems(Update, pick);
 
-        winit_moves_to(&mut app, 10.0);
+        app.world_mut().write_message(moved(window, 10.0));
         app.update();
-        app.world_mut().resource_mut::<PresentHold>().held = true;
-        winit_moves_to(&mut app, 20.0);
+        hold(&mut app, true);
+        app.world_mut().write_message(moved(window, 20.0));
         app.update();
-        assert_eq!(
-            app.world()
-                .get::<Window>(window)
-                .unwrap()
-                .physical_cursor_position(),
-            at(20.0),
-            "the window ends the frame on winit's position, so nothing warps"
-        );
-        winit_moves_to(&mut app, 30.0);
+        app.world_mut().write_message(moved(window, 30.0));
         app.update();
-        app.world_mut().resource_mut::<PresentHold>().held = false;
+        hold(&mut app, false);
         app.update();
         assert_eq!(
             app.world().resource::<Picked>().0,
-            [at(10.0), at(10.0), at(10.0), at(30.0)],
+            [Some(10.0), Some(10.0), Some(10.0), Some(30.0)],
             "no hover change until the frame is shown again"
+        );
+        assert_eq!(
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .internal
+                .take_cursor_position_request(),
+            None
         );
     }
 }

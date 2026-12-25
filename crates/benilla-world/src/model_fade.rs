@@ -229,9 +229,9 @@ pub(crate) fn apply_model_alpha_parts(
             continue; // a card outlives its freed instance by a frame, at the alpha it had
         }
         let alpha = alphas.get(of.0);
-        let bits = crate::mesh_tag::with_alpha(tag.0, alpha * anim.map_or(1.0, |a| a.current));
-        if tag.0 != bits {
-            tag.0 = bits;
+        let bits = crate::mesh_tag::with_alpha(tag.value, alpha * anim.map_or(1.0, |a| a.current));
+        if tag.value != bits {
+            tag.value = bits;
         }
         if let Some(fm) = fm {
             let want = crate::model_render::far_resolved(

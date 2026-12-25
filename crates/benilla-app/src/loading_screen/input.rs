@@ -41,14 +41,21 @@ pub(crate) struct CoverInput;
 /// in [`CoverInput`], handed back in `PostUpdate` ([`hand_back_the_covered_pointer`]), so the window
 /// leaves every frame as winit left it and the pointer is live again the frame the cover drops.
 ///
-/// Both writes bypass change detection. `changed_windows` warps the OS pointer whenever a changed
-/// `Window` holds a position its cache does not, and something marks the window changed every frame
-/// in play, so a blank it saw would make winit's next position a warp; Wayland refuses one on an
-/// unlocked pointer ("cursor position can be set only for locked cursor").
+/// Neither write may move the OS pointer. The window's setter also asks for a warp, which
+/// `changed_windows` carries out on the next frame that marks the window changed, and Wayland
+/// refuses one on an unlocked pointer ("cursor position can be set only for locked cursor"); so
+/// both go through [`put_pointer`], which takes the request back and bypasses change detection.
 #[derive(Resource, Default)]
 pub(crate) struct CoveredPointer {
     /// winit's position under this frame's blank, in physical pixels; `None` with no blank.
     blanked: Option<DVec2>,
+}
+
+/// Set the position the window's readers see, without asking for a warp of the OS pointer.
+fn put_pointer(window: &mut Mut<Window>, at: Option<DVec2>) {
+    let window = window.bypass_change_detection();
+    window.set_physical_cursor_position(at);
+    window.internal.take_cursor_position_request();
 }
 
 /// One frame's swallow of one button plane: a press arriving under the cover is erased, and a
@@ -140,21 +147,18 @@ fn swallow_input_under_the_cover(
     buttons.swallow_all();
     raw.drain();
 
-    // bevy_winit has already applied this frame's cursor events, so `Some` is the live pointer;
+    // bevy has already applied this frame's cursor events (`WindowEventSystems`), so `Some` is the live pointer;
     // a pointer outside the window has nothing to blank.
     if let Ok(mut window) = window.single_mut() {
         if let Some(here) = window.physical_cursor_position() {
             pointer.blanked = Some(here.as_dvec2());
-            window
-                .bypass_change_detection()
-                .set_physical_cursor_position(None);
+            put_pointer(&mut window, None);
         }
     }
 }
 
 /// `PostUpdate`, after every reader: hand winit's position back under this frame's blank, unless
-/// something wrote the window's position since. Ahead of the present hold's own hand-back
-/// ([`super::hold`]), which restores what was there before both.
+/// something wrote the window's position since.
 fn hand_back_the_covered_pointer(
     mut pointer: ResMut<CoveredPointer>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
@@ -164,9 +168,7 @@ fn hand_back_the_covered_pointer(
     };
     if let Ok(mut window) = window.single_mut() {
         if window.physical_cursor_position().is_none() {
-            window
-                .bypass_change_detection()
-                .set_physical_cursor_position(Some(live));
+            put_pointer(&mut window, Some(live));
         }
     }
 }
@@ -187,9 +189,7 @@ pub(super) fn build(app: &mut App) {
         .add_systems(
             PostUpdate,
             // After the camera update, the other reader of the window in this schedule.
-            hand_back_the_covered_pointer
-                .after(bevy::camera::CameraUpdateSystems)
-                .before(super::hold::PointerHandBack),
+            hand_back_the_covered_pointer.after(bevy::camera::CameraUpdateSystems),
         );
 }
 
@@ -407,6 +407,15 @@ mod tests {
             "blank and hand-back both bypass change detection"
         );
         assert_eq!(position(&app, window), Some(Vec2::new(400.0, 300.0)));
+        assert_eq!(
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .internal
+                .take_cursor_position_request(),
+            None,
+            "and neither asks for a warp of the OS pointer"
+        );
 
         // A moving mouse: winit's fresher position is the one handed back.
         put(&mut app, window, Some(DVec2::new(120.0, 90.0)));

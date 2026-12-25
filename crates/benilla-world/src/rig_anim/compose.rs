@@ -272,7 +272,7 @@ pub fn plugin(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         PosePost
-            .after(bevy::app::AnimationSystems)
+            .after(super::AnimationSystems)
             .before(bevy::transform::TransformSystems::Propagate),
     )
     .configure_sets(

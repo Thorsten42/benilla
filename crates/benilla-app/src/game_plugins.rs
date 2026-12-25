@@ -415,9 +415,7 @@ pub(crate) mod schedule_tests {
     struct KeepBuiltOrder(std::sync::Arc<std::sync::Mutex<Vec<(SystemKey, SystemKey)>>>);
 
     impl bevy::ecs::schedule::ScheduleBuildPass for KeepBuiltOrder {
-        type EdgeOptions = ();
-
-        fn add_dependency(&mut self, _: NodeId, _: NodeId, _: Option<&()>) {}
+        fn add_dependency(&mut self, _: NodeId, _: NodeId, _: bool, _: bool) {}
 
         fn collapse_set(
             &mut self,
@@ -923,15 +921,17 @@ pub(crate) mod schedule_tests {
     ///   bounding spheres, against the client's direct `GlobalTransform` writers: no entity
     ///   carries a `SkinnedMesh` or a Bevy light, so the populations never meet;
     /// - `update_text2d_layout`, which reads the window's scale factor, against
-    ///   `loading_screen::hold::hand_back_the_pointer` and
-    ///   `loading_screen::input::hand_back_the_covered_pointer`, which write its cursor position
+    ///   `loading_screen::input::hand_back_the_covered_pointer`, which writes its cursor position
     ///   alone;
     /// - the chained models' alpha (`model_fade::apply_model_alpha_parts`) over `MeshTag` against
     ///   `target::highlight::apply_highlight`, whose one bit it carries through, and
-    ///   `doodad_anim::gate_doodad_anim`, which writes only a placed doodad's parts.
+    ///   `doodad_anim::gate_doodad_anim`, which writes only a placed doodad's parts;
+    /// - `update_billboard_bounds` and the specialization check of Bevy's `BillboardMaterial`,
+    ///   against the client's `GlobalTransform` and `Mesh3d` writers: no entity carries that
+    ///   material.
     ///
     /// `WOW_AMBIGUITY_DUMP=1` prints every pair.
-    const POST_UPDATE_CEILING: usize = 453;
+    const POST_UPDATE_CEILING: usize = 471;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may

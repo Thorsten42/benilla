@@ -269,9 +269,9 @@ pub(crate) fn attach_effect_visuals(
         PartFade::Steady.dress(part, &set);
         // A skinned or alpha-animated part carries its tag already.
         part.insert(ModelAlphaPart(root))
-            .insert_if_new(bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                0, 1.0,
-            )));
+            .insert_if_new(bevy::mesh::MeshTag::new(
+                benilla_world::mesh_tag::spawn_tag(0, 1.0),
+            ));
     };
     let (joints, armed) = arm_effect_rig(commands, root, dm, preferred_anim, stage);
     let rig_slot = match (&dm.inverse_bindposes, joints.is_empty()) {
@@ -506,7 +506,7 @@ pub(super) fn arm_effect_rig(
             // The clips beside the player: a trail's gate reads the playing sequence off both.
             commands.entity(root).insert((
                 player,
-                AnimationGraphHandle(anims.graph.clone()),
+                BlendGraphHandle(anims.graph.clone()),
                 anims.clone(),
             ));
             // The lifecycle watcher, on a `CEffect` only.

@@ -10,3 +10,7 @@ third_party/kira/** -text
 
 # The vendored wgpu-hal tree is the registry crate byte for byte (one CRLF file stays CRLF).
 third_party/wgpu-hal/** -text
+
+# So are the vendored avian3d and bevy_egui trees, but for their marked hunks.
+third_party/avian3d/** -text
+third_party/bevy_egui/** -text

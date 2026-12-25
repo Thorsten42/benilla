@@ -49,7 +49,7 @@ impl BaseAnimLock {
         player: &AnimationPlayer,
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
-        window: Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+        window: Option<(bevy::animation::graph::BlendNodeIndex, u32)>,
     ) {
         if let Some(id) = self.0 {
             let window_ended = window.is_some_and(|(node, budget)| {
@@ -114,7 +114,7 @@ pub(super) fn cut_loop(
     id: u16,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    window: &mut Option<(bevy::animation::graph::BlendNodeIndex, u32)>,
 ) {
     let Some(head) = find_resolved(anims, id, catalog) else {
         return;
@@ -198,7 +198,7 @@ pub(super) fn play(
     rate: f32,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    window: &mut Option<(bevy::animation::graph::BlendNodeIndex, u32)>,
 ) {
     // The guard returns (`0x5fe3a1`) before the arm helper `0x5fdba0` rolls, so a refused play
     // draws nothing from the one shared random stream.
@@ -276,7 +276,7 @@ pub(super) fn holds_own_clip(
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     sp: Special,
-    node: bevy::animation::graph::AnimationNodeIndex,
+    node: bevy::animation::graph::BlendNodeIndex,
 ) -> bool {
     let Some(cur) = anims.clips.iter().find(|c| c.node == node) else {
         return false;
@@ -298,7 +298,7 @@ pub(super) fn enter_special(
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    window: &mut Option<(bevy::animation::graph::BlendNodeIndex, u32)>,
 ) -> Mode {
     if sp == Special::Fall {
         play(
@@ -347,8 +347,8 @@ pub(super) fn leave_special(
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
-    frozen: &mut Option<bevy::animation::graph::AnimationNodeIndex>,
+    window: &mut Option<(bevy::animation::graph::BlendNodeIndex, u32)>,
+    frozen: &mut Option<bevy::animation::graph::BlendNodeIndex>,
 ) -> Mode {
     // Stills the cut airborne clip, so the gait fades in over a held kick as the reference shows.
     // How the reference holds it is untraced, and it is no pose snapshot (its blend source keeps

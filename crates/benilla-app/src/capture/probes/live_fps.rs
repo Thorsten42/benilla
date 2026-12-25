@@ -169,11 +169,8 @@ fn drive_live_fps(
     // Skin-palette occupancy (`rigs=live/peak`); an empty table renders origin-collapsed rigs.
     palettes: Option<Res<benilla_world::rig_palette::RigPalettes>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    // The typed message and its window event, as winit hands a key over.
-    mut key_events: (
-        MessageWriter<bevy::input::keyboard::KeyboardInput>,
-        MessageWriter<bevy::window::WindowEvent>,
-    ),
+    // The window's stream, where winit hands a key over.
+    mut key_events: MessageWriter<bevy::window::WindowEvent>,
     mut exit: MessageWriter<AppExit>,
     mut occlusions: MessageReader<bevy::window::WindowOccluded>,
     // Includes the `WOW_GPU_MS=1` meter, the render app's whole-frame GPU clock.
@@ -245,10 +242,7 @@ fn drive_live_fps(
                     repeat: false,
                     window: Entity::PLACEHOLDER,
                 };
-                key_events.0.write(ev.clone());
-                key_events
-                    .1
-                    .write(bevy::window::WindowEvent::KeyboardInput(ev));
+                key_events.write(bevy::window::WindowEvent::KeyboardInput(ev));
             }
             probe.phase = LiveFpsPhase::Warmup(0);
         }
