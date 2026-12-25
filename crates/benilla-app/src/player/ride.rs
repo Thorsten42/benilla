@@ -408,6 +408,9 @@ mod tests {
             bevy::scene::ScenePlugin,
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
+        // avian registers the spatial-query diagnostics its casters write in `finish`.
+        app.finish();
+        app.cleanup();
         app.init_asset::<Mesh>();
         let (x, w) = (2.0, 3.0);
         let verts = vec![
