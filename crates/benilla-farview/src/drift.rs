@@ -14,6 +14,11 @@
 //! every corner of every surface in view sums all the waves, the open sky's rim every pixel, and
 //! a sine costs the graphics chip several times what a fraction and three products do.
 //! Everything here counts in turns of a wave, not radians.
+//!
+//! Besides the banks there are clear spells ([`Banks::clear`]): every twenty minutes or so the
+//! mist of a whole neighbourhood thins for a few minutes and comes back, as on a fine day it does.
+//! They are three waves many miles long that run on by the clock alone, so they need no place in the
+//! shader: a view lies within one stretch of them, and the frame takes their height at the eye.
 
 /// How many waves the field is made of.
 pub const WAVES: usize = 12;
@@ -39,6 +44,22 @@ const _: () = assert!(WAVES.is_multiple_of(4));
 
 /// The mean of [`shape`]'s square.
 const SQUARE: f32 = 8.0 / 15.0;
+
+/// How many slow waves the clear spells are made of.
+const SPELL_WAVES: usize = 3;
+/// Their lengths in yards, crest to crest: a spell is the same over all a view shows, and a
+/// flight does not blink through them.
+const SPELL_LENGTHS: [f32; SPELL_WAVES] = [19_000.0, 27_000.0, 41_000.0];
+/// The minutes each takes for a turn. They share no measure, so no day's spells are another's.
+const SPELL_MINUTES: [f64; SPELL_WAVES] = [11.0, 17.0, 26.0];
+/// The height of the slow waves' sum, in spreads, at which the mist begins to thin, and the height
+/// at which it has thinned all it will: a spell about every 22 minutes that lasts about four, a
+/// fifth of the time in all.
+const SPELL: (f32, f32) = (0.6, 1.2);
+/// The share of the near mist a clear spell takes away at its height.
+pub const CLEARS: f32 = 0.85;
+/// The share of the far haze and the glow that goes with it.
+pub const CLEARS_FAR: f32 = 0.65;
 
 /// One wave of the field.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +122,8 @@ pub fn waves() -> [Wave; WAVES] {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Banks {
     phase: [f64; WAVES],
+    /// The slow waves' phases at the map's origin, in turns.
+    slow: [f64; SPELL_WAVES],
 }
 
 impl Default for Banks {
@@ -114,6 +137,7 @@ impl Banks {
     pub fn at(secs: f64, storm: f32) -> Self {
         let mut banks = Self {
             phase: std::array::from_fn(|i| f64::from(scatter(i + 17))),
+            slow: std::array::from_fn(|i| f64::from(scatter(i + 29))),
         };
         banks.advance(secs, storm);
         banks
@@ -127,6 +151,26 @@ impl Banks {
             let carried = f64::from(w.turn[0] * wind[0] + w.turn[1] * wind[1]) * gust;
             *phase = (*phase + (f64::from(w.own) - carried) * dt).rem_euclid(1.0);
         }
+        for (slow, minutes) in self.slow.iter_mut().zip(SPELL_MINUTES) {
+            *slow = (*slow + dt / (60.0 * minutes)).rem_euclid(1.0);
+        }
+    }
+    /// How far a clear spell has thinned the mist at `x` and `z`, 0 to 1: 0 nearly all the time,
+    /// and towards 1 for a few minutes when the three slow waves rise together.
+    pub fn clear(&self, [x, z]: [f32; 2]) -> f32 {
+        let sum: f32 = (0..SPELL_WAVES)
+            .map(|i| {
+                let angle = std::f32::consts::PI * (i as f32 + scatter(i + 5)) / SPELL_WAVES as f32;
+                let k = 1.0 / SPELL_LENGTHS[i];
+                let here = self.slow[i]
+                    + f64::from(k * angle.cos()) * f64::from(x)
+                    + f64::from(k * angle.sin()) * f64::from(z);
+                shape(here.rem_euclid(1.0) as f32)
+            })
+            .sum();
+        let height = sum / (SPELL_WAVES as f32 * SQUARE).sqrt();
+        let t = ((height - SPELL.0) / (SPELL.1 - SPELL.0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// The rows of `air.wgsl`'s `Air::banks` for an eye at `x` and `z`, four waves to four rows:
@@ -312,6 +356,36 @@ mod tests {
                 assert!((off - f64::from(w.own.abs())).abs() < 1e-6, "{i}: {off}");
             }
         }
+    }
+
+    /// A clear spell comes now and then, lasts minutes, and is the same over a view: at a place
+    /// the mist is thinned by half or more for a tenth to a quarter of a day, in spells of two to
+    /// eight minutes that begin 10 to 40 minutes apart on average, and 400 yd on it is thinned
+    /// alike.
+    #[test]
+    fn clear_spells_come_now_and_then_and_last_minutes() {
+        const STEP: f64 = 5.0;
+        let at = [6420.0f32, 818.0];
+        let mut banks = Banks::at(0.0, 0.0);
+        let (mut clear, mut begun, mut was, mut apart) = (0u32, 0u32, false, 0.0f32);
+        let steps = (86_400.0 / STEP) as u32;
+        for _ in 0..steps {
+            banks.advance(STEP, 0.0);
+            let here = banks.clear(at);
+            assert!((0.0..=1.0).contains(&here));
+            apart = apart.max((here - banks.clear([at[0] + 400.0, at[1]])).abs());
+            let now = here > 0.5;
+            clear += u32::from(now);
+            begun += u32::from(now && !was);
+            was = now;
+        }
+        let share = clear as f32 / steps as f32;
+        assert!((0.10..0.25).contains(&share), "{share}");
+        let every = 1440.0 / begun as f32;
+        assert!((10.0..40.0).contains(&every), "{every}");
+        let lasts = share * 1440.0 / begun as f32;
+        assert!((2.0..8.0).contains(&lasts), "{lasts}");
+        assert!(apart < 0.5, "{apart}");
     }
 
     /// With no banks asked for the mist is today's, and a gap between banks never goes below the
