@@ -162,6 +162,7 @@
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
             BENILLA_OPTION_LIGHT_TABLE = "Light Tables"
+            BENILLA_OPTION_THUNDER = "Thunderstorms"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
             BENILLA_OPTION_HD_PATCHES = "HD Patches"
             BENILLA_OPTION_AUTO_LOOT = "Auto Loot"
@@ -248,6 +249,11 @@
                 name = "BENILLA_OPTION_LIGHT_TABLE",
                 desc = Desc(BENILLA_TOOLTIP_LIGHT_TABLE, "off"),
                 type = "checkbutton", cvar = "lightTable",
+            })
+            Insert(world, "lightTable", {
+                name = "BENILLA_OPTION_THUNDER",
+                desc = Desc(BENILLA_TOOLTIP_THUNDER, "off"),
+                type = "checkbutton", cvar = "thunder",
             })
 
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
