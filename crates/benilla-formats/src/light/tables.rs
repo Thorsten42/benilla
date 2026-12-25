@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
 use crate::dbc::{f32_at, parse, u32_at};
-use crate::Chain;
 
 /// Half-minutes in a game day (band time axis); `1440` = noon.
 pub(super) const DAY: u32 = 2880;
@@ -93,13 +92,11 @@ pub(super) fn sample_color(b: &Band<u32>, t: u32) -> Option<[f32; 3]> {
 }
 
 pub(super) fn load_bands(
-    chain: &mut Chain,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
     path: &str,
     schema: Schema,
 ) -> Result<HashMap<u32, Band<u32>>> {
-    let bytes = chain
-        .read_file(path)
-        .with_context(|| format!("reading {path}"))?;
+    let bytes = read(path).with_context(|| format!("reading {path}"))?;
     let rs = parse(&bytes, schema, path)?;
     let mut m = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
@@ -115,13 +112,11 @@ pub(super) fn load_bands(
 }
 
 pub(super) fn load_float_bands(
-    chain: &mut Chain,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
     path: &str,
     schema: Schema,
 ) -> Result<HashMap<u32, Band<f32>>> {
-    let bytes = chain
-        .read_file(path)
-        .with_context(|| format!("reading {path}"))?;
+    let bytes = read(path).with_context(|| format!("reading {path}"))?;
     let rs = parse(&bytes, schema, path)?;
     let mut m = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
