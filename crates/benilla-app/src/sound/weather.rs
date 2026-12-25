@@ -8,8 +8,12 @@
 
 use bevy::prelude::*;
 
+use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
-use benilla_world::weather::WeatherMessage;
+use benilla_world::weather::{Thunderclap, WeatherMessage};
+
+use super::kit::{self, SoundKits};
+use super::{SoundConfig, SoundOutput};
 
 /// The weather loop's SoundEntries kit from the last `SMSG_WEATHER`, 0 for clear skies.
 #[derive(Resource, Default)]
@@ -25,8 +29,48 @@ fn track_weather_kit(mut kit: ResMut<WeatherAmbience>, mut msgs: MessageReader<W
     }
 }
 
+/// tortoise: the thunder's recordings, the game's own of the Blasted Lands' lightning.
+const THUNDER: [&str; 4] = [
+    r"Sound\Doodad\BlastedLandsLightningbolt01Stand-Bolt.wav",
+    r"Sound\Doodad\BlastedLandsLightningbolt01Stand-Bolt1.wav",
+    r"Sound\Doodad\BlastedLandsLightningbolt01Stand-Bolt2.wav",
+    r"Sound\Doodad\BlastedLandsLightningbolt01Stand-Bolt3.wav",
+];
+
+/// tortoise: a strike's thunder as it arrives, with the ambience's volume (the `thunder` CVar;
+/// without it no strike falls and nothing is sent).
+fn play_thunder(
+    mut claps: MessageReader<Thunderclap>,
+    kits: Option<ResMut<SoundKits>>,
+    assets: Option<Res<WorldAssets>>,
+    mut out: NonSendMut<SoundOutput>,
+    config: Res<SoundConfig>,
+) {
+    let (Some(mut kits), Some(assets)) = (kits, assets) else {
+        claps.clear();
+        return;
+    };
+    for clap in claps.read() {
+        let path = THUNDER[usize::from(clap.variant) % THUNDER.len()];
+        match kit::play_file_on(
+            &mut kits,
+            &assets,
+            &mut out,
+            &config,
+            path,
+            kit::SoundCategory::Ambience,
+            (kit::Bus::DEFAULT, clap.loudness),
+        ) {
+            Ok(()) => debug!("sound(thunder): {path} at {:.2}", clap.loudness),
+            Err(e) => debug!("sound(thunder): {path}: {e:#}"),
+        }
+    }
+}
+
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<WeatherAmbience>()
-        .add_systems(Update, track_weather_kit.in_set(WorldStage::Present));
+    app.init_resource::<WeatherAmbience>().add_systems(
+        Update,
+        (track_weather_kit, play_thunder).in_set(WorldStage::Present),
+    );
 }

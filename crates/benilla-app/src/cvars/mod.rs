@@ -1020,6 +1020,10 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("lightTable", v.map(|s| flag(s.light_table))));
     }
+    if set("WOW_THUNDER") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("thunder", v.map(|s| flag(s.thunder))));
+    }
     if set("WOW_CLUTTER_BOOST") {
         let v = world.get_resource::<benilla_world::clutter::ClutterConfig>();
         out.push(("groundCoverDensity", v.map(|c| c.boost.to_string())));
@@ -1743,6 +1747,7 @@ mod tests {
         assert_eq!(d["fogDistance"], 1.0);
         assert_eq!(d["cliffDetail"], 0.0);
         assert_eq!(d["lightTable"], 0.0);
+        assert_eq!(d["thunder"], 0.0);
         assert_eq!(d["horizonDistance"], 0.0);
         assert_eq!(d["mistDensity"], 0.0);
         assert_eq!(d["fogDrift"], 1.0);
@@ -2133,6 +2138,10 @@ mod tests {
         assert!(res::<ViewDistance>(&app).light_table);
         apply(&mut app, "lighttable", "0");
         assert!(!res::<ViewDistance>(&app).light_table);
+        apply(&mut app, "thunder", "1");
+        assert!(res::<ViewDistance>(&app).thunder);
+        apply(&mut app, "Thunder", "0");
+        assert!(!res::<ViewDistance>(&app).thunder);
         apply(&mut app, "cliffDetail", "1");
         assert!(res::<ViewDistance>(&app).cliff_detail);
         apply(&mut app, "cliffdetail", "0");
@@ -3113,6 +3122,7 @@ mod tests {
                 fog: 1.0,
                 cliff_detail: false,
                 light_table: false,
+                thunder: false,
                 horizon: 0.0,
                 mist: 0.0,
                 drift: 1.0,
