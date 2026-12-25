@@ -382,6 +382,8 @@ fn emit_minimap(
     ) = blip_inputs;
     // Hover resets every frame; the blip pass re-establishes it while the map draws.
     *blip_hover = blips::MinimapBlipHover::default();
+    // The composite is off unless the interior branch below turns it on this frame.
+    composite.active = false;
     let (Some(slot), Some(assets), Some(map), Some(catalog)) =
         (widget.0.as_ref(), assets, map, catalog)
     else {
@@ -392,8 +394,6 @@ fn emit_minimap(
     if side <= 0.0 {
         return;
     }
-    // The composite is off unless the interior branch below turns it on this frame.
-    composite.active = false;
     let Some(rt_image) = rig.map(|r| r.image.clone()) else {
         return; // the composite rig's Startup system has not run yet
     };
