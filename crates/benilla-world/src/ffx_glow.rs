@@ -97,6 +97,9 @@ pub struct FfxBackdrop {
     /// The world camera drawing this frame (main-world entity). While `None` the camera's own
     /// clear is the ground; the component stays so its pipelines compile before any world exists.
     pub source: Option<Entity>,
+    /// Decode at the combine's exit instead of leaving the gamma byte: for a backdrop camera with
+    /// no UI gamma lane after it (`benilla-worldview`'s upscaler mode).
+    pub decode: bool,
 }
 
 /// The glow weight `w`: the live `LightParams.glow`, synced every frame by [`sync_gain`].
@@ -606,9 +609,15 @@ impl CombineSpecializer<'_> {
         self.pair_for(format, false, None)
     }
 
-    /// The backdrop draw inside a 2D main pass: the gamma-lane exit, the depth attachment declared.
-    fn backdrop_pair(&mut self, format: TextureFormat, samples: u32) -> FfxCombinePair {
-        self.pair_for(format, true, Some(samples))
+    /// The backdrop draw inside a 2D main pass: the gamma-lane exit (or the decode, for a
+    /// `decode` backdrop), the depth attachment declared.
+    fn backdrop_pair(
+        &mut self,
+        format: TextureFormat,
+        samples: u32,
+        decode: bool,
+    ) -> FfxCombinePair {
+        self.pair_for(format, !decode, Some(samples))
     }
 
     fn pair_for(
@@ -638,6 +647,7 @@ impl CombineSpecializer<'_> {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn prepare_textures(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
@@ -650,14 +660,17 @@ fn prepare_textures(
             &ExtractedCamera,
             &ViewTarget,
             Option<&FfxGlowTextures>,
+            Option<&crate::fsr::FsrView>,
         ),
         With<FfxGlow>,
     >,
 ) {
-    for (entity, camera, target, existing) in &views {
+    for (entity, camera, target, existing, fsr) in &views {
         let Some(vp) = camera.physical_viewport_size else {
             continue;
         };
+        // The blur downsamples the upscaled image, so its targets are a quarter of the display.
+        let vp = fsr.map_or(vp, |f| f.display);
         // Specialised even while claimed: a claim is per frame and drops whenever the UI camera
         // loses its `ViewTarget` (a minimize, a surface reconfigure), when a cold pair would
         // compile synchronously on the render thread. Keeping it warm is a cached lookup.
@@ -821,10 +834,16 @@ impl FfxPassState {
 /// The glow's filter passes, and the combine of a view no backdrop claims.
 fn ffx_glow_pass(
     world: &World,
-    view: ViewQuery<(&ViewTarget, &FfxGlowTextures, &FfxGlow, &ExtractedCamera)>,
+    view: ViewQuery<(
+        &ViewTarget,
+        &FfxGlowTextures,
+        &FfxGlow,
+        &ExtractedCamera,
+        Option<&crate::fsr::FsrState>,
+    )>,
     mut render_context: RenderContext,
 ) {
-    let (view_target, textures, glow, camera) = view.into_inner();
+    let (view_target, textures, glow, camera, fsr) = view.into_inner();
     {
         let pipelines = world.resource::<FfxGlowPipelines>();
         let pipeline_cache = world.resource::<PipelineCache>();
@@ -855,6 +874,8 @@ fn ffx_glow_pass(
         let source = out
             .as_ref()
             .map_or(view_target.main_texture_view(), |(_, out)| out.source);
+        // The upscaled image, once the chain has written it.
+        let source = fsr.and_then(|f| f.output()).unwrap_or(source);
         let render_device = render_context.render_device().clone();
         let diagnostics = render_context.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
@@ -1029,7 +1050,7 @@ fn prepare_backdrops(
             |view: &FfxBackdropView| view.pair.format == format && view.pair.samples == samples;
         let pair = match existing {
             Some(view) if fresh(view) => view.pair,
-            _ => specializer.backdrop_pair(format, samples),
+            _ => specializer.backdrop_pair(format, samples, backdrop.decode),
         };
         if existing.is_some_and(|view| view.source == source && fresh(view)) {
             continue;
@@ -1087,12 +1108,17 @@ fn ffx_transparent_pass_2d(
                 bytemuck::cast_slice(&uniform),
             );
             let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout_combine);
-            // The world view's finished main texture and this frame's ¼-res blur, per frame.
+            // The upscaled image, once the chain has written it.
+            let scene = world
+                .get::<crate::fsr::FsrState>(source)
+                .and_then(|f| f.output())
+                .unwrap_or(world_target.main_texture_view());
+            // The world view's finished image and this frame's ¼-res blur, per frame.
             let bind = render_context.render_device().create_bind_group(
                 "ffx_glow_combine",
                 &layout,
                 &BindGroupEntries::sequential((
-                    world_target.main_texture_view(),
+                    scene,
                     &pipelines.sampler,
                     &textures.quarter_a.default_view,
                     textures.gain_buf.as_entire_binding(),
