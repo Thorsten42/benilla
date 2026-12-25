@@ -455,6 +455,10 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             .map(|path| benilla_world::mist::MistTable::read(&path))
             .unwrap_or_default(),
     )
+    // tortoise: the player's own light tables, before the engine that reads them.
+    .insert_resource(benilla_world::lighting::OwnLightTables(
+        local_state::light_tables_dir(),
+    ))
     // The engine as one group; `world_plugins.rs` has its load-bearing ordering edges and what it
     // leaves out (`pipe_warm`).
     .add_plugins(benilla_world::world_plugins::WorldPlugins)

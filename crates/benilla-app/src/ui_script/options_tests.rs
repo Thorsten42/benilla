@@ -2548,6 +2548,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "GraphicsRowGroundCoverDensity",
             ),
             ("BENILLA_TOOLTIP_CLIFF_DETAIL", "GraphicsRowCliffDetail"),
+            ("BENILLA_TOOLTIP_LIGHT_TABLE", "GraphicsRowLightTable"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             (
                 "BENILLA_TOOLTIP_BACKGROUND_SOUND",
@@ -2577,11 +2578,11 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 91 rows less the three untipped below; eleven of the 88 carry a `BENILLA_` key (seven of
+    // 92 rows less the three untipped below; twelve of the 89 carry a `BENILLA_` key (eight of
     // them tortoise's: HD Patches, Horizon Distance, Fog, Classic Fog Distance, Environment
-    // Distance, Ground Cover Density, Cliff Detail), and a dropdown row is checked on the key it
-    // wears at rest.
-    assert_eq!(checked, 88, "every tipped row carries a live key");
+    // Distance, Ground Cover Density, Cliff Detail, Light Tables), and a dropdown row is checked
+    // on the key it wears at rest.
+    assert_eq!(checked, 89, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2677,8 +2678,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 88 the key census counts.
-    assert_eq!(raised, 88, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 89 the key census counts.
+    assert_eq!(raised, 89, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
