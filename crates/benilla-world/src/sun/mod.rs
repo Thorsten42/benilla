@@ -14,6 +14,7 @@ use bevy::prelude::*;
 
 use benilla_assets::AssetSet;
 
+mod bolt;
 mod follow;
 mod materials;
 mod mesh;
@@ -30,6 +31,9 @@ enum SunPart {
     Disc,
     /// The additive lens flare (`sunGlare.blp`, `0x6cf490`): view-lerped scale 3→20, alpha 0.5→1.
     Glare,
+    /// tortoise: a lightning's channel of this shape ([`bolt`]), drawn like a glare while a strike
+    /// of the `thunder` CVar is alight. It rides with the sun's sprites to add no system.
+    Bolt(u8),
 }
 
 #[derive(Component)]
@@ -115,6 +119,7 @@ impl Plugin for SunPlugin {
             .add_systems(
                 Update,
                 apply_celestial_visibility
+                    .after(crate::weather::WeatherTick)
                     .after(crate::skybox::SkyboxResolve)
                     .after(crate::liquid::SubmersionVerdict)
                     .after(crate::world_map::announce_map_change),
@@ -137,6 +142,7 @@ fn apply_celestial_visibility(
     mut glare: Option<ResMut<SunGlare>>,
     skybox: Res<crate::skybox::SkyboxWeight>,
     underwater: Res<crate::liquid::Underwater>,
+    thunder: Option<Res<crate::weather::Thunder>>,
     mut suns: Query<(&SunSprite, &mut Visibility), Without<MoonSprite>>,
     mut moons: Query<(&MoonSprite, &mut Visibility), Without<SunSprite>>,
     mut stars: Query<&mut Visibility, (With<StarDome>, Without<SunSprite>, Without<MoonSprite>)>,
@@ -156,8 +162,17 @@ fn apply_celestial_visibility(
             *vis = target;
         }
     };
+    let alight = thunder.as_ref().and_then(|t| t.bolt).map(|b| b.shape);
     for (sprite, mut vis) in &mut suns {
-        set(&mut vis, want(matches!(sprite.part, SunPart::Disc)));
+        let target = match sprite.part {
+            SunPart::Disc => want(true),
+            SunPart::Glare => want(false),
+            // tortoise: a channel is in the frame while its strike is alight and the sky is
+            // drawn at all, so that without a strike the frame is the reference's.
+            SunPart::Bolt(shape) if !suppressed && alight == Some(shape) => Visibility::Inherited,
+            SunPart::Bolt(_) => Visibility::Hidden,
+        };
+        set(&mut vis, target);
     }
     for (sprite, mut vis) in &mut moons {
         set(
