@@ -90,6 +90,9 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: in fine weather the mist clears for a while, and in rain nothing opens
 - tortoise: the near mist sets in softly, so what stands close keeps its colours
 - tortoise: a player's own light tables can light the world, the Light Tables option
+- tortoise: heavy rain thunders, the Thunderstorms option
+- tortoise: a strike's channel is drawn in the sky, where it fell
+- tortoise: a thunder is muffled under a roof
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
