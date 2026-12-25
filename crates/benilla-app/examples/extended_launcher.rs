@@ -37,33 +37,33 @@
 //! wgpu-hal = { git = "https://github.com/benilla-dev/benilla" }
 //! avian3d = { git = "https://github.com/benilla-dev/benilla" }
 //! bevy_egui = { git = "https://github.com/benilla-dev/benilla" }
-//! bevy = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_app = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_asset = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_camera = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_color = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_core_pipeline = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_curve = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_derive = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_ecs = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_extract = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_image = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_input = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_log = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_math = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_mesh = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_picking = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_platform = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_reflect = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_render = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_shader = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_shape = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_time = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_transform = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_ui_render = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_utils = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_window = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
-//! bevy_winit = { git = "https://github.com/Thorsten42/bevy", rev = "e3cd9e93d19b47c0c9fa9ae549e068b575c52a1a" }
+//! bevy = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_app = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_asset = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_camera = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_color = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_core_pipeline = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_curve = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_derive = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_ecs = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_extract = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_image = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_input = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_log = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_math = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_mesh = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_picking = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_platform = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_reflect = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_render = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_shader = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_shape = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_time = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_transform = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_ui_render = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_utils = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_window = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
+//! bevy_winit = { git = "https://github.com/Thorsten42/bevy", rev = "e395182f4267ec3df0ed8bf07c5a20f40c39e03a" }
 //!
 //! [profile.dev]
 //! opt-level = 1
