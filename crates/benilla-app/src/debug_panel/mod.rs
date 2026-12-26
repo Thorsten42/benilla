@@ -216,6 +216,9 @@ fn spawn_egui_camera(mut commands: Commands) {
         PrimaryEguiContext, // `#[require(EguiContext)]` ⇒ this camera carries EguiContext
         // Named for [`crate::preflight`]'s MSAA check, which reports cameras by name.
         Name::new("egui dev-overlay camera"),
+        // Frame generation holds no frame while the overlay is up: bevy_egui's draw cannot be
+        // repeated for the second present.
+        benilla_world::fsr::BlocksHeldFrames,
         Camera2d,
         // No tone curve over egui's colours. Named because `Camera2d` requires `Linear`.
         bevy::core_pipeline::tonemapping::Tonemapping::None,

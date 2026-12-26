@@ -29,7 +29,8 @@ use bevy::window::PrimaryWindow;
 use crate::ui_pass::PlayerUiCamera;
 use benilla_world::ffx_glow::FfxBackdrop;
 use benilla_world::fsr::{
-    resolve_upscaler, FsrView, RcasSharpness, UpscalerKind, RCAS_SHARPNESS_DEFAULT,
+    resolve_upscaler, FgBlocked, FrameGeneration, FsrView, RcasSharpness, UpscalerKind,
+    RCAS_SHARPNESS_DEFAULT,
 };
 use benilla_world::view::WorldCamera;
 
@@ -125,9 +126,25 @@ fn fsr_mip_bias(effective: f32) -> f32 {
     effective.log2() - 1.0
 }
 
-/// FSR runs below 1:1, and needs a single-sampled world.
-fn fsr_active(choice: UpscalerChoice, effective: f32, msaa: Msaa) -> bool {
-    choice.0.is_some() && effective < 1.0 && msaa == Msaa::Off
+/// Whether frame generation runs: asked for, and with an upscaler in the slot, whose motion and
+/// depths it interpolates from.
+fn frame_generation_on(choice: UpscalerChoice, wanted: Option<&FrameGeneration>) -> bool {
+    choice.0.is_some() && wanted.is_some_and(|f| f.0)
+}
+
+/// The scale the world renders at: frame generation takes the upscaler's inputs, which are 1:1 at
+/// most, so it caps the scale at 1.0.
+fn effective_scale(scale: f32, frame_generation: bool) -> f32 {
+    if frame_generation {
+        scale.min(1.0)
+    } else {
+        scale
+    }
+}
+
+/// FSR runs below 1:1, and at 1:1 under frame generation; it needs a single-sampled world.
+fn fsr_active(choice: UpscalerChoice, effective: f32, frame_generation: bool, msaa: Msaa) -> bool {
+    choice.0.is_some() && (effective < 1.0 || frame_generation) && msaa == Msaa::Off
 }
 
 /// The world camera's target, the size-carrier, in physical px × [`RenderScale`]; at 1.0 the
@@ -209,6 +226,8 @@ fn track_render_size(
     mut images: ResMut<Assets<Image>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     scale: Res<RenderScale>,
+    choice: Res<UpscalerChoice>,
+    fg: Option<Res<FrameGeneration>>,
 ) {
     let Ok(window) = windows.single() else {
         return;
@@ -216,7 +235,7 @@ fn track_render_size(
     let (size, _) = render_target_for(
         window_physical_size(window),
         window.resolution.scale_factor(),
-        scale.0,
+        effective_scale(scale.0, frame_generation_on(*choice, fg.as_deref())),
     );
     if size == backdrop.size {
         return;
@@ -250,6 +269,7 @@ fn retarget_world_camera(
     windows: Query<&Window, With<PrimaryWindow>>,
     added: Query<(), Added<WorldCamera>>,
     choice: Res<UpscalerChoice>,
+    fg: Option<Res<FrameGeneration>>,
     mut cameras: Query<(Entity, &mut RenderTarget, Option<&Msaa>), With<WorldCamera>>,
 ) {
     let (px, window_factor) = windows.single().map_or((UVec2::ONE, 1.0), |w| {
@@ -263,7 +283,12 @@ fn retarget_world_camera(
         .next()
         .and_then(|(_, _, msaa)| msaa.copied())
         .unwrap_or_default();
-    let fsr = fsr_active(*choice, effective, msaa);
+    let fsr = fsr_active(
+        *choice,
+        effective,
+        frame_generation_on(*choice, fg.as_deref()),
+        msaa,
+    );
     // The image as well as the factor: a pure window resize rebuilds without moving the factor.
     let want = (backdrop.image.id(), scale_factor, fsr);
     let moved = backdrop.stamped != Some(want);
@@ -304,39 +329,59 @@ fn claim_backdrop(
 
 /// FSR on the world camera: an [`FsrView`] at the window's size while it runs ([`fsr_active`]),
 /// none otherwise. Its epoch moves when the camera comes back from being gated (world entry, a
-/// loading screen), which resets the history.
-#[allow(clippy::type_complexity)]
+/// loading screen), which resets the history. A capture run holds no frame: it reads every frame's
+/// own pixels.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_fsr_view(
     mut commands: Commands,
     backdrop: Res<WorldBackdrop>,
     windows: Query<&Window, With<PrimaryWindow>>,
     choice: Res<UpscalerChoice>,
+    fg: Option<Res<FrameGeneration>>,
+    blocked: Option<ResMut<FgBlocked>>,
+    capture: Option<Res<crate::run_mode::CaptureMode>>,
     mut cameras: Query<(Entity, &Camera, Option<&Msaa>, Option<&mut FsrView>), With<WorldCamera>>,
     mut was_active: Local<bevy::ecs::entity::EntityHashMap<bool>>,
 ) {
+    if let Some(mut blocked) = blocked {
+        if blocked.0 != capture.is_some() {
+            blocked.0 = capture.is_some();
+        }
+    }
     let Ok(window) = windows.single() else {
         return;
     };
+    let frame_generation = frame_generation_on(*choice, fg.as_deref());
     let display = window_physical_size(window);
     let effective = backdrop.size.x as f32 / display.x as f32;
     for (entity, camera, msaa, view) in &mut cameras {
         let returned =
             camera.is_active && !was_active.insert(entity, camera.is_active).unwrap_or(false);
-        let on = fsr_active(*choice, effective, msaa.copied().unwrap_or_default());
+        let on = fsr_active(
+            *choice,
+            effective,
+            frame_generation,
+            msaa.copied().unwrap_or_default(),
+        );
         match (choice.0.filter(|_| on), view) {
             (Some(kind), Some(mut view)) => {
-                if view.display != display || view.upscaler != kind || returned {
+                if view.display != display
+                    || view.upscaler != kind
+                    || view.frame_generation != frame_generation
+                    || returned
+                {
                     view.display = display;
                     view.upscaler = kind;
+                    view.frame_generation = frame_generation;
                     if returned {
                         view.epoch = view.epoch.wrapping_add(1);
                     }
                 }
             }
             (Some(kind), None) => {
-                commands
-                    .entity(entity)
-                    .insert(FsrView::new(display, 0, kind));
+                let mut view = FsrView::new(display, 0, kind);
+                view.frame_generation = frame_generation;
+                commands.entity(entity).insert(view);
             }
             (None, Some(_)) => {
                 commands.entity(entity).remove::<FsrView>();
@@ -392,6 +437,10 @@ impl Plugin for WorldBackdropPlugin {
         app.init_resource::<RenderScale>()
             .init_resource::<UpscalerChoice>()
             .init_resource::<RcasSharpness>()
+            // `$WOW_FRAME_GENERATION=1` asks for it for the session; it runs with an upscaler.
+            .insert_resource(FrameGeneration(
+                std::env::var("WOW_FRAME_GENERATION").is_ok_and(|v| v.trim() == "1"),
+            ))
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 Update,
@@ -818,8 +867,9 @@ mod tests {
     #[test]
     fn fsr_needs_a_scale_below_one() {
         let fsr = UpscalerChoice(Some(UpscalerKind::Fsr));
-        assert!(fsr_active(fsr, 0.99, Msaa::Off));
-        assert!(!fsr_active(fsr, 1.0, Msaa::Off));
-        assert!(!fsr_active(fsr, 2.0, Msaa::Off));
+        assert!(fsr_active(fsr, 0.99, false, Msaa::Off));
+        assert!(!fsr_active(fsr, 1.0, false, Msaa::Off));
+        assert!(fsr_active(fsr, 1.0, true, Msaa::Off));
+        assert!(!fsr_active(fsr, 2.0, false, Msaa::Off));
     }
 }

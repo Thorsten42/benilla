@@ -34,7 +34,7 @@ use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarge
 use bytemuck::{Pod, Zeroable};
 
 use super::caps::Formats;
-use super::{FsrShaders, FsrView, RcasSharpness, UpscalerKind};
+use super::{FsrHeld, FsrShaders, FsrView, RcasSharpness, UpscalerKind};
 
 /// Whether shading-change detection is compiled in (passes 2 and 3's detector half): the one
 /// optional part of FSR 3.1, and its most expensive. On, as the SDK ships it.
@@ -264,7 +264,8 @@ pub struct FsrState {
     /// Last frame's eye, rotation and unjittered projection.
     prev: Option<(Vec3, Quat, Mat4)>,
     epoch: u32,
-    /// [`FsrOutput`] holds this frame's upscale: false from [`prepare_fsr`] until the chain lands.
+    /// [`FsrOutput`] holds this rendered frame's upscale: false from [`prepare_fsr`] until the
+    /// chain lands, and kept through a held frame.
     output_ready: bool,
     /// This frame's clip-from-world matrices: jittered (the raster), unjittered, and last frame's
     /// unjittered, for the model parts' motion.
@@ -275,9 +276,33 @@ pub struct FsrState {
 }
 
 impl FsrState {
-    /// The upscaled image, once the chain has written it this frame.
+    /// The upscaled image, once the chain has written it this rendered frame (or, on a held frame,
+    /// the last one).
     pub fn output(&self) -> Option<&TextureView> {
         self.output_ready.then_some(&self.targets.output)
+    }
+
+    /// Rendered frames accumulated since the last reset; 0 on a reset frame.
+    pub fn frame_index(&self) -> u32 {
+        self.frame_index
+    }
+
+    /// The dilated motion, dilated depths and reconstructed previous depth, which frame generation
+    /// shares and does not derive twice (`ffxFrameInterpolationPrepare`).
+    pub fn shared(&self) -> (&TextureView, &TextureView, &Buffer) {
+        (
+            &self.targets.dilated_mv,
+            &self.targets.depths,
+            &self.targets.prev_depth,
+        )
+    }
+
+    pub fn render_size(&self) -> UVec2 {
+        self.targets.render
+    }
+
+    pub fn display_size(&self) -> UVec2 {
+        self.targets.display
     }
 
     /// `[raster, current, previous]` clip-from-world: the jittered matrix the frame rasterized
@@ -564,6 +589,7 @@ pub(crate) fn prepare_fsr(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pipelines: Option<Res<FsrPipelines>>,
+    held: Res<FsrHeld>,
     mut views: Query<(
         Entity,
         &ExtractedView,
@@ -576,6 +602,10 @@ pub(crate) fn prepare_fsr(
     mut warned_msaa: Local<bool>,
     rcas: Option<Res<RcasSharpness>>,
 ) {
+    // A held frame renders no world view: its history must not advance.
+    if held.0 {
+        return;
+    }
     let rcas = rcas.map_or_else(RcasSharpness::default, |r| *r);
     let Some(pipelines) = pipelines else {
         return;

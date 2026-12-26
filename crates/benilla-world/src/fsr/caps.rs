@@ -3,17 +3,19 @@
 //!
 //! WebGPU's core storage-texture set has nothing narrower than four channels. The adapter's own
 //! format features (`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, which Bevy requests) say whether
-//! `r16float`, `rg16float` and `r8unorm` are writable too. Without them, every narrow
+//! `r16float`, `rg16float`, `r8unorm` and `rg8unorm` are writable too. Without them, every narrow
 //! target widens to the nearest core format ([`Formats`]).
 
 use bevy::render::render_resource::{TextureFormat, TextureUsages, WgpuFeatures};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 
-/// The three narrow formats, which the chain allocates when the device can write them.
-const NARROW: [TextureFormat; 3] = [
+/// The four narrow formats, which the chain allocates when the device can write them (the last
+/// is frame generation's alone).
+const NARROW: [TextureFormat; 4] = [
     TextureFormat::R16Float,
     TextureFormat::Rg16Float,
     TextureFormat::R8Unorm,
+    TextureFormat::Rg8Unorm,
 ];
 
 /// Whether the narrow formats are writable storage on this device.
@@ -38,6 +40,8 @@ pub struct Formats {
     pub rg16: TextureFormat,
     /// The accumulation state, the shading-change factor, the locks.
     pub r8: TextureFormat,
+    /// Frame generation's disocclusion mask.
+    pub rg8: TextureFormat,
 }
 
 impl Formats {
@@ -49,12 +53,14 @@ impl Formats {
                 r16: TextureFormat::R16Float,
                 rg16: TextureFormat::Rg16Float,
                 r8: TextureFormat::R8Unorm,
+                rg8: TextureFormat::Rg8Unorm,
             }
         } else {
             Self {
                 r16: TextureFormat::Rgba16Float,
                 rg16: TextureFormat::Rgba16Float,
                 r8: TextureFormat::Rgba8Unorm,
+                rg8: TextureFormat::Rgba8Unorm,
             }
         }
     }
@@ -63,6 +69,7 @@ impl Formats {
     pub fn preprocess(self, source: &str) -> String {
         source
             .replace("FSR3_FMT_RG16", wgsl_storage_format(self.rg16))
+            .replace("FSR3_FMT_RG8", wgsl_storage_format(self.rg8))
             .replace("FSR3_FMT_R16", wgsl_storage_format(self.r16))
             .replace("FSR3_FMT_R8", wgsl_storage_format(self.r8))
             .replace(
@@ -82,6 +89,7 @@ fn wgsl_storage_format(format: TextureFormat) -> &'static str {
         TextureFormat::R16Float => "r16float",
         TextureFormat::Rg16Float => "rg16float",
         TextureFormat::R8Unorm => "r8unorm",
+        TextureFormat::Rg8Unorm => "rg8unorm",
         TextureFormat::Rgba16Float => "rgba16float",
         TextureFormat::Rgba8Unorm => "rgba8unorm",
         other => unreachable!("{other:?} is not one of the chain's storage formats"),
@@ -108,7 +116,7 @@ mod tests {
         );
         let narrow = Formats::new(true);
         assert_eq!(
-            [narrow.r16, narrow.rg16, narrow.r8],
+            [narrow.r16, narrow.rg16, narrow.r8, narrow.rg8],
             NARROW,
             "FidelityFX's own widths"
         );

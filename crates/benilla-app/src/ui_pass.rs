@@ -439,6 +439,8 @@ fn spawn_ui_camera(mut commands: Commands) {
         // The world as this pass's first draw; `source` is `None` until a world camera draws.
         benilla_world::ffx_glow::FfxBackdrop::default(),
         benilla_world::final_pass::OutputBlit::FinalPassWrites,
+        // Under frame generation this pass draws a second time over the real frame.
+        benilla_world::fsr::PresentsHeldFrames,
         // Bevy UI (the glue and loading screens) renders here, in the gamma lane; unmarked, it
         // would take the highest-order camera, the egui overlay.
         bevy::ui::IsDefaultUiCamera,

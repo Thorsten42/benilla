@@ -232,7 +232,11 @@ pub(super) fn prepare_effect_velocity(
     images: Res<RenderAssets<GpuImage>>,
     mut frame: ResMut<EffectVelocityFrame>,
     views: Query<(&ExtractedView, &FsrState)>,
+    held: Res<super::FsrHeld>,
 ) {
+    if held.0 {
+        return;
+    }
     let frame = &mut *frame;
     frame.draws.clear();
     frame.view = None;
