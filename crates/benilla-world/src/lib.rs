@@ -125,6 +125,7 @@ pub mod horizon;
 pub mod instance_tint;
 pub mod interact;
 pub mod interior;
+mod lamp_halos;
 pub mod layout_keys;
 pub mod lighting;
 pub mod liquid;

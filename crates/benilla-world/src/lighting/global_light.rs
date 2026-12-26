@@ -284,6 +284,11 @@ fn build_light_data(
     // committed raw. Entries past the count stay stale; the count row guards every reader.
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
     lamps.resolve(view.lamp_light, cam.single().ok().map(|t| t.translation()));
+    lamps.halo(crate::lamp_halos::LampHalosFrame::of(
+        view.lamp_light,
+        l,
+        crate::lamp_halos::mist_per_yard(mist.air()),
+    ));
     if let Some(shafts) = shafts.as_mut() {
         let frame = crate::sun_shafts::SunShaftsFrame::of(l, view.sun_shafts);
         if **shafts != frame {
