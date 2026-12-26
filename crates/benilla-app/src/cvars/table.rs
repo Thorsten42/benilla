@@ -891,6 +891,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "0.875",
         "benilla's own — 1.12 has no upscaler to sharpen",
     ),
+    // benilla's own: FSR 3.1.5's frame generation, which presents an interpolated frame between
+    // two rendered ones. It runs with the upscaler alone. The knob is
+    // [`benilla_world::fsr::FrameGeneration`]; `$WOW_FRAME_GENERATION` overrides it for the
+    // session.
+    ours(
+        "frameGeneration",
+        "0",
+        "benilla's own — 1.12 presents each frame it draws and no other",
+    ),
     // benilla's own: `/console fpsJournal 1` appends a per-second row of position, frame cost and
     // per-pass GPU time to `benilla-config/Diagnostics/fps-journal.csv`. The knob is
     // [`crate::perf::FpsJournalSetting`].

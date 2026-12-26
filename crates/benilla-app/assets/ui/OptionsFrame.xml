@@ -443,6 +443,13 @@
             "How strongly AMD FSR 3.1 sharpens the picture it rebuilds. Without the upscaler it "
             .. "does nothing."
 
+        BENILLA_TOOLTIP_FRAME_GENERATION =
+            "Shows a frame worked out between every two the game draws, so motion looks "
+            .. "smoother at the same cost. It needs the AMD FSR 3.1 upscaler and helps most "
+            .. "when the game draws fewer than half the frames your display can show; what you "
+            .. "do reaches the screen about one drawn frame later.\n\n"
+            .. "Switching applies at once."
+
         -- 1.12 has no such checkbox.
         BENILLA_TOOLTIP_BACKGROUND_SOUND =
             "Keeps the game's sound playing while you are working in another window.\n\n"
@@ -484,7 +491,7 @@
                 "RowUiScale", "RowFarclip", "RowWorldDetail", "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
-                "RowUpscaler", "RowRcasSharpness",
+                "RowUpscaler", "RowRcasSharpness", "RowFrameGeneration",
             },
             -- Guild Names and Player Titles are children of Player Names
             -- (UIOptionsFrame.lua:703-709).
@@ -2055,6 +2062,17 @@
                                                 BenillaOptionsRow_OnLoad(this, "rcasSharpness", "FSR Sharpening",
                                                     "BENILLA_TOOLTIP_RCAS_SHARPNESS")
                                                 BenillaOptionsSliderRow_Setup(this, 0, 1.0, 0.025)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowFrameGeneration" inherits="BenillaOptionsCheckboxRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowRcasSharpness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowRcasSharpness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- Our own row. Live: the cadence switches on the next frame.
+                                                BenillaOptionsRow_OnLoad(this, "frameGeneration", "Frame Generation",
+                                                    "BENILLA_TOOLTIP_FRAME_GENERATION")
                                             </OnLoad></Scripts>
                                         </Frame>
                                     </Frames>

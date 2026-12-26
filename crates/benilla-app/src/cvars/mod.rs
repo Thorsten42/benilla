@@ -947,6 +947,10 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<crate::world_backdrop::UpscalerChoice>();
         out.push(("upscaler", v.map(|c| c.cvar().to_string())));
     }
+    if set("WOW_FRAME_GENERATION") {
+        let v = world.get_resource::<benilla_world::fsr::FrameGeneration>();
+        out.push(("frameGeneration", v.map(|f| flag(f.0))));
+    }
     // `$WOW_HOST` is the session's realmlist, which a test run must never write into the file.
     if set("WOW_HOST") {
         let v = world.get_resource::<crate::realmlist::Realmlist>();
@@ -1806,6 +1810,12 @@ mod tests {
         assert_eq!(sharpness(&app), 0.5);
         apply(&mut app, "rcassharpness", "4");
         assert_eq!(sharpness(&app), 1.0);
+        let generated = |app: &App| res::<benilla_world::fsr::FrameGeneration>(app).0;
+        assert!(!generated(&app));
+        apply(&mut app, "framegeneration", "1");
+        assert!(generated(&app));
+        apply(&mut app, "frameGeneration", "0");
+        assert!(!generated(&app));
         assert_eq!(res::<crate::blob_shadow::ShadowSettings>(&app).lod, 1);
         apply(&mut app, "shadowLOD", "0");
         assert_eq!(res::<crate::blob_shadow::ShadowSettings>(&app).lod, 0);
@@ -2785,7 +2795,7 @@ mod tests {
     /// What a CVar host reads from the environment when it is built and when it loads
     /// ([`session_values`], [`crate::video::windowed_env`], [`crate::local_state::home`]); the
     /// persistence variables are `ENV_LOCK`'s own, the window ones are the capture tests'.
-    const HOST_ENV: [&str; 14] = [
+    const HOST_ENV: [&str; 15] = [
         "WOW_WIN",
         "WOW_CAPTURE",
         "WOW_CAPTURE_UI",
@@ -2798,6 +2808,7 @@ mod tests {
         "WOW_MSAA",
         "WOW_RENDER_SCALE",
         "WOW_UPSCALER",
+        "WOW_FRAME_GENERATION",
         "WOW_HOST",
         "BENILLA_HOME",
     ];
@@ -2912,6 +2923,7 @@ mod tests {
             .insert_resource(RenderScale(1.0))
             .insert_resource(crate::world_backdrop::UpscalerChoice(None))
             .init_resource::<benilla_world::fsr::RcasSharpness>()
+            .init_resource::<benilla_world::fsr::FrameGeneration>()
             // Literal: `Realmlist::default()` reads `$WOW_HOST`.
             .insert_resource(crate::realmlist::Realmlist::unpinned(
                 crate::realmlist::DEFAULT_REALMLIST,

@@ -432,6 +432,17 @@ pub(crate) fn on_rcas_sharpness(
     }
 }
 
+/// `frameGeneration`'s change callback: the cadence follows on the next frame, and the world's
+/// scale with it ([`effective_scale`]).
+pub(crate) fn on_frame_generation(
+    ev: &crate::cvars::CvarChanged,
+    mut wanted: bevy::prelude::Mut<'_, FrameGeneration>,
+) {
+    if ev.is("frameGeneration") {
+        wanted.0 = ev.flag();
+    }
+}
+
 impl Plugin for WorldBackdropPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderScale>()
