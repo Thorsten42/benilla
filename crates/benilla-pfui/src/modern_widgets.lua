@@ -861,6 +861,45 @@ function texture:GetTextureSliceMode()
 end
 function texture:ClearTextureSlice() shapeEngine.clearSlice(self) end
 
+-- Radial progress bars (`texture/Radial.cpp`): the texture draws only the wedge of itself that a
+-- sweep about its centre has filled. The percentage fills what the end offset leaves of a turn, from
+-- the start offset (0 the bottom, clockwise), clockwise or reversed; the feather fades the leading
+-- edge over its share of the fill. Each a finite number, clamped to 0..1, that turns the bar on;
+-- the getters read 1, 0, 0, false and 0 before, and `ClearRadialProgressBar` puts those back.
+local FLOAT_MAX = 3.4028234663852886e38
+local function finiteArg(value, slot, method, usage)
+  local n = tonumber(value)
+  if not n then argFail(slot, method, usage) end
+  if n - n ~= 0 then argFail(slot, method, 'must be a finite number - ' .. usage) end
+  if n < -FLOAT_MAX or n > FLOAT_MAX then
+    argFail(slot, method, 'outside of expected range -3.402823e+38 to 3.402823e+38 - ' .. usage)
+  end
+  return n
+end
+for index, bar in ipairs({ { 'Percent', 'percent', 'percent' }, { 'StartOffset', 'start', 'offset' },
+  { 'EndOffset', 'end', 'offset' }, { 'Feather', 'feather', 'feather' } }) do
+  local place, field = index, bar[2]
+  local method = 'SetRadialProgressBar' .. bar[1]
+  local usage = 'Usage: self:' .. method .. '(' .. bar[3] .. ')'
+  texture[method] = function(self, value)
+    shapeEngine.setRadial(self, field, finiteArg(value, 2, method, usage))
+  end
+  texture['GetRadialProgressBar' .. bar[1]] = function(self)
+    return (select(place, shapeEngine.radial(self)))
+  end
+end
+function texture:SetRadialProgressBarReverse(reverse)
+  if reverse == nil then
+    argFail(2, 'SetRadialProgressBarReverse', 'Usage: self:SetRadialProgressBarReverse(reverse)')
+  end
+  shapeEngine.setRadialReverse(self, reverse and true or false)
+end
+function texture:GetRadialProgressBarReverse()
+  local _, _, _, _, reverse = shapeEngine.radial(self)
+  return reverse
+end
+function texture:ClearRadialProgressBar() shapeEngine.clearRadial(self) end
+
 -- `SetSpriteSheetCell(cell, numRows, numColumns [, cellWidth, cellHeight])`
 -- (`texture/SpriteSheet.cpp`): the coordinates of one cell of an even grid, counted from 1 left
 -- to right, then down; a cell outside the grid or an empty grid changes nothing. The cell size

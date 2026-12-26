@@ -75,11 +75,21 @@ pub(super) fn paste(lua: &Lua, text: &str) -> bool {
 }
 
 /// One typed character, `0x77c200`: what [`EditBoxState::typed`] makes of it goes through
-/// `Insert` with its events on (`0x77c274`), so a numeric box refuses each non-digit alone.
+/// `Insert` with its events on (`0x77c274`), so a numeric box refuses each non-digit alone. A
+/// read-only box takes none.
 fn type_char(lua: &Lua, h: FrameHandle, c: char) {
+    if closed(lua, h) {
+        return;
+    }
     if let Some(s) = with_eb(lua, h, |eb| eb.typed(c)).flatten() {
         insert(lua, h, &s, true);
     }
+}
+
+/// Whether the box is read-only: moving, selecting and copying still work, a script still edits it,
+/// and its Enter, Escape and Tab scripts run.
+fn closed(lua: &Lua, h: FrameHandle) -> bool {
+    with_eb(lua, h, |eb| eb.read_only).unwrap_or(false)
 }
 
 /// A named key: only Enter, Escape and Tab act, and a focused box consumes every key.
@@ -95,7 +105,9 @@ pub(super) fn key_input(lua: &Lua, key: &str) -> bool {
         // multiLine: Enter inserts a newline (no OnSpacePressed); else fire OnEnterPressed.
         "ENTER" => {
             if with_eb(lua, h, |eb| eb.multi_line).unwrap_or(false) {
-                insert(lua, h, "\n", false);
+                if !closed(lua, h) {
+                    insert(lua, h, "\n", false);
+                }
             } else {
                 // The enter script runs with the gate's edit-box flag up (`0x77b438`-`0x77b459`).
                 let _enter = super::protected::raise(lua, super::protected::Event::Enter);
@@ -116,7 +128,12 @@ pub(super) fn action(lua: &Lua, a: EditAction) -> bool {
         return false;
     };
     flush::flush(lua, h); // a key-down (`0x77b1e2`)
+    let closed = closed(lua, h);
     match a {
+        EditAction::Delete { .. }
+        | EditAction::DeleteToEdge { .. }
+        | EditAction::History { .. }
+            if closed => {}
         EditAction::Move { unit, back, extend } => match unit {
             // The alt-arrow gate lives in the host (`editbox_alt_arrow_mode`), which declines the
             // arrow codes before a chord is built.
@@ -136,7 +153,7 @@ pub(super) fn action(lua: &Lua, a: EditAction) -> bool {
                     // The rows the move reads, measured now when an engine is installed.
                     seam::advances_current(lua, h);
                     with_eb(lua, h, |eb| eb.move_by_row(!back, extend));
-                } else {
+                } else if !closed {
                     history_step_key(lua, h, back);
                 }
             }

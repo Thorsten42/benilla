@@ -4,8 +4,8 @@
 //! `SetRotation` turns its glyphs about a point of their box, its measure and anchors upright; a
 //! `Line` (`frame:CreateLine`) draws the quad around the segment between its endpoints, its
 //! thickness wide ([`super::line`]); and a texture's nine-slice margins cut it into pieces whose
-//! corners keep their image size while the middle stretches or, tiled, repeats. The state also
-//! holds what cuts a texture ([`super::mask`]).
+//! corners keep their image size while the middle stretches or, tiled, repeats, unless it draws as
+//! a radial bar ([`super::radial`]). The state also holds what cuts a texture ([`super::mask`]).
 //!
 //! The extract reads the state at each pass ([`pieces`], [`text_rotation`]) in the root's units
 //! (script units at scale 1), where a region's local unit is its effective scale; the renderer
@@ -30,6 +30,7 @@ use mlua::{Lua, MultiValue, Table, Value};
 
 use super::line::LineState;
 use super::mask::Masks;
+use super::radial::{self, Radial};
 
 /// Registry key of the table `modern_widgets.lua` takes.
 pub const SHAPE_ENGINE: &str = "benilla.pfui.shape_engine";
@@ -61,6 +62,8 @@ pub(crate) struct RegionShape {
     pub(crate) masks: Masks,
     /// Nine-slice margins and mode, present once either was set.
     pub(crate) slice: Option<SliceState>,
+    /// The wedge a texture draws as.
+    pub(crate) radial: Radial,
 }
 
 impl Default for RegionShape {
@@ -73,6 +76,7 @@ impl Default for RegionShape {
             is_mask: false,
             masks: Masks::default(),
             slice: None,
+            radial: Radial::default(),
         }
     }
 }
@@ -200,6 +204,9 @@ pub(crate) fn pieces(
     let uv = base_uv(data.tex_coords);
     let colors = data.gradient.map(|g| g.vertex_colors());
     let corners = drawn_corners(data, r, scale);
+    if shape.radial.on {
+        return Some(shape.radial.pieces(corners, uv, colors));
+    }
     // A texture repeating its file draws unsliced (`Grid`: `Texture::Wrap::Tiles`).
     if let Some(slice) = shape.slice.filter(|_| !data.tex.wrap()) {
         if let Some(cut) = slice_pieces(model, data, slice, corners, uv, colors, scale) {
@@ -293,7 +300,7 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// The bilinear blend of four values in the DLL's order UL, LL, UR, LR at `u` across and `v`
 /// down (`Blend`).
-fn blend<const N: usize>(c: &[[f32; N]; 4], u: f32, v: f32) -> [f32; N] {
+pub(super) fn blend<const N: usize>(c: &[[f32; N]; 4], u: f32, v: f32) -> [f32; N] {
     let w = [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * (1.0 - v), u * v];
     std::array::from_fn(|i| (0..4).map(|k| w[k] * c[k][i]).sum())
 }
@@ -386,7 +393,11 @@ fn slice_pieces(
 
 /// Edits the region's shape, then drops a transform that moves nothing (pivot included, as the
 /// DLL erases the record) and a shape left empty.
-fn edit(lua: &Lua, region: &Table, f: impl FnOnce(&mut RegionShape)) -> mlua::Result<()> {
+pub(super) fn edit(
+    lua: &Lua,
+    region: &Table,
+    f: impl FnOnce(&mut RegionShape),
+) -> mlua::Result<()> {
     let rh = region_handle_of(lua, region)?;
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     let data = model.region_data.entry(rh).or_default();
@@ -402,7 +413,11 @@ fn edit(lua: &Lua, region: &Table, f: impl FnOnce(&mut RegionShape)) -> mlua::Re
     Ok(())
 }
 
-fn read<T>(lua: &Lua, region: &Table, f: impl FnOnce(&RegionShape) -> T) -> mlua::Result<T> {
+pub(super) fn read<T>(
+    lua: &Lua,
+    region: &Table,
+    f: impl FnOnce(&RegionShape) -> T,
+) -> mlua::Result<T> {
     let rh = region_handle_of(lua, region)?;
     let model = lua.app_data_ref::<Model>().expect("model app_data");
     let default = RegionShape::default();
@@ -572,6 +587,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "clearSlice",
         lua.create_function(|lua, texture: Table| edit(lua, &texture, |s| s.slice = None))?,
     )?;
+    radial::install(lua, &engine)?;
     lua.set_named_registry_value(SHAPE_ENGINE, engine)
 }
 

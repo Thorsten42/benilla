@@ -747,6 +747,13 @@ local function setAnimFlipBookFrame(region, target, a, p)
   if data and data.hasTexCoords then data.texCoords = { texture:GetTexCoord() } end
 end
 
+-- A radial bar's percentage, on a texture that need not be one yet (`SetAnimRadialProgress`).
+local function setAnimRadialProgress(region, target, percent)
+  local texture = target or region
+  if isFrame(texture) or not isTexture(texture) then return end
+  shapeEngine.animateRadial(texture, percent)
+end
+
 -- A region by global name, or by a key path from an animation ("$parent" steps to the group,
 -- then its region, then that region's parent).
 local function findRegionByName(name)
@@ -800,7 +807,7 @@ local AnimClass = class('Animation', Base,
   { 'onload', 'onplay', 'onpause', 'onstop', 'onfinished', 'onupdate' })
 local KINDS = {}
 for _, name in ipairs({ 'Alpha', 'Translation', 'Scale', 'Rotation', 'Path', 'VertexColor',
-  'FlipBook', 'TextureCoordTranslation' }) do
+  'FlipBook', 'TextureCoordTranslation', 'RadialProgress' }) do
   KINDS[name] = class(name, AnimClass)
 end
 KINDS.LineTranslation = class('LineTranslation', KINDS.Translation)
@@ -1118,6 +1125,8 @@ local function apply(anim, p)
     addAnimTexCoord(region, a.target, a.texOffsetU * p, a.texOffsetV * p)
   elseif k == 'FlipBook' then
     if not inStartDelay(a) then setAnimFlipBookFrame(region, a.target, a, p) end
+  elseif k == 'RadialProgress' then
+    setAnimRadialProgress(region, a.target, a.fromPercent + (a.toPercent - a.fromPercent) * p)
   end
 end
 
@@ -1437,6 +1446,7 @@ function tables.animationXml.make(group, c, name)
     startColor = { 255, 255, 255, 255 }, endColor = { 255, 255, 255, 255 },
     texOffsetU = 0, texOffsetV = 0, controlPoints = {}, sortedPoints = {}, curve = false,
     flipRows = 0, flipColumns = 0, flipFrames = 0, flipFrameWidth = 0, flipFrameHeight = 0,
+    fromPercent = 0, toPercent = 0,
   })
   tinsert(S[group].animations, anim)
   return anim
@@ -1769,6 +1779,17 @@ for _, field in ipairs({ { 'Rows', 'flipRows', 'rows' }, { 'Columns', 'flipColum
     S[self][key] = floor(n)
   end
   FlipBook['GetFlipBook' .. suffix] = function(self) return S[self][key] end
+end
+end
+
+-- RadialProgress: the percentage of the texture's radial bar it moves from and to.
+do
+local Radial = KINDS.RadialProgress.own
+for _, field in ipairs({ { 'FromPercent', 'fromPercent' }, { 'ToPercent', 'toPercent' } }) do
+  local method, key = 'Set' .. field[1], field[2]
+  local usage = 'Usage: self:' .. method .. '(percent)'
+  Radial[method] = function(self, percent) S[self][key] = number(percent, 2, method, usage) end
+  Radial['Get' .. field[1]] = function(self) return S[self][key] end
 end
 end
 
@@ -2129,6 +2150,9 @@ function READ.FlipBook(a, n, anim, t)
       a['flip' .. suffix] = value
     end
   end
+end
+function READ.RadialProgress(a, n)
+  a.fromPercent, a.toPercent = n.fromPercent or a.fromPercent, n.toPercent or a.toPercent
 end
 -- scaleX and scaleY, 1 when not given; then any of the from and to scales turns from / to on.
 function READ.Scale(a, n, anim, t)

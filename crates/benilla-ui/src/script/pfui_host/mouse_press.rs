@@ -18,6 +18,10 @@
 //! off, a region hidden or with its clicks turned off. A press while a button is held goes to the
 //! frame already pressed, as the engine routes it, and to the ones its press went on to.
 //!
+//! `GLOBAL_REGION_MOUSE_DOWN(region, button)` and `GLOBAL_REGION_MOUSE_UP` name what a press or a
+//! release goes to first, before its script runs, nil for the world and for nothing; one the engine
+//! takes ahead of its target (a layout or title drag, the cursor's own, freelook) tells nothing.
+//!
 //! Deviation: once the first frame has left the press the further ones still get their release,
 //! because the DLL's goes with the frame, which leaves a Button among them pushed and a drag armed
 //! with no button held.
@@ -29,7 +33,7 @@
 
 use std::cell::Cell;
 
-use mlua::{Lua, Value};
+use mlua::{AppDataRef, AppDataRefMut, Lua, Value};
 
 use super::pointer_order::{takes_point, walk, Target};
 use super::{click_events, input_flags, motion_focus, mouse_input, region_input, slider_pages};
@@ -159,23 +163,224 @@ pub(crate) fn install(lua: &Lua) {
     lua.set_app_data(Press::default());
 }
 
+fn model_ref(lua: &Lua) -> AppDataRef<'_, Model> {
+    lua.app_data_ref::<Model>().expect("model")
+}
+
+fn model_mut(lua: &Lua) -> AppDataRefMut<'_, Model> {
+    lua.app_data_mut::<Model>().expect("model")
+}
+
+fn fire_slot(lua: &Lua, id: u32, script: &str, args: Vec<Value>) {
+    if let Err(e) = event::fire_widget_handler(lua, id, script, args) {
+        model_mut(lua).record_lua_error(&e);
+    }
+}
+
+fn button_name(lua: &Lua, button: &str) -> Value {
+    match lua.create_string(button) {
+        Ok(name) => Value::String(name),
+        Err(e) => {
+            model_mut(lua).record_lua_error(&e);
+            Value::Nil
+        }
+    }
+}
+
+/// `GLOBAL_REGION_MOUSE_DOWN` or `GLOBAL_REGION_MOUSE_UP` for a press or release of `button` that
+/// goes to `object`.
+fn region_mouse(lua: &Lua, object: Option<Target>, button: &str, down: bool) {
+    let event = if down {
+        "GLOBAL_REGION_MOUSE_DOWN"
+    } else {
+        "GLOBAL_REGION_MOUSE_UP"
+    };
+    let object = object.filter(
+        |&object| !matches!(object, Target::Frame(h) if is_world_handle(&model_ref(lua), h)),
+    );
+    let region = match object.map(|object| motion_focus::wrapper(lua, object)) {
+        Some(Ok(Some(region))) => Value::Table(region),
+        Some(Err(e)) => return model_mut(lua).record_lua_error(&e),
+        Some(Ok(None)) | None => Value::Nil,
+    };
+    super::fire_pfui_values(lua, event, vec![region, button_name(lua, button)]);
+}
+
+/// The engine releases `button` on `frame`, or on nothing.
+pub(in crate::script) fn released(lua: &Lua, frame: Option<FrameHandle>, button: &str) {
+    region_mouse(lua, frame.map(Target::Frame), button, false);
+}
+
+/// Run `f` with frame `h`'s own drag in the engine's one place for it.
+fn with_gesture<R>(lua: &Lua, h: FrameHandle, f: impl FnOnce(&mut Model) -> R) -> R {
+    let own = lua.app_data_mut::<Press>().and_then(|mut press| {
+        let at = press.drags.iter().position(|gesture| gesture.source == h)?;
+        Some(press.drags.remove(at))
+    });
+    let (answer, own) = {
+        let mut model = model_mut(lua);
+        let engine = std::mem::replace(&mut model.drag, own);
+        let answer = f(&mut model);
+        (answer, std::mem::replace(&mut model.drag, engine))
+    };
+    if let Some(mut press) = lua.app_data_mut::<Press>() {
+        press.drags.extend(own);
+    }
+    answer
+}
+
+/// A press slot past its drag arm, on frame `h`: what a slider or a colour wheel jumps to, the
+/// `OnMouseDown`, an EditBox's focus, a Button's Down click and its pushed art.
+fn press_parts(lua: &Lua, h: FrameHandle, (x, y): (f32, f32), button: &str) {
+    let left = button == LEFT;
+    let (id, runs, inside, clicks, jump, color) = {
+        let mut model = model_mut(lua);
+        let Some(id) = model.frame_to_id.get(&h).copied() else {
+            return;
+        };
+        let runs = input_flags::slot_takes(&model, h, button, true);
+        let inside = runs
+            && button::is_enabled(&model, h)
+            && button::wants_press_visual(&model, h, button)
+            && frame_contains(&model, h, x, y);
+        let clicks = inside && button::wants_click(&model, h, &format!("{button}Down"));
+        let jump = (left && model.slider_drag.is_none())
+            .then(|| slider::begin_drag(&mut model, Some(h), x, y))
+            .flatten();
+        let color = (left && model.color_drag.is_none())
+            .then(|| colorselect::begin_drag(&mut model, Some(h), x, y))
+            .flatten();
+        (id, runs, inside, clicks, jump, color)
+    };
+    if let Some((id, value)) = jump {
+        let dragged = model_ref(lua).slider_drag.is_some();
+        let _input = slider_pages::changing(lua, id, dragged);
+        fire_slot(
+            lua,
+            id,
+            "OnValueChanged",
+            vec![Value::Number(f64::from(value))],
+        );
+    }
+    if let Some((id, r, g, b)) = color {
+        if let Err(e) = colorselect::fire_by_id(lua, id, r, g, b) {
+            model_mut(lua).record_lua_error(&e);
+        }
+    }
+    if runs {
+        fire_slot(lua, id, "OnMouseDown", vec![button_name(lua, button)]);
+    }
+    if left {
+        editbox::click(lua, id, x, y);
+    }
+    if clicks {
+        let _click = protected::raise(lua, protected::Event::Click);
+        click_events::clicking(lua, id, true);
+        button::click_button(lua, id, button, false);
+    }
+    if inside {
+        button::edge(&mut model_mut(lua), h, ButtonState::on_mouse_down);
+    }
+}
+
+/// Frame `h`'s press slot (`vtbl+0x68`) as [`UiScript::mouse_button_to`] runs it on the frame it
+/// presses, its parts in the same order.
+fn press_slot(lua: &Lua, h: FrameHandle, at: (f32, f32), button: &str) {
+    if input_flags::slot_takes(&model_ref(lua), h, button, true) {
+        with_gesture(lua, h, |model| {
+            cursor::press_drag(model, Some(h), button, at, false)
+        });
+    }
+    press_parts(lua, h, at, button);
+}
+
+/// A release slot past its drag leg, on frame `h`: its `OnMouseUp` and a Button's click.
+fn release_parts(lua: &Lua, h: FrameHandle, at: (f32, f32), button: &str) {
+    let (id, runs, fires, now) = {
+        let model = model_ref(lua);
+        let Some(id) = model.frame_to_id.get(&h).copied() else {
+            return;
+        };
+        (
+            id,
+            input_flags::slot_takes(&model, h, button, false),
+            input_flags::fires_mouse_up(&model, h, button),
+            model.now,
+        )
+    };
+    let name = button_name(lua, button);
+    if fires {
+        fire_slot(lua, id, "OnMouseUp", vec![name.clone()]);
+    }
+    if runs {
+        UiScript::release_slot(lua, h, button, at, now, &name);
+    }
+}
+
+/// A press of `button` on frame `h` that a script makes, at the centre of its mouse rect. It arms
+/// no drag, which only the pressed frame could start.
+pub(super) fn scripted_press(lua: &Lua, h: FrameHandle, button: &str) {
+    let at = centre(&model_ref(lua), h);
+    press_parts(lua, h, at, button);
+}
+
+/// The release of a [`scripted_press`]: a drag of the frame's own that has started stops, as the
+/// slot has it, else the `OnMouseUp` and the click.
+pub(super) fn scripted_release(lua: &Lua, h: FrameHandle, button: &str) {
+    let at = centre(&model_ref(lua), h);
+    let drag = {
+        let mut model = model_mut(lua);
+        if model.slider_drag.as_ref().is_some_and(|d| d.slider == h) {
+            slider::end_drag(&mut model);
+        }
+        if model.color_drag.as_ref().is_some_and(|d| d.frame == h) {
+            colorselect::end_drag(&mut model);
+        }
+        let own = model.drag.as_ref().is_some_and(|d| d.source == h);
+        (own && input_flags::slot_takes(&model, h, button, false))
+            .then(|| cursor::take_drag(&mut model, button))
+            .flatten()
+    };
+    if drag.is_some_and(|drag| drag.started) {
+        return drag_released(lua, h);
+    }
+    let id = model_ref(lua).frame_to_id.get(&h).copied();
+    let _inside = id.map(|id| click_events::release_inside(lua, id));
+    release_parts(lua, h, at, button);
+    if model_ref(lua).focused_editbox == Some(h) {
+        editbox::drag_end(lua);
+    }
+}
+
+/// The centre of frame `h`'s mouse rect.
+fn centre(model: &Model, h: FrameHandle) -> (f32, f32) {
+    model.frame_rect(h).map_or((0.0, 0.0), |r| {
+        let r = crate::script::clip::hit_rect(model, h, r);
+        ((r.left + r.right) * 0.5, (r.bottom + r.top) * 0.5)
+    })
+}
+
+/// Frame `h`'s started drag ends: its `OnDragStop`, then the hovered frame's `OnReceiveDrag`.
+fn drag_released(lua: &Lua, h: FrameHandle) {
+    drag_stop(lua, h);
+    if let Some(hovered) = motion_focus::hovered(lua) {
+        fire_slot(lua, hovered, "OnReceiveDrag", Vec::new());
+    }
+}
+
+/// `OnDragStop` on a drag's frame; one that died since the press runs nothing.
+fn drag_stop(lua: &Lua, h: FrameHandle) {
+    let id = {
+        let model = model_ref(lua);
+        let lives = model.arena.frame(h).is_some();
+        lives.then(|| model.frame_to_id.get(&h).copied()).flatten()
+    };
+    if let Some(id) = id {
+        fire_slot(lua, id, "OnDragStop", Vec::new());
+    }
+}
+
 impl UiScript {
-    fn fire_slot(&mut self, id: u32, script: &str, args: Vec<Value>) {
-        if let Err(e) = event::fire_widget_handler(&self.lua, id, script, args) {
-            self.push_error(e);
-        }
-    }
-
-    fn button_name(&mut self, button: &str) -> Value {
-        match self.lua.create_string(button) {
-            Ok(name) => Value::String(name),
-            Err(e) => {
-                self.push_error(e);
-                Value::Nil
-            }
-        }
-    }
-
     /// Where a press of `button` at `at` goes, `target` the engine's own pick. One that a frame
     /// holds already stays the engine's.
     pub(in crate::script) fn route_press(
@@ -247,17 +452,22 @@ impl UiScript {
 
     /// The first region's `OnMouseDown`, or with a cursor its `OnMouseUp`.
     fn region_slot(&mut self, button: &str, up: Option<(f32, f32)>) {
-        let first = self
-            .lua
-            .app_data_ref::<Press>()
-            .and_then(|press| press.first);
-        if let Some(Target::Region(rh)) = first {
+        let first = |lua: &Lua| lua.app_data_ref::<Press>().and_then(|press| press.first);
+        region_mouse(&self.lua, first(&self.lua), button, up.is_none());
+        // The event's handlers may have hidden it.
+        if let Some(Target::Region(rh)) = first(&self.lua) {
             region_input::click(&self.lua, rh, button, up);
         }
     }
 
-    /// The engine presses `frame`: what the walk went on to from there is the press's.
-    pub(in crate::script) fn dispatch_press(&mut self, frame: Option<FrameHandle>) {
+    /// The engine presses `button` on `frame`, or on nothing: what the walk went on to from there
+    /// is the press's.
+    pub(in crate::script) fn dispatch_press(&mut self, frame: Option<FrameHandle>, button: &str) {
+        self.note_press(frame);
+        region_mouse(&self.lua, frame.map(Target::Frame), button, true);
+    }
+
+    fn note_press(&mut self, frame: Option<FrameHandle>) {
         let Some(pending) = self
             .lua
             .app_data_mut::<Press>()
@@ -300,7 +510,7 @@ impl UiScript {
                 Target::Region(rh) => region_input::click(&self.lua, rh, button, None),
                 Target::Frame(h) => {
                     world |= is_world_handle(&self.model_ref(), h);
-                    self.press_slot(h, at, button);
+                    press_slot(&self.lua, h, at, button);
                 }
             }
         }
@@ -369,7 +579,7 @@ impl UiScript {
                 Target::Region(rh) => region_input::click(&self.lua, rh, button, Some(at)),
                 Target::Frame(h) => {
                     world |= is_world_handle(&self.model_ref(), h);
-                    self.further_release_slot(h, at, button);
+                    further_release_slot(&self.lua, h, at, button);
                 }
             }
         }
@@ -416,126 +626,29 @@ impl UiScript {
             .unwrap_or_default();
         let mut ran = false;
         for h in armed {
-            let start = self.with_gesture(h, |model| cursor::maybe_start_drag(model, at));
+            let start = with_gesture(&self.lua, h, |model| cursor::maybe_start_drag(model, at));
             if let Some((id, button)) = start {
                 ran = true;
-                let name = self.button_name(&button);
-                self.fire_slot(id, "OnDragStart", vec![name]);
+                let name = button_name(&self.lua, &button);
+                fire_slot(&self.lua, id, "OnDragStart", vec![name]);
             }
         }
         ran
     }
+}
 
-    /// Run `f` with frame `h`'s own drag in the engine's one place for it.
-    fn with_gesture<R>(&mut self, h: FrameHandle, f: impl FnOnce(&mut Model) -> R) -> R {
-        let own = self.lua.app_data_mut::<Press>().and_then(|mut press| {
-            let at = press.drags.iter().position(|gesture| gesture.source == h)?;
-            Some(press.drags.remove(at))
-        });
-        let (answer, own) = {
-            let mut model = self.model_mut();
-            let engine = std::mem::replace(&mut model.drag, own);
-            let answer = f(&mut model);
-            (answer, std::mem::replace(&mut model.drag, engine))
-        };
-        if let Some(mut press) = self.lua.app_data_mut::<Press>() {
-            press.drags.extend(own);
-        }
-        answer
+/// Frame `h`'s release slot (`vtbl+0x6c`): a started drag stops on it and drops on the hovered
+/// frame, else its `OnMouseUp` and a Button's click.
+fn further_release_slot(lua: &Lua, h: FrameHandle, at: (f32, f32), button: &str) {
+    let drag = input_flags::slot_takes(&model_ref(lua), h, button, false)
+        .then(|| with_gesture(lua, h, |model| cursor::take_drag(model, button)))
+        .flatten();
+    if drag.is_some_and(|drag| drag.started) {
+        return drag_released(lua, h);
     }
-
-    /// Frame `h`'s press slot (`vtbl+0x68`) as [`Self::mouse_button_to`] runs it on the frame it
-    /// presses, its parts in the same order.
-    fn press_slot(&mut self, h: FrameHandle, (x, y): (f32, f32), button: &str) {
-        let left = button == LEFT;
-        let (id, runs, inside, clicks, jump, color) = {
-            let mut model = self.model_mut();
-            let Some(id) = model.frame_to_id.get(&h).copied() else {
-                return;
-            };
-            let runs = input_flags::slot_takes(&model, h, button, true);
-            let inside = runs
-                && button::is_enabled(&model, h)
-                && button::wants_press_visual(&model, h, button)
-                && frame_contains(&model, h, x, y);
-            let clicks = inside && button::wants_click(&model, h, &format!("{button}Down"));
-            let jump = (left && model.slider_drag.is_none())
-                .then(|| slider::begin_drag(&mut model, Some(h), x, y))
-                .flatten();
-            let color = (left && model.color_drag.is_none())
-                .then(|| colorselect::begin_drag(&mut model, Some(h), x, y))
-                .flatten();
-            (id, runs, inside, clicks, jump, color)
-        };
-        if runs {
-            self.with_gesture(h, |model| {
-                cursor::press_drag(model, Some(h), button, (x, y), false)
-            });
-        }
-        if let Some((id, value)) = jump {
-            let dragged = self.model_ref().slider_drag.is_some();
-            let lua = self.lua.clone();
-            let _input = slider_pages::changing(&lua, id, dragged);
-            self.fire_slot(id, "OnValueChanged", vec![Value::Number(f64::from(value))]);
-        }
-        if let Some((id, r, g, b)) = color {
-            if let Err(e) = colorselect::fire_by_id(&self.lua, id, r, g, b) {
-                self.push_error(e);
-            }
-        }
-        if runs {
-            let name = self.button_name(button);
-            self.fire_slot(id, "OnMouseDown", vec![name]);
-        }
-        if left {
-            editbox::click(&self.lua, id, x, y);
-        }
-        if clicks {
-            let _click = protected::raise(&self.lua, protected::Event::Click);
-            click_events::clicking(&self.lua, id, true);
-            button::click_button(&self.lua, id, button, false);
-        }
-        if inside {
-            button::edge(&mut self.model_mut(), h, ButtonState::on_mouse_down);
-        }
+    if button == LEFT && is_world_handle(&model_ref(lua), h) {
+        // The world's click drops what the cursor carries, as a release on the world alone.
+        cursor::world_drop_click(lua, &mut model_mut(lua));
     }
-
-    /// Frame `h`'s release slot (`vtbl+0x6c`): a started drag stops on it and drops on the hovered
-    /// frame, else its `OnMouseUp` and a Button's click.
-    fn further_release_slot(&mut self, h: FrameHandle, (x, y): (f32, f32), button: &str) {
-        let now = self.now();
-        let (id, runs, fires) = {
-            let model = self.model_ref();
-            let Some(id) = model.frame_to_id.get(&h).copied() else {
-                return;
-            };
-            (
-                id,
-                input_flags::slot_takes(&model, h, button, false),
-                input_flags::fires_mouse_up(&model, h, button),
-            )
-        };
-        let drag = runs
-            .then(|| self.with_gesture(h, |model| cursor::take_drag(model, button)))
-            .flatten();
-        if drag.is_some_and(|drag| drag.started) {
-            self.fire_drag_stop(h);
-            if let Some(hovered) = motion_focus::hovered(&self.lua) {
-                self.fire_slot(hovered, "OnReceiveDrag", Vec::new());
-            }
-            return;
-        }
-        if button == LEFT && is_world_handle(&self.model_ref(), h) {
-            // The world's click drops what the cursor carries, as a release on the world alone.
-            let lua = self.lua.clone();
-            cursor::world_drop_click(&lua, &mut self.model_mut());
-        }
-        let name = self.button_name(button);
-        if fires {
-            self.fire_slot(id, "OnMouseUp", vec![name.clone()]);
-        }
-        if runs {
-            self.release_slot(h, button, (x, y), now, &name);
-        }
-    }
+    release_parts(lua, h, at, button);
 }

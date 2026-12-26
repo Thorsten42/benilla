@@ -104,7 +104,7 @@ add(try(function() return f:CreateLine() end))
 add(try(function() return f:CreateMaskTexture() end))
 local group = try(function() return f:CreateAnimationGroup() end); add(group)
 if group then
-  for _, a in ipairs({"Animation","Alpha","Translation","Scale","Rotation","Path","LineTranslation","LineScale","TextureCoordTranslation","FlipBook","VertexColor"}) do
+  for _, a in ipairs({"Animation","Alpha","Translation","Scale","Rotation","Path","LineTranslation","LineScale","TextureCoordTranslation","FlipBook","VertexColor","RadialProgress"}) do
     local an = try(function() return group:CreateAnimation(a) end); add(an)
     if an and an.CreateControlPoint then add(try(function() return an:CreateControlPoint() end)) end
   end

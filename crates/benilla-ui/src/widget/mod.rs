@@ -303,6 +303,14 @@ pub struct Frame {
     /// (`frame/Alpha.cpp`); `None` until one did, which reads as 255.
     #[cfg(feature = "pfui")]
     pub own_alpha: Option<u8>,
+    /// A ClassicAPI client's `SetIgnoreParentAlpha` (`frame/Alpha.cpp`): the frame draws at its own
+    /// alpha alone.
+    #[cfg(feature = "pfui")]
+    pub ignores_parent_alpha: bool,
+    /// A ClassicAPI client's highlight lock on a frame that is no Button, whose own lock is
+    /// [`ButtonState::locked_highlight`]: the hover leaves the HIGHLIGHT layer alone.
+    #[cfg(feature = "pfui")]
+    pub locked_highlight: bool,
     /// A default nameplate, under which a ClassicAPI client keeps 1.12's alpha rule.
     #[cfg(feature = "pfui")]
     pub nameplate: bool,
@@ -749,6 +757,10 @@ impl WidgetArena {
             alpha_fade: None,
             #[cfg(feature = "pfui")]
             own_alpha: None,
+            #[cfg(feature = "pfui")]
+            ignores_parent_alpha: false,
+            #[cfg(feature = "pfui")]
+            locked_highlight: false,
             #[cfg(feature = "pfui")]
             nameplate: false,
             kind_state: match kind {

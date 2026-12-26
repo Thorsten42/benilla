@@ -444,7 +444,7 @@ impl UiScript {
             // Button's runs its release at the zeroed point (`0x7792e6`): no click unless its
             // rect holds the origin, and the button back to normal.
             editbox::drag_end(&self.lua);
-            self.release_slot(c, &name, (0.0, 0.0), now, &btn);
+            Self::release_slot(&self.lua, c, &name, (0.0, 0.0), now, &btn);
         }
         let mut model = self.model_mut();
         model.mouse_capture = None;
@@ -668,7 +668,7 @@ impl UiScript {
         // A press a region took: its release, and the engine's press past the raise and the title.
         #[cfg(feature = "pfui")]
         if down {
-            self.dispatch_press(press_target);
+            self.dispatch_press(press_target, button);
         } else if let Some(target) = self.release_region((x, y), button) {
             return target;
         }
@@ -681,6 +681,11 @@ impl UiScript {
             self.model_mut().cursor_pos = (x, y);
             self.world_frame_slot(button, false);
             return PointerTarget::World;
+        }
+        #[cfg(feature = "pfui")]
+        if !down {
+            let released = release_target(&self.model_ref(), button);
+            super::pfui_host::mouse_press::released(&self.lua, released, button);
         }
         // A ClassicAPI client's `RegisterForMouse`: a Button that has not registered this press or
         // release skips its press or release slot, and `OnMouseUp` also needs the press registered
@@ -917,7 +922,7 @@ impl UiScript {
             button::edge(&mut self.model_mut(), h, ButtonState::on_mouse_down);
         }
         if let Some(h) = released {
-            self.release_slot(h, button, (x, y), now, &btn);
+            Self::release_slot(&self.lua, h, button, (x, y), now, &btn);
         }
         // What the press went on to past its frame takes it, or its release, now.
         #[cfg(feature = "pfui")]
@@ -984,7 +989,7 @@ impl UiScript {
     /// decides the tail. The state is read here, after `OnMouseUp`, so a script that un-pushes the
     /// button there cancels the click.
     pub(super) fn release_slot(
-        &mut self,
+        lua: &Lua,
         h: crate::widget::FrameHandle,
         button: &str,
         (x, y): (f32, f32),
@@ -992,7 +997,7 @@ impl UiScript {
         btn: &Value,
     ) {
         let (click, double) = {
-            let model = self.model_ref();
+            let model = lua.app_data_ref::<Model>().expect("model");
             if model.arena.frame(h).is_none() {
                 return;
             }
@@ -1014,25 +1019,30 @@ impl UiScript {
                     .is_some_and(|&t| now - t <= DOUBLE_CLICK_SECS);
             (clicks, double)
         };
-        let id = self.model_ref().frame_to_id.get(&h).copied();
+        let id = {
+            let model = lua.app_data_ref::<Model>().expect("model");
+            model.frame_to_id.get(&h).copied()
+        };
         if let (true, Some(id)) = (click, id) {
             // The release raises the click flag around slot `+0x98` or `+0x94` (`0x779352`-`0x7793b8`).
-            let _click = protected::raise(&self.lua, protected::Event::Click);
+            let _click = protected::raise(lua, protected::Event::Click);
             if double {
                 if let Err(e) =
-                    event::fire_widget_handler(&self.lua, id, "OnDoubleClick", vec![btn.clone()])
+                    event::fire_widget_handler(lua, id, "OnDoubleClick", vec![btn.clone()])
                 {
-                    self.push_error(e);
+                    lua.app_data_mut::<Model>()
+                        .expect("model")
+                        .record_lua_error(&e);
                 }
             } else {
                 #[cfg(feature = "pfui")]
-                super::pfui_host::click_events::clicking(&self.lua, id, false);
-                button::click_button(&self.lua, id, button, false);
+                super::pfui_host::click_events::clicking(lua, id, false);
+                button::click_button(lua, id, button, false);
             }
             // A double clears the stamp (`0x779393`), so clicks pair: four fast clicks are click,
             // double, click, double. A single stamps the detector (`0x7793af`) whether or not an
             // `OnClick` script is bound.
-            let mut model = self.model_mut();
+            let mut model = lua.app_data_mut::<Model>().expect("model");
             if model.arena.frame(h).is_some() {
                 if double {
                     model.last_click.remove(&h);
@@ -1042,7 +1052,11 @@ impl UiScript {
             }
         }
         // The release edge, `SetButtonState(NORMAL)` (`0x7793de`).
-        button::edge(&mut self.model_mut(), h, ButtonState::on_mouse_up);
+        button::edge(
+            &mut lua.app_data_mut::<Model>().expect("model"),
+            h,
+            ButtonState::on_mouse_up,
+        );
     }
 
     /// Fire `OnDragStop` on a gesture's source, the one place a started drag ends; a source that

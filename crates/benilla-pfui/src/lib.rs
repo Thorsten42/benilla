@@ -1668,6 +1668,8 @@ mod runner_tests;
 #[cfg(test)]
 mod script_argument_tests;
 #[cfg(test)]
+mod scripted_input_tests;
+#[cfg(test)]
 mod skill_and_talent_tests;
 #[cfg(test)]
 mod small_getters_tests;

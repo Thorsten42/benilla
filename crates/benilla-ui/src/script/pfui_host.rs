@@ -69,6 +69,9 @@ mod group_verbs;
 pub(crate) mod guid_events;
 pub(crate) mod handler_names;
 pub mod held_mouse;
+mod highlight_lock;
+mod ignore_parent_alpha;
+pub(crate) mod import;
 pub mod inline_texture;
 pub mod input_events;
 pub mod input_flags;
@@ -91,6 +94,7 @@ pub(crate) mod min_max;
 pub mod mirror_timers;
 mod model_animation;
 mod model_camera;
+mod model_clip;
 mod model_display;
 mod model_keep;
 mod model_kits;
@@ -117,6 +121,7 @@ pub mod professions;
 pub mod profile;
 mod pvp_flag;
 pub mod quests;
+mod radial;
 mod recipes;
 pub(crate) mod region_attributes;
 pub mod region_input;
@@ -126,6 +131,7 @@ pub mod runner;
 pub mod scene_mover;
 pub mod script_args;
 pub mod script_bindings;
+mod scripted_input;
 pub mod self_resurrect;
 pub mod session;
 pub mod shape;
@@ -235,11 +241,13 @@ pub fn tracking(lua: &Lua) -> Option<(u32, Option<String>)> {
 }
 
 /// The engine's own functions ClassicAPI registers in the glue state too: `RegisterCVar`,
-/// `GetCVar`, `GetCVarDefault` and `SetCVar` (`cvar/Glue.cpp`), and `RunScript` (`script/Run.cpp`).
+/// `GetCVar`, `GetCVarDefault` and `SetCVar` (`cvar/Glue.cpp`), `RunScript` (`script/Run.cpp`) and
+/// `import` (`script/Import.cpp`).
 pub fn install_glue(lua: &Lua) -> mlua::Result<()> {
     super::cvars::install_globals(lua)?;
     super::client::install_run_script(lua)?;
     event_dispatch::install(lua);
+    import::install(lua)?;
     character_order::install(lua)?;
     player_status::install_glue(lua)?;
     install_temp_cvars(lua)
@@ -1044,6 +1052,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     }
     script_bindings::install(lua)?;
     xml::install(lua)?;
+    import::install(lua)?;
     message_history::install(lua)?;
     editbox_caret::install(lua)?;
     click_events::install(lua)?;
@@ -1064,6 +1073,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     model_animation::install(lua)?;
     portrait_subjects::install(lua)?;
     model_camera::install(lua)?;
+    model_clip::install(lua)?;
     talent_preview::install(lua)?;
     unit_position::install(lua)?;
     chat_event::install(lua)?;
@@ -1088,6 +1098,9 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     motion_focus::install(lua)?;
     mouse_press::install(lua);
     frame_extras::install(lua)?;
+    ignore_parent_alpha::install(lua)?;
+    highlight_lock::install(lua)?;
+    scripted_input::install(lua)?;
     editbox_extras::install(lua)?;
     slider_pages::install(lua)?;
     tooltip_layout::install(lua)?;
