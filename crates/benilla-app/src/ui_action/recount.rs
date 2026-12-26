@@ -42,7 +42,13 @@ pub(crate) fn recount<P: bevy::ecs::system::SystemParam + 'static>(
     entry: u32,
 ) {
     let count = vm.engine_item_count(entry);
-    for action in ACTION_SLOTS {
+    #[cfg(feature = "pfui")]
+    let extra = vm.run(|script| {
+        script.map_or_else(Vec::new, |s| crate::pfui::action_slots::holding(s, entry))
+    });
+    #[cfg(not(feature = "pfui"))]
+    let extra = std::iter::empty();
+    for action in ACTION_SLOTS.chain(extra) {
         let held = match count {
             Some(count) => vm.engine_recounted(action, entry, count),
             None => vm.run(|script| {

@@ -62,6 +62,8 @@ pub(crate) struct PaneRequest {
     pub(crate) alpha: f32,
     /// The enclosing ScrollFrame's clip.
     pub(crate) clip: Option<Rect>,
+    /// Drawn inside the ellipse inscribed in the rect alone ([`crate::ui_pass::round`]).
+    pub(crate) round: bool,
     /// The rect in whole device pixels: the target's size.
     pub(crate) size_px: UVec2,
     /// The model-unit ladder the live and orthographic legs place the root by.
@@ -1567,7 +1569,7 @@ fn pane_quads(state: &PaneBooths, requests: &PaneRequests, booths: &Booths) -> V
         .filter_map(|h| {
             let req = requests.get(state.session, *h)?;
             let booth = booths.0.get(&state.panes.get(h)?.key)?;
-            Some(UiQuad {
+            let quad = UiQuad {
                 rect: req.rect,
                 z_key: req.z_key,
                 texture: Some(booth.target.clone()),
@@ -1576,8 +1578,10 @@ fn pane_quads(state: &PaneBooths, requests: &PaneRequests, booths: &Booths) -> V
                 premultiplied: true,
                 clip: req.clip,
                 ..default()
-            })
+            };
+            Some(crate::ui_pass::round::pane_quads(quad, req.round))
         })
+        .flatten()
         .collect()
 }
 

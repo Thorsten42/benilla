@@ -2,8 +2,9 @@
 //! passes it: true when a real mouse move changed the focus and the handler belongs to the frame
 //! the hover walk is notifying; false for the walk's re-run at the saved cursor (something moved
 //! under a still cursor) and for every other enter or leave: a frame hidden or disabled under the
-//! cursor, `SetMouseFocus`, a handler's own nested change. 1.12 runs both scripts bare, so a stock
-//! VM keeps that.
+//! cursor, `SetMouseFocus`, a handler's own nested change. A scripted enter or leave
+//! ([`super::scripted_input`]) offers its own to the frame it runs for. 1.12 runs both scripts
+//! bare, so a stock VM keeps that.
 //!
 //! Follows ClassicAPI's `frame/EnterLeaveMotion.cpp`.
 
@@ -18,6 +19,8 @@ struct Pass {
     repick: bool,
     /// The frame the walk is notifying now.
     notifying: Option<FrameHandle>,
+    /// The frame a script enters or leaves now, and the `motion` it gave.
+    offered: Option<(FrameHandle, bool)>,
 }
 
 fn pass(lua: &Lua) -> Pass {
@@ -61,13 +64,40 @@ impl Drop for Notifying<'_> {
     }
 }
 
+/// Puts an outer offer back when the scripted enter or leave ends.
+pub(super) struct Offer<'lua> {
+    lua: &'lua Lua,
+    saved: Option<(FrameHandle, bool)>,
+}
+
+/// A script enters or leaves `h` with `motion` until the guard drops.
+pub(super) fn offer(lua: &Lua, h: FrameHandle, motion: bool) -> Offer<'_> {
+    let mut now = pass(lua);
+    let saved = now.offered.replace((h, motion));
+    lua.set_app_data(now);
+    Offer { lua, saved }
+}
+
+impl Drop for Offer<'_> {
+    fn drop(&mut self) {
+        let mut now = pass(self.lua);
+        now.offered = self.saved;
+        self.lua.set_app_data(now);
+    }
+}
+
 /// `motion`, for the `OnEnter` or `OnLeave` of frame `id` that starts now
 /// ([`super::script_args`]).
 pub(super) fn motion(lua: &Lua, id: u32) -> bool {
     let now = pass(lua);
-    !now.repick
-        && now.notifying.is_some()
-        && lua
-            .app_data_ref::<Model>()
-            .is_some_and(|model| model.id_to_frame.get(&id).copied() == now.notifying)
+    if now.offered.is_none() && now.notifying.is_none() {
+        return false;
+    }
+    let h = lua
+        .app_data_ref::<Model>()
+        .and_then(|model| model.id_to_frame.get(&id).copied());
+    match now.offered {
+        Some((offered, motion)) if Some(offered) == h => motion,
+        _ => !now.repick && h.is_some() && now.notifying == h,
+    }
 }

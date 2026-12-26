@@ -7,7 +7,8 @@
 //! and `GetInstanceInfo`'s map, its `Map.dbc` name and type;
 //! and the map readers' halves (`benilla_ui::script::pfui_host::maps`): `C_Map.GetBestMapForUnit`'s
 //! zone, the player's the last commit stored (`0xb4e314`) and a member's off its party-stats record,
-//! and `C_Map.GetPlayerMapPosition`'s position of a unit in view with its map.
+//! and `C_Map.GetPlayerMapPosition`'s position of a unit in view with its map; and a held unit's
+//! movement flags, for `IsFalling` and `IsSwimming`.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -19,6 +20,7 @@ use benilla_ui::script::pfui_host::unit_position::{
     OnPvpMapQuery, PlayerFacingQuery, PlayerIndoorsQuery, UnitCombatReachQuery, UnitFacingQuery,
     UnitPositionQuery,
 };
+use benilla_ui::script::pfui_host::units::{MoveFlagsQuery, MOVEFLAG_SWIMMING};
 
 #[derive(SystemParam)]
 pub(crate) struct UnitPositionLive<'w, 's> {
@@ -26,13 +28,15 @@ pub(crate) struct UnitPositionLive<'w, 's> {
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     /// Every held object with its guid, for `ClosestUnitPosition`'s walk.
     objects: Query<'w, 's, (&'static crate::net::Guid, &'static crate::net::ObjectStore)>,
-    /// A unit's relayed motion, whose orientation `UnitFacing` reads.
+    /// A unit's relayed motion, whose orientation `UnitFacing` reads and whose flags `IsFalling`
+    /// does, with the mark of a creature that swims.
     motions: Query<
         'w,
         's,
         (
             Option<&'static crate::net::RemoteMotion>,
             Option<&'static Transform>,
+            Has<crate::net::CreatureSwimming>,
         ),
     >,
     me: Query<'w, 's, Entity, With<crate::net::SelfPlayer>>,
@@ -105,13 +109,28 @@ impl UnitPositionLive<'_, '_> {
         let yaw = if self.me.single().ok() == Some(entity) {
             self.player.as_deref()?.facing()
         } else {
-            let (motion, transform) = self.motions.get(entity).ok()?;
+            let (motion, transform, _) = self.motions.get(entity).ok()?;
             match motion {
                 Some(motion) => motion.orientation,
                 None => transform.map_or(0.0, |t| t.rotation.to_euler(EulerRot::YXZ).0),
             }
         };
         Some(yaw.rem_euclid(std::f32::consts::TAU))
+    }
+
+    /// A held unit's `MOVEMENTFLAGS`: ours while we move it, the ones last relayed, and for a
+    /// creature, whose flags no packet repeats, the swim flag its water gives it.
+    fn move_flags(&self, guid: u64) -> Option<u32> {
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        if !self.stores.get(entity).is_ok_and(|s| s.is_unit()) {
+            return None;
+        }
+        if self.me.single().ok() == Some(entity) {
+            return Some(self.player.as_deref()?.move_flags());
+        }
+        let (motion, _, swims) = self.motions.get(entity).ok()?;
+        let relayed = motion.map_or(0, |motion| motion.flags);
+        Some(relayed | if swims { MOVEFLAG_SWIMMING } else { 0 })
     }
 
     /// The visible creature of template `entry` (its GUID's entry bits) nearest the player.
@@ -213,6 +232,7 @@ impl crate::script_calls::live::LiveFamily for UnitPositionLive<'_, '_> {
         ask.answer(|q: &UnitPositionQuery| Some(self.position(q.0)))
             || ask.answer(|q: &UnitCombatReachQuery| Some(self.combat_reach(q.0)))
             || ask.answer(|q: &UnitFacingQuery| Some(self.facing(q.0)))
+            || ask.answer(|q: &MoveFlagsQuery| Some(self.move_flags(q.0)))
             || ask.answer(|_: &InArenaQuery| Some(self.in_arena()))
             || ask.answer(|_: &OnPvpMapQuery| Some(self.on_pvp_map()))
             || ask.answer(|q: &ClosestCreatureQuery| Some(self.closest_creature(q.0)))
@@ -343,6 +363,79 @@ mod tests {
                 None,
             ],
             "whole yards and z 0; an unknown area has no map; no record, no position"
+        );
+    }
+
+    /// The player's flags come from the controller, another player's from its last relayed move, and
+    /// a creature's swim flag from the mark its water gives it; an object that is no unit and a guid
+    /// that is not held have none.
+    #[test]
+    fn a_units_move_flags_are_its_movers() {
+        use crate::creature_anim::move_flags;
+        use benilla_protocol::messages::ObjectType;
+        const OTHER: u64 = 0x11;
+        const MURLOC: u64 = 0xF130_0000_0044_0001;
+        const CHEST: u64 = 0xF110_0000_0055_0001;
+        let mut app = App::new();
+        let unit = |object| {
+            // `OBJECT_FIELD_TYPE`'s mask.
+            let mask = match object {
+                ObjectType::Player => 0x19,
+                ObjectType::Unit => 0x9,
+                _ => 0x21,
+            };
+            crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(2, mask)]).into_created(object),
+            )
+        };
+        let relayed = crate::net::RemoteMotion {
+            wow_pos: [0.0; 3],
+            pending: std::collections::VecDeque::new(),
+            orientation: 0.0,
+            flags: move_flags::FALLING,
+            pitch: 0.0,
+            speed: 7.0,
+            vertical_velocity: 0.0,
+            jump_xy_vel: [0.0; 2],
+            fall_start: None,
+            relay: Default::default(),
+            arc: Default::default(),
+            last_apply_ms: 0.0,
+            last_apply_pos: [0.0; 3],
+            fired_at_ms: None,
+            body: None,
+        };
+        let world = app.world_mut();
+        let me = (crate::net::SelfPlayer, unit(ObjectType::Player));
+        let held = [
+            (ME, world.spawn(me).id()),
+            (OTHER, world.spawn((unit(ObjectType::Player), relayed)).id()),
+            (
+                MURLOC,
+                world
+                    .spawn((unit(ObjectType::Unit), crate::net::CreatureSwimming))
+                    .id(),
+            ),
+            (CHEST, world.spawn(unit(ObjectType::GameObject)).id()),
+        ];
+        let mut index = crate::net::GuidIndex::default();
+        index.0.extend(held);
+        world.insert_resource(index);
+        world.insert_resource(crate::player::Player::with_move_flags(move_flags::FORWARD));
+        let read = world
+            .run_system_once(|live: UnitPositionLive| {
+                [ME, OTHER, MURLOC, CHEST, 0x2000].map(|guid| live.move_flags(guid))
+            })
+            .unwrap();
+        assert_eq!(
+            read,
+            [
+                Some(move_flags::FORWARD),
+                Some(move_flags::FALLING),
+                Some(MOVEFLAG_SWIMMING),
+                None,
+                None,
+            ]
         );
     }
 }

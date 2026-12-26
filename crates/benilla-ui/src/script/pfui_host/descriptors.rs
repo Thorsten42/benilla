@@ -16,7 +16,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua.app_data_ref::<Model>().expect("model");
             let action = u32::try_from(slot)
                 .ok()
-                .filter(|slot| (1..=120).contains(slot))
+                .filter(|slot| (1..=super::action_find::LAST_SLOT).contains(slot))
                 .and_then(|slot| model.actions.get(&slot));
             let Some(action) = action.filter(|action| action.action != 0) else {
                 return Ok(MultiValue::new());
@@ -24,10 +24,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let (kind, id, subtype) = match action.kind & 0xf0 {
                 action::ACTION_KIND_SPELL => ("spell", Some(action.action), Some("spell")),
                 action::ACTION_KIND_ITEM => ("item", Some(action.action), None),
-                // The host stores macro payloads as 1-based slots, not client hash IDs; a button
+                // `MacroSlotForID`: the macro's 1-based index, not the id its word holds; a button
                 // whose macro is gone answers nothing.
-                action::ACTION_KIND_MACRO if model.macros.get(action.action as usize).is_some() => {
-                    ("macro", Some(action.action), None)
+                action::ACTION_KIND_MACRO => {
+                    let index = action::macro_slot_id(action.kind, action.action)
+                        .filter(|&id| model.macros.by_id(id).is_some())
+                        .and_then(|id| model.macros.index_of_id(id));
+                    let Some(index) = index else {
+                        return Ok(MultiValue::new());
+                    };
+                    ("macro", Some(index as u32), None)
                 }
                 _ => return Ok(MultiValue::new()),
             };
@@ -156,32 +162,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .filter(|id| *id != 0))
         })?,
     )?;
-    // The attached item is still the carried instance, so its own link is returned; nothing for
-    // no item or an attachment other than 1.
-    globals.set(
-        "GetSendMailItemLink",
-        lua.create_function(|lua, attachment: Value| {
-            if !attachment_is_first(lua, attachment)? {
-                return Ok(MultiValue::new());
-            }
-            let model = lua.app_data_ref::<Model>().expect("model");
-            let Some((link, id)) = model
-                .mail_send_item
-                .as_ref()
-                .and_then(|item| Some((item.link.clone()?, item.item_id)))
-            else {
-                return Ok(MultiValue::new());
-            };
-            Ok(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(link)?),
-                Value::Integer(i64::from(id)),
-            ]))
-        })?,
-    )?;
     Ok(())
 }
 
-/// The mail calls' optional attachment index: read only when it is a number (a numeric string
+/// The inbox calls' optional attachment index: read only when it is a number (a numeric string
 /// too), and then only 1 names the one attachment 1.12 has.
 fn attachment_is_first(lua: &Lua, attachment: Value) -> mlua::Result<bool> {
     let number = match &attachment {

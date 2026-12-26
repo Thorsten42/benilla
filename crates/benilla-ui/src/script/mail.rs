@@ -293,7 +293,7 @@ pub enum MailLookup {
 }
 
 /// The mailbox cell and the count now: the host's answer, else the VM's copy.
-fn mailbox_now(lua: &Lua, model: &Model) -> MailBox {
+pub(super) fn mailbox_now(lua: &Lua, model: &Model) -> MailBox {
     ask(lua, &MailBoxQuery).unwrap_or_else(|| MailBox {
         open: model.mail.as_ref().is_some_and(|m| m.open),
         count: model.mail.as_ref().map_or(0, |m| m.inbox.len()),
@@ -338,10 +338,13 @@ fn look_up(lua: &Lua, mail_id: u32, lookup: MailLookup) -> mlua::Result<()> {
 /// `0x4acdc0`'s clears: the attachment, whose lock it lifts (`0x495420`, firing an argless
 /// `ITEM_LOCK_CHANGED` at `0x495455`), then money, COD, stationery and package. Returns the
 /// lifted attachment's guid, so the caller unlocks it.
-fn clear_compose(model: &mut Model) -> Option<u64> {
+fn clear_compose(model: &mut Model) -> Vec<u64> {
     // The reset lifts the send-pending flag too (`0x4ace02`).
     model.mail_send_pending = false;
     let lock = model.mail_send_item.take().map(|it| it.guid);
+    let lock = lock.into_iter().collect::<Vec<_>>();
+    #[cfg(feature = "pfui")]
+    let lock = [lock, super::pfui_host::mail::reset(model)].concat();
     model.mail_send_money = 0;
     model.mail_send_cod = 0;
     model.mail_stationery = 0;
@@ -425,7 +428,7 @@ impl super::UiScript {
     pub fn reset_compose_tab(&mut self) {
         let lock = clear_compose(&mut self.model_mut());
         // Fired now, not queued: the order against the caller's `MAIL_SHOW`/`MAIL_FAILED` matters.
-        if let Some(guid) = lock {
+        for guid in lock {
             self.unlock_item(guid);
         }
         // One literal call each, as the event census (`ui_script::reference_ui`) reads them.
@@ -438,7 +441,14 @@ impl super::UiScript {
     /// the attachment's `ITEM_LOCK_CHANGED`, which `0x495420` fires on either leg.
     pub fn reset_compose_tab_silently(&mut self) {
         let lock = clear_compose(&mut self.model_mut());
-        if let Some(guid) = lock {
+        // A ClassicAPI client's close lifts the request lock: a request the server dropped would
+        // hold every mail function until the next world entry.
+        #[cfg(feature = "pfui")]
+        {
+            let mut model = self.model_mut();
+            model.mail_busy &= !model.classicapi;
+        }
+        for guid in lock {
             self.unlock_item(guid);
         }
     }
@@ -1308,14 +1318,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ClearSendMail",
         lua.create_function(|lua, ()| {
-            super::tick::verb(lua, |model| {
-                if let Some(guid) = clear_compose(model) {
-                    cursor::unlock_item(model, guid);
-                }
-                model.raise("SEND_MAIL_MONEY_CHANGED", Vec::new());
-                model.raise("SEND_MAIL_COD_CHANGED", Vec::new());
-                model.raise("MAIL_SEND_SUCCESS", Vec::new());
-            });
+            clear_draft(lua);
             Ok(MultiValue::new())
         })?,
     )?;
@@ -1377,8 +1380,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The compose reset with its events (`0x4acdc0(1)`), from inside a call.
+pub(super) fn clear_draft(lua: &Lua) {
+    super::tick::verb(lua, |model| {
+        for guid in clear_compose(model) {
+            cursor::unlock_item(model, guid);
+        }
+        model.raise("SEND_MAIL_MONEY_CHANGED", Vec::new());
+        model.raise("SEND_MAIL_COD_CHANGED", Vec::new());
+        model.raise("MAIL_SEND_SUCCESS", Vec::new());
+    });
+}
+
 /// Hand `call` to the host, which applies it before this returns ([`super::calls::submit`]).
-fn submit(lua: &Lua, call: MailCall) -> mlua::Result<()> {
+pub(super) fn submit(lua: &Lua, call: MailCall) -> mlua::Result<()> {
     super::calls::submit(lua, super::ScriptCall::Mail(call))
 }
 
@@ -1420,7 +1435,7 @@ fn attach_refusal(lua: &Lua, model: &Model, item: &cursor::CursorItem) -> Option
 
 /// Whether the attachment's slot, a bag's or the doll's, still holds its object: the send
 /// resolves the guid and tests its owner (`0x4ae92e`-`0x4ae955`), and a locked item cannot move.
-fn holds(lua: &Lua, model: &Model, item: &cursor::CursorItem) -> bool {
+pub(super) fn holds(lua: &Lua, model: &Model, item: &cursor::CursorItem) -> bool {
     if item.bag == cursor::EQUIPMENT_BAG {
         crate::script::char_stats::player_slot_object(lua, model, item.slot as usize)
             .is_some_and(|s| s.guid == item.guid)

@@ -438,6 +438,9 @@ pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, gu
     if let Ok(name) = lua.create_string(event) {
         let _ = globals.set("event", name);
     }
+    // A ClassicAPI client's registration changes for this event wait for the walk's end.
+    #[cfg(feature = "pfui")]
+    let deferring = at.is_some() && super::pfui_host::event_dispatch::begin(lua, event);
     while let Some(h) = at {
         let mut model = model_mut();
         // The successor is read before the handler runs (`0x703ee8`). A saved next the previous
@@ -448,10 +451,19 @@ pub(crate) fn fire_event_walk(lua: &Lua, event: &str, args: Vec<ScriptValue>, gu
         });
         let id = model.frame_id(h);
         drop(model);
+        #[cfg(feature = "pfui")]
+        if deferring && super::pfui_host::event_dispatch::skips(lua, h) {
+            at = next;
+            continue;
+        }
         if let Err(e) = event::fire_event_handler(lua, id, &args) {
             model_mut().record_lua_error(&e);
         }
         at = next;
+    }
+    #[cfg(feature = "pfui")]
+    if deferring {
+        super::pfui_host::event_dispatch::end(lua);
     }
     #[cfg(feature = "pfui")]
     if callbacks {

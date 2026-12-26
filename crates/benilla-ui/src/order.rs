@@ -633,7 +633,7 @@ fn walk(arena: &WidgetArena, out: &mut Vec<DrawEntry>) {
         }
         let term = FrameTerm::Flat {
             strata: frame.strata,
-            level: frame.level,
+            level: arena.draw_level(fh, frame),
             insertion: frame.insertion_seq,
         };
         emit_frame(arena, fh, term, None, out);
@@ -683,10 +683,8 @@ pub fn pick_order(arena: &WidgetArena) -> PickList {
         |v| {
             for (fh, frame) in arena.iter_frames() {
                 if frame.effective_visible {
-                    v.push((
-                        fh,
-                        PickKey::new(frame.strata, frame.level, frame.mouse_stamp),
-                    ));
+                    let stamp = arena.mouse_order(fh, frame);
+                    v.push((fh, PickKey::new(frame.strata, frame.level, stamp)));
                 }
             }
         },

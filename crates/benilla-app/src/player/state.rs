@@ -488,6 +488,9 @@ pub(crate) struct Player {
     /// drained set (`0x615bc0`) offers `MSG_MOVE_SET_PITCH` to the send, which takes it only
     /// under its throttle ([`super::movement_net::stream_self_movement`]).
     pub(super) set_pitch_due: bool,
+    /// The pitch a held ascend or descend command keeps a swimmer at ([`super::swim_hold`]).
+    #[cfg(feature = "pfui")]
+    pub(super) held_pitch: Option<f32>,
     /// The facing and pitch the last built move message carried, `[unit+0xc70]` and
     /// `[unit+0xc74]`: `0x600a30` copies the facing on every build and the pitch only while
     /// swimming (`0x600a5d`-`0x600a72`), for the facing and pitch sends' throttle (`0x60e1f0`).

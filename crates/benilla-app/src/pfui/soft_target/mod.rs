@@ -92,6 +92,12 @@ pub(crate) struct SoftView {
 }
 
 impl SoftView {
+    /// The plates' gates judge by `rules`, as after a frame's feed.
+    #[cfg(test)]
+    pub(crate) fn seat_rules(&self, rules: crate::pfui::plate_rules::PlateRules) {
+        *self.rules.lock().expect("the rules") = Some(rules);
+    }
+
     pub(crate) fn get(&self) -> bool {
         self.loose.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -157,6 +163,24 @@ impl SoftView {
     /// The frame's picks, as the feed published them.
     pub(crate) fn picks(&self) -> Option<SoftPicks> {
         *self.picks.lock().ok()?
+    }
+
+    /// How far a plate's unit stands above the others (`nameplate/Focus.h`): 4 the target, 3 the
+    /// soft enemy, 2 the soft friend, 1 the soft interact unit, 0 any other.
+    pub(crate) fn focus_rank(&self, guid: u64, target: Option<u64>) -> u8 {
+        let unit = Some(guid);
+        if unit == target {
+            return 4;
+        }
+        self.picks().map_or(0, |p| {
+            if unit == p.enemy {
+                3
+            } else if unit == p.friend {
+                2
+            } else {
+                u8::from(unit == p.interact)
+            }
+        })
     }
 
     /// `GetAny(Enemy)` against the selection at the call: the action enemy an attack with no unit
@@ -357,7 +381,9 @@ impl Settings {
                 .and_then(|v| v.trim().parse::<f32>().ok())
                 .unwrap_or(default)
         };
-        let on = |name: &str| matches!(get(name, 0.0) as i32, 2 | 3);
+        // `SoftTarget::Enabled`: bit 2 is the keyboard and mouse, bit 1 a game pad steering the
+        // camera, which there is none of.
+        let on = |name: &str| get(name, 0.0) as i32 & 2 != 0;
         Self {
             enemy: on("SoftTargetEnemy"),
             enemy_arc: get("SoftTargetEnemyArc", 2.0) as i32,
@@ -496,6 +522,31 @@ fn pvp_unit(me: &RelUnit, unit: &RelUnit) -> bool {
         && me.duel_arbiter == unit.duel_arbiter
 }
 
+/// `Admit`'s distance for an object of the gather: 16 yd for a game object or a dead unit, 51 yd
+/// past both reaches for a living one; `None` for what is never a candidate, a unit the player
+/// possesses included.
+pub(crate) fn gather_range(
+    fields: &benilla_protocol::messages::ObjectFields,
+    me: u64,
+    my_reach: f32,
+) -> Option<f32> {
+    match fields.object_type() {
+        Some(ObjectType::GameObject) => Some(BANK.interact_range),
+        Some(ObjectType::Unit | ObjectType::Player) => {
+            if fields.unit_flags() & UNIT_FLAG_POSSESSED != 0
+                && fields.unit_charmed_by() == Some(me)
+            {
+                None
+            } else if fields.unit_health() == Some(0) {
+                Some(BANK.interact_range)
+            } else {
+                Some(BANK.range_far + my_reach + fields.unit_combat_reach())
+            }
+        }
+        _ => None,
+    }
+}
+
 fn wow(v: Vec3) -> [f32; 3] {
     benilla_assets::coords::bevy_to_wow(v)
 }
@@ -582,26 +633,18 @@ fn feed(
         soft_targets::set_icon_places(script.lua(), places);
         soft_targets::set_interact_floats(script.lua(), floats);
     }
-    // The plate CVars, with last frame's soft friend and interact unit for their exemption.
+    // The plate CVars, with last frame's soft units for their exemption.
     if let Ok(mut rules) = view.rules.lock() {
         let picks = view.picks();
-        *rules = Some(crate::pfui::plate_rules::PlateRules::read(
-            &script,
-            picks.and_then(|p| p.friend),
-            picks.and_then(|p| p.interact),
-        ));
+        *rules = Some(crate::pfui::plate_rules::PlateRules::read(&script, picks));
     }
     {
-        let int = |name: &str, default: f32| {
-            script
-                .cvar(name)
-                .and_then(|v| v.trim().parse::<f32>().ok())
-                .unwrap_or(default)
-                != 0.0
-        };
-        let bits = u8::from(!int("ObjectSelectionCircle", 1.0))
-            | u8::from(int("SoftTargetEnemy", 0.0)) << 1
-            | u8::from(int("SoftTargetFriend", 0.0)) << 2;
+        let circles = script
+            .cvar("ObjectSelectionCircle")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .is_none_or(|v| v != 0.0);
+        let sides = Settings::read(&script);
+        let bits = u8::from(!circles) | u8::from(sides.enemy) << 1 | u8::from(sides.friend) << 2;
         view.circles
             .store(bits, std::sync::atomic::Ordering::Relaxed);
     }
@@ -617,20 +660,27 @@ fn feed(
         view.publish(false, None);
         goes.0.clear();
         action_cam.store_focus(Default::default());
+        action_cam.store_lock(None);
         return;
     };
     let settings = Settings::read(&script);
     // The layer's switches the engine's own paths read, for the frames until the next one.
-    switches.store(crate::pfui::switches::read(|name| {
+    let on = |name: &str| {
         script
             .cvar(name)
             .and_then(|v| v.trim().parse::<f64>().ok())
             .is_some_and(|v| v != 0.0)
-    }));
-    switches.store_ranges(|name| script.cvar(name));
-    action_cam.store_settings(crate::pfui::action_cam::Settings::read(|name| {
-        script.cvar(name)
-    }));
+    };
+    let mut bits = crate::pfui::switches::read(on);
+    if script.shows_auto_loot(on("autoLootDefault")) == Some(true) {
+        bits |= crate::pfui::switches::SHOWS_AUTO_LOOT;
+    }
+    switches.store(bits);
+    if let Some(range) = switches.store_ranges(|name| script.cvar(name)) {
+        benilla_ui::script::set_extension_cvar(script.lua(), "nameplateMaxDistance", &range);
+    }
+    let camera_settings = crate::pfui::action_cam::Settings::read(|name| script.cvar(name));
+    action_cam.store_settings(camera_settings);
     if state.interact_key != Some(settings.interact_key()) {
         state.interact_key = Some(settings.interact_key());
         state.invalidate();
@@ -723,6 +773,29 @@ fn feed(
             .is_some_and(|target| target != 0)
     };
     let me_attacking = attacking(me_entity);
+    // The follow camera's locked target (`camera/AutoFollow.cpp`'s `LockedTarget`).
+    action_cam.store_lock(
+        target
+            .filter(|_| camera_settings.follow_target && !loose)
+            .and_then(|guid| objects.iter().find(|(_, g, ..)| g.0 == guid))
+            .filter(|(_, _, store, ..)| {
+                matches!(
+                    store.0.object_type(),
+                    Some(ObjectType::Unit | ObjectType::Player)
+                )
+            })
+            .map(|(_, guid, store, place, _)| {
+                let me = relations.unit_of(me_guid.0, me_store);
+                let fights = UNIT_FLAG_PET_IN_COMBAT | UNIT_FLAG_IN_COMBAT;
+                crate::pfui::action_cam::Lock {
+                    guid: guid.0,
+                    at: place.translation,
+                    in_combat: me_attacking || me_store.0.unit_flags() & fights != 0,
+                    pvp: pvp_context(&me, classify.battleground())
+                        || pvp_unit(&me, &relations.unit_of(guid.0, store)),
+                }
+            }),
+    );
     let me_pos = wow(me_place.translation);
     let reach_of = |guid: u64| -> Reach {
         objects.iter().find(|(_, g, ..)| g.0 == guid).map_or(
@@ -771,6 +844,11 @@ fn feed(
                     continue;
                 }
                 let pos = wow(place.translation);
+                if gather_range(&store.0, me_guid.0, my_reach)
+                    .is_none_or(|range| dist_sq(pos, me_pos) > range * range)
+                {
+                    continue;
+                }
                 let scale = store.0.object_scale_x().unwrap_or(1.0).max(0.0);
                 let mut e = Candidate {
                     guid: guid.0,
@@ -779,9 +857,6 @@ fn feed(
                 };
                 match store.0.object_type() {
                     Some(ObjectType::GameObject) => {
-                        if dist_sq(pos, me_pos) > BANK.interact_range.powi(2) {
-                            continue;
-                        }
                         e.flags = flag::GAME_OBJECT;
                         if reach.of(entity, guid.0, true) == Reach::None {
                             continue;
@@ -794,22 +869,11 @@ fn feed(
                     }
                     Some(ObjectType::Unit | ObjectType::Player) => {
                         let unit_flags = store.0.unit_flags();
-                        if unit_flags & UNIT_FLAG_POSSESSED != 0
-                            && store.0.unit_charmed_by() == Some(me_guid.0)
-                        {
-                            continue;
-                        }
                         let it_reach = store.0.unit_combat_reach();
                         let dead = store.0.unit_health().is_some_and(|h| h == 0);
                         e.flags = flag::UNIT;
-                        let range = if dead {
+                        if dead {
                             e.flags |= flag::DEAD;
-                            BANK.interact_range
-                        } else {
-                            BANK.range_far + my_reach + it_reach
-                        };
-                        if dist_sq(pos, me_pos) > range * range {
-                            continue;
                         }
                         let is_player = store.0.object_type() == Some(ObjectType::Player);
                         if is_player {
@@ -971,10 +1035,10 @@ fn feed(
     // ── The picks (SoftUnit::OnFrameTick) ──
     let allowed = target.is_none() || settings.with_locked != 0;
     if !allowed {
+        // The list stays (3.80.2's `FUN_1405e2120`).
         state.enemy = None;
         state.friend = None;
         state.interact = None;
-        state.invalidate();
     } else if due {
         // `LockedFlags`: with `SoftTargetMatchLocked` 1 a locked target, with 2 also one the
         // player's spell set.
@@ -1190,6 +1254,58 @@ mod tests {
         assert!(pvp_context(&me, false));
         assert!(!pvp_context(&player(1), false));
         assert!(pvp_context(&player(1), true));
+    }
+
+    /// `SoftTarget::Enabled`: bit 2 is the keyboard and mouse; bit 1 alone is a game pad's.
+    #[test]
+    fn a_side_is_on_by_its_keyboard_bit() {
+        let script = UiScript::new().unwrap();
+        benilla_pfui::install(&script).unwrap();
+        for (value, on) in [("0", false), ("1", false), ("2", true), ("3", true)] {
+            script
+                .run(&format!(
+                    "for _, side in ipairs({{'Enemy', 'Friend', 'Interact'}}) do \
+                     SetCVar('SoftTarget' .. side, '{value}') end"
+                ))
+                .unwrap();
+            let read = Settings::read(&script);
+            assert_eq!([read.enemy, read.friend, read.interact], [on; 3], "{value}");
+            assert_eq!(read.any_side(), on);
+        }
+    }
+
+    /// `Admit`: 16 yd to a game object or a body, 51 yd past both reaches to the living, and a
+    /// unit the player possesses is no candidate.
+    #[test]
+    fn a_candidates_reach_follows_what_it_is() {
+        use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH};
+        const TYPE: u16 = 2;
+        const CHARMED_BY: u16 = 10;
+        const COMBAT_REACH: u16 = 130;
+        const ME: u64 = 7;
+        let reach = |pairs: &[(u16, u32)]| {
+            gather_range(&benilla_protocol::ObjectFields::from_pairs(pairs), ME, 1.5)
+        };
+        assert_eq!(reach(&[(TYPE, 0x21)]), Some(16.0), "a game object");
+        let living = [
+            (TYPE, 0x9),
+            (FIELD_UNIT_HEALTH, 10),
+            (COMBAT_REACH, 2f32.to_bits()),
+        ];
+        assert_eq!(reach(&living), Some(51.0 + 1.5 + 2.0));
+        assert_eq!(
+            reach(&[living[0], (FIELD_UNIT_HEALTH, 0), living[2]]),
+            Some(16.0),
+            "a body"
+        );
+        let held_by = |guid: u64| {
+            let flags = (FIELD_UNIT_FLAGS, UNIT_FLAG_POSSESSED);
+            let holder = (CHARMED_BY, guid as u32);
+            reach(&[living[0], living[1], living[2], flags, holder])
+        };
+        assert_eq!(held_by(ME), None);
+        assert_eq!(held_by(8), Some(54.5), "someone else's");
+        assert_eq!(reach(&[(TYPE, 0x81)]), None, "a corpse object");
     }
 
     /// `ReadBox`: half the wider ground side, the bottom and the height, times the scale; no

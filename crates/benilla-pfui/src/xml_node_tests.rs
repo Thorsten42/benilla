@@ -314,6 +314,7 @@ fn a_regions_attributes_load_node_by_node() {
               <Texture parentKey="Tinted" atlas="checkmark-minimal"><Color r="1" g="0" b="0" a="0.25"/></Texture>
               <Texture parentKey="TintedAlpha" alpha="0.5" atlas="checkmark-minimal"><Color r="0" g="1" b="0" a="0.25"/></Texture>
               <Texture parentKey="Untinted" atlas="no-such-atlas"><Color r="0" g="1" b="0"/></Texture>
+              <Texture parentKey="Dial"><RadialProgressBar barFillPercent="0.25" startOffset="2" feather="" reverse="true"/></Texture>
               <FontString inherits="NodeString" font="NodeFont" text="words" parentKey="S1" radians="1.5"/>
               <FontString inherits="NodeString" parentKey="S2" alpha="nan"/>
             </Layer></Layers>
@@ -328,6 +329,9 @@ fn a_regions_attributes_load_node_by_node() {
         assert(NodeFrame.T1:GetTexture() == "Own" and NodeFrame.T1:GetAtlas() == nil)
         assert(near(NodeFrame.T1:GetRotation(), math.pi / 4))
         assert(near(NodeFrame.T1:GetAlpha(), 127 / 255))
+        local dial = NodeFrame.Dial
+        assert(dial:GetRadialProgressBarPercent() == 0.25 and dial:GetRadialProgressBarStartOffset() == 1)
+        assert(dial:GetRadialProgressBarFeather() == 0 and dial:GetRadialProgressBarReverse() == true)
         local r, g, b, a = NodeFrame.Tinted:GetVertexColor()
         assert(near(r, 1) and near(g, 0) and near(b, 0) and near(a, 0.25), a)
         r, g, b, a = NodeFrame.TintedAlpha:GetVertexColor()

@@ -178,6 +178,22 @@ impl LiveQuery for CreatureEntryQuery {
     type Answer = Option<u32>;
 }
 
+/// The movement flags (`MOVEMENTFLAGS`) of the unit held under the guid as of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct MoveFlagsQuery(pub u64);
+
+impl LiveQuery for MoveFlagsQuery {
+    type Answer = Option<u32>;
+}
+
+/// Who wears the raid mark (1 to 8) as of the call, in view or not; 0 for nobody.
+#[derive(Clone, Copy, Debug)]
+pub struct RaidMarkQuery(pub u8);
+
+impl LiveQuery for RaidMarkQuery {
+    type Answer = u64;
+}
+
 /// The held unit the raid mark (1 to 8) is on as of the call.
 #[derive(Clone, Copy, Debug)]
 pub struct MarkedUnitQuery(pub u8);
@@ -186,7 +202,7 @@ impl LiveQuery for MarkedUnitQuery {
     type Answer = Option<u64>;
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RawUnit {
     pub health: Option<u32>,
     pub form: u8,
@@ -885,10 +901,26 @@ pub fn mark_locally(lua: &Lua, guid: u64, index: u8) -> mlua::Result<()> {
     crate::script::calls::submit(lua, crate::script::ScriptCall::Party(mark))
 }
 
-/// The player's movement flags as last streamed.
+/// `MOVEFLAG_SWIMMING` of a unit's `MOVEMENTFLAGS`.
+pub const MOVEFLAG_SWIMMING: u32 = 0x0020_0000;
+
+/// The player's movement flags now, as last streamed with no host lent.
 pub fn player_move_flags(lua: &Lua) -> u32 {
-    lua.app_data_ref::<Metadata>()
-        .map_or(0, |metadata| metadata.player_move_flags)
+    let player = guid(lua, "player").ok().flatten();
+    player
+        .and_then(|player| ask(lua, &MoveFlagsQuery(player)).flatten())
+        .or_else(|| Some(lua.app_data_ref::<Metadata>()?.player_move_flags))
+        .unwrap_or(0)
+}
+
+/// `MovementFlagsArg`: the movement flags of the unit an optional first argument names, the
+/// player's with none; 0 for a unit out of view.
+pub(super) fn move_flags_arg(lua: &Lua, unit: &Value, usage: &str) -> mlua::Result<u32> {
+    let named = super::client_errors::unit_token_arg(lua, unit, 1, usage)?;
+    Ok(match named {
+        None => player_move_flags(lua),
+        Some(unit) => ask(lua, &MoveFlagsQuery(unit)).flatten().unwrap_or(0),
+    })
 }
 
 /// The held unit `guid`'s descriptor fields now, `None` for a unit not in view.
@@ -912,6 +944,11 @@ fn is_pet(lua: &Lua, guid: Option<u64>) -> bool {
 fn traits_of(lua: &Lua, guid: u64) -> Option<Traits> {
     ask(lua, &TraitsQuery(guid))
         .unwrap_or_else(|| lua.app_data_ref::<Metadata>()?.traits.get(&guid).copied())
+}
+
+/// The creature template of the player's pet now, `None` for none in view.
+pub(super) fn pet_entry(lua: &Lua) -> Option<u32> {
+    entry_of(lua, super::auras::unit_guid(lua, "pet")?)
 }
 
 /// The held creature or pet `guid`'s template now, `None` for a unit not in view.
@@ -1451,12 +1488,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetShapeshiftFormID",
         lua.create_function(|lua, ()| Ok(player_form(lua).unwrap_or(0)))?,
     )?;
-    // ClassicAPI's `IsSwimming()` (`unit/State.cpp`): the player's `MOVEFLAG_SWIMMING` (0x200000).
+    // ClassicAPI's `IsSwimming([unit])` (`unit/State.cpp`): the unit's `MOVEFLAG_SWIMMING`.
     lua.globals().set(
         "IsSwimming",
-        lua.create_function(|lua, ()| {
-            let metadata = lua.app_data_ref::<Metadata>().expect("unit metadata");
-            Ok(metadata.player_move_flags & 0x0020_0000 != 0)
+        lua.create_function(|lua, unit: Value| {
+            let flags = move_flags_arg(lua, &unit, "local result = IsSwimming([unit])")?;
+            Ok(flags & MOVEFLAG_SWIMMING != 0)
         })?,
     )?;
     // ClassicAPI's `GetSheathState()` (`unit/Sheath.cpp`): the player's sheath state plus one, 1
@@ -1615,17 +1652,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(book_slot(lua, spell).is_some_and(|(_, in_pet)| in_pet == pet))
         })?,
     )?;
-    // `group/Info.cpp`: the party slots and the raid count as they stand at the call; the group
-    // type argument is ignored.
-    for (name, raid_only) in [("IsInGroup", false), ("IsInRaid", true)] {
-        lua.globals().set(
-            name,
-            lua.create_function(move |lua, _: mlua::MultiValue| {
-                let (grouped, raid) = super::group_events::membership(lua);
-                Ok(if raid_only { raid } else { grouped })
-            })?,
-        )?;
-    }
     // ClassicAPI's `unit/SubName.cpp`: the creature record's subname; nothing for a player, no
     // record or an empty one; a value that is no string raises the usage.
     lua.globals().set(

@@ -2203,6 +2203,7 @@ mod tests {
             remaining_ms: 570_000,
             duration_ms: 600_000,
             enabled: true,
+            category: 0,
             global: false,
         };
         let triple = armed

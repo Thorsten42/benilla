@@ -8,10 +8,40 @@ use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
 use crate::framexml::Element;
 use crate::script::object::{decode_id, frame_meta_for};
-use crate::script::{Model, REG_FONTSTRING_METHODS, REG_TEXTURE_METHODS, REG_TITLE_METHODS};
+use crate::script::{
+    Model, REG_FONTSTRING_METHODS, REG_FRAME_METHODS, REG_REGION_METHODS, REG_TEXTURE_METHODS,
+    REG_TITLE_METHODS,
+};
 use crate::widget::RegionKind;
 
+use super::pointer_order::Target;
 use super::region_types::RegionType;
+
+/// Give every frame, texture, font string and title region the method `name`.
+pub(super) fn on_every_object(lua: &Lua, name: &str, method: Function) -> mlua::Result<()> {
+    for registry in [
+        REG_FRAME_METHODS,
+        REG_REGION_METHODS,
+        REG_TEXTURE_METHODS,
+        REG_FONTSTRING_METHODS,
+        REG_TITLE_METHODS,
+    ] {
+        let methods: Table = lua.named_registry_value(registry)?;
+        methods.set(name, method.clone())?;
+    }
+    Ok(())
+}
+
+/// The frame or the region that `this` is.
+pub(super) fn object_of(lua: &Lua, this: &Table) -> mlua::Result<Target> {
+    let id = decode_id(this)?;
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let frame = model.id_to_frame.get(&id).copied().map(Target::Frame);
+    let region = || model.id_to_region.get(&id).copied().map(Target::Region);
+    frame
+        .or_else(region)
+        .ok_or_else(|| mlua::Error::runtime(crate::script::object::ERR_WRONG_TYPE))
+}
 
 /// `name` in the method table of `object`'s type, a base's included.
 pub(crate) fn find(lua: &Lua, object: &Table, name: &str) -> mlua::Result<Option<Function>> {

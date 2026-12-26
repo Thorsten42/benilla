@@ -141,9 +141,17 @@ impl Plugin for UiMemoryPlugin {
                 PreUpdate,
                 watch_script_memory
                     .before(crate::ui_script::run_pending_reload)
-                    .run_if(crate::ui_script::ingame_ui_up),
+                    .run_if(crate::ui_script::ingame_ui_up)
+                    .run_if(limited),
             );
     }
+}
+
+/// Whether there is a limit at all: none with ClassicAPI's layer (`ui/ScriptMemoryLimit.cpp`), as in
+/// every later client. The CVar, the AddOns dialog's box and the two glue functions stay and turn
+/// nothing back on.
+fn limited() -> bool {
+    !cfg!(feature = "pfui")
 }
 
 #[cfg(test)]

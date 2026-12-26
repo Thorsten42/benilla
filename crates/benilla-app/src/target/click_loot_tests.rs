@@ -568,3 +568,88 @@ fn the_loot_cursor_lights_only_over_the_object_being_looted() {
     assert!(unable(&mut c, BODY_B), "another loot held");
     assert!(!unable(&mut c, BODY_A), "the one being looted");
 }
+
+/// ClassicAPI's interaction tests over the same objects (`unit/Interaction.cpp`): a body's loot is
+/// the player's to take while no other is held and the player is able, and range is each object's
+/// own; a corpse object is neither unit nor game object to them.
+#[cfg(feature = "pfui")]
+#[test]
+fn the_interaction_tests_read_what_the_clicks_do() {
+    let mut c = client();
+    let world = c.app.world_mut();
+    crate::script_calls::with_hosted_vm(world, |s| benilla_pfui::install(s.expect("a VM")))
+        .expect("the layer installs");
+    // The descriptors' type words, which the harness leaves out.
+    let types = [
+        (c.entity(BODY_A), 0x9),
+        (c.entity(BODY_B), 0x9),
+        (c.entity(HIDE), 0x9),
+        (c.chest, 0x21),
+        (c.bones, 0x81),
+    ];
+    for (entity, kind) in types {
+        let mut store = c.app.world_mut().get_mut::<ObjectStore>(entity).unwrap();
+        store.0.merge(ObjectFields::from_pairs(&[(2, kind)]));
+    }
+    // Whether it has loot, is in range and is a game object.
+    let ask = |c: &mut Client, guid: u64| -> (bool, bool, bool) {
+        crate::script_calls::with_hosted_vm(c.app.world_mut(), |s| {
+            s.expect("a VM").eval(&format!(
+                r#"local unit = "0x{guid:016X}"
+                return UnitHasLootInteraction(unit), UnitIsInInteractRange(unit),
+                    UnitIsGameObject(unit)"#
+            ))
+        })
+        .expect("the chunk runs")
+    };
+    assert_eq!(ask(&mut c, BODY_A), (true, true, false));
+    assert_eq!(
+        ask(&mut c, HIDE),
+        (false, true, false),
+        "nothing left to loot"
+    );
+    assert_eq!(ask(&mut c, CHEST), (false, true, true));
+    assert_eq!(ask(&mut c, BONES), (false, false, false));
+    let interactable = |c: &mut Client, guid: u64| -> bool {
+        crate::script_calls::with_hosted_vm(c.app.world_mut(), |s| {
+            s.expect("a VM")
+                .eval(&format!("return UnitIsInteractable('0x{guid:016X}')"))
+        })
+        .expect("the chunk runs")
+    };
+    assert!(interactable(&mut c, BODY_A));
+    assert!(!interactable(&mut c, ME), "never the player");
+
+    // The open loot is the player's; the other body waits.
+    c.looting(BODY_A, vec![linen(0)]);
+    assert_eq!(ask(&mut c, BODY_A), (true, true, false));
+    assert_eq!(ask(&mut c, BODY_B), (false, true, false));
+
+    // Out of reach, and stunned beside it.
+    let mut c = {
+        let mut far = c;
+        far.app.world_mut().resource_mut::<LootLatch>().0 = None;
+        far
+    };
+    let body = c.entity(BODY_B);
+    let place = |c: &mut Client, x: f32| {
+        c.app
+            .world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation
+            .x = x;
+    };
+    place(&mut c, 60.0);
+    assert_eq!(ask(&mut c, BODY_B), (false, false, false));
+    assert!(!interactable(&mut c, BODY_B));
+    place(&mut c, 2.0);
+    assert_eq!(ask(&mut c, BODY_B), (true, true, false));
+    let me = c.app.world().resource::<crate::net::GuidIndex>().0[&ME];
+    let mut mine = c.app.world_mut().get_mut::<ObjectStore>(me).unwrap();
+    mine.0.merge(ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_FLAGS,
+        crate::player::UNIT_FLAG_STUNNED,
+    )]));
+    assert_eq!(ask(&mut c, BODY_B), (false, true, false), "stunned");
+}

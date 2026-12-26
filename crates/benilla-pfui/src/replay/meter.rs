@@ -1,13 +1,13 @@
 //! The replay's damage meter. The recording's combat lines are mapped to the meter's events as the
-//! live meter maps its entries: the same subevents, the same melee spell, a minion's deeds credited
-//! to its owner, creatures keyed by creature ID. Who is an ally and who is an enemy comes from each
-//! line's own flags, as the recorder's client set them; the recorder itself is the player whose
-//! flags carry `AFFILIATION_MINE`.
+//! live meter maps its entries: the same subevents, the same melee spell, absorbed damage counted, a
+//! minion's deeds credited to its owner, creatures keyed by creature ID. Who is an ally and who is
+//! an enemy comes from each line's own flags, as the recorder's client set them; the recorder
+//! itself is the player whose flags carry `AFFILIATION_MINE`.
 //!
-//! A stretch is one session: it opens at the first hit between an ally and an enemy and stays
-//! open, so the meter at a time shows the fight up to that time. A pet's owner is the player that
-//! owned it in the movement file's state at the time, else in its first state; without a movement
-//! file a pet stays its own unit.
+//! A stretch is one session: it opens at the hit that would start one live
+//! ([`MeterEvent::starts_session`]) and stays open, so the meter at a time shows the fight up to
+//! that time. A pet's owner is the player that owned it in the movement file's state at the time,
+//! else in its first state; without a movement file a pet stays its own unit.
 //!
 //! Follows ClassicAPI's `replay/Meter.cpp`.
 
@@ -63,7 +63,7 @@ impl State {
             let Some(event) = event_of(lua, r, e) else {
                 continue;
             };
-            if !self.meter.is_open() && pull(e, &event) {
+            if !self.meter.is_open() && event.starts_session() {
                 self.meter.open(i64::from(e.t), "");
             }
             self.meter.feed(&event);
@@ -169,6 +169,18 @@ fn event_of(lua: &Lua, r: &Recording, e: &CombatEvent) -> Option<MeterEvent> {
             };
             out.amount = f64::from(e.amount);
             out.overkill = f64::from(e.over_amount);
+            out.absorbed = f64::from(e.absorbed);
+            out
+        }
+        // A hit that was absorbed whole is logged as a miss.
+        _ if e.miss_type == "ABSORB" => {
+            let mut out = MeterEvent::new(EventKind::Damage);
+            out.spell_id = if e.kind == "SWING_MISSED" {
+                MELEE_SPELL
+            } else {
+                e.spell_id
+            };
+            out.absorbed = f64::from(e.absorbed);
             out
         }
         "SPELL_HEAL" | "SPELL_PERIODIC_HEAL" => {
@@ -204,18 +216,12 @@ fn event_of(lua: &Lua, r: &Recording, e: &CombatEvent) -> Option<MeterEvent> {
         return None;
     }
     out.time_ms = i64::from(e.t);
+    out.periodic = e.kind.starts_with("SPELL_PERIODIC_");
+    out.instanced =
+        out.kind == EventKind::Damage && crate::map_info::is_dungeon_or_raid(lua, r.map);
     // Only the source is credited to its owner: a pet that takes a hit or dies is its own unit,
     // as live.
     out.source = actor_of(lua, r, e.source, e.source_flags, e.t);
     out.dest.unit = unit_of(lua, r, e.dest, e.dest_flags, e.t);
     Some(out)
-}
-
-/// `Pull`: damage between an ally and an enemy, by the line's flags.
-fn pull(e: &CombatEvent, event: &MeterEvent) -> bool {
-    if event.kind != EventKind::Damage {
-        return false;
-    }
-    let fights = |a: u32, b: u32| a & AFFILIATION_GROUP != 0 && b & REACTION_ENEMY != 0;
-    fights(e.source_flags, e.dest_flags) || fights(e.dest_flags, e.source_flags)
 }

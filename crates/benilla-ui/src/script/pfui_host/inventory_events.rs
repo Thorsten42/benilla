@@ -77,6 +77,9 @@ pub(super) fn dispatch(lua: &Lua) {
         let bags = std::mem::take(&mut state.bags);
         (bags, changed)
     };
+    if bags || !changed.is_empty() {
+        crate::script::pfui_host::average_level::mark(lua);
+    }
     // `hasCurrent` is a real bool (`FireIdSuccess`).
     for (slot, equipped) in changed {
         super::super::fire_pfui_event(

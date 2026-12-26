@@ -1,4 +1,4 @@
-//! ClassicAPI's item questions by ID, link or carried name: consumable, the item cast in flight,
+//! ClassicAPI's item questions by ID, link, GUID or carried name: consumable, the item cast in flight,
 //! helpful or harmful use, usable now, in range, dual wielding, the pickup by argument, and the
 //! stat sums.
 //!
@@ -25,11 +25,10 @@ fn arg_name(value: &Value) -> Option<String> {
     }
 }
 
-/// `Item::Location::IDForArg(…, INVMGR_SEARCH_BANK)`: the ID an argument names, else the first
-/// carried item, the bank too, whose name it is.
+/// The ID an `ItemInfo` argument names, the bank searched for a name too
+/// ([`super::id_for_arg`]).
 fn id_for_arg(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
-    let name = arg_name(&value);
-    Ok(id(lua, value)?.or_else(|| name.and_then(|name| super::carried_id_by_name(lua, &name))))
+    super::id_for_arg(lua, value, true)
 }
 
 /// `OnUseSpellIDForItemID`: the record's first on-use spell, peeked; 0 for none.
@@ -134,21 +133,21 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
             })?,
         )?;
     }
-    // By ID or link alone: the action bar's item gate, with the count carried.
+    // The action bar's item gate, with the count carried.
     globals.set(
         "IsUsableItem",
         lua.create_function(|lua, item: Value| {
-            let (usable, no_mana) = usability(lua, id(lua, item)?);
+            let (usable, no_mana) = usability(lua, id_for_arg(lua, item)?);
             Ok(MultiValue::from_vec(vec![flag(usable), flag(no_mana)]))
         })?,
     )?;
     api.set(
         "IsUsableItem",
-        lua.create_function(|lua, item: Value| Ok(usability(lua, id(lua, item)?)))?,
+        lua.create_function(|lua, item: Value| Ok(usability(lua, id_for_arg(lua, item)?)))?,
     )?;
     // The use spell has a range, as `SpellHasRange` reads it.
     let has_range = |lua: &Lua, item: Value| -> mlua::Result<bool> {
-        let spell = use_spell(lua, id(lua, item)?);
+        let spell = use_spell(lua, id_for_arg(lua, item)?);
         Ok(spell != 0
             && super::super::spell_state::spell_reach(lua, spell).is_some_and(|r| r.has_range))
     };
@@ -165,7 +164,7 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
     api.set(
         "IsItemInRange",
         lua.create_function(|lua, (item, unit): (Value, Value)| {
-            let spell = use_spell(lua, id(lua, item)?);
+            let spell = use_spell(lua, id_for_arg(lua, item)?);
             if spell == 0
                 || !matches!(
                     unit,

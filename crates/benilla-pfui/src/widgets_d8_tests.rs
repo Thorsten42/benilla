@@ -263,6 +263,94 @@ fn slice_margins_and_mode_cut_a_texture_into_pieces() {
         .unwrap();
 }
 
+/// A radial bar draws the filled wedge as triangles from the texture's centre, nothing at 0 %, and
+/// is not sliced; an animation's percentage leaves a texture that is no bar whole.
+#[test]
+fn a_radial_bar_draws_the_wedge_its_values_fill() {
+    let mut script = extended();
+    script.set_texture_size_probe(Box::new(|_| Some((32, 32))));
+    script
+        .run(
+            r#"
+        Box = CreateFrame("Frame", "Box")
+        Box:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
+        Box:SetWidth(64); Box:SetHeight(64)
+        Tex = Box:CreateTexture(nil, "ARTWORK")
+        Tex:SetAllPoints(Box)
+        Tex:SetTexture("Interface\\Buttons\\WHITE8X8")
+        assert(Tex:GetRadialProgressBarPercent() == 1)
+        assert(Tex:GetRadialProgressBarStartOffset() == 0 and Tex:GetRadialProgressBarEndOffset() == 0)
+        assert(Tex:GetRadialProgressBarReverse() == false and Tex:GetRadialProgressBarFeather() == 0)
+
+        local ok, err = pcall(Tex.SetRadialProgressBarPercent, Tex)
+        assert(not ok and string.find(err, "Usage: self:SetRadialProgressBarPercent%(percent%)"), err)
+        ok, err = pcall(Tex.SetRadialProgressBarStartOffset, Tex, 1e39)
+        assert(not ok and string.find(err, "outside of expected range .* %- Usage"), err)
+        ok, err = pcall(Tex.SetRadialProgressBarFeather, Tex, 0 / 0)
+        assert(not ok and string.find(err, "must be a finite number"), err)
+        ok, err = pcall(Tex.SetRadialProgressBarReverse, Tex)
+        assert(not ok and string.find(err, "SetRadialProgressBarReverse%(reverse%)"), err)
+
+        local group = Tex:CreateAnimationGroup()
+        Fill = group:CreateAnimation("RadialProgress")
+        assert(Fill:GetFromPercent() == 0 and Fill:GetToPercent() == 0)
+        Fill:SetFromPercent(0.25); Fill:SetToPercent(0.75)
+        Fill:SetDuration(1)
+        group:Play()
+    "#,
+        )
+        .unwrap();
+    script.tick(0.5);
+    script.tick(0.0);
+    script
+        .run(
+            r#"
+        local shown = Tex:GetRadialProgressBarPercent()
+        assert(math.abs(shown - 0.5) < 1e-6, shown)
+    "#,
+        )
+        .unwrap();
+    assert!(shape_at(&mut script, 100.0, 100.0).is_none(), "no bar yet");
+    script
+        .run("Tex:SetTextureSliceMargins(8, 8, 8, 8); Tex:SetRadialProgressBarReverse(false)")
+        .unwrap();
+    // Half a turn clockwise from the bottom: the left half, in three triangles.
+    let pieces = shape_at(&mut script, 100.0, 100.0).expect("a bar");
+    assert_eq!(pieces.len(), 3);
+    assert!(
+        close(
+            pieces[0].corners,
+            [
+                [132.0, 132.0],
+                [132.0, 100.0],
+                [100.0, 100.0],
+                [100.0, 100.0]
+            ]
+        ),
+        "{:?}",
+        pieces[0].corners
+    );
+    assert!(close(
+        pieces[0].uv,
+        [[0.5, 0.5], [0.5, 1.0], [0.0, 1.0], [0.0, 1.0]]
+    ));
+    script.run("Tex:SetRadialProgressBarPercent(-1)").unwrap();
+    assert_eq!(shape_at(&mut script, 100.0, 100.0), Some(vec![]));
+    script
+        .run(
+            r#"
+        Tex:ClearRadialProgressBar()
+        assert(Tex:GetRadialProgressBarPercent() == 1)
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        shape_at(&mut script, 100.0, 100.0).map(|p| p.len()),
+        Some(9),
+        "sliced again"
+    );
+}
+
 #[test]
 fn sprite_sheet_cells_desaturation_and_flip_books_answer_as_the_dll() {
     let mut script = extended();
