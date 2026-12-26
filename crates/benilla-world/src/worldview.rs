@@ -268,7 +268,7 @@ fn spawn_view_camera(mut commands: Commands, msaa: Res<crate::view::MsaaSetting>
     let start = wow_to_bevy(view_start());
     let far = crate::view::CAM_FAR;
     commands.spawn((
-        Camera3d::default(),
+        crate::view::WorldCamera::camera_3d(),
         crate::view::WorldCamera,
         msaa.level(),
         Projection::from(PerspectiveProjection {

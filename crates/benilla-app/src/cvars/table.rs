@@ -1006,6 +1006,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
          of a player's own table (`benilla-config/lamps.txt`) light the ground, the walls and \
          whoever stands by them at every pixel, and 0 is the reference",
     ),
+    // tortoise: sunbeams. The knob is
+    // [`benilla_world::view::ViewDistance::sun_shafts`], 0 to 2 (`ViewDistance::set_sun_shafts`);
+    // `$WOW_SUN_SHAFTS` overrides it for the session.
+    ours(
+        "sunShafts",
+        "0",
+        "tortoise: the reference draws the sun as a disc and a glare and has no pass that reads \
+         the frame's depth; a strength here lets the sun's light fall in shafts past the land, \
+         trees and houses that stand before it, strongest with the sun low, and 0 is the \
+         reference",
+    ),
     // tortoise: a player's own light tables. The knob is
     // [`benilla_world::view::ViewDistance::light_table`]; `$WOW_LIGHT_TABLE`, a folder of them,
     // chooses them for the session.

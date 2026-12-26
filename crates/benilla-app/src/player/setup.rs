@@ -35,7 +35,7 @@ fn world_camera_output() -> (Camera, OutputBlit) {
 
 fn spawn_fallback_camera(commands: &mut Commands, msaa: Msaa) {
     commands.spawn((
-        Camera3d::default(),
+        WorldCamera::camera_3d(),
         WorldCamera,
         // The player's level: `Camera` requires `Msaa`, which would default to `Sample4`.
         msaa,
@@ -92,7 +92,7 @@ pub(super) fn setup_player(
     let spawn = wow_to_bevy([SPAWN_XY.0, SPAWN_XY.1, 100.0]);
     let cam_far = CAM_FAR;
     let mut world_cam = commands.spawn((
-        Camera3d::default(),
+        WorldCamera::camera_3d(),
         // The portrait booths are `Camera3d`s too: viewer queries filter on this marker.
         WorldCamera,
         // `gxMultisample` is read once: the reference latches it, pending until the next launch,
