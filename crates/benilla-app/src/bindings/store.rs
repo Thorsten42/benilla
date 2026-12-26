@@ -9,7 +9,9 @@
 //! ```
 //!
 //! `bind <COMMAND> [key...]` replaces the command's key list; no tokens means unbound, an absent
-//! command keeps its defaults. Tokens are canonical chord strings and never contain spaces.
+//! command keeps its defaults. Tokens are canonical chord strings and never contain spaces. A
+//! command may: `SetBinding` stores any name (`0x4b7490`) and `bindings-cache.wtf` keeps it as the
+//! rest of its line (`0x4b620d`), so here a tab ends such a name, which keeps its case too.
 //! Deviation: the reference saves a full snapshot (`bindings-cache.wtf`); a diff is stored
 //! because a full snapshot would leave every command added later unbound for a saved file.
 
@@ -52,6 +54,9 @@ pub(crate) fn to_diff(snapshot: &[(String, Vec<String>)], defaults: &[KeyBinding
         }
         out.push_str("bind ");
         out.push_str(&name);
+        if name.contains(char::is_whitespace) {
+            out.push('\t');
+        }
         for k in keys {
             out.push(' ');
             out.push_str(&k);
@@ -66,6 +71,19 @@ pub(crate) fn to_diff(snapshot: &[(String, Vec<String>)], defaults: &[KeyBinding
 pub(crate) fn from_diff(text: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for line in text.lines() {
+        let tokens = |keys: &str| {
+            keys.split_whitespace()
+                .map(|t| t.to_ascii_uppercase())
+                .collect()
+        };
+        // A name with a space in it ends at the tab.
+        let spaced = line
+            .strip_prefix("bind ")
+            .and_then(|rest| rest.split_once('\t'));
+        if let Some((name, keys)) = spaced {
+            out.push((name.to_owned(), tokens(keys)));
+            continue;
+        }
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -203,6 +221,34 @@ mod tests {
         assert_eq!(keys(&resolved, "JUMP"), ["F"]);
         assert!(keys(&resolved, "TOGGLESHEATH").is_empty());
         assert_eq!(keys(&resolved, "MOVEFORWARD"), ["W", "UP"]);
+    }
+
+    /// A name with spaces in it, any `SetBinding` stores, comes back whole and in its own case,
+    /// bound or not.
+    #[test]
+    fn a_name_with_spaces_round_trips() {
+        let bound = [
+            ("SPELL Mark of the Wild".to_string(), vec!["ALT-G".into()]),
+            (
+                "CLICK pfButton:LeftButton".to_string(),
+                vec!["F1".into(), "2".into()],
+            ),
+            ("JUMP".to_string(), vec!["F".into()]),
+        ];
+        let text = to_diff(&bound, &[]);
+        assert_eq!(from_diff(&text), bound);
+        let cache = to_cache(&from_diff(&text), &[]);
+        assert!(cache.contains("bind ALT-G SPELL Mark of the Wild\r\n"));
+        let again = from_cache(&cache, &[]).expect("keys bound");
+        assert_eq!(from_diff(&again), bound);
+
+        let defaults = vec![("F1".to_string(), "My Addon Toggle".to_string())];
+        let unbound = to_diff(&[], &defaults);
+        assert_eq!(
+            from_diff(&unbound),
+            [("My Addon Toggle".to_string(), vec![])]
+        );
+        assert!(resolve(&from_diff(&unbound), &defaults).is_empty());
     }
 
     #[test]
