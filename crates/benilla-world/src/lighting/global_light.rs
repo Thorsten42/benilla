@@ -159,11 +159,20 @@ pub struct SharedLightBuffer(pub Buffer);
 
 /// Registers the light pack, the probe publish, their extracts and the render-world uploads.
 pub(super) fn register(app: &mut App) {
+    // tortoise: `$WOW_LAMP_TABLE` names a lamp table for the session.
+    if let Some(path) = std::env::var_os("WOW_LAMP_TABLE") {
+        app.insert_resource(super::lamps::LampTable::read(std::path::Path::new(&path)));
+    }
     app.init_resource::<WowLightData>()
         .init_resource::<super::prop_probes::PropProbeExtract>()
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
         .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
+        // tortoise: the lamps round the eye, made anew by the light pack when the eye comes into
+        // another cell.
+        .init_resource::<super::lamps::LampTable>()
+        .init_resource::<super::lamps::LampRows>()
+        .add_plugins(ExtractResourcePlugin::<super::lamps::LampRows>::default())
         // After transform propagation: a carried light (a torch in a hand) is a child of a moving
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
@@ -178,7 +187,11 @@ pub(super) fn register(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             Render,
-            (upload_light, super::prop_probes::upload_prop_probes)
+            (
+                upload_light,
+                super::lamps::upload_lamps,
+                super::prop_probes::upload_prop_probes,
+            )
                 .in_set(RenderSystems::PrepareResources),
         );
     }
@@ -197,16 +210,18 @@ pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
 }
 
 /// The shared light buffer's full size: the per-frame blob ([`LIGHT_HEADER_ROWS`] rows and the
-/// point table), the interior-prop probe region and the skin-palette regions. Every buffer bound
+/// point table), the lamps' region, the interior-prop probe region and the skin-palette regions. Every buffer bound
 /// as `wow_light` must be this big: wgpu validates the bound size against `wow_model.wesl`'s
 /// whole layout at each draw.
 pub fn light_blob_bytes() -> u64 {
     per_frame_blob_bytes()
+        + super::lamps::region_bytes()
         + (7 * MAX_PROP_PROBES * 16) as u64
         + crate::rig_palette::palette_regions_bytes()
 }
 
-/// The per-frame prefix's size, which is also the probe region's offset.
+/// The per-frame prefix's size, which is also the offset of the lamps' region (tortoise,
+/// `super::lamps`); the probes follow that.
 pub(super) fn per_frame_blob_bytes() -> u64 {
     std::mem::size_of::<LightStd430>() as u64
 }
@@ -225,6 +240,7 @@ fn build_light_data(
     // The per-frame portal PVS, for the rooms term.
     portals: Query<&crate::wmo_portal::WmoPortalInstance>,
     mut data: ResMut<WowLightData>,
+    mut lamps: super::lamps::LampWork,
     time: Res<Time>,
     mut last_dump: Local<f64>,
     mut last_rows_dump: Local<f64>,
@@ -265,6 +281,7 @@ fn build_light_data(
     // by 4π undoes the spawn's premultiply, so the colour is the authored `colour × intensity`,
     // committed raw. Entries past the count stay stale; the count row guards every reader.
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
+    lamps.resolve(view.lamp_light, cam.single().ok().map(|t| t.translation()));
     fresh.mist = match mist.air() {
         Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.to_array()),
         _ => [[0.0; 4]; air::ROWS],

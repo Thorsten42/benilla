@@ -28,6 +28,7 @@ pub fn register_shaders(app: &mut App) {
     // imports is loaded here and kept; a loader test without a renderer has no shaders to load.
     if app.world().contains_resource::<Assets<Shader>>() {
         bevy::shader::load_shader_library!(app, "shaders/air.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/lamps.wesl");
     }
     bevy::asset::embedded_asset!(app, "shaders/terrain.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wesl");
