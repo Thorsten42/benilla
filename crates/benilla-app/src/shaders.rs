@@ -221,6 +221,16 @@ mod tests {
                     plain(&["BLEND_MOD2X"]),
                 ],
             ),
+            (
+                "benilla_world/shaders/effect_velocity.wesl",
+                vec![
+                    plain(&["BLEND_ADD"]),
+                    plain(&["BLEND_ALPHA"]),
+                    plain(&["BLEND_ALPHAKEY"]),
+                    plain(&["BLEND_OPAQUE"]),
+                    plain(&["BLEND_ADD", "DECAL_WORLD_CLIP"]),
+                ],
+            ),
         ];
         let mut ours: Vec<&str> = ids
             .keys()

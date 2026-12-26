@@ -67,9 +67,16 @@ struct ExtractedDraw {
 }
 
 /// One GPU draw after the merge walk: an index range and the bind-group identity its items share.
-struct MergedDraw {
-    index_range: Range<u32>,
-    texture: AssetId<Image>,
+pub(crate) struct MergedDraw {
+    pub(crate) index_range: Range<u32>,
+    pub(crate) texture: AssetId<Image>,
+    /// The camera that draws it, and its raster state: what the velocity pass draws it with again
+    /// (`fsr/effect_velocity.rs`). The items of one draw share a pipeline, so they share these.
+    pub(crate) cam: MainEntity,
+    pub(crate) blend: EffectBlend,
+    pub(crate) raster_bias: i32,
+    pub(crate) raster_slope: f32,
+    pub(crate) no_depth_test: bool,
     light: Option<Buffer>,
     /// This draw's fog and clip row in [`EffectMeta::params`].
     params_offset: u32,
@@ -79,6 +86,9 @@ struct MergedDraw {
 #[derive(Resource)]
 pub struct EffectMeta {
     vertices: RawBufferVec<EffectVertex>,
+    /// Each vertex's motion ([`EffectQuads::motion`]); written only while a camera runs the
+    /// upscaler, empty otherwise.
+    motion: RawBufferVec<[f32; 3]>,
     indices: RawBufferVec<u32>,
     draws: Vec<ExtractedDraw>,
     merged: Vec<MergedDraw>,
@@ -101,6 +111,7 @@ impl Default for EffectMeta {
     fn default() -> Self {
         Self {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
+            motion: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             draws: Vec::new(),
             merged: Vec::new(),
@@ -116,6 +127,28 @@ impl Default for EffectMeta {
 const MAX_CLIP_ROWS: usize = 64;
 
 impl EffectMeta {
+    /// The vertex, motion and index buffers the merged draws index, in a frame that has motion.
+    pub(crate) fn velocity_buffers(&self) -> Option<[&Buffer; 3]> {
+        if self.motion.is_empty() || self.indices.is_empty() {
+            return None;
+        }
+        Some([
+            self.vertices.buffer()?,
+            self.motion.buffer()?,
+            self.indices.buffer()?,
+        ])
+    }
+
+    /// The lane's own view group: [`EffectPipeline::view_layout`], by the view's dynamic offset.
+    pub(crate) fn view_bind_group(&self) -> Option<&BindGroup> {
+        self.view_bind_group.as_ref()
+    }
+
+    /// The merged draws `cam` draws, in draw order.
+    pub(crate) fn merged_for(&self, cam: MainEntity) -> impl Iterator<Item = &MergedDraw> {
+        self.merged.iter().filter(move |m| m.cam == cam)
+    }
+
     /// Write this frame's uniform rows and return the clipped rows' offsets by (fog slot, clip
     /// bits). Rows 0..6 are the fog policies in [`EffectFog::slot`] order: `fog.x` the colour
     /// policy (`0x70baf0`), `fog.y` rain's forced fog with `zw` its start and end.
@@ -183,6 +216,12 @@ pub struct EffectPipeline {
     view_layout: BindGroupLayoutDescriptor,
     image_layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
+}
+
+impl EffectPipeline {
+    pub(crate) fn view_layout(&self) -> &BindGroupLayoutDescriptor {
+        &self.view_layout
+    }
 }
 
 pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
@@ -368,6 +407,16 @@ fn extract_effects(
     }
     meta.vertices.clear();
     meta.vertices.extend(quads.verts.iter().copied());
+    // One row a vertex, also for vertices no draw committed.
+    meta.motion.clear();
+    if quads.tracks_motion() {
+        let rows = quads
+            .motion
+            .iter()
+            .copied()
+            .chain(std::iter::repeat([0.0; 3]));
+        meta.motion.extend(rows.take(quads.verts.len()));
+    }
     meta.draws.clear();
     meta.draws.extend(quads.draws.iter().map(|d| ExtractedDraw {
         cam: d.cam,
@@ -540,6 +589,9 @@ fn prepare_effects(
         }
     }
     meta.vertices.write_buffer(&device, &queue);
+    if !meta.motion.is_empty() {
+        meta.motion.write_buffer(&device, &queue);
+    }
 
     // The merge walk, over each live view's sorted items, never the raw phase map (an unswept
     // entry carries a dead frame's indices): a run of items sharing a [`RunKey`] becomes one
@@ -643,6 +695,11 @@ fn prepare_effects(
                     meta.merged.push(MergedDraw {
                         index_range: index_start..index_end,
                         texture: draw.texture,
+                        cam: MainEntity::from(draw.cam),
+                        blend: draw.blend,
+                        raster_bias: draw.raster_bias,
+                        raster_slope: draw.raster_slope,
+                        no_depth_test: draw.no_depth_test,
                         light: draw.light.clone(),
                         params_offset,
                     });

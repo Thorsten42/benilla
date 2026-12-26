@@ -148,6 +148,19 @@ pub enum EffectLighting {
     Committed,
 }
 
+/// How a draw's vertices moved since the last frame, which the upscaler's velocity pass draws as
+/// their motion (`fsr/velocity.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum EffectMotion {
+    /// Still in the world: its pixels move with the camera alone.
+    #[default]
+    Static,
+    /// Every vertex moved by this world displacement, current minus previous.
+    Rigid(Vec3),
+    /// Each vertex's own displacement, pushed to [`EffectQuads::motion`] beside it.
+    PerVertex,
+}
+
 /// A per-emitter `WowLight` buffer read in place of the world's; the glue-scene booths set it.
 #[derive(Component, Clone)]
 pub struct EffectLightOverride(pub Buffer);
@@ -186,6 +199,11 @@ pub struct EffectDraw {
 pub struct EffectQuads {
     pub verts: Vec<EffectVertex>,
     pub draws: Vec<EffectDraw>,
+    /// Each vertex's world displacement since the last frame ([`EffectMotion`]), parallel to
+    /// [`Self::verts`] once a draw commits; empty while [`Self::tracks_motion`] is false.
+    pub motion: Vec<[f32; 3]>,
+    /// A camera runs the upscaler, the stream's one reader.
+    track_motion: bool,
     /// Has [`begin_effect_frame`] run this frame? A commit before it would be erased, so
     /// [`Self::commit`] asserts it in debug builds: every writer needs
     /// `.after(begin_effect_frame)`. [`clear_effect_frame_flag`] resets it in `Last`.
@@ -197,6 +215,8 @@ impl Default for EffectQuads {
         Self {
             verts: Vec::new(),
             draws: Vec::new(),
+            motion: Vec::new(),
+            track_motion: false,
             // True, so a fixture with no clear can commit; the app's `Last` reset arms the check.
             cleared_this_frame: true,
         }
@@ -231,12 +251,24 @@ pub struct EffectDrawSpec {
     /// model tiles share one atlas where the reference gives each `<Model>` its own viewport
     /// (`0x59c730`), so the fragment discards outside the pane's cell.
     pub clip: Option<Vec4>,
+    /// How the vertices moved since the last frame.
+    pub motion: EffectMotion,
 }
 
 impl EffectQuads {
     /// Open a draw: remember where its vertices start.
-    pub fn begin(&self) -> u32 {
+    pub fn begin(&mut self) -> u32 {
+        if self.track_motion {
+            // So a `PerVertex` writer's rows line up with its vertices.
+            self.motion.resize(self.verts.len(), [0.0; 3]);
+        }
         self.verts.len() as u32
+    }
+
+    /// Whether this frame keeps the motion stream: a writer pushes to [`Self::motion`] and keeps
+    /// last frame's places only while it does.
+    pub fn tracks_motion(&self) -> bool {
+        self.track_motion
     }
 
     /// Close a quad draw over everything pushed since `begin`; an empty range commits nothing.
@@ -263,6 +295,17 @@ impl EffectQuads {
              (see `EffectQuads::cleared_this_frame`)."
         );
         let end = self.verts.len() as u32;
+        if self.track_motion {
+            let row = match spec.motion {
+                EffectMotion::PerVertex => {
+                    debug_assert_eq!(self.motion.len(), end as usize, "one motion row a vertex");
+                    [0.0; 3]
+                }
+                EffectMotion::Static => [0.0; 3],
+                EffectMotion::Rigid(by) => by.to_array(),
+            };
+            self.motion.resize(end as usize, row);
+        }
         if end > start {
             self.draws.push(EffectDraw {
                 cam: spec.cam,
@@ -286,10 +329,16 @@ impl EffectQuads {
     }
 }
 
-/// Clear the stream for a new frame; every family's writer runs after it.
-pub fn begin_effect_frame(mut quads: ResMut<EffectQuads>) {
+/// Clear the stream for a new frame, and keep its motion if a camera runs the upscaler; every
+/// family's writer runs after it.
+pub fn begin_effect_frame(
+    mut quads: ResMut<EffectQuads>,
+    upscaled: Query<(), With<crate::fsr::FsrView>>,
+) {
     quads.verts.clear();
     quads.draws.clear();
+    quads.motion.clear();
+    quads.track_motion = !upscaled.is_empty();
     quads.cleared_this_frame = true;
 }
 
@@ -346,6 +395,63 @@ mod tests {
         );
     }
 
+    /// The motion rows stay beside their vertices whatever the draws before them pushed, and none
+    /// is kept without an upscaler.
+    #[test]
+    fn each_vertex_has_its_draws_motion() {
+        let vertex = EffectVertex {
+            pos: [0.0; 3],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        };
+        let spec = |motion| EffectDrawSpec {
+            cam: Entity::PLACEHOLDER,
+            texture: AssetId::default(),
+            blend: EffectBlend::Add,
+            fog: EffectFog::Off,
+            lighting: EffectLighting::None,
+            anchor: Vec3::ZERO,
+            bias: 0.0,
+            raster_bias: 0,
+            raster_slope: 0.0,
+            cam_relative: false,
+            no_depth_test: false,
+            main_entity: Entity::PLACEHOLDER,
+            light: None,
+            clip: None,
+            motion,
+        };
+        for track in [true, false] {
+            let mut quads = EffectQuads {
+                track_motion: track,
+                ..Default::default()
+            };
+            for motion in [
+                EffectMotion::Static,
+                EffectMotion::Rigid(Vec3::X),
+                EffectMotion::PerVertex,
+                EffectMotion::Rigid(Vec3::Y),
+            ] {
+                let start = quads.begin();
+                quads.verts.extend([vertex; 4]);
+                if track && motion == EffectMotion::PerVertex {
+                    quads.motion.extend([[0.0, 0.0, 1.0]; 4]);
+                }
+                quads.commit_quads(start, spec(motion));
+            }
+            let rows: Vec<[f32; 3]> = quads.motion.iter().step_by(4).copied().collect();
+            if track {
+                assert_eq!(quads.motion.len(), quads.verts.len());
+                assert_eq!(
+                    rows,
+                    [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]
+                );
+            } else {
+                assert!(rows.is_empty());
+            }
+        }
+    }
+
     /// A writer without `.after(begin_effect_frame)` runs first when the clear carries a
     /// dependency it lacks; the graph is `ParticlePlugin`'s clear and `EntitiesPlugin`'s beam.
     mod write_order {
@@ -384,6 +490,7 @@ mod tests {
                     main_entity: Entity::PLACEHOLDER,
                     light: None,
                     clip: None,
+                    motion: EffectMotion::Static,
                 },
             );
         }
@@ -472,9 +579,15 @@ impl<'w> WorldEffectDraw<'w> {
                 main_entity: Entity::PLACEHOLDER,
                 light: None,
                 clip: None,
+                motion: EffectMotion::Static,
             },
             quads: &mut self.quads,
         }
+    }
+
+    /// [`EffectQuads::tracks_motion`].
+    pub fn tracks_motion(&self) -> bool {
+        self.quads.tracks_motion()
     }
 }
 
@@ -540,6 +653,18 @@ impl EffectBatch<'_> {
     pub fn owner(mut self, entity: Entity) -> Self {
         self.spec.main_entity = entity;
         self
+    }
+
+    /// How the batch moved since the last frame; the default is [`EffectMotion::Static`].
+    pub fn moving(mut self, motion: EffectMotion) -> Self {
+        self.spec.motion = motion;
+        self
+    }
+
+    /// The motion sink of an [`EffectMotion::PerVertex`] batch: one row a vertex, and only while
+    /// [`WorldEffectDraw::tracks_motion`].
+    pub fn motion_mut(&mut self) -> &mut Vec<[f32; 3]> {
+        &mut self.quads.motion
     }
 
     /// Push vertices built elsewhere (the decal lanes project once and cache).

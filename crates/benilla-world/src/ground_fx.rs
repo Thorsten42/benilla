@@ -13,7 +13,9 @@ use bevy::prelude::*;
 
 use crate::collision::GroundDecalSurface;
 use crate::decal::{project_decal, DecalFrame};
-use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
+use crate::particles::buffer::{
+    EffectBlend, EffectDrawSpec, EffectFog, EffectMotion, EffectQuads, EffectVertex,
+};
 use crate::view::WorldCamera;
 
 /// One ground-quad decal: the joint it rides, the authored quad, its draw identity and its cache.
@@ -138,8 +140,16 @@ pub(crate) fn update_ground_fx_decals(
         &mut GroundFxDecal,
         Option<&crate::doodad_anim::MatAnim>,
     )>,
+    // Each drawn decal's centre last frame, and this one's, for its motion.
+    mut centres: Local<[bevy::ecs::entity::EntityHashMap<Vec3>; 2]>,
 ) {
     let Ok(cam) = cam.single() else { return };
+    let track_motion = quads.tracks_motion();
+    let [last_centres, centres_now] = &mut *centres;
+    centres_now.clear();
+    if !track_motion {
+        last_centres.clear();
+    }
     let now = time.elapsed_secs();
     let mut surface_count = usize::MAX;
     for (entity, mut decal, mat_anim) in &mut decals {
@@ -186,6 +196,17 @@ pub(crate) fn update_ground_fx_decals(
             .map_or([1.0, 1.0, 1.0], |(anim, origin)| anim.sample(now - origin));
         let tint: [f32; 3] = std::array::from_fn(|i| decal.tint[i] * loop_tint[i]);
         let alpha = mat_anim.map_or(1.0, |m| m.current);
+        // The decal follows its joint, projected again where the joint now stands.
+        let motion = if track_motion {
+            centres_now.insert(entity, decal.center);
+            last_centres
+                .get(&entity)
+                .map_or(EffectMotion::Static, |last| {
+                    EffectMotion::Rigid(decal.center - *last)
+                })
+        } else {
+            EffectMotion::Static
+        };
         let start = quads.begin();
         quads.verts.extend(decal.cache.iter().map(|v| EffectVertex {
             pos: v.pos,
@@ -211,9 +232,11 @@ pub(crate) fn update_ground_fx_decals(
                 main_entity: entity,
                 light: None,
                 clip: None,
+                motion,
             },
         );
     }
+    std::mem::swap(last_centres, centres_now);
 }
 
 /// Runs the placement pass in `BillboardPlace`, after transform propagation so joints carry this

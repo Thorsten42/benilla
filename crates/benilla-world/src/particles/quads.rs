@@ -158,6 +158,33 @@ fn depth_order(depths: impl Iterator<Item = f32>) -> Vec<usize> {
     order
 }
 
+/// Where [`expand_quads`] writes each vertex's motion since the last frame.
+pub(super) struct MotionOut<'a> {
+    /// The emitter's placement last frame.
+    pub(super) prev_placement: Transform,
+    pub(super) dt: f32,
+    pub(super) out: &'a mut Vec<[f32; 3]>,
+}
+
+/// One particle's world displacement since the last frame, or since its birth in this one. A
+/// world-mode particle moved by its own velocity; a model-mode one also rides the emitter. A
+/// transport's own movement is left out.
+fn particle_motion(
+    frame: &DrawFrame,
+    placement: &Transform,
+    prev_placement: &Transform,
+    p: &Particle,
+    dt: f32,
+) -> Vec3 {
+    let step = p.vel * dt.min(p.age.max(0.0));
+    if frame.anchored {
+        frame.ride.dir_to_world(step)
+    } else {
+        stored_to_world(frame, placement, p.pos)
+            - stored_to_world(frame, prev_placement, p.pos - step)
+    }
+}
+
 /// Expand one pool into the shared stream: world-space quads, corners in perimeter order for the
 /// lane's `[0,1,2, 0,2,3]` indices.
 pub(super) fn expand_quads(
@@ -167,6 +194,7 @@ pub(super) fn expand_quads(
     placement: &Transform,
     cam: &CamBasis,
     out: &mut Vec<EffectVertex>,
+    mut motion: Option<MotionOut>,
 ) {
     let anchored = frame.anchored;
     let (cam_right, cam_up) = (cam.right, cam.up);
@@ -234,6 +262,7 @@ pub(super) fn expand_quads(
         // `size` is the half-extent (corners ±1.0, `0x7b2d0c`), times the gated twinkle and the
         // flagged instance scale; a twinkle range with min == max burns steady.
         let half = size * def.twinkle(noise) * scale;
+        let first = out.len();
         let mut push_quad = |corners: [Vec3; 4], quv: [[f32; 2]; 4]| {
             for (c, t) in corners.iter().zip(quv) {
                 out.push(EffectVertex {
@@ -312,12 +341,19 @@ pub(super) fn expand_quads(
                 );
             }
         }
+        // Every quad of a particle moves with its centre.
+        if let Some(motion) = &mut motion {
+            let moved = particle_motion(frame, placement, &motion.prev_placement, p, motion.dt);
+            motion
+                .out
+                .extend(std::iter::repeat_n(moved.to_array(), out.len() - first));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{depth_order, expand_quads, spin_angle, CamBasis, DrawFrame, Particle};
+    use super::{depth_order, expand_quads, spin_angle, CamBasis, DrawFrame, MotionOut, Particle};
     use bevy::prelude::{Quat, Transform, Vec3};
 
     /// The `0x7b2dda` negate: only a negative angle on a bit-5 particle flips.
@@ -342,6 +378,65 @@ mod tests {
         assert_eq!(depth_order([1.0; 3].into_iter()), [2, 1, 0]);
         assert_eq!(depth_order([2.0, 1.0, 2.0, 2.0].into_iter()), [3, 0, 2, 1]);
         assert!(depth_order(std::iter::empty()).is_empty());
+    }
+
+    /// A sorted emitter's motion rows follow the order it writes its particles in, one row a
+    /// vertex; a particle born inside the frame moved only since its birth; a model-mode cloud
+    /// also moves with its emitter.
+    #[test]
+    fn a_particles_motion_sits_beside_its_vertices() {
+        let at = |z: f32, age: f32| Particle {
+            pos: Vec3::new(0.0, 0.0, z),
+            vel: Vec3::new(z, 0.0, 0.0),
+            age,
+            life: 9.0,
+            phase: 0,
+            fresh: false,
+            quat: Quat::IDENTITY,
+            angvel: Vec3::ZERO,
+        };
+        let pool = [at(-1.0, 5.0), at(-5.0, 5.0), at(-3.0, 0.25)];
+        let cam = CamBasis {
+            right: Vec3::X,
+            up: Vec3::Y,
+            pos: Vec3::ZERO,
+        };
+        let run = |anchored: bool, flags: u32| {
+            let frame = DrawFrame {
+                anchored,
+                ride: crate::ride_frame::StoredFrame::default(),
+                alpha: 1.0,
+                size_scale: 1.0,
+            };
+            let mut def = crate::particles::tests::plain_def();
+            def.flags = flags;
+            let (mut verts, mut rows) = (Vec::new(), Vec::new());
+            let motion = MotionOut {
+                prev_placement: Transform::from_xyz(0.0, -2.0, 0.0),
+                dt: 0.5,
+                out: &mut rows,
+            };
+            expand_quads(
+                &def,
+                &pool,
+                &frame,
+                &Transform::IDENTITY,
+                &cam,
+                &mut verts,
+                Some(motion),
+            );
+            assert_eq!(verts.len(), rows.len());
+            rows.into_iter()
+                .step_by(4)
+                .map(Vec3::from)
+                .collect::<Vec<_>>()
+        };
+        let x = |v: f32| Vec3::new(v, 0.0, 0.0);
+        assert_eq!(run(true, 0), [x(-0.5), x(-2.5), x(-0.75)]);
+        assert_eq!(run(true, 0x2), [x(-2.5), x(-0.75), x(-0.5)]);
+        for moved in run(false, 0) {
+            assert_eq!(moved.y, 2.0);
+        }
     }
 
     /// File flag 0x2 (runtime 0x10, `0x7b3a1b`) writes the cloud back to front; without it the
@@ -375,7 +470,15 @@ mod tests {
             let mut def = crate::particles::tests::plain_def();
             def.flags = flags;
             let mut out = Vec::new();
-            expand_quads(&def, &pool, &frame, &Transform::IDENTITY, &cam, &mut out);
+            expand_quads(
+                &def,
+                &pool,
+                &frame,
+                &Transform::IDENTITY,
+                &cam,
+                &mut out,
+                None,
+            );
             out.chunks(4).map(|q| q[0].pos[2]).collect::<Vec<_>>()
         };
         assert_eq!(depths(0x2), [-5.0, -3.0, -1.0], "back to front");
@@ -412,7 +515,15 @@ mod tests {
         let mut def = crate::particles::tests::plain_def();
         def.flags = 0x2;
         let mut out = Vec::new();
-        expand_quads(&def, &pool, &frame, &Transform::IDENTITY, &cam, &mut out);
+        expand_quads(
+            &def,
+            &pool,
+            &frame,
+            &Transform::IDENTITY,
+            &cam,
+            &mut out,
+            None,
+        );
         let z: Vec<f32> = out.chunks(4).map(|q| q[0].pos[2]).collect();
         assert_eq!(z, [0.500_000_06, 0.5]);
     }
@@ -446,7 +557,15 @@ mod tests {
                 size_scale: 1.0,
             };
             let mut out = Vec::new();
-            expand_quads(&def, &pool, &frame, &Transform::IDENTITY, &cam, &mut out);
+            expand_quads(
+                &def,
+                &pool,
+                &frame,
+                &Transform::IDENTITY,
+                &cam,
+                &mut out,
+                None,
+            );
             out[0].color
         };
 

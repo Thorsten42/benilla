@@ -453,6 +453,7 @@ fn push_drift(
                 main_entity: Entity::PLACEHOLDER,
                 light: None,
                 clip: None,
+                motion: crate::particles::buffer::EffectMotion::Static,
             },
         );
         cloud.submitted = submitted;

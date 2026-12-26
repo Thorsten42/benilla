@@ -8,9 +8,10 @@ use bevy::prelude::*;
 use crate::view::WorldCamera;
 
 use super::buffer::{
-    EffectDrawSpec, EffectFog, EffectLightOverride, EffectLighting, EffectQuads, EffectVertex,
+    EffectDrawSpec, EffectFog, EffectLightOverride, EffectLighting, EffectMotion, EffectQuads,
+    EffectVertex,
 };
-use super::quads::{expand_quads, CamBasis, DrawFrame};
+use super::quads::{expand_quads, CamBasis, DrawFrame, MotionOut};
 use super::{
     accumulate_emission, emit_local, next_u32, rand01, rand_s11, ChildDraw, ChildEmitter,
     EmitterFade, OwnerLoss, Particle, ParticleEmitter, ParticleTuning, MAX_PARTICLES,
@@ -425,8 +426,13 @@ pub(super) fn simulate_particles(
             Without<ChildDraw>,
         ),
     >,
-    // A hosted emitter's sequence: its host's live `AnimationPlayer` slot and clip time.
-    hosts: Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    // A hosted emitter's sequence: its host's live `AnimationPlayer` slot and clip time. With it,
+    // each drawn emitter's placement last frame and this one's: one parameter, as the system is at
+    // Bevy's sixteen.
+    (hosts, mut placements): (
+        Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
+        Local<[bevy::ecs::entity::EntityHashMap<Transform>; 2]>,
+    ),
     mut dumps: super::dumps::Dumps,
 ) {
     let Ok((world_cam, cam_tf, frustum, camera, projection, cam_local)) = cam.single() else {
@@ -455,6 +461,13 @@ pub(super) fn simulate_particles(
     let (farclip, exterior_gate, camera_instance) = gates.scene(Some((&*cam_tf, &*projection)));
     let dump_frame = dumps.depth_frame(time.elapsed_secs());
     let emit_dump = dumps.emit.due(time.elapsed_secs());
+    let quads = &mut *quads;
+    let track_motion = quads.tracks_motion();
+    let [last_placement, placement_now] = &mut *placements;
+    placement_now.clear();
+    if !track_motion {
+        last_placement.clear();
+    }
 
     for (
         entity,
@@ -995,9 +1008,29 @@ pub(super) fn simulate_particles(
             } else {
                 0.0
             };
+        // Where the emitter stood last frame; here, when it was not drawn then.
+        let prev_placement = if track_motion {
+            placement_now.insert(entity, *placement);
+            last_placement.get(&entity).copied().unwrap_or(*placement)
+        } else {
+            *placement
+        };
         let start = quads.begin();
         if want_quads && !particles.is_empty() {
-            expand_quads(def, particles, &frame, placement, &cam, &mut quads.verts);
+            let motion = track_motion.then_some(MotionOut {
+                prev_placement,
+                dt,
+                out: &mut quads.motion,
+            });
+            expand_quads(
+                def,
+                particles,
+                &frame,
+                placement,
+                &cam,
+                &mut quads.verts,
+                motion,
+            );
         }
         // `$WOW_PARTICLE_DEPTHDUMP` over the quads just written; booths draw to their own target.
         if let Some(fidx) = dump_frame {
@@ -1060,6 +1093,7 @@ pub(super) fn simulate_particles(
                 light: light_override.map(|l| l.0.clone()),
                 // A UI model tile's pane cell (`set_clip`); `None` in the world.
                 clip: *clip,
+                motion: EffectMotion::PerVertex,
             },
         );
         // Child pools: their own texture, blend and fog, the parent's anchor and rung.
@@ -1068,6 +1102,11 @@ pub(super) fn simulate_particles(
                 continue;
             }
             let cstart = quads.begin();
+            let motion = track_motion.then_some(MotionOut {
+                prev_placement,
+                dt,
+                out: &mut quads.motion,
+            });
             expand_quads(
                 &child.def,
                 &child.particles,
@@ -1075,6 +1114,7 @@ pub(super) fn simulate_particles(
                 placement,
                 &cam,
                 &mut quads.verts,
+                motion,
             );
             let child_lighting = fold_committed_light(
                 &mut quads.verts[cstart as usize..],
@@ -1100,10 +1140,12 @@ pub(super) fn simulate_particles(
                     light: light_override.map(|l| l.0.clone()),
                     // The parent's cell and clip.
                     clip: *clip,
+                    motion: EffectMotion::PerVertex,
                 },
             );
         }
     }
+    std::mem::swap(last_placement, placement_now);
 }
 
 /// The two per-model multipliers a cloud takes from its owner: render alpha and committed light.
