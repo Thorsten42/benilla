@@ -19,6 +19,7 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/effect_velocity.wesl");
     bevy::asset::embedded_asset!(app, "shaders/static_gx.wesl");
     bevy::asset::embedded_asset!(app, "shaders/sun_shafts.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/lamp_halos.wesl");
     bevy::asset::embedded_asset!(app, "shaders/mist.wesl");
 }
 
@@ -59,7 +60,7 @@ mod tests {
             );
         }
         // One per `embedded_asset!` line in `plugin`.
-        assert_eq!(found, 11, "the engine's shader set changed size");
+        assert_eq!(found, 12, "the engine's shader set changed size");
     }
 
     /// Every `.wesl` file under `dir` of the embedded source.
