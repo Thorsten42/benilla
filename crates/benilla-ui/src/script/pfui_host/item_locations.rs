@@ -115,6 +115,15 @@ fn by_guid(lua: &Lua, model: &Model, guid: u64) -> Option<Found> {
         })
 }
 
+/// Whether the player wears or carries item `guid`, the bank aside.
+pub(in crate::script::pfui_host) fn carries(lua: &Lua, model: &Model, guid: u64) -> bool {
+    let worn = crate::script::worn::worn_keys(lua, model);
+    worn.iter().flatten().any(|(worn, _)| *worn == guid)
+        || crate::script::held::bag_items(lua, model)
+            .into_iter()
+            .any(|(bag, _, item)| item.guid == guid && !super::is_bank(bag))
+}
+
 /// `Item::Location::Resolve`: the item a location names, `None` for an empty or unknown place.
 fn resolve(lua: &Lua, value: &Value) -> Option<Found> {
     let model = lua.app_data_ref::<Model>().expect("model");

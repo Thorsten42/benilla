@@ -63,13 +63,7 @@ struct Point {
 }
 
 fn clamp01(v: f32) -> f32 {
-    if v < 0.0 {
-        0.0
-    } else if v > 1.0 {
-        1.0
-    } else {
-        v
-    }
+    v.clamp(0.0, 1.0)
 }
 
 /// Where the ray from the centre at `turn` leaves the quad.

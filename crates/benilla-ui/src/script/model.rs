@@ -953,6 +953,9 @@ pub(crate) struct Model {
     pub(crate) mail_send_cod: u32,
     /// The Send tab's attached item (`0xb6ef90`), whose guid the send carries.
     pub(crate) mail_send_item: Option<cursor::CursorItem>,
+    /// The draft's other attachments and the mails on their way out, a ClassicAPI client's.
+    #[cfg(feature = "pfui")]
+    pub(crate) mail_draft: super::pfui_host::mail::Draft,
     /// The usable stationery, in the picker's order.
     pub(crate) mail_stationeries: Vec<mail::StationeryView>,
     /// `SelectStationery`'s `Stationery.dbc` id; 0 is none, which silences `SendMail`.
@@ -1810,6 +1813,8 @@ impl Model {
             mail_send_money: 0,
             mail_send_cod: 0,
             mail_send_item: None,
+            #[cfg(feature = "pfui")]
+            mail_draft: super::pfui_host::mail::Draft::default(),
             mail_stationeries: Vec::new(),
             mail_stationery: 0,
             mail_packages: Vec::new(),

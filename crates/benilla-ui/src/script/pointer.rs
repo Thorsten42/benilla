@@ -9,7 +9,7 @@
 //! such frame in the order of the hover walk (`0x7661cd` in `0x7660d0`) wins, which
 //! [`crate::order::hit_test`] implements over [`crate::order::pick_order`].
 
-use mlua::Value;
+use mlua::{Lua, Value};
 
 use crate::layout::Rect;
 use crate::order;

@@ -86,6 +86,7 @@ pub mod macro_display;
 pub(crate) mod macro_primary_spell;
 pub mod macro_run;
 pub mod macro_verbs;
+pub(crate) mod mail;
 pub mod maps;
 pub(crate) mod mask;
 mod merchant;
@@ -1122,6 +1123,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     group_verbs::install(lua)?;
     // After every namespace it adds to (C_Item, C_QuestLog, C_PlayerInfo) is built.
     data_loads::install(lua)?;
+    // Over `tooltip_subjects`: the attachment a tooltip shows is brought into focus first.
+    mail::install(lua)?;
     Ok(())
 }
 

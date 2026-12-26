@@ -3288,7 +3288,9 @@ mod tests {
     /// the swing's packet, which finds the field at 0.
     #[test]
     fn the_feed_logs_a_killing_swings_overkill() {
+        use crate::pfui::test_support::ME;
         use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
+        use benilla_protocol::messages::AttackerState;
         let fields = [(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_MAXHEALTH, 1000)];
         let mut app = logging(&[(MOB, &fields)], Vec::new());
         let at = Instant::now();

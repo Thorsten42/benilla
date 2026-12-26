@@ -321,6 +321,7 @@ impl Plugin for PfuiPlugin {
         attention::register(app);
         crate::ui_unit::pfui::register(app);
         crate::ui_aura::pfui::register(app);
+        crate::ui_mail::pfui::register(app);
         crate::target::pfui::register(app);
         app.add_systems(Update, feed_clock.in_set(InputSnapshots));
         app.init_resource::<WindowPixels>();
@@ -350,10 +351,22 @@ impl Plugin for PfuiPlugin {
 /// reads the player and the units through the host and makes its calls inside it, as the lanes'
 /// own handlers do. The VM's copies of the player's state are not kept current, so a handler run
 /// without the host read the player as absent (pfUI's castbar never showed).
-fn raise_held_events(mut vm: crate::script_calls::HostedVm) {
+fn raise_held_events(
+    mut vm: crate::script_calls::HostedVm,
+    commands: Option<Res<crate::net::NetCommands>>,
+) {
     vm.run(|script| {
-        if let Some(script) = script {
-            benilla_ui::script::pfui_host::raise_held(script.lua());
+        let Some(script) = script else {
+            return;
+        };
+        benilla_ui::script::pfui_host::raise_held(script.lua());
+        // The world tick's step of a mail with more than one item.
+        if script.step_mail_queue() {
+            if let Some(commands) = &commands {
+                let _ = commands
+                    .0
+                    .send(crate::net::ClientCommand::QueryNextMailTime);
+            }
         }
     });
 }

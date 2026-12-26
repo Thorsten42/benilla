@@ -28,7 +28,7 @@ mod actions;
 
 #[path = "item_locations.rs"]
 mod locations;
-pub(super) use locations::location_of;
+pub(super) use locations::{carries, location_of};
 
 #[path = "container_slots.rs"]
 mod container_slots;

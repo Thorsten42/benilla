@@ -4,7 +4,8 @@
 //!
 //! Follows ClassicAPI's `nameplate/Events.cpp`.
 
-use super::{event_dispatch, Model};
+use super::Model;
+use crate::script::pfui_host::event_dispatch;
 use mlua::{Lua, Table, Value};
 
 /// Fire `event` to its listeners with `frame` as `arg1`: `event` is set once around the walk, and

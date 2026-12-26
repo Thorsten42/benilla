@@ -13,7 +13,7 @@ fn extended() -> UiScript {
 /// list left empty goes with its order.
 #[test]
 fn animations_ordered_after_they_are_made_share_their_order() {
-    let mut script = extended();
+    let script = extended();
     script
         .run(
             r#"

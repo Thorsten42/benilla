@@ -11,7 +11,7 @@ fn extended() -> UiScript {
 /// Three listeners of `PLAYER_ALIVE` in the order A, B, C, each logging its name and then running
 /// its entry of `does`.
 fn three() -> UiScript {
-    let mut script = extended();
+    let script = extended();
     script
         .run(
             r#"
