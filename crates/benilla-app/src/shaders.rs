@@ -213,6 +213,43 @@ mod tests {
                 vec![mesh(&[]), mesh(&["VERTEX_COLORS"])],
             ),
             ("benilla_assets/shaders/wdl.wesl", vec![mesh(&[])]),
+            // tortoise: a far view's tiles, water and landmarks, each with and without the promise
+            // about its depth (`promise_depth`); a device that takes none gets the shader without.
+            (
+                "benilla_assets/shaders/far_tile.wesl",
+                vec![
+                    mesh(&["VERTEX_COLORS"]),
+                    mesh(&["VERTEX_COLORS", "DEPTH_PROMISE"]),
+                ],
+            ),
+            (
+                "benilla_assets/shaders/far_water.wesl",
+                vec![
+                    mesh(&["VERTEX_COLORS"]),
+                    mesh(&["VERTEX_COLORS", "DEPTH_PROMISE"]),
+                ],
+            ),
+            (
+                "benilla_assets/shaders/far_object.wesl",
+                vec![
+                    mesh(&[]),
+                    mesh(&["VERTEX_COLORS"]),
+                    mesh(&["DEPTH_PROMISE"]),
+                    mesh(&["VERTEX_COLORS", "DEPTH_PROMISE"]),
+                ],
+            ),
+            // tortoise: the mist's sheet draws positions alone.
+            (
+                "benilla_world/shaders/mist.wesl",
+                vec![with(
+                    3,
+                    &[
+                        "MESH_PIPELINE",
+                        "VERTEX_OUTPUT_INSTANCE_INDEX",
+                        "VERTEX_POSITIONS",
+                    ],
+                )],
+            ),
             (
                 "benilla_world/shaders/sky_vertex.wesl",
                 vec![mesh(&[]), mesh(&["VERTEX_COLORS"])],
@@ -267,6 +304,8 @@ mod tests {
             .keys()
             .map(String::as_str)
             .filter(|p| p.starts_with("benilla_"))
+            // tortoise: the fog module has no entry point; every world shader's case composes it.
+            .filter(|p| *p != "benilla_assets/shaders/air.wesl")
             .collect();
         ours.sort_unstable();
         let mut named: Vec<&str> = cases.iter().map(|(p, _)| *p).collect();
@@ -280,9 +319,19 @@ mod tests {
                 let module = cache
                     .get(pipeline, id, &defs)
                     .unwrap_or_else(|e| panic!("{path} {defs:?}: does not compose: {e}"));
+                // tortoise: the promise stands on the entry point exactly when it was asked for.
+                let promises = module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.early_depth_test.is_some());
+                let asked = defs
+                    .iter()
+                    .any(|d| matches!(d, ShaderDefVal::Bool(n, true) if n == "DEPTH_PROMISE"));
+                assert_eq!(promises, asked, "{path} {defs:?}: the depth promise");
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::default(),
+                    naga::valid::Capabilities::default()
+                        | naga::valid::Capabilities::EARLY_DEPTH_TEST,
                 )
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{path} {defs:?}: does not validate: {e:?}"));
