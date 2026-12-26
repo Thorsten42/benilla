@@ -6,8 +6,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Fixtures for the unknown-key fallback (`ui_petition::lines` and `benilla_ui::messages`'
-/// `kind_of`), which need a key the client does not have.
-const NOT_A_MESSAGE: &[&str] = &["ERR_SOMETHING_UNCARVED", "ERR_NOT_A_REAL_MESSAGE"];
+/// `kind_of`), which need a key the client does not have; then the strings of ClassicAPI's own addon,
+/// which the layer shows with their text in hand (`pfui_host::mail`) and never by a catalog row.
+const NOT_A_MESSAGE: &[&str] = &[
+    "ERR_SOMETHING_UNCARVED",
+    "ERR_NOT_A_REAL_MESSAGE",
+    "ERR_MAIL_INVALID_ATTACHMENT_SLOT",
+    "ERR_MAIL_TOO_MANY_ATTACHMENTS",
+];
 
 /// The generated catalog, skipped: walking it would make every key trivially present.
 const GENERATED: &str = "catalog.rs";

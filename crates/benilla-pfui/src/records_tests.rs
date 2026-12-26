@@ -361,14 +361,16 @@ fn a_spell_waiting_for_an_item_takes_the_first_carried_match() {
                 class: 2,
                 subclass_mask: 1 << 7,
                 inventory_type_mask: 0,
+                item_level: 20,
             },
         )]),
     )
     .unwrap();
-    for (id, name, class, subclass, flags) in [
-        (2000, "Sword of the Owl", 2, 7, 0),
-        (3000, "Axe of Testing", 2, 0, 0),
-        (4000, "Guild Charter", 2, 7, 0x2000),
+    for (id, name, class, subclass, flags, item_level) in [
+        (2000, "Sword of the Owl", 2, 7, 0, 20),
+        (3000, "Axe of Testing", 2, 0, 0, 20),
+        (4000, "Guild Charter", 2, 7, 0x2000, 20),
+        (5000, "Worn Shortsword", 2, 7, 0, 19),
     ] {
         script.set_item_template(
             id,
@@ -378,6 +380,7 @@ fn a_spell_waiting_for_an_item_takes_the_first_carried_match() {
                 subclass,
                 inventory_type: 13,
                 flags,
+                item_level,
                 ..Default::default()
             },
         );
@@ -390,6 +393,7 @@ fn a_spell_waiting_for_an_item_takes_the_first_carried_match() {
                 (1, slot(3000, "Axe of Testing", None, 0)),
                 (2, slot(2000, "Sword of the Owl", Some((40, 50)), 0)),
                 (3, slot(4000, "Guild Charter", None, 0)),
+                (4, slot(5000, "Worn Shortsword", None, 0)),
             ]
             .into(),
             ..Default::default()
@@ -439,7 +443,8 @@ fn a_spell_waiting_for_an_item_takes_the_first_carried_match() {
         assert(match({bagID = 0, slotIndex = 2}) == true, 'a sword')
         assert(match({bagID = 0, slotIndex = 1}) == false, 'an axe')
         assert(match({bagID = 0, slotIndex = 3}) == false, 'a charter')
-        assert(match({bagID = 0, slotIndex = 4}) == false, 'an empty slot')
+        assert(match({bagID = 0, slotIndex = 4}) == false, 'a sword a level too low')
+        assert(match({bagID = 0, slotIndex = 5}) == false, 'an empty slot')
         assert(match({equipmentSlotIndex = 16}) == true, 'worn, broken or not')
         SpellTargetItem(2000)
         SpellTargetItem('sword of the OWL')

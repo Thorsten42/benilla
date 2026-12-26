@@ -303,6 +303,14 @@ pub struct Frame {
     /// (`frame/Alpha.cpp`); `None` until one did, which reads as 255.
     #[cfg(feature = "pfui")]
     pub own_alpha: Option<u8>,
+    /// A ClassicAPI client's `SetIgnoreParentAlpha` (`frame/Alpha.cpp`): the frame draws at its own
+    /// alpha alone.
+    #[cfg(feature = "pfui")]
+    pub ignores_parent_alpha: bool,
+    /// A ClassicAPI client's highlight lock on a frame that is no Button, whose own lock is
+    /// [`ButtonState::locked_highlight`]: the hover leaves the HIGHLIGHT layer alone.
+    #[cfg(feature = "pfui")]
+    pub locked_highlight: bool,
     /// A default nameplate, under which a ClassicAPI client keeps 1.12's alpha rule.
     #[cfg(feature = "pfui")]
     pub nameplate: bool,
@@ -399,6 +407,10 @@ pub struct WidgetArena {
     link_log: Option<Vec<FrameHandle>>,
     /// The draw list's fingerprint cache ([`crate::order::traversal`]).
     pub(crate) order_cache: crate::order::OrderCache,
+    /// A ClassicAPI client's frames raised above their own level for the draw and the mouse: the
+    /// stacked nameplates that cover one another, and the chat bubbles over them.
+    #[cfg(feature = "pfui")]
+    raised: rustc_hash::FxHashMap<FrameHandle, crate::script::nameplate::pfui::stacking::Raised>,
     /// How many times something the draw or pick order reads has changed ([`Self::order_changed`]).
     order_mutations: u64,
     /// The live model panes, so the host's passes over them (the paint list, the implicit rects)
@@ -461,6 +473,8 @@ impl WidgetArena {
             renumbers: 0,
             link_log: None,
             order_cache: Default::default(),
+            #[cfg(feature = "pfui")]
+            raised: Default::default(),
             order_mutations: 0,
             model_kinds: Vec::new(),
             walked_kinds: Vec::new(),
@@ -546,6 +560,60 @@ impl WidgetArena {
                 self.order_changed();
             }
         }
+    }
+
+    /// Raise `roots`, each with the children that follow its level, by so many levels for the draw,
+    /// back to front; none lowers all. The front one of each level takes the mouse first, as the
+    /// client puts them back front to back (`nameplate/DrawOrder.cpp`'s `Lower`).
+    #[cfg(feature = "pfui")]
+    pub(crate) fn set_raised(&mut self, roots: &[(FrameHandle, u16)]) {
+        use crate::script::nameplate::pfui::stacking::Raised;
+        if roots.is_empty() && self.raised.is_empty() {
+            return;
+        }
+        let mut raised = rustc_hash::FxHashMap::default();
+        for &(root, by) in roots.iter().rev() {
+            let mut walk = vec![root];
+            while let Some(h) = walk.pop() {
+                let Some(f) = self.frame(h) else { continue };
+                let place = raised.len() as u32;
+                if raised.insert(h, Raised { by, place }).is_some() {
+                    continue;
+                }
+                // Preorder, a cross-strata child left where it is, as the level setter recurses.
+                walk.extend(
+                    (f.children.iter().rev().copied())
+                        .filter(|&c| self.frame(c).is_some_and(|cf| cf.strata == f.strata)),
+                );
+            }
+        }
+        if raised != self.raised {
+            self.raised = raised;
+            self.order_changed();
+        }
+    }
+
+    /// The level frame `h` draws at: its own, or that raised by [`Self::set_raised`].
+    #[inline]
+    pub(crate) fn draw_level(&self, h: FrameHandle, frame: &Frame) -> u16 {
+        #[cfg(feature = "pfui")]
+        if let Some(raised) = self.raised.get(&h) {
+            return frame.level.saturating_add(raised.by);
+        }
+        let _ = h;
+        frame.level
+    }
+
+    /// Frame `h`'s stamp in its level's mouse list: its own, or, raised by [`Self::set_raised`],
+    /// one behind every frame that is not.
+    #[inline]
+    pub(crate) fn mouse_order(&self, h: FrameHandle, frame: &Frame) -> u64 {
+        #[cfg(feature = "pfui")]
+        if let Some(raised) = self.raised.get(&h) {
+            return (1 << 63) | u64::from(raised.place);
+        }
+        let _ = h;
+        frame.mouse_stamp
     }
 
     /// Every live frame, in arena order, not draw order.
@@ -749,6 +817,10 @@ impl WidgetArena {
             alpha_fade: None,
             #[cfg(feature = "pfui")]
             own_alpha: None,
+            #[cfg(feature = "pfui")]
+            ignores_parent_alpha: false,
+            #[cfg(feature = "pfui")]
+            locked_highlight: false,
             #[cfg(feature = "pfui")]
             nameplate: false,
             kind_state: match kind {

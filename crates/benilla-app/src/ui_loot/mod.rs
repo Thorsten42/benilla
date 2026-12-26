@@ -24,7 +24,7 @@ use crate::ui_items::KEYRING_CONTAINER;
 use crate::ui_party::{GroupState, GROUP_MEMBER_SUBGROUP};
 use crate::ui_script::{SweepApp, SweepLeg, UiFeed};
 
-pub(crate) use calls::{interaction_byte, LootSteps, OpenItem};
+pub(crate) use calls::{decided_byte, LootSteps, OpenItem};
 pub(crate) use live::LootLive;
 
 #[cfg(test)]
@@ -32,6 +32,10 @@ mod call_tests;
 mod calls;
 mod live;
 mod net;
+#[cfg(feature = "pfui")]
+pub(crate) mod pfui;
+#[cfg(all(test, feature = "pfui"))]
+mod pfui_tests;
 #[cfg(test)]
 mod receive_tests;
 #[cfg(test)]
@@ -318,6 +322,9 @@ enum Step {
     /// `SMSG_ITEM_PUSH_RESULT`'s `OnItemPush` (`0x491a60`): `ITEM_PUSH` and the line, reading the
     /// window the packets before it left.
     Push(PendingReceive, Window),
+    /// The player's own cast that opens a loot window went off, ahead of its response.
+    #[cfg(feature = "pfui")]
+    CastLoot(benilla_ui::script::pfui_host::auto_loot::CastLoot),
 }
 
 /// The loot session: the window, the loot lane, the pushes waiting on their records, which outlive
@@ -962,7 +969,7 @@ impl LootState {
 
 /// The active player's auto-loot byte (`+0x1d30`): the copier's end sweeps while it is set
 /// (`0x4c1ec7`, `0x4c2b1d`), and the sweep clears it (`0x4c2219`). Each loot interaction stores it
-/// through `SetAutoLoot` (`0x5df460`), from the keys held then ([`interaction_byte`]).
+/// through `SetAutoLoot` (`0x5df460`), from the keys held then ([`decided_byte`]).
 #[derive(Resource, Default)]
 pub(crate) struct AutoLootByte(pub(crate) bool);
 
@@ -970,7 +977,7 @@ pub(crate) struct AutoLootByte(pub(crate) bool);
 /// registered at `0x48fd1c`, default `"1"`), read only by the loot-roll line composers.
 /// Deviation: `autoLootDefault` is benilla's own option, 1.12 auto-looting only on a shift-click,
 /// and off is 1.12's behaviour. On, every window auto-loots unless Shift is held: an interaction
-/// stores the byte inverted by it ([`interaction_byte`]), and a pickpocket or disenchant window,
+/// stores the byte inverted by it ([`decided_byte`]), and a pickpocket or disenchant window,
 /// which no interaction stores the byte for, takes it at its copier's end from the Shift held
 /// then.
 #[derive(Resource)]
@@ -1551,6 +1558,13 @@ fn fire_step(vm: &mut LootVm, reads: &LootReads, step: Step) {
         Step::Push(r, at) => on_its_window(vm, at, |vm| {
             let still = emit_pushes(vm, vec![r], &reads.pushes());
             vm.own().0.loot.waiting.extend(still);
+        }),
+        #[cfg(feature = "pfui")]
+        Step::CastLoot(cast) => vm.turn(|script, (mut steps, _)| {
+            let default = steps.cfg.auto_loot;
+            if let Some(byte) = script.and_then(|s| s.cast_auto_loots(cast, default)) {
+                steps.byte.0 = byte;
+            }
         }),
     }
 }

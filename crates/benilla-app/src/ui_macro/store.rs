@@ -11,9 +11,13 @@ use benilla_ui::script::{
     macro_slot_word, s_str_to_int, s_str_tokenize, MacroView, CHARACTER_ID_BASE, MAX_MACROS,
 };
 
-/// The reader's and the writer's line buffers, and the reader's header token buffers: 0x100 bytes
-/// (`0x4f0677`, `0x4f0b93`, `0x4f06b3`).
-const LINE_BYTES: usize = 0x100;
+/// The reader's and the writer's line buffers: 0x100 bytes (`0x4f0677`, `0x4f0b93`). ClassicAPI's
+/// `macro/LineBuffers.cpp` makes both as large as the body, 0x400, so a line of any length the
+/// body holds survives a logout and the next login.
+const LINE_BYTES: usize = if cfg!(feature = "pfui") { 0x400 } else { 0x100 };
+
+/// The reader's header token buffers (`0x4f06b3`), 0x100 bytes.
+const TOKEN_BYTES: usize = 0x100;
 
 /// The header's name and icon delimiters (`0x84cb48`), with quotes on.
 const NAME_DELIMS: &[u8] = b" \"\r\n";
@@ -34,7 +38,7 @@ fn token_text(bytes: Vec<u8>) -> String {
 }
 
 /// The lines of `text` as the tokenizer splits them on CR and LF into a [`LINE_BYTES`] buffer:
-/// blank lines are no tokens, and each keeps its first 255 bytes.
+/// blank lines are no tokens, and each keeps what the buffer holds.
 fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut cursor = text.as_bytes();
     std::iter::from_fn(move || {
@@ -79,7 +83,8 @@ pub(super) fn parse(text: &str, per_character: bool) -> Vec<MacroView> {
             continue;
         }
         let mut cursor = line.as_bytes();
-        let mut token = |delims: &[u8]| token_text(s_str_tokenize(&mut cursor, LINE_BYTES, delims));
+        let mut token =
+            |delims: &[u8]| token_text(s_str_tokenize(&mut cursor, TOKEN_BYTES, delims));
         if benilla_ui::crt::str_cmp_i(&token(b" "), "MACRO") != 0 {
             continue; // stray text between records
         }
@@ -424,17 +429,18 @@ mod tests {
         assert_eq!(write(m.iter()), "MACRO -5 \"n\" \r\nEND\r\n");
     }
 
-    /// The reader's line buffer and the writer's are 0x100 bytes (`0x4f0677`, `0x4f0b93`), so each
-    /// keeps a line's first 255 bytes; a cut inside a character backs off to its start.
+    /// The reader's line buffer and the writer's are of one size (`0x4f0677`, `0x4f0b93`), and each
+    /// keeps a line's bytes but the terminator's; a cut inside a character backs off to its start.
     #[test]
-    fn a_line_keeps_its_first_255_bytes() {
-        let long = "a".repeat(300);
-        let wide = "\u{e9}".repeat(200);
+    fn a_line_keeps_what_its_buffer_holds() {
+        const KEPT: usize = LINE_BYTES - 1;
+        let long = "a".repeat(KEPT + 45);
+        let wide = "\u{e9}".repeat(KEPT);
         let text = format!("MACRO 1 \"m\" Ability_Ambush\n{long}\n{wide}\nEND\n");
         let body = &parse(&text, false)[0].body;
         assert_eq!(
             body,
-            &format!("{}\n{}\n", "a".repeat(255), "\u{e9}".repeat(127))
+            &format!("{}\n{}\n", "a".repeat(KEPT), "\u{e9}".repeat(KEPT / 2))
         );
         let m = [MacroView {
             id: 1,
@@ -447,8 +453,8 @@ mod tests {
             write(m.iter()),
             format!(
                 "MACRO 1 \"m\" \r\n{}\r\n{}\r\nEND\r\n",
-                "a".repeat(255),
-                "\u{e9}".repeat(127)
+                "a".repeat(KEPT),
+                "\u{e9}".repeat(KEPT / 2)
             )
         );
     }

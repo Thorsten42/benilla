@@ -159,6 +159,13 @@ pub(super) fn frames(model: &Model) -> Vec<FrameHandle> {
     model.chat_bubbles.bubbles.iter().map(|b| b.frame).collect()
 }
 
+/// The live bubbles' frames, farthest from the camera first, for a ClassicAPI client's draw order.
+#[cfg(feature = "pfui")]
+pub(super) fn active_frames(model: &Model) -> Vec<FrameHandle> {
+    let cb = &model.chat_bubbles;
+    cb.active.iter().map(|&i| cb.bubbles[i].frame).collect()
+}
+
 /// How many new bubbles [`sync`] builds for `states`: the new lines (a key without a live line of
 /// the same number) less the free list and the bubbles whose lines end this frame.
 fn bubbles_to_build(model: &Model, states: &[BubbleState]) -> usize {

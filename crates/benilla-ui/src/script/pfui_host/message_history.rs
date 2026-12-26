@@ -1,9 +1,13 @@
 //! A ClassicAPI ScrollingMessageFrame's history: `AddMessage` keeps the arguments after the colour
 //! with the message, `GetMessageInfo(index)` reads a message back, the oldest first, with them,
-//! `BackFillMessage` adds a message as the oldest (pfUI restores its chat history with it), and
-//! `RemoveMessagesByPredicate(predicate)` removes the messages the predicate selects: it is called
-//! with each message's `GetMessageInfo` values, oldest first, before anything moves, and one that
-//! raises keeps its message (the error is reported).
+//! `BackFillMessage` adds a message as the oldest (pfUI restores its chat history with it),
+//! `RemoveMessagesByPredicate(predicate)` removes the messages the predicate selects, and
+//! `TransformMessages(predicate, transform)` rewrites them with what the transform returns, in
+//! `AddMessage`'s argument order: the record as a new message's, so it shows and fades from the
+//! start. Each function is called with a message's `GetMessageInfo` values, oldest first, and one
+//! that raises leaves its message (the error is reported); one that adds, removes or clears
+//! messages or sets the line limit ends the walk, with nothing removed and the lines already
+//! rewritten kept.
 //!
 //! Also the frame's insert mode, `SetInsertMode(mode)` / `GetInsertMode()` with the
 //! `SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP` (1) and `_BOTTOM` (2) globals: in TOP mode the lines
@@ -15,11 +19,11 @@
 //! Follows ClassicAPI's `scrollingmessageframe/MessageInfo.cpp`, `scrollingmessageframe/InsertMode.cpp`,
 //! `scrollingmessageframe/DisplayRefreshed.cpp`.
 
-use crate::script::messageframe::{channel, fire_scroll_changes, is_number, message_text};
+use crate::script::messageframe::{fire_scroll_changes, is_number, message_text};
 use crate::script::object::frame_handle_of;
 use crate::script::{Model, UiScript};
 use crate::widget::{KindState, MessageLine};
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, MultiValue, Table, Value};
 
 /// Frame table → { line serial → extra-argument table with its `n` }.
 const REG_EXTRAS: &str = "benilla.pfui.message_extras";
@@ -127,7 +131,7 @@ fn store_extras(lua: &Lua, this: &Table, serial: u64, args: &[Value]) -> mlua::R
         records.raw_set(key, Value::Nil)?;
     }
     if args.is_empty() {
-        return Ok(());
+        return records.raw_set(serial, Value::Nil);
     }
     let extras = lua.create_table()?;
     for (i, value) in args.iter().enumerate() {
@@ -157,6 +161,65 @@ pub(super) fn display_name(this: &Table) -> mlua::Result<String> {
         None => None,
     };
     Ok(name.unwrap_or_else(|| "<unnamed>".to_owned()))
+}
+
+/// A message's `GetMessageInfo` values: its text, r, g and b, then its extra arguments.
+fn info(lua: &Lua, this: &Table, line: &MessageLine) -> mlua::Result<MultiValue> {
+    let text = match line.no_text {
+        true => Value::Nil,
+        false => Value::String(lua.create_string(&line.text)?),
+    };
+    let color = line.color.map(|c| Value::Number(f64::from(c) / 255.0));
+    let values = std::iter::once(text).chain(color);
+    Ok(values.chain(extras(lua, this, line.serial)?).collect())
+}
+
+/// What a callback can change under a walk of the messages: the line limit and which lines there
+/// are.
+fn ring(lua: &Lua, this: &Table) -> mlua::Result<(usize, Vec<u64>)> {
+    let h = frame_handle_of(lua, this)?;
+    let model = lua.app_data_ref::<Model>().expect("model");
+    match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(KindState::ScrollingMessage(smf)) => {
+            Ok((smf.max_lines, smf.lines.iter().map(|l| l.serial).collect()))
+        }
+        _ => Err(mlua::Error::runtime(crate::script::object::ERR_WRONG_TYPE)),
+    }
+}
+
+/// `callback` with a message's values, under the error handler; `None` for one that raised.
+fn asked<R: mlua::FromLuaMulti>(lua: &Lua, callback: &Function, values: MultiValue) -> Option<R> {
+    let answer = match &crate::script::stdlib::error_function(lua) {
+        Some(handler) => callback.call_under::<R>(handler, values),
+        None => callback.call::<R>(values),
+    };
+    answer
+        .inspect_err(|e| {
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            model.record_lua_error(e);
+        })
+        .ok()
+}
+
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// The colour and the id `AddMessage` gives a record for the values after its text (`0x792900`):
+/// with r, g and b all numbers those and the value after them, else the frame font's colour and r.
+fn color_and_id(
+    lua: &Lua,
+    h: crate::widget::FrameHandle,
+    after_text: &[Value],
+) -> (crate::color::Rgba8, u32) {
+    let number = |i: usize| after_text.get(i).and_then(|v| is_number(lua, v));
+    let id = |i: usize| number(i).map_or(0, |n| crate::script::binding_abi::ftol(n) as u32);
+    let (Some(r), Some(g), Some(b)) = (number(0), number(1), number(2)) else {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        return (UiScript::message_frame_color(&model, h), id(0));
+    };
+    let [r, g, b] = [r, g, b].map(|channel| color_byte(channel as f32));
+    (crate::color::Rgba8::rgba(r, g, b, 255), id(3))
 }
 
 /// The newest line's serial, 0 for none.
@@ -207,11 +270,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             if !(index >= 1.0 && index <= lines.len() as f64) || index.fract() != 0.0 {
                 return Ok(MultiValue::new());
             }
-            let line = &lines[index as usize - 1];
-            let [r, g, b] = line.color.map(|c| Value::Number(f64::from(c) / 255.0));
-            let mut values = vec![Value::String(lua.create_string(&line.text)?), r, g, b];
-            values.extend(extras(lua, &this, line.serial)?);
-            Ok(MultiValue::from_vec(values))
+            info(lua, &this, &lines[index as usize - 1])
         })?,
     )?;
     methods.set(
@@ -286,26 +345,14 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: {name}:RemoveMessagesByPredicate(predicate)"
                 )));
             };
-            let handler = crate::script::stdlib::error_function(lua);
+            let walked = ring(lua, &this)?;
             let mut remove = Vec::with_capacity(all.len());
             for line in &all {
-                let [r, g, b] = line.color.map(|c| Value::Number(f64::from(c) / 255.0));
-                let mut values = vec![Value::String(lua.create_string(&line.text)?), r, g, b];
-                values.extend(extras(lua, &this, line.serial)?);
-                let args = MultiValue::from_vec(values);
-                let answer = match &handler {
-                    Some(handler) => predicate.call_under::<Value>(handler, args),
-                    None => predicate.call::<Value>(args),
-                };
-                remove.push(match answer {
-                    Ok(v) => !matches!(v, Value::Nil | Value::Boolean(false)),
-                    Err(e) => {
-                        lua.app_data_mut::<Model>()
-                            .expect("model")
-                            .record_lua_error(&e);
-                        false
-                    }
-                });
+                let answer = asked::<Value>(lua, &predicate, info(lua, &this, line)?);
+                remove.push(answer.is_some_and(|v| truthy(&v)));
+                if ring(lua, &this)? != walked {
+                    return Ok(());
+                }
             }
             let changed = {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
@@ -319,6 +366,60 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 // The extra arguments of the lines that left go with them.
                 store_extras(lua, &this, 0, &[])?;
                 fire_scroll_changes(lua, h);
+            }
+            Ok(())
+        })?,
+    )?;
+    methods.set(
+        "TransformMessages",
+        lua.create_function(|lua, (this, predicate, transform): (Table, Value, Value)| {
+            let h = frame_handle_of(lua, &this)?;
+            let all = lines(lua, &this)?;
+            let (Value::Function(predicate), Value::Function(transform)) = (predicate, transform)
+            else {
+                let name = display_name(&this)?;
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {name}:TransformMessages(predicate, transformFunction)"
+                )));
+            };
+            let walked = ring(lua, &this)?;
+            let mut changed = false;
+            for line in &all {
+                let selected = asked::<Value>(lua, &predicate, info(lua, &this, line)?);
+                if ring(lua, &this)? != walked {
+                    break;
+                }
+                if !selected.is_some_and(|v| truthy(&v)) {
+                    continue;
+                }
+                let made = asked::<MultiValue>(lua, &transform, info(lua, &this, line)?);
+                if ring(lua, &this)? != walked {
+                    break;
+                }
+                let Some(made) = made else { continue };
+                let made: Vec<Value> = made.into_iter().collect();
+                let text = made
+                    .first()
+                    .and_then(|v| crate::script::binding_abi::optional_string(lua, v));
+                let (color, id) = color_and_id(lua, h, made.get(1..).unwrap_or(&[]));
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                if let Some(KindState::ScrollingMessage(smf)) =
+                    model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+                {
+                    smf.rewrite(line.serial, text, color, id);
+                }
+                drop(model);
+                store_extras(lua, &this, line.serial, made.get(4..).unwrap_or(&[]))?;
+                changed = true;
+            }
+            if changed {
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                let viewport = UiScript::message_viewport(&model, h);
+                if let Some(KindState::ScrollingMessage(smf)) =
+                    model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+                {
+                    smf.relayout(viewport);
+                }
             }
             Ok(())
         })?,
@@ -337,21 +438,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(text) = message_text(lua, &arg(1)) else {
                 return Ok(());
             };
-            let (r, g, b) = (arg(2), arg(3), arg(4));
-            let color = if [&r, &g, &b]
-                .into_iter()
-                .all(|v| is_number(lua, v).is_some())
-            {
-                crate::color::Rgba8::rgba(
-                    color_byte(channel(lua, &r)),
-                    color_byte(channel(lua, &g)),
-                    color_byte(channel(lua, &b)),
-                    255,
-                )
-            } else {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                UiScript::message_frame_color(&model, h)
-            };
+            let (color, id) = color_and_id(lua, h, args.get(2..).unwrap_or(&[]));
             let stored = {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
                 let viewport = UiScript::message_viewport(&model, h);
@@ -360,7 +447,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 else {
                     return Err(mlua::Error::runtime(crate::script::object::ERR_WRONG_TYPE));
                 };
-                smf.back_fill(text, color, viewport)
+                smf.back_fill(text, color, id, viewport)
                     .then(|| smf.lines.front().map(|l| l.serial))
                     .flatten()
             };

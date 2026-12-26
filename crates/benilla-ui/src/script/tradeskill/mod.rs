@@ -260,10 +260,20 @@ impl super::UiScript {
             // A changed recipe set remakes the headers, as a learn's or the open's build does
             // (flag 1, `0x5e9d79`, `0x4fc985`).
             let remake = seat(&mut model, s);
-            if !model.trade_skill_unbuilt {
-                view::build(&mut model, remake);
+            let unbuilt = model.trade_skill_unbuilt;
+            drop(model);
+            if !unbuilt {
+                self.build_trade_skill(remake);
             }
         }
+    }
+
+    /// The build over the list as it stands ([`view::build`]), what the layer's filters hide of it
+    /// named first.
+    fn build_trade_skill(&self, remake: bool) -> bool {
+        #[cfg(feature = "pfui")]
+        super::pfui_host::trade_skill_filter::settle(&self.lua);
+        view::build(&mut self.model_mut(), remake)
     }
 
     /// A `/reload`'s new VM over a book the engine holds open (`[0xbde040]` outlives the VM): the
@@ -333,8 +343,9 @@ impl super::UiScript {
             }
         };
         model.trade_skill_unbuilt = false;
-        let complete = view::build(&mut model, remake || changed);
-        note_build(&mut model);
+        drop(model);
+        let complete = self.build_trade_skill(remake || changed);
+        note_build(&mut self.model_mut());
         complete
     }
 
@@ -356,10 +367,10 @@ impl super::UiScript {
     /// The open's build (`0x4fc985` → `0x4fca20(1)`) over the list the push made: its products'
     /// records in flight counted and waited on as any build's. Whether its update follows.
     pub fn trade_skill_open_build(&mut self) -> bool {
-        let mut model = self.model_mut();
-        if std::mem::take(&mut model.trade_skill_unbuilt) {
-            view::build(&mut model, true);
+        if std::mem::take(&mut self.model_mut().trade_skill_unbuilt) {
+            self.build_trade_skill(true);
         }
+        let mut model = self.model_mut();
         note_build(&mut model);
         model.trade_skill_pending == 0
     }

@@ -24,17 +24,24 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
 }
 pub mod auras;
 pub mod autocomplete;
+pub mod average_level;
+pub use super::nameplate::pfui::stacking::{PlateBox, PlateDepth};
 pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 pub use guid_events::parse_guid;
 mod action_find;
 pub mod auction_house;
+pub mod auto_loot;
 pub mod bar_fill;
 pub mod binding_commands;
+pub(crate) mod binding_contexts;
 mod bubbles;
+pub mod camera_center;
 pub mod casts;
+mod centered_cursor;
 mod character_order;
 pub mod chat_event;
+mod chat_info;
 pub mod chat_name_colors;
 pub mod chat_tokens;
 pub(crate) mod click_events;
@@ -55,32 +62,41 @@ mod engine;
 pub(crate) mod enter_leave_motion;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
+pub mod event_dispatch;
 pub mod extra_scripts;
 pub(crate) mod font_info;
 pub(crate) mod frame_attributes;
 pub mod frame_extras;
 pub mod frame_mouseover;
 pub mod frame_stack;
+pub mod gamepad;
 pub mod gossip_info;
 pub mod group_events;
 mod group_verbs;
 pub(crate) mod guid_events;
 pub(crate) mod handler_names;
 pub mod held_mouse;
+mod highlight_lock;
+mod ignore_parent_alpha;
+pub(crate) mod import;
 pub mod inline_texture;
 pub mod input_events;
 pub mod input_flags;
 pub mod interact;
+pub mod interaction;
+pub mod interface_style;
 pub mod interrupts;
 pub mod item_ids;
 pub mod item_search;
 pub mod items;
+pub mod key_state;
 pub(crate) mod line;
 pub mod line_of_sight;
 pub mod macro_display;
 pub(crate) mod macro_primary_spell;
 pub mod macro_run;
 pub mod macro_verbs;
+pub(crate) mod mail;
 pub mod maps;
 pub(crate) mod mask;
 mod merchant;
@@ -89,6 +105,7 @@ pub(crate) mod min_max;
 pub mod mirror_timers;
 mod model_animation;
 mod model_camera;
+mod model_clip;
 mod model_display;
 mod model_keep;
 mod model_kits;
@@ -104,6 +121,8 @@ mod nearest;
 pub(crate) mod override_bindings;
 pub mod own_globals;
 pub(crate) mod own_methods;
+mod pet_bar;
+pub mod pet_slots;
 pub mod placement;
 pub mod player_info;
 pub mod player_stats;
@@ -114,6 +133,7 @@ pub mod professions;
 pub mod profile;
 mod pvp_flag;
 pub mod quests;
+mod radial;
 mod recipes;
 pub(crate) mod region_attributes;
 pub mod region_input;
@@ -123,6 +143,7 @@ pub mod runner;
 pub mod scene_mover;
 pub mod script_args;
 pub mod script_bindings;
+mod scripted_input;
 pub mod self_resurrect;
 pub mod session;
 pub mod shape;
@@ -136,6 +157,7 @@ pub mod spell_description;
 pub mod spell_effective;
 pub mod spell_icons;
 pub mod spell_state;
+pub mod swim_commands;
 pub mod tab;
 mod talent_preview;
 pub mod target_item;
@@ -145,6 +167,7 @@ pub mod tooltip_hyperlink;
 pub mod tooltip_layout;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
+pub mod trade_skill_filter;
 mod unit_names;
 pub mod unit_position;
 pub mod unit_readers;
@@ -232,12 +255,17 @@ pub fn tracking(lua: &Lua) -> Option<(u32, Option<String>)> {
 }
 
 /// The engine's own functions ClassicAPI registers in the glue state too: `RegisterCVar`,
-/// `GetCVar`, `GetCVarDefault` and `SetCVar` (`cvar/Glue.cpp`), and `RunScript` (`script/Run.cpp`).
+/// `GetCVar`, `GetCVarDefault` and `SetCVar` (`cvar/Glue.cpp`), `RunScript` (`script/Run.cpp`) and
+/// `import` (`script/Import.cpp`).
 pub fn install_glue(lua: &Lua) -> mlua::Result<()> {
     super::cvars::install_globals(lua)?;
     super::client::install_run_script(lua)?;
+    event_dispatch::install(lua);
+    import::install(lua)?;
     character_order::install(lua)?;
     player_status::install_glue(lua)?;
+    centered_cursor::install(lua)?;
+    interface_style::install(lua)?;
     install_temp_cvars(lua)
 }
 
@@ -526,6 +554,7 @@ pub fn fire_pfui_values(lua: &Lua, event: &str, values: Vec<Value>) {
         if let Ok(name) = lua.create_string(event) {
             let _ = globals.set("event", name);
         }
+        event_dispatch::begin(lua, event);
         while let Some(h) = at {
             let mut model = model_mut();
             let next = model.event_to_frames.get(event).and_then(|l| {
@@ -534,11 +563,16 @@ pub fn fire_pfui_values(lua: &Lua, event: &str, values: Vec<Value>) {
             });
             let id = model.frame_id(h);
             drop(model);
+            if event_dispatch::skips(lua, h) {
+                at = next;
+                continue;
+            }
             if let Err(e) = super::event::fire_widget_handler(lua, id, "OnEvent", values.clone()) {
                 model_mut().record_lua_error(&e);
             }
             at = next;
         }
+        event_dispatch::end(lua);
         if let Some(saved) = saved {
             let _ = globals.set("event", saved);
         }
@@ -633,8 +667,12 @@ pub fn book_slot(lua: &Lua, pet: bool, index: usize) -> Option<super::SpellSlotV
 /// ClassicAPI's `FindSpellbookSlot` book for a spell ID: true when the player's book lacks it and
 /// the pet's holds it, the books as they stand at the call.
 pub fn pet_book_spell(lua: &Lua, spell: u32) -> bool {
+    pet_book_holds(lua, spell) && !player_book(lua).slots.iter().any(|s| s.spell_id == spell)
+}
+
+/// Whether the pet's book holds `spell`.
+pub fn pet_book_holds(lua: &Lua, spell: u32) -> bool {
     pet_book(lua).slots.iter().any(|s| s.spell_id == spell)
-        && !player_book(lua).slots.iter().any(|s| s.spell_id == spell)
 }
 
 /// `Spell::Usable::ComputePet` (`spell/Usable.cpp`), the pet branch of the bar's usable compute
@@ -995,6 +1033,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(result))
         })?,
     )?;
+    event_dispatch::install(lua);
     globals.set("INTERFACE_VERSION", super::addon_gate::CLIENT_INTERFACE)?;
     items::install(lua)?;
     cursor::install(lua)?;
@@ -1003,6 +1042,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     recipes::install(lua)?;
     macro_run::install(lua)?;
     action_find::install(lua)?;
+    pet_bar::install(lua)?;
     addons::install(lua)?;
     bubbles::install(lua)?;
     descriptors::install(lua)?;
@@ -1028,6 +1068,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     }
     script_bindings::install(lua)?;
     xml::install(lua)?;
+    import::install(lua)?;
     message_history::install(lua)?;
     editbox_caret::install(lua)?;
     click_events::install(lua)?;
@@ -1036,7 +1077,14 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     held_mouse::install(lua)?;
     modifier_keys::install(lua)?;
     modified_clicks::install(lua)?;
+    key_state::install(lua)?;
+    gamepad::install(lua)?;
+    swim_commands::install(lua)?;
+    camera_center::install(lua)?;
+    centered_cursor::install(lua)?;
+    interface_style::install(lua)?;
     override_bindings::install(lua)?;
+    binding_contexts::install(lua)?;
     binding_commands::install(lua)?;
     area_loot::install(lua)?;
     soft_targets::install(lua)?;
@@ -1048,18 +1096,22 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     model_animation::install(lua)?;
     portrait_subjects::install(lua)?;
     model_camera::install(lua)?;
+    model_clip::install(lua)?;
     talent_preview::install(lua)?;
     unit_position::install(lua)?;
     chat_event::install(lua)?;
+    chat_info::install(lua)?;
     social::install(lua)?;
     unit_names::install(lua);
     units::install(lua)?;
     unit_readers::install(lua)?;
+    interaction::install(lua)?;
     pvp_flag::install(lua)?;
     nearest::install(lua)?;
     // Over the stock `TargetNearest*` and the three `nearest` adds.
     tab::install(lua)?;
     sounds::install(lua)?;
+    average_level::install(lua)?;
     player_status::install(lua)?;
     self_resurrect::install(lua)?;
     player_stats::install(lua)?;
@@ -1071,6 +1123,9 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     motion_focus::install(lua)?;
     mouse_press::install(lua);
     frame_extras::install(lua)?;
+    ignore_parent_alpha::install(lua)?;
+    highlight_lock::install(lua)?;
+    scripted_input::install(lua)?;
     editbox_extras::install(lua)?;
     slider_pages::install(lua)?;
     tooltip_layout::install(lua)?;
@@ -1092,6 +1147,10 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     group_verbs::install(lua)?;
     // After every namespace it adds to (C_Item, C_QuestLog, C_PlayerInfo) is built.
     data_loads::install(lua)?;
+    auto_loot::install(lua)?;
+    trade_skill_filter::install(lua)?;
+    // Over `tooltip_subjects`: the attachment a tooltip shows is brought into focus first.
+    mail::install(lua)?;
     Ok(())
 }
 
@@ -1117,6 +1176,7 @@ pub fn item_result(lua: &Lua, item_id: u32, success: bool) {
         );
     }
     data_loads::item_landed(lua, item_id, success);
+    average_level::landed(lua, item_id, success);
 }
 
 /// A load scope shared by TOC files, XML inclusions and synchronous LoadAddOn calls. Restoring

@@ -26,9 +26,19 @@ pub fn watch(lua: &Lua, frame: &Table, on: bool) -> mlua::Result<u32> {
     Ok(model.frame_id(h))
 }
 
-/// The layer's step, which the walk calls with a watched frame's id and the tick's elapsed time.
+/// The layer's step, which the walk calls with a watched frame's id and the tick's elapsed time,
+/// and with nothing at its head ([`begin_pass`]).
 pub fn set_step(lua: &Lua, step: Function) -> mlua::Result<()> {
     lua.set_named_registry_value(STEP, step)
+}
+
+/// The walk's head: the layer counts a new pass, in which each animated region gets its stored
+/// state back once.
+pub(crate) fn begin_pass(lua: &Lua) -> mlua::Result<()> {
+    match lua.named_registry_value::<Option<Function>>(STEP)? {
+        Some(step) => step.call::<()>(()),
+        None => Ok(()),
+    }
 }
 
 /// Run the step for frame `id`.

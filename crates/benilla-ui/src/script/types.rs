@@ -105,6 +105,8 @@ pub enum QuadContent {
         fog: Option<crate::widget::ModelFog>,
         /// A `ModelFFX` (`0x46fa00`): the glue screens' scene, which the app's glue booth draws.
         ffx: bool,
+        /// Cut to the ellipse inscribed in the rect ([`crate::widget::ModelState::round`]).
+        round: bool,
     },
     /// A ClassicAPI `ModelScene`'s paint (`model/Scene.cpp`'s `Paint`), which the app draws from
     /// [`crate::script::UiScript::model_scenes`].
@@ -553,6 +555,9 @@ pub(crate) struct RegionData {
     /// stop after one line ([`Self::line_cap`]).
     #[cfg(feature = "pfui")]
     pub(crate) no_word_wrap: bool,
+    /// A ClassicAPI client's `SetIgnoreParentAlpha` ([`Self::owner_alpha`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) ignores_parent_alpha: bool,
     /// The client's dword at `CSimpleFontString+0x120`: bits 0-2 horizontal, 3-5 vertical, `0x212`
     /// from the constructor. A cleared axis answers `"UNKNOWN"` to the getter and draws centred.
     pub(crate) justify: crate::justify::Justify,
@@ -724,6 +729,16 @@ impl RegionData {
             return 1;
         }
         self.max_lines
+    }
+
+    /// What the region's alpha is multiplied by: `owner`, its frame's, or nothing for one that
+    /// ignores it (`frame/IgnoreParentAlpha.cpp`).
+    pub(crate) fn owner_alpha(&self, owner: f32) -> f32 {
+        #[cfg(feature = "pfui")]
+        if self.ignores_parent_alpha {
+            return 1.0;
+        }
+        owner
     }
 
     /// Write the one vertex colour (`0x77f750`), which collapses a gradient's four (`0x77f87f`).

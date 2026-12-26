@@ -2,9 +2,11 @@
 //! (`<Name>_Turtle.toc` on a Turtle client, then `<Name>_ClassicAPI.toc`, over the plain one), the
 //! TOC rewrite ([`rebuild`]: per-line load conditions and path variables, an `## Interface:` list
 //! read as one value, `## AlwaysUpToDate`), what it records ([`TocInfo`]: the load gate,
-//! `## LoadManagers`, `## OnlyBetaAndPTR`), and `## LoadSavedVariablesFirst`.
+//! `## LoadManagers`, `## OnlyBetaAndPTR`), and `## LoadSavedVariablesFirst`; and which loose
+//! `Blizzard*` folders stay ([`keep_loose_blizzard`]).
 //!
-//! Follows ClassicAPI's `addons/{FlavorToc,TocRewrite,LoadGate,LoadManagers,SavedVarsFirst}.cpp`.
+//! Follows ClassicAPI's `addons/{FlavorToc,TocRewrite,LoadGate,LoadManagers,SavedVarsFirst,
+//! LooseBlizzard}.cpp`.
 
 use benilla_ui::toc::Toc;
 use std::path::Path;
@@ -374,9 +376,49 @@ pub(crate) fn rebuild(text: &str, locale: &str) -> (String, TocInfo) {
     (out, info)
 }
 
+/// [`rebuild`] for the TOC of the addon `name`. A client addon, a `Blizzard*` one, that does not
+/// name this client's version gets it as its last line, which wins: only a user's addon is held to
+/// the version, and a newer client's own addons name none.
+pub(crate) fn rebuild_addon(name: &str, text: &str, locale: &str) -> (String, TocInfo) {
+    let (mut out, info) = rebuild(text, locale);
+    let client = benilla_ui::script::addon_gate::CLIENT_INTERFACE;
+    let own = name
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("blizzard"));
+    if own && Toc::parse(&out).interface_version() != client {
+        out.push_str(&format!("\r\n## Interface: {client}\r\n"));
+    }
+    (out, info)
+}
+
+/// `LooseBlizzard`: of the `Blizzard*` folders under the AddOns folder `root` that hold their own
+/// TOC, the ones the archives do not hold (`archived`, asked for the TOC's path) stay in place and
+/// register like any addon.
+pub(crate) fn keep_loose_blizzard(root: &Path, archived: impl Fn(&str) -> bool) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    benilla_assets::keep_loose_addons(entries.flatten().filter_map(|entry| {
+        let name = entry.file_name().to_str()?.to_string();
+        (benilla_assets::is_blizzard_folder(&entry.path(), &name)
+            && !archived(&format!("Interface/AddOns/{name}/{name}.toc")))
+        .then_some(name)
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_addon_gets_the_clients_version_last() {
+        let (out, _) = rebuild_addon("Blizzard_New", "## Title: New\nnew.lua", "enUS");
+        assert_eq!(out, "## Title: New\nnew.lua\r\n## Interface: 11200\r\n");
+        assert_eq!(interface(&Toc::parse(&out)), 11200);
+        let own = "## Interface: 11200\nold.lua\n";
+        assert_eq!(rebuild_addon("blizzard_old", own, "enUS").0, own);
+        assert_eq!(rebuild_addon("Mine", "mine.lua\n", "enUS").0, "mine.lua\n");
+    }
 
     #[test]
     fn file_lines_keep_what_passes_and_expand_the_variables() {

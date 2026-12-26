@@ -45,7 +45,7 @@ fn a_hit_fills_damage_done_and_enemy_damage_taken_and_names_the_session() {
     );
     let s = m.current().unwrap();
     assert_eq!(s.name, "Ogre");
-    assert_eq!(s.last_event_ms, 1_500);
+    assert_eq!(s.last_activity_ms, 1_500);
     assert_eq!(s.totals.storages[STORAGE_DAMAGE][&3].total, 50.0);
     assert_eq!(
         s.totals.storages[STORAGE_ENEMY_DAMAGE_TAKEN][&9].total,
@@ -88,40 +88,141 @@ fn healing_counts_its_effective_part_and_interrupts_count_one() {
 }
 
 #[test]
-fn a_death_lists_the_last_five_hits_the_last_one_deadly_even_from_before_the_session() {
+fn a_death_lists_the_last_ten_hits_of_five_seconds_the_last_one_deadly() {
     let me = unit(3, "Me", true, false);
     let ogre = unit(9, "Ogre", false, true);
     let mut m = Meter::default();
-    for i in 0..4 {
-        m.feed(&hit(i, &ogre, &me, 6603, 10.0 + i as f64));
-    }
-    m.open(10, "");
-    for i in 4..7 {
-        m.feed(&hit(10 + i, &ogre, &me, 6603, 10.0 + i as f64));
-    }
-    let death = MeterEvent {
+    let mut death = MeterEvent {
         time_ms: 2_500,
         dest: actor(me.clone()),
         death_recap_id: 4,
         ..MeterEvent::new(EventKind::Death)
     };
+    // Twelve hits, four of them from before the session.
+    for i in 0..4 {
+        m.feed(&hit(i, &ogre, &me, 6603, 10.0 + i as f64));
+    }
+    m.open(10, "");
+    for i in 4..12 {
+        m.feed(&hit(10 + i, &ogre, &me, 6603, 10.0 + i as f64));
+    }
     assert_eq!(m.feed(&death), 1 << STORAGE_DEATHS);
     let d = &m.current().unwrap().totals.deaths[0];
-    assert_eq!(d.hits.len(), DEATH_HITS);
     let amounts: Vec<f64> = d.hits.iter().map(|h| h.amount).collect();
-    assert_eq!(amounts, [12.0, 13.0, 14.0, 15.0, 16.0]);
-    assert!(d.hits[4].deadly && !d.hits[3].deadly);
+    assert_eq!(
+        amounts,
+        [12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0]
+    );
+    assert_eq!(d.hits.len(), DEATH_HITS);
+    assert!(d.hits[9].deadly && !d.hits[8].deadly);
     assert_eq!((d.death_ms, d.death_recap_id), (2_500, 4));
+
+    // The next death: one hit too old for it, one that is not, with what was absorbed of it.
+    m.feed(&hit(3_000, &ogre, &me, 6603, 1.0));
+    let mut late = hit(4_000, &ogre, &me, 6603, 2.0);
+    late.absorbed = 3.0;
+    m.feed(&late);
+    death.time_ms = 3_000 + DEATH_HITS_MS + 1;
+    m.feed(&death);
+    let d = &m.current().unwrap().totals.deaths[1];
+    let hits: Vec<(i64, f64)> = d.hits.iter().map(|h| (h.time_ms, h.amount)).collect();
+    assert_eq!(hits, [(4_000, 5.0)]);
 }
 
 #[test]
-fn overall_adds_the_ended_sessions_up_to_their_last_event_and_keeps_thirty() {
+fn a_session_closes_for_three_seconds_and_combat_in_that_time_goes_on_with_it() {
     let me = unit(3, "Me", true, false);
     let ogre = unit(9, "Ogre", false, true);
     let mut m = Meter::default();
     m.open(0, "");
-    m.feed(&hit(4_000, &me, &ogre, 133, 1.0));
-    m.close();
+    m.feed(&hit(1_000, &me, &ogre, 133, 10.0));
+    m.begin_closing(2_000);
+    // Closing, it counts up to now, and what lands counts without putting its end off.
+    assert_eq!(m.view_of_session(1, 4_000).duration_ms, 4_000);
+    assert_ne!(m.feed(&hit(4_000, &me, &ogre, 133, 10.0)), 0);
+    assert_eq!(m.current().unwrap().last_activity_ms, 2_000);
+    assert_eq!(m.expire(5_000), 0, "three seconds are not over");
+    m.resume(5_000);
+    assert_eq!(m.current().unwrap().state, SessionState::Active);
+    // The second time nobody goes on fighting: it ends when the combat did, and the storages it
+    // holds are sent once more.
+    m.begin_closing(6_000);
+    assert_eq!(m.view_of_session(1, 9_001).duration_ms, 6_000);
+    m.resume(9_001);
+    assert_eq!(m.current().unwrap().state, SessionState::Closing);
+    assert_eq!(
+        m.expire(9_001),
+        (1 << STORAGE_DAMAGE) | (1 << STORAGE_ENEMY_DAMAGE_TAKEN)
+    );
+    assert_eq!(m.expire(9_001), 0);
+    assert!(!m.is_open());
+    assert_eq!(m.feed(&hit(9_100, &me, &ogre, 133, 10.0)), 0);
+    assert_eq!(m.view_of_session(1, 20_000).duration_ms, 6_000);
+    assert_eq!(m.view_of_type(SESSION_OVERALL, 20_000).duration_ms, 6_000);
+}
+
+#[test]
+fn an_encounter_takes_over_a_young_session_and_ends_an_older_one() {
+    let me = unit(3, "Me", true, false);
+    let add = unit(9, "Add", false, true);
+    let mut m = Meter::default();
+    m.open(1_000, "");
+    m.feed(&hit(1_500, &me, &add, 133, 10.0));
+    assert!(!m.start_encounter(4_000, "Gruul"), "it ran for 3 seconds");
+    assert_eq!(m.current().unwrap().name, "(!) Gruul");
+    // What lands does not rename it.
+    m.feed(&hit(4_500, &me, &add, 133, 10.0));
+    assert_eq!(m.current().unwrap().name, "(!) Gruul");
+    assert!(m.start_encounter(4_501, "Maulgar"), "an older one ends");
+    let names: Vec<&str> = m.sessions().iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["(!) Gruul", "(!) Maulgar"]);
+    assert_eq!(m.view_of_session(1, 20_000).duration_ms, 3_501);
+}
+
+#[test]
+fn absorbed_damage_counts_and_overkill_does_not_in_a_dungeon() {
+    let me = unit(3, "Me", true, false);
+    let ogre = unit(9, "Ogre", false, true);
+    let mut m = Meter::default();
+    m.open(0, "");
+    let mut blow = hit(100, &me, &ogre, 133, 40.0);
+    blow.absorbed = 10.0;
+    blow.overkill = 15.0;
+    m.feed(&blow);
+    let done = |m: &Meter| m.current().unwrap().totals.storages[STORAGE_DAMAGE][&3].total;
+    assert_eq!(done(&m), 50.0);
+    blow.instanced = true;
+    m.feed(&blow);
+    assert_eq!(done(&m), 85.0);
+    // One absorbed whole.
+    let mut absorbed = hit(200, &me, &ogre, 133, 0.0);
+    absorbed.absorbed = 7.0;
+    assert_ne!(m.feed(&absorbed), 0);
+    assert_eq!(done(&m), 92.0);
+    assert_eq!(m.feed(&hit(300, &me, &ogre, 133, 0.0)), 0, "nothing dealt");
+}
+
+#[test]
+fn a_tick_and_a_hit_between_allies_start_no_session() {
+    let me = unit(3, "Me", true, false);
+    let ogre = unit(9, "Ogre", false, true);
+    assert!(hit(0, &me, &ogre, 133, 1.0).starts_session());
+    assert!(hit(0, &ogre, &me, 133, 1.0).starts_session());
+    assert!(!hit(0, &me, &me, 133, 1.0).starts_session());
+    let mut tick = hit(0, &me, &ogre, 133, 1.0);
+    tick.periodic = true;
+    assert!(!tick.starts_session());
+}
+
+#[test]
+fn overall_adds_the_ended_sessions_up_to_their_last_activity_and_keeps_thirty() {
+    let me = unit(3, "Me", true, false);
+    let ogre = unit(9, "Ogre", false, true);
+    let mut m = Meter::default();
+    m.open(0, "");
+    m.feed(&hit(3_500, &me, &ogre, 133, 1.0));
+    m.begin_closing(4_000);
+    m.expire(8_000);
     m.open(10_000, "");
     m.feed(&hit(12_500, &me, &ogre, 133, 1.0));
     let v = m.view_of_type(SESSION_OVERALL, 20_000);
@@ -281,9 +382,45 @@ fn a_hit_between_two_allies_opens_no_session_and_an_off_meter_counts_nothing() {
     crate::combat_log::record(lua, swing((ME, ALLY), (OGRE, ENEMY), 40));
     script.run(r#"SetCVar("damageMeterEnabled", "1")"#).unwrap();
     crate::combat_log::record(lua, swing((ME, ALLY), (ME, ALLY), 40));
+    let mut tick = swing((ME, ALLY), (OGRE, ENEMY), 40);
+    tick.subevent = "SPELL_PERIODIC_DAMAGE";
+    let mut values = vec![V::Int(1), V::Nil, V::Nil];
+    values.append(&mut tick.values);
+    tick.values = values;
+    crate::combat_log::record(lua, tick);
     frame(lua);
     script
         .run(r#"assert(table.getn(C_DamageMeter.GetAvailableCombatSessions()) == 0)"#)
+        .unwrap();
+}
+
+/// A swing absorbed whole comes as a miss, a part of one in the hit's own entry.
+#[test]
+fn what_a_shield_absorbed_counts_as_damage() {
+    let script = vm();
+    let lua = script.lua();
+    script.run(r#"SetCVar("damageMeterEnabled", "1")"#).unwrap();
+    let mut whole = swing((ME, ALLY), (OGRE, ENEMY), 0);
+    whole.subevent = "SWING_MISSED";
+    whole.values = vec![V::Str("ABSORB".into()), V::Nil, V::Int(12)];
+    crate::combat_log::record(lua, whole);
+    let mut part = swing((ME, ALLY), (OGRE, ENEMY), 30);
+    part.values[5] = V::Int(8);
+    crate::combat_log::record(lua, part);
+    let mut dodged = swing((ME, ALLY), (OGRE, ENEMY), 0);
+    dodged.subevent = "SWING_MISSED";
+    dodged.values = vec![V::Str("DODGE".into()), V::Nil, V::Nil];
+    crate::combat_log::record(lua, dodged);
+    frame(lua);
+    script
+        .run(
+            r#"
+        local s = C_DamageMeter.GetCombatSessionFromType(Enum.DamageMeterSessionType.Current, 0)
+        assert(s.totalAmount == 50, tostring(s.totalAmount))
+        local spells = C_DamageMeter.GetCombatSessionSourceFromID(1, 0, s.combatSources[1].sourceGUID)
+        assert(table.getn(spells.combatSpells) == 1 and spells.combatSpells[1].spellID == 6603)
+    "#,
+        )
         .unwrap();
 }
 

@@ -4,7 +4,8 @@
 -- Follows ClassicAPI's `equipmentset/Action.cpp`.
 local bridge = ...
 local api = C_EquipmentSet
-local SLOTS = 120
+-- The bar's 120 and the layer's own past them.
+local BAR_SLOTS, SLOTS = 120, 360
 local original = {}
 for _, name in ipairs({ 'GetActionInfo', 'GetActionText', 'GetActionTexture', 'HasAction',
   'IsUsableAction', 'GetActionCooldown', 'GetActionCount', 'ActionHasRange', 'IsActionInRange',
@@ -184,6 +185,16 @@ function bridge.tooltips:SetAction(slot)
   return 1
 end
 
+-- The layer's own slots that hold a set, added to `list` (nil for none).
+function bridge.extraSets(list)
+  for slot in pairs(buttons() or {}) do
+    if slot > BAR_SLOTS then
+      list = list or {}
+      table.insert(list, slot)
+    end
+  end
+  return list
+end
 -- `Repaint`: a set saved or renamed redraws its own buttons.
 function bridge.repaintSet(id)
   local placed = buttons()

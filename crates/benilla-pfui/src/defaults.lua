@@ -24,7 +24,9 @@ end
 
 local function resetRegion(self)
   call(self, 'ClearAllPoints')
-  each(self, { { 'SetWidth', 0 }, { 'SetHeight', 0 }, { 'SetAlpha', 1 } })
+  each(self, {
+    { 'SetWidth', 0 }, { 'SetHeight', 0 }, { 'SetAlpha', 1 }, { 'SetIgnoreParentAlpha', false },
+  })
   call(self, 'SetPassThroughButtons')
   call(self, 'Show')
 end
@@ -71,7 +73,6 @@ local function resetButton(self)
   if label then clearText(label) end
   each(self, { { 'SetNormalFontObject' }, { 'SetHighlightFontObject' }, { 'SetDisabledFontObject' } })
   call(self, 'Enable')
-  call(self, 'UnlockHighlight')
   each(self, { { 'SetButtonState', 'NORMAL' }, { 'SetMotionScriptsWhileDisabled', false } })
   call(self, 'SetPushedTextOffset', 0, 0)
   call(self, 'RegisterForClicks', 'LeftButtonUp')
@@ -110,7 +111,7 @@ local function resetFrame(self)
     { 'SetHyperlinksEnabled', false }, { 'SetDontSavePosition', false }, { 'SetID', 0 },
     { 'EnableDrawLayer', 'BACKGROUND' }, { 'EnableDrawLayer', 'BORDER' },
     { 'EnableDrawLayer', 'ARTWORK' }, { 'EnableDrawLayer', 'OVERLAY' },
-    { 'DisableDrawLayer', 'HIGHLIGHT' },
+    { 'UnlockHighlight' }, { 'DisableDrawLayer', 'HIGHLIGHT' },
   })
   if call(self, 'IsObjectType', 'StatusBar') then
     resetStatusBar(self)

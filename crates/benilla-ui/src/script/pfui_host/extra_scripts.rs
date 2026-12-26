@@ -12,8 +12,15 @@ use crate::script::object::frame_handle_of;
 use crate::script::Model;
 use crate::widget::{FrameHandle, FrameKind};
 
-/// Every frame's (`frame/EnableScripts.cpp`, `frame/Attributes.cpp`).
-const FRAME: [&str; 3] = ["OnEnable", "OnDisable", "OnAttributeChanged"];
+/// Every frame's (`frame/EnableScripts.cpp`, `frame/Attributes.cpp`, `gamepad/Buttons.cpp`).
+const FRAME: [&str; 6] = [
+    "OnEnable",
+    "OnDisable",
+    "OnAttributeChanged",
+    "OnGamePadButtonDown",
+    "OnGamePadButtonUp",
+    "OnGamePadStick",
+];
 
 /// Button, CheckButton and the loot button (`frame/ClickEvents.cpp`).
 const BUTTON: [&str; 2] = ["PreClick", "PostClick"];
