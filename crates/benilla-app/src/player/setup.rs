@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::wow_to_bevy;
 
 use benilla_assets::{RenderConfig, WorldAssets};
+use benilla_world::final_pass::OutputBlit;
 use benilla_world::terrain_stream::SPAWN_XY;
 use benilla_world::view::{world_fovy, WorldCamera, CAM_FAR, NEARCLIP_DEFAULT};
 
@@ -19,16 +20,17 @@ const DEFAULT_MOVE_SPEED: f32 = 7.0;
 /// The world camera's `Camera`. The player-UI camera's first draw, the FFXGlow combine, reads this
 /// view's main texture; the target only carries the size ([`crate::world_backdrop`]). Output mode
 /// `Write`, not `Skip`: bevy drops the `ViewTarget` of a clearing camera with no output, and a
-/// `Skip` camera has none, so the world would never render. The blit into the one-byte carrier is
-/// the price; as is, with the clear as the cheap load.
-fn world_camera_output() -> Camera {
-    Camera {
+/// `Skip` camera has none, so the world would never render. The [`OutputBlit`] drops the blit into
+/// that carrier, which nothing reads.
+fn world_camera_output() -> (Camera, OutputBlit) {
+    let camera = Camera {
         output_mode: CameraOutputMode::Write {
             blend_state: None,
             clear_color: ClearColorConfig::Custom(Color::NONE),
         },
         ..default()
-    }
+    };
+    (camera, OutputBlit::Unread)
 }
 
 fn spawn_fallback_camera(commands: &mut Commands, msaa: Msaa) {

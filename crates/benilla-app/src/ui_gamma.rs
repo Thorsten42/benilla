@@ -2,10 +2,10 @@
 //! UI in gamma bytes, as the reference's fixed-function device does into its 8-bit backbuffer:
 //! blends are gamma arithmetic clamped at each write, and `alphaMode="ADD"` is `dst + texel·α`
 //! (EGxBlend 3, `glBlendFunc(GL_SRC_ALPHA, GL_ONE)`; factor tables `0x85c1f8`/`0x85c224`). This
-//! pass decodes the finished image to linear once, into the camera's sRGB ping-pong, whose write
-//! re-encodes the client's byte; bevy's blit copies it to the swapchain unchanged, an 8-bit sRGB
-//! byte surviving the decode and re-encode exactly. Without it the UI presents
-//! about 2.2 times too bright. [`UiGammaLane`] gates it off every other `Camera2d` on `Core2d`.
+//! pass decodes the finished image to linear once, into the sRGB swapchain, whose write re-encodes
+//! the client's byte; an 8-bit sRGB byte survives the decode and re-encode exactly. Without it the
+//! UI presents about 2.2 times too bright. [`UiGammaLane`] gates it off every other `Camera2d` on
+//! `Core2d`.
 //!
 //! Bevy UI (the glue and loading screens) converts in its own shaders ([`use_gamma_ui_shaders`])
 //! and lands on this camera, which [`crate::ui_pass`] makes `IsDefaultUiCamera`.
@@ -26,7 +26,7 @@ use bevy::ui_render::ui_texture_slice_pipeline::{
 };
 use bevy::ui_render::{init_ui_pipeline, ui_pass, UiPipeline};
 
-use benilla_world::final_pass::FinalPassTarget;
+use benilla_world::final_pass::{FinalPassTarget, OutputBlit};
 
 /// Marks the camera whose target holds the gamma-composited UI, with the [`DisplayGamma`]
 /// exponent the decode applies.
@@ -130,11 +130,11 @@ fn prepare_view_pipelines(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<UiGammaPipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<UiGammaPipeline>>,
-    views: Query<(Entity, &ExtractedCamera, &ViewTarget), With<UiGammaLane>>,
+    views: Query<(Entity, &ExtractedCamera, Option<&OutputBlit>, &ViewTarget), With<UiGammaLane>>,
 ) {
-    for (entity, camera, target) in &views {
+    for (entity, camera, blit, target) in &views {
         // No output this frame: no decode (`FinalPassTarget::format`).
-        let Some(format) = FinalPassTarget::format(&camera.output_mode, target) else {
+        let Some(format) = FinalPassTarget::format(camera, blit, target) else {
             continue;
         };
         let id = pipelines.specialize(&pipeline_cache, &pipeline, format);
@@ -190,11 +190,12 @@ fn ui_gamma_pass(
         &ViewTarget,
         &UiGammaLane,
         &ExtractedCamera,
+        Option<&OutputBlit>,
         &ViewUiGammaPipeline,
     )>,
     mut render_context: RenderContext,
 ) {
-    let (view_target, lane, camera, pipeline) = view.into_inner();
+    let (view_target, lane, camera, blit, pipeline) = view.into_inner();
     {
         let pipelines = world.resource::<UiGammaPipeline>();
         let pipeline_cache = world.resource::<PipelineCache>();
@@ -208,9 +209,9 @@ fn ui_gamma_pass(
             0,
             bytemuck::cast_slice(&[lane.gamma, 0.0, 0.0, 0.0]),
         );
-        // The ping-pong target bevy's blit copies to the swapchain. No output this frame: no
-        // decode (`FinalPassTarget::resolve`).
-        let Some(out) = FinalPassTarget::resolve(camera, view_target) else {
+        // The swapchain, by the camera's `OutputBlit`. No output this frame: no decode
+        // (`FinalPassTarget::resolve`).
+        let Some(out) = FinalPassTarget::resolve(camera, blit, view_target) else {
             return;
         };
         let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout);
@@ -293,7 +294,7 @@ impl Plugin for UiGammaPlugin {
             )
             // After the quads and after Bevy UI, which writes gamma into the same target (upstream
             // orders `ui_pass` after the 2D post-processing), and before the output blit, which
-            // copies the decoded image to the swapchain.
+            // runs only when this pass did not write the swapchain.
             .add_systems(Core2d, ui_gamma_pass.after(ui_pass).before(upscaling));
     }
 }
