@@ -1668,6 +1668,32 @@ fn the_upscaler_rows_write_their_cvars_at_once() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// The frame generation row, benilla's own: a checkbox that writes at once.
+#[test]
+fn the_frame_generation_row_writes_its_cvar_at_once() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = audio_harness();
+    s.set_cvar_host("frameGeneration", "0");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
+        .unwrap();
+    let check = "BenillaOptionsFrameContainerBodyGraphicsRowFrameGenerationCheck";
+    assert!(!s
+        .eval::<bool>(&format!("return {check}:GetChecked()"))
+        .unwrap());
+    assert!(
+        s.take_cvar_changes().is_empty(),
+        "opening the page wrote a setting"
+    );
+    s.run(&format!("{check}:Click()")).unwrap();
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("frameGeneration".to_string(), "1".to_string())]
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// Pending edits are panel-wide, as the era's modified table: a category switch keeps them, and
 /// hiding the window discards them.
 #[test]
@@ -2402,13 +2428,18 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             untipped.push(row.to_string());
             continue;
         }
-        // Six rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
-        // Render Scale, the upscaler's two and Enable Sound in Background have no 1.12 setting, Display Mode's
+        // Seven rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
+        // Render Scale, the upscaler's two, Frame Generation and Enable Sound in Background have
+        // no 1.12 setting, Display Mode's
         // string describes a checkbox, and `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
         const BENILLA_OWNED: &[(&str, &str)] = &[
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             ("BENILLA_TOOLTIP_UPSCALER", "GraphicsRowUpscaler"),
             ("BENILLA_TOOLTIP_RCAS_SHARPNESS", "GraphicsRowRcasSharpness"),
+            (
+                "BENILLA_TOOLTIP_FRAME_GENERATION",
+                "GraphicsRowFrameGeneration",
+            ),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             (
                 "BENILLA_TOOLTIP_BACKGROUND_SOUND",
@@ -2438,9 +2469,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 86 rows less the three untipped below; six of the 83 carry a `BENILLA_` key, and a dropdown
+    // 87 rows less the three untipped below; seven of the 84 carry a `BENILLA_` key, and a dropdown
     // row is checked on the key it wears at rest.
-    assert_eq!(checked, 83, "every tipped row carries a live key");
+    assert_eq!(checked, 84, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2536,8 +2567,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 83 the key census counts.
-    assert_eq!(raised, 83, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 84 the key census counts.
+    assert_eq!(raised, 84, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
