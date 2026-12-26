@@ -559,7 +559,7 @@ fn init_pipelines(
 /// One view's ¼-res ping-pong pair (the reference downsamples full to ¼ in one Box4 pass,
 /// `0x6ca9d0`) and the GPU objects built from it, kept across frames.
 #[derive(Component)]
-struct FfxGlowTextures {
+pub(crate) struct FfxGlowTextures {
     quarter_a: CachedTexture,
     quarter_b: CachedTexture,
     /// The combine's 32-byte uniform, `(gain, death, haze, dither)` then the wave phases,
@@ -572,6 +572,11 @@ struct FfxGlowTextures {
     /// This view's combine pair, keyed on its camera's output (`FinalPassTarget::format`), or
     /// `None` while an [`FfxBackdrop`] claims the view.
     combine: Option<FfxCombinePair>,
+    /// Frame generation's compose into its finished frame ([`compose_world_final`]): the claiming
+    /// backdrop's exit (the gamma lane's byte, or the decode for a `decode` backdrop) in a
+    /// colour-only pass of its own, in the claiming camera's format. `None` without frame
+    /// generation on the view.
+    compose: Option<FfxCombinePair>,
 }
 
 /// One view's dry and underwater combine pipelines, and the key they were specialised on.
@@ -661,16 +666,18 @@ fn prepare_textures(
             &ViewTarget,
             Option<&FfxGlowTextures>,
             Option<&crate::fsr::FsrView>,
+            Option<&crate::fsr::FgState>,
         ),
         With<FfxGlow>,
     >,
 ) {
-    for (entity, camera, target, existing, fsr) in &views {
+    for (entity, camera, target, existing, fsr, fg) in &views {
         let Some(vp) = camera.physical_viewport_size else {
             continue;
         };
         // The blur downsamples the upscaled image, so its targets are a quarter of the display.
         let vp = fsr.map_or(vp, |f| f.display);
+        let compose = fg.map(|fg| specializer.pair_for(fg.format(), !fg.decode(), None));
         // Specialised even while claimed: a claim is per frame and drops whenever the UI camera
         // loses its `ViewTarget` (a minimize, a surface reconfigure), when a cold pair would
         // compile synchronously on the render thread. Keeping it warm is a cached lookup.
@@ -708,6 +715,7 @@ fn prepare_textures(
             t.quarter_a.texture.id() == quarter_a.texture.id()
                 && t.quarter_b.texture.id() == quarter_b.texture.id()
                 && t.combine.as_ref().map(|c| c.format) == combine.as_ref().map(|c| c.format)
+                && t.compose.as_ref().map(|c| c.dry) == compose.as_ref().map(|c| c.dry)
         }) {
             continue;
         }
@@ -738,6 +746,7 @@ fn prepare_textures(
             gauss_h_bind,
             gauss_v_bind,
             combine,
+            compose,
         });
     }
 }
@@ -832,7 +841,7 @@ impl FfxPassState {
 }
 
 /// The glow's filter passes, and the combine of a view no backdrop claims.
-fn ffx_glow_pass(
+pub(crate) fn ffx_glow_pass(
     world: &World,
     view: ViewQuery<(
         &ViewTarget,
@@ -1090,6 +1099,17 @@ fn ffx_transparent_pass_2d(
     let ground = backdrop
         .and_then(|view| view.source.map(|source| (view, source)))
         .and_then(|(view, source)| {
+            // Frame generation's presented frame, once it was written: the generated one on a
+            // rendered frame, the real one on the held frame after it.
+            if let Some(present) = world
+                .get::<crate::fsr::FgPresent>(source)
+                .filter(|p| p.ready())
+            {
+                let pipeline = world
+                    .resource::<PipelineCache>()
+                    .get_render_pipeline(present.pipeline)?;
+                return Some((pipeline, present.bind.clone()));
+            }
             let (Some(world_target), Some(textures), Some(glow)) = (
                 world.get::<ViewTarget>(source),
                 world.get::<FfxGlowTextures>(source),
@@ -1158,6 +1178,76 @@ fn ffx_transparent_pass_2d(
         }
     }
     pass_span.end(&mut render_pass);
+}
+
+/// Frame generation's compose: this world view's combine, the
+/// backdrop's gamma-lane exit, into `WorldFinal[p]` (`dst`) from the upscaled image `source`, in
+/// its own pass. `false` while the pipeline compiles or the view has no compose pair.
+pub(crate) fn compose_world_final(
+    world: &World,
+    view: Entity,
+    source: &TextureView,
+    dst: &TextureView,
+    render_context: &mut RenderContext,
+) -> bool {
+    let (Some(textures), Some(glow)) = (
+        world.get::<FfxGlowTextures>(view),
+        world.get::<FfxGlow>(view),
+    ) else {
+        return false;
+    };
+    let Some(pair) = textures.compose else {
+        return false;
+    };
+    let pipelines = world.resource::<FfxGlowPipelines>();
+    let pipeline_cache = world.resource::<PipelineCache>();
+    let (uniform, wave) = live_combine(world, glow);
+    let Some(combine) = pipeline_cache.get_render_pipeline(pair.armed(wave)) else {
+        return false;
+    };
+    world.resource::<RenderQueue>().write_buffer(
+        &textures.gain_buf,
+        0,
+        bytemuck::cast_slice(&uniform),
+    );
+    let bind = render_context.render_device().create_bind_group(
+        "fsr_compose",
+        &pipeline_cache.get_bind_group_layout(&pipelines.layout_combine),
+        &BindGroupEntries::sequential((
+            source,
+            &pipelines.sampler,
+            &textures.quarter_a.default_view,
+            textures.gain_buf.as_entire_binding(),
+            &pipelines.wave_view,
+            &pipelines.wave_sampler,
+        )),
+    );
+    let diagnostics = render_context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let mut pass = render_context
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("fsr_compose"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: dst,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Default::default()),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    let span = diagnostics.pass_span(&mut pass, "fsr_compose");
+    pass.set_pipeline(combine);
+    pass.set_bind_group(0, &bind, &[]);
+    pass.draw(0..3, 0..1);
+    span.end(&mut pass);
+    true
 }
 
 pub struct FfxGlowPlugin;

@@ -5,6 +5,8 @@
 //! - [`caps`]: the device's narrow storage formats.
 //! - [`upscaler`]: the upscaler chain, `Core3d` systems on views carrying [`FsrView`].
 //! - [`velocity`]: the velocity target moving model parts draw their motion into.
+//! - [`framegen`]: frame generation, the interpolated frame between two rendered ones.
+//! - [`cadence`]: the second present after a rendered frame.
 //! - [`effect_velocity`]: the effect lane's draws of that pass.
 //!
 //! The world reprojects from depth, by the camera's movement; what [`velocity`] draws overrides it.
@@ -22,13 +24,19 @@ use bevy::render::render_resource::{
     CachedPipelineState, PipelineCache, SpecializedRenderPipelines, TextureUsages,
 };
 use bevy::render::renderer::{render_system, RenderAdapter, RenderDevice};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
+pub mod cadence;
 pub mod caps;
 pub mod effect_velocity;
+pub mod framegen;
 pub mod upscaler;
 pub mod velocity;
 
+pub use cadence::{
+    take_presents, BlocksHeldFrames, FgBlocked, FgHolds, FrameGeneration, PresentsHeldFrames,
+};
+pub use framegen::{FgPresent, FgState};
 pub use upscaler::{FsrOutput, FsrState, FsrVelocityTarget};
 
 /// Which temporal upscaler fills the slot on a view: the jitter, the depth, the motion adapter and
@@ -122,6 +130,9 @@ pub struct FsrView {
     pub epoch: u32,
     /// The upscaler in the slot.
     pub upscaler: UpscalerKind,
+    /// Frame generation runs on this view: a generated frame is presented between each two
+    /// rendered ones ([`framegen`]). The app sets it.
+    pub frame_generation: bool,
     pub(crate) phase: u32,
     pub(crate) period: u32,
     pub(crate) jitter: Vec2,
@@ -134,6 +145,7 @@ impl FsrView {
             display,
             epoch,
             upscaler,
+            frame_generation: false,
             phase: 0,
             period: 1,
             jitter: Vec2::ZERO,
@@ -142,6 +154,12 @@ impl FsrView {
     }
 }
 
+/// Render-world flag: this `Render` run is a held frame of frame generation, and no world view
+/// draws ([`cadence`]). The upscaler's systems stand down on it, so every history advances once
+/// per rendered frame.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct FsrHeld(pub bool);
+
 /// The chain's shaders, built once for this device's formats (`caps`).
 #[derive(Resource, Clone)]
 pub struct FsrShaders {
@@ -149,6 +167,10 @@ pub struct FsrShaders {
     /// `motion`, `prepare_inputs`, `shading_change_pyramid`, `shading_change`,
     /// `prepare_reactivity`, `luma_instability`, `accumulate`, `rcas`.
     pub upscaler: [Handle<Shader>; 8],
+    /// `reconstruct_depth`, `game_vector_field`, `mv_pyramid_seed`, the vector pyramid's reduce,
+    /// `disocclusion`, `interpolate`, `color_pyramid_seed`, the colour pyramid's reduce, `inpaint`,
+    /// and the present copy.
+    pub framegen: [Handle<Shader>; 10],
     /// Model parts' motion (`velocity.wesl`).
     pub velocity: Handle<Shader>,
 }
@@ -181,10 +203,71 @@ const PASSES: [(&str, &str); 8] = [
     ("rcas", include_str!("../shaders/fsr/rcas.wgsl")),
 ];
 
+const FG_COMMON: &str = include_str!("../shaders/fsr/fg_common.wgsl");
+const FG_REDUCE: &str = include_str!("../shaders/fsr/fg_pyramid_reduce.wgsl");
+/// The frame-generation passes in [`FsrShaders::framegen`] order; `None` is the pyramid reduce,
+/// built twice with `FG_PYRAMID_REDUCE_MV` resolved each way.
+const FG_PASSES: [(&str, Option<&str>); 10] = [
+    (
+        "fg_reconstruct_depth",
+        Some(include_str!("../shaders/fsr/fg_reconstruct_depth.wgsl")),
+    ),
+    (
+        "fg_game_vector_field",
+        Some(include_str!("../shaders/fsr/fg_game_vector_field.wgsl")),
+    ),
+    (
+        "fg_mv_pyramid_seed",
+        Some(include_str!("../shaders/fsr/fg_mv_pyramid_seed.wgsl")),
+    ),
+    ("fg_mv_pyramid_reduce", None),
+    (
+        "fg_disocclusion",
+        Some(include_str!("../shaders/fsr/fg_disocclusion.wgsl")),
+    ),
+    (
+        "fg_interpolate",
+        Some(include_str!("../shaders/fsr/fg_interpolate.wgsl")),
+    ),
+    (
+        "fg_color_pyramid_seed",
+        Some(include_str!("../shaders/fsr/fg_color_pyramid_seed.wgsl")),
+    ),
+    ("fg_color_pyramid_reduce", None),
+    (
+        "fg_inpaint",
+        Some(include_str!("../shaders/fsr/fg_inpaint.wgsl")),
+    ),
+    (
+        "fg_present",
+        Some(include_str!("../shaders/fsr/fg_present.wgsl")),
+    ),
+];
+
 /// One upscaler pass's full source: the shared prelude, then the pass with its placeholders
 /// resolved.
 pub fn pass_source(pass: &str, formats: caps::Formats) -> String {
     format!("{COMMON}\n{}", formats.preprocess(pass))
+}
+
+/// One frame-generation pass's full source, by its [`FG_PASSES`] name: the frame-generation
+/// prelude, then the pass, every placeholder resolved.
+pub fn fg_pass_source(name: &str, formats: caps::Formats) -> String {
+    let (_, pass) = FG_PASSES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .expect("a frame-generation pass");
+    let pass = pass.unwrap_or(FG_REDUCE).replace(
+        "FG_PYRAMID_REDUCE_MV",
+        if name == "fg_mv_pyramid_reduce" {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    formats
+        .preprocess(&format!("{FG_COMMON}\n{pass}"))
+        .replace("FG_IMAGE_FMT", "rgba8unorm")
 }
 
 /// Advance each FSR camera's jitter by one phase, once per world frame, and put it on the camera
@@ -277,20 +360,42 @@ impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<velocity::FsrMotionParts>()
             .init_resource::<RcasSharpness>()
+            .init_resource::<FrameGeneration>()
+            .init_resource::<FgBlocked>()
+            .init_resource::<cadence::FgCadence>()
+            .init_resource::<cadence::FgHolds>()
             .add_plugins((
                 ExtractComponentPlugin::<FsrView>::default(),
+                ExtractComponentPlugin::<PresentsHeldFrames>::default(),
                 ExtractResourcePlugin::<velocity::FsrMotionParts>::default(),
                 ExtractResourcePlugin::<RcasSharpness>::default(),
+                ExtractResourcePlugin::<cadence::FgHolds>::default(),
             ))
             // `Last`: after the camera's viewport and every transform are final, before extraction.
             .add_systems(
                 Last,
-                (advance_jitter, sample_depth, velocity::collect_motion_parts),
+                (
+                    advance_jitter,
+                    sample_depth,
+                    velocity::collect_motion_parts,
+                    cadence::decide_holds,
+                ),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        // When the main thread comes to extract: the render thread's idle time ends.
+        render_app.add_systems(ExtractSchedule, cadence::mark_extract);
+        // A held frame draws from the world frame's phases and prepared assets.
+        for set in cadence::HELD_SKIPS {
+            render_app.configure_sets(Render, set.run_if(cadence::not_held));
+        }
         render_app
+            .add_schedule(Schedule::new(cadence::HeldFrame))
+            .init_resource::<FsrHeld>()
+            .init_resource::<cadence::FgHolds>()
+            .init_resource::<cadence::FgPacing>()
+            .init_resource::<SpecializedRenderPipelines<framegen::FgPresentPipeline>>()
             .init_resource::<velocity::RigPalettePrev>()
             .init_resource::<velocity::VelocityFrame>()
             .init_resource::<effect_velocity::EffectVelocityFrame>()
@@ -298,6 +403,11 @@ impl Plugin for FsrPlugin {
             // Startup runs again when the renderer is rebuilt, which leaves cached ids stale.
             .add_systems(RenderStartup, |mut commands: Commands| {
                 commands.remove_resource::<upscaler::FsrPipelines>();
+                commands.remove_resource::<framegen::FgPipelines>();
+                commands.remove_resource::<framegen::FgPresentPipeline>();
+                commands.insert_resource(
+                    SpecializedRenderPipelines::<framegen::FgPresentPipeline>::default(),
+                );
                 commands.remove_resource::<velocity::VelocityPipelines>();
                 commands.insert_resource(velocity::VelocityFrame::default());
                 commands.remove_resource::<effect_velocity::EffectVelocityPipeline>();
@@ -319,9 +429,28 @@ impl Plugin for FsrPlugin {
                         .run_if(not(resource_exists::<upscaler::FsrPipelines>)),
                     upscaler::prepare_fsr,
                     velocity::prepare_velocity,
+                    framegen::init_pipelines
+                        .run_if(any_with_component::<FsrView>)
+                        .run_if(not(resource_exists::<framegen::FgPipelines>)),
+                    framegen::prepare_framegen,
                 )
                     .chain()
                     .in_set(RenderSystems::PrepareResources),
+            )
+            // The world frame's start, first in `Render`; the present count after the present;
+            // the held frame's schedule swap just before the cameras draw; the held frame itself
+            // in a schedule of its own after `Render` (`finish`).
+            .add_systems(
+                Render,
+                (
+                    cadence::mark_render.in_set(RenderSystems::ExtractCommands),
+                    cadence::mark_present
+                        .in_set(RenderSystems::Render)
+                        .after(render_system),
+                    cadence::hold_cameras
+                        .in_set(RenderSystems::Render)
+                        .before(render_system),
+                ),
             )
             // After the lane's merge walk (`prepare_effects`, `PrepareResources`).
             .add_systems(
@@ -343,6 +472,10 @@ impl Plugin for FsrPlugin {
                         .after(main_transparent_pass_3d),
                     // Before the FFXGlow filter, which reads the upscaled image.
                     upscaler::fsr_upscale_pass.in_set(Core3dSystems::EarlyPostProcess),
+                    // After the FFXGlow filter passes, whose blur the compose reads.
+                    framegen::fsr_framegen_pass
+                        .in_set(Core3dSystems::PostProcess)
+                        .after(crate::ffx_glow::ffx_glow_pass),
                 ),
             );
         if std::env::var("WOW_FSR_DEBUG").is_ok_and(|v| v == "views") {
@@ -357,6 +490,15 @@ impl Plugin for FsrPlugin {
 
     /// The shaders depend on the device's formats, which exist once the renderer has.
     fn finish(&self, app: &mut App) {
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            let mut held = Schedule::new(cadence::FgHeldRender);
+            held.add_systems(cadence::run_held_frame);
+            render_app.add_schedule(held);
+            render_app
+                .world_mut()
+                .resource_mut::<bevy::render::RenderScheduleOrder>()
+                .insert_after(Render, cadence::FgHeldRender);
+        }
         let world = app.world();
         let (Some(device), Some(adapter)) = (
             world.get_resource::<RenderDevice>(),
@@ -372,11 +514,18 @@ impl Plugin for FsrPlugin {
                 format!("benilla_fsr/{name}.wgsl"),
             ))
         });
+        let framegen = FG_PASSES.map(|(name, _)| {
+            shaders.add(Shader::from_wgsl(
+                fg_pass_source(name, formats),
+                format!("benilla_fsr/{name}.wgsl"),
+            ))
+        });
         let velocity = shaders.add(Shader::from_wesl(VELOCITY, "benilla_fsr/velocity.wesl"));
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.insert_resource(FsrShaders {
                 formats,
                 upscaler,
+                framegen,
                 velocity,
             });
         }
@@ -465,6 +614,9 @@ mod tests {
             let formats = caps::Formats::new(narrow);
             for (name, pass) in PASSES {
                 validate(name, &pass_source(pass, formats));
+            }
+            for (name, _) in FG_PASSES {
+                validate(name, &fg_pass_source(name, formats));
             }
         }
     }

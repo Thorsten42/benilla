@@ -41,7 +41,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::effect_velocity::EffectVelocityFrame;
 use super::upscaler::FsrState;
-use super::{FsrVelocityTarget, FsrView};
+use super::{FsrHeld, FsrVelocityTarget, FsrView};
 use crate::lighting::SharedLightBuffer;
 use crate::particles::render::EffectMeta;
 
@@ -356,7 +356,12 @@ pub(super) fn prepare_velocity(
     mut prev: ResMut<RigPalettePrev>,
     mut frame: ResMut<VelocityFrame>,
     views: Query<&FsrState>,
+    held: Res<FsrHeld>,
 ) {
+    // A held frame draws no motion, and the previous-pose copy belongs to the rendered frame.
+    if held.0 {
+        return;
+    }
     frame.draws.clear();
     frame.view = None;
     frame.prev_copy_bytes = None;

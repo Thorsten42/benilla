@@ -558,7 +558,13 @@ fn prepare_effects(
     mut meta: ResMut<EffectMeta>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     views: Query<&ExtractedView>,
+    held: Option<Res<crate::fsr::FsrHeld>>,
 ) {
+    // A held frame of frame generation runs `Render` again over the same extraction and draws no
+    // world view: the vertices are rebased already, and a second pass would move them twice.
+    if held.is_some_and(|h| h.0) {
+        return;
+    }
     let meta = &mut *meta;
     // Subtract the exact value `ViewUniform.world_position` is built from, so the shader's
     // reconstruction matches bitwise; only the upload copy moves.
