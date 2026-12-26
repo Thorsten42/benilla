@@ -15,6 +15,7 @@ mod sh; // the model SH probe fold
 pub use blob::LightBlob;
 #[cfg(test)]
 pub(crate) use global_light::MIST_ROWS;
+pub(crate) use global_light::WowLightData;
 pub use global_light::{new_shared_light_buffer, LightRooms, SharedLightBuffer, WorldPointLight};
 pub use prop_probes::{PropProbeSlot, PropProbes, MAX_PROP_PROBES};
 // The std430 layout stays in the crate: off-world producers state values through `LightBlob`,

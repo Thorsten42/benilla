@@ -77,6 +77,9 @@ pub(crate) struct MergedDraw {
     pub(crate) raster_bias: i32,
     pub(crate) raster_slope: f32,
     pub(crate) no_depth_test: bool,
+    /// tortoise: a far view's landmark fire, drawn past the far-clip wall and not before it
+    /// ([`EffectFog::PastWall`]). Draws of different fog rows never merge, so one draw has one side.
+    pub(crate) past_wall: bool,
     light: Option<Buffer>,
     /// This draw's fog and clip row in [`EffectMeta::params`].
     params_offset: u32,
@@ -716,6 +719,7 @@ fn prepare_effects(
                         raster_bias: draw.raster_bias,
                         raster_slope: draw.raster_slope,
                         no_depth_test: draw.no_depth_test,
+                        past_wall: matches!(draw.fog, EffectFog::PastWall { .. }),
                         light: draw.light.clone(),
                         params_offset,
                     });
