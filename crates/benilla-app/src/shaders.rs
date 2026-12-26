@@ -269,6 +269,8 @@ mod tests {
                 "benilla_world/shaders/static_gx.wesl",
                 vec![plain(&[]), plain(&["GX_CUTOUT"])],
             ),
+            // tortoise: the sunbeams' march and add.
+            ("benilla_world/shaders/sun_shafts.wesl", vec![plain(&[])]),
             (
                 "benilla_world/shaders/wow_effect.wesl",
                 vec![

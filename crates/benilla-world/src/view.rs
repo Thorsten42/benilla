@@ -106,6 +106,9 @@ pub struct ViewDistance {
     /// tortoise: the `lampLight` CVar, how bright lamps, torches and lit windows light what is
     /// round them (`crate::lighting::LampTable`), 0 to 2; 0, the reference, lights nothing.
     pub lamp_light: f32,
+    /// tortoise: the `sunShafts` CVar, how strong the sun's beams fall past what stands before it
+    /// (`crate::sun_shafts`), 0 to 2; 0, the reference, draws none.
+    pub sun_shafts: f32,
 }
 
 /// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
@@ -377,6 +380,15 @@ impl ViewDistance {
         };
     }
 
+    /// tortoise: set the sunbeams' strength from a `sunShafts` write, clamped to 0 to 2.
+    pub fn set_sun_shafts(&mut self, v: f32) {
+        self.sun_shafts = if v.is_finite() {
+            v.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -428,7 +440,15 @@ impl Default for ViewDistance {
             drift_speed: 1.0,
             patches: 1.0,
             lamp_light: 0.0,
+            sun_shafts: 0.0,
         };
+        // `$WOW_SUN_SHAFTS` (0 to 2) draws the sunbeams for the session.
+        if let Some(v) = std::env::var("WOW_SUN_SHAFTS")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_sun_shafts(v);
+        }
         // `$WOW_LAMP_LIGHT` (0 to 2) lights the lamps for the session.
         if let Some(v) = std::env::var("WOW_LAMP_LIGHT")
             .ok()
@@ -494,6 +514,21 @@ pub fn within_farclip(
 /// on `Camera3d`: the portrait booths add off-screen `Camera3d`s.
 #[derive(Component)]
 pub struct WorldCamera;
+
+impl WorldCamera {
+    /// The world camera's `Camera3d`. tortoise: its depth image is readable as well as drawn to,
+    /// for the passes that read the frame's depth after the scene (`crate::sun_shafts`); the
+    /// picture is the same either way.
+    pub fn camera_3d() -> Camera3d {
+        use bevy::render::render_resource::TextureUsages;
+        Camera3d {
+            depth_texture_usages: (TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING)
+                .into(),
+            ..default()
+        }
+    }
+}
 
 /// The `nearclip` CVar's registered default, 0.1 (the string at `0x84fb48`, registered at
 /// `0x68867a`, record `[0xc7f348]`); the camera ctor's 1/9 (`0x50a6c0`) is overwritten from the
@@ -713,6 +748,7 @@ mod tests {
             drift_speed: 1.0,
             patches: 1.0,
             lamp_light: 0.0,
+            sun_shafts: 0.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
