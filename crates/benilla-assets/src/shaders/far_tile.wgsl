@@ -58,7 +58,7 @@ struct FarVsOut {
     @location(0) world_position: vec4<f32>,
     @location(1) uv: vec2<f32>,
     // How thick the mist's banks are before this corner (`air::banked`).
-    @location(2) bank: vec2<f32>,
+    @location(2) bank: vec4<f32>,
 }
 
 struct FarFsOut {

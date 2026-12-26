@@ -28,7 +28,9 @@ pub const LAYERS: usize = 4;
 
 /// The `vec4` rows of `air.wgsl`'s `Air`: six of the whole mist, three for each layer, then one
 /// for each wave of the banks.
-pub const ROWS: usize = BANK_ROWS + drift::WAVES;
+pub const ROWS: usize = PUFF_ROWS + drift::CLOUD_ROWS + 4;
+/// The first of the small clouds' rows; four more follow them, how the clouds count.
+const PUFF_ROWS: usize = BANK_ROWS + drift::WAVES;
 /// The first of the banks' rows.
 const BANK_ROWS: usize = 6 + 3 * LAYERS;
 
@@ -289,6 +291,8 @@ pub struct Air {
     pub banks: Banks,
     /// How much of [`Layers::banks`] is drawn, the player's dial: 0 stills the mist, 1 is all.
     pub drift: f32,
+    /// The small clouds in the banks.
+    pub puffs: Puffs,
     /// How fine the weather is, 1 to 0 ([`calm`]): the clear spells' share. In rain nothing clears.
     pub fair: f32,
     /// The unit vector to the sun or the moon.
@@ -298,6 +302,55 @@ pub struct Air {
     /// Where the world ends: from the first, in yards before the eye's plane, every surface fades
     /// into the sky behind it; the second, in yards from the eye, is where it is gone.
     pub ends: (f32, f32),
+}
+
+/// The small clouds that drift through the mist beside the banks ([`drift::octaves`]), a few
+/// hundred yards across with ragged edges: a view shows thick and thin side by side, and where
+/// they are thinnest a window opens in every layer, through which the land stands nearly clear.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Puffs {
+    /// Their spread against the banks' own; 0 is none.
+    pub spread: f32,
+    /// How much lighter a thick cloud is than the mist's own colour, and darker a thin one.
+    pub tone: f32,
+    /// The least of their thickness the two near layers keep in a window.
+    pub near: f32,
+    /// The least the far layer and the glow keep in one.
+    pub far: f32,
+    /// The clouds' height under which a window is open, and the height from which it is shut,
+    /// in spreads of the field.
+    pub open: (f32, f32),
+    /// The same for the far layer and the glow, whose clouds are the size of a valley: wider
+    /// apart, as far haze has no edges.
+    pub far_open: (f32, f32),
+    /// How much of a far window the glow round the sun takes part in: all of it, and an evening's
+    /// horizon is blotched.
+    pub glow: f32,
+    /// How much thicker than the layers' own the mist is where the clouds stand shut. 0 is what
+    /// keeps the mist's mean: what the windows take away the clouds between them carry, so the
+    /// mist is no thinner on the whole and a way nobody sees a cloud on is the mist without them.
+    pub thick: f32,
+    /// The yards of a way's length in the two near layers, on the map, over which its clouds
+    /// count in full; from three times that they count for nothing. A long way crosses many of
+    /// them and meets their mean, so from a height the far land lies in an even mist and the
+    /// patches show on the land below.
+    pub reach: f32,
+}
+
+/// How far a window is shut on average that is open under the height `low` of the small clouds
+/// and shut from `high`, in a field of the spread 1: a window nobody looked through counts as
+/// this much mist.
+pub fn mean_shut((low, high): (f32, f32)) -> f32 {
+    // A normal curve's heights, three spreads to either side.
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for i in 0..=120 {
+        let h = -3.0 + i as f32 * 0.05;
+        let w = (-0.5 * h * h).exp();
+        let t = ((h - low) / (high - low)).clamp(0.0, 1.0);
+        sum += w * t * t * (3.0 - 2.0 * t);
+        weight += w;
+    }
+    sum / weight
 }
 
 /// The yards of a way `run` long that count for a layer setting in over `soft` yards: next to
@@ -366,7 +419,40 @@ impl Air {
             rows[8 + 3 * FAR][3] = -LOG2_E / self.drop;
         }
         let spread = l.banks.max(0.0) * self.drift.clamp(0.0, 1.0);
-        rows[BANK_ROWS..].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
+        rows[BANK_ROWS..PUFF_ROWS].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
+        // The small clouds drift wherever there is mist, whether the hour has banks or not, as the
+        // clear spells do; rain lays the mist even, and the drift's own switch stills them too.
+        let small =
+            self.puffs.spread.max(0.0) * self.drift.clamp(0.0, 1.0) * self.fair.clamp(0.0, 1.0);
+        // Up to the full spread the field keeps its heights and every window and tone counts
+        // that much less, so the clouds come and go with the weather without a jump; beyond it
+        // the field itself is higher.
+        let taller = if small > 0.0 { small.max(1.0) } else { 0.0 };
+        let at = PUFF_ROWS + drift::CLOUD_ROWS;
+        rows[PUFF_ROWS..at].copy_from_slice(&self.banks.cloud_rows(eye, taller));
+        let p = self.puffs;
+        rows[at] = [
+            p.tone.max(0.0),
+            0.0,
+            p.near.clamp(0.0, 1.0),
+            p.far.clamp(0.0, 1.0),
+        ];
+        let far_open = (p.far_open.0, p.far_open.1.max(p.far_open.0 + 0.01));
+        let open = (p.open.0, p.open.1.max(p.open.0 + 0.01));
+        // The windows' means in the field as tall as it is drawn.
+        let tall = taller.max(1.0);
+        let shut = mean_shut((open.0 / tall, open.1 / tall));
+        let far_shut = mean_shut((far_open.0 / tall, far_open.1 / tall));
+        rows[at + 2] = [far_open.0, far_open.1, shut, far_shut];
+        let (near_cell, far_cell) = drift::cloud_cells();
+        rows[at + 3] = [near_cell, far_cell, p.reach.max(1.0), small.min(1.0)];
+        let least = p.near.clamp(0.0, 1.0);
+        let thick = if p.thick > 0.0 {
+            p.thick.max(1.0)
+        } else {
+            (1.0 - least * (1.0 - shut)) / shut.max(0.05)
+        };
+        rows[at + 1] = [open.0, open.1, p.glow.clamp(0.0, 1.0), thick];
         rows
     }
 }
@@ -571,6 +657,7 @@ mod tests {
                 .find(|banks| banks.clear(EYE) == 0.0)
                 .unwrap(),
             drift: 0.0,
+            puffs: Puffs::default(),
             fair: 1.0,
             toward: [0.6, 0.2, 0.774_596_7],
             sky: 8000.0,
@@ -595,7 +682,7 @@ mod tests {
     /// layer and for the low sheet.
     fn banked(rows: &[[f32; 4]; ROWS], way: [f32; 3]) -> [f32; 2] {
         let [state, _, high, low, exponent, start, ..] = rows;
-        let waves: &[[f32; 4]; drift::WAVES] = rows[BANK_ROWS..].try_into().unwrap();
+        let waves: &[[f32; 4]; drift::WAVES] = rows[BANK_ROWS..PUFF_ROWS].try_into().unwrap();
         if waves[3][0] == 0.0 {
             return [1.0; 2];
         }
@@ -1218,5 +1305,80 @@ mod tests {
         assert!((60.0..70.0).contains(&f), "{f}");
         assert_eq!(floor(&mut []), None);
         assert_eq!(floor(&mut [(7.0, 0.0)]), None);
+    }
+
+    /// The small clouds drift wherever there is mist, with banks in the hour or without: fine
+    /// weather has them, rain lays the mist even, and the drift's own dial stills them. Without
+    /// them the rows are the mist's without clouds to the last digit.
+    #[test]
+    fn small_clouds_need_fine_weather_and_the_drift_but_no_banks() {
+        let eye = [EYE[0], 45.0, EYE[1]];
+        let height = |air: &Air| air.rows(eye)[PUFF_ROWS + 1][2];
+        let amount = |air: &Air| air.rows(eye)[ROWS - 1][3];
+        let puffs = Puffs {
+            spread: 1.0,
+            tone: 0.2,
+            near: 0.1,
+            far: 0.5,
+            open: (-1.0, -0.2),
+            far_open: (-1.3, 0.5),
+            glow: 0.4,
+            thick: 0.0,
+            reach: 1200.0,
+        };
+        let mut clouded = Air {
+            drift: 1.0,
+            puffs,
+            ..air(EVENING)
+        };
+        assert!(height(&clouded) > 0.0);
+        clouded.layers.banks = 0.0;
+        assert!(height(&clouded) > 0.0);
+        // Every octave's height, the far layers' too.
+        let rows = clouded.rows(eye);
+        assert!((0..drift::CLOUDS).all(|i| rows[PUFF_ROWS + 2 * i + 1][2] > 0.0));
+        assert!(
+            height(&Air {
+                fair: 0.0,
+                ..clouded
+            }) == 0.0
+        );
+        assert!(
+            height(&Air {
+                drift: 0.0,
+                ..clouded
+            }) == 0.0
+        );
+        let none = Air {
+            puffs: Puffs {
+                spread: 0.0,
+                ..puffs
+            },
+            ..clouded
+        };
+        assert!(height(&none) == 0.0);
+        assert!(amount(&none) == 0.0 && amount(&clouded) == 1.0);
+        // Half the spread is the same field counting half, so clouds come with the weather
+        // without a jump; twice the spread is a field twice as tall, counting in full.
+        let spread = |spread: f32| Air {
+            puffs: Puffs { spread, ..puffs },
+            ..clouded
+        };
+        assert_eq!(spread(0.5).rows(eye)[PUFF_ROWS + 1], rows[PUFF_ROWS + 1]);
+        assert!((amount(&spread(0.5)) - 0.5).abs() < 1e-6);
+        assert!((height(&spread(2.0)) - 2.0 * height(&clouded)).abs() < 1e-6);
+        assert!(amount(&spread(2.0)) == 1.0);
+        // Left to itself the mist between the windows is as much thicker as they take away:
+        // the near layers' mean thickness with clouds is their own.
+        let (least, mean, thick) = (0.1, rows[ROWS - 2][2], rows[ROWS - 3][3]);
+        assert!((least + (thick - least) * mean - 1.0).abs() < 1e-5 && thick > 1.0);
+        assert!(spread(2.0).rows(eye)[ROWS - 2][2] < mean);
+        assert_eq!(rows[ROWS - 1][2], 1200.0);
+        // A window open under the mean is shut half the time, one open far under it nearly always.
+        assert!((mean_shut((-0.4, 0.4)) - 0.5).abs() < 0.01);
+        assert!(mean_shut((-3.0, -2.5)) > 0.98);
+        let counts = rows[ROWS - 2];
+        assert!((counts[2] - mean_shut((-1.0, -0.2))).abs() < 1e-6 && counts[2] > 0.7);
+        assert_eq!(rows[ROWS - 1][..2], [240.0, 1100.0]);
     }
 }

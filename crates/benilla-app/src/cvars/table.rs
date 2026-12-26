@@ -950,6 +950,27 @@ pub(crate) const REGISTERED: &[Registered] = &[
          view, and 0 here lays the mist evenly and still; with `mistDensity` 0, the reference, \
          this changes nothing",
     ),
+    // tortoise: the pace of the mist's banks and small clouds. The knob is
+    // [`benilla_world::view::ViewDistance::drift_speed`], 0.25 to 4 (`ViewDistance::set_drift_speed`);
+    // `$WOW_MIST_SPEED` overrides it for the session.
+    ours(
+        "fogDriftSpeed",
+        "1",
+        "tortoise: the reference has no mist and so nothing that drifts; while `mistDensity` lays \
+         mist, its banks and small clouds travel with the wind, and this multiplies their pace, \
+         a quarter to four times; with `mistDensity` 0, the reference, this changes nothing",
+    ),
+    // tortoise: the mist's small clouds. The knob is
+    // [`benilla_world::view::ViewDistance::patches`], 0 to 2 (`ViewDistance::set_patches`);
+    // `$WOW_MIST_PATCHES` overrides it for the session.
+    ours(
+        "fogPatches",
+        "1",
+        "tortoise: the reference has no mist and so no clouds in it; while `mistDensity` lays mist, \
+         small clouds drift through it, lighter where they are thick, and where they are thin a \
+         window opens on the land behind; 0 here leaves the banks alone, 2 doubles the clouds' \
+         spread; with `mistDensity` 0, the reference, this changes nothing",
+    ),
     // tortoise: a player's own light tables. The knob is
     // [`benilla_world::view::ViewDistance::light_table`]; `$WOW_LIGHT_TABLE`, a folder of them,
     // chooses them for the session.
