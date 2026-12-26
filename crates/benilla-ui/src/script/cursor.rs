@@ -941,6 +941,10 @@ impl super::UiScript {
             let attached = |guid: u64| {
                 let held =
                     |item: &Option<CursorItem>| item.as_ref().is_some_and(|i| i.guid == guid);
+                #[cfg(feature = "pfui")]
+                if super::pfui_host::mail::holds_attached(model, guid) {
+                    return true;
+                }
                 model.trade_holds(guid)
                     || held(&model.mail_send_item)
                     || held(&model.auction_sell_item)

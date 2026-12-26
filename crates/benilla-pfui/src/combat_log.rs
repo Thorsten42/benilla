@@ -249,8 +249,8 @@ pub fn record(lua: &Lua, mut event: Event) {
             end.name = Some(pfui_host::units::unknown_name(lua));
         }
     }
-    // A death's suffix: its recap ID (the player's, made from the log before this entry is kept;
-    // -1 for any other) and unconsciousOnDeath, which 1.12 never has.
+    // A death's suffix: its recap ID (the player's or a group member's, made from the log before
+    // this entry is kept; -1 for any other) and unconsciousOnDeath, which 1.12 never has.
     if matches!(event.subevent, "UNIT_DIED" | "UNIT_DESTROYED") {
         let max_health = event.dest_health.map_or(0, |(_, max)| max);
         let recap = death_recap::on_death(lua, event.dest.as_ref().map(|d| d.guid), max_health);

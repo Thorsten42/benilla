@@ -342,3 +342,19 @@ fn a_member_out_of_view_wears_the_records_auras() {
     frame(&mut app, vec![stats(vec![(1, 17)])]);
     assert_eq!(hosted::<String>(&mut app, &read), "Shield.");
 }
+
+/// An item the server does not know ends the load an addon waits on, with `false`, at the
+/// refusal's own packet and once.
+#[test]
+fn a_refused_item_record_ends_the_load_waiting_on_it() {
+    const NO_SUCH_ITEM: u32 = 4_243;
+    let mut app = layer_client("ITEM_DATA_LOAD_RESULT", "arg2");
+    let refusal = || SessionEvent::ItemTemplate {
+        entry: NO_SUCH_ITEM,
+        info: None,
+    };
+    hosted::<()>(&mut app, "C_Item.RequestLoadItemDataByID(4243)");
+    assert!(heard(&mut app, Vec::new()).is_empty(), "in flight");
+    assert_eq!(heard(&mut app, vec![refusal()]), ["4243 false"]);
+    assert!(heard(&mut app, vec![refusal()]).is_empty(), "nobody waits");
+}

@@ -33,6 +33,8 @@ mod lane;
 mod live;
 mod net;
 mod pending;
+#[cfg(feature = "pfui")]
+pub(crate) mod pfui;
 mod stationery;
 #[cfg(test)]
 mod verb_tests;

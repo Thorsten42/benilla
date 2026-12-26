@@ -36,6 +36,29 @@ pub(crate) fn interaction_byte(cfg: &LootConfig, shift: bool) -> bool {
     cfg.auto_loot != shift
 }
 
+/// [`interaction_byte`] for an interaction made now. The layer has its own reading of the keys and
+/// the option (`benilla_ui::script`'s `pfui_host::auto_loot`).
+pub(crate) fn decided_byte(cfg: &LootConfig, script: &mut UiScript, shift: bool) -> bool {
+    #[cfg(feature = "pfui")]
+    if let Some(byte) = script.auto_loots(cfg.auto_loot) {
+        return byte;
+    }
+    #[cfg(not(feature = "pfui"))]
+    let _ = script;
+    interaction_byte(cfg, shift)
+}
+
+/// Whether the window of a cast was decided as the cast went off, which the layer does.
+fn decided_at_cast(script: &UiScript) -> bool {
+    #[cfg(feature = "pfui")]
+    return benilla_ui::script::pfui_host::layer_installed(script.lua());
+    #[cfg(not(feature = "pfui"))]
+    {
+        let _ = script;
+        false
+    }
+}
+
 /// What a loot function does after its signal's listeners have returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Then {
@@ -86,7 +109,7 @@ pub(crate) struct LootSteps<'w, 's> {
     /// The name cache a candidate's lookup asks; absent in a harness without it.
     names: Option<Res<'w, crate::names::NameCache>>,
     chat: Res<'w, crate::ui_chat::ChatLog>,
-    cfg: Res<'w, LootConfig>,
+    pub(super) cfg: Res<'w, LootConfig>,
 }
 
 impl LootSteps<'_, '_> {
@@ -207,7 +230,8 @@ impl LootSteps<'_, '_> {
     pub(crate) fn open_item(&mut self, script: &mut UiScript, open: OpenItem) -> Option<CallTail> {
         let owed = self.loot.then.len();
         self.loot.then.push(Then::OpenItem(open));
-        let byte = interaction_byte(&self.cfg, script.shift_key_down());
+        let shift = script.shift_key_down();
+        let byte = decided_byte(&self.cfg, script, shift);
         let sweeps = byte && self.latch.0.is_some();
         self.set_auto_loot(script, byte);
         if !sweeps && self.loot.then.len() == owed + 1 {
@@ -425,6 +449,7 @@ impl LootSteps<'_, '_> {
                 self.loot.window.loot_type,
                 loot_type::PICKPOCKETING | loot_type::DISENCHANTING
             )
+            && !decided_at_cast(script)
         {
             self.byte.0 = interaction_byte(&self.cfg, script.shift_key_down());
         }

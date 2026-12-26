@@ -41,6 +41,10 @@ impl super::live::UnitFeedLive<'_, '_> {
             || ask.answer(|q: &units::CreatureEntryQuery| {
                 Some(fields(q.0).and_then(|fields| built::entry(q.0, fields)))
             })
+            || ask.answer(|q: &units::RaidMarkQuery| {
+                let board = &self.state.group.as_deref()?.raid_targets;
+                board.get(usize::from(q.0).checked_sub(1)?).copied()
+            })
             || ask.answer(|q: &units::MarkedUnitQuery| {
                 let board = &self.state.group.as_deref()?.raid_targets;
                 let marked = usize::from(q.0)

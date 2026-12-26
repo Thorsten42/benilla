@@ -36,6 +36,11 @@ pub fn set_held(lua: &Lua, mask: u32) {
     }
 }
 
+/// The held buttons as the engine's mask.
+pub(super) fn held(lua: &Lua) -> u32 {
+    lua.app_data_ref::<Held>().map_or(0, |held| held.0)
+}
+
 /// One button pressed or released, by its name.
 pub fn set_button(lua: &Lua, name: &str, down: bool) {
     let Some(bit) = (0..5)

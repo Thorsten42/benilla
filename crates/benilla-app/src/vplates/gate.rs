@@ -55,6 +55,11 @@ impl Judge<'_> {
         store: Option<&ObjectStore>,
     ) -> Option<u8> {
         let mode = self.mode;
+        #[cfg(feature = "pfui")]
+        let mode = VPlateMode {
+            enemies: mode.enemies || self.rules.is_some_and(|r| r.forces_enemy(guid)),
+            ..mode
+        };
         if !mode.enemies && !mode.friends {
             return None;
         }

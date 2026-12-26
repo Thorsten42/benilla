@@ -30,6 +30,36 @@ const UNIT_STRINGS: &str = r#"
 "#;
 
 #[test]
+fn clamp_round_and_contains_take_numbers_and_tables_alone() {
+    let script = extended();
+    script
+        .run(
+            r#"
+      assert(math.clamp(5, 1, 3) == 3 and math.clamp(-5, 1, 3) == 1 and math.clamp(2, 1, 3) == 2)
+      assert(math.clamp(2, 3, 1) == 1 and math.clamp(0 / 0, 1, 3) == 1)
+      local ok, err = pcall(math.clamp, "2", 1, 3)
+      assert(not ok and err == "bad argument #1 to '?' (Usage: local clampedValue = math.clamp(value, minimum, maximum))", err)
+
+      assert(math.round(2.5) == 3 and math.round(-2.5) == -3 and math.round(2.4) == 2)
+      assert(math.round(1.25, 1) == 1.3 and math.round(1234, -2) == 1200)
+      assert(math.round(1234, "-2.9") == 1200 and math.round(5, -7) == 0)
+      assert(1 / math.round(-0.2) == math.huge, "never -0")
+      ok, err = pcall(math.round, 1, 1e10)
+      assert(not ok and string.find(err, "bad argument #2 to '?' (outside of expected range", 1, true), err)
+
+      local same = setmetatable({}, {__eq = function() return true end})
+      assert(table.contains({ a = 7 }, 7) == true and table.contains({ 7 }, "7") == false)
+      assert(table.contains({ setmetatable({}, getmetatable(same)) }, same) == true)
+      assert(table.contains({}) == false)
+      ok, err = pcall(table.contains, nil, 1)
+      assert(not ok and string.find(err, "Usage: local containsValue", 1, true), err)
+      assert(pcall(table.create, 1) and not pcall(table.create, "x"))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
 fn the_seconds_formatter_writes_units_largest_first() {
     let script = extended();
     script.run(UNIT_STRINGS).unwrap();
@@ -293,6 +323,54 @@ fn a_frozen_table_refuses_every_store() {
       table.freeze(sink)
       refused(function() chained.w = 1 end, "perform indexed assignment on")
     "##,
+        )
+        .unwrap();
+}
+
+/// `script/Import.cpp`: what an addon's file returns is a module under its path, in any case; a
+/// name that starts with a dot is one from the folder of the file that calls. A nil, and a file
+/// that is no addon's, leave none.
+#[test]
+fn import_answers_what_an_addons_file_returned() {
+    let script = extended();
+    let file = |path: &str, text: &str| {
+        script
+            .run_chunk_named(text.as_bytes(), &format!("@Interface\\{path}"))
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+    };
+    file("AddOns\\Mod\\Lib\\Shared.lua", "return { word = 'shared' }");
+    file("AddOns\\Mod\\Flag.lua", "return false, 'and no more'");
+    file("AddOns\\Mod\\Silent.lua", "Loaded = true");
+    file("FrameXML\\Stock.lua", "return { word = 'stock' }");
+    file(
+        "AddOns\\Mod\\Lib\\User.lua",
+        r#"
+        assert(import("Mod.Lib.Shared").word == "shared")
+        assert(import("mod.LIB.shared") == import(".Shared"), "one module, by either name")
+        assert(import("Mod.Flag") == false, "any value but nil")
+        function Later() return import(".Shared") end
+        function fails(name)
+            local ok, message = pcall(function() return import(name) end)
+            assert(not ok, tostring(name) .. " is no module")
+            return message
+        end
+        local function says(message, want)
+            assert(string.find(message, want, 1, true), message)
+        end
+        says(fails("Mod.Silent"), "import: no module 'Mod.Silent'")
+        says(fails("FrameXML.Stock"), "import: no module 'FrameXML.Stock'")
+        says(fails(".Flag"), "import: no module '.Flag'")
+        says(fails({}), "bad argument #1 to `import' (string expected, got table)")
+    "#,
+    );
+    script
+        .run(
+            r#"
+        assert(Later().word == "shared", "the folder is the function's own file's")
+        local ok, message = pcall(function() return import(".Shared") end)
+        assert(not ok and string.find(message,
+            "import: '.Shared' is relative, but the caller is not an addon file", 1, true), message)
+    "#,
         )
         .unwrap();
 }

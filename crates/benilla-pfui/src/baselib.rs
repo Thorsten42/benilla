@@ -1,5 +1,6 @@
 //! ClassicAPI's base-library additions that read the VM's stack, `newproxy`, and the functions
-//! it registers in both Lua states (`both_states.lua`, `curves.lua`, `formatters.lua`), with the
+//! it registers in both Lua states (`both_states.lua`, `curves.lua`, `formatters.lua`,
+//! `gamepad.lua`), with the
 //! table border they measure and the host's loose-file probe they ask.
 //!
 //! Follows ClassicAPI's `baselib/NewProxy.cpp`, `baselib/DebugLocals.cpp`,
@@ -185,8 +186,9 @@ fn install_coroutines(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// The functions ClassicAPI registers in both states (`both_states.lua`, `curves.lua`,
-/// `formatters.lua`), over one private table: the host's answers (`border`, `ruleText`,
-/// `pendingError`, `loose_texture`, `tick_elapsed`, `defaultAbbreviations`, the arithmetic of
+/// `formatters.lua`, `gamepad.lua`), over one private table: the host's answers (`border`,
+/// `ruleText`, `pendingError`, `loose_texture`, `tick_elapsed`, `cvar`, `defaultAbbreviations`, the
+/// arithmetic of
 /// [`super::curve_eval`]) and what the chunks leave for the rest of the layer (`argError`,
 /// `finiteFloat`, `cursor_pass`, `isFormatter`, `format`, `isCurve`, `evaluateCurve`). The
 /// abbreviated formatter's defaults are `numbers.lua`'s: the global the game state has, or in a
@@ -218,6 +220,10 @@ pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
     shared.set(
         "tick_elapsed",
         lua.create_function(|lua, ()| Ok(benilla_ui::script::pfui_host::tick_elapsed(lua)))?,
+    )?;
+    shared.set(
+        "cvar",
+        lua.create_function(|lua, name: String| Ok(benilla_ui::script::cvar_text(lua, &name)))?,
     )?;
     let defaults = lua
         .globals()
@@ -255,6 +261,7 @@ pub(super) fn install_both_states(lua: &Lua) -> mlua::Result<()> {
             "@benilla-pfui/formatters.lua",
             include_str!("formatters.lua"),
         ),
+        ("@benilla-pfui/gamepad.lua", include_str!("gamepad.lua")),
     ] {
         crate::chunk(lua, source)?
             .set_name(name)

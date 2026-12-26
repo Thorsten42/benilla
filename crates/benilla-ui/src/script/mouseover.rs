@@ -125,6 +125,11 @@ fn set_hover_highlight(model: &mut Model, h: FrameHandle, on: bool) {
     if matches!(&frame.kind_state, KindState::Button(bs) if bs.locked_highlight) {
         return;
     }
+    // A ClassicAPI client locks any frame's (`pfui_host::highlight_lock`).
+    #[cfg(feature = "pfui")]
+    if frame.locked_highlight {
+        return;
+    }
     frame.set_layer_enabled(DrawLayer::Highlight, on);
 }
 

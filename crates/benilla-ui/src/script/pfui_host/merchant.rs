@@ -91,7 +91,39 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(item) = item else {
                 return Ok(None);
             };
+            // The name, icon and usability as `GetMerchantItemInfo` (`0x4fb150`) gives them: the
+            // icon comes with the vendor's list, the name with the item's record, which it asks
+            // for (`MERCHANT_UPDATE` follows), and an item counts as usable until its record says
+            // otherwise.
+            if item.name.is_none() {
+                crate::script::calls::ask(
+                    lua,
+                    crate::script::RecordAsk::Item {
+                        entry: item.item_id,
+                        owner: 0,
+                        callback: crate::script::ItemCallback::Merchant,
+                    },
+                )?;
+            }
+            let (usable, begins_quest) = {
+                use crate::script::item_stats::item_usable_by_id;
+                let model = lua.app_data_ref::<Model>().expect("model");
+                let record = model.item_templates.get(&item.item_id);
+                (
+                    item_usable_by_id(lua, &model, item.item_id),
+                    record.is_some_and(|record| record.start_quest != 0),
+                )
+            };
             let info = lua.create_table()?;
+            info.set("name", item.name)?;
+            info.set(
+                "texture",
+                item.texture
+                    .as_deref()
+                    .unwrap_or(crate::script::item_stats::MISSING_ITEM_ICON),
+            )?;
+            info.set("isUsable", usable)?;
+            info.set("isQuestStartItem", begins_quest)?;
             info.set("itemID", item.item_id)?;
             info.set("price", item.price)?;
             info.set("stackCount", item.quantity)?;

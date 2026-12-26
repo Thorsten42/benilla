@@ -2,7 +2,7 @@
 -- same art and the sub-rect within it, mostly 1.12 files and the textures ClassicAPI ships (served
 -- from its addon's Textures folder, LooseFiles::classicapi_builtin). Rows: name, file, width,
 -- height, left, right, top, bottom, atlas id, element id, tiles horizontally, tiles vertically,
--- transposed, slice {left, top, right, bottom, mode}. Checked row by row against v1.25.5.
+-- transposed, slice {left, top, right, bottom, mode}. Checked row by row against v1.27.0.
 -- Follows ClassicAPI's `texture/AtlasData.h`.
 local define = ...
 define("chatframe-button-highlightalert", "Interface\\ChatFrame\\UI-ChatIcon-BlinkHilight",
@@ -431,3 +431,67 @@ define("_128-RedButton-Center-Pressed", "Interface\\Buttons\\128RedButton",
   64, 128, 0.8046875, 0.9296875, 0.2578125, 0.3828125, 3556, 11954, true, false, false, nil)
 define("128-RedButton-Highlight", "Interface\\Buttons\\128RedButton",
   441, 128, 0, 0.861328125, 0.38671875, 0.51171875, 3556, 5451, false, false, false, nil)
+
+-- The gamepad buttons, as the KEY_PAD* binding strings draw them in the four label styles, on the
+-- newer client's own sheets, 512 pixels wide: each glyph's name, corner and element id.
+local function glyphs(style, file, height, atlas, size, list)
+  for name, x, y, id in string.gfind(list, "(%w+) (%d+),(%d+) (%d+)") do
+    define("gamepad_" .. style .. "_" .. name .. "_" .. size, "Interface\\Gamepad\\" .. file, size, size,
+      x / 512, (x + size) / 512, y / height, (y + size) / height, atlas, tonumber(id),
+      false, false, false, nil)
+  end
+end
+glyphs("gen", "GamepadGeneric", 512, 2227, 64, [[
+  1 1,1 21293; 2 67,1 21294; 3 133,1 21295; 4 199,1 21296; 5 265,1 21297; 6 331,1 21298;
+  back 397,1 21299; down 1,67 21300; forward 1,133 21301; left 1,199 21302; lshoulder 1,265 21303;
+  lstickdown 1,331 21304; lstickin 1,397 21305; lstickleft 67,67 21306; lstickright 133,67 21307;
+  lstickup 199,67 21308; ltrigger 265,67 21309; paddle1 331,67 21310; paddle2 397,67 21311;
+  paddle3 67,133 21312; paddle4 67,199 21313; right 67,265 21314; rshoulder 67,331 21315;
+  rstickdown 67,397 21316; rstickin 133,133 21317; rstickleft 199,133 21318;
+  rstickright 265,133 21319; rstickup 331,133 21320; rtrigger 397,133 21321; share 133,199 21322;
+  system 133,265 21323; up 133,331 21324;
+]])
+glyphs("ltr", "GamepadLtr", 256, 2231, 64, [[
+  a 1,1 21325; b 1,67 21326; down 1,133 21327; left 67,1 21328; lshoulder 67,67 21329;
+  ltrigger 67,133 21330; menu 133,1 21331; right 133,67 21332; rshoulder 133,133 21333;
+  rtrigger 199,1 21334; share 199,67 21335; system 199,133 21336; up 265,1 21337;
+  view 331,1 21338; x 397,1 21339; y 265,67 21340;
+]])
+glyphs("rev", "GamepadRev", 256, 2232, 64, [[
+  a 1,1 21361; b 1,67 21362; capture 1,133 21363; home 67,1 21364; lshoulder 67,67 21365;
+  ltrigger 67,133 21366; minus 133,1 21367; plus 133,67 21368; rshoulder 133,133 21369;
+  rtrigger 199,1 21370; x 199,67 21371; y 199,133 21372;
+]])
+glyphs("shp", "GamepadShp", 256, 2233, 64, [[
+  circle 1,1 21341; cross 1,67 21342; down 1,133 21343; left 67,1 21344; lshoulder 67,67 21345;
+  lstickin 67,133 21346; ltrigger 133,1 21347; menu 133,67 21348; micmute 133,133 21349;
+  right 199,1 21350; rshoulder 199,67 21351; rstickin 199,133 21352; rtrigger 265,1 21353;
+  share 331,1 21354; square 397,1 21355; system 265,67 21356; touchpadl 265,133 21357;
+  touchpadr 331,67 21358; triangle 397,67 21359; up 331,133 21360;
+]])
+glyphs("gen", "GamepadGeneric", 512, 2227, 32, [[
+  1 463,1 21601; 2 1,463 21602; 3 463,67 21603; 4 67,463 21604; 5 463,133 21605; 6 133,397 21606;
+  back 133,431 21607; down 133,465 21608; forward 199,199 21609; left 233,199 21610;
+  lshoulder 267,199 21611; lstickdown 301,199 21612; lstickin 335,199 21613;
+  lstickleft 369,199 21614; lstickright 403,199 21615; lstickup 437,199 21616;
+  ltrigger 471,199 21617; paddle1 199,233 21618; paddle2 199,267 21619; paddle3 199,301 21620;
+  paddle4 199,335 21621; right 199,369 21622; rshoulder 199,403 21623; rstickdown 199,437 21624;
+  rstickin 199,471 21625; rstickleft 233,233 21626; rstickright 267,233 21627;
+  rstickup 301,233 21628; rtrigger 335,233 21629; share 369,233 21630; system 403,233 21631;
+  up 437,233 21632;
+]])
+glyphs("ltr", "GamepadLtr", 256, 2231, 32, [[
+  a 1,199 21633; b 67,199 21634; menu 133,199 21635; system 199,199 21636; view 463,1 21637;
+  x 265,133 21638; y 265,167 21639;
+]])
+glyphs("rev", "GamepadRev", 256, 2232, 32, [[
+  a 1,199 21640; b 67,199 21641; capture 133,199 21642; lshoulder 199,199 21643;
+  ltrigger 265,1 21644; minus 299,1 21645; plus 333,1 21646; rshoulder 367,1 21647;
+  rtrigger 401,1 21648; x 435,1 21649; y 469,1 21650;
+]])
+glyphs("shp", "GamepadShp", 256, 2233, 32, [[
+  circle 1,199 21651; cross 67,199 21652; lshoulder 133,199 21653; lstickin 199,199 21654;
+  ltrigger 463,1 21655; menu 265,199 21656; micmute 463,67 21657; rshoulder 331,199 21658;
+  rstickin 397,133 21659; rtrigger 431,133 21660; share 465,133 21661; square 397,167 21662;
+  system 397,201 21663; touchpadl 431,167 21664; touchpadr 465,167 21665; triangle 431,201 21666;
+]])

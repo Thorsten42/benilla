@@ -121,6 +121,9 @@ pub struct EditBoxState {
     /// and an insert set it, `SetText`'s insert clears it. 1.12 has no such bit; only a ClassicAPI
     /// client's `OnTextChanged` reads it (`pfui_host::editbox_user_input`).
     pub user_input: bool,
+    /// The keyboard edits nothing: only a ClassicAPI client's `SetReadOnly` sets it
+    /// (`pfui_host::editbox_extras`).
+    pub read_only: bool,
     /// A multi-line relayout that found its text's measure pending, retried at each flush until it
     /// lands; with no font engine installed the measure arrives from the host a tick later.
     pub relayout_owed: bool,
@@ -191,6 +194,7 @@ impl Default for EditBoxState {
             cell_h: 0.0,
             dirty: Self::DIRTY_TEXT,
             user_input: false,
+            read_only: false,
             relayout_owed: false,
             scroll_start: 0,
             window_len: 0,

@@ -241,6 +241,10 @@ pub(crate) fn refilter(model: &mut Model) {
         .map(|(i, h)| (h.key, i))
         .collect();
     let slot_passes = |r: &TradeSkillRecipe| {
+        #[cfg(feature = "pfui")]
+        if model.trade_skill_filtered.contains(&r.spell_id) {
+            return false;
+        }
         inv_slot_mask(r.product_inv_type) & model.trade_skill_invslot_mask != 0
     };
     let mut members: HashMap<(u32, u32), usize> = HashMap::new();

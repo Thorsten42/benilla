@@ -1236,3 +1236,7 @@ fn action_getter_cost() {
         times[times.len() / 2]
     );
 }
+
+#[cfg(feature = "pfui")]
+#[path = "action_extra_live_tests.rs"]
+mod extra;

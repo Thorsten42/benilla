@@ -2,8 +2,9 @@
 //! feed, which holds the VM: the setter and the cast path read them through `Res`, as atomics,
 //! without the VM.
 //!
-//! Follows ClassicAPI's `combat/TargetChange.cpp`, `cursor/Extended.cpp` and
-//! `spell/AutoPrepare.cpp`, and Nampower's `main.cpp`, `spellcast.cpp` and `chat.cpp`.
+//! Follows ClassicAPI's `combat/TargetChange.cpp`, `cursor/Extended.cpp`, `loot/AutoLoot.cpp`,
+//! `nameplate/Distance.cpp` and `spell/AutoPrepare.cpp`, and Nampower's `main.cpp`,
+//! `spellcast.cpp` and `chat.cpp`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -42,6 +43,10 @@ pub(crate) const BUBBLES_WHISPER: u32 = 0x100;
 pub(crate) const BUBBLES_RAID: u32 = 0x200;
 pub(crate) const BUBBLES_BATTLEGROUND: u32 = 0x400;
 
+/// The hover cursor over a loot is the auto-loot one (`loot/AutoLoot.cpp`'s hover sites): not a
+/// CVar's bit but the decision an interaction would make now.
+pub(crate) const SHOWS_AUTO_LOOT: u32 = 0x800;
+
 /// The forms the later clients' `SpellShapeshiftForm.dbc` flags `CAN_INTERACT` and 1.12's rows do
 /// not (Cat 1, Travel 3, Aquatic 4, Bear 5, Dire Bear 8, Turtle's Swift Travel 11, Ghost Wolf
 /// 16): with `autoUnshift` on they talk without leaving the form, as in 4.3.4.
@@ -54,13 +59,21 @@ pub(crate) const NO_AUTO_UNSHIFT_FORM: u8 = 32;
 #[derive(Resource)]
 pub(crate) struct LayerSwitches {
     bits: AtomicU32,
-    /// `NP_NameplateDistance` and `NP_ChatBubbleDistance` in yards, as an `f32`'s bits.
+    /// The plates' range and `NP_ChatBubbleDistance` in yards, as an `f32`'s bits.
     plates: AtomicU32,
     bubbles: AtomicU32,
+    /// `nameplateMaxDistance` and `NP_NameplateDistance` as last read, as an `f32`'s bits, NaN
+    /// before the first: both write the one range, so the one set last holds it.
+    max_seen: AtomicU32,
+    np_seen: AtomicU32,
 }
 
-/// The game's own range for both, in yards (`[0xc4d988]`, `[0x806798]`).
+/// The game's own range for both, in yards (`[0xc4d988]`, `[0x806798]`), which Nampower's CVars
+/// default to.
 const STOCK_RANGE: f32 = 20.0;
+/// `nameplateMaxDistance`'s default and its bounds, in yards.
+const PLATE_RANGE: f32 = 41.0;
+const PLATE_RANGE_MOST: f32 = 1000.0;
 
 impl Default for LayerSwitches {
     fn default() -> Self {
@@ -68,6 +81,8 @@ impl Default for LayerSwitches {
             bits: AtomicU32::new(0),
             plates: AtomicU32::new(STOCK_RANGE.to_bits()),
             bubbles: AtomicU32::new(STOCK_RANGE.to_bits()),
+            max_seen: AtomicU32::new(f32::NAN.to_bits()),
+            np_seen: AtomicU32::new(f32::NAN.to_bits()),
         }
     }
 }
@@ -91,18 +106,55 @@ impl LayerSwitches {
     }
 
     /// Keep both ranges as `cvar` reads them, the bubbles' as the integer Nampower takes it for;
-    /// the game's own where there is no such CVar or it is no number.
-    pub(crate) fn store_ranges(&self, cvar: impl Fn(&str) -> Option<String>) {
+    /// the game's own where there is no such CVar or it is no number. Answers what
+    /// `nameplateMaxDistance` has to be set to, when a range set through Nampower is to be kept.
+    pub(crate) fn store_ranges(&self, cvar: impl Fn(&str) -> Option<String>) -> Option<String> {
         let yards = |name| {
-            cvar(name)
-                .and_then(|v| v.trim().parse::<f32>().ok())
-                .filter(|v| v.is_finite())
-                .unwrap_or(STOCK_RANGE)
+            cvar(name).map(|v| {
+                let number = v.trim().parse::<f32>().ok().filter(|n| n.is_finite());
+                (number, v)
+            })
         };
-        let plates = yards("NP_NameplateDistance");
-        let bubbles = yards("NP_ChatBubbleDistance").trunc();
-        self.plates.store(plates.to_bits(), Ordering::Relaxed);
+        let bubbles = yards("NP_ChatBubbleDistance").and_then(|(n, _)| n);
+        let bubbles = bubbles.unwrap_or(STOCK_RANGE).trunc();
         self.bubbles.store(bubbles.to_bits(), Ordering::Relaxed);
+        let np = yards("NP_NameplateDistance").map(|(n, v)| (n.unwrap_or(STOCK_RANGE), v));
+        // `atof` reads no number as 0.
+        let max = yards("nameplateMaxDistance").map(|(n, _)| n.unwrap_or(0.0));
+        self.plate_range(max, np)
+    }
+
+    /// `nameplate/Distance.cpp`: `nameplateMaxDistance` applies as it is first seen in a process,
+    /// or, while it stands at its default and Nampower's does not, takes Nampower's value, which is
+    /// the answer to save; after that the one set last wins, and a reload applies nothing.
+    fn plate_range(&self, max: Option<f32>, np: Option<(f32, String)>) -> Option<String> {
+        let moved = |seen: &AtomicU32, now: f32| {
+            let before = f32::from_bits(seen.swap(now.to_bits(), Ordering::Relaxed));
+            (before.is_nan(), before != now)
+        };
+        let (np_first, np_moved) = np
+            .as_ref()
+            .map_or((false, false), |(n, _)| moved(&self.np_seen, *n));
+        if let (Some((range, _)), true) = (&np, np_moved) {
+            // Its first value is the range the plates had anyway, or one the player saved.
+            if !np_first || max.is_none() {
+                self.plates.store(range.to_bits(), Ordering::Relaxed);
+            }
+        }
+        let max = max?;
+        let (first, changed) = moved(&self.max_seen, max);
+        if first && max == PLATE_RANGE {
+            if let Some((range, text)) = np.filter(|(n, _)| *n != STOCK_RANGE) {
+                self.max_seen.store(range.to_bits(), Ordering::Relaxed);
+                self.plates.store(range.to_bits(), Ordering::Relaxed);
+                return Some(text);
+            }
+        }
+        if changed {
+            let range = max.clamp(0.0, PLATE_RANGE_MOST);
+            self.plates.store(range.to_bits(), Ordering::Relaxed);
+        }
+        None
     }
 
     /// Whether Nampower's guards drop a right-click on `unit` (`OnSpriteRightClickHook`), the
@@ -249,6 +301,38 @@ mod tests {
 
     fn me(pairs: &[(u16, u32)]) -> ObjectFields {
         ObjectFields::from_pairs(pairs)
+    }
+
+    /// The two range CVars as `nameplate/Distance.cpp` lets them share one range, `np` and `max`
+    /// being what each holds in a frame.
+    #[test]
+    fn the_plates_range_is_the_one_set_last() {
+        let frame = |sw: &LayerSwitches, max: &str, np: &str| {
+            let save = sw.store_ranges(|name| match name {
+                "nameplateMaxDistance" => Some(max.to_string()),
+                "NP_NameplateDistance" => Some(np.to_string()),
+                _ => None,
+            });
+            (sw.plate_range_sq().sqrt(), save)
+        };
+        let sw = LayerSwitches::default();
+        assert_eq!(frame(&sw, "41", "20.000000"), (41.0, None), "its default");
+        assert_eq!(frame(&sw, "41", "30"), (30.0, None), "set through Nampower");
+        assert_eq!(frame(&sw, "41", "30"), (30.0, None), "and it stays");
+        assert_eq!(frame(&sw, "60", "30"), (60.0, None), "set after it");
+        assert_eq!(frame(&sw, "5000", "30"), (1000.0, None), "clamped");
+        assert_eq!(frame(&sw, "far", "30"), (0.0, None), "no number is 0");
+        // A range the player saved through Nampower before there was the other CVar.
+        let sw = LayerSwitches::default();
+        assert_eq!(frame(&sw, "41", "55"), (55.0, Some("55".to_string())));
+        assert_eq!(frame(&sw, "55", "55"), (55.0, None), "saved");
+        // Its own value, once set, stands over Nampower's saved one.
+        let sw = LayerSwitches::default();
+        assert_eq!(frame(&sw, "80", "55"), (80.0, None));
+        // No layer CVar (the character screen): Nampower's, else the game's own.
+        let sw = LayerSwitches::default();
+        assert_eq!(sw.store_ranges(|_| None), None);
+        assert_eq!(sw.plate_range_sq(), STOCK_RANGE * STOCK_RANGE);
     }
 
     /// `AutoDismounts`, `CanAutoUnshift` and `FormCanInteract` as `spell/AutoPrepare.cpp` has

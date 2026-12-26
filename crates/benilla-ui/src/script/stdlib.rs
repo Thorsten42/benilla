@@ -304,6 +304,7 @@ pub(crate) fn execute_buffer_reported(
     name: impl AsRef<[u8]>,
     prepare: impl FnOnce(&mlua::Function),
 ) -> Result<(), (mlua::Error, Vec<u8>)> {
+    let name = name.as_ref();
     let compiled = lua
         .load(src)
         .set_name(name)
@@ -320,15 +321,18 @@ pub(crate) fn execute_buffer_reported(
             let mut top = None;
             let ran = with_capture(|| {
                 let r = match error_function(lua) {
-                    Some(h) => f.call_under::<()>(&h, args),
-                    None => f.call::<()>(args),
+                    Some(h) => f.call_under::<Returned>(&h, args),
+                    None => f.call::<Returned>(args),
                 };
                 if let Err(e) = &r {
                     top = Some(stack_text(lua, e));
                 }
                 r
             });
-            ran.map_err(|e| (e, top.unwrap_or_default()))
+            let _returned = ran.map_err(|e| (e, top.unwrap_or_default()))?;
+            #[cfg(feature = "pfui")]
+            super::pfui_host::import::keep(lua, name, _returned).map_err(|e| (e, Vec::new()))?;
+            Ok(())
         }
         Err(e) => {
             let message = e.lua_bytes(lua);
@@ -337,6 +341,13 @@ pub(crate) fn execute_buffer_reported(
         }
     }
 }
+
+/// What a buffer's run is asked for: nothing (`lua_pcall(0, 0, -2)`), or in the pfUI build the one
+/// value an addon's file may answer as its module.
+#[cfg(not(feature = "pfui"))]
+type Returned = ();
+#[cfg(feature = "pfui")]
+type Returned = mlua::Value;
 
 /// `lua_tostring` of the value a failed protected call leaves: a string's bytes, a number as
 /// text, and `(null)` for any other, which answers NULL to the `%s` (`0x82e280`).

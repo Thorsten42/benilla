@@ -46,6 +46,9 @@ pub(crate) enum MailEvent {
     /// The close core's tail (`0x4acda8`, `0x4acdb1`): after a read, or an arrival while open,
     /// `MSG_QUERY_NEXT_MAIL_TIME`, stamping "no mail".
     Refresh,
+    /// What a ClassicAPI client's mail functions hear of a packet, after 1.12's own.
+    #[cfg(feature = "pfui")]
+    Layer(super::pfui::Heard),
 }
 
 /// The mail lane's queue.
@@ -149,6 +152,13 @@ fn fire_mail(
 fn fire(script: &mut UiScript, sink: &mut MessageSink, event: MailEvent) {
     match event {
         MailEvent::List => super::announce_lists(script, 1),
+        // A mail of ClassicAPI's queue is not the draft's last.
+        #[cfg(feature = "pfui")]
+        MailEvent::Result(MailResult {
+            send: Some(sent), ..
+        }) if script.mail_queue_takes(sent) => {}
+        #[cfg(feature = "pfui")]
+        MailEvent::Layer(heard) => super::pfui::hear(script, heard),
         MailEvent::Result(result) => {
             super::announce_results(script, vec![result], |script, line| {
                 if let Some(line) = line {

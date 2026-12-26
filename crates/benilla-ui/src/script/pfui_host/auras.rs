@@ -504,6 +504,15 @@ pub fn unit_guid(lua: &Lua, token: &str) -> Option<u64> {
     super::units::guid(lua, token).ok().flatten()
 }
 
+/// `Data::HoldsCancelable` (`aura/Data.cpp`): whether the unit wears an aura of `spell` in a slot that
+/// can be cancelled.
+pub fn holds_cancelable(lua: &Lua, guid: u64, spell: u32) -> bool {
+    worn(lua, guid)
+        .0
+        .iter()
+        .any(|aura| aura.state.spell_id == spell && aura.state.cancelable)
+}
+
 /// The auras a unit wears, by GUID.
 pub(crate) fn of_guid(lua: &Lua, guid: u64) -> Vec<Aura> {
     worn(lua, guid).0

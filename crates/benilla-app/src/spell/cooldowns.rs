@@ -122,8 +122,11 @@ pub(crate) struct CooldownInfo {
     pub remaining_ms: u32,
     pub duration_ms: u32,
     pub enabled: bool,
-    /// A live global leg carries exactly the reported start and length (ClassicAPI's
-    /// `ReportsGlobalCooldown`, its `isOnGCD`).
+    /// The leg that won, of [`Cooldowns::info`]'s walk, which the reference's reader keeps to
+    /// itself (ClassicAPI's `SourceOf`): the category queried for a category leg and the global
+    /// one, 0 for the spell's own.
+    pub category: u32,
+    /// The global leg won.
     pub global: bool,
 }
 
@@ -1024,6 +1027,7 @@ impl Cooldowns {
             remaining_ms: 0,
             duration_ms: 0,
             enabled: true,
+            category: 0,
             global: false,
         };
         if spell.is_some_and(|s| s.cooldown_query_excluded()) {
@@ -1036,13 +1040,14 @@ impl Cooldowns {
         let start_recovery_category = spell.map_or(0, |s| s.start_recovery_category);
         let ms = |d: Duration| d.as_millis().min(u128::from(u32::MAX)) as u32;
         let mut best_end = now;
-        let mut leg = |end: Instant, start: Instant, duration: Duration| {
+        let mut leg = |end: Instant, start: Instant, duration: Duration, source: (u32, bool)| {
             if end < best_end {
                 return false;
             }
             best_end = end;
             out.start = start;
             out.duration_ms = ms(duration);
+            (out.category, out.global) = source;
             true
         };
         let mut enabled = true;
@@ -1051,12 +1056,13 @@ impl Cooldowns {
                 && r.item_id == item_entry
                 && (!r.recovery.duration.is_zero() || r.on_hold)
             {
+                let own = (0, false);
                 let passed = if r.on_hold {
                     let end = now + r.recovery.duration + Duration::from_millis(1);
-                    leg(end, now, Duration::from_millis(1))
+                    leg(end, now, Duration::from_millis(1), own)
                 } else {
                     let end = r.recovery.start + r.recovery.duration;
-                    leg(end, r.recovery.start, r.recovery.duration)
+                    leg(end, r.recovery.start, r.recovery.duration, own)
                 };
                 if passed {
                     enabled &= !r.on_hold;
@@ -1065,33 +1071,24 @@ impl Cooldowns {
             if ((r.category != 0 && r.category == category) || r.category_wildcard)
                 && !r.category_recovery.duration.is_zero()
             {
-                let passed = if r.on_hold {
-                    leg(
-                        now + r.category_recovery.duration,
-                        now,
-                        r.category_recovery.duration,
-                    )
+                let duration = r.category_recovery.duration;
+                let start = if r.on_hold {
+                    now
                 } else {
-                    let end = r.category_recovery.start + r.category_recovery.duration;
-                    leg(end, r.category_recovery.start, r.category_recovery.duration)
+                    r.category_recovery.start
                 };
+                let passed = leg(start + duration, start, duration, (category, false));
                 if passed {
                     enabled &= !r.on_hold;
                 }
             }
             if r.gcd_category == start_recovery_category && !r.gcd.is_zero() {
-                leg(r.recovery.start + r.gcd, r.recovery.start, r.gcd);
+                let global = (start_recovery_category, true);
+                leg(r.recovery.start + r.gcd, r.recovery.start, r.gcd, global);
             }
         }
         out.remaining_ms = ms(best_end.saturating_duration_since(now));
         out.enabled = enabled;
-        out.global = out.duration_ms != 0
-            && self.records.iter().any(|r| {
-                r.gcd_category == start_recovery_category
-                    && !r.gcd.is_zero()
-                    && r.recovery.start == out.start
-                    && ms(r.gcd) == out.duration_ms
-            });
         out
     }
 }
@@ -1196,8 +1193,9 @@ mod tests {
         assert_eq!((other.remaining_ms, other.duration_ms), (1000, 1500));
         let ch = cds.info(100, 0, Some(&charge()), mid);
         assert_eq!(ch.remaining_ms, 0, "no startRecoveryCategory — no GCD read");
-        // ClassicAPI's `isOnGCD`: the reported cooldown is the global leg's own.
+        // ClassicAPI's `isOnGCD` and `activeCategory`: the global leg won.
         assert!(fb.global && other.global && !ch.global);
+        assert_eq!((fb.category, ch.category), (133, 0));
 
         // The press gate reads the same getter; `0x6e1690` stays false with nothing parked.
         assert!(cds.not_ready(133, 0, 0, Some(&fireball()), mid));
@@ -1230,6 +1228,10 @@ mod tests {
         let own = cds.info(122, 0, Some(&frost_nova), mid);
         assert_eq!((own.remaining_ms, own.duration_ms), (24_900, 25_000));
         assert!(!own.global, "its own cooldown is no global leg");
+        assert_eq!(
+            own.category, 0,
+            "nor a category's, its own category 35 aside"
+        );
     }
 
     #[test]
@@ -1260,6 +1262,7 @@ mod tests {
         let sibling = spell(44, 0, 15_000, (0, 0), 0);
         let s = cds.info(999, 0, Some(&sibling), mid);
         assert_eq!((s.remaining_ms, s.duration_ms), (10_000, 15_000));
+        assert_eq!((s.category, s.global), (44, false));
         assert!(
             cds.not_ready(999, 0, 0, Some(&sibling), mid),
             "category lock is a not-ready"
