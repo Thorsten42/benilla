@@ -233,13 +233,10 @@ fn lamp_light(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         if (i == 0u) {
             break;
         }
-        sum += lamps::glow(
-            wow_light.lamps.grid,
-            wow_light.lamps.table[2u * i - 2u],
-            wow_light.lamps.table[2u * i - 1u],
-            at,
-            n,
-        );
+        let place = wow_light.lamps.table[2u * i - 2u];
+        let light = wow_light.lamps.table[2u * i - 1u];
+        sum += lamps::glow(wow_light.lamps.grid, place, light, at, n)
+            * lamps::waver(place, light, wow_light.lamps.grid.w, wow_light.sh_c16.w);
     }
     return sum;
 }

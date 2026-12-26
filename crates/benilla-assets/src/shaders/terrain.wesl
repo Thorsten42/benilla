@@ -42,7 +42,7 @@ struct WowLight {
     fog_color: vec4<f32>,     // rgb = row 7 fog (raw, gamma 0..1); w = enable (>0.5 ⇒ blend).
     fog_params: vec4<f32>,    // x = fog_start yd; y = fog_end yd; z unused; w = farclip wall.
     _sh: array<vec4<f32>, 6>, // rows 6-11: model SH coefficients, unread by terrain.
-    sh_c16: vec4<f32>,        // row 12: xyz = the models' c16 quad band; w free.
+    sh_c16: vec4<f32>,        // row 12: xyz = the models' c16 quad band; w = the lamps' waver clock.
     _water: array<vec4<f32>, 4>, // rows 13-16: liquid swatches, unread by terrain.
     grade: vec4<f32>,         // row 17: reserved, layout only.
     _wmo_fog: vec4<f32>,      // row 18: interior fog, unread by terrain.
@@ -147,13 +147,10 @@ fn lamp_light(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         if (i == 0u) {
             break;
         }
-        sum += lamps::glow(
-            wow_light.lamps.grid,
-            wow_light.lamps.table[2u * i - 2u],
-            wow_light.lamps.table[2u * i - 1u],
-            at,
-            n,
-        );
+        let place = wow_light.lamps.table[2u * i - 2u];
+        let light = wow_light.lamps.table[2u * i - 1u];
+        sum += lamps::glow(wow_light.lamps.grid, place, light, at, n)
+            * lamps::waver(place, light, wow_light.lamps.grid.w, wow_light.sh_c16.w);
     }
     return sum;
 }
