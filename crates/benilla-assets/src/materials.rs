@@ -24,6 +24,11 @@ use bevy::shader::ShaderRef;
 /// after Bevy's `AssetPlugin`, whose registry this fills, and before the materials'
 /// `MaterialPlugin`s, whose `build` loads them by path.
 pub fn register_shaders(app: &mut App) {
+    // tortoise: an import is looked up among the loaded shaders, so the module every world shader
+    // imports is loaded here and kept; a loader test without a renderer has no shaders to load.
+    if app.world().contains_resource::<Assets<Shader>>() {
+        bevy::shader::load_shader_library!(app, "shaders/air.wesl");
+    }
     bevy::asset::embedded_asset!(app, "shaders/terrain.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wdl.wesl");
