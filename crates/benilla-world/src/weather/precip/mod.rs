@@ -431,6 +431,7 @@ fn push_precip(
         main_entity: Entity::PLACEHOLDER,
         light: None,
         clip: None,
+        motion: crate::particles::buffer::EffectMotion::Static,
     };
     let start = quads.begin();
     push_streaks(&mut quads.verts, &precip.rain.drops, wind.tilt, cam_pos);

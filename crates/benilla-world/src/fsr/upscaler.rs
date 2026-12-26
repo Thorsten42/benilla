@@ -273,6 +273,9 @@ pub struct FsrState {
     /// This frame's clip-from-world matrices: jittered (the raster), unjittered, and last frame's
     /// unjittered, for the model parts' motion.
     clip: [Mat4; 3],
+    /// Clip from this frame's camera-relative coordinates, unjittered: this frame's and last
+    /// frame's, for the effect lane's motion.
+    rel: [Mat4; 2],
 }
 
 impl FsrState {
@@ -285,6 +288,12 @@ impl FsrState {
     /// with, and the unjittered current and previous ones.
     pub fn clip_from_world(&self) -> [Mat4; 3] {
         self.clip
+    }
+
+    /// `[current, previous]` clip from coordinates relative to this frame's eye, unjittered. No
+    /// world-sized number enters, so motion through them is exact far from the origin.
+    pub(crate) fn clip_from_camera_relative(&self) -> [Mat4; 2] {
+        self.rel
     }
 }
 
@@ -619,6 +628,7 @@ pub(crate) fn prepare_fsr(
                 epoch: fsr.epoch,
                 output_ready: false,
                 clip: [Mat4::IDENTITY; 3],
+                rel: [Mat4::IDENTITY; 2],
             }),
         };
 
@@ -645,6 +655,7 @@ pub(crate) fn prepare_fsr(
         let [cur_rel_from_clip, clip_from_cur_rel, prev_clip_from_cur_rel] =
             frame_matrices(eye, rot, proj, jittered, prev);
         state.output_ready = false;
+        state.rel = [clip_from_cur_rel, prev_clip_from_cur_rel];
         let view_from_world = view.world_from_view.to_matrix().inverse();
         let prev_view_from_world = Mat4::from_rotation_translation(prev.1, prev.0).inverse();
         state.clip = [

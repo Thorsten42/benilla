@@ -16,6 +16,7 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/celestial.wesl");
     bevy::asset::embedded_asset!(app, "shaders/ffx_glow.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wow_effect.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/effect_velocity.wesl");
     bevy::asset::embedded_asset!(app, "shaders/static_gx.wesl");
 }
 
@@ -56,7 +57,7 @@ mod tests {
             );
         }
         // One per `embedded_asset!` line in `plugin`.
-        assert_eq!(found, 8, "the engine's shader set changed size");
+        assert_eq!(found, 9, "the engine's shader set changed size");
     }
     /// The lines of `src` that take an implicit derivative (`textureSample`, `textureSampleBias`,
     /// `textureSampleCompare`, and the explicit builtins `dpdx`, `dpdy`, `fwidth` with their
