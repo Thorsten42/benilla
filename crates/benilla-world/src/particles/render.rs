@@ -35,7 +35,9 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, Msaa, ViewUniform, ViewUniformOffset, ViewUniforms};
+use bevy::render::view::{
+    ExtractedView, Msaa, RetainedViewEntity, ViewUniform, ViewUniformOffset, ViewUniforms,
+};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
@@ -483,6 +485,21 @@ pub static EFFECT_DRAW_STATS: [std::sync::atomic::AtomicU32; 2] = [
     std::sync::atomic::AtomicU32::new(0),
 ];
 
+/// Each camera's position, from the view that draws its effects: the one with a [`Transparent3d`]
+/// phase. Bevy gives a camera a second view for its UI, with the same main entity and a fixed
+/// place of its own; read by the camera alone, the view the query yields last would win, and the
+/// rebase would move every effect out of the picture.
+fn camera_positions(
+    views: impl IntoIterator<Item = (RetainedViewEntity, Vec3)>,
+    draws_effects: impl Fn(&RetainedViewEntity) -> bool,
+) -> HashMap<MainEntity, Vec3> {
+    views
+        .into_iter()
+        .filter(|(view, _)| draws_effects(view))
+        .map(|(view, at)| (view.main_entity, at))
+        .collect()
+}
+
 /// After `PhaseSort`: rebase and upload the vertices, then build the index stream in sorted
 /// order, merging adjacent compatible items.
 fn prepare_effects(
@@ -496,13 +513,12 @@ fn prepare_effects(
     let meta = &mut *meta;
     // Subtract the exact value `ViewUniform.world_position` is built from, so the shader's
     // reconstruction matches bitwise; only the upload copy moves.
-    let mut cams: HashMap<MainEntity, Vec3> = HashMap::default();
-    for view in &views {
-        cams.insert(
-            view.retained_view_entity.main_entity,
-            view.world_from_view.translation(),
-        );
-    }
+    let cams = camera_positions(
+        views
+            .iter()
+            .map(|v| (v.retained_view_entity, v.world_from_view.translation())),
+        |view| phases.contains_key(view),
+    );
     for draw in &meta.draws {
         // Coplanar draws stay absolute: `DECAL_WORLD_CLIP` keys on the same `raster_bias != 0`.
         if draw.raster_bias != 0 {
@@ -820,7 +836,24 @@ fn effect_trace() -> bool {
 #[cfg(test)]
 #[allow(deprecated)] // glam 0.33's `Mat4::*_rh`, kept so the test matrices stay bit-identical
 mod tests {
+    use bevy::ecs::entity::Entity;
     use bevy::math::{Mat3, Mat4, Vec3};
+    use bevy::render::sync_world::MainEntity;
+    use bevy::render::view::RetainedViewEntity;
+
+    /// The rebase takes the 3D view's position in either query order, never the UI view's, which
+    /// has the same main entity.
+    #[test]
+    fn a_cameras_ui_view_never_places_its_effects() {
+        let camera = MainEntity::from(Entity::from_raw_u32(7).unwrap());
+        let world = RetainedViewEntity::new(camera, None, 0);
+        let ui = RetainedViewEntity::new(camera, None, 1);
+        let (at, ui_at) = (Vec3::new(148.0, 92.0, 8965.0), Vec3::new(0.0, 0.0, 999.9));
+        for views in [[(world, at), (ui, ui_at)], [(ui, ui_at), (world, at)]] {
+            let cams = super::camera_positions(views, |view| *view == world);
+            assert_eq!(cams.get(&camera), Some(&at));
+        }
+    }
 
     /// One constant-bias unit at a `Depth32Float` depth: `2^(e−23)`, the step at its exponent.
     fn bias_unit(depth: f32) -> f32 {
