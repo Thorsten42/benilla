@@ -1626,6 +1626,48 @@ fn the_render_scale_row_shows_a_percentage_and_defers_to_apply() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// The upscaler's two rows, benilla's own: both write at once, and the sharpness slider's grid
+/// holds its default.
+#[test]
+fn the_upscaler_rows_write_their_cvars_at_once() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = audio_harness();
+    s.set_cvar_host("upscaler", "off");
+    s.set_cvar_host("rcasSharpness", "0.875");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
+        .unwrap();
+    let row = "BenillaOptionsFrameContainerBodyGraphicsRow";
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}UpscalerDropdownText:GetText()"))
+            .unwrap(),
+        "Off"
+    );
+    assert!(s
+        .eval::<bool>(&format!(
+            "return math.abs({row}RcasSharpnessControlSlider:GetValue() - 0.875) < 0.0001"
+        ))
+        .unwrap());
+    assert!(
+        s.take_cvar_changes().is_empty(),
+        "opening the page wrote a setting"
+    );
+
+    s.run(&format!("BenillaOptionsRow_Set({row}Upscaler, \"fsr\")"))
+        .unwrap();
+    s.run(&format!("{row}RcasSharpnessControlSlider:SetValue(0.5)"))
+        .unwrap();
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![
+            ("upscaler".to_string(), "fsr".to_string()),
+            ("rcasSharpness".to_string(), "0.5".to_string()),
+        ]
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// Pending edits are panel-wide, as the era's modified table: a category switch keeps them, and
 /// hiding the window discards them.
 #[test]
@@ -2360,11 +2402,13 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             untipped.push(row.to_string());
             continue;
         }
-        // Four rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
-        // Render Scale and Enable Sound in Background have no 1.12 setting, Display Mode's
+        // Six rows with no fitting 1.12 string carry a `BENILLA_` one, each held to its row:
+        // Render Scale, the upscaler's two and Enable Sound in Background have no 1.12 setting, Display Mode's
         // string describes a checkbox, and `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
         const BENILLA_OWNED: &[(&str, &str)] = &[
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
+            ("BENILLA_TOOLTIP_UPSCALER", "GraphicsRowUpscaler"),
+            ("BENILLA_TOOLTIP_RCAS_SHARPNESS", "GraphicsRowRcasSharpness"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             (
                 "BENILLA_TOOLTIP_BACKGROUND_SOUND",
@@ -2394,9 +2438,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 84 rows less the three untipped below; four of the 81 carry a `BENILLA_` key, and a dropdown
+    // 86 rows less the three untipped below; six of the 83 carry a `BENILLA_` key, and a dropdown
     // row is checked on the key it wears at rest.
-    assert_eq!(checked, 81, "every tipped row carries a live key");
+    assert_eq!(checked, 83, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2492,8 +2536,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 81 the key census counts.
-    assert_eq!(raised, 81, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 83 the key census counts.
+    assert_eq!(raised, 83, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

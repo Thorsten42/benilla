@@ -28,7 +28,9 @@ use bevy::window::PrimaryWindow;
 
 use crate::ui_pass::PlayerUiCamera;
 use benilla_world::ffx_glow::FfxBackdrop;
-use benilla_world::fsr::{resolve_upscaler, FsrView, UpscalerKind};
+use benilla_world::fsr::{
+    resolve_upscaler, FsrView, RcasSharpness, UpscalerKind, RCAS_SHARPNESS_DEFAULT,
+};
 use benilla_world::view::WorldCamera;
 
 /// The render scale, the `renderScale` CVar, not a 1.12 CVar: it scales the 3D and keeps the
@@ -59,9 +61,19 @@ impl Default for RenderScale {
 }
 
 /// The upscaler that fills in below a [`RenderScale`] of 1.0, `None` for the bilinear stretch.
-/// `$WOW_UPSCALER` (`off` or `fsr`) picks it for the session; unset is off.
+/// The `upscaler` CVar's knob; `$WOW_UPSCALER` (`off` or `fsr`) overrides it for the session.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
-struct UpscalerChoice(Option<UpscalerKind>);
+pub(crate) struct UpscalerChoice(pub(crate) Option<UpscalerKind>);
+
+impl UpscalerChoice {
+    /// The CVar's spelling of this choice.
+    pub(crate) fn cvar(self) -> &'static str {
+        match self.0 {
+            Some(UpscalerKind::Fsr) => "fsr",
+            None => "off",
+        }
+    }
+}
 
 impl Default for UpscalerChoice {
     fn default() -> Self {
@@ -302,9 +314,6 @@ fn sync_fsr_view(
     mut cameras: Query<(Entity, &Camera, Option<&Msaa>, Option<&mut FsrView>), With<WorldCamera>>,
     mut was_active: Local<bevy::ecs::entity::EntityHashMap<bool>>,
 ) {
-    let Some(kind) = choice.0 else {
-        return; // fixed for the session, so there is no view to take away
-    };
     let Ok(window) = windows.single() else {
         return;
     };
@@ -314,8 +323,8 @@ fn sync_fsr_view(
         let returned =
             camera.is_active && !was_active.insert(entity, camera.is_active).unwrap_or(false);
         let on = fsr_active(*choice, effective, msaa.copied().unwrap_or_default());
-        match (on, view) {
-            (true, Some(mut view)) => {
+        match (choice.0.filter(|_| on), view) {
+            (Some(kind), Some(mut view)) => {
                 if view.display != display || view.upscaler != kind || returned {
                     view.display = display;
                     view.upscaler = kind;
@@ -324,15 +333,15 @@ fn sync_fsr_view(
                     }
                 }
             }
-            (true, None) => {
+            (Some(kind), None) => {
                 commands
                     .entity(entity)
                     .insert(FsrView::new(display, 0, kind));
             }
-            (false, Some(_)) => {
+            (None, Some(_)) => {
                 commands.entity(entity).remove::<FsrView>();
             }
-            (false, None) => {}
+            (None, None) => {}
         }
     }
 }
@@ -353,10 +362,36 @@ pub(crate) fn on_cvar(
     }
 }
 
+/// `upscaler`'s change callback: the camera's view and mip bias follow on the next frame.
+pub(crate) fn on_upscaler(
+    ev: &crate::cvars::CvarChanged,
+    mut choice: bevy::prelude::Mut<'_, UpscalerChoice>,
+) {
+    if ev.is("upscaler") {
+        choice.0 = resolve_upscaler(&ev.new);
+    }
+}
+
+/// `rcasSharpness`'s change callback, clamped to the SDK's `[0, 1]`.
+pub(crate) fn on_rcas_sharpness(
+    ev: &crate::cvars::CvarChanged,
+    mut rcas: bevy::prelude::Mut<'_, RcasSharpness>,
+) {
+    if ev.is("rcasSharpness") {
+        let v = ev.num();
+        rcas.0 = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            RCAS_SHARPNESS_DEFAULT
+        };
+    }
+}
+
 impl Plugin for WorldBackdropPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderScale>()
             .init_resource::<UpscalerChoice>()
+            .init_resource::<RcasSharpness>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 Update,
@@ -743,6 +778,40 @@ mod tests {
         let (view, bias) = half_scale_camera(Some(UpscalerKind::Fsr), Msaa::Sample4);
         assert!(view.is_none());
         assert_eq!(bias, -1.0);
+    }
+
+    /// Switched off in play, the camera loses its view and goes back to the stretch's bias.
+    #[test]
+    fn switching_the_upscaler_off_takes_the_view_away() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .insert_resource(RenderScale(0.5))
+            .insert_resource(UpscalerChoice(Some(UpscalerKind::Fsr)))
+            .add_systems(Startup, setup_backdrop)
+            .add_systems(
+                Update,
+                (track_render_size, retarget_world_camera, sync_fsr_view).chain(),
+            );
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let camera = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera::default(),
+                RenderTarget::default(),
+                Msaa::Off,
+            ))
+            .id();
+        app.update();
+        app.update();
+        assert!(app.world().entity(camera).contains::<FsrView>());
+        app.insert_resource(UpscalerChoice(None));
+        app.update();
+        app.update();
+        let camera = app.world().entity(camera);
+        assert!(!camera.contains::<FsrView>());
+        assert_eq!(camera.get::<MipBias>().expect("stamped").0, -1.0);
     }
 
     /// At 1:1 and above there is nothing to upscale.

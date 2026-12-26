@@ -17,7 +17,7 @@ use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{
     CachedPipelineState, PipelineCache, SpecializedRenderPipelines, TextureUsages,
 };
@@ -48,6 +48,28 @@ pub fn resolve_upscaler(choice: &str) -> Option<UpscalerKind> {
             warn!("upscaler `{other}` is not one of `off` and `fsr`: off");
             None
         }
+    }
+}
+
+/// RCAS's sharpness on the SDK's `[0, 1]` scale, which `ffx_fsr3upscaler.cpp` maps to
+/// `2 − 2·sharpness` stops, 0 being the most. The app's setting; the next frame reads it.
+#[derive(Resource, Clone, Copy, PartialEq, Debug, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RcasSharpness(pub f32);
+
+/// physics-rs's sharpness: a quarter stop.
+pub const RCAS_SHARPNESS_DEFAULT: f32 = 0.875;
+
+impl Default for RcasSharpness {
+    fn default() -> Self {
+        Self(RCAS_SHARPNESS_DEFAULT)
+    }
+}
+
+impl RcasSharpness {
+    /// What the shader multiplies by: `exp2(-stops)`.
+    fn factor(self) -> f32 {
+        (2.0 * self.0.clamp(0.0, 1.0) - 2.0).exp2()
     }
 }
 
@@ -254,9 +276,11 @@ pub struct FsrPlugin;
 impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<velocity::FsrMotionParts>()
+            .init_resource::<RcasSharpness>()
             .add_plugins((
                 ExtractComponentPlugin::<FsrView>::default(),
                 ExtractResourcePlugin::<velocity::FsrMotionParts>::default(),
+                ExtractResourcePlugin::<RcasSharpness>::default(),
             ))
             // `Last`: after the camera's viewport and every transform are final, before extraction.
             .add_systems(
@@ -362,6 +386,15 @@ impl Plugin for FsrPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dial's ends and its default, in the SDK's stops: two, none and a quarter.
+    #[test]
+    fn rcas_sharpness_follows_the_sdks_stops() {
+        assert_eq!(RcasSharpness(0.0).factor(), 0.25);
+        assert_eq!(RcasSharpness(1.0).factor(), 1.0);
+        assert_eq!(RcasSharpness(7.0).factor(), 1.0);
+        assert_eq!(RcasSharpness::default().factor(), (-0.25f32).exp2());
+    }
 
     /// Bevy's jitter applied to a reverse-Z projection puts pixel `p`'s sample at
     /// `p + 0.5 − jitter`, FSR's convention, in both axes.

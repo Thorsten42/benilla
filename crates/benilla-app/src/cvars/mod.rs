@@ -943,6 +943,10 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<crate::world_backdrop::RenderScale>();
         out.push(("renderScale", v.map(|r| r.0.to_string())));
     }
+    if set("WOW_UPSCALER") {
+        let v = world.get_resource::<crate::world_backdrop::UpscalerChoice>();
+        out.push(("upscaler", v.map(|c| c.cvar().to_string())));
+    }
     // `$WOW_HOST` is the session's realmlist, which a test run must never write into the file.
     if set("WOW_HOST") {
         let v = world.get_resource::<crate::realmlist::Realmlist>();
@@ -1609,6 +1613,10 @@ mod tests {
         assert_eq!(d["boothHalfRate"] != 0.0, PaneRate::default().half);
         // Every visual golden assumes a 1:1 backdrop.
         assert_eq!(d["renderScale"], 1.0);
+        assert_eq!(
+            d["rcasSharpness"],
+            benilla_world::fsr::RCAS_SHARPNESS_DEFAULT
+        );
     }
 
     /// The FFX pass's three switches reach it one by one (`ffx`, `ffxGlow`, `ffxDeath`).
@@ -1787,6 +1795,17 @@ mod tests {
         assert_eq!(res::<RenderScale>(&app).0, *RENDER_SCALE_RANGE.end());
         apply(&mut app, "renderscale", "0");
         assert_eq!(res::<RenderScale>(&app).0, *RENDER_SCALE_RANGE.start());
+        let upscaler = |app: &App| res::<crate::world_backdrop::UpscalerChoice>(app).cvar();
+        assert_eq!(upscaler(&app), "off");
+        apply(&mut app, "upscaler", "fsr");
+        assert_eq!(upscaler(&app), "fsr");
+        apply(&mut app, "upscaler", "none of them");
+        assert_eq!(upscaler(&app), "off");
+        let sharpness = |app: &App| res::<benilla_world::fsr::RcasSharpness>(app).0;
+        apply(&mut app, "rcasSharpness", "0.5");
+        assert_eq!(sharpness(&app), 0.5);
+        apply(&mut app, "rcassharpness", "4");
+        assert_eq!(sharpness(&app), 1.0);
         assert_eq!(res::<crate::blob_shadow::ShadowSettings>(&app).lod, 1);
         apply(&mut app, "shadowLOD", "0");
         assert_eq!(res::<crate::blob_shadow::ShadowSettings>(&app).lod, 0);
@@ -2766,7 +2785,7 @@ mod tests {
     /// What a CVar host reads from the environment when it is built and when it loads
     /// ([`session_values`], [`crate::video::windowed_env`], [`crate::local_state::home`]); the
     /// persistence variables are `ENV_LOCK`'s own, the window ones are the capture tests'.
-    const HOST_ENV: [&str; 13] = [
+    const HOST_ENV: [&str; 14] = [
         "WOW_WIN",
         "WOW_CAPTURE",
         "WOW_CAPTURE_UI",
@@ -2778,6 +2797,7 @@ mod tests {
         "WOW_ANISO",
         "WOW_MSAA",
         "WOW_RENDER_SCALE",
+        "WOW_UPSCALER",
         "WOW_HOST",
         "BENILLA_HOME",
     ];
@@ -2890,6 +2910,8 @@ mod tests {
             .init_resource::<benilla_world::ffx_glow::FfxSwitches>()
             // Literal, not Default: RenderScale::default() reads $WOW_RENDER_SCALE.
             .insert_resource(RenderScale(1.0))
+            .insert_resource(crate::world_backdrop::UpscalerChoice(None))
+            .init_resource::<benilla_world::fsr::RcasSharpness>()
             // Literal: `Realmlist::default()` reads `$WOW_HOST`.
             .insert_resource(crate::realmlist::Realmlist::unpinned(
                 crate::realmlist::DEFAULT_REALMLIST,
@@ -3235,7 +3257,8 @@ mod tests {
     /// The string-valued rows, a closed list, each default checked on its own terms: `realmName`
     /// and `accountName` (the reference's registered `""`, `0x882748`) and `gxApi` are empty until
     /// the session or the login screen writes them; `gxResolution` and `realmList` pass their callbacks' parsers
-    /// ([`crate::video::parse_resolution`], [`crate::realmlist::normalize`]).
+    /// ([`crate::video::parse_resolution`], [`crate::realmlist::normalize`]); `upscaler` names its
+    /// choice.
     #[test]
     fn the_string_valued_cvars_are_the_realm_and_the_windowed_size() {
         let mut strings: Vec<&str> = REGISTERED
@@ -3251,7 +3274,8 @@ mod tests {
                 "gxApi",
                 "gxResolution",
                 "realmList",
-                "realmName"
+                "realmName",
+                "upscaler"
             ]
         );
         let default_of = |name: &str| {

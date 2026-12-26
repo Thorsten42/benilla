@@ -34,7 +34,7 @@ use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarge
 use bytemuck::{Pod, Zeroable};
 
 use super::caps::Formats;
-use super::{FsrShaders, FsrView, UpscalerKind};
+use super::{FsrShaders, FsrView, RcasSharpness, UpscalerKind};
 
 /// Whether shading-change detection is compiled in (passes 2 and 3's detector half): the one
 /// optional part of FSR 3.1, and its most expensive. On, as the SDK ships it.
@@ -50,10 +50,6 @@ pub const VIEW_SPACE_TO_METERS: f32 = 0.9144;
 
 /// `GenReactiveScale` for the generated reactive mask: the SDK sample's 1.0.
 const REACTIVE_SCALE: f32 = 1.0;
-
-/// RCAS's sharpness on the SDK's `[0, 1]` scale, which `ffx_fsr3upscaler.cpp` maps to
-/// `2 − 2·sharpness` stops, 0 being the most: physics-rs's 0.875, a quarter stop.
-const RCAS_SHARPNESS: f32 = 0.875;
 
 /// A camera move this far in one rendered frame, in yards, is a cut: the history describes another
 /// place.
@@ -578,7 +574,9 @@ pub(crate) fn prepare_fsr(
         Option<&mut FsrState>,
     )>,
     mut warned_msaa: Local<bool>,
+    rcas: Option<Res<RcasSharpness>>,
 ) {
+    let rcas = rcas.map_or_else(RcasSharpness::default, |r| *r);
     let Some(pipelines) = pipelines else {
         return;
     };
@@ -686,8 +684,7 @@ pub(crate) fn prepare_fsr(
             velocity_factor: VELOCITY_FACTOR,
             accumulation_added_per_frame: ACCUMULATION_ADDED_PER_FRAME,
             min_disocclusion_accumulation: MIN_DISOCCLUSION_ACCUMULATION,
-            // The shader takes `exp2(-stops)`.
-            sharpness: (2.0 * RCAS_SHARPNESS - 2.0).exp2(),
+            sharpness: rcas.factor(),
             hdr: 0.0,
             reactive_scale: REACTIVE_SCALE,
             _pad: [0.0; 2],

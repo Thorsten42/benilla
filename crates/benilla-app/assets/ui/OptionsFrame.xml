@@ -434,6 +434,15 @@
             .. "Below 100% trades sharpness for frame rate; above 100% is supersampling, which "
             .. "smooths edges at the cost of frame rate. Applies when you click Apply."
 
+        BENILLA_TOOLTIP_UPSCALER =
+            "How the picture is filled in when Render Scale is below 100%. AMD FSR 3.1 rebuilds "
+            .. "detail from the frames before; Off stretches the picture. At 100% and above it "
+            .. "does nothing.\n\n"
+            .. "Switching applies at once."
+        BENILLA_TOOLTIP_RCAS_SHARPNESS =
+            "How strongly AMD FSR 3.1 sharpens the picture it rebuilds. Without the upscaler it "
+            .. "does nothing."
+
         -- 1.12 has no such checkbox.
         BENILLA_TOOLTIP_BACKGROUND_SOUND =
             "Keeps the game's sound playing while you are working in another window.\n\n"
@@ -475,6 +484,7 @@
                 "RowUiScale", "RowFarclip", "RowWorldDetail", "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
+                "RowUpscaler", "RowRcasSharpness",
             },
             -- Guild Names and Player Titles are children of Player Names
             -- (UIOptionsFrame.lua:703-709).
@@ -2018,6 +2028,33 @@
                                                     "BENILLA_TOOLTIP_RENDER_SCALE")
                                                 BenillaOptionsSliderRow_Setup(this, 0.5, 2.0, 0.05)
                                                 this.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowUpscaler" inherits="BenillaOptionsDropdownRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowRenderScale" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowRenderScale" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- Our own row. Live: the camera switches on the next frame.
+                                                BenillaOptionsRow_OnLoad(this, "upscaler", "Upscaler",
+                                                    "BENILLA_TOOLTIP_UPSCALER")
+                                                BenillaOptionsDropdownRow_Setup(this, {
+                                                    { text = "Off", value = "off" },
+                                                    { text = "AMD FSR 3.1", value = "fsr" },
+                                                })
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowRcasSharpness" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowUpscaler" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowUpscaler" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- Our own row, on a grid that stops on the default 0.875.
+                                                BenillaOptionsRow_OnLoad(this, "rcasSharpness", "FSR Sharpening",
+                                                    "BENILLA_TOOLTIP_RCAS_SHARPNESS")
+                                                BenillaOptionsSliderRow_Setup(this, 0, 1.0, 0.025)
                                             </OnLoad></Scripts>
                                         </Frame>
                                     </Frames>
