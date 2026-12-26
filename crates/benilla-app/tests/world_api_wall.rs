@@ -117,7 +117,11 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("final_pass::OutputBlit", "record"),
     ("frame_pace::FrameStep", "record"),
     // The upscaler slot: the client owns the setting and the camera, the engine the chain.
+    ("fsr::BlocksHeldFrames", "record"),
+    ("fsr::FgBlocked", "record"),
+    ("fsr::FrameGeneration", "record"),
     ("fsr::FsrView", "record"),
+    ("fsr::PresentsHeldFrames", "record"),
     ("fsr::RCAS_SHARPNESS_DEFAULT", "record"),
     ("fsr::RcasSharpness", "record"),
     ("fsr::UpscalerKind", "record"),
