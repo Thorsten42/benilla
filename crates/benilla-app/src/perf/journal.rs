@@ -8,6 +8,12 @@
 //! has `TIMESTAMP_QUERY_INSIDE_PASSES` (Vulkan and DX12, never an Apple GPU); elsewhere the cells
 //! stay empty, not zero. `gpu_ms` is the sum of every pass, and an unnamed pass lands in
 //! `gpu_other`.
+//!
+//! The last four columns are the frames put on the screen: `presents` counts them over the row,
+//! `present_ms`, `present_dev` and `present_max` are the mean interval between two, the intervals'
+//! standard deviation and the longest one. Without frame generation a present is a rendered frame;
+//! with it every second one is generated, so `presents` is twice the rendered frames, and
+//! `present_ms` is half of `mean_ms` with a small `present_dev` when the pacing holds.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -32,7 +38,8 @@ pub(crate) struct FpsJournalSetting(pub(crate) bool);
 const JOURNAL_HEADER: &str = "t,x,y,z,mean_ms,p95_ms,streamed,entities,cpu_ms,mats,meshes,images,\
                               m2,uv,tint,pmat,emat,skin,cmat,tex,cgeo,evicted,fx,fy,fz,main_ms,\
                               gpu_ms,gpu_opaque,gpu_static,gpu_transp,gpu_glow,gpu_post,gpu_ui,\
-                              gpu_other\n";
+                              gpu_other,gpu_fsr,gpu_fg,presents,present_ms,present_dev,\
+                              present_max\n";
 
 /// The `fpsJournal` change callback: a flag, int-parsed and `!= 0`.
 pub(crate) fn on_cvar(
@@ -103,9 +110,21 @@ enum GpuBucket {
     Ui,
     /// Every span this file does not name, counted, never dropped.
     Other,
+    /// The upscaler: its motion passes and the FSR chain (`fsr_velocity`, `fsr_upscale`).
+    Fsr,
+    /// Frame generation: its chain and the compose of the finished frame (`fsr_framegen`).
+    Fg,
 }
 
-const GPU_BUCKETS: usize = 7;
+const GPU_BUCKETS: usize = 9;
+
+/// The buckets a held frame of frame generation has spans in: the interface's passes and the
+/// full-screen tail. A frame with a span anywhere else drew the world.
+const HELD_BUCKETS: [usize; 3] = [
+    GpuBucket::Post as usize,
+    GpuBucket::Ui as usize,
+    GpuBucket::Other as usize,
+];
 
 /// Which column a diagnostics path lands in; `None` for anything but a top-level GPU span (a
 /// nested span's parent already carries it).
@@ -123,6 +142,8 @@ fn gpu_bucket(path: &str) -> Option<GpuBucket> {
         "main_opaque_pass_2d" | "main_transparent_pass_2d" | "ui" | "ui_gamma_decode" => {
             GpuBucket::Ui
         }
+        "fsr_framegen" => GpuBucket::Fg,
+        p if p.starts_with("fsr_") => GpuBucket::Fsr,
         _ => GpuBucket::Other,
     })
 }
@@ -133,6 +154,10 @@ fn gpu_bucket(path: &str) -> Option<GpuBucket> {
 struct GpuAccum {
     sum: [f64; GPU_BUCKETS],
     frames: u32,
+    /// The same for the held frames of frame generation, which draw the interface a second time
+    /// and nothing of the world: read beside the world frames, never counted as frames.
+    held_sum: [f64; GPU_BUCKETS],
+    held_frames: u32,
     /// The newest measurement time consumed; all measurements of one sync share one `Instant`,
     /// which is what makes a frame countable.
     seen: Option<Instant>,
@@ -148,10 +173,12 @@ fn passes_armed() -> bool {
 }
 
 impl GpuAccum {
-    /// Fold in every GPU measurement newer than the last fold.
-    fn fold(&mut self, store: &DiagnosticsStore) {
+    /// Fold in every GPU measurement newer than the last fold. `holding`: frame generation
+    /// presents a held frame after each world frame, and bevy hands over whichever of the two
+    /// finished last, so a frame with no world pass in it is a held one.
+    fn fold(&mut self, store: &DiagnosticsStore, holding: bool) {
         let mut newest = self.seen;
-        let mut frame_times: Vec<Instant> = Vec::new();
+        let mut frames: Vec<(Instant, [f64; GPU_BUCKETS])> = Vec::new();
         for diagnostic in store.iter() {
             let path = diagnostic.path().as_str();
             let Some(bucket) = gpu_bucket(path) else {
@@ -164,34 +191,57 @@ impl GpuAccum {
                 .measurements()
                 .filter(|m| self.seen.is_none_or(|s| m.time > s))
             {
-                self.sum[bucket as usize] += m.value;
                 if let Some(pass) = pass {
                     *self.passes.entry(pass.to_string()).or_default() += m.value;
                 }
-                if !frame_times.contains(&m.time) {
-                    frame_times.push(m.time);
-                }
+                let at = match frames.iter().position(|(t, _)| *t == m.time) {
+                    Some(at) => at,
+                    None => {
+                        frames.push((m.time, [0.0; GPU_BUCKETS]));
+                        frames.len() - 1
+                    }
+                };
+                frames[at].1[bucket as usize] += m.value;
                 if newest.is_none_or(|n| m.time > n) {
                     newest = Some(m.time);
                 }
             }
         }
-        self.frames += frame_times.len() as u32;
+        for (_, sums) in frames {
+            let world = sums
+                .iter()
+                .enumerate()
+                .any(|(b, v)| *v > 0.0 && !HELD_BUCKETS.contains(&b));
+            let (into, count) = if holding && !world {
+                (&mut self.held_sum, &mut self.held_frames)
+            } else {
+                (&mut self.sum, &mut self.frames)
+            };
+            for (b, v) in sums.iter().enumerate() {
+                into[b] += v;
+            }
+            *count += 1;
+        }
         self.seen = newest;
     }
 
     /// The row's GPU cells, `,gpu_ms,<one per bucket>`, and the reset; all empty when no frame
-    /// was read this second.
+    /// was read this second. Under frame generation a cell is one world frame's cost and one
+    /// held frame's, so the row says what one rendered frame costs the chip; with no world frame
+    /// read that second the cells stay empty.
     fn columns(&mut self) -> String {
         let mut s = String::new();
         if self.frames == 0 {
             s.push_str(&",".repeat(GPU_BUCKETS + 1));
         } else {
             let n = f64::from(self.frames);
-            let total: f64 = self.sum.iter().sum();
-            s.push_str(&format!(",{:.2}", total / n));
-            for bucket in self.sum {
-                s.push_str(&format!(",{:.2}", bucket / n));
+            let held = f64::from(self.held_frames.max(1));
+            let cells: Vec<f64> = (0..GPU_BUCKETS)
+                .map(|b| self.sum[b] / n + self.held_sum[b] / held)
+                .collect();
+            s.push_str(&format!(",{:.2}", cells.iter().sum::<f64>()));
+            for cell in cells {
+                s.push_str(&format!(",{cell:.2}"));
             }
             if passes_armed() {
                 // Costliest first, ms per read frame.
@@ -206,6 +256,8 @@ impl GpuAccum {
         }
         self.sum = [0.0; GPU_BUCKETS];
         self.frames = 0;
+        self.held_sum = [0.0; GPU_BUCKETS];
+        self.held_frames = 0;
         self.passes.clear();
         s
     }
@@ -265,6 +317,7 @@ struct JournalResidency<'w> {
 #[derive(bevy::ecs::system::SystemParam)]
 struct JournalGpu<'w> {
     store: Option<Res<'w, DiagnosticsStore>>,
+    holds: Option<Res<'w, benilla_world::fsr::FgHolds>>,
     adapter: Option<Res<'w, RenderAdapterInfo>>,
     device: Option<Res<'w, RenderDevice>>,
 }
@@ -322,13 +375,17 @@ fn journal_fps(
                 seen: Some(Instant::now()),
                 ..GpuAccum::default()
             };
+            // And only the presents from here on.
+            let _ = benilla_world::fsr::take_presents();
             journal.path = Some(path);
         }
         (true, true) => {}
     }
     journal.window.push(time.delta_secs() * 1000.0);
     if let Some(store) = gpu.store.as_deref() {
-        journal.gpu.fold(store);
+        journal
+            .gpu
+            .fold(store, gpu.holds.as_deref().is_some_and(|h| h.0));
     }
     if now - journal.last_flush < 1.0 {
         return;
@@ -386,6 +443,13 @@ fn journal_fps(
     journal.main_at_flush = main_now;
     let gpu_cells = journal.gpu.columns();
     line.push_str(&gpu_cells);
+    let (presents, intervals) = benilla_world::fsr::take_presents();
+    match intervals {
+        Some((mean, dev, longest)) => {
+            line.push_str(&format!(",{presents},{mean:.2},{dev:.2},{longest:.2}"))
+        }
+        None => line.push_str(&format!(",{presents},,,")),
+    }
     line.push('\n');
     use std::io::Write;
     let Some(path) = journal.path.as_ref() else {
@@ -427,6 +491,9 @@ mod tests {
             b("render/early_mesh_preprocessing/elapsed_gpu"),
             Some(Other)
         );
+        assert_eq!(b("render/fsr_upscale/elapsed_gpu"), Some(Fsr));
+        assert_eq!(b("render/fsr_velocity/elapsed_gpu"), Some(Fsr));
+        assert_eq!(b("render/fsr_framegen/elapsed_gpu"), Some(Fg));
         // CPU spans, non-render diagnostics and nested spans are not GPU cells.
         assert_eq!(b("render/main_opaque_pass_3d/elapsed_cpu"), None);
         assert_eq!(b("fps"), None);
@@ -468,7 +535,7 @@ mod tests {
             99.0,
         );
         let mut acc = GpuAccum::default();
-        acc.fold(&store);
+        acc.fold(&store, false);
         assert_eq!(acc.frames, 1);
         // Frame 2 lands; the fold reads only it (frame 1's values would double otherwise).
         push(
@@ -477,14 +544,14 @@ mod tests {
             t1,
             4.0,
         );
-        acc.fold(&store);
-        acc.fold(&store); // nothing new: a no-op, not a double count
+        acc.fold(&store, false);
+        acc.fold(&store, false); // nothing new: a no-op, not a double count
         assert_eq!(acc.frames, 2);
         let cols = acc.columns();
         // gpu_ms = (2 + 3 + 0.8 + 4) / 2; opaque (2 + 4) / 2; static 3 / 2; post 0.8 / 2.
-        assert_eq!(cols, ",4.90,3.00,1.50,0.00,0.00,0.40,0.00,0.00");
+        assert_eq!(cols, ",4.90,3.00,1.50,0.00,0.00,0.40,0.00,0.00,0.00,0.00");
         // The reset: a second with nothing read writes empty cells, one per column.
-        assert_eq!(acc.columns(), ",,,,,,,,");
+        assert_eq!(acc.columns(), ",,,,,,,,,,");
         // And a later frame is still read after the reset.
         push(
             &mut store,
@@ -492,14 +559,65 @@ mod tests {
             t2,
             1.0,
         );
-        acc.fold(&store);
-        assert_eq!(acc.columns(), ",1.00,1.00,0.00,0.00,0.00,0.00,0.00,0.00");
+        acc.fold(&store, false);
+        assert_eq!(
+            acc.columns(),
+            ",1.00,1.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00"
+        );
+    }
+
+    /// Under frame generation a frame with only the interface's spans is a held frame: its cost
+    /// joins the world frame's and it is not counted as a frame; without frame generation the
+    /// same frame is a frame like any other (the login screen).
+    #[test]
+    fn a_held_frame_adds_to_its_world_frame_and_is_no_frame_of_its_own() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(8);
+        let t2 = t0 + Duration::from_millis(16);
+        let mut store = DiagnosticsStore::default();
+        let ui = "render/main_transparent_pass_2d/elapsed_gpu";
+        // A world frame, then two held frames.
+        push(
+            &mut store,
+            "render/main_opaque_pass_3d/elapsed_gpu",
+            t0,
+            2.0,
+        );
+        push(&mut store, "render/fsr_framegen/elapsed_gpu", t0, 1.0);
+        push(&mut store, ui, t0, 0.25);
+        push(&mut store, ui, t1, 0.5);
+        push(&mut store, ui, t2, 0.25);
+        let mut acc = GpuAccum::default();
+        acc.fold(&store, true);
+        assert_eq!((acc.frames, acc.held_frames), (1, 2));
+        // opaque 2, ui 0.25 + the held frames' mean 0.375, frame generation 1.
+        assert_eq!(
+            acc.columns(),
+            ",3.62,2.00,0.00,0.00,0.00,0.00,0.62,0.00,0.00,1.00"
+        );
+        // Without frame generation the three are three frames.
+        let mut acc = GpuAccum::default();
+        acc.fold(&store, false);
+        assert_eq!((acc.frames, acc.held_frames), (3, 0));
+        // Only held frames read: empty cells, not the interface's cost as the frame's.
+        let mut acc = GpuAccum {
+            seen: Some(t0),
+            ..GpuAccum::default()
+        };
+        acc.fold(&store, true);
+        assert_eq!((acc.frames, acc.held_frames), (0, 2));
+        assert_eq!(acc.columns(), ",,,,,,,,,,");
     }
 
     #[test]
-    fn the_header_ends_with_the_gpu_cells_in_bucket_order() {
+    fn the_header_ends_with_the_gpu_cells_in_bucket_order_and_the_presents() {
         let cols: Vec<&str> = JOURNAL_HEADER.trim_end().split(',').collect();
-        let gpu: Vec<&str> = cols[cols.len() - (GPU_BUCKETS + 1)..].to_vec();
+        let (cells, presents) = cols.split_at(cols.len() - 4);
+        assert_eq!(
+            presents,
+            ["presents", "present_ms", "present_dev", "present_max"]
+        );
+        let gpu: Vec<&str> = cells[cells.len() - (GPU_BUCKETS + 1)..].to_vec();
         assert_eq!(
             gpu,
             [
@@ -510,7 +628,9 @@ mod tests {
                 "gpu_glow",
                 "gpu_post",
                 "gpu_ui",
-                "gpu_other"
+                "gpu_other",
+                "gpu_fsr",
+                "gpu_fg"
             ]
         );
         // An empty second writes exactly one cell per GPU column.
