@@ -98,12 +98,14 @@ pub(crate) struct LampHalosFrame {
     /// ball.
     strength: f32,
     size: f32,
+    /// The moment a fire's waver is read at ([`crate::lighting::LampWork::clock`]).
+    clock: f32,
 }
 
 impl LampHalosFrame {
-    /// The frame's halos from the setting (`lampLight`, 0 to 2), the light and the mist's depth
-    /// a yard ([`mist_per_yard`]).
-    pub(crate) fn of(setting: f32, light: &WowLighting, mist_per_yard: f32) -> Self {
+    /// The frame's halos from the setting (`lampLight`, 0 to 2), the light, the mist's depth a
+    /// yard ([`mist_per_yard`]) and the moment a fire's waver is read at.
+    pub(crate) fn of(setting: f32, light: &WowLighting, mist_per_yard: f32, clock: f32) -> Self {
         let dials = Dials::session();
         if setting <= 0.0 || dials.strength <= 0.0 {
             return Self::default();
@@ -119,6 +121,7 @@ impl LampHalosFrame {
                 * hour
                 * (CLEAR + (1.0 - CLEAR) * mist),
             size: dials.size * (0.7 + 0.6 * mist),
+            clock,
         }
     }
 }
@@ -292,6 +295,17 @@ fn lamp_halos_pass(
         let at = HEAD + i * 8;
         uniform[at..at + 8].copy_from_slice(halo);
         uniform[at + 3] *= frame.size;
+        // A fire's ball beats with its light on the ground.
+        let beat = crate::lighting::waver(
+            halo[0],
+            halo[2],
+            [halo[4], halo[5], halo[6]],
+            crate::lighting::LampWork::flicker(),
+            frame.clock,
+        );
+        for c in &mut uniform[at + 4..at + 7] {
+            *c *= beat;
+        }
     }
     queue.write_buffer(&pipeline.uniform, 0, bytemuck::cast_slice(&uniform));
 
@@ -366,10 +380,10 @@ mod tests {
     #[test]
     fn the_halos_follow_the_setting_the_hour_and_the_mist() {
         let (night, day) = (light(-0.3), light(0.8));
-        assert_eq!(LampHalosFrame::of(0.0, &night, 0.0), default());
-        let clear = LampHalosFrame::of(1.0, &night, 0.0);
-        let thick = LampHalosFrame::of(1.0, &night, 0.05);
-        let by_day = LampHalosFrame::of(1.0, &day, 0.05);
+        assert_eq!(LampHalosFrame::of(0.0, &night, 0.0, 0.0), default());
+        let clear = LampHalosFrame::of(1.0, &night, 0.0, 0.0);
+        let thick = LampHalosFrame::of(1.0, &night, 0.05, 0.0);
+        let by_day = LampHalosFrame::of(1.0, &day, 0.05, 0.0);
         assert!((clear.strength - FULL * CLEAR).abs() < 1e-5, "{clear:?}");
         assert!(
             thick.strength > 0.9 * FULL && thick.strength <= FULL,
@@ -381,7 +395,7 @@ mod tests {
         );
         assert!(thick.size > clear.size);
         // The setting scales it and ends at 2.
-        let most = LampHalosFrame::of(9.0, &night, 0.0);
+        let most = LampHalosFrame::of(9.0, &night, 0.0, 0.0);
         assert!((most.strength - 2.0 * clear.strength).abs() < 1e-5);
     }
 
@@ -403,6 +417,7 @@ mod tests {
         let frame = LampHalosFrame {
             strength: 0.4,
             size: 1.0,
+            clock: 0.0,
         };
         let h = header(&world_from_view, proj, frame, UVec2::new(1920, 1200));
         assert_eq!(&h[16..19], &eye.to_array());
