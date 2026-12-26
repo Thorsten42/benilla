@@ -2,7 +2,6 @@
 // neighbours are fogged alike. Everything comes in as an argument, so a shader hands in the rows of
 // whichever light block it binds. Imported as `benilla_assets::shaders::air`.
 
-
 /// The share of a surface's colour the reference's fog leaves: GL_LINEAR over `span`, its start and
 /// end in yards of planar eye-Z.
 fn ramp(span: vec2<f32>, eye_z: f32) -> f32 {
