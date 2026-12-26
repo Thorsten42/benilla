@@ -662,7 +662,7 @@ fn prepare_textures(
         // loses its `ViewTarget` (a minimize, a surface reconfigure), when a cold pair would
         // compile synchronously on the render thread. Keeping it warm is a cached lookup.
         // A view with no output this frame has no final pass (`FinalPassTarget::format`).
-        let Some(format) = FinalPassTarget::format(&camera.output_mode, target) else {
+        let Some(format) = FinalPassTarget::format(camera, None, target) else {
             continue;
         };
         let own = specializer.pair(format);
@@ -846,7 +846,7 @@ fn ffx_glow_pass(
                     return;
                 };
                 // No output this frame: no final pass (`FinalPassTarget::resolve`).
-                let Some(out) = FinalPassTarget::resolve(camera, view_target) else {
+                let Some(out) = FinalPassTarget::resolve(camera, None, view_target) else {
                     return;
                 };
                 Some((combine, out))
@@ -1145,6 +1145,7 @@ impl Plugin for FfxGlowPlugin {
             .init_resource::<FfxWave>()
             .init_resource::<FfxSwitches>()
             .add_plugins((
+                crate::final_pass::FinalPassPlugin,
                 ExtractComponentPlugin::<FfxGlow>::default(),
                 ExtractComponentPlugin::<FfxBackdrop>::default(),
                 ExtractResourcePlugin::<FfxGlowGain>::default(),
