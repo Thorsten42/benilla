@@ -234,17 +234,21 @@ impl Catalog {
                 }
                 effects.push(effect);
             }
-            // `ValidateSpellItemTarget`'s enchant leg runs for either enchant effect in any slot.
+            // `ValidateSpellItemTarget`'s enchant leg runs for either enchant effect in any slot;
+            // the item level is a permanent enchant's alone.
+            let effect_ids = [number(row, 61)?, number(row, 62)?, number(row, 63)?];
             let mut enchant_target = None;
-            for i in 0..3 {
-                if matches!(number(row, 61 + i)?, 53 | 54) {
-                    enchant_target =
-                        Some(benilla_ui::script::pfui_host::target_item::EnchantTarget {
-                            class: number(row, 58)? as i32,
-                            subclass_mask: number(row, 59)?,
-                            inventory_type_mask: number(row, 60)?,
-                        });
-                }
+            if effect_ids.iter().any(|id| matches!(id, 53 | 54)) {
+                enchant_target = Some(benilla_ui::script::pfui_host::target_item::EnchantTarget {
+                    class: number(row, 58)? as i32,
+                    subclass_mask: number(row, 59)?,
+                    inventory_type_mask: number(row, 60)?,
+                    item_level: if effect_ids.contains(&53) {
+                        number(row, 28)?
+                    } else {
+                        0
+                    },
+                });
             }
             result.insert(
                 number(row, 0)?,
@@ -378,7 +382,8 @@ impl Catalog {
         // ClassicAPI's `C_SpellBook.GetSpellBookItemInfo(slotIndex, spellBank)` (`spell/Info.cpp`):
         // the 1-based slot of the player's book (bank 0) or the pet's (1), nil for an empty or
         // out-of-range slot. Spell or PetAction, the spell id as the action, the rank as
-        // `subName` ("" for none), the icon as its path (no file ids), never off-spec.
+        // `subName` ("" for none), the icon as its path (no file ids), never off-spec, and the
+        // spellbook tab as `skillLineIndex`.
         book.set(
             "GetSpellBookItemInfo",
             lua.create_function(|lua, (slot, bank): (Value, Option<i64>)| {
@@ -402,6 +407,11 @@ impl Catalog {
                 info.set("iconID", view.texture)?;
                 info.set("isPassive", view.passive)?;
                 info.set("isOffSpec", false)?;
+                // The spellbook tab that holds the slot; the pet's book has none.
+                if !pet {
+                    let tab = getters::tab_of_slot(lua, index as i64 + 1);
+                    info.set("skillLineIndex", tab)?;
+                }
                 Ok(Some(info))
             })?,
         )?;

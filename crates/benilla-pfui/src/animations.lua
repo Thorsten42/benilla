@@ -1,7 +1,7 @@
 -- Animation groups, animations and a path's control points, as ClassicAPI gives regions
 -- `region:CreateAnimationGroup()`: the group's order lists, its loop states and pending finish,
--- each animation's delays, throttle and smoothing, the alpha a group stores and puts back, and
--- the frame-wide `SetMaxAnimFramerate`. Follows ClassicAPI's `animation/Group.cpp`,
+-- each animation's delays, throttle and smoothing, the state a region gets back once in each update
+-- walk before its groups apply, and the frame-wide `SetMaxAnimFramerate`. Follows ClassicAPI's `animation/Group.cpp`,
 -- `animation/Anim.cpp`, `animation/Path.cpp`, `animation/Object.cpp`, `animation/Region.cpp`,
 -- `animation/Framerate.cpp` and, for what an XML attribute sets, `animation/Xml.cpp`.
 local tables, shapeEngine = ...
@@ -341,6 +341,8 @@ local regionStates = setmetatable({}, { __mode = 'k' }) -- {groups, playing}
 local animData = setmetatable({}, { __mode = 'k' })
 local playingObjects = {}
 local dirty = {}
+-- The update walk in hand, counted at its head.
+local pass = 1
 
 local function byte(alpha) return floor(alpha * 255 + 1e-6) end
 local function ownAlpha(frame) return byte(frame:GetAlpha()) end
@@ -349,7 +351,15 @@ local function vertexAlpha(region)
   if region.GetAlpha then return byte(region:GetAlpha()) end
   return 255
 end
-local function setVertexAlpha(region, b) if region.SetAlpha then region:SetAlpha(b / 255) end end
+-- An unchanged alpha writes nothing, so a restore leaves a gradient alone.
+local function setVertexAlpha(region, b)
+  if region.SetAlpha and vertexAlpha(region) ~= b then region:SetAlpha(b / 255) end
+end
+local function dataOf(region)
+  local data = animData[region]
+  if not data then data = { alpha = 255 }; animData[region] = data end
+  return data
+end
 
 -- A region's drawn rect, in its own units, and the anchors and size it had.
 local function storePosition(region, data)
@@ -416,54 +426,38 @@ local function flush()
   end
 end
 
-local function animActivated(region, alpha, position, texCoords)
+-- An alpha animation's first write to a region stores what the region had, for each walk and for
+-- the end to put back: its group's own region or its target, so a frame's fade leaves the vertex
+-- alphas of the textures under it to SetVertexColor.
+local function storeAlpha(region, frame)
+  local data = dataOf(region)
+  if data.hasAlpha then return end
+  data.hasAlpha, data.pass = true, pass
+  if frame then data.alpha = ownAlpha(region) else data.alpha = vertexAlpha(region) end
+end
+
+-- What a starting group's position and coordinate animations change, stored for the region and
+-- everything below it.
+local function animActivated(region, position, texCoords)
   local frame = isFrame(region)
-  local data = animData[region]
-  if not data then data = { alpha = 255 }; animData[region] = data end
+  local data = dataOf(region)
+  if (texCoords and isTexture(region)) or (position and not frame) then data.pass = pass end
   if texCoords and isTexture(region) and region.GetTexCoord then
     data.hasTexCoords = true
     data.texCoords = { region:GetTexCoord() }
     data.curCoords = { region:GetTexCoord() }
-  end
-  if alpha then
-    data.hasAlpha = true
-    if frame then data.alpha = ownAlpha(region) else data.alpha = vertexAlpha(region) end
   end
   if position then
     if frame then data.hasPosition = true
     elseif isTexture(region) or isFontString(region) then storePosition(region, data) end
   end
   if frame then
-    forEachChild(region, function(child) animActivated(child, alpha, position, texCoords) end)
-  end
-end
-
-local function animDeactivated(region, alpha, position, texCoords)
-  local frame = isFrame(region)
-  local data = animData[region]
-  if texCoords and data and data.hasTexCoords then
-    local t = data.texCoords
-    region:SetTexCoord(t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8])
-    data.hasTexCoords, data.texCoords, data.curCoords = false, nil, nil
-  end
-  if alpha then
-    local stored = data and data.alpha or 255
-    if frame then
-      if stored ~= ownAlpha(region) then setOwnAlpha(region, stored) end
-    else
-      setVertexAlpha(region, stored)
-    end
-    if data then data.hasAlpha, data.alpha = false, 255 end
-  end
-  if position and data then
-    if frame then data.hasPosition = false else resetPosition(region, data) end
-  end
-  if frame then
-    forEachChild(region, function(child) animDeactivated(child, alpha, position, texCoords) end)
+    forEachChild(region, function(child) animActivated(child, position, texCoords) end)
   end
 end
 
 -- A playing group with that kind of animation on the region or an ancestor.
+local hasAlphaAnim, hasPositionAnim, hasTexCoordAnim
 local function hasActiveAnim(region, has)
   local r = region
   while r ~= nil do
@@ -476,8 +470,29 @@ local function hasActiveAnim(region, has)
   return false
 end
 
+-- A stored alpha goes back once no alpha group plays on that region or an ancestor.
+local function animDeactivated(region, alpha, position, texCoords)
+  local frame = isFrame(region)
+  local data = animData[region]
+  if texCoords and data and data.hasTexCoords then
+    local t = data.texCoords
+    region:SetTexCoord(t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8])
+    data.hasTexCoords, data.texCoords, data.curCoords = false, nil, nil
+  end
+  if alpha and data and data.hasAlpha and not hasActiveAnim(region, hasAlphaAnim) then
+    if not frame then setVertexAlpha(region, data.alpha)
+    elseif data.alpha ~= ownAlpha(region) then setOwnAlpha(region, data.alpha) end
+    data.hasAlpha, data.alpha = false, 255
+  end
+  if position and data then
+    if frame then data.hasPosition = false else resetPosition(region, data) end
+  end
+  if frame then
+    forEachChild(region, function(child) animDeactivated(child, alpha, position, texCoords) end)
+  end
+end
+
 local Group, Anim
-local hasAlphaAnim, hasPositionAnim, hasTexCoordAnim
 
 -- The frame a region's groups step after (`animation/Region.cpp`): a frame's own, a texture's or
 -- font string's parent. The engine's update walk steps it right after that frame's OnUpdate, and
@@ -510,10 +525,9 @@ local function notifyBegin(region, group)
   local state = regionStates[region]
   if not state then state = { groups = {}, playing = {} }; regionStates[region] = state end
   local data = animData[region]
-  local alpha = not (data and data.hasAlpha) and hasAlphaAnim(group)
   local position = not (data and data.hasPosition) and hasPositionAnim(group)
   local texCoords = not (data and data.hasTexCoords) and hasTexCoordAnim(group)
-  animActivated(region, alpha, position, texCoords)
+  animActivated(region, position, texCoords)
   if getn(state.playing) == 0 then
     tinsert(playingObjects, region)
     watchStep(region)
@@ -535,31 +549,32 @@ local function notifyEnd(region, group)
     unwatchStep(region)
   end
   local data = animData[region]
-  local alpha = data and data.hasAlpha and not hasActiveAnim(region, hasAlphaAnim)
   local position = data and data.hasPosition and not hasActiveAnim(region, hasPositionAnim)
   local texCoords = not hasActiveAnim(region, hasTexCoordAnim)
-  animDeactivated(region, alpha, position, texCoords)
+  animDeactivated(region, hasAlphaAnim(group), position, texCoords)
 end
 
+-- The region and everything below it get their stored state back once in each walk, by the first
+-- group to update them: every group on a region applies on top of the others.
 local function preOnAnimUpdate(region)
   local frame = isFrame(region)
   local data = animData[region]
-  if data and data.hasAlpha then
-    if frame then
-      if data.alpha ~= ownAlpha(region) then setOwnAlpha(region, data.alpha) end
-    else
-      setVertexAlpha(region, data.alpha)
+  if data and data.pass ~= pass then
+    data.pass = pass
+    if data.hasAlpha then
+      if not frame then setVertexAlpha(region, data.alpha)
+      elseif data.alpha ~= ownAlpha(region) then setOwnAlpha(region, data.alpha) end
     end
-  end
-  if data and data.hasTexCoords then
-    local t = data.texCoords
-    data.curCoords = { t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8] }
-    dirty[region] = data
-  end
-  if data and data.hasPosition and data.base then
-    local b = data.base
-    data.cur = { b[1], b[2], b[3], b[4] }
-    dirty[region] = data
+    if data.hasTexCoords then
+      local t = data.texCoords
+      data.curCoords = { t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8] }
+      dirty[region] = data
+    end
+    if data.hasPosition and data.base then
+      local b = data.base
+      data.cur = { b[1], b[2], b[3], b[4] }
+      dirty[region] = data
+    end
   end
   if frame then forEachChild(region, preOnAnimUpdate) end
 end
@@ -593,6 +608,7 @@ local function addAnimAlpha(region, target, change)
       forEachChild(region, function(child) addAnimAlpha(child, target, change) end)
       return
     end
+    storeAlpha(region, true)
     local own = ownAlpha(region)
     local parent = region:GetParent()
     local parentAlpha = 255
@@ -603,6 +619,7 @@ local function addAnimAlpha(region, target, change)
     return
   end
   if target ~= nil and target ~= region then return end
+  storeAlpha(region, false)
   local value = change + vertexAlpha(region)
   if value > 255 then value = 255 elseif value < 0 then value = 0 end
   setVertexAlpha(region, value)
@@ -614,10 +631,12 @@ local function setAnimAlpha(region, target, alpha)
       forEachChild(region, function(child) setAnimAlpha(child, target, alpha) end)
       return
     end
+    storeAlpha(region, true)
     if alpha ~= ownAlpha(region) then setOwnAlpha(region, alpha) end
     return
   end
   if target ~= nil and target ~= region then return end
+  storeAlpha(region, false)
   setVertexAlpha(region, alpha)
 end
 
@@ -827,20 +846,6 @@ local function isDone(g)
   return g.progress >= 1
 end
 
-local function findAnimList(g, order)
-  if order == -1 then return nil end
-  local low, high = 1, getn(g.animLists)
-  while low <= high do
-    local middle = floor((low + high) / 2)
-    local list = g.animLists[middle]
-    if getn(list) == 0 then return nil end
-    local listOrder = S[list[1]].order
-    if listOrder < order then low = middle + 1
-    elseif listOrder > order then high = middle - 1
-    else return list end
-  end
-end
-
 local function registerAnimList(g, order)
   if order == -1 then return nil end
   local count = getn(g.animLists)
@@ -881,14 +886,28 @@ end
 
 local stopGroup, sortAnimations
 
-local function removeAnimListNode(group, list, anim)
-  if list == nil then return false end
-  local found
-  for i, a in ipairs(list) do if a == anim then found = i; break end end
-  if not found then return false end
-  tremove(list, found)
-  if getn(list) == 0 then sortAnimations(group) end
-  return true
+-- The list is found by the animation's order as it stands, so a caller changing the order removes
+-- first and writes after. A list left empty goes; a playing group whose current order is now past
+-- the last list stops.
+local function removeAnimListNode(group, anim)
+  local g, order = S[group], S[anim].order
+  for i, list in ipairs(g.animLists) do
+    if list[1] and S[list[1]].order == order then
+      for j, a in ipairs(list) do
+        if a == anim then
+          tremove(list, j)
+          if getn(list) == 0 then
+            tremove(g.animLists, i)
+            if g.loopState ~= STATE_NONE and g.currentOrder >= getn(g.animLists) then
+              stopGroup(group, false)
+            end
+          end
+          return true
+        end
+      end
+    end
+  end
+  return false
 end
 
 local function notifyAnimAdded(group, anim)
@@ -899,33 +918,20 @@ local function notifyAnimAdded(group, anim)
   if list then tinsert(list, anim); computeDuration(g) end
 end
 
--- Deviation: ClassicAPI v1.25.5 finds the old list by its first animation's order, which the
--- moved animation has already changed, so an animation alone in its list (each one a script
--- makes and then orders) stays in it, and orders play out of turn; when the old list empties,
--- its re-sort already placed the animation and the add after it lists it twice. Here the old
--- list is the one that holds the animation, and a re-sort is not followed by the add.
-local function listHolding(g, anim)
-  for _, list in ipairs(g.animLists) do
-    for _, a in ipairs(list) do if a == anim then return list end end
-  end
-end
-local function notifyOrderChanged(group, anim, oldOrder)
-  local g = S[group]
-  local list = listHolding(g, anim)
-  local emptied = list ~= nil and getn(list) == 1
-  if removeAnimListNode(group, list, anim) then
-    if not emptied then
-      local into = registerAnimList(g, S[anim].order)
-      if into then tinsert(into, anim) end
-    end
-    computeDuration(g)
-  end
+local function clampOrder(value) return value < 0 and 0 or (value > 99 and 99 or value) end
+local function setAnimOrder(group, anim, value)
+  local a = S[anim]
+  if a.order == value then return end
+  removeAnimListNode(group, anim)
+  a.order = clampOrder(value)
+  tinsert(registerAnimList(S[group], a.order), anim)
+  computeDuration(S[group])
 end
 
 local function notifyAnimRemoved(group, anim)
   local g = S[group]
   removeValue(g.animations, anim)
-  if removeAnimListNode(group, findAnimList(g, S[anim].order), anim) then computeDuration(g) end
+  if removeAnimListNode(group, anim) then computeDuration(g) end
 end
 
 function sortAnimations(group)
@@ -1079,6 +1085,8 @@ local function apply(anim, p)
   if region == nil then return end
   local k = kind(anim)
   if k == 'Alpha' then
+    -- A waiting alpha leaves the region to the animations before it in the list.
+    if inStartDelay(a) then return end
     if a.alphaRelative then
       addAnimAlpha(region, a.target, truncate(a.change * p))
     else
@@ -1148,7 +1156,12 @@ function stopGroup(group, requested)
   local g = S[group]
   if g.loopState == STATE_NONE or has(g.flags, STOPPING) then return end
   g.flags = set(g.flags, STOPPING)
-  for _, anim in ipairs(copy(g.animLists[g.currentOrder + 1])) do animStop(anim, requested) end
+  -- Every order's playing animations: the current order's list may just have gone.
+  local all = {}
+  for _, list in ipairs(g.animLists) do
+    for _, anim in ipairs(list) do tinsert(all, anim) end
+  end
+  for _, anim in ipairs(all) do animStop(anim, requested) end
   notifyEnd(g.parent, group)
   g.flags = lowClear(g.flags)
   g.loopState, g.currentOrder, g.elapsed, g.progress = STATE_NONE, -1, 0, 0
@@ -1183,19 +1196,24 @@ local function advanceLoopState(group)
 end
 
 -- The frame's step is clamped to 0..60 s; each animation advances by it times the speed
--- multiplier, and the group's elapsed time adds the largest scaled step.
+-- multiplier, and the group's elapsed time adds the largest scaled step. The orders already played
+-- apply once, before the loop: started forward, those before the current one at their end; started
+-- in reverse, those after it at their start.
 local function doGroupUpdateWork(group, elapsedSec)
   local g = S[group]
-  local remaining = elapsedSec
-  if remaining < 0 then remaining = 0 elseif remaining >= 60 then remaining = 60 end
-  while true do
-    for _, anim in ipairs(g.animLists[g.currentOrder + 1] or {}) do
-      local region = regionParent(anim)
-      if region ~= nil then preOnAnimUpdate(region) end
+  if g.parent ~= nil then preOnAnimUpdate(g.parent) end
+  if g.startedReverse then
+    for i = getn(g.animLists), g.currentOrder + 2, -1 do
+      for _, anim in ipairs(g.animLists[i]) do apply(anim, 0) end
     end
+  else
     for i = 1, g.currentOrder do
       for _, anim in ipairs(g.animLists[i]) do apply(anim, 1) end
     end
+  end
+  local remaining = elapsedSec
+  if remaining < 0 then remaining = 0 elseif remaining >= 60 then remaining = 60 end
+  while true do
     local maxConsumed, finished = 0, true
     for _, anim in ipairs(copy(g.animLists[g.currentOrder + 1])) do
       local done, consumed = animOnUpdate(anim, remaining * g.speedMultiplier, remaining)
@@ -1469,21 +1487,10 @@ function Anim:SetSmoothProgress(value)
     'Usage: self:SetSmoothProgress(durationSec)')
 end
 
-local function setOrder(anim, value, notify, wrap)
-  local a = S[anim]
-  local old = a.order
-  if wrap then
-    if value < 0 or value > 99 then a.order = 0 else a.order = value end
-  else
-    if value < 0 then a.order = 0 elseif value > 99 then a.order = 99 else a.order = value end
-  end
-  -- The old order is compared with the argument, not the clamped value.
-  if notify and a.parent and old ~= value then notifyOrderChanged(a.parent, anim, old) end
-end
 -- 0..99, and only while the animation has a group.
 function Anim:SetOrder(order)
   order = integer(order, 2, 'SetOrder', 'Usage: self:SetOrder(newOrder)')
-  if S[self].parent then setOrder(self, order, true, false) end
+  if S[self].parent then setAnimOrder(S[self].parent, self, order) end
 end
 
 local SMOOTHING = { NONE = { 0, 0 }, IN = { 1, 0 }, OUT = { 0, 1 }, IN_OUT = { 1, 1 },
@@ -1511,15 +1518,6 @@ function Anim:GetSmoothing()
   return 'UNKNOWN'
 end
 
-local function changeParent(anim, group)
-  local a = S[anim]
-  if group == nil or a.parent == group then return false end
-  if a.parent then notifyAnimRemoved(a.parent, anim) end
-  a.parent = group
-  notifyAnimAdded(group, anim)
-  return true
-end
-
 -- SetParent(parent [, order]): a group or a group's global name.
 function Anim:SetParent(parent, order)
   local name = S[self].name
@@ -1545,13 +1543,14 @@ function Anim:SetParent(parent, order)
     error(tables.pendingError(name, 'SetParent',
       'Invalid object for SetParent() call. (<unnamed>)'), 0)
   end
-  local old = S[self].order
-  local value = old
+  local a = S[self]
+  local value = a.order
   if order ~= nil then value = integer(order, 3, 'SetParent', 'Usage: self:SetParent(parent [, order])') end
-  setOrder(self, value, false, false)
-  if not changeParent(self, group) and old ~= S[self].order then
-    notifyOrderChanged(group, self, old)
-  end
+  if a.parent == group then setAnimOrder(group, self, value); return end
+  -- Out of the old group at the order it has, then into the new one at the one asked for.
+  if a.parent then notifyAnimRemoved(a.parent, self) end
+  a.parent, a.order = group, clampOrder(value)
+  notifyAnimAdded(group, self)
 end
 function Anim:GetRegionParent() return regionParent(self) end
 
@@ -2175,7 +2174,7 @@ function X.animation(anim, t)
       warn(t, displayName(anim) .. ': Invalid order value: ' .. n.order ..
         '. Order must be between 1 and 100.')
     end
-    a.order = n.order < 0 and 0 or (n.order > 99 and 99 or n.order)
+    a.order = clampOrder(n.order)
   end
 end
 
@@ -2240,7 +2239,9 @@ end
 
 -- A watched frame's turn in the update walk, right after its OnUpdate: the groups of every
 -- playing region that steps after it.
+-- Called with no frame at the walk's head, where a new pass begins.
 tables.anim_step(function(id, elapsed)
+  if id == nil then pass = pass + 1; return end
   local frame = stepById[id]
   if not frame then return end
   for _, region in ipairs(copy(playingObjects)) do

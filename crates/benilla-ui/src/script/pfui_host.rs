@@ -24,6 +24,7 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
 }
 pub mod auras;
 pub mod autocomplete;
+pub mod average_level;
 pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 pub use guid_events::parse_guid;
@@ -55,6 +56,7 @@ mod engine;
 pub(crate) mod enter_leave_motion;
 pub(crate) mod equipment_actions;
 pub mod event_callbacks;
+pub mod event_dispatch;
 pub mod extra_scripts;
 pub(crate) mod font_info;
 pub(crate) mod frame_attributes;
@@ -236,6 +238,7 @@ pub fn tracking(lua: &Lua) -> Option<(u32, Option<String>)> {
 pub fn install_glue(lua: &Lua) -> mlua::Result<()> {
     super::cvars::install_globals(lua)?;
     super::client::install_run_script(lua)?;
+    event_dispatch::install(lua);
     character_order::install(lua)?;
     player_status::install_glue(lua)?;
     install_temp_cvars(lua)
@@ -526,6 +529,7 @@ pub fn fire_pfui_values(lua: &Lua, event: &str, values: Vec<Value>) {
         if let Ok(name) = lua.create_string(event) {
             let _ = globals.set("event", name);
         }
+        event_dispatch::begin(lua, event);
         while let Some(h) = at {
             let mut model = model_mut();
             let next = model.event_to_frames.get(event).and_then(|l| {
@@ -534,11 +538,16 @@ pub fn fire_pfui_values(lua: &Lua, event: &str, values: Vec<Value>) {
             });
             let id = model.frame_id(h);
             drop(model);
+            if event_dispatch::skips(lua, h) {
+                at = next;
+                continue;
+            }
             if let Err(e) = super::event::fire_widget_handler(lua, id, "OnEvent", values.clone()) {
                 model_mut().record_lua_error(&e);
             }
             at = next;
         }
+        event_dispatch::end(lua);
         if let Some(saved) = saved {
             let _ = globals.set("event", saved);
         }
@@ -995,6 +1004,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(result))
         })?,
     )?;
+    event_dispatch::install(lua);
     globals.set("INTERFACE_VERSION", super::addon_gate::CLIENT_INTERFACE)?;
     items::install(lua)?;
     cursor::install(lua)?;
@@ -1060,6 +1070,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     // Over the stock `TargetNearest*` and the three `nearest` adds.
     tab::install(lua)?;
     sounds::install(lua)?;
+    average_level::install(lua)?;
     player_status::install(lua)?;
     self_resurrect::install(lua)?;
     player_stats::install(lua)?;
@@ -1117,6 +1128,7 @@ pub fn item_result(lua: &Lua, item_id: u32, success: bool) {
         );
     }
     data_loads::item_landed(lua, item_id, success);
+    average_level::landed(lua, item_id, success);
 }
 
 /// A load scope shared by TOC files, XML inclusions and synchronous LoadAddOn calls. Restoring

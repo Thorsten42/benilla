@@ -482,6 +482,9 @@ pub struct CombatEvent {
     pub amount: i32,
     /// A damage event's overkill or a heal's overhealing, 0 for none.
     pub over_amount: i32,
+    /// What was absorbed of a damage event, or of a hit that was absorbed whole (a `_MISSED` event
+    /// whose miss type is ABSORB).
+    pub absorbed: i32,
     pub critical: bool,
     pub miss_type: String,
     pub off_hand: bool,
@@ -511,6 +514,7 @@ impl Default for CombatEvent {
             has_amount: false,
             amount: 0,
             over_amount: 0,
+            absorbed: 0,
             critical: false,
             miss_type: String::new(),
             off_hand: false,

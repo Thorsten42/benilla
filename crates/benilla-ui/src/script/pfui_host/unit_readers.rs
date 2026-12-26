@@ -379,14 +379,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     ] {
         g.set(name, value)?;
     }
-    // IsFalling(): the player's `MOVEFLAG_FALLING` or `MOVEFLAG_FALLING_FAR`.
+    // IsFalling([unit]): the unit's `MOVEFLAG_FALLING` or `MOVEFLAG_FALLING_FAR`.
     g.set(
         "IsFalling",
-        lua.create_function(|lua, ()| {
-            Ok(
-                super::units::player_move_flags(lua) & (MOVEFLAG_FALLING | MOVEFLAG_FALLING_FAR)
-                    != 0,
-            )
+        lua.create_function(|lua, unit: Value| {
+            let usage = "local result = IsFalling([unit])";
+            let flags = super::units::move_flags_arg(lua, &unit, usage)?;
+            Ok(flags & (MOVEFLAG_FALLING | MOVEFLAG_FALLING_FAR) != 0)
         })?,
     )?;
     // IsAssistingRitual(): the player channels at a summoning ritual's game object.

@@ -14,7 +14,8 @@
 //! `C_Item.DoesItemMatchTargetEnchantingSpell(itemLocation)` runs the validator's enchant checks
 //! (`0x495df7`-`0x495e6e`) on the location's item, its cached record read without asking (an
 //! uncached one reads zeros): a charter is refused, a subclass mask needs the spell's item class
-//! and the subclass bit, an inventory type mask the type bit. Once a frame the spell waiting for
+//! and the subclass bit, an inventory type mask the type bit. Then, as the 1.60.1 client does and
+//! 1.12 leaves to the server, a permanent enchant's lowest item level. Once a frame the spell waiting for
 //! an item is compared with the last one seen: a change, to none included, raises
 //! `UPDATE_SPELL_TARGET_ITEM_CONTEXT`, then `ENCHANT_SPELL_SELECTED` when the new one enchants; a
 //! frame on which the word is up with no spell read yet is no change.
@@ -45,6 +46,9 @@ pub struct EnchantTarget {
     pub class: i32,
     pub subclass_mask: u32,
     pub inventory_type_mask: u32,
+    /// The lowest item level a permanent enchant (53) goes on, its `BaseLevel`; 0 for a temporary
+    /// one, whose level is the caster's.
+    pub item_level: u32,
 }
 
 /// The spells with an enchant effect, by ID.
@@ -78,11 +82,17 @@ fn enchanting(lua: &Lua) -> Option<EnchantTarget> {
 /// `ItemMatches`: the enchant checks on item `item_id`'s cached record, zeros for an uncached one.
 fn item_matches(lua: &Lua, target: EnchantTarget, item_id: u32) -> bool {
     let model = lua.app_data_ref::<Model>().expect("model");
-    let (flags, class, subclass, inventory_type) = model
+    let (flags, class, subclass, inventory_type, item_level) = model
         .item_templates
         .get(&item_id)
-        .map_or((0, 0, 0, 0), |item| {
-            (item.flags, item.class, item.subclass, item.inventory_type)
+        .map_or((0, 0, 0, 0, 0), |item| {
+            (
+                item.flags,
+                item.class,
+                item.subclass,
+                item.inventory_type,
+                item.item_level,
+            )
         });
     if flags & ITEM_FLAG_CHARTER != 0 {
         return false;
@@ -92,8 +102,12 @@ fn item_matches(lua: &Lua, target: EnchantTarget, item_id: u32) -> bool {
     {
         return false;
     }
-    target.inventory_type_mask == 0
-        || target.inventory_type_mask & (1 << (inventory_type & 0x1f)) != 0
+    if target.inventory_type_mask != 0
+        && target.inventory_type_mask & (1 << (inventory_type & 0x1f)) == 0
+    {
+        return false;
+    }
+    item_level >= target.item_level
 }
 
 /// One carried item as the walk reaches it.

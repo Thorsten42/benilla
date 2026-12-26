@@ -80,6 +80,7 @@ fn spellbook_item_info_reads_the_slot() {
     script
         .run(
             r#"
+        assert(C_SpellBook.GetSpellBookItemInfo(1, 0).skillLineIndex == nil, "no tabs yet")
         local info = C_SpellBook.GetSpellBookItemInfo(3, Enum.SpellBookSpellBank.Player)
         assert(info.spellID == 143 and info.actionID == 143 and info.name == "Fireball")
         assert(info.subName == "Rank 2" and info.iconID == "Interface\\Icons\\Fireball")
@@ -88,6 +89,37 @@ fn spellbook_item_info_reads_the_slot() {
         local growl = C_SpellBook.GetSpellBookItemInfo(1, Enum.SpellBookSpellBank.Pet)
         assert(growl.spellID == 2649 and growl.itemType == Enum.SpellBookItemType.PetAction)
         assert(C_SpellBook.GetSpellBookItemInfo(5, 0) == nil and C_SpellBook.GetSpellBookItemInfo(0, 0) == nil)
+    "#,
+        )
+        .unwrap();
+}
+
+/// `skillLineIndex` is the player's tab that holds the slot, from 1; the pet's book has none.
+#[test]
+fn a_spellbook_item_names_its_tab() {
+    use benilla_ui::script::{SpellBookState, SpellSlotView, SpellTabView};
+    let mut script = extended();
+    book(&mut script);
+    let slot = |spell_id| SpellSlotView {
+        spell_id,
+        ..Default::default()
+    };
+    let tab = |name: &str, offset, num_spells| SpellTabView {
+        name: name.into(),
+        texture: None,
+        offset,
+        num_spells,
+    };
+    script.set_spellbook(SpellBookState {
+        slots: vec![slot(2580), slot(133), slot(143), slot(2383)],
+        tabs: vec![tab("General", 0, 1), tab("Fire", 1, 3)],
+    });
+    script
+        .run(
+            r#"
+        local function tab(slot, bank) return C_SpellBook.GetSpellBookItemInfo(slot, bank).skillLineIndex end
+        assert(tab(1, 0) == 1 and tab(2, 0) == 2 and tab(4, 0) == 2)
+        assert(tab(1, 1) == nil, "a pet's book has no tabs")
     "#,
         )
         .unwrap();
@@ -1201,6 +1233,55 @@ fn color_bitfield_glue_and_widget_helpers_follow_classicapi() {
         assert(not ok and string.find(err, "Usage: TestSlider:SetObeyStepOnDrag(obeyStepOnDrag)", 1, true), err)
         "#,
         )
+        .unwrap();
+}
+
+/// `IsFalling([unit])` and `IsSwimming([unit])` (`unit/State.cpp`): the flags of the unit named, the
+/// player's with none, `false` for one out of view or a token that names nobody, and the usage for
+/// a value that is no token.
+#[test]
+fn the_movement_getters_take_a_unit() {
+    use benilla_ui::script::live::LiveAsk;
+    use benilla_ui::script::pfui_host::units::{MoveFlagsQuery, MOVEFLAG_SWIMMING};
+    use benilla_ui::script::{CallHost, CallTail, ScriptCall, UnitGuids};
+    /// The player (3) falls, the target (5) swims.
+    struct Moving;
+    impl CallHost for Moving {
+        fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+            None
+        }
+        fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+            ask.answer(|q: &MoveFlagsQuery| {
+                Some(match q.0 {
+                    3 => Some(0x2000),
+                    5 => Some(MOVEFLAG_SWIMMING),
+                    _ => None,
+                })
+            })
+        }
+    }
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        target: 5,
+        held: [(3, 0), (5, 0)].into(),
+        ..Default::default()
+    });
+    script
+        .hosted(&mut Moving, |s| {
+            s.run(
+                r#"
+        assert(IsFalling() == true and IsSwimming() == false)
+        assert(IsFalling("player") == true and IsSwimming("player") == false)
+        assert(IsFalling("target") == false and IsSwimming("target") == true)
+        assert(IsSwimming("mouseover") == false and IsSwimming("nobody") == false)
+        assert(IsSwimming(5) == false)
+        local ok, err = pcall(IsSwimming, {})
+        assert(not ok and string.find(err,
+          "bad argument #1 to '?' (Usage: local result = IsSwimming([unit]))", 1, true), err)
+        "#,
+            )
+        })
         .unwrap();
 }
 

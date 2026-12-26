@@ -2104,7 +2104,7 @@ event	MODIFIER_STATE_CHANGED	input/Modifier.cpp	built
 event	NAME_PLATE_CREATED	nameplate/Events.cpp	built
 event	NAME_PLATE_UNIT_ADDED	nameplate/Events.cpp	built
 event	NAME_PLATE_UNIT_REMOVED	nameplate/Events.cpp	built
-event	PLAYER_AVG_ITEM_LEVEL_READY	item/AverageLevel.cpp	built
+event	PLAYER_AVG_ITEM_LEVEL_UPDATE	item/AverageLevel.cpp	built
 event	PLAYER_DATA_LOAD_RESULT	player/Info.cpp	built
 event	PLAYER_EQUIPMENT_CHANGED	player/Equipment.cpp	built
 event	PLAYER_FOCUS_CHANGED	unit/Focus.cpp	built

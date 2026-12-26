@@ -313,11 +313,11 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
             super::name_for_id(lua, found.item_id, 0)
         })?,
     )?;
-    // The id inside an id, an `item:` string or a link, the record not needed; nothing otherwise.
+    // The id an `ItemInfo` names, the record not needed; nothing otherwise.
     api.set(
         "GetItemIDForItemInfo",
         lua.create_function(|lua, value: Value| {
-            Ok(match super::id(lua, value)? {
+            Ok(match super::id_for_arg(lua, value, true)? {
                 Some(id) => MultiValue::from_vec(vec![Value::Integer(i64::from(id))]),
                 None => MultiValue::new(),
             })
@@ -633,25 +633,16 @@ fn temp_values(enchant: Option<super::super::spell_state::TempEnchant>) -> Vec<V
     ]
 }
 
-/// `GetItemIcon(itemID)`, ClassicAPI's global: the icon path for a number (or a numeric
-/// string, as `lua_isnumber` takes it), truncated; an id below 1 answers nil.
+/// `GetItemIcon(item)`, ClassicAPI's global: the icon path of the item an `ItemInfo` names, nil for
+/// anything else.
 pub(super) fn install_global(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetItemIcon",
-        lua.create_function(|lua, value: Value| {
-            let id = match value {
-                Value::Integer(_) | Value::Number(_) | Value::String(_) => {
-                    lua.coerce_number(value)?
-                }
-                _ => None,
-            };
-            let Some(id) = id else {
-                return Err(mlua::Error::runtime("Usage: GetItemIcon(itemID)"));
-            };
-            match u32::try_from(id.trunc() as i64) {
-                Ok(id) if id > 0 => icon(lua, id),
-                _ => Ok(Value::Nil),
-            }
-        })?,
+        lua.create_function(
+            |lua, value: Value| match super::id_for_arg(lua, value, true)? {
+                Some(id) => icon(lua, id),
+                None => Ok(Value::Nil),
+            },
+        )?,
     )
 }

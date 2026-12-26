@@ -845,9 +845,13 @@ fn an_atlas_points_a_texture_at_its_rectangle() {
         t:SetAtlas("test-gem")
         t:SetColorTexture(1, 0, 0)
         assert(t:GetAtlas() == nil)
+        t:SetTexCoord(0, 0.5, 0, 1)
         t:SetAtlas("test-gem")
         t:SetAtlas(nil)
         assert(t:GetAtlas() == nil)
+        c = { t:GetTexCoord() }
+        assert(c[1] == 0 and c[5] == 0.5 and c[4] == 1, "nil gives the caller's corners back")
+        t:SetTexCoord(0, 1, 0, 1)
         -- Registered atlases take ids from -1 down, kept on a second registration.
         local id = C_Texture.GetAtlasID("test-gem")
         assert(id < 0 and C_Texture.GetAtlasElementID("test-gem") == id)
@@ -4359,6 +4363,12 @@ fn the_utilities_follow_classicapis_rules() {
         assert(table.wipe(t) == t and next(t) == nil and table.getn(t) == 0)
         table.insert(t, 'a')
         assert(t[1] == 'a')
+        -- Filled again by assignment it counts and sorts as a new table does.
+        table.wipe(t)
+        t[1], t[2], t[3] = 3, 1, 2
+        assert(table.getn(t) == 3)
+        table.sort(t)
+        assert(t[1] == 1 and t[2] == 2 and t[3] == 3)
         fails('Usage: table.wipe(table)', table.wipe, 'x')
         -- TriggerEvent's errors carry no position.
         local registry = CreateFromMixins(CallbackRegistryMixin)

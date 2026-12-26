@@ -5,7 +5,7 @@
 //!
 //! - Damage: damage an ally did to a unit that is not an ally (friendly fire is left out); Damage
 //!   taken: damage an ally took, from anyone; Enemy damage taken: damage an enemy took from an
-//!   ally.
+//!   ally. Absorbed damage counts in all three, overkill in a dungeon or a raid in none.
 //! - Healing: effective healing (amount less overhealing) an ally did.
 //! - Interrupts and Dispels: one per interrupt or dispel an ally made.
 //! - Deaths: one source per ally death, with the hits the ally took before it.
@@ -14,7 +14,8 @@
 //!
 //! Times are milliseconds on the caller's clock, which only moves forward.
 //!
-//! Follows ClassicAPI's `damagemeter/Totals.cpp` (the 3.80.2 client's data model).
+//! Follows ClassicAPI's `damagemeter/Totals.cpp`: the 3.80.2 client's data model, the 1.60.1
+//! client's collector.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -148,9 +149,15 @@ pub struct MeterEvent {
     pub source: Actor,
     pub dest: Actor,
     pub spell_id: u32,
+    /// A hit's damage without what was absorbed; 0 when all of it was.
     pub amount: f64,
+    pub absorbed: f64,
     pub overkill: f64,
     pub overhealing: f64,
+    /// A tick of an aura, which starts no session.
+    pub periodic: bool,
+    /// In a dungeon or a raid, where overkill is left out.
+    pub instanced: bool,
     /// A death's `C_DeathRecap` ID; 0 for none.
     pub death_recap_id: i64,
 }
@@ -164,10 +171,33 @@ impl MeterEvent {
             dest: Actor::default(),
             spell_id: 0,
             amount: 0.0,
+            absorbed: 0.0,
             overkill: 0.0,
             overhealing: 0.0,
+            periodic: false,
+            instanced: false,
             death_recap_id: 0,
         }
+    }
+
+    /// Whether the event starts a session when none is running: damage between an ally and an
+    /// enemy that is no tick (1.60.1's `0x141e67690` leaves its periodic kinds out).
+    pub fn starts_session(&self) -> bool {
+        self.kind == EventKind::Damage
+            && !self.periodic
+            && (fights(&self.source.unit, &self.dest.unit)
+                || fights(&self.dest.unit, &self.source.unit))
+    }
+
+    /// What a hit counts for (1.60.1's `0x141f8c660`, and `0x141f8bfd0` for one absorbed whole):
+    /// its damage and what was absorbed, less the overkill in a dungeon or a raid.
+    fn dealt(&self) -> f64 {
+        let left_out = if self.instanced {
+            self.overkill.max(0.0)
+        } else {
+            0.0
+        };
+        self.amount + self.absorbed - left_out
     }
 }
 
@@ -195,8 +225,10 @@ pub struct Spell {
 /// One hit an ally took, kept for the ally's next death.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeathHit {
+    pub time_ms: i64,
     pub attacker: Actor,
     pub spell_id: u32,
+    /// With what was absorbed.
     pub amount: f64,
     pub overkill: f64,
     pub deadly: bool,
@@ -231,30 +263,48 @@ impl Default for Totals {
     }
 }
 
-/// A session lasts from its start to its last event, and while it is open up to now.
+/// A session's state (3.80.2's and 1.60.1's `+0x04`: 1, 2, 3). Combat that ends leaves its session
+/// closing for [`CLOSING_MS`], and combat that starts in that time goes on with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionState {
+    #[default]
+    Active,
+    Closing,
+    Ended,
+}
+
+pub const CLOSING_MS: i64 = 3_000;
+
+/// A session runs from its start to its last activity: its last event while it is active, and the
+/// end of combat once it is closing. While it is active or closing it counts up to now (1.60.1's
+/// `0x141e66f10`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub id: u32,
     /// "" until an ally fights an enemy.
     pub name: String,
     pub start_ms: i64,
-    /// `start_ms` until an event lands in it.
-    pub last_event_ms: i64,
-    pub open: bool,
+    pub last_activity_ms: i64,
+    pub state: SessionState,
     pub totals: Totals,
 }
 
 impl Session {
-    /// The time from its start to its last event.
+    /// Closing for longer than [`CLOSING_MS`].
+    fn expired(&self, now_ms: i64) -> bool {
+        self.state == SessionState::Closing && now_ms - self.last_activity_ms > CLOSING_MS
+    }
+
+    /// The time from its start to its last activity.
     pub fn active_ms(&self) -> i64 {
-        (self.last_event_ms - self.start_ms).max(0)
+        (self.last_activity_ms - self.start_ms).max(0)
     }
 
     pub fn duration_ms(&self, now_ms: i64) -> i64 {
-        if self.open {
-            (now_ms - self.start_ms).max(0)
-        } else {
+        if self.state == SessionState::Ended || self.expired(now_ms) {
             self.active_ms()
+        } else {
+            (now_ms - self.start_ms).max(0)
         }
     }
 }
@@ -292,10 +342,15 @@ impl Default for Meter {
     }
 }
 
-/// Retail keeps 30 sessions; the 31st drops the oldest, and Overall keeps what it held.
+/// 30 sessions are kept; the 31st drops the oldest (1.60.1's `0x141e67190`), and Overall keeps what
+/// it held.
 pub const MAX_SESSIONS: usize = 30;
-/// A death lists the last hits its ally took, as the death recap does.
-pub const DEATH_HITS: usize = 5;
+/// A death lists the last 10 hits its ally took in the 5 seconds before it (1.60.1's
+/// `0x141f92720`).
+pub const DEATH_HITS: usize = 10;
+pub const DEATH_HITS_MS: i64 = 5_000;
+/// An encounter takes over a session that has run for this long or less.
+const ENCOUNTER_JOIN_MS: i64 = 3_000;
 
 fn fights(a: &MeterUnit, b: &MeterUnit) -> bool {
     a.key != 0 && b.key != 0 && a.ally && b.enemy
@@ -326,17 +381,17 @@ impl Meter {
         *self = Self::default();
     }
 
-    /// Ends the open session, if any, and opens a new one; returns its ID.
+    /// Ends the running session, if any, and starts a new one; returns its ID.
     pub fn open(&mut self, now_ms: i64, name: &str) -> u32 {
-        self.close();
+        self.end(now_ms);
         let id = self.next_id;
         self.next_id += 1;
         self.sessions.push_back(Session {
             id,
             name: name.to_string(),
             start_ms: now_ms,
-            last_event_ms: now_ms,
-            open: true,
+            last_activity_ms: now_ms,
+            state: SessionState::Active,
             totals: Totals::default(),
         });
         while self.sessions.len() > MAX_SESSIONS {
@@ -345,23 +400,84 @@ impl Meter {
         id
     }
 
-    /// Ends the open session; its time up to its last event goes to Overall's.
-    pub fn close(&mut self) {
-        if let Some(s) = self.sessions.back_mut().filter(|s| s.open) {
-            s.open = false;
-            self.overall_closed_ms += s.active_ms();
+    /// The session that is running: active or closing.
+    fn running(&mut self) -> Option<&mut Session> {
+        self.sessions
+            .back_mut()
+            .filter(|s| s.state != SessionState::Ended)
+    }
+
+    /// Ends the running session at `end_ms`; its time goes to Overall's.
+    fn end(&mut self, end_ms: i64) {
+        if let Some(s) = self.running() {
+            s.last_activity_ms = end_ms;
+            s.state = SessionState::Ended;
+            let active = s.active_ms();
+            self.overall_closed_ms += active;
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.sessions.back().is_some_and(|s| s.open)
+        self.sessions
+            .back()
+            .is_some_and(|s| s.state != SessionState::Ended)
     }
 
-    /// Names the open session, if any.
-    pub fn rename(&mut self, name: &str) {
-        if let Some(s) = self.sessions.back_mut().filter(|s| s.open) {
-            s.name = name.to_string();
+    /// Combat ended: an active session closes (1.60.1's `0x141e67640`).
+    pub fn begin_closing(&mut self, now_ms: i64) {
+        if let Some(s) = self.running().filter(|s| s.state == SessionState::Active) {
+            s.state = SessionState::Closing;
+            s.last_activity_ms = now_ms;
         }
+    }
+
+    /// Combat started again: a session still closing is active again (the head of 1.60.1's
+    /// `0x141e67190`, with [`Meter::expire`]).
+    pub fn resume(&mut self, now_ms: i64) {
+        if let Some(s) = self
+            .running()
+            .filter(|s| s.state == SessionState::Closing && !s.expired(now_ms))
+        {
+            s.state = SessionState::Active;
+            s.last_activity_ms = now_ms;
+        }
+    }
+
+    /// Ends a session that has been closing for longer than [`CLOSING_MS`], at the time its combat
+    /// ended. Returns the storages it holds data in as bits (`1 << storage`), 0 when none ended.
+    pub fn expire(&mut self, now_ms: i64) -> u32 {
+        let Some(ended) = self
+            .running()
+            .filter(|s| s.expired(now_ms))
+            .map(|s| s.last_activity_ms)
+        else {
+            return 0;
+        };
+        self.end(ended);
+        let totals = &self.sessions.back().expect("just ended").totals;
+        let mut held = u32::from(!totals.deaths.is_empty()) << STORAGE_DEATHS;
+        for (i, storage) in totals.storages.iter().enumerate() {
+            held |= u32::from(!storage.is_empty()) << i;
+        }
+        held
+    }
+
+    /// An encounter started (1.60.1's `0x141e69460`, whose mark is the "(!) "): a session that has
+    /// run for [`ENCOUNTER_JOIN_MS`] or less becomes the encounter's, else that session ends and a
+    /// new one starts. True for a new one.
+    pub fn start_encounter(&mut self, now_ms: i64, name: &str) -> bool {
+        let marked = format!("(!) {name}");
+        self.expire(now_ms);
+        if let Some(s) = self
+            .running()
+            .filter(|s| s.duration_ms(now_ms) <= ENCOUNTER_JOIN_MS)
+        {
+            s.name = marked;
+            s.state = SessionState::Active;
+            return false;
+        }
+        self.open(now_ms, &marked);
+        true
     }
 
     /// The sessions kept, oldest first.
@@ -411,7 +527,7 @@ impl Meter {
         );
     }
 
-    /// The open session takes the first enemy an ally fights in it as its name.
+    /// The running session takes the first enemy an ally fights in it as its name.
     fn name(&mut self, e: &MeterEvent) {
         let Some(s) = self.sessions.back_mut() else {
             return;
@@ -426,17 +542,18 @@ impl Meter {
         }
     }
 
-    /// Adds the event to the open session and to Overall; returns the storages it changed as bits
-    /// (`1 << storage`), 0 while no session is open or when it fills none. Each ally's last hits
+    /// Adds the event to the running session and to Overall; returns the storages it changed as
+    /// bits (`1 << storage`), 0 while no session runs or when it fills none. Each ally's last hits
     /// are kept also between sessions, for its next death.
     pub fn feed(&mut self, e: &MeterEvent) -> u32 {
         let (src, dst) = (&e.source.unit, &e.dest.unit);
         if e.kind == EventKind::Damage && dst.key != 0 && dst.ally && e.amount > 0.0 {
             let hits = self.last_hits.entry(dst.key).or_default();
             hits.push_back(DeathHit {
+                time_ms: e.time_ms,
                 attacker: e.source.clone(),
                 spell_id: e.spell_id,
-                amount: e.amount,
+                amount: e.amount + e.absorbed,
                 overkill: e.overkill,
                 deadly: false,
             });
@@ -455,24 +572,19 @@ impl Meter {
             changed |= 1 << storage;
         };
         match e.kind {
-            EventKind::Damage if e.amount > 0.0 => {
-                if src.key != 0 && src.ally && !dst.ally {
-                    add(self, STORAGE_DAMAGE, &e.source, &e.dest, e.amount);
+            EventKind::Damage => {
+                let dealt = e.dealt();
+                let counts = dealt > 0.0;
+                if counts && src.key != 0 && src.ally && !dst.ally {
+                    add(self, STORAGE_DAMAGE, &e.source, &e.dest, dealt);
                 }
-                if dst.key != 0 && dst.ally {
-                    add(self, STORAGE_DAMAGE_TAKEN, &e.dest, &e.source, e.amount);
+                if counts && dst.key != 0 && dst.ally {
+                    add(self, STORAGE_DAMAGE_TAKEN, &e.dest, &e.source, dealt);
                 }
-                if dst.key != 0 && dst.enemy && src.key != 0 && src.ally {
-                    add(
-                        self,
-                        STORAGE_ENEMY_DAMAGE_TAKEN,
-                        &e.dest,
-                        &e.source,
-                        e.amount,
-                    );
+                if counts && dst.key != 0 && dst.enemy && src.key != 0 && src.ally {
+                    add(self, STORAGE_ENEMY_DAMAGE_TAKEN, &e.dest, &e.source, dealt);
                 }
             }
-            EventKind::Damage => {}
             EventKind::Heal => {
                 let effective = e.amount - e.overhealing;
                 if src.key != 0 && src.ally && effective > 0.0 {
@@ -505,7 +617,10 @@ impl Meter {
                         ..Source::default()
                     };
                     if let Some(hits) = self.last_hits.remove(&dst.key) {
-                        death.hits = hits.into_iter().collect();
+                        death.hits = hits
+                            .into_iter()
+                            .filter(|hit| e.time_ms - hit.time_ms <= DEATH_HITS_MS)
+                            .collect();
                         // Our reading of the DLL's choice: the last hit before the death is the
                         // deadly one (the killing blow is logged before the death).
                         if let Some(last) = death.hits.last_mut() {
@@ -520,16 +635,18 @@ impl Meter {
                 }
             }
         }
+        // What lands while the session is closing (a killing blow after the death, a last tick)
+        // counts, but does not put its end off.
         if changed != 0 {
-            if let Some(s) = self.sessions.back_mut() {
-                s.last_event_ms = s.last_event_ms.max(e.time_ms);
+            if let Some(s) = self.running().filter(|s| s.state == SessionState::Active) {
+                s.last_activity_ms = s.last_activity_ms.max(e.time_ms);
             }
         }
         changed
     }
 
-    /// Overall: the ended sessions' time and the open one's up to its last event. Current: the
-    /// latest session. Expired holds nothing (3.80.2 keeps no Expired session).
+    /// Overall: the ended sessions' time and the running one's up to its last activity. Current:
+    /// the latest session. Expired holds nothing (3.80.2 keeps no Expired session).
     pub fn view_of_type(&self, session_type: i64, now_ms: i64) -> View<'_> {
         match session_type {
             SESSION_OVERALL => View {
@@ -537,7 +654,7 @@ impl Meter {
                 duration_ms: self.overall_closed_ms
                     + self
                         .current()
-                        .filter(|s| s.open)
+                        .filter(|s| s.state != SessionState::Ended)
                         .map_or(0, Session::active_ms),
                 ..View::default()
             },

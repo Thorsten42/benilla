@@ -4,7 +4,7 @@
 //!
 //! Follows ClassicAPI's `nameplate/Events.cpp`.
 
-use super::Model;
+use super::{event_dispatch, Model};
 use mlua::{Lua, Table, Value};
 
 /// Fire `event` to its listeners with `frame` as `arg1`: `event` is set once around the walk, and
@@ -38,6 +38,7 @@ fn walk(lua: &Lua, event: &str, frame: Table) {
     if let Ok(name) = lua.create_string(event) {
         let _ = globals.set("event", name);
     }
+    event_dispatch::begin(lua, event);
     while let Some(h) = at {
         let mut model = model_mut();
         let next = model.event_to_frames.get(event).and_then(|l| {
@@ -46,11 +47,16 @@ fn walk(lua: &Lua, event: &str, frame: Table) {
         });
         let id = model.frame_id(h);
         drop(model);
+        if event_dispatch::skips(lua, h) {
+            at = next;
+            continue;
+        }
         if let Err(e) = super::fire(lua, id, "OnEvent", vec![Value::Table(frame.clone())]) {
             model_mut().record_lua_error(&e);
         }
         at = next;
     }
+    event_dispatch::end(lua);
     if let Some(saved) = saved {
         let _ = globals.set("event", saved);
     }

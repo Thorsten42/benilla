@@ -53,7 +53,7 @@ fn pending_text(lua: &Lua, name: Option<&str>, method: Option<&str>, message: &s
 
 /// A generated reader's error at argument `slot`: the table field it was reading, what is wrong
 /// with the value (nothing for one that is missing or of another type), and the usage.
-pub(crate) fn bad_argument(
+pub fn bad_argument(
     slot: usize,
     field: Option<&str>,
     what: Option<&str>,
@@ -84,6 +84,70 @@ pub(crate) fn uint32_arg(
             let what = "outside of expected range 0 to 4294967295";
             bad_argument(slot, field, Some(what), usage)
         })
+}
+
+/// `Arg::Index`: a number from 0 to 4294967295, made zero-based as the DLL's cast makes it, so 0
+/// is 0xFFFFFFFF and 1.9 is 0; anything else is out of range, a missing one too.
+pub fn index_arg(lua: &Lua, value: Value, slot: usize, usage: &str) -> mlua::Result<u32> {
+    crate::script::binding_abi::is_number(lua, value)
+        .filter(|n| (0.0..=f64::from(u32::MAX)).contains(n))
+        .map(|n| {
+            let n = n - 1.0;
+            if n <= f64::from(i32::MAX) {
+                n as i32 as u32
+            } else {
+                i32::MIN as u32
+            }
+        })
+        .ok_or_else(|| {
+            let what = "outside of expected range 0 to 4294967295";
+            bad_argument(slot, None, Some(what), usage)
+        })
+}
+
+/// `Arg::Enum`: a number, or a string that reads as one, cut toward zero, from 0 to `max`; `None`
+/// for a missing one, the usage for anything else.
+pub fn enum_arg(
+    lua: &Lua,
+    value: Value,
+    slot: usize,
+    max: u32,
+    usage: &str,
+) -> mlua::Result<Option<u32>> {
+    if value.is_nil() {
+        return Ok(None);
+    }
+    crate::script::binding_abi::is_number(lua, value)
+        .map(f64::trunc)
+        .filter(|n| (0.0..=f64::from(max)).contains(n))
+        .map(|n| Some(n as u32))
+        .ok_or_else(|| bad_argument(slot, None, None, usage))
+}
+
+/// `Arg::Bool`, required: the truth of any value but nil.
+pub fn bool_arg(value: &Value, slot: usize, usage: &str) -> mlua::Result<bool> {
+    match value {
+        Value::Nil => Err(bad_argument(slot, None, None, usage)),
+        value => Ok(!matches!(value, Value::Boolean(false))),
+    }
+}
+
+/// `Arg::UnitToken`: the guid a string names, 0 when it names no one, as for a number, a token that
+/// names no unit; `None` for a missing one, the usage for a value of any other type.
+pub fn unit_token_arg(
+    lua: &Lua,
+    value: &Value,
+    slot: usize,
+    usage: &str,
+) -> mlua::Result<Option<u64>> {
+    match value {
+        Value::Nil => Ok(None),
+        Value::String(token) => Ok(Some(
+            super::maps::token_guid(lua, &token.to_string_lossy()).unwrap_or(0),
+        )),
+        Value::Integer(_) | Value::Number(_) => Ok(Some(0)),
+        _ => Err(bad_argument(slot, None, None, usage)),
+    }
 }
 
 fn text(name: Option<&str>, method: Option<&str>, message: &str) -> String {

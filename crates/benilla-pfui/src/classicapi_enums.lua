@@ -195,6 +195,10 @@ local enums = {
     Currency = 13, Flyout = 14, VoidItem = 15, BattlePet = 16, Mount = 17, Toy = 18,
     ConduitCollectionItem = 19, PerksProgramVendorItem = 20,
   },
+  -- map/MapInfo.cpp
+  UIMapType = {
+    Cosmic = 0, World = 1, Continent = 2, Zone = 3, Dungeon = 4, Micro = 5, Orphan = 6,
+  },
   -- model/ModelInfo.cpp
   UIModelSceneActorFlag = {
     Deprecated1 = 1, UseCenterForOriginX = 2, UseCenterForOriginY = 4, UseCenterForOriginZ = 8,

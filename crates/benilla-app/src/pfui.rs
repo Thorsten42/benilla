@@ -256,22 +256,6 @@ fn track_window_pixels(
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InputSnapshots;
 
-pub(crate) fn resolve_item_misses(
-    script: &UiScript,
-    pending: &mut std::collections::HashSet<u32>,
-    items: &crate::items::Items,
-) {
-    let failed: Vec<_> = pending
-        .iter()
-        .copied()
-        .filter(|id| items.template_answered_unknown(*id))
-        .collect();
-    for id in failed {
-        pending.remove(&id);
-        benilla_ui::script::pfui_host::item_result(script.lua(), id, false);
-    }
-}
-
 impl Plugin for PfuiPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Enabled);

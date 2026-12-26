@@ -60,6 +60,19 @@ fn book_type_arg(value: &Value) -> bool {
     matches!(value, Value::String(s) if s.to_string_lossy().eq_ignore_ascii_case("pet"))
 }
 
+/// `Spell::Tabs::IndexForSlot`: the tab, from 1, that holds the player's book slot, from 1.
+pub(super) fn tab_of_slot(lua: &Lua, slot: i64) -> Option<usize> {
+    let mut end = 0;
+    spell_state::book_tabs(lua)
+        .iter()
+        .position(|tab| {
+            end += i64::from(tab.num_spells);
+            slot <= end
+        })
+        .filter(|_| slot >= 1)
+        .map(|tab| tab + 1)
+}
+
 /// `Spell::Lookup::SpellBankArgToBookType`: the number 1 is the pet's bank.
 fn bank_arg(lua: &Lua, value: &Value) -> mlua::Result<bool> {
     Ok(matches!(value, Value::Integer(_) | Value::Number(_)) && int_arg(lua, value)? == Some(1))
@@ -749,18 +762,10 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
             let Some(slot) = int_arg(lua, &slot)? else {
                 return Ok(None);
             };
-            if bank_arg(lua, &bank)? || slot < 1 {
+            if bank_arg(lua, &bank)? {
                 return Ok(None);
             }
-            let mut offset = 0;
-            for (i, tab) in spell_state::book_tabs(lua).iter().enumerate() {
-                let n = i64::from(tab.num_spells);
-                if slot - 1 < offset + n {
-                    return Ok(Some(i + 1));
-                }
-                offset += n;
-            }
-            Ok(None)
+            Ok(tab_of_slot(lua, slot))
         })?,
     )?;
     set(

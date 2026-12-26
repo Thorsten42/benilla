@@ -398,97 +398,6 @@ function C_Container.IsBagSlotFlagEnabledOnOtherBankBags(bag, flagIndex)
   return false
 end
 
--- `GetAverageItemLevel()` (item/AverageLevel.cpp, 4.3.4's calculation): the best usable item level
--- per inventory type over everything carried (the bank too, a container counting by its contents)
--- and over the worn slots, the second best kept for rings, trinkets and one-hand weapons; the
--- better of 17 slots with a main and an off hand and 16 with a two-hander. While a record is
--- being fetched the last complete answer stands, and PLAYER_AVG_ITEM_LEVEL_READY fires when the
--- last one lands.
-local avgWaiting, avgTotal, avgEquipped = {}, 0, 0
-local avgWatcher = CreateFrame("Frame")
-avgWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-avgWatcher:SetScript("OnEvent", function()
-  local id = tonumber(arg1)
-  if id and avgWaiting[id] then
-    avgWaiting[id] = nil
-    if next(avgWaiting) == nil then bridge.fire("PLAYER_AVG_ITEM_LEVEL_READY") end
-  end
-end)
-local function avgRecord(walk, id)
-  if not id or id <= 0 then return nil end
-  local record = itemSearch.record(id)
-  if record then return record end
-  walk.incomplete = true
-  if not avgWaiting[id] then
-    avgWaiting[id] = true
-    C_Item.GetItemQualityByID(id)
-  end
-  return nil
-end
-local function avgUsable(record, id)
-  return record.invType ~= 0 and C_PlayerInfo.CanUseItem(id)
-end
-local function avgCalculate(items, equippedOnly)
-  if next(avgWaiting) ~= nil then return nil end
-  local walk, lv, second = { incomplete = false }, {}, { [11] = 0, [12] = 0, [13] = 0 }
-  for t = 0, 28 do lv[t] = 0 end
-  local function bucket(record)
-    local t, level = record.invType, record.itemLevel
-    if t > 28 then return end
-    if second[t] then
-      if level > lv[t] then
-        second[t], lv[t] = lv[t], level
-      elseif level > second[t] then
-        second[t] = level
-      end
-    elseif level > lv[t] then
-      lv[t] = level
-    end
-  end
-  local function contents(list)
-    for _, id in ipairs(list) do
-      local record = avgRecord(walk, id)
-      if record and avgUsable(record, id) then bucket(record) end
-    end
-  end
-  for _, item in ipairs(items) do
-    if not equippedOnly or item.slot <= 18 then
-      local record = avgRecord(walk, item.entry)
-      if not record then
-        if item.contents then contents(item.contents) end
-      elseif avgUsable(record, item.entry) then
-        if item.contents then contents(item.contents) else bucket(record) end
-      end
-    end
-  end
-  if walk.incomplete then return nil end
-  local ranged = math.max(lv[26], lv[28], lv[25], lv[15])
-  local twoHand, mainHand, offHand = lv[17]
-  if CanDualWield() then
-    local weapons = { lv[21], math.max(lv[14], lv[22], lv[23]), lv[13], second[13] }
-    table.sort(weapons, function(a, b) return a > b end)
-    mainHand, offHand = weapons[1], weapons[2]
-  else
-    mainHand, offHand = math.max(lv[21], lv[13]), math.max(lv[23], lv[14])
-  end
-  for _, t in ipairs({ 0, 4, 28, 17, 18, 19, 13, 14, 15, 21, 22, 23, 24, 25, 26, 27 }) do
-    lv[t] = 0
-  end
-  lv[5], lv[20] = math.max(lv[5], lv[20]), 0
-  local total = second[11] + second[12] + ranged
-  for t = 1, 28 do total = total + lv[t] end
-  local oneHanded = (total + mainHand + offHand) / 17
-  local twoHanded = (total + twoHand) / 16
-  return oneHanded > twoHanded and oneHanded or twoHanded
-end
-function GetAverageItemLevel()
-  local items = bridge.carried_items()
-  local total = avgCalculate(items, false)
-  local equipped = avgCalculate(items, true)
-  if total and equipped then avgTotal, avgEquipped = total, equipped end
-  return avgTotal, avgEquipped
-end
-
 -- `SetInventoryPortraitTexture(texture, unit, slot)` (item/InventoryPortrait.cpp): the engine's
 -- `SetInventoryPortaitTexture` under the corrected name, its unit read from the second argument
 -- as ClassicAPI patches it, so the slot's icon is painted.
@@ -949,7 +858,7 @@ end
 -- suffix included), any case.
 local function itemRef(item)
   if type(item) ~= "number" and type(item) ~= "string" then return nil end
-  local id = C_Item.GetItemIDForItemInfo(item)
+  local id = bridge.item_id(item)
   if id then return id end
   if type(item) == "string" then return nil, strlower(item) end
 end
@@ -1020,30 +929,7 @@ end
 -- ammo included; a name names a carried or banked item. An uncached item is not, and is not asked
 -- for. The global answers 1/nil, `C_Item.IsEquippableItem` a boolean.
 local function equippable(item)
-  local id, name = itemRef(item)
-  if not id and name then
-    local bag, slot = findInBags(nil, name)
-    if not bag then
-      for _, b in ipairs({ -1, 5, 6, 7, 8, 9, 10 }) do
-        for s = 1, GetContainerNumSlots(b) do
-          if linkMatches(GetContainerItemLink(b, s), nil, name) then bag, slot = b, s break end
-        end
-        if bag then break end
-      end
-    end
-    if not bag then
-      for s = 1, 19 do
-        if linkMatches(GetInventoryItemLink("player", s), nil, name) then
-          local _, _, have = strfind(GetInventoryItemLink("player", s), "item:(%d+)")
-          id = tonumber(have)
-          break
-        end
-      end
-    else
-      local _, _, have = strfind(GetContainerItemLink(bag, slot), "item:(%d+)")
-      id = tonumber(have)
-    end
-  end
+  local id = bridge.item_info_id(item)
   local record = id and itemSearch.record(id)
   return record ~= nil and record ~= false and record.invType ~= 0
 end
@@ -1051,9 +937,8 @@ function C_Item.IsEquippableItem(item) return equippable(item) end
 function IsEquippableItem(item) return equippable(item) and 1 or nil end
 
 -- ClassicAPI's `C_Item.GetItemSpell(item)` (item/Spell.cpp): `(name, spellID)` of the cached
--- item's first on-use spell, by an id, an `item:` string, a link or a carried item's name (a
--- deviation, see `items::use_spell`); nothing for an item without one or an uncached item (which
--- is asked for).
+-- item's first on-use spell; nothing for an item without one or an uncached item (which is asked
+-- for).
 function C_Item.GetItemSpell(item)
   local spellID = bridge.item_use_spell(item)
   local name = spellID and GetSpellInfo(spellID)
@@ -1409,7 +1294,8 @@ for _, row in ipairs({
 takesBuf("C_UnitAuras", "GetUnitAuras", 6, fillList, auraOptional, true)
 takesBuf("C_UnitAuras", "GetUnitAuraInstanceIDs", 6, fillList)
 takesBuf("C_Spell", "GetSpellInfo", 2, fillRecord)
-takesBuf("C_Spell", "GetSpellCooldown", 2, fillRecord)
+takesBuf("C_Spell", "GetSpellCooldown", 2, fillRecord,
+  { "activeCategory", "timeUntilEndOfStartRecovery" })
 takesBuf("C_Container", "GetContainerItemInfo", 3, fillRecord,
   { "iconFileID", "quality", "hyperlink", "itemName" })
 takesBuf("C_NamePlate", "GetNamePlates", 2, fillList)

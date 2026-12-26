@@ -480,26 +480,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 .map_or_else(|| lua.create_table(), Ok)
         })?,
     )?;
-    // `carried_items()`: the player list's items in slots 0-68 as `{slot, entry, contents}`, a
-    // container's held entries in `contents` (`GetAverageItemLevel`'s walk).
-    engine.set(
-        "carried_items",
-        lua.create_function(|lua, ()| {
-            use benilla_ui::script::pfui_host::spell_state::CarriedItemsQuery;
-            let items = benilla_ui::script::live::ask(lua, &CarriedItemsQuery).unwrap_or_default();
-            let out = lua.create_table()?;
-            for (slot, entry, contents) in items {
-                let item = lua.create_table()?;
-                item.set("slot", slot)?;
-                item.set("entry", entry)?;
-                if let Some(contents) = contents {
-                    item.set("contents", lua.create_sequence_from(contents)?)?;
-                }
-                out.raw_push(item)?;
-            }
-            Ok(out)
-        })?,
-    )?;
     // `C_AuctionHouse.PostItem`'s engine half: whether an auctioneer is open, a bag slot's
     // `(id, count, guid)`, the free general bag slot for a split, and one stack posted.
     engine.set(
@@ -780,6 +760,20 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "item_use_spell",
         lua.create_function(|lua, item: mlua::Value| {
             benilla_ui::script::pfui_host::items::use_spell(lua, item)
+        })?,
+    )?;
+    // `item_id(item)`: the ID in a number, an `item:` string or a link (`Item::Arg::ResolveItemID`).
+    engine.set(
+        "item_id",
+        lua.create_function(|lua, item: mlua::Value| {
+            benilla_ui::script::pfui_host::items::item_id(lua, item)
+        })?,
+    )?;
+    // `item_info_id(item)`: the ID any `ItemInfo` names (`Item::Location::IDForArg`).
+    engine.set(
+        "item_info_id",
+        lua.create_function(|lua, item: mlua::Value| {
+            benilla_ui::script::pfui_host::items::id_for_arg(lua, item, true)
         })?,
     )?;
     let ui_colors = crate::chunk(lua, include_str!("ui_colors.lua"))?
@@ -1157,6 +1151,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::units::targetable_frame(lua);
             // The sounds an addon started that ended, `SOUNDKIT_FINISHED`.
             benilla_ui::script::pfui_host::sounds::frame(lua);
+            // A changed average item level, `PLAYER_AVG_ITEM_LEVEL_UPDATE`.
+            benilla_ui::script::pfui_host::average_level::frame(lua);
             // The soft-target icons, last, as the DLL's frame tick runs at the render's tail.
             let icons = icon_pass.call::<()>(());
             let tooltip = tooltip_pass.call::<()>(());
@@ -1629,6 +1625,8 @@ mod map_travel_tests;
 mod records_tests;
 
 #[cfg(test)]
+mod animation_tests;
+#[cfg(test)]
 mod animation_xml_tests;
 #[cfg(test)]
 mod click_script_tests;
@@ -1637,7 +1635,11 @@ mod cooldown_tests;
 #[cfg(test)]
 mod equipment_action_tests;
 #[cfg(test)]
+mod event_dispatch_tests;
+#[cfg(test)]
 mod flag_argument_tests;
+#[cfg(test)]
+mod item_info_tests;
 #[cfg(test)]
 mod line_mask_tests;
 #[cfg(test)]

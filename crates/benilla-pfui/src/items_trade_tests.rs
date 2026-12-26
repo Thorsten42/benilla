@@ -144,6 +144,80 @@ fn merchant_getters_answer_nothing_without_a_vendor() {
         .unwrap();
 }
 
+/// A vendor's row: the icon, the price and the stock come with the list, the name and the quest mark
+/// with the item's record, which the call asks for while the list has no name; the item counts as
+/// usable until its record says otherwise.
+#[test]
+fn a_vendors_row_fills_in_with_its_record() {
+    use benilla_ui::script::{
+        ItemCallback, ItemTemplateView, MerchantItem, MerchantState, RecordAsk,
+    };
+    const LETTER: u32 = 4321;
+    let mut script = fixture();
+    let vendor = |name: Option<&str>| MerchantState {
+        items: vec![MerchantItem {
+            name: name.map(str::to_string),
+            texture: Some("Interface\\Icons\\INV_Letter_01".into()),
+            price: 25,
+            quantity: 1,
+            num_available: 3,
+            item_id: LETTER,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let asked = |script: &mut UiScript| {
+        script
+            .take_script_calls()
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    ScriptCall::RecordAsk(RecordAsk::Item {
+                        entry: LETTER,
+                        callback: ItemCallback::Merchant,
+                        ..
+                    })
+                )
+            })
+            .count()
+    };
+    script.set_merchant(Some(vendor(None)));
+    script
+        .run(
+            r#"
+            local info = C_MerchantFrame.GetItemInfo(1)
+            assert(info.itemID == 4321 and info.price == 25 and info.numAvailable == 3)
+            assert(info.name == nil and info.texture == "Interface\\Icons\\INV_Letter_01")
+            assert(info.isUsable == true and info.isQuestStartItem == false)
+            assert(C_MerchantFrame.GetItemInfo(2) == nil)
+            "#,
+        )
+        .unwrap();
+    assert_eq!(asked(&mut script), 1);
+    // A letter that begins a quest, for someone of a higher level than this player.
+    script.set_item_template(
+        LETTER,
+        ItemTemplateView {
+            name: "Strange Letter".into(),
+            start_quest: 77,
+            required_level: 60,
+            ..Default::default()
+        },
+    );
+    script.set_merchant(Some(vendor(Some("Strange Letter"))));
+    script
+        .run(
+            r#"
+            local info = C_MerchantFrame.GetItemInfo(1)
+            assert(info.name == "Strange Letter" and info.isQuestStartItem == true)
+            assert(info.isUsable == false)
+            "#,
+        )
+        .unwrap();
+    assert_eq!(asked(&mut script), 0);
+}
+
 #[test]
 fn auction_house_additions_refuse_with_no_auctioneer() {
     let script = fixture();

@@ -9,7 +9,7 @@ use super::Spell;
 use benilla_ui::script::live::ask;
 use benilla_ui::script::pfui_host::spell_effective::{spell_effective, SpellInRangeQuery};
 use benilla_ui::script::pfui_host::{self, units};
-use benilla_ui::script::{CooldownQuery, GlobalCooldownQuery};
+use benilla_ui::script::{CooldownQuery, CooldownSourceQuery};
 use mlua::{Lua, Table, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -94,19 +94,33 @@ pub(super) fn install(lua: &Lua, records: Rc<BTreeMap<u32, Spell>>) -> mlua::Res
             };
             let (start, duration, enabled) = live.unwrap_or((0, 0, true));
             let now = pfui_host::now(lua);
-            let (start, duration) =
-                if enabled && now >= (start as f64 + f64::from(duration)) / 1000.0 {
-                    (0.0, 0.0)
-                } else {
-                    (start as f64 / 1000.0, f64::from(duration) / 1000.0)
-                };
+            let duration = f64::from(duration) / 1000.0;
+            let start = start as f64 / 1000.0;
+            let (start, duration) = match enabled {
+                // A cooldown on hold runs from now until an event starts it.
+                false => (now, duration),
+                true if now >= start + duration => (0.0, 0.0),
+                true => (start, duration),
+            };
+            let source = (duration > 0.0)
+                .then(|| ask(lua, &CooldownSourceQuery(id, pet)))
+                .flatten()
+                .unwrap_or_default();
             let result = lua.create_table()?;
             result.set("startTime", start)?;
             result.set("duration", duration)?;
             result.set("isEnabled", enabled)?;
+            result.set("isActive", enabled && start != 0.0 && duration != 0.0)?;
             result.set("modRate", 1.0)?;
-            let global = duration > 0.0 && ask(lua, &GlobalCooldownQuery(id, pet)).unwrap_or(false);
-            result.set("isOnGCD", global)?;
+            result.set("isOnGCD", source.global)?;
+            if source.category != 0 {
+                result.set("activeCategory", source.category)?;
+            }
+            // The time left on the cooldown reported, whatever it comes from.
+            if source.remaining_ms != 0 {
+                let left = f64::from(source.remaining_ms) / 1000.0;
+                result.set("timeUntilEndOfStartRecovery", left)?;
+            }
             Ok(Some(result))
         })?,
     )?;

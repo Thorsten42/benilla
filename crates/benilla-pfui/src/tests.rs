@@ -775,7 +775,9 @@ impl benilla_ui::script::CallHost for SpellHost {
         use benilla_ui::script::pfui_host::spell_effective::{
             SpellEffective, SpellEffectiveQuery, SpellInRangeQuery,
         };
-        use benilla_ui::script::{pfui_host::SpellUsableQuery, CooldownQuery};
+        use benilla_ui::script::{
+            pfui_host::SpellUsableQuery, CooldownQuery, CooldownSource, CooldownSourceQuery,
+        };
         ask.answer(|q: &SpellEffectiveQuery| {
             let costs = [
                 (133, 20),
@@ -799,7 +801,21 @@ impl benilla_ui::script::CallHost for SpellHost {
             Some(match q {
                 CooldownQuery::Spell(143) => Some((0, 5000, true)),
                 CooldownQuery::Spell(144) => Some((0, 1000, false)),
+                CooldownQuery::Spell(145) => Some((2000, 1500, true)),
                 _ => None,
+            })
+        }) || ask.answer(|q: &CooldownSourceQuery| {
+            Some(match q {
+                CooldownSourceQuery(145, false) => CooldownSource {
+                    category: 133,
+                    global: true,
+                    remaining_ms: 1250,
+                },
+                CooldownSourceQuery(143, false) => CooldownSource {
+                    remaining_ms: 5000,
+                    ..Default::default()
+                },
+                _ => CooldownSource::default(),
             })
         }) || ask.answer(|q: &SpellUsableQuery| Some((q.0 == 133, q.0 == 143)))
             || ask.answer(|q: &SpellInRangeQuery| Some((q.guid == 5).then_some(q.spell == 133)))
@@ -884,7 +900,14 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
       assert(happiness.cost==5 and happiness.name=='HAPPINESS' and happiness.type==27)
       local cd=C_Spell.GetSpellCooldown('spell:133')
       assert(cd.startTime==0 and cd.duration==0 and cd.isEnabled and cd.modRate==1 and cd.isOnGCD==false)
+      assert(cd.isActive==false and cd.activeCategory==nil and cd.timeUntilEndOfStartRecovery==nil)
       assert(C_Spell.GetSpellCooldown(143).duration==5 and not C_Spell.GetSpellCooldown(144).isEnabled)
+      -- The global cooldown decides, then into the same table a spell's own, which has no category.
+      local gcd=C_Spell.GetSpellCooldown(145)
+      assert(gcd.startTime==2 and gcd.duration==1.5 and gcd.isActive and gcd.isOnGCD)
+      assert(gcd.activeCategory==133 and gcd.timeUntilEndOfStartRecovery==1.25)
+      assert(C_Spell.GetSpellCooldown(143,gcd)==gcd and gcd.isOnGCD==false)
+      assert(gcd.activeCategory==nil and gcd.timeUntilEndOfStartRecovery==5)
       assert(C_Spell.GetSpellCooldown(999)==nil)
       local usable,oom=C_Spell.IsSpellUsable(133); assert(usable and not oom)
       local usable,oom=C_Spell.IsSpellUsable('Fireball'); assert(not usable and oom)
@@ -897,7 +920,10 @@ fn runtime_spell_queries_resolve_ids_links_names_and_preserve_cold_held_and_expi
     });
     script.tick(6.0);
     script.hosted(&mut SpellHost, |script| {
-        script.run("assert(C_Spell.GetSpellCooldown(143).duration==0 and C_Spell.GetSpellCooldown(144).duration==1)").unwrap();
+        script.run(r#"assert(C_Spell.GetSpellCooldown(143).duration==0 and C_Spell.GetSpellCooldown(144).duration==1)
+          -- On hold: it runs from now, and is not active.
+          local held=C_Spell.GetSpellCooldown(144)
+          assert(held.startTime==GetTime() and held.isActive==false and held.isEnabled==false)"#).unwrap();
     });
     // With no host lent a getter has the record alone.
     script
@@ -1807,7 +1833,7 @@ fn item_getters_take_classicapis_arguments() {
         assert(C_Item.IsEquippedItem(nil) == false and C_Item.IsEquippedItem(11) == false)
         local unique, name, count, id = C_Item.GetItemUniquenessByID(5000)
         assert(unique == true and name == nil and count == 1 and id == nil)
-        assert(select('#', C_Item.GetItemUniquenessByID("item:5000")) == 0)
+        assert(C_Item.GetItemUniquenessByID("item:5000") == true)
         assert(not pcall(C_Item.IsItemDataCachedByID, nil))
         assert(C_Item.IsItemDataCachedByID("item:5000") == true)
         local ok, err = pcall(C_PlayerInfo.CanUseItem, {})
@@ -1938,7 +1964,7 @@ fn item_locations_name_a_bag_slot_an_equipment_slot_and_a_guid() {
             assert(not ok and string.find(err, "Usage: C_Item." .. call .. "(itemLocation)", 1, true), call)
         end
         assert(not pcall(C_Item.IsItemDataCached, {bagID = 0, slotIndex = 2}))
-        assert(not pcall(GetItemIcon, "item:6948"))
+        assert(GetItemIcon("item:6948") == GetItemIcon(6948) and GetItemIcon({}) == nil)
         local changes = 0
         local f = CreateFrame("Frame")
         f:RegisterEvent("ITEM_LOCK_CHANGED")
@@ -4160,6 +4186,11 @@ fn equipment_buttons_drag_swap_and_follow_set_edits_without_virtual_wire_actions
       C_EquipmentSet.ModifyEquipmentSet(one,'Renamed')
       C_EquipmentSet.SaveEquipmentSet(one,'Interface\\Icons\\INV_Shirt_02')
       assert(GetActionText(2)=='Renamed' and GetActionTexture(2)=='Interface\\Icons\\INV_Shirt_02')
+      C_EquipmentSet.ModifyEquipmentSet(one,'Again','Interface\\Icons\\INV_Shirt_03')
+      assert(GetActionText(2)=='Again' and GetActionTexture(2)=='Interface\\Icons\\INV_Shirt_03')
+      C_EquipmentSet.ModifyEquipmentSet(one,'Renamed','')
+      assert(GetActionText(2)=='Renamed' and GetActionTexture(2)=='Interface\\Icons\\INV_Shirt_03')
+      C_EquipmentSet.ModifyEquipmentSet(one,'Renamed','Interface\\Icons\\INV_Shirt_02')
       local usable,oom=IsUsableAction(2); assert(usable==1 and oom==nil)
       assert(GetActionCount(2)==0 and ActionHasRange(2)==nil and IsCurrentAction(2)==nil)
       local start,duration,enable=GetActionCooldown(2); assert(start==0 and duration==0 and enable==1)
@@ -4717,6 +4748,37 @@ fn reputation_structs_follow_visible_indices_folds_and_watched_slot_zero() {
             }
         )]
     );
+    // `C_Reputation.SetFactionActive(factionSortIndex, setActive)` goes both ways; 0 is true, and
+    // an index past the list names nothing.
+    script
+        .run(
+            r#"
+        C_Reputation.SetFactionActive(2, false)
+        C_Reputation.SetFactionActive("2.9", 0)
+        C_Reputation.SetFactionActive(9, true)
+        local usage = "Usage: C_Reputation.SetFactionActive(factionSortIndex, setActive))"
+        local ok, err = pcall(C_Reputation.SetFactionActive, 2)
+        assert(not ok and string.find(err, "bad argument #2 to '?' (" .. usage, 1, true), err)
+        ok, err = pcall(C_Reputation.SetFactionActive, -1, true)
+        assert(not ok and string.find(err,
+          "bad argument #1 to '?' (outside of expected range 0 to 4294967295 - " .. usage, 1, true), err)
+    "#,
+        )
+        .unwrap();
+    let set: Vec<_> = script
+        .take_script_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            benilla_ui::script::ScriptCall::Reputation(
+                benilla_ui::script::ReputationCall::Inactive {
+                    rep_list_id,
+                    inactive,
+                },
+            ) => Some((rep_list_id, inactive)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(set, [(0, true), (0, false)]);
 }
 
 #[test]

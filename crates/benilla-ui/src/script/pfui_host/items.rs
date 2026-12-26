@@ -5,6 +5,7 @@
 
 use crate::script::binding_abi::bool_or_default;
 use crate::script::live::{ask, LiveQuery};
+use crate::script::pfui_host::guid_events::parse_guid;
 use crate::script::{ContainerMove, ItemTemplateView, Model};
 use mlua::{Lua, MultiValue, Value};
 use std::collections::HashMap;
@@ -339,19 +340,10 @@ pub fn spell_ids(lua: &Lua, item_id: u32) -> Vec<u32> {
 }
 
 /// ClassicAPI's `GetItemSpell` lookup (`item/Spell.cpp`): the on-use (trigger 0) spell of the
-/// item an id, an `item:` string or a link names; nothing for an item without one. An uncached
-/// item answers nothing and is asked for.
-/// Deviation: a name finds the carried item, in any case, because the function's documentation
-/// says so and ClassicAPI's castsequence relies on it; the DLL's `ResolveItemID` drops a name
-/// (`CLASSICAPI-FINDINGS.md` 5).
+/// item an argument names ([`id_for_arg`]); nothing for an item without one. An uncached item
+/// answers nothing and is asked for.
 pub fn use_spell(lua: &Lua, item: Value) -> mlua::Result<Option<u32>> {
-    let name = match &item {
-        Value::String(text) => Some(text.to_string_lossy()),
-        _ => None,
-    };
-    let Some(id) =
-        id(lua, item)?.or_else(|| name.and_then(|name| carried_named(lua, &name, false)))
-    else {
+    let Some(id) = id_for_arg(lua, item, true)? else {
         return Ok(None);
     };
     let Some(record) = cached(lua, Some(id), true) else {
@@ -418,8 +410,28 @@ fn id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
 }
 
 /// An item id from a number, an `item:` string or a link.
-pub(crate) fn item_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
+pub fn item_id(lua: &Lua, value: Value) -> mlua::Result<Option<u32>> {
     id(lua, value)
+}
+
+/// `Item::Location::IDForArg` (`item/Location.cpp`), the reader of an `ItemInfo` argument: a string
+/// is first tried as an item GUID, the held object's ID (none for an object not held); then an ID
+/// ([`id`]); then the name of the first carried item that has it, in any case, the bank's too with
+/// `bank`.
+pub fn id_for_arg(lua: &Lua, value: Value, bank: bool) -> mlua::Result<Option<u32>> {
+    let text = match &value {
+        Value::String(text) => Some(text.to_string_lossy()),
+        _ => None,
+    };
+    if let Some(guid) = text.as_deref().and_then(parse_guid) {
+        return Ok(carried_objects(lua)
+            .into_iter()
+            .find(|(_, item)| item.guid == guid)
+            .map(|(_, item)| item.item_id));
+    }
+    // `item:` with no number after it names nothing, not an item of that name.
+    let name = text.filter(|text| !text.contains("item:"));
+    Ok(id(lua, value)?.or_else(|| name.and_then(|name| carried_named(lua, &name, bank))))
 }
 
 /// The item id at an item location, else `usage` raised (`item/Data.cpp`'s
@@ -639,8 +651,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // One record field per getter (`Quality.cpp`, `InventoryType.cpp`, `MaxStackSize.cpp`,
     // `SellPrice.cpp`, `Level.cpp`, `Info.cpp`): the location forms raise their usage error for
-    // no location; the ByID forms take an id, an `item:` string or a link. Nothing for no item or
-    // an uncached record, which is asked for.
+    // no location; the ByID forms take an id, an `item:` string or a link, and `GetItemFamily` any
+    // `ItemInfo` ([`id_for_arg`]). Nothing for no item or an uncached record, which is asked for.
     for (name, location) in [
         ("GetItemQuality", true),
         ("GetItemQualityByID", false),
@@ -661,6 +673,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(move |lua, input: Value| {
                 let id = if location {
                     locations::located_item(lua, name, &input)?
+                } else if name == "GetItemFamily" {
+                    id_for_arg(lua, input, true)?
                 } else {
                     id(lua, input)?
                 };
@@ -685,24 +699,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
-    // `item/Count.cpp`: the stacks of the item an id, an `item:` string or a link names, else of
-    // the first carried item with that name; the bank with the second flag, the uses left with the
-    // third ([`uses_left`]). Both are the engine's loose flags.
+    // `item/Count.cpp`: the stacks of the item an argument names ([`id_for_arg`]); the bank with
+    // the second flag, in the search for a name as well, the uses left with the third
+    // ([`uses_left`]). Both are the engine's loose flags.
     api.set(
         "GetItemCount",
         lua.create_function(|lua, args: MultiValue| {
             let bank = bool_or_default(args.get(1), false);
             let uses = bool_or_default(args.get(2), false);
             let input = args.front().cloned().unwrap_or(Value::Nil);
-            let name = match &input {
-                Value::String(text) => Some(text.to_string_lossy()),
-                _ => None,
-            };
-            let item_id = id(lua, input)?.or_else(|| {
-                let name = name.filter(|name| !name.contains("item:"))?;
-                carried_named(lua, &name, bank)
-            });
-            let Some(item_id) = item_id else {
+            let Some(item_id) = id_for_arg(lua, input, bank)? else {
                 return Ok(0);
             };
             let total = carried(lua, item_id, bank, false);
@@ -757,17 +763,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }))
         })?,
     )?;
-    // `item/Uniqueness.cpp`, by location: limit category 0 (1.12 has none) and the record's
-    // MaxCount; nothing for no location, an empty place or an uncached record (asked for). By ID a
-    // number only, truncated.
+    // `item/Uniqueness.cpp`, both by an `ItemInfo` ([`id_for_arg`]), never a location: limit
+    // category 0 (1.12 has none) and the record's MaxCount; nothing for no item or an uncached
+    // record (asked for).
     api.set(
         "GetItemUniqueness",
         lua.create_function(|lua, input: Value| {
-            if !matches!(input, Value::Table(_) | Value::String(_)) {
-                return Ok(MultiValue::new());
-            }
-            let id = locations::located_item(lua, "GetItemUniqueness", &input)?;
-            let Some(item) = cached(lua, id, true) else {
+            let Some(item) = cached(lua, id_for_arg(lua, input, true)?, true) else {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_vec(vec![
@@ -779,17 +781,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "GetItemUniquenessByID",
         lua.create_function(|lua, input: Value| {
-            let number = match input {
-                Value::Integer(_) | Value::Number(_) | Value::String(_) => {
-                    lua.coerce_number(input)?
-                }
-                _ => None,
-            };
-            let item = number
-                .filter(|n| n.is_finite())
-                .and_then(|n| u32::try_from(n.trunc() as i64).ok())
-                .filter(|id| *id > 0);
-            let Some(item) = cached(lua, item, true) else {
+            let Some(item) = cached(lua, id_for_arg(lua, input, true)?, true) else {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_vec(vec![
@@ -807,7 +799,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     api.set(
         "GetItemInfoInstant",
         lua.create_function(|lua, input: Value| {
-            let Some(id) = id(lua, input)? else {
+            let Some(id) = id_for_arg(lua, input, true)? else {
                 return Ok(MultiValue::new());
             };
             let item = cached(lua, Some(id), false);
@@ -833,19 +825,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // an uncached one answers nil and is asked for.
     api.set(
         "GetItemIconByID",
-        lua.create_function(|lua, input: Value| match id(lua, input)? {
+        lua.create_function(|lua, input: Value| match id_for_arg(lua, input, true)? {
             Some(id) => locations::icon(lua, id),
             None => Ok(Value::Nil),
         })?,
     )?;
     // `item/Info.cpp`: the record's 18 fields, the name and the link carrying the argument's
-    // random suffix (`NameFromIDSuffix`, `BasicFromIDSuffix`); nothing for no item or an uncached
-    // record, which is asked for.
+    // random suffix (`NameFromIDSuffix`, `BasicFromIDSuffix`); a carried item's name gives the base
+    // item, and a GUID string names none here (`Arg::Resolve`, then `IDForName`). Nothing for no
+    // item or an uncached record, which is asked for.
     api.set(
         "GetItemInfo",
         lua.create_function(|lua, input: Value| {
             let suffix = arg_suffix(&input);
-            let Some(id) = id(lua, input)? else {
+            let item = match &input {
+                Value::String(text) if parse_guid(&text.to_string_lossy()).is_some() => None,
+                _ => id_for_arg(lua, input, true)?,
+            };
+            let Some(id) = item else {
                 return Ok(MultiValue::new());
             };
             let Some(v) = cached(lua, Some(id), true) else {

@@ -97,6 +97,12 @@ impl UiScript {
                     self.push_error(e);
                 }
             }
+            let animated = !self.model_mut().anim_frames.is_empty();
+            if animated {
+                if let Err(e) = super::pfui_host::anim_steps::begin_pass(&self.lua) {
+                    self.push_error(e);
+                }
+            }
         }
         UPDATE_WALK_SCRATCH.with(|cell| {
             let mut fallback = None;

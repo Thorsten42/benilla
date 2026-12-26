@@ -301,7 +301,7 @@ pub use container::{
     BagAutoStore, ContainerMove, ContainerSlot, ContainerState, ContainerUse, EnchantView,
     PendingWrap, PetitionSlotView, RandomPropertyView, UiCursorMode, UseArm, UseFork,
 };
-pub use cooldown_read::{CooldownQuery, CooldownTriple, GlobalCooldownQuery};
+pub use cooldown_read::{CooldownQuery, CooldownSource, CooldownSourceQuery, CooldownTriple};
 pub use craft::{
     CraftBookQuery, CraftCall, CraftDifficulty, CraftDisplayLineQuery, CraftNameQuery,
     CraftReagent, CraftRecipe, CraftRecipeQuery, CraftState, CraftTooltip,
