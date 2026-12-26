@@ -9,7 +9,7 @@ use super::Spell;
 use benilla_ui::script::live::ask;
 use benilla_ui::script::pfui_host::spell_effective::{spell_effective, SpellInRangeQuery};
 use benilla_ui::script::pfui_host::{self, units};
-use benilla_ui::script::{CooldownQuery, CooldownSourceQuery};
+use benilla_ui::script::{CooldownQuery, CooldownSource, CooldownSourceQuery};
 use mlua::{Lua, Table, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -23,6 +23,45 @@ pub(crate) fn usable(lua: &Lua, id: u32, pet: bool) -> (bool, bool) {
         ask(lua, &pfui_host::SpellUsableQuery(id))
     };
     answer.unwrap_or((false, false))
+}
+
+/// `SourceOf`: where the cooldown of `duration` seconds that spell `id` reports comes from, on the
+/// pet's list for `pet`; the empty source without one.
+pub(crate) fn cooldown_source(lua: &Lua, id: u32, pet: bool, duration: f64) -> CooldownSource {
+    (duration > 0.0)
+        .then(|| ask(lua, &CooldownSourceQuery(id, pet)))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// `PushInfo`: a `SpellCooldownInfo` of a cooldown in seconds; `source` for a spell's, `None` for an
+/// item's.
+pub(crate) fn cooldown_info(
+    lua: &Lua,
+    start: f64,
+    duration: f64,
+    enabled: bool,
+    source: Option<CooldownSource>,
+) -> mlua::Result<Table> {
+    let info = lua.create_table()?;
+    info.set("startTime", start)?;
+    info.set("duration", duration)?;
+    info.set("isEnabled", enabled)?;
+    info.set("isActive", enabled && start != 0.0 && duration != 0.0)?;
+    info.set("modRate", 1.0)?;
+    let Some(source) = source else {
+        return Ok(info);
+    };
+    info.set("isOnGCD", source.global)?;
+    if source.category != 0 {
+        info.set("activeCategory", source.category)?;
+    }
+    // The time left on the cooldown reported, whatever it comes from.
+    if source.remaining_ms != 0 {
+        let left = f64::from(source.remaining_ms) / 1000.0;
+        info.set("timeUntilEndOfStartRecovery", left)?;
+    }
+    Ok(info)
 }
 
 pub(super) fn install(lua: &Lua, records: Rc<BTreeMap<u32, Spell>>) -> mlua::Result<()> {
@@ -102,26 +141,8 @@ pub(super) fn install(lua: &Lua, records: Rc<BTreeMap<u32, Spell>>) -> mlua::Res
                 true if now >= start + duration => (0.0, 0.0),
                 true => (start, duration),
             };
-            let source = (duration > 0.0)
-                .then(|| ask(lua, &CooldownSourceQuery(id, pet)))
-                .flatten()
-                .unwrap_or_default();
-            let result = lua.create_table()?;
-            result.set("startTime", start)?;
-            result.set("duration", duration)?;
-            result.set("isEnabled", enabled)?;
-            result.set("isActive", enabled && start != 0.0 && duration != 0.0)?;
-            result.set("modRate", 1.0)?;
-            result.set("isOnGCD", source.global)?;
-            if source.category != 0 {
-                result.set("activeCategory", source.category)?;
-            }
-            // The time left on the cooldown reported, whatever it comes from.
-            if source.remaining_ms != 0 {
-                let left = f64::from(source.remaining_ms) / 1000.0;
-                result.set("timeUntilEndOfStartRecovery", left)?;
-            }
-            Ok(Some(result))
+            let source = cooldown_source(lua, id, pet, duration);
+            cooldown_info(lua, start, duration, enabled, Some(source)).map(Some)
         })?,
     )?;
     api.set(

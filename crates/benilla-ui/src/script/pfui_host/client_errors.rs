@@ -124,6 +124,44 @@ pub fn enum_arg(
         .ok_or_else(|| bad_argument(slot, None, None, usage))
 }
 
+/// `Arg::Int32`, optional: a number, or a string that reads as one, cut toward zero; `None` for a
+/// missing one, out of range for anything else.
+pub fn int32_arg(lua: &Lua, value: Value, slot: usize, usage: &str) -> mlua::Result<Option<i32>> {
+    if value.is_nil() {
+        return Ok(None);
+    }
+    crate::script::binding_abi::is_number(lua, value)
+        .filter(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n))
+        .map(|n| Some(n as i32))
+        .ok_or_else(|| {
+            let what = "outside of expected range -2147483648 to 2147483647";
+            bad_argument(slot, None, Some(what), usage)
+        })
+}
+
+/// `Arg::String`, optional: a string or a number's text, up to its first NUL; `None` for a missing
+/// one, the usage for a value of any other type.
+pub fn string_arg(
+    lua: &Lua,
+    value: Value,
+    slot: usize,
+    usage: &str,
+) -> mlua::Result<Option<mlua::String>> {
+    let text = match value {
+        Value::Nil => return Ok(None),
+        Value::String(_) | Value::Integer(_) | Value::Number(_) => lua.coerce_string(value)?,
+        _ => None,
+    };
+    let Some(text) = text else {
+        return Err(bad_argument(slot, None, None, usage));
+    };
+    let end = text.as_bytes().iter().position(|&b| b == 0);
+    Ok(Some(match end {
+        Some(end) => lua.create_string(&text.as_bytes()[..end])?,
+        None => text,
+    }))
+}
+
 /// `Arg::Bool`, required: the truth of any value but nil.
 pub fn bool_arg(value: &Value, slot: usize, usage: &str) -> mlua::Result<bool> {
     match value {

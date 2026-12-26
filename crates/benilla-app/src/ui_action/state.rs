@@ -405,16 +405,12 @@ impl ActionStates<'_, '_> {
     /// writes inside their calls, `EditMacro`'s notifies (`0x4f1329` → `0x4e5cc0`), the spell
     /// packets' clears and replaces, and the recounts (`0x4e5cb1`).
     pub(crate) fn slot_written(&mut self, script: &mut benilla_ui::script::UiScript, action: u32) {
-        let Some(slot) = action
-            .checked_sub(1)
-            .and_then(|s| u8::try_from(s).ok())
-            .filter(|&s| s < 120)
-        else {
+        if !(1..=super::LAST_ACTION).contains(&action) {
             return;
-        };
+        }
         let fresh = self
             .walk
-            .slots_states(script, &self.memory, Some(slot), Instant::now(), None)
+            .slots_states(script, &self.memory, Some(action), Instant::now(), None)
             .0;
         let pair = fresh
             .get(&action)
@@ -464,7 +460,7 @@ impl ActionStates<'_, '_> {
     /// nothing signalled: the bar and its tables outlive a VM (`0x4e4f50` runs only at the game
     /// entry, `0x48f5a4`).
     pub(crate) fn seed(&mut self, script: &mut benilla_ui::script::UiScript) {
-        for action in 1..=120u32 {
+        for action in 1..=super::LAST_ACTION {
             self.mirror(script, action);
         }
         let fresh = self.walk.all(script, &self.memory, Instant::now(), None).0;
@@ -614,11 +610,7 @@ impl ActionStates<'_, '_> {
     /// `IsUsableAction`'s pair for `action` as the bar's cache holds it (`0x4e5230`), an empty
     /// slot's `(false, false)`.
     fn usable_now(&self, action: u32) -> (bool, bool) {
-        let occupied = action
-            .checked_sub(1)
-            .and_then(|s| u8::try_from(s).ok())
-            .is_some_and(|slot| self.walk.slots.buttons.contains_key(&slot));
-        if occupied {
+        if self.walk.button(action).is_some() {
             self.memory.cache.pair(action)
         } else {
             (false, false)
@@ -646,7 +638,7 @@ fn push(
 ) {
     let actions = match only {
         Some(action) => action..=action,
-        None => 1..=120,
+        None => 1..=super::LAST_ACTION,
     };
     for action in actions {
         let new = fresh.get(&action).map(|st| {
@@ -689,8 +681,7 @@ impl ActionWalk<'_, '_> {
 
     /// The word the bar holds at the 1-based `action`.
     fn button(&self, action: u32) -> Option<&benilla_protocol::messages::ActionButton> {
-        let slot = u8::try_from(action.checked_sub(1)?).ok()?;
-        self.slots.buttons.get(&slot)
+        self.slots.at(action)
     }
 
     /// The active player's object, `None` while none is held.
@@ -834,16 +825,15 @@ impl ActionWalk<'_, '_> {
         &self,
         script: &benilla_ui::script::UiScript,
         memory: &ActionStateMemory,
-        only: Option<u8>,
+        only: Option<u32>,
         now: Instant,
         reactive: Option<&mut super::reactive::ReactiveList>,
     ) -> (HashMap<u32, ActionState>, Vec<String>) {
         let bound = &crate::ui_macro::MacroBoundSpells::of(
             script,
             self.slots
-                .buttons
-                .values()
-                .filter_map(|b| macro_slot_id(b.kind, b.action)),
+                .words()
+                .filter_map(|(_, b)| macro_slot_id(b.kind, b.action)),
         );
         let count = |action| memory.count(action);
         let walk = Walk {
@@ -859,8 +849,7 @@ impl ActionWalk<'_, '_> {
 
     /// One slot's state as of here ([`ActionStates::state_now`]).
     fn state_now(&self, q: &ActionStateNow) -> Option<ActionState> {
-        let slot = u8::try_from(q.action.checked_sub(1)?).ok()?;
-        let button = self.slots.buttons.get(&slot)?;
+        let button = self.slots.at(q.action)?;
         let mut bound = crate::ui_macro::MacroBoundSpells::default();
         if let (Some(id), Some((asked, Some(record)))) =
             (macro_slot_id(button.kind, button.action), q.bound)
@@ -873,7 +862,7 @@ impl ActionWalk<'_, '_> {
         let walk = Walk {
             bound: &bound,
             counts: &|_| 0,
-            only: Some(slot),
+            only: Some(q.action),
             now,
             clock: self.clock_pair_at(now, q.ui_now),
             getter: true,
@@ -950,12 +939,10 @@ impl ActionWalk<'_, '_> {
         });
 
         let mut fresh: HashMap<u32, ActionState> = HashMap::new();
-        for (&slot, button) in slots
-            .buttons
-            .iter()
-            .filter(|(&slot, _)| only.is_none_or(|o| o == slot))
+        for (action, button) in slots
+            .words()
+            .filter(|&(action, _)| only.is_none_or(|o| o == action))
         {
-            let action = u32::from(slot) + 1;
             let mut st = ActionState::default();
             let (kind, id) = match resolve_through_macro(button.kind, button.action, bound) {
                 SlotResolve::Action(kind, id) => (kind, id),
@@ -1003,7 +990,7 @@ impl ActionWalk<'_, '_> {
                 }
             };
             let button = &benilla_protocol::messages::ActionButton {
-                slot,
+                slot: button.slot,
                 action: id,
                 kind,
             };
@@ -1160,7 +1147,7 @@ impl ActionWalk<'_, '_> {
 struct Walk<'a> {
     bound: &'a crate::ui_macro::MacroBoundSpells,
     counts: &'a dyn Fn(u32) -> u32,
-    only: Option<u8>,
+    only: Option<u32>,
     now: Instant,
     clock: (Instant, f64),
     /// A getter's read at its call ([`ActionStates::state_now`]), whose lookups are its own legs'.

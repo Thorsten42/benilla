@@ -345,7 +345,8 @@ fn player_arg(value: &Value) -> Option<u64> {
     super::guid_events::parse_guid(&text.to_string_lossy()).filter(|guid| guid >> 32 == 0)
 }
 
-fn namespace(lua: &Lua, name: &str) -> mlua::Result<Table> {
+/// The global table `name`, made when the interface has none.
+pub(super) fn namespace(lua: &Lua, name: &str) -> mlua::Result<Table> {
     let g = lua.globals();
     match g.get::<Value>(name)? {
         Value::Table(t) => Ok(t),

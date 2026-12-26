@@ -745,11 +745,13 @@ local function slotSpell(slot)
   end
   return spell or 0
 end
--- The lockout getters' slot: its spell, nothing outside 1..120.
+-- The last action slot: the bar's 120 and the layer's own past them.
+local LAST_SLOT = 360
+-- The lockout getters' slot: its spell, nothing outside the slots.
 local function actionSpell(slot, fn, usage)
   if tonumber(slot) == nil then argError(1, fn, usage) end
   slot = trunc(tonumber(slot))
-  if slot < 1 or slot > 120 then return end
+  if slot < 1 or slot > LAST_SLOT then return end
   return slotSpell(slot)
 end
 function C_ActionBar.GetActionLossOfControlCooldownInfo(slot, buf)
@@ -948,12 +950,12 @@ end
 if not GetItemSpell then GetItemSpell = C_Item.GetItemSpell end
 
 -- ClassicAPI's `C_ActionBar.GetSpell(actionID)` (action/Info.cpp): the slot's spell (`slotSpell`), 0
--- outside 1-120. A number, truncated.
+-- outside the slots. A number, truncated.
 C_ActionBar = C_ActionBar or {}
 function C_ActionBar.GetSpell(slot)
   if tonumber(slot) == nil then error("Usage: C_ActionBar.GetSpell(actionID)", 0) end
   slot = trunc(tonumber(slot))
-  if slot < 1 or slot > 120 then return 0 end
+  if slot < 1 or slot > LAST_SLOT then return 0 end
   return slotSpell(slot)
 end
 

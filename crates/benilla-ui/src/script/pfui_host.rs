@@ -106,6 +106,7 @@ mod nearest;
 pub(crate) mod override_bindings;
 pub mod own_globals;
 pub(crate) mod own_methods;
+mod pet_bar;
 pub mod placement;
 pub mod player_info;
 pub mod player_stats;
@@ -642,8 +643,12 @@ pub fn book_slot(lua: &Lua, pet: bool, index: usize) -> Option<super::SpellSlotV
 /// ClassicAPI's `FindSpellbookSlot` book for a spell ID: true when the player's book lacks it and
 /// the pet's holds it, the books as they stand at the call.
 pub fn pet_book_spell(lua: &Lua, spell: u32) -> bool {
+    pet_book_holds(lua, spell) && !player_book(lua).slots.iter().any(|s| s.spell_id == spell)
+}
+
+/// Whether the pet's book holds `spell`.
+pub fn pet_book_holds(lua: &Lua, spell: u32) -> bool {
     pet_book(lua).slots.iter().any(|s| s.spell_id == spell)
-        && !player_book(lua).slots.iter().any(|s| s.spell_id == spell)
 }
 
 /// `Spell::Usable::ComputePet` (`spell/Usable.cpp`), the pet branch of the bar's usable compute
@@ -1013,6 +1018,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     recipes::install(lua)?;
     macro_run::install(lua)?;
     action_find::install(lua)?;
+    pet_bar::install(lua)?;
     addons::install(lua)?;
     bubbles::install(lua)?;
     descriptors::install(lua)?;

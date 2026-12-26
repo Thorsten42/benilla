@@ -5,6 +5,7 @@
 //! pfUI's load gate requires, beside a table that marks the surface as emulated and partial.
 //! The headless audit is separate from the client and does not install or modify addons.
 
+mod action_reads;
 mod attributes;
 pub mod bags;
 mod baselib;
@@ -1339,15 +1340,21 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .set_name("@benilla-pfui/engine_tail.lua")
         .call::<()>(engine.clone())?;
     lua.set_named_registry_value(spell::LOCKOUTS, engine.get::<Value>("lockouts")?)?;
+    let slots = benilla_ui::script::pfui_host::macro_display::bridge(lua)?;
     crate::chunk(lua, include_str!("macro_display.lua"))?
         .set_name("@benilla-pfui/macro_display.lua")
         .call::<()>((
-            benilla_ui::script::pfui_host::macro_display::bridge(lua)?,
+            slots.clone(),
             lua.named_registry_value::<mlua::Table>("__benilla_tooltip_methods")?,
         ))?;
+    lua.set_named_registry_value(action_reads::SLOTS, &slots)?;
     crate::chunk(lua, include_str!("events.lua"))?
         .set_name("@benilla-pfui/events.lua")
-        .call::<()>(engine)?;
+        .call::<()>((
+            engine,
+            slots,
+            lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?,
+        ))?;
     // `C_APIDocumentation` over the names this layer answers: the state table's built rows.
     let documented = lua.create_table()?;
     for row in include_str!("../SURFACE.tsv").lines() {
@@ -1604,6 +1611,8 @@ mod group_input_tests;
 #[cfg(test)]
 mod focus_retention_tests;
 
+#[cfg(test)]
+mod action_reads_tests;
 #[cfg(test)]
 mod actions_bindings_tests;
 #[cfg(test)]

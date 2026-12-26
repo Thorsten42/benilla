@@ -218,6 +218,19 @@ fn location_table(lua: &Lua, place: Place) -> mlua::Result<Table> {
     Ok(table)
 }
 
+/// `FindLocationByGUID` and `PushLocation`: the location table of the item `guid`; `None` for one the
+/// player does not hold.
+pub(in crate::script::pfui_host) fn location_of(
+    lua: &Lua,
+    guid: u64,
+) -> mlua::Result<Option<Table>> {
+    let place = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        by_guid(lua, &model, guid).map(|found| found.place)
+    };
+    place.map(|place| location_table(lua, place)).transpose()
+}
+
 /// The item record's icon, asking for a record not cached (`PushIconForItemID`).
 /// ClassicAPI's `PushIconForItemID` (`item/Info.cpp`): a cached item's icon path, nil for an
 /// uncached item (asked for) or one with no path.
@@ -264,14 +277,11 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
                     "Usage: C_Item.GetItemLocation(itemGUID)",
                 ));
             };
-            let place = parse_guid(&text.to_string_lossy()).and_then(|guid| {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                by_guid(lua, &model, guid).map(|found| found.place)
-            });
-            match place {
-                Some(place) => Ok(Value::Table(location_table(lua, place)?)),
-                None => Ok(Value::Nil),
-            }
+            let location = match parse_guid(&text.to_string_lossy()) {
+                Some(guid) => location_of(lua, guid)?,
+                None => None,
+            };
+            Ok(location.map_or(Value::Nil, Value::Table))
         })?,
     )?;
     api.set(

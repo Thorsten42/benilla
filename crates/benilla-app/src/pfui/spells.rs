@@ -2,10 +2,10 @@
 //! answered at the call off the live world ([`SpellRangeLive`]). The cost, the cooldown list and
 //! the usable walk are the stock getters' own live reads.
 //!
-//! Follows ClassicAPI's `spell/Range.cpp`.
+//! Follows ClassicAPI's `spell/Range.cpp` and `action/Range.cpp`.
 
 use benilla_formats::{RangeTargets, SpellDisplay, SpellRange};
-use benilla_ui::script::pfui_host::spell_effective::SpellInRangeQuery;
+use benilla_ui::script::pfui_host::spell_effective::{SlotRangeQuery, SpellInRangeQuery};
 use bevy::prelude::*;
 
 /// `EngineHasRange`'s epsilon, 2^-22 (the DLL's `VAR_TWO_POW_MINUS_22`).
@@ -118,8 +118,19 @@ impl SpellRangeLive<'_, '_> {
 }
 
 impl SpellRangeLive<'_, '_> {
+    /// `CheckRecord` (`action/Range.cpp`) against a unit a script names: the pre-check, then the
+    /// implicit target's test, for which that unit must be held.
+    fn slot_range(&self, q: &SlotRangeQuery) -> Option<bool> {
+        let def = self.spells.as_deref()?.catalog.get(q.spell)?;
+        if !self.precheck(q.spell, q.guid)? {
+            return Some(false);
+        }
+        let ctx = self.targeting.context_at_guid(q.guid);
+        let held = ctx.rel.target_store.is_some_and(|unit| unit.is_unit());
+        (crate::spell::range_check::goes_to_a_unit(def) && held).then_some(true)
+    }
+
     /// The pre-check `0x6e4440` for the player's `spell` on `guid`; `None` without a player.
-    #[cfg(feature = "nampower")]
     pub(crate) fn precheck(&self, spell: u32, guid: u64) -> Option<bool> {
         let spells = self.spells.as_deref()?;
         let mods = self.mods.as_deref()?;
@@ -183,6 +194,7 @@ fn has_range(
 impl crate::script_calls::live::LiveFamily for SpellRangeLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &SpellInRangeQuery| Some(self.in_range(q)))
+            || ask.answer(|q: &SlotRangeQuery| Some(self.slot_range(q)))
     }
 }
 

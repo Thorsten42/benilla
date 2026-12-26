@@ -1,16 +1,18 @@
 //! The spell getters that read a `Spell.dbc` record or a book slot, with the live facts some of
 //! them add: auto attacks, base cooldowns, effect mechanics, range and radius, the harmful,
-//! helpful, passive and self-buff tests, the current and reactive spells, levels, schools, the
-//! swing reset, the slot tests, `IsUsableSpell`, cast counts and the book's skill-line tabs.
+//! helpful, passive and self-buff tests, the current, reactive and active spells, levels, schools,
+//! the swing reset, the slot tests, `IsUsableSpell`, cast and display counts, the known spells and
+//! the book's skill-line tabs.
 //!
 //! Follows ClassicAPI's `spell/AutoAttack.cpp`, `spell/BaseCooldown.cpp`,
 //! `spell/EffectMechanic.cpp`, `spell/HasRange.cpp`, `spell/Info.cpp`, `spell/IsCurrent.cpp`,
 //! `spell/IsSelfBuff.cpp`, `spell/Level.cpp`, `spell/Radius.cpp`, `spell/Reactive.cpp`,
 //! `spell/RecordFields.cpp`, `spell/School.cpp`, `spell/SlotTests.cpp`, `spell/Usable.cpp`,
-//! `spell/CastCount.cpp`, `spell/Tabs.cpp`, `spell/scrape/CraftID.cpp`.
+//! `spell/CastCount.cpp`, `spell/DisplayCount.cpp`, `spell/Active.cpp`, `spell/Tabs.cpp`,
+//! `spell/scrape/CraftID.cpp`.
 
 use super::Spell;
-use benilla_ui::script::pfui_host::{self, spell_state, units};
+use benilla_ui::script::pfui_host::{self, auras, client_errors, spell_state, units};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -31,6 +33,8 @@ const EFFECT_APPLY_AURA: f64 = 6.0;
 const EFFECT_AREA_AURA_PARTY: f64 = 35.0;
 const EFFECT_ATTACK: f64 = 78.0;
 const EFFECT_DISENCHANT: f64 = 99.0;
+/// `SPELL_AURA_MOUNTED`.
+const AURA_MOUNTED: f64 = 78.0;
 /// The `GetSpellSchool` names, by 0-based school.
 const SCHOOLS: [&str; 7] = [
     "Physical", "Holy", "Fire", "Nature", "Frost", "Shadow", "Arcane",
@@ -85,6 +89,30 @@ fn slot_spell(lua: &Lua, slot: i64, pet: bool) -> u32 {
         .ok()
         .and_then(|index| pfui_host::book_slot(lua, pet, index))
         .map_or(0, |view| view.spell_id)
+}
+
+/// `NeedsReagents`: whether a cast uses something up.
+fn uses_reagents(spell: &Spell) -> bool {
+    spell
+        .reagents
+        .iter()
+        .any(|&(item, count)| item != 0 && count > 0)
+}
+
+/// `ReadLimit`: a count text's largest number (9999) and what stands for a larger one ("*"), from
+/// arguments 2 and 3.
+pub(crate) fn display_limit(
+    lua: &Lua,
+    limit: Value,
+    replacement: Value,
+    usage: &str,
+) -> mlua::Result<(i64, mlua::String)> {
+    let limit = client_errors::int32_arg(lua, limit, 2, usage)?.unwrap_or(9999);
+    let replacement = match client_errors::string_arg(lua, replacement, 3, usage)? {
+        Some(text) => text,
+        None => lua.create_string("*")?,
+    };
+    Ok((i64::from(limit), replacement))
 }
 
 /// `SpellbookItemArgsToID`: a number slot and a bank number.
@@ -646,11 +674,87 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
                     None => return Ok(None),
                 },
             };
-            Ok(Some(r.get(&id).is_some_and(|s| {
-                s.reagents
-                    .iter()
-                    .any(|(item, count)| *item != 0 && *count > 0)
-            })))
+            Ok(Some(r.get(&id).is_some_and(uses_reagents)))
+        })?,
+    )?;
+    // The newer client's forms of the last two, by spell.
+    set(
+        &api,
+        "IsAutoRepeatSpell",
+        lua.create_function(|lua, id: Value| {
+            let id = super::resolved(lua, &id)?;
+            Ok(id.is_some() && spell_state::auto_repeat(lua) == id)
+        })?,
+    )?;
+    let r = records.clone();
+    set(
+        &api,
+        "IsConsumableSpell",
+        lua.create_function(move |lua, id: Value| {
+            Ok(super::resolved(lua, &id)?
+                .and_then(|id| r.get(&id))
+                .is_some_and(uses_reagents))
+        })?,
+    )?;
+
+    // Active.cpp: a spell with an active icon, or a mount, whose cancelable aura the unit holds; by
+    // default the pet for a spell of its book alone, else the player.
+    let r = records.clone();
+    set(
+        &api,
+        "IsActiveSpell",
+        lua.create_function(move |lua, (id, unit): (Value, Value)| {
+            let id = super::resolved(lua, &id)?.unwrap_or(0);
+            let usage =
+                "local isActiveSpell = C_Spell.IsActiveSpell(spellIdentifier [, targetUnit])";
+            let named = client_errors::unit_token_arg(lua, &unit, 2, usage)?;
+            let toggle = r.get(&id).is_some_and(|s| {
+                let mount =
+                    |e: &BTreeMap<&'static str, f64>| e.get("auraName") == Some(&AURA_MOUNTED);
+                s.record.active_icon || s.effects.iter().any(mount)
+            });
+            if !toggle {
+                return Ok(false);
+            }
+            let holder = named.unwrap_or_else(|| {
+                let pet = pfui_host::pet_book_spell(lua, id);
+                auras::unit_guid(lua, if pet { "pet" } else { "player" }).unwrap_or(0)
+            });
+            Ok(holder != 0 && auras::holds_cancelable(lua, holder, id))
+        })?,
+    )?;
+
+    // Cancel.cpp: `StopAutoRepeatSpell` with one running; true either way. `SpellStopCasting`'s host
+    // half stops the repeat before any cast.
+    set(
+        &api,
+        "CancelAutoRepeatSpell",
+        lua.create_function(|lua, ()| {
+            if spell_state::auto_repeat(lua).is_some() {
+                spell_state::stop_auto_repeat(lua)?;
+            }
+            Ok(true)
+        })?,
+    )?;
+
+    // Info.cpp: `IsPlayerSpell` for the player's bank, the pet's book for bank 1.
+    set(
+        &book,
+        "IsSpellKnown",
+        lua.create_function(|lua, (id, bank): (Value, Value)| {
+            let Some(id) = int_arg(lua, &id)? else {
+                return Err(mlua::Error::runtime(
+                    "Usage: local isKnown = C_SpellBook.IsSpellKnown(spellID [, spellBank])",
+                ));
+            };
+            let Some(id) = u32::try_from(id).ok().filter(|&id| id != 0) else {
+                return Ok(false);
+            };
+            Ok(if bank_arg(lua, &bank)? {
+                pfui_host::pet_book_holds(lua, id)
+            } else {
+                units::knows_spell(lua, id)
+            })
         })?,
     )?;
 
@@ -708,6 +812,28 @@ pub(super) fn install(lua: &Lua, records: Records) -> mlua::Result<()> {
             let id = super::resolved(lua, &id)?.unwrap_or(0);
             Ok(f(lua, id))
         })?,
+    )?;
+    // DisplayCount.cpp: the casts of a spell that uses reagents as a text, else none.
+    let (r, f) = (records.clone(), casts.clone());
+    set(
+        &api,
+        "GetSpellDisplayCount",
+        lua.create_function(
+            move |lua, (id, limit, replacement): (Value, Value, Value)| {
+                let id = super::resolved(lua, &id)?.unwrap_or(0);
+                let usage = "local displayCount = C_Spell.GetSpellDisplayCount(spellIdentifier [, \
+                             maxDisplayCount, replacementString])";
+                let (limit, replacement) = display_limit(lua, limit, replacement, usage)?;
+                if !r.get(&id).is_some_and(uses_reagents) {
+                    return lua.create_string("");
+                }
+                let count = i64::from(f(lua, id));
+                if count > limit {
+                    return Ok(replacement);
+                }
+                lua.create_string(count.to_string())
+            },
+        )?,
     )?;
     set(
         &book,

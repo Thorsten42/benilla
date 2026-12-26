@@ -67,6 +67,8 @@ pub struct Spell {
 /// `RecordFields.cpp`, `Info.cpp`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Record {
+    /// `ActiveIconID` (column 118) is set: a toggle, a stance or an aspect.
+    pub active_icon: bool,
     /// `AttributesEx` (column 7) and `AttributesEx2` (8).
     pub attributes_ex: u32,
     pub attributes_ex2: u32,
@@ -284,6 +286,7 @@ impl Catalog {
                     prevention_type: number(row, 165)?,
                     enchant_target,
                     record: Record {
+                        active_icon: number(row, 118)? != 0,
                         attributes_ex: number(row, 7)?,
                         attributes_ex2: number(row, 8)?,
                         interrupt_flags: number(row, 21)?,
@@ -688,7 +691,8 @@ impl Catalog {
                 }
             }
         }
-        runtime::install(lua, records)
+        runtime::install(lua, records.clone())?;
+        crate::action_reads::install(lua, records)
     }
 }
 
@@ -708,4 +712,25 @@ end
 
 -- Modern's link alone; the global `GetSpellLink` adds the id.
 function C_Spell.GetSpellLink(spell) return (GetSpellLink(spell)) end
+
+-- A spell of a book onto the cursor through the engine's own pickup; a passive one is refused before
+-- the cursor is touched (`spell/Pickup.cpp`).
+local pickup = PickupSpell
+local function fromBook(slot, bank)
+  local info = C_SpellBook.GetSpellBookItemInfo(slot, bank)
+  if info and not info.isPassive then pickup(slot, bank == 1 and "pet" or "spell") end
+end
+-- A spell the player's own book holds.
+function C_Spell.PickupSpell(spell)
+  local info = C_Spell.GetSpellInfo(spell)
+  local slot, book = nil, nil
+  if info then slot, book = FindSpellBookSlotByID(info.spellID) end
+  if book == "spell" then fromBook(slot, 0) end
+end
+function C_SpellBook.PickupSpellBookItem(slot, bank)
+  slot = tonumber(slot)
+  if not slot or slot < 1 then return end
+  bank = tonumber(bank)
+  fromBook(math.floor(slot), bank and bank >= 1 and bank < 2 and 1 or 0)
+end
 "#;
