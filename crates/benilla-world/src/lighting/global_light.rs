@@ -131,7 +131,15 @@ pub struct WorldPointLight {
 /// The packed light for this frame, extracted for [`upload_light`].
 #[derive(Resource, Clone, Copy, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
-struct WowLightData(LightStd430);
+pub(crate) struct WowLightData(LightStd430);
+
+impl WowLightData {
+    /// The far-clip wall the world shaders cut at, in yards of eye depth (`fog_params.w`); 0 for
+    /// none.
+    pub(crate) fn farclip_wall(&self) -> f32 {
+        self.0.rows[5][3]
+    }
+}
 
 impl Default for WowLightData {
     fn default() -> Self {
