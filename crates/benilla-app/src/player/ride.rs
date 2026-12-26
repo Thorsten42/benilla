@@ -62,6 +62,16 @@ pub(super) fn carry(
     }
 }
 
+/// The deck under the player: its transport's guid, place and facing, for the ClassicAPI layer's
+/// follow camera.
+#[cfg(feature = "pfui")]
+pub(super) fn deck(player: &Player, transports: &TransportQuery) -> Option<(u64, Vec3, f32)> {
+    let ride = player.ride.as_ref()?;
+    let (boat, ..) = transports.get(ride.entity).ok()?;
+    let yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
+    Some((ride.guid, boat.translation, yaw))
+}
+
 /// The carrier push's stop (`0x6345e3`-`0x634631`): the rider moved `t` yd of its way to `to`,
 /// a fall from rest tried (`0x7c61c0`, with its refusals) and the transport left
 /// (`0x617100(0, 0)`) whether it started or not. The move is the position's alone: the fall

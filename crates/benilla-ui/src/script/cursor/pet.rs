@@ -57,11 +57,11 @@ fn is_relocation_candidate(packed: u32) -> bool {
 }
 
 /// What one accepted assignment did.
-struct Assigned {
+pub(in crate::script) struct Assigned {
     /// The slot the target's previous occupant was moved to, if it was moved.
     reloc: Option<usize>,
     /// The occupant with nowhere to go, for the cursor; `None` if it was relocated or empty.
-    displaced: Option<u32>,
+    pub(in crate::script) displaced: Option<u32>,
     /// The `CMSG_PET_SET_ACTION` pairs the write owes, filled by [`write_slot`].
     entries: Vec<(u32, u32)>,
 }
@@ -71,7 +71,12 @@ struct Assigned {
 /// a duplicate's slot takes the occupant, which makes a drag a swap (`0x4bca78`), else a token
 /// occupant needs a candidate slot or the drop aborts. The reference's return (`0x4bcb92`), 1
 /// only when nothing was relocated, cannot tell an abort from a relocation; this one can.
-fn assign(slots: &mut [u32], target: usize, source: u32, passive: bool) -> Option<Assigned> {
+pub(in crate::script) fn assign(
+    slots: &mut [u32],
+    target: usize,
+    source: u32,
+    passive: bool,
+) -> Option<Assigned> {
     let occupant = *slots.get(target)?;
     if occupant == source {
         return None;
@@ -160,11 +165,9 @@ fn send_write(lua: &Lua, entries: Vec<(u32, u32)>) -> mlua::Result<()> {
     Ok(())
 }
 
-/// The arm `PickupPetAction` (`0x4be220`-`0x4be231`) and `TogglePetAutocast` (`0x4be2f8`-
-/// `0x4be309`) share: read the pet-action payload (`0xb4e2f8`), clear the cursor with
-/// `ClearCursor(1,1)` whatever is held, then drop a held payload on `slot` through the assign
-/// core. `Some(wrote)` is a payload dropped, `None` is none held, the cursor cleared all the same.
-pub(in crate::script) fn clear_and_drop(lua: &Lua, slot: u32) -> mlua::Result<Option<bool>> {
+/// The pet action the cursor holds, and the cursor cleared with `ClearCursor(1,1)` whatever it
+/// holds.
+pub(in crate::script) fn take_held(lua: &Lua) -> Option<CursorPetAction> {
     let held = {
         let model = lua.app_data_ref::<Model>().expect("model app_data");
         match &model.cursor {
@@ -173,7 +176,15 @@ pub(in crate::script) fn clear_and_drop(lua: &Lua, slot: u32) -> mlua::Result<Op
         }
     };
     verb(lua, clear_cursor);
-    let Some(held) = held else {
+    held
+}
+
+/// The arm `PickupPetAction` (`0x4be220`-`0x4be231`) and `TogglePetAutocast` (`0x4be2f8`-
+/// `0x4be309`) share: read the pet-action payload (`0xb4e2f8`), clear the cursor with
+/// `ClearCursor(1,1)` whatever is held, then drop a held payload on `slot` through the assign
+/// core. `Some(wrote)` is a payload dropped, `None` is none held, the cursor cleared all the same.
+pub(in crate::script) fn clear_and_drop(lua: &Lua, slot: u32) -> mlua::Result<Option<bool>> {
+    let Some(held) = take_held(lua) else {
         return Ok(None);
     };
     // The core runs on the words as they stand (`0x4bc9a0`).
@@ -191,7 +202,7 @@ pub(in crate::script) fn clear_and_drop(lua: &Lua, slot: u32) -> mlua::Result<Op
 
 /// The pet-action setter (`0x494e20`): a token's icon is resolved before its inner clear, then
 /// the clear and the set run as their own segments ([`set_cursor`]).
-fn set_pet_action(lua: &Lua, mut payload: CursorPetAction) {
+pub(in crate::script) fn set_pet_action(lua: &Lua, mut payload: CursorPetAction) {
     resolve_token_icon(lua, &mut payload);
     set_cursor(lua, true, Setter::Controlled, |_| {
         Some(CursorPayload::PetAction(payload))
@@ -317,6 +328,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, slot: Value| {
             // `is-number` else `Usage: PickupPetAction(index)` (`0x84793c`, `0x4be196`).
             let slot = binding_abi::index_arg32(lua, slot, "Usage: PickupPetAction(index)")?;
+            #[cfg(feature = "pfui")]
+            if crate::script::pfui_host::pet_slots::owns(lua, slot) {
+                crate::script::pfui_host::pet_slots::pickup(lua, slot);
+                return Ok(());
+            }
             // `slot - 1` above 10 unsigned raises before the pet lookup (`0x4be1c0`, `0x84791c`).
             if slot.wrapping_sub(1) > 10 {
                 return Err(mlua::Error::runtime("Invalid slot in PickupPetAction"));

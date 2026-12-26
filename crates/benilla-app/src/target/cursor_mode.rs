@@ -993,6 +993,10 @@ impl InteractReach<'_, '_> {
     }
 }
 
+#[cfg(feature = "pfui")]
+#[path = "interaction.rs"]
+mod interaction;
+
 /// ClassicAPI's `Cursor::Hover::ImagePath`: the cursor's image file, none for the resting
 /// pointer unless `low_priority`, and none for a mode with no `Interface\Cursor` file.
 #[cfg(feature = "pfui")]
@@ -1007,18 +1011,28 @@ pub(crate) fn image_path(cursor: WorldCursor, low_priority: bool) -> Option<Stri
 }
 
 /// `SetUnitCursorTexture`'s read: the image the world cursor would show over a unit, game object
-/// or corpse in view.
+/// or corpse in view; and the interaction tests' ([`interaction`]).
 #[cfg(feature = "pfui")]
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct CursorImageLive<'w, 's> {
     reach: InteractReach<'w, 's>,
     index: Option<Res<'w, crate::net::GuidIndex>>,
+    player: Option<Res<'w, crate::player::Player>>,
 }
 
 #[cfg(feature = "pfui")]
 impl crate::script_calls::live::LiveFamily for CursorImageLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        use benilla_ui::script::pfui_host::interaction::InteractionQuery;
         use benilla_ui::script::pfui_host::unit_readers::UnitCursorImageQuery;
+        let falling = (self.player.as_deref())
+            .is_some_and(|p| p.move_flags() & crate::creature_anim::move_flags::FALLING != 0);
+        if ask.answer(|q: &InteractionQuery| {
+            let entity = self.index.as_deref()?.0.get(&q.guid).copied();
+            Some(entity.is_some_and(|entity| self.reach.answers(entity, q.guid, q.is, falling)))
+        }) {
+            return true;
+        }
         ask.answer(|q: &UnitCursorImageQuery| {
             let entity = self.index.as_deref()?.0.get(&q.guid).copied();
             let Some(entity) = entity else {
@@ -1069,6 +1083,15 @@ pub(super) fn classify(
         .switches
         .as_deref()
         .is_some_and(|s| s.has(crate::pfui::switches::EXPANDED_CURSORS));
+    // Whether a loot shows the auto-loot cursor: the option and Shift, or the layer's own answer.
+    let loot_keys = || {
+        #[cfg(feature = "pfui")]
+        if let Some(switches) = inputs.switches.as_deref() {
+            return (switches.has(crate::pfui::switches::SHOWS_AUTO_LOOT), false);
+        }
+        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        (loot_cfg.auto_loot, shift)
+    };
     let can_auto_interact = crate::player::can_auto_interact(
         approach.enabled,
         self_q.single().ok().map(|(_, s)| s),
@@ -1172,12 +1195,12 @@ pub(super) fn classify(
             if store.0.unit_lootable() {
                 // Lit where `CanLootNow 0x5ec110` allows (`0x4824fe`), its melee reach and no loot
                 // target held, or over the unit being looted (`0x48250a`).
-                let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+                let (auto_loot, shift) = loot_keys();
                 let held = loot_latch.0;
                 let can_loot_now = held.is_none() && (can_auto_interact || in_melee);
                 let looting_this = held.is_some() && held == hovered.guid;
                 return Some((
-                    loot_cursor(loot_cfg.auto_loot, shift),
+                    loot_cursor(auto_loot, shift),
                     !(can_loot_now || looting_this),
                 ));
             }
@@ -1225,7 +1248,7 @@ pub(super) fn classify(
         let (corpse_tf, store, _) = units.get(hovered.corpse?).ok()?;
         let store = store?;
         let (self_tf, _) = self_q.single().ok()?;
-        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        let (auto_loot, shift) = loot_keys();
         corpse_cursor(CorpseFacts {
             lootable: store.0.corpse_lootable(),
             insignia: store.0.corpse_pvp_insignia(),
@@ -1234,7 +1257,7 @@ pub(super) fn classify(
             loot_held: loot_latch.0.is_some(),
             looting_this: loot_latch.0.is_some() && loot_latch.0 == hovered.corpse_guid,
             can_auto_interact,
-            auto_loot: loot_cfg.auto_loot,
+            auto_loot,
             shift_held: shift,
         })
     };

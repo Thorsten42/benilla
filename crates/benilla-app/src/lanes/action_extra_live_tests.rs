@@ -49,6 +49,10 @@ fn login(saved: &str) -> Login {
             addon_info: None,
         };
         crate::net::handlers::dispatch(world, vec![entry]);
+        // The entry's interface load would put a VM of its own in the place of the client's.
+        world
+            .resource_mut::<Messages<crate::net::EnteredWorldMessage>>()
+            .clear();
     });
     c._sent.try_iter().for_each(drop);
     c.seen(&[]);

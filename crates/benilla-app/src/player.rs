@@ -29,6 +29,8 @@ mod net;
 mod body_pose;
 pub(crate) mod camera;
 mod camera_axes;
+#[cfg(feature = "pfui")]
+pub(crate) mod camera_center;
 mod camera_channel;
 mod camera_clip;
 pub(crate) mod camera_dynamics;
@@ -72,6 +74,8 @@ mod server_ride;
 mod setup;
 mod state;
 mod swim;
+#[cfg(feature = "pfui")]
+pub(crate) mod swim_hold;
 mod view_subject;
 /// A far-sight pose, for a test that seats the camera on another object.
 #[cfg(test)]

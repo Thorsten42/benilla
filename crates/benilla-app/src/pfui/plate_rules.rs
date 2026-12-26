@@ -8,8 +8,10 @@
 
 use benilla_protocol::ObjectFields as Fields;
 use benilla_ui::mlua;
+use benilla_ui::script::pfui_host::soft_targets::SoftPicks;
 use benilla_ui::script::UiScript;
 
+use super::plate_stacking::StackRules;
 use crate::net::ObjectStore;
 use crate::vplates::gate::Judge;
 use crate::vplates::CREATURE_TYPE_TOTEM;
@@ -45,6 +47,10 @@ pub(crate) struct PlateRules {
     /// `SoftTargetNameplateInteract` is: they keep their plate past the friendly switches.
     soft_friend: Option<u64>,
     soft_interact: Option<u64>,
+    /// The soft enemy while `SoftTargetNameplateEnemy` is on: it keeps its plate while the enemy
+    /// plates are off.
+    soft_enemy: Option<u64>,
+    stacking: StackRules,
     /// `nameplateNotSelectedAlpha` as a byte; `None` while it holds its default.
     dim: Option<u8>,
     /// `nameplateSelectedAlpha` as a byte.
@@ -68,6 +74,8 @@ impl Default for PlateRules {
             friendly_player_totems: false,
             soft_friend: None,
             soft_interact: None,
+            soft_enemy: None,
+            stacking: StackRules::default(),
             dim: None,
             selected: 255,
             class_names: false,
@@ -90,12 +98,8 @@ enum Kind {
 }
 
 impl PlateRules {
-    /// The rules off the VM's CVars, with the frame's soft friend and interact unit.
-    pub(crate) fn read(
-        script: &UiScript,
-        soft_friend: Option<u64>,
-        soft_interact: Option<u64>,
-    ) -> Self {
+    /// The rules off the VM's CVars, with the frame's soft units.
+    pub(crate) fn read(script: &UiScript, picks: Option<SoftPicks>) -> Self {
         let text = |name: &str| script.cvar(name);
         let num = |name: &str, default: f32| {
             text(name)
@@ -125,9 +129,16 @@ impl PlateRules {
             friendly_player_pets: on("nameplateShowFriendlyPlayerPets"),
             friendly_player_guardians: on("nameplateShowFriendlyPlayerGuardians"),
             friendly_player_totems: num("nameplateShowFriendlyPlayerTotems", 0.0) as i32 != 0,
-            soft_friend: soft_friend.filter(|_| num("SoftTargetNameplateFriend", 0.0) as i32 != 0),
-            soft_interact: soft_interact
+            soft_friend: picks
+                .and_then(|p| p.friend)
+                .filter(|_| num("SoftTargetNameplateFriend", 0.0) as i32 != 0),
+            soft_interact: picks
+                .and_then(|p| p.interact)
                 .filter(|_| num("SoftTargetNameplateInteract", 0.0) as i32 != 0),
+            soft_enemy: picks
+                .and_then(|p| p.enemy)
+                .filter(|_| num("SoftTargetNameplateEnemy", 0.0) as i32 != 0),
+            stacking: StackRules::read(script),
             dim,
             selected: byte(num("nameplateSelectedAlpha", 1.0)),
             class_names,
@@ -144,6 +155,17 @@ impl PlateRules {
         } else {
             self.dim.unwrap_or(base)
         }
+    }
+
+    /// `SoftEnemyForced`: the gate runs for `guid` as with the enemy plates on, so its other rules
+    /// still decide.
+    pub(crate) fn forces_enemy(&self, guid: u64) -> bool {
+        self.soft_enemy == Some(guid)
+    }
+
+    /// Which plates stack.
+    pub(crate) fn stacking(&self) -> StackRules {
+        self.stacking
     }
 
     /// Every switch lets everything through (`NothingFiltered`); a friendly player's totem is left
@@ -296,6 +318,27 @@ mod tests {
         };
         assert_eq!(rules.alpha(255), 229);
         assert_eq!(rules.alpha(178), 76);
+    }
+
+    /// `SoftTargetNameplateEnemy` lets the soft enemy past the enemy switch, and nothing else.
+    #[test]
+    fn the_soft_enemys_plate_follows_its_switch() {
+        let script = UiScript::new().unwrap();
+        benilla_pfui::install(&script).unwrap();
+        let picks = Some(SoftPicks {
+            enemy: Some(5),
+            friend: Some(6),
+            ..Default::default()
+        });
+        for (value, forced) in [("0", false), ("1", true)] {
+            script
+                .run(&format!("SetCVar('SoftTargetNameplateEnemy', '{value}')"))
+                .unwrap();
+            let rules = PlateRules::read(&script, picks);
+            assert_eq!(rules.forces_enemy(5), forced);
+            assert!(!rules.forces_enemy(6));
+            assert!(!PlateRules::read(&script, None).forces_enemy(5));
+        }
     }
 
     #[test]

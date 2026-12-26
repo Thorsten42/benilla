@@ -24,6 +24,9 @@ pub const SPELL_CONTROL: &str = "benilla.pfui.spell_control";
 /// Registry key of the spell lockout getters `engine_tail.lua` defines for `C_Spell` and
 /// `C_SpellBook`, attached when the catalog makes those tables.
 pub const LOCKOUTS: &str = "benilla.pfui.spell_lockouts";
+/// The registry key of `engine_tail.lua`'s function that lets the getters made here fill a table
+/// the caller gives.
+pub const BUFS: &str = "benilla.pfui.spell_bufs";
 /// `SPELL_EFFECT_LEARN_SPELL` and `SPELL_EFFECT_CREATE_ITEM`.
 const EFFECT_LEARN_SPELL: f64 = 36.0;
 const EFFECT_CREATE_ITEM: f64 = 24.0;
@@ -692,6 +695,9 @@ impl Catalog {
             }
         }
         runtime::install(lua, records.clone())?;
+        if let Some(takes_bufs) = lua.named_registry_value::<Option<mlua::Function>>(BUFS)? {
+            takes_bufs.call::<()>(())?;
+        }
         crate::action_reads::install(lua, records)
     }
 }

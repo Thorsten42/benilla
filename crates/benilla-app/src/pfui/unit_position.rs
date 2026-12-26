@@ -378,8 +378,14 @@ mod tests {
         const CHEST: u64 = 0xF110_0000_0055_0001;
         let mut app = App::new();
         let unit = |object| {
+            // `OBJECT_FIELD_TYPE`'s mask.
+            let mask = match object {
+                ObjectType::Player => 0x19,
+                ObjectType::Unit => 0x9,
+                _ => 0x21,
+            };
             crate::net::ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&[]).into_created(object),
+                benilla_protocol::ObjectFields::from_pairs(&[(2, mask)]).into_created(object),
             )
         };
         let relayed = crate::net::RemoteMotion {

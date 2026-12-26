@@ -153,7 +153,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 Some(Value::Nil) => None,
                 _ => return Err(usage(lua, &this, line)),
             };
-            set_script(lua, &this, &name, func)
+            #[cfg(feature = "pfui")]
+            let sets = func.is_some();
+            set_script(lua, &this, &name, func)?;
+            #[cfg(feature = "pfui")]
+            if sets {
+                crate::script::pfui_host::gamepad::handler_set(lua, &this, &name)?;
+            }
+            Ok(())
         })?,
     )?;
     m.set(

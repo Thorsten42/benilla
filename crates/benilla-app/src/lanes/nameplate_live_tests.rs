@@ -835,6 +835,93 @@ fn a_plates_hit_test_insets_follow_its_units_side() {
     assert!(!plate_takes_the_mouse(&mut app), "an enemy plate's inset");
 }
 
+/// The frame's plate pass a second later, under the CVars as they stand and `enemy` the soft enemy.
+#[cfg(feature = "pfui")]
+fn plate_pass(app: &mut App, enemy: Option<u64>) {
+    let picks = benilla_ui::script::pfui_host::soft_targets::SoftPicks {
+        enemy,
+        ..Default::default()
+    };
+    let world = app.world_mut();
+    let rules =
+        crate::pfui::plate_rules::PlateRules::read(world.non_send::<UiScript>(), Some(picks));
+    world
+        .resource::<crate::pfui::soft_target::SoftView>()
+        .seat_rules(rules);
+    world
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_secs(1));
+    crate::vplates::drive_vplates_once(world);
+    app.world_mut().non_send_mut::<UiScript>().resolve();
+}
+
+/// ClassicAPI's stacking through the frame's plate pass: two plates at one spot stand one on the
+/// other once their side's bit is on, as far apart as `nameplateOverlapV` makes their boxes tall.
+#[cfg(feature = "pfui")]
+#[test]
+fn stacking_plates_stand_on_each_other() {
+    use bevy::camera::visibility::SetViewVisibility;
+    let mut app = layered_client();
+    let world = app.world_mut();
+    let wolf = world.resource::<crate::net::GuidIndex>().0[&WOLF];
+    let part = world
+        .spawn((Mesh3d::default(), ViewVisibility::HIDDEN, ChildOf(wolf)))
+        .id();
+    world.get_mut::<ViewVisibility>(part).unwrap().set_visible();
+    // How far apart the two plates' left edges and tops are.
+    let apart = |app: &mut App| -> (f32, f32) {
+        plate_pass(app, None);
+        crate::script_calls::eval_in_vm(
+            app.world(),
+            r#"local plates = C_NamePlate.GetNamePlates()
+            assert(table.getn(plates) == 2, table.getn(plates))
+            local a, b = plates[1], plates[2]
+            return math.abs(a:GetLeft() - b:GetLeft()), math.abs(a:GetTop() - b:GetTop())"#,
+        )
+    };
+    crate::script_calls::eval_in_vm::<()>(
+        app.world(),
+        r#"for bit = 1, 2 do C_CVar.SetCVarBitfield("nameplateStackingTypes", bit, true) end
+        SetCVar("nameplateOverlapV", "1")"#,
+    );
+    let (aside, once) = apart(&mut app);
+    assert!(aside < 1.5 && once > 5.0, "{aside} {once}");
+    crate::script_calls::eval_in_vm::<()>(app.world(), r#"SetCVar("nameplateOverlapV", "2")"#);
+    let (aside, twice) = apart(&mut app);
+    assert!(aside < 1.5, "{aside}");
+    assert!((twice / once - 2.0).abs() < 0.1, "{once} {twice}");
+}
+
+/// `SoftTargetNameplateEnemy` through the frame's gate: with the enemy plates off, the soft enemy
+/// alone keeps its plate.
+#[cfg(feature = "pfui")]
+#[test]
+fn the_soft_enemys_plate_stands_with_the_enemy_plates_off() {
+    let mut app = layered_client();
+    let _ = frame(
+        &mut app,
+        vec![values(ME, &[(FIELD_UNIT_FLAGS, PLAYER_CONTROLLED)])],
+    );
+    app.world_mut().insert_resource(crate::vplates::VPlateMode {
+        enemies: false,
+        friends: false,
+    });
+    let mut plates = |switch: &str, enemy: Option<u64>| -> i64 {
+        crate::script_calls::eval_in_vm::<()>(
+            app.world(),
+            &format!("SetCVar('SoftTargetNameplateEnemy', '{switch}')"),
+        );
+        plate_pass(&mut app, enemy);
+        crate::script_calls::eval_in_vm(
+            app.world(),
+            "return table.getn(C_NamePlate.GetNamePlates())",
+        )
+    };
+    assert_eq!(plates("1", None), 0);
+    assert_eq!(plates("1", Some(BOAR)), 1);
+    assert_eq!(plates("0", Some(BOAR)), 0);
+}
+
 /// ClassicAPI's plate size: the plates' own until a script sets one, which the live plate takes at
 /// once and the frame's gate, its seat included, keeps.
 #[cfg(feature = "pfui")]

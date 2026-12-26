@@ -25,17 +25,23 @@ pub(crate) fn arg_error(slot: u32, function: &str, message: &str) -> String {
 pub mod auras;
 pub mod autocomplete;
 pub mod average_level;
+pub use super::nameplate::pfui::stacking::{PlateBox, PlateDepth};
 pub use super::nameplate::pfui::PlateSideQuery;
 pub use super::reputation::pfui::{FactionRecord, FactionRecordQuery};
 pub use guid_events::parse_guid;
 mod action_find;
 pub mod auction_house;
+pub mod auto_loot;
 pub mod bar_fill;
 pub mod binding_commands;
+pub(crate) mod binding_contexts;
 mod bubbles;
+pub mod camera_center;
 pub mod casts;
+mod centered_cursor;
 mod character_order;
 pub mod chat_event;
+mod chat_info;
 pub mod chat_name_colors;
 pub mod chat_tokens;
 pub(crate) mod click_events;
@@ -63,6 +69,7 @@ pub(crate) mod frame_attributes;
 pub mod frame_extras;
 pub mod frame_mouseover;
 pub mod frame_stack;
+pub mod gamepad;
 pub mod gossip_info;
 pub mod group_events;
 mod group_verbs;
@@ -76,10 +83,13 @@ pub mod inline_texture;
 pub mod input_events;
 pub mod input_flags;
 pub mod interact;
+pub mod interaction;
+pub mod interface_style;
 pub mod interrupts;
 pub mod item_ids;
 pub mod item_search;
 pub mod items;
+pub mod key_state;
 pub(crate) mod line;
 pub mod line_of_sight;
 pub mod macro_display;
@@ -112,6 +122,7 @@ pub(crate) mod override_bindings;
 pub mod own_globals;
 pub(crate) mod own_methods;
 mod pet_bar;
+pub mod pet_slots;
 pub mod placement;
 pub mod player_info;
 pub mod player_stats;
@@ -146,6 +157,7 @@ pub mod spell_description;
 pub mod spell_effective;
 pub mod spell_icons;
 pub mod spell_state;
+pub mod swim_commands;
 pub mod tab;
 mod talent_preview;
 pub mod target_item;
@@ -155,6 +167,7 @@ pub mod tooltip_hyperlink;
 pub mod tooltip_layout;
 pub(crate) mod tooltip_subjects;
 pub mod totems;
+pub mod trade_skill_filter;
 mod unit_names;
 pub mod unit_position;
 pub mod unit_readers;
@@ -251,6 +264,8 @@ pub fn install_glue(lua: &Lua) -> mlua::Result<()> {
     import::install(lua)?;
     character_order::install(lua)?;
     player_status::install_glue(lua)?;
+    centered_cursor::install(lua)?;
+    interface_style::install(lua)?;
     install_temp_cvars(lua)
 }
 
@@ -1062,7 +1077,14 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     held_mouse::install(lua)?;
     modifier_keys::install(lua)?;
     modified_clicks::install(lua)?;
+    key_state::install(lua)?;
+    gamepad::install(lua)?;
+    swim_commands::install(lua)?;
+    camera_center::install(lua)?;
+    centered_cursor::install(lua)?;
+    interface_style::install(lua)?;
     override_bindings::install(lua)?;
+    binding_contexts::install(lua)?;
     binding_commands::install(lua)?;
     area_loot::install(lua)?;
     soft_targets::install(lua)?;
@@ -1078,10 +1100,12 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     talent_preview::install(lua)?;
     unit_position::install(lua)?;
     chat_event::install(lua)?;
+    chat_info::install(lua)?;
     social::install(lua)?;
     unit_names::install(lua);
     units::install(lua)?;
     unit_readers::install(lua)?;
+    interaction::install(lua)?;
     pvp_flag::install(lua)?;
     nearest::install(lua)?;
     // Over the stock `TargetNearest*` and the three `nearest` adds.
@@ -1123,6 +1147,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     group_verbs::install(lua)?;
     // After every namespace it adds to (C_Item, C_QuestLog, C_PlayerInfo) is built.
     data_loads::install(lua)?;
+    auto_loot::install(lua)?;
+    trade_skill_filter::install(lua)?;
     // Over `tooltip_subjects`: the attachment a tooltip shows is brought into focus first.
     mail::install(lua)?;
     Ok(())

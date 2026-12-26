@@ -186,6 +186,14 @@ impl LiveQuery for MoveFlagsQuery {
     type Answer = Option<u32>;
 }
 
+/// Who wears the raid mark (1 to 8) as of the call, in view or not; 0 for nobody.
+#[derive(Clone, Copy, Debug)]
+pub struct RaidMarkQuery(pub u8);
+
+impl LiveQuery for RaidMarkQuery {
+    type Answer = u64;
+}
+
 /// The held unit the raid mark (1 to 8) is on as of the call.
 #[derive(Clone, Copy, Debug)]
 pub struct MarkedUnitQuery(pub u8);
@@ -194,7 +202,7 @@ impl LiveQuery for MarkedUnitQuery {
     type Answer = Option<u64>;
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RawUnit {
     pub health: Option<u32>,
     pub form: u8,
@@ -938,6 +946,11 @@ fn traits_of(lua: &Lua, guid: u64) -> Option<Traits> {
         .unwrap_or_else(|| lua.app_data_ref::<Metadata>()?.traits.get(&guid).copied())
 }
 
+/// The creature template of the player's pet now, `None` for none in view.
+pub(super) fn pet_entry(lua: &Lua) -> Option<u32> {
+    entry_of(lua, super::auras::unit_guid(lua, "pet")?)
+}
+
 /// The held creature or pet `guid`'s template now, `None` for a unit not in view.
 fn entry_of(lua: &Lua, guid: u64) -> Option<u32> {
     ask(lua, &CreatureEntryQuery(guid))
@@ -1639,17 +1652,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(book_slot(lua, spell).is_some_and(|(_, in_pet)| in_pet == pet))
         })?,
     )?;
-    // `group/Info.cpp`: the party slots and the raid count as they stand at the call; the group
-    // type argument is ignored.
-    for (name, raid_only) in [("IsInGroup", false), ("IsInRaid", true)] {
-        lua.globals().set(
-            name,
-            lua.create_function(move |lua, _: mlua::MultiValue| {
-                let (grouped, raid) = super::group_events::membership(lua);
-                Ok(if raid_only { raid } else { grouped })
-            })?,
-        )?;
-    }
     // ClassicAPI's `unit/SubName.cpp`: the creature record's subname; nothing for a player, no
     // record or an empty one; a value that is no string raises the usage.
     lua.globals().set(

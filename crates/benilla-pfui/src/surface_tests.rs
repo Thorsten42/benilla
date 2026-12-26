@@ -1,4 +1,4 @@
-//! The layer's state table (`SURFACE.tsv`): every name ClassicAPI v1.25.5 and Nampower v4.6.1
+//! The layer's state table (`SURFACE.tsv`): every name ClassicAPI v1.27.0 and Nampower v4.6.1
 //! register, each either built, waiting for the plan session that builds it, or left out on
 //! purpose with a reason Thorsten accepted (2026-12-10). The test asks a freshly installed VM for
 //! every name, so a name built without its row turning `built`, or a row that claims more than

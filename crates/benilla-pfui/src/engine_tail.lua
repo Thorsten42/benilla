@@ -421,15 +421,15 @@ end
 
 -- `CLASSIC_API_VERSION` (`api/Version.cpp`): the version an addon's load gate reads.
 -- Deviation: ClassicAPI sets its own version at load; the layer claims 1.15.10 until the
--- `!!!ClassicAPI` addon (its Lua half) has loaded, and 1.25.5 after, because without that half the
--- names it adds are missing. Every name of v1.25.5 is built but those left out on purpose
+-- `!!!ClassicAPI` addon (its Lua half) has loaded, and 1.27.0 after, because without that half the
+-- names it adds are missing. Every name of v1.27.0 is built but those left out on purpose
 -- (`SURFACE.tsv`'s `out` rows).
 local versionFrame = CreateFrame("Frame")
 versionFrame:RegisterEvent("ADDON_LOADED")
 versionFrame:SetScript("OnEvent", function()
   if arg1 == "!!!ClassicAPI" then
-    CLASSIC_API_VERSION = 12505
-    BenillaClassicAPICompatibility.apiVersion = "1.25.5"
+    CLASSIC_API_VERSION = 12700
+    BenillaClassicAPICompatibility.apiVersion = "1.27.0"
     versionFrame:UnregisterEvent("ADDON_LOADED")
   end
 end)
@@ -1295,9 +1295,12 @@ for _, row in ipairs({
 }) do takesBuf(row[1], row[2], row[3], fillRecord, auraOptional) end
 takesBuf("C_UnitAuras", "GetUnitAuras", 6, fillList, auraOptional, true)
 takesBuf("C_UnitAuras", "GetUnitAuraInstanceIDs", 6, fillList)
-takesBuf("C_Spell", "GetSpellInfo", 2, fillRecord)
-takesBuf("C_Spell", "GetSpellCooldown", 2, fillRecord,
-  { "activeCategory", "timeUntilEndOfStartRecovery" })
+-- The spell catalog makes `C_Spell`'s getters later and calls this then.
+function bridge.spell_bufs()
+  takesBuf("C_Spell", "GetSpellInfo", 2, fillRecord)
+  takesBuf("C_Spell", "GetSpellCooldown", 2, fillRecord,
+    { "activeCategory", "timeUntilEndOfStartRecovery" })
+end
 takesBuf("C_Container", "GetContainerItemInfo", 3, fillRecord,
   { "iconFileID", "quality", "hyperlink", "itemName" })
 takesBuf("C_NamePlate", "GetNamePlates", 2, fillList)

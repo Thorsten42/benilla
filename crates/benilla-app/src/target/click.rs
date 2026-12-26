@@ -701,18 +701,19 @@ impl Dispatch<'_, '_> {
             && self.seam.loot_latch.0.is_none()
     }
 
-    /// `SetAutoLoot 0x5df460` with the interaction's byte ([`crate::ui_loot::interaction_byte`]),
+    /// `SetAutoLoot 0x5df460` with the interaction's byte ([`crate::ui_loot::decided_byte`]),
     /// as a call: inside the click's turn it applies as the turn ends, ahead of the leg's [`Owed`].
     fn set_auto_loot(&self, script: Option<&mut benilla_ui::script::UiScript>) {
         if let Some(script) = script {
-            script.set_auto_loot(self.auto_loot_byte());
+            let byte = self.auto_loot_byte(script);
+            script.set_auto_loot(byte);
         }
     }
 
-    /// The interaction's byte ([`crate::ui_loot::interaction_byte`]) from the Shift held now.
-    fn auto_loot_byte(&self) -> bool {
+    /// The interaction's byte ([`crate::ui_loot::decided_byte`]) from the Shift held now.
+    fn auto_loot_byte(&self, script: &mut benilla_ui::script::UiScript) -> bool {
         let shift = self.keys.pressed(KeyCode::ShiftLeft) || self.keys.pressed(KeyCode::ShiftRight);
-        crate::ui_loot::interaction_byte(&self.loot_cfg, shift)
+        crate::ui_loot::decided_byte(&self.loot_cfg, script, shift)
     }
 
     fn approach(
@@ -1025,7 +1026,7 @@ impl Dispatch<'_, '_> {
     #[allow(clippy::too_many_arguments)] // `InteractWithSpell`'s own inputs
     fn skin(
         &mut self,
-        script: Option<&mut benilla_ui::script::UiScript>,
+        mut script: Option<&mut benilla_ui::script::UiScript>,
         entity: Entity,
         guid: u64,
         spell_id: u32,
@@ -1033,7 +1034,7 @@ impl Dispatch<'_, '_> {
         in_reach: bool,
         walk: bool,
     ) {
-        let auto_loot = script.is_some().then(|| self.auto_loot_byte());
+        let auto_loot = script.as_deref_mut().map(|s| self.auto_loot_byte(s));
         if !in_reach && walk {
             let reach = match subject {
                 crate::player::Subject::Corpse => cursor_mode::MELEE_FLOOR,
@@ -1048,6 +1049,8 @@ impl Dispatch<'_, '_> {
                 stop,
             );
             if let (Some(script), Some(byte)) = (script, auto_loot) {
+                #[cfg(feature = "pfui")]
+                script.skin_decided();
                 script.set_auto_loot(byte);
             }
             return;

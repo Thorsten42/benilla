@@ -1282,6 +1282,16 @@ end
 function frame:CanChangeAttribute() return 1 end
 function frame:AllowAttributeChanges() end
 
+-- `AddForbiddenAspects(aspects)` (`security/Restrictions.cpp`): the number is checked and nothing
+-- kept, for this client restricts no script object.
+for _, methods in ipairs(regions) do
+  function methods:AddForbiddenAspects(aspects)
+    if tonumber(aspects) then return end
+    error("bad argument #1 to `AddForbiddenAspects' (number expected, got "
+      .. (aspects == nil and 'no value' or type(aspects)) .. ')', 0)
+  end
+end
+
 -- `GetFontHeight()` and `SetFontHeight(height)` on font strings and fonts
 -- (`fontstring/FontHeight.cpp`): the height GetFont answers second, and SetFont with the current
 -- file and flags; a non-number is the usage error, a string with no font "Font not set". A font

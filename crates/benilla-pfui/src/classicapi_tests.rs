@@ -934,7 +934,7 @@ fn the_version_is_the_classicapi_addons_once_it_has_loaded() {
     );
     script
         .run(
-            "assert(CLASSIC_API_VERSION == 12505 and BenillaClassicAPICompatibility.apiVersion == '1.25.5'
+            "assert(CLASSIC_API_VERSION == 12700 and BenillaClassicAPICompatibility.apiVersion == '1.27.0'
                and BenillaClassicAPICompatibility.fullClassicAPI == false)",
         )
         .unwrap();
@@ -2354,7 +2354,7 @@ fn the_layers_own_frames_are_on_no_list() {
         .unwrap();
     let addon = ScriptValue::Str("!!!ClassicAPI".into());
     script.fire_event("ADDON_LOADED", vec![addon]);
-    script.run("assert(CLASSIC_API_VERSION == 12505)").unwrap();
+    script.run("assert(CLASSIC_API_VERSION == 12700)").unwrap();
 }
 
 /// ClassicAPI's status bars: the bar texture lays out as the filled part, so a region anchored
@@ -3752,6 +3752,72 @@ fn a_death_recap_keeps_the_hits_back_to_the_last_death_the_killing_blow_first() 
         assert(C_DeathRecap.GetRecapLink() == "|Hdeath:2|h[You died.]|h", C_DeathRecap.GetRecapLink())
         local ok, why = C_DamageMeter.IsDamageMeterAvailable()
         assert(ok == true and why == "")"#,
+        )
+        .unwrap();
+}
+
+/// A group member's death has a recap of its own, by its ID; with no ID the functions name the
+/// player's newest. A stranger's has none.
+#[test]
+fn a_group_members_death_keeps_a_recap_beside_the_players() {
+    use benilla_ui::script::{PartyMemberInfo, PartyState, ScriptValue as V, UnitGuids};
+    let mut script = extended();
+    script.set_unit_guids(&UnitGuids {
+        player: 3,
+        party: [7, 0, 0, 0],
+        held: std::collections::HashMap::from([(3, 0), (7, 0)]),
+        ..Default::default()
+    });
+    script.set_party(PartyState {
+        members: vec![PartyMemberInfo {
+            guid: 7,
+            name: "Bob".into(),
+        }],
+        own_guid: 3,
+        ..Default::default()
+    });
+    let end = |guid| super::combat_log::Unit {
+        guid,
+        name: Some("Someone".into()),
+        flags: 0x511,
+        raid_flags: 0,
+        controller: None,
+    };
+    let event = |subevent, dest, amount: Option<i64>| super::combat_log::Event {
+        subevent,
+        source: None,
+        dest: Some(end(dest)),
+        spell: None,
+        values: amount
+            .into_iter()
+            .flat_map(|n| [V::Int(n), V::Int(0), V::Int(1)])
+            .chain((0..7).map(|_| V::Nil))
+            .collect(),
+        dest_health: Some((60, 100 * dest as u32)),
+    };
+    let log = |e| super::combat_log::record(script.lua(), e);
+    log(event("SWING_DAMAGE", 3, Some(30)));
+    log(event("UNIT_DIED", 3, None));
+    // Twelve hits on Bob, of which the newest ten are kept, with a hit on the player between.
+    for amount in 1..=12 {
+        log(event("SWING_DAMAGE", 7, Some(amount)));
+    }
+    log(event("SWING_DAMAGE", 3, Some(5)));
+    log(event("UNIT_DIED", 7, None));
+    log(event("SWING_DAMAGE", 9, Some(8)));
+    log(event("UNIT_DIED", 9, None));
+    script
+        .run(
+            r#"
+        assert(C_DeathRecap.HasRecapEvents(1) and C_DeathRecap.HasRecapEvents(2))
+        assert(not C_DeathRecap.HasRecapEvents(3), "a stranger's death has none")
+        local bob = C_DeathRecap.GetRecapEvents(2)
+        assert(table.getn(bob) == 10 and bob[1].amount == 12 and bob[10].amount == 3)
+        assert(C_DeathRecap.GetRecapMaxHealth(2) == 700)
+        local own = C_DeathRecap.GetRecapEvents()
+        assert(table.getn(own) == 1 and own[1].amount == 30, "the player's own, not the newest")
+        assert(C_DeathRecap.GetRecapMaxHealth() == 300)
+        "#,
         )
         .unwrap();
 }

@@ -1,4 +1,4 @@
--- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.25.5), with its values, in
+-- Every Enum table ClassicAPI's C++ registers (RegisterIntegerEnum, v1.27.0), with its values, in
 -- one place: the layer's modules and the ClassicAPI addon read these. Each line names the file that
 -- registers it. Loaded before any other chunk of the layer, which only adds tables of its own.
 -- `Constants.MoneyFormattingConstants` is numbers.lua's.
@@ -9,6 +9,10 @@ local enums = {
   ActionBarSet = { None = 0, Mkb = 1, Gamepad = 2, All = 3 },
   -- addons/EnableState.cpp
   AddOnEnableState = { None = 0, Some = 1, All = 2 },
+  -- security/Restrictions.cpp
+  AddOnRestrictionType = {
+    Combat = 0, Encounter = 1, ChallengeMode = 2, PvPMatch = 3, Map = 4, Chat = 5,
+  },
   -- addons/Info.cpp
   AddOnSecurityStatus = { Secure = 0, Insecure = 1, Banned = 2, NotAvailable = 3 },
   -- profile/AddOnProfilerApi.cpp
@@ -40,8 +44,17 @@ local enums = {
     ClassJunk = 16, ClassQuestItems = 32, ExcludeJunkSell = 64, ClassReagents = 128,
     ExpansionCurrent = 256, ExpansionLegacy = 512,
   },
+  -- bindings/Context.cpp
+  BindingContext = {
+    None = 0, HousingEditor = 1, HousingEditorBasicDecorMode = 2, HousingEditorExpertDecorMode = 3,
+    HousingEditorCustomizeMode = 4, HousingEditorCleanupMode = 5, HousingEditorLayoutMode = 6,
+    HousingEditorBasicAndExpertDecorMode = 7, HousingEditorExteriorCustomizationMode = 8,
+    GamepadModeInGameCore = 9,
+  },
   -- bindings/Api.cpp
   BindingSet = { Default = 0, Account = 1, Character = 2, Current = 3 },
+  -- gamepad/Api.cpp
+  ClientPlatformType = { Windows = 0, Macintosh = 1 },
   -- encoding/Compress.cpp
   CompressionLevel = { Default = 0, OptimizeForSpeed = 1, OptimizeForSize = 2 },
   -- encoding/Compress.cpp
@@ -96,10 +109,38 @@ local enums = {
   FlightPathFaction = { Neutral = 0, Horde = 1, Alliance = 2 },
   -- taxi/Map.cpp
   FlightPathState = { Current = 0, Reachable = 1, Unreachable = 2 },
+  -- security/Restrictions.cpp
+  ForbiddenAspect = {
+    SetToDefaults = 1, ScriptBindings = 2, UntrustedScriptExecution = 4,
+    UntrustedLayoutScriptExecution = 8, EventRegistrations = 16, AlwaysPropagateInput = 32,
+    ScriptedInput = 64, QueryFocus = 128, ChangeAnimationTarget = 256, RemoveSecretAspects = 512,
+    ChangeParent = 1024, SetTexture = 2048, QueryRotation = 4096, QueryAnimationProgress = 8192,
+    AddAnimations = 16384,
+  },
+  -- gamepad/ActionStorage.cpp
+  GamepadPossessBarOverride = {
+    SpecialPageTopBar = 1, Page1LeftBar = 2, Page1RightBar = 3, Page1BottomBar = 4, Page2TopBar = 5,
+    Page2LeftBar = 6, Page2RightBar = 7, Page2BottomBar = 8, Page3TopBar = 9, Page3LeftBar = 10,
+    Page3RightBar = 11, Page3BottomBar = 12,
+  },
+  -- gamepad/Api.cpp
+  GamePadPowerLevel = {
+    Critical = 0, Low = 1, Medium = 2, High = 3, Wired = 4, Unknown = 5,
+  },
+  -- gamepad/ActionStorage.cpp
+  GamepadStanceBarOverride = {
+    None = 1, Page1LeftBar = 2, Page1RightBar = 3, Page1BottomBar = 4, Page2TopBar = 5,
+    Page2LeftBar = 6, Page2RightBar = 7, Page2BottomBar = 8, Page3TopBar = 9, Page3LeftBar = 10,
+    Page3RightBar = 11, Page3BottomBar = 12,
+  },
+  -- gamepad/Targeting.cpp
+  GamepadTargetingFilters = { Hostile = 0, Friendly = 1, All = 2 },
   -- gossip/Info.cpp
   GossipOptionStatus = { Available = 0, Unavailable = 1, Locked = 2, AlreadyComplete = 3 },
   -- editbox/InputContext.cpp
   InputContext = { None = 0, Keyboard = 1, Mouse = 2, GamePad = 3 },
+  -- input/InterfaceStyle.cpp
+  InputDeviceInterfaceType = { Mkb = 0, Gamepad = 1 },
   -- item/TypeInfo.cpp
   InventoryType = {
     IndexNonEquipType = 0, IndexHeadType = 1, IndexNeckType = 2, IndexShoulderType = 3,
@@ -129,6 +170,12 @@ local enums = {
   ItemSoundType = { Pickup = 0, Drop = 1, Use = 2, Close = 3 },
   -- model/DressUp.cpp
   ItemTryOnReason = { Success = 0, WrongRace = 1, NotEquippable = 2, DataPending = 3 },
+  -- item/TypeInfo.cpp
+  ItemWeaponSubclass = {
+    Axe1H = 0, Axe2H = 1, Bows = 2, Guns = 3, Mace1H = 4, Mace2H = 5, Polearm = 6, Sword1H = 7,
+    Sword2H = 8, Warglaive = 9, Staff = 10, Bearclaw = 11, Catclaw = 12, Unarmed = 13, Generic = 14,
+    Dagger = 15, Thrown = 16, Obsolete3 = 17, Crossbow = 18, Wand = 19, Fishingpole = 20,
+  },
   -- curve/Curve.cpp
   LuaCurveType = { Linear = 0, Step = 1, Cosine = 2, Cubic = 3 },
   -- model/SceneActor.cpp
@@ -143,6 +190,8 @@ local enums = {
     PvPWarModeOrb = 10, PvPWarModeFire = 11, PartyPose = 12, AzeriteItemLevelUpToast = 13,
     AzeritePowers = 14, AzeriteRewardGlow = 15,
   },
+  -- nameplate/Stacking.cpp
+  NamePlateStackType = { None = 0, Enemy = 1, Friendly = 2 },
   -- text/NumericFormatter.cpp
   NumericRuleFormatRounding = { Nearest = 0, Up = 1, Down = 2 },
   -- combat/Swing.cpp
@@ -176,6 +225,8 @@ local enums = {
   SecondsFormatterIntervalWhitespace = { Preserve = 0, Strip = 1, StripIgnoreLocale = 2 },
   -- death/SelfResurrect.cpp
   SelfResurrectOptionType = { Spell = 0, Item = 1 },
+  -- target/SoftUnit.cpp
+  SoftTargetEnableFlags = { None = 0, Gamepad = 1, Kbm = 2, Any = 3 },
   -- spell/Info.cpp
   SpellBookItemType = { None = 0, Spell = 1, FutureSpell = 2, PetAction = 3, Flyout = 4 },
   -- spell/Info.cpp
@@ -238,7 +289,7 @@ local enums = {
 }
 for name, values in pairs(enums) do Enum[name] = values end
 
--- The Constants groups ClassicAPI's C++ registers (RegisterConstants, v1.25.5).
+-- The Constants groups ClassicAPI's C++ registers (RegisterConstants, v1.27.0).
 Constants = Constants or {}
 -- encoding/Limits.cpp
 Constants.EncodingLimits = { EncodingDecompressSizeLimit = 104857600, EncodingStackSizeLimit = 100 }
@@ -247,4 +298,20 @@ Constants.LossOfControlConsts = { LOSS_OF_CONTROL_ACTIVE_INDEX = 1 }
 -- model/TransmogConstants.cpp
 Constants.Transmog = {
   NoTransmogID = 0, MainHandTransmogIsIndividualWeapon = -1, MainHandTransmogIsPairedWeapon = 0,
+}
+-- unit/RaidTarget.cpp
+Constants.RaidMarkerConsts = {
+  MAX_RAID_TARGETS_USER = 8, MAX_RAID_TARGETS_RESTRICTED = 8, MAX_VALID_RAID_TARGETS = 0,
+  MAX_RAID_MARKERS = 8,
+}
+-- gamepad/ActionStorage.cpp
+Constants.GamepadActionBarConstants = {
+  NUM_SLOTS_PER_GAMEPAD_ACTION_BAR_GROUP = 4, NUM_GROUPS_PER_GAMEPAD_ACTION_BAR = 2,
+  NUM_SLOTS_PER_GAMEPAD_ACTION_BAR = 8, NUM_PAGEABLE_BARS_IN_GAMEPAD_ACTION_BAR_PAGE_UNIT = 4,
+  NUM_PAGEABLE_SLOTS_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT_STANDARD_PAGE = 32,
+  NUM_RESERVED_SLOTS_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT = 4,
+  NUM_PAGES_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT = 4,
+  NUM_STANDARD_PAGES_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT = 3,
+  GAMEPAD_ACTION_BAR_PAGE_UNIT_SPECIAL_PAGE_INDEX = 4,
+  NUM_PAGEABLE_SLOTS_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT = 96, NUM_GAMEPAD_STANCE_ACTION_BARS = 5,
 }

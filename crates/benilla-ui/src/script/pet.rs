@@ -13,7 +13,7 @@ use super::protected::{self, Tag};
 use super::Model;
 
 mod live;
-pub(crate) use live::{book_now, flags_now, menu_now, seat_bar, slot_now, stats_now};
+pub(crate) use live::{book_now, flags_now, menu_now, seat_bar, shown_slot, slot_now, stats_now};
 pub use live::{
     PetBarFlags, PetBarFlagsView, PetBookNow, PetMenuNow, PetSlot, PetSlots, PetStatsNow,
 };
@@ -186,7 +186,7 @@ fn latch_press(model: &mut Model, packed: u32) {
 /// A press's local half for a VM with no host open: [`latch_press`] on the copy, for the slot word
 /// `word` names. With one open the press applies inside its call, where the host latches the state
 /// word and signals `PET_BAR_UPDATE` ahead of the send (`0x4bc956`, `0x4bc979`, `0x4bd444`).
-fn press_locally(lua: &Lua, word: impl FnOnce(&Model) -> Option<u32>) {
+pub(in crate::script) fn press_locally(lua: &Lua, word: impl FnOnce(&Model) -> Option<u32>) {
     if super::host::open(lua) {
         return;
     }
@@ -446,7 +446,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(move |lua, i: Value| {
             // `is-number` else `Usage: GetPetActionInfo(index)` (`0x8478b8`, `0x4bdc67`).
             let i = binding_abi::index_arg32(lua, i, "Usage: GetPetActionInfo(index)")?;
-            let Some(v) = slot_now(lua, i) else {
+            let Some(v) = shown_slot(lua, i) else {
                 return Ok(super::binding_abi::tuple(&[None; 7]));
             };
             let text = |s: &Option<String>| match s {
@@ -475,7 +475,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // `is-number` else `Usage: GetPetActionCooldown(index)` (`0x8478d8`, `0x4bdfb7`).
             let i = binding_abi::index_arg32(lua, i, "Usage: GetPetActionCooldown(index)")?;
             let now = crate::script::clock::now(lua);
-            let spell = slot_now(lua, i)
+            let spell = shown_slot(lua, i)
                 .filter(|_| flags_now(lua).has_bar)
                 .filter(|v| matches!((v.packed >> 24) & 0x3F, 1..=5))
                 .map(|v| v.packed & 0xFFFF);
@@ -523,6 +523,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, i: Value| {
             // `is-number` else `Usage: CastPetAction(index)` (`0x8479d4`, `0x4be35b`).
             let i = binding_abi::index_arg32(lua, i, "Usage: CastPetAction(index)")?;
+            #[cfg(feature = "pfui")]
+            if super::pfui_host::pet_slots::owns(lua, i) {
+                return super::pfui_host::pet_slots::cast(lua, i);
+            }
             if i.wrapping_sub(1) > 10 {
                 return Err(mlua::Error::RuntimeError(
                     "Invalid slot in CastPetAction".into(),
@@ -564,6 +568,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, i: mlua::Value| {
             let i =
                 super::binding_abi::number_arg(lua, i, "Usage: TogglePetAutocast(index)")? as u32;
+            #[cfg(feature = "pfui")]
+            if super::pfui_host::pet_slots::owns(lua, i) {
+                return super::pfui_host::pet_slots::toggle_autocast(lua, i);
+            }
             if i.wrapping_sub(1) > 10 {
                 return Err(mlua::Error::RuntimeError(
                     "Invalid slot in TogglePetAutocast".into(),

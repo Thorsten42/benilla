@@ -1,7 +1,7 @@
 //! ClassicAPI's smaller unit readers: `ClosestUnitPosition`, `InCombatLockdown`,
 //! `UnitCreatureFamilyID`, `UnitCreatureID`, `UnitFacing`, `UnitIsInMyGuild`, `UnitIsPossessed`,
 //! `UnitHealthMissing`, `UnitIsPet`, `UnitIsOtherPlayersPet`, `UnitOwnerGUID`, `UnitRaceBase`,
-//! `CanBeRaidTarget`, `UnitStandState`, the `LE_UNIT_STAT_*` constants, `IsFalling`,
+//! `CanBeRaidTarget`, `GetNextAvailableRaidTargetMarkerIndex`, `UnitStandState`, the `LE_UNIT_STAT_*` constants, `IsFalling`,
 //! `IsAssistingRitual`, `IsUnitUntargetable` and `SetUnitCursorTexture` (the image the world
 //! cursor would show over a unit, game object or corpse; the resting pointer only with
 //! `includeLowPriority`, which defaults to `SoftTargetLowPriorityIcons`; `style` is read by
@@ -12,7 +12,7 @@
 //!
 //! Follows ClassicAPI's `unit/ClosestPosition.cpp`, `unit/Combat.cpp`, `unit/CreatureFamily.cpp`,
 //! `unit/CreatureID.cpp`, `unit/Facing.cpp`, `unit/Flags.cpp`, `unit/Health.cpp`, `unit/Pet.cpp`,
-//! `unit/RaceBase.cpp`, `unit/RaidTargetEligible.cpp`, `unit/StandState.cpp`, `unit/Stat.cpp`,
+//! `unit/RaceBase.cpp`, `unit/RaidTarget.cpp`, `unit/RaidTargetEligible.cpp`, `unit/StandState.cpp`, `unit/Stat.cpp`,
 //! `unit/State.cpp`, `unit/Targetable.cpp` and `unit/CursorTexture.cpp`.
 
 use mlua::{Lua, MultiValue, Value};
@@ -96,6 +96,42 @@ fn held_player_named(lua: &Lua, name: &str) -> Option<UnitState> {
         .find(|state| {
             state.has_object && state.is_player && state.name.as_deref().is_some_and(named)
         })
+}
+
+/// The raid marks.
+const MARKS: i32 = 8;
+
+/// Whether raid mark `mark` can go to a new holder: nobody wears it, or, with `dead_foe`, its
+/// holder is dead and not friendly. A holder out of view counts as alive.
+fn mark_available(lua: &Lua, mark: i32, dead_foe: bool) -> bool {
+    let holder = ask(lua, &super::units::RaidMarkQuery(mark as u8)).unwrap_or(0);
+    if holder == 0 {
+        return true;
+    }
+    // The engine's reaction 3 or below, which the state holds plus one.
+    dead_foe
+        && super::units::raw_unit(lua, holder)
+            .is_some_and(|raw| raw.health.unwrap_or(0) as i32 <= 0)
+        && super::units::unit_state(lua, holder).is_some_and(|s| (1..=4).contains(&s.reaction))
+}
+
+/// `GetNextAvailableRaidTargetMarkerIndex`: from the mark `start` (0-based) up, or down with
+/// `reverse`, once round with `wrap`, the first available one; 0 when none is.
+fn next_available_mark(lua: &Lua, start: i32, reverse: bool, wrap: bool, dead_foe: bool) -> i32 {
+    let step = if reverse { -1 } else { 1 };
+    let mut slot = start;
+    for _ in 0..MARKS {
+        if wrap {
+            slot = slot.rem_euclid(MARKS);
+        } else if !(0..MARKS).contains(&slot) {
+            return 0;
+        }
+        if mark_available(lua, slot + 1, dead_foe) {
+            return slot + 1;
+        }
+        slot = slot.wrapping_add(step);
+    }
+    0
 }
 
 /// `CanBeRaidTarget`: a group member or a member's pet, else a held unit that is no player, or a
@@ -359,6 +395,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             can_be_raid_target(lua, &token)
         })?,
     )?;
+    g.set(
+        "GetNextAvailableRaidTargetMarkerIndex",
+        lua.create_function(
+            |lua, (start, reverse, wrap, dead): (Value, Value, Value, Value)| {
+                let usage = "local nextAvailableRaidTargetMarkerIndex = \
+                             GetNextAvailableRaidTargetMarkerIndex(startIndex [, reverseSearch, \
+                             wrapSearch, treatDeadNonFriendlyAsAvailable])";
+                let start = super::client_errors::index_arg(lua, start, 1, usage)? as i32;
+                let on = |v: Value| !matches!(v, Value::Nil | Value::Boolean(false));
+                Ok(next_available_mark(
+                    lua,
+                    start,
+                    on(reverse),
+                    on(wrap),
+                    on(dead),
+                ))
+            },
+        )?,
+    )?;
     // UnitStandState(unit): `UNIT_FIELD_BYTES_1` byte 0 of a held unit, else 0.
     g.set(
         "UnitStandState",
@@ -419,7 +474,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }))
         })?,
     )?;
-    // SetUnitCursorTexture(texture, unit[, style[, includeLowPriority]]) → hasCursor.
+    // SetUnitCursorTexture(texture, unit[, style[, includeLowPriority[, preferGamepadIcon]]]) →
+    // hasCursor.
     g.set(
         "SetUnitCursorTexture",
         lua.create_function(|lua, args: MultiValue| {
@@ -428,6 +484,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let unit = args.next().unwrap_or(Value::Nil);
             let _style = args.next();
             let low = args.next().unwrap_or(Value::Nil);
+            let gamepad = args.next().unwrap_or(Value::Nil);
             // Anything but a texture region: nothing returned, as the DLL's typed-object check.
             let Value::Table(texture) = texture else {
                 return Ok(MultiValue::new());
@@ -446,18 +503,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(n) => n.to_string(),
                     Value::Number(n) => crate::script::binding_abi::lua_number_text(n),
                     _ => return Err(mlua::Error::runtime(
-                        "Usage: SetUnitCursorTexture(texture, unit[, style[, includeLowPriority]])",
+                        "Usage: SetUnitCursorTexture(texture, unit[, style[, includeLowPriority[, \
+                         preferGamepadIcon]]])",
                     )),
                 };
+            let guid = super::auras::unit_guid(lua, &token).filter(|&guid| guid != 0);
+            let glyph = guid
+                .filter(|_| !matches!(gamepad, Value::Nil | Value::Boolean(false)))
+                .and_then(|guid| super::gamepad::glyph(lua, guid));
             let low_priority = match low {
                 Value::Nil => crate::script::cvars::cvar_text(lua, "SoftTargetLowPriorityIcons")
                     .is_some_and(|v| v.trim().parse::<f64>().unwrap_or(0.0) as i64 != 0),
                 Value::Boolean(b) => b,
                 _ => true,
             };
-            let path = super::auras::unit_guid(lua, &token)
-                .filter(|&guid| guid != 0)
-                .and_then(|guid| ask(lua, &UnitCursorImageQuery { guid, low_priority }).flatten());
+            let path = match glyph {
+                Some(glyph) => Some(glyph.to_string()),
+                None => guid.and_then(|guid| {
+                    ask(lua, &UnitCursorImageQuery { guid, low_priority }).flatten()
+                }),
+            };
             let has = path.is_some();
             texture
                 .get::<mlua::Function>("SetTexture")?

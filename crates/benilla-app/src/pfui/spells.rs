@@ -238,6 +238,61 @@ mod tests {
         );
     }
 
+    /// `CheckRecord` (`action/Range.cpp`) on the unit a script names: yes or no for a spell that
+    /// goes to a unit, nothing for one that does not or for a unit out of view.
+    #[test]
+    fn a_slots_range_is_measured_to_the_named_unit() {
+        const SIGHT: u32 = 6197;
+        const WOLF: u64 = 0xF130_0000_0000_0045;
+        let (mut app, _commands) = fixture();
+        let world = app.world_mut();
+        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+        let row = SpellRange {
+            min: 0.0,
+            max: 30.0,
+            flags: 0,
+        };
+        spells.ranges = benilla_formats::SpellRangeCatalog::from_rows([(4, row)].into());
+        let spell = |target: u32| SpellDisplay {
+            range_index: 4,
+            effect_implicit_target_a: [target, 0, 0],
+            ..Default::default()
+        };
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(SIGHT, spell(25)), (HEAL, spell(1))].into(),
+        );
+        let wolf = world
+            .spawn((
+                crate::net::Guid(WOLF),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (2, 0x9),
+                    (22, 10),
+                ])),
+                Transform::from_xyz(10.0, 0.0, 0.0),
+                GlobalTransform::default(),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(WOLF, wolf);
+        let ask = |app: &mut App, spell: u32, guid: u64| -> Option<bool> {
+            crate::script_calls::with_hosted_vm(app.world_mut(), |script| {
+                let lua = script.expect("a VM").lua();
+                benilla_ui::script::live::ask(lua, &SlotRangeQuery { spell, guid }).flatten()
+            })
+        };
+        assert_eq!(ask(&mut app, SIGHT, WOLF), Some(true));
+        assert_eq!(ask(&mut app, HEAL, WOLF), None);
+        assert_eq!(ask(&mut app, SIGHT, WOLF + 1), None);
+        app.world_mut()
+            .get_mut::<Transform>(wolf)
+            .unwrap()
+            .translation
+            .x = 60.0;
+        assert_eq!(ask(&mut app, SIGHT, WOLF), Some(false));
+    }
+
     /// A spell in the pet's book alone takes the pet's path (`spell/Usable.cpp` `ComputePet`,
     /// `spell/Cooldown.cpp`): usable while the pet can act and its focus covers the cost, short of
     /// power `noMana`, and its cooldown off the pet's list.

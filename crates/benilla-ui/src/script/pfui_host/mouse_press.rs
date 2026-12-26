@@ -640,7 +640,8 @@ impl UiScript {
 /// Frame `h`'s release slot (`vtbl+0x6c`): a started drag stops on it and drops on the hovered
 /// frame, else its `OnMouseUp` and a Button's click.
 fn further_release_slot(lua: &Lua, h: FrameHandle, at: (f32, f32), button: &str) {
-    let drag = input_flags::slot_takes(&model_ref(lua), h, button, false)
+    let takes = input_flags::slot_takes(&model_ref(lua), h, button, false);
+    let drag = takes
         .then(|| with_gesture(lua, h, |model| cursor::take_drag(model, button)))
         .flatten();
     if drag.is_some_and(|drag| drag.started) {

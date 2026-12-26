@@ -50,18 +50,8 @@ impl SmartBucket {
     /// The seat without the claim. Deviation: the plate caller snaps the result to device
     /// pixels before [`Self::claim`], because that way its border art blits 1:1.
     pub(crate) fn resolve(&self, desired: Rect, viewport: Vec2) -> Rect {
-        let (w, h) = (desired.width(), desired.height());
-        let (half_w, half_h) = (w * 0.5, h * 0.5);
-        let input = normalize(desired, viewport);
-        let solved = self.solve(input, viewport);
-        // `0x509720`'s center-X and top edge; `max()` keeps an over-wide rect's bounds ordered.
-        let cx =
-            ((solved.min.x + solved.max.x) * 0.5).clamp(half_w, (viewport.x - half_w).max(half_w));
-        let top = solved
-            .min
-            .y
-            .clamp(half_h, (viewport.y - half_h).max(half_h));
-        normalize(Rect::new(cx - half_w, top, cx + half_w, top + h), viewport)
+        let solved = self.solve(normalize(desired, viewport), viewport);
+        seat(solved, desired.size(), viewport)
     }
 
     /// `0x509660`.
@@ -93,6 +83,20 @@ impl SmartBucket {
         }
         input
     }
+}
+
+/// The seat tail (`0x509520`, `0x509ec0`) without the claim, for a rect of `size`: `0x509720`'s
+/// center-X and top edge clamped half a rect inside the screen, then normalized; `max()` keeps an
+/// over-wide rect's bounds ordered.
+pub(crate) fn seat(solved: Rect, size: Vec2, viewport: Vec2) -> Rect {
+    let (w, h) = (size.x, size.y);
+    let (half_w, half_h) = (w * 0.5, h * 0.5);
+    let cx = ((solved.min.x + solved.max.x) * 0.5).clamp(half_w, (viewport.x - half_w).max(half_w));
+    let top = solved
+        .min
+        .y
+        .clamp(half_h, (viewport.y - half_h).max(half_h));
+    normalize(Rect::new(cx - half_w, top, cx + half_w, top + h), viewport)
 }
 
 /// The search bound (`0x509dd0`): `(_ftol(viewport.x / width) + 1) * (_ftol(viewport.y / height) + 1)`

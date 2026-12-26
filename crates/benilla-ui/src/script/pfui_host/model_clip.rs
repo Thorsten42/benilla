@@ -1,7 +1,7 @@
 //! ClassicAPI's `Model:SetPortraitClip(enabled)`: the pane shows its picture inside the ellipse
 //! inscribed in its rect, a circle on a square pane, whatever model or unit it shows later. It
 //! answers whether the clip is on, which this renderer can always say yes to. Installed by the
-//! layer, so a stock Model keeps 1.12's surface. Follows ClassicAPI's `PortraitClip.cpp`.
+//! layer, so a stock Model keeps 1.12's surface. Follows ClassicAPI's `model/PortraitClip.cpp`.
 // Deviation: a pane partly past the screen's edge keeps the whole pane's ellipse, as benilla cuts
 // such a pane where the reference squashes its picture into the part on the screen, and with it
 // the ellipse.

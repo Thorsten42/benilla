@@ -1,14 +1,16 @@
 //! ClassicAPI's death recap (`combatlog/DeathRecap.cpp`), built from the kept combat log as
-//! 3.80.2's client builds it: at the player's death, walk the log newest first over the entries
-//! whose target is the player, back to the previous death; keep at most 5 damage entries whose
-//! amount past the overkill is above 0, and every `SPELL_INSTAKILL`; an entry with overkill
-//! starts the list over, so the killing hit comes first. Each death takes the next recap ID, and
-//! one with entries is kept, with the player's maximum health, in the next of 15 slots. Every
-//! `UNIT_DIED` / `UNIT_DESTROYED` carries `recapID, unconsciousOnDeath`: the ID for the player's
-//! death, -1 for any other, and 0 (1.12 has no unconscious death).
+//! 1.60.1's client builds it: at the death of the player or of a member of the group, walk the log
+//! newest first over the entries whose target is that unit, back to its previous death; keep at
+//! most 10 damage entries whose amount past the overkill is above 0, and every `SPELL_INSTAKILL`;
+//! an entry with overkill starts the list over, so the killing hit comes first. Each death takes
+//! the next recap ID, and one with entries is kept, with the unit's maximum health and whether it
+//! is the player's own, in the next of 60 slots. Every `UNIT_DIED` / `UNIT_DESTROYED` carries
+//! `recapID, unconsciousOnDeath`: the ID of its recap, -1 for a death that kept none, and 0 (1.12
+//! has no unconscious death).
 //!
 //! `C_DeathRecap.GetRecapEvents`, `GetRecapLink`, `GetRecapMaxHealth` and `HasRecapEvents` find a
-//! recap by ID, the latest with none given. Logging out empties the slots and restarts the IDs.
+//! recap by ID, the newest of the player's own with none given. Logging out empties the slots and
+//! restarts the IDs.
 //!
 //! Follows ClassicAPI's `combatlog/DeathRecap.cpp`.
 // A drain is weighed as ClassicAPI weighs it: its amount slot holds the power type, and its
@@ -20,8 +22,8 @@ use mlua::{Lua, Table, Value};
 
 use super::{Entry, Log};
 
-const RECAPS: usize = 15;
-const EVENTS: usize = 5;
+const RECAPS: usize = 60;
+const EVENTS: usize = 10;
 
 /// The damage events a recap keeps (ClassicAPI's `kDamageEvents` mask, by name).
 const DAMAGE: [&str; 11] = [
@@ -40,6 +42,8 @@ const DAMAGE: [&str; 11] = [
 
 struct Recap {
     id: i64,
+    /// The player's death, not a group member's.
+    own: bool,
     max_health: u32,
     /// Each kept entry's values and its `currentHP`, newest first.
     events: Vec<(Vec<ScriptValue>, &'static str, u32)>,
@@ -85,23 +89,25 @@ fn amount_and_overkill(subevent: &str, values: &[ScriptValue]) -> (i64, i64) {
     }
 }
 
-/// The player's guid from the host, never through a script's `UnitGUID`; none before the world.
-fn player_guid(lua: &Lua) -> Option<u64> {
-    Some(benilla_ui::script::pfui_host::units::player_guid(lua)).filter(|g| *g != 0)
-}
-
-/// The recap ID a death of `dest` carries: the player's makes one from the kept log, before its
-/// own entry is kept, so the walk stops at the previous death. `max_health` is the player's then.
+/// The recap ID a death of `dest` carries: one of the player or a group member makes it from the
+/// kept log, before its own entry is kept, so the walk stops at the unit's previous death.
+/// `max_health` is the unit's then.
 pub(super) fn on_death(lua: &Lua, dest: Option<u64>, max_health: u32) -> i64 {
-    let Some(player) = player_guid(lua).filter(|p| dest == Some(*p)) else {
+    use benilla_ui::script::pfui_host::{group_events, units};
+    let Some(unit) = dest.filter(|unit| *unit != 0) else {
         return -1;
     };
+    // The player's guid from the host, never through a script's `UnitGUID`.
+    let own = unit == units::player_guid(lua);
+    if !own && !group_events::is_member(lua, unit) {
+        return -1;
+    }
     let Some(mut log) = lua.app_data_mut::<Log>() else {
         return -1;
     };
     let mut kept: Vec<(Vec<ScriptValue>, &'static str, u32)> = Vec::new();
     for Entry { event, args, .. } in log.entries.iter().rev() {
-        if event.dest.as_ref().map(|d| d.guid) != Some(player) {
+        if event.dest.as_ref().map(|d| d.guid) != Some(unit) {
             continue;
         }
         if matches!(
@@ -146,22 +152,24 @@ pub(super) fn on_death(lua: &Lua, dest: Option<u64>, max_health: u32) -> i64 {
     let slot = recaps.slot;
     recaps.slots[slot] = Some(Recap {
         id,
+        own,
         max_health,
         events: kept,
     });
     id
 }
 
+/// `ArgRecap`: the recap of an ID, else the newest of the player's own.
 fn find(log: &Log, id: Option<i64>) -> Option<&Recap> {
-    let id = id.unwrap_or(log.recaps.last_id);
-    if id <= 0 {
-        return None;
+    let kept = log.recaps.slots.iter().flatten();
+    match id {
+        Some(id) => kept.into_iter().find(|r| id > 0 && r.id == id),
+        None => kept.filter(|r| r.own).max_by_key(|r| r.id),
     }
-    log.recaps.slots.iter().flatten().find(|r| r.id == id)
 }
 
 /// The optional ID argument as `ArgRecap` reads it: a number, or a string that reads as one,
-/// truncated; anything else names the latest recap.
+/// truncated; anything else names no ID.
 fn recap_id(lua: &Lua, v: &Value) -> Option<i64> {
     match v {
         Value::Integer(n) => Some(*n),

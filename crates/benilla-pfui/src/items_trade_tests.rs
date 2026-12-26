@@ -196,6 +196,10 @@ fn a_vendors_row_fills_in_with_its_record() {
         .unwrap();
     assert_eq!(asked(&mut script), 1);
     // A letter that begins a quest, for someone of a higher level than this player.
+    script.set_player_req_state(benilla_ui::script::PlayerReqState {
+        level: 15,
+        ..Default::default()
+    });
     script.set_item_template(
         LETTER,
         ItemTemplateView {

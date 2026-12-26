@@ -2,7 +2,8 @@
 //! reactive check and the cast counts (`spell/Reactive.cpp`, `spell/CastCount.cpp`), the book's
 //! tabs (`spell/Tabs.cpp`), an aura by its spell (`aura/Api.cpp`), the standings
 //! (`faction/Info.cpp`), the recent sound files (`sound/Mute.cpp`), the power divisor
-//! (`unit/Power.cpp`) and the lockdown answer (`unit/Combat.cpp`).
+//! (`unit/Power.cpp`), the lockdown answer (`unit/Combat.cpp`), the chat line by a language's id
+//! (`chat/Send.cpp`) and the forbidden aspects (`security/Restrictions.cpp`).
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ use benilla_ui::script::pfui_host::spell_state::{CarriedItemsQuery, ReactiveQuer
 use benilla_ui::script::pfui_host::{self, session};
 use benilla_ui::script::{
     CallHost, CallTail, FactionEntry, ItemTemplateView, ReputationState, ScriptCall,
-    SpellBookState, SpellSlotView, SpellTabName, SpellTabView, UiScript, UnitGuids,
+    SpellBookState, SpellSlotView, SpellTabName, SpellTabView, UiScript, UnitGuids, UnitState,
 };
 
 use crate::spell::Spell;
@@ -427,4 +428,66 @@ fn the_power_divisor_and_the_lockdown() {
     "#,
         )
         .unwrap();
+}
+
+/// `chat/Send.cpp`: the language by its id, the race's own for nil, and nothing sent for an id with
+/// no row; a name still goes as 1.12 takes it.
+#[test]
+fn a_chat_line_names_its_language_by_id() {
+    let mut s = stage();
+    s.keep_calls();
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            exists: true,
+            ..Default::default()
+        }),
+    );
+    s.set_language_table(vec![(1, "Orcish".into()), (7, "Common".into())]);
+    s.run(
+        r#"
+        local send = C_ChatInfo.SendChatMessage
+        send('a', 'SAY', 7)
+        send('b')
+        send('c', 'WHISPER', 1.9, 'Bob')
+        send('d', 'SAY', 3)
+        send('e', 'SAY', -1)
+        send('f', 'YELL', 'common')
+        local ok, message = pcall(send, 'g', 'SAY', 'Klingon')
+        assert(not ok and string.find(message, 'Unknown language', 1, true), message)
+        "#,
+    )
+    .unwrap();
+    let sent: Vec<_> = s
+        .take_chat_sends()
+        .into_iter()
+        .map(|c| (c.text, c.language, c.target))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("a".to_string(), Some(7), None),
+            ("b".to_string(), None, None),
+            ("c".to_string(), Some(1), Some("Bob".to_string())),
+            ("f".to_string(), Some(7), None),
+        ]
+    );
+}
+
+/// `security/Restrictions.cpp`: every region takes the aspects and keeps none.
+#[test]
+fn forbidden_aspects_are_taken_and_forgotten() {
+    let s = stage();
+    s.run(
+        r#"
+        local f = CreateFrame('Button')
+        for _, region in ipairs({ f, f:CreateTexture(), f:CreateFontString() }) do
+          assert(region:AddForbiddenAspects(Enum.ForbiddenAspect.ChangeParent) == nil)
+          region:AddForbiddenAspects('4')
+          local ok, message = pcall(region.AddForbiddenAspects, region)
+          assert(not ok and string.find(message, 'number expected, got no value', 1, true), message)
+        end
+        "#,
+    )
+    .unwrap();
 }

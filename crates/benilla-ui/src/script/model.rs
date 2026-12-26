@@ -145,6 +145,14 @@ pub(crate) struct Model {
     /// head ([`super::cvars::drain_cvar_updates`]).
     #[cfg(feature = "pfui")]
     pub(crate) cvar_updates: Vec<String>,
+    /// `InputDeviceInterfaceStyle` moved since the layer last looked
+    /// ([`super::pfui_host::interface_style::step`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) interface_style_moved: bool,
+    /// The gamepad settings that moved since the last frame, each with the value it had
+    /// ([`super::pfui_host::gamepad`]).
+    #[cfg(feature = "pfui")]
+    pub(crate) gamepad_moves: Vec<(super::pfui_host::gamepad::Setting, String)>,
     /// The order of `RegisterEvent` calls and CVar writes, each event's and each CVar's last
     /// ([`super::pfui_host::registered_since_write`]).
     #[cfg(feature = "pfui")]
@@ -956,6 +964,13 @@ pub(crate) struct Model {
     /// The draft's other attachments and the mails on their way out, a ClassicAPI client's.
     #[cfg(feature = "pfui")]
     pub(crate) mail_draft: super::pfui_host::mail::Draft,
+    /// The spells of the open line's recipes the layer's filters hide
+    /// (`pfui_host::trade_skill_filter`), named ahead of each pass over the list.
+    #[cfg(feature = "pfui")]
+    pub(crate) trade_skill_filtered: HashSet<u32>,
+    /// What the layer's auto-loot decision keeps.
+    #[cfg(feature = "pfui")]
+    pub(crate) auto_loot: super::pfui_host::auto_loot::State,
     /// The usable stationery, in the picker's order.
     pub(crate) mail_stationeries: Vec<mail::StationeryView>,
     /// `SelectStationery`'s `Stationery.dbc` id; 0 is none, which silences `SendMail`.
@@ -1497,6 +1512,10 @@ impl Model {
             #[cfg(feature = "pfui")]
             cvar_updates: Vec::new(),
             #[cfg(feature = "pfui")]
+            interface_style_moved: false,
+            #[cfg(feature = "pfui")]
+            gamepad_moves: Vec::new(),
+            #[cfg(feature = "pfui")]
             pfui_order: Default::default(),
             #[cfg(feature = "pfui")]
             anim_frames: HashSet::new(),
@@ -1815,6 +1834,10 @@ impl Model {
             mail_send_item: None,
             #[cfg(feature = "pfui")]
             mail_draft: super::pfui_host::mail::Draft::default(),
+            #[cfg(feature = "pfui")]
+            trade_skill_filtered: HashSet::new(),
+            #[cfg(feature = "pfui")]
+            auto_loot: super::pfui_host::auto_loot::State::default(),
             mail_stationeries: Vec::new(),
             mail_stationery: 0,
             mail_packages: Vec::new(),

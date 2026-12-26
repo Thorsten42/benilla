@@ -10,6 +10,7 @@ pub(crate) mod area_loot;
 mod attention;
 pub(crate) mod autocomplete;
 pub(crate) mod bags;
+pub(crate) mod binding_contexts;
 pub(crate) mod casts;
 mod catalogs;
 pub(crate) mod character_cvars;
@@ -50,11 +51,12 @@ pub(crate) mod nampower_player;
 pub(crate) mod nampower_records;
 #[cfg(feature = "nampower")]
 pub(crate) mod nampower_tooltip;
+mod pet_slots;
 pub(crate) mod plate_rules;
+pub(crate) mod plate_stacking;
 pub(crate) mod quests;
 pub(crate) mod raid_markers;
 mod resurrect;
-mod script_memory;
 pub(crate) mod session_events;
 mod social;
 pub(crate) mod soft_target;
@@ -291,11 +293,13 @@ impl Plugin for PfuiPlugin {
         character_cvars::register(app);
         action_cam::register(app);
         action_slots::register(app);
+        pet_slots::register(app);
         input::register(app);
+        crate::player::swim_hold::register(app);
+        crate::player::camera_center::register(app);
         combat_file::register(app);
         combat_log::register(app);
         resurrect::register(app);
-        script_memory::register(app);
         lockout::register(app);
         #[cfg(feature = "nampower")]
         spell_queue::register(app);
@@ -322,6 +326,7 @@ impl Plugin for PfuiPlugin {
         crate::ui_unit::pfui::register(app);
         crate::ui_aura::pfui::register(app);
         crate::ui_mail::pfui::register(app);
+        crate::ui_loot::pfui::register(app);
         crate::target::pfui::register(app);
         app.add_systems(Update, feed_clock.in_set(InputSnapshots));
         app.init_resource::<WindowPixels>();
@@ -354,12 +359,19 @@ impl Plugin for PfuiPlugin {
 fn raise_held_events(
     mut vm: crate::script_calls::HostedVm,
     commands: Option<Res<crate::net::NetCommands>>,
+    motion: Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
 ) {
+    let mouse_moved = motion.is_some_and(|motion| motion.delta != Vec2::ZERO);
     vm.run(|script| {
         let Some(script) = script else {
             return;
         };
         benilla_ui::script::pfui_host::raise_held(script.lua());
+        // The mouse is in use, also while it turns the view.
+        if mouse_moved {
+            benilla_ui::script::pfui_host::gamepad::mouse_moved(script.lua());
+        }
+        benilla_ui::script::pfui_host::interface_style::step(script.lua());
         // The world tick's step of a mail with more than one item.
         if script.step_mail_queue() {
             if let Some(commands) = &commands {

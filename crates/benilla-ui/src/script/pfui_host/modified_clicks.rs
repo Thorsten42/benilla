@@ -303,7 +303,8 @@ impl UiScript {
 
 /// Declare the `<ModifiedClick>` nodes of the `Bindings.xml` at `path`, ahead of its bindings: the
 /// root's own children, one with no action or with a name there already warned of in the load's
-/// record. A file that does not parse is the bindings loader's to report.
+/// record. Its `<Binding>` nodes declare their contexts here too ([`super::binding_contexts`]). A
+/// file that does not parse is the bindings loader's to report.
 pub(crate) fn declare(lua: &Lua, xml: &str, path: &str) -> Status {
     let mut status = Status::default();
     if !super::layer_installed(lua) {
@@ -324,15 +325,22 @@ pub(crate) fn declare(lua: &Lua, xml: &str, path: &str) -> Status {
     let path = crate::status::install_path(path);
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     for node in document.root_element().children() {
-        if !node.tag_name().name().eq_ignore_ascii_case("ModifiedClick") {
-            continue;
-        }
+        let tag = node.tag_name().name();
         let attribute = |name: &str| {
             node.attributes()
                 .find(|a| a.name().eq_ignore_ascii_case(name))
                 .map(|a| a.value())
                 .filter(|value| !value.is_empty())
         };
+        if tag.eq_ignore_ascii_case("Binding") {
+            if let (Some(name), Some(context)) = (attribute("name"), attribute("bindingContext")) {
+                model.keybinds.contexts.declare(name, context);
+            }
+            continue;
+        }
+        if !tag.eq_ignore_ascii_case("ModifiedClick") {
+            continue;
+        }
         let Some(action) = attribute("action") else {
             status.report(1, format!("Found modified click with no action in {path}"));
             continue;

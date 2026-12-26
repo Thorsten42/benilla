@@ -345,6 +345,49 @@ pub(super) fn book_slot<'a>(
     }
 }
 
+/// `SendSpellAutocast 0x4bccb0`, on the last word of the pet's list that names the spell
+/// (`0x4bd160`): the gate's tag 2 first (`0x4bccc1`), then a usable pet (`0x4bccce`) and the
+/// word's bit 31 (`0x4bccf5`), as they stand.
+pub(super) fn send_spell_autocast(lua: &Lua, spell_id: u32) -> mlua::Result<()> {
+    if !protected::gate(lua, Tag::CAST) || !super::pet::flags_now(lua).actions_usable {
+        return Ok(());
+    }
+    let listed = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let book = super::pet::book_now(lua, &model);
+        let mut words = book.slots.iter().rev();
+        words
+            .find(|b| b.spell_id == spell_id)
+            .filter(|b| b.autocast.is_some_and(|(allowed, _)| allowed))
+            .map(|b| b.packed)
+    };
+    let Some(packed) = listed else {
+        return Ok(());
+    };
+    // The copy's words follow, for a VM with no host to ask.
+    super::tick::verb(lua, |model| {
+        let word = packed ^ super::pet::AUTOCAST_ON;
+        let mut words = model.pet_book.slots.iter_mut().rev();
+        if let Some(book) = words.find(|b| b.spell_id == spell_id) {
+            super::pet::set_book_word(book, word);
+        }
+        for slot in &mut model.pet_bar.slots {
+            let view = &mut slot.view;
+            if view.packed & super::pet::ACTION_MASK == word & super::pet::ACTION_MASK {
+                view.packed =
+                    view.packed & !super::pet::AUTOCAST_ON | word & super::pet::AUTOCAST_ON;
+                view.autocast_enabled = view.packed & super::pet::AUTOCAST_ON != 0;
+            }
+        }
+    });
+    super::calls::submit(
+        lua,
+        ScriptCall::Pet(super::PetCall::SpellAutocast(spell_id)),
+    )?;
+    super::tick::verb(lua, |model| model.raise("PET_BAR_UPDATE", Vec::new()));
+    Ok(())
+}
+
 /// `PickupSpell(id, bookType)` (`0x4b42a0` into `0x4b3260`), the spell button's drag and
 /// shift-click (`SpellBookFrame.lua:266-290`). It reads the held spell, then clears with
 /// `ClearCursor(1,1)` (`0x4b3293`) whatever is held. Picking up the spell already held only puts
@@ -709,50 +752,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "ToggleSpellAutocast",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
             let (id, book_type) = spell_slot_args(lua, id, book_type, "ToggleSpellAutocast")?;
-            // `SendSpellAutocast 0x4bccb0` opens on the gate's tag 2 (`0x4bccc1`).
-            if !is_pet_book(&book_type) || !protected::gate(lua, Tag::CAST) {
-                return Ok(());
-            }
-            // The gate (`0x4bccce`) and the word's bit 31 (`0x4bccf5`), as they stand.
-            let allowed = super::pet::flags_now(lua).actions_usable && {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                book_slot(lua, &model, id, &book_type)
-                    .is_some_and(|b| b.autocast.is_some_and(|(allowed, _)| allowed))
-            };
-            if !allowed {
+            if !is_pet_book(&book_type) {
                 return Ok(());
             }
             let spell_id = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                book_slot(lua, &model, id, &book_type).map(|b| (b.spell_id, b.packed))
+                book_slot(lua, &model, id, &book_type).map(|b| b.spell_id)
             };
-            let Some((spell_id, packed)) = spell_id else {
-                return Ok(());
-            };
-            // The copy's words follow, for a VM with no host to ask.
-            super::tick::verb(lua, |model| {
-                let word = packed ^ super::pet::AUTOCAST_ON;
-                if let Some(book) = slot_index(id)
-                    .and_then(|i| model.pet_book.slots.get_mut(i))
-                    .filter(|b| b.spell_id == spell_id)
-                {
-                    super::pet::set_book_word(book, word);
-                }
-                for slot in &mut model.pet_bar.slots {
-                    let view = &mut slot.view;
-                    if view.packed & super::pet::ACTION_MASK == word & super::pet::ACTION_MASK {
-                        view.packed =
-                            view.packed & !super::pet::AUTOCAST_ON | word & super::pet::AUTOCAST_ON;
-                        view.autocast_enabled = view.packed & super::pet::AUTOCAST_ON != 0;
-                    }
-                }
-            });
-            super::calls::submit(
-                lua,
-                ScriptCall::Pet(super::PetCall::SpellAutocast(spell_id)),
-            )?;
-            super::tick::verb(lua, |model| model.raise("PET_BAR_UPDATE", Vec::new()));
-            Ok(())
+            spell_id.map_or(Ok(()), |spell_id| send_spell_autocast(lua, spell_id))
         })?,
     )?;
 

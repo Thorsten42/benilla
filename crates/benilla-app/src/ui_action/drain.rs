@@ -342,6 +342,8 @@ impl ClickCastDrain<'_, '_> {
     /// answered (`0x5f06e1`-`0x5f06ef`).
     pub(crate) fn then(&mut self, script: Option<&mut UiScript>, then: ClickCastThen) {
         if let (Some(byte), Some(script)) = (then.0, script) {
+            #[cfg(feature = "pfui")]
+            script.skin_decided();
             script.set_auto_loot(byte);
         }
     }

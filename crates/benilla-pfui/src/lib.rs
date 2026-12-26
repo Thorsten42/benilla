@@ -17,7 +17,7 @@ pub mod combat_file;
 pub mod combat_log;
 pub mod creature;
 mod curve_eval;
-mod cvar_bits;
+pub mod cvar_bits;
 pub mod damage_meter;
 mod defaults;
 pub mod display;
@@ -143,6 +143,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "ClearFocus",
         "IsInGroup",
         "IsInRaid",
+        "GetNumGroupMembers",
+        "UnitInAnyGroup",
         "UnitSubName",
         "C_NamePlate",
         "C_NamePlateManager",
@@ -1130,6 +1132,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             // ClassicAPI's `CVAR_UPDATE` by name for the CVars that moved since the last frame,
             // ahead of everything else the frame runs (`cvar/Update.cpp`).
             benilla_ui::script::drain_cvar_updates(lua);
+            // The gamepad settings that moved, beside them (`gamepad/ActionStorage.cpp`).
+            benilla_ui::script::pfui_host::gamepad::frame(lua);
             let timers = timer_pass.call::<()>(());
             let durations = duration_pass.call::<()>(());
             // Tiled textures follow the sizes the fills above just set.
@@ -1200,6 +1204,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::register_extension_cvar(lua, &name, &default)
             })?,
         )?;
+    {
+        use benilla_ui::script::check_extension_cvar;
+        use benilla_ui::script::pfui_host::{gamepad, interface_style};
+        check_extension_cvar(lua, interface_style::CVAR, interface_style::check);
+        check_extension_cvar(lua, "GamePadEnable", gamepad::check_enable);
+        check_extension_cvar(lua, "GamePadSingleActiveID", gamepad::check_active_device);
+    }
     // `camera/Settings.cpp`'s validators: a value outside the range is refused with
     // "Value out of range (min - max)".
     {
@@ -1340,6 +1351,7 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .set_name("@benilla-pfui/engine_tail.lua")
         .call::<()>(engine.clone())?;
     lua.set_named_registry_value(spell::LOCKOUTS, engine.get::<Value>("lockouts")?)?;
+    lua.set_named_registry_value(spell::BUFS, engine.get::<Value>("spell_bufs")?)?;
     let slots = benilla_ui::script::pfui_host::macro_display::bridge(lua)?;
     crate::chunk(lua, include_str!("macro_display.lua"))?
         .set_name("@benilla-pfui/macro_display.lua")
@@ -1596,11 +1608,18 @@ mod durations_tests;
 mod aura_tests;
 
 #[cfg(test)]
+mod auto_loot_tests;
+
+#[cfg(test)]
 mod font_string_tests;
 #[cfg(test)]
 mod frame_alpha_tests;
 #[cfg(test)]
+mod gamepad_tests;
+#[cfg(test)]
 mod globals_tests;
+#[cfg(test)]
+mod plate_stacking_tests;
 
 #[cfg(test)]
 mod state_events_tests;
@@ -1638,6 +1657,8 @@ mod animation_tests;
 #[cfg(test)]
 mod animation_xml_tests;
 #[cfg(test)]
+mod binding_context_tests;
+#[cfg(test)]
 mod click_script_tests;
 #[cfg(test)]
 mod cooldown_tests;
@@ -1648,9 +1669,13 @@ mod event_dispatch_tests;
 #[cfg(test)]
 mod flag_argument_tests;
 #[cfg(test)]
+mod host_ask_tests;
+#[cfg(test)]
 mod item_info_tests;
 #[cfg(test)]
 mod line_mask_tests;
+#[cfg(test)]
+mod mail_tests;
 #[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]
@@ -1659,6 +1684,8 @@ mod model_scripts_tests;
 mod modified_click_tests;
 #[cfg(test)]
 mod own_globals_tests;
+#[cfg(test)]
+mod pet_slot_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
@@ -1683,6 +1710,8 @@ mod tooltip_change_tests;
 mod tooltip_lines_tests;
 #[cfg(test)]
 mod tooltip_script_tests;
+#[cfg(test)]
+mod trade_skill_filter_tests;
 #[cfg(test)]
 mod widgets_d7_tests;
 #[cfg(test)]

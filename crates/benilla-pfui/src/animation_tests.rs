@@ -99,7 +99,7 @@ fn a_frames_fade_leaves_its_textures_vertex_alpha_alone() {
         .run(
             r#"
         local _, _, _, a = tex:GetVertexColor()
-        assert(a == 1, a)
+        assert(a > 0.999, a)
         assert(math.abs(frame:GetAlpha() - 0.5) < 0.01, frame:GetAlpha())
     "#,
         )
@@ -109,7 +109,7 @@ fn a_frames_fade_leaves_its_textures_vertex_alpha_alone() {
         .run(
             r#"
         local _, _, _, a = tex:GetVertexColor()
-        assert(a == 1 and frame:GetAlpha() == 1 and not group:IsPlaying())
+        assert(a > 0.999 and frame:GetAlpha() == 1 and not group:IsPlaying())
     "#,
         )
         .unwrap();

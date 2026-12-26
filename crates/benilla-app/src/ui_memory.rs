@@ -136,13 +136,18 @@ pub(crate) struct UiMemoryPlugin;
 impl Plugin for UiMemoryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ScriptMemoryWatch>()
-            .init_resource::<LeavingWorldArmed>()
-            .add_systems(
-                PreUpdate,
-                watch_script_memory
-                    .before(crate::ui_script::run_pending_reload)
-                    .run_if(crate::ui_script::ingame_ui_up),
-            );
+            .init_resource::<LeavingWorldArmed>();
+        // ClassicAPI's `ui/ScriptMemoryLimit.cpp`: there is no limit, as in every later client. The
+        // CVar, the AddOns dialog's box and the two glue functions stay and turn nothing back on.
+        if cfg!(feature = "pfui") {
+            return;
+        }
+        app.add_systems(
+            PreUpdate,
+            watch_script_memory
+                .before(crate::ui_script::run_pending_reload)
+                .run_if(crate::ui_script::ingame_ui_up),
+        );
     }
 }
 

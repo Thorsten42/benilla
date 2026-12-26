@@ -45,20 +45,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 // The equipment set cursor (`equipment_actions.lua` answers it first).
                 CursorPayload::Action(_) => Vec::new(),
-                // The book slot of the held spell, 0 when it has left the book.
+                // The slot of the held spell in the player's book, else in the pet's; 0 when it has
+                // left both.
                 CursorPayload::Spell(spell) if spell.spell_id == 0 => Vec::new(),
-                CursorPayload::Spell(spell) => vec![
-                    string("spell")?,
-                    number(
-                        super::player_book(lua)
-                            .slots
+                CursorPayload::Spell(spell) => {
+                    let at = |slots: &[crate::script::SpellSlotView]| {
+                        slots
                             .iter()
                             .position(|slot| slot.spell_id == spell.spell_id)
-                            .map_or(0, |at| at as u32 + 1),
-                    ),
-                    string("spell")?,
-                    number(spell.spell_id),
-                ],
+                    };
+                    let (slot, book) = match at(&super::player_book(lua).slots) {
+                        Some(slot) => (slot as u32 + 1, "spell"),
+                        None => match at(&super::pet_book(lua).slots) {
+                            Some(slot) => (slot as u32 + 1, "pet"),
+                            None => (0, "spell"),
+                        },
+                    };
+                    vec![
+                        string("spell")?,
+                        number(slot),
+                        string(book)?,
+                        number(spell.spell_id),
+                    ]
+                }
                 // The cursor holds the macro's id; its place in the table is answered, nothing
                 // when it has none.
                 CursorPayload::Macro(macro_) => match model.macros.index_of_id(macro_.id) {

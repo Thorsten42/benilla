@@ -6,15 +6,11 @@
 
 use mlua::{Function, Lua, MultiValue, Value};
 
-use super::{spell_effective::SpellInRangeQuery, units};
+use super::{pet_slots::LAST_SLOT, spell_effective::SpellInRangeQuery, units};
 use crate::script::binding_abi::number_arg;
 use crate::script::live::ask;
-use crate::script::pet::{flags_now, slot_now, PetActionView};
+use crate::script::pet::{flags_now, shown_slot, PetActionView};
 
-/// The pet bar's slots, and the eight the DLL adds past them for the gamepad's possess bar, which
-/// stay empty here.
-const SLOTS: u32 = 10;
-const LAST_SLOT: u32 = 18;
 /// A slot word's types: 1 to 5 a spell, 6 a reaction, 7 a command; and the Attack command.
 const TYPE_REACTION: u32 = 6;
 const TYPE_COMMAND: u32 = 7;
@@ -33,9 +29,7 @@ fn slot_usable(lua: &Lua, index: i32) -> bool {
     if !flags.has_bar || !(1..=LAST_SLOT).contains(&index) {
         return true;
     }
-    let spell = (index <= SLOTS)
-        .then(|| slot_now(lua, index))
-        .flatten()
+    let spell = shown_slot(lua, index)
         .map(|slot| word(&slot))
         .filter(|(kind, _)| (1..=5).contains(kind));
     match spell {
@@ -50,8 +44,8 @@ fn slot_usable(lua: &Lua, index: i32) -> bool {
 fn slot_info(lua: &Lua, index: i32) -> mlua::Result<MultiValue> {
     let slot = u32::try_from(index)
         .ok()
-        .filter(|index| (1..=SLOTS).contains(index) && flags_now(lua).has_bar)
-        .and_then(|index| slot_now(lua, index))
+        .filter(|index| (1..=LAST_SLOT).contains(index) && flags_now(lua).has_bar)
+        .and_then(|index| shown_slot(lua, index))
         .filter(|slot| slot.packed != 0);
     let Some(slot) = slot else {
         return Ok(MultiValue::new());

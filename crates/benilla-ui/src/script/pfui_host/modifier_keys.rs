@@ -54,6 +54,12 @@ pub(super) fn held(lua: &Lua) -> u8 {
     lua.app_data_ref::<Sides>().map_or(0, |s| s.down) & engine
 }
 
+/// The sides down as the key records left them, a running binding's own among them
+/// (`Modifier::HeldMask`).
+pub(super) fn down(lua: &Lua) -> u8 {
+    lua.app_data_ref::<Sides>().map_or(0, |s| s.down)
+}
+
 /// Tell each side that changed, and forget the sides the engine no longer holds.
 fn reconcile(lua: &Lua) {
     let now = held(lua);

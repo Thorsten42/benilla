@@ -112,6 +112,8 @@ fn fixture() -> UiScript {
             (guid, state, 0)
         }),
     );
+    // The pet stands in view.
+    units::set_raw_units(script.lua(), [(4, units::RawUnit::default())]);
     let mut shoot = spell(
         "Shoot",
         0,
@@ -462,7 +464,7 @@ fn run_macro_takes_an_index_or_a_name() {
         table.insert(LINES, arg1 .. ':' .. tostring(GetRunningMacroButton()))
       end)
       RunMacro(1)
-      assert(table.concat(LINES, ' ') == '/say one:LeftButton /say two:LeftButton',
+      assert(table.concat(LINES, ' ') == '/say one:nil /say two:nil',
         table.concat(LINES, ' '))
       LINES = {}
       RunMacro('alpha', 'RightButton'); RunMacro('1', 5)

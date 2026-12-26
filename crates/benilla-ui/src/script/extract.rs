@@ -60,6 +60,8 @@ impl UiScript {
     pub fn extract(&self) -> Vec<ExtractedQuad> {
         // The files set since the last draw take their stamps: this draw forces them.
         self.model_mut().texels.flush();
+        #[cfg(feature = "pfui")]
+        super::nameplate::pfui::stacking::before_draw(self.lua());
         let model = self.model_ref();
         let list = order::traversal(&model.arena);
         let default_data = super::RegionData::default();

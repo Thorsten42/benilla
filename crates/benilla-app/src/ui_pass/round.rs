@@ -2,6 +2,8 @@
 //! `Model:SetPortraitClip` ([`benilla_ui::widget::ModelState::round`]). The cut is in the quad's
 //! shape: a pane's picture may be a cell of an atlas, where the material's own circle, which reads
 //! the texture coordinate, would land elsewhere.
+//!
+//! Follows ClassicAPI's `model/PortraitClip.cpp`.
 
 use bevy::prelude::*;
 

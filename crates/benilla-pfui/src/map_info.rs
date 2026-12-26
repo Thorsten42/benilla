@@ -785,8 +785,8 @@ mod tests {
               return table.concat(seen, " ")
             end
             assert(ids(947, Enum.UIMapType.Continent) == "-1 -5" and ids(947, 3) == "")
-            assert(ids(947, nil, true) == "-1 14 17 -5", ids(947, nil, true))
-            assert(ids(947, "3.7", 0) == "14 17" and ids(947, Enum.UIMapType.Dungeon, true) == "")
+            assert(ids(947, nil, true) == "-1 14 17 -5 12", ids(947, nil, true))
+            assert(ids(947, "3.7", 0) == "14 17 12" and ids(947, Enum.UIMapType.Dungeon, true) == "")
             assert(ids(-1, nil, true) == "14 17" and ids("x", 3, true) == "")
             for _, wrong in ipairs({ 7, -1, "zone", {} }) do
               local ok, err = pcall(C_Map.GetMapChildrenInfo, 947, wrong)

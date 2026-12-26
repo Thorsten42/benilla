@@ -4,7 +4,8 @@
 use benilla_ui::script::pfui_host::input_events::{flag, PlayerInput, PlayerInputQuery};
 use benilla_ui::script::pfui_host::{group_events, input_events, session};
 use benilla_ui::script::{
-    PartyMemberInfo, PartyRequest, PartyState, ScriptCall, UiScript, UnitGuids, UnitState,
+    PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, ScriptCall, UiScript, UnitGuids,
+    UnitState,
 };
 
 fn layered() -> UiScript {
@@ -100,6 +101,63 @@ fn the_group_verbs_take_tokens_and_names_as_the_dll_does() {
         0
     );
     assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// `group/Info.cpp` and `group/Roster.cpp`: the counts take the player in, and a group type of 2 asks
+/// for the instance group, which 1.12 has none of.
+#[test]
+fn the_group_queries_count_the_player_and_take_a_group_type() {
+    let mut script = layered();
+    let numbers = |script: &UiScript| -> String {
+        script
+            .eval(
+                r#"
+            local out = ""
+            for _, kind in { "none", 1, 2, "2", true } do
+                if kind == "none" then kind = nil end
+                out = out .. tostring(IsInGroup(kind)) .. "," .. tostring(IsInRaid(kind)) .. ","
+                    .. GetNumGroupMembers(kind) .. " "
+            end
+            return out
+            "#,
+            )
+            .unwrap()
+    };
+    let row = |own: &str| format!("{own} {own} false,false,0 false,false,0 {own} ");
+    assert_eq!(numbers(&script), row("false,false,0"));
+    grouped(&mut script);
+    assert_eq!(numbers(&script), row("true,false,2"));
+    script
+        .run(
+            r#"
+            assert(LE_PARTY_CATEGORY_HOME == 1 and LE_PARTY_CATEGORY_INSTANCE == 2)
+            assert(NUM_LE_PARTY_CATEGORYS == 2)
+            assert(UnitInAnyGroup("player") == true and UnitInAnyGroup("party1") == true)
+            assert(UnitInAnyGroup("party2") == false and UnitInAnyGroup() == false)
+            assert(UnitInAnyGroup("party1", 1) == true and UnitInAnyGroup("party1", 2) == false)
+            local ok, err = pcall(UnitInAnyGroup, {})
+            assert(not ok and string.find(err,
+                "(Usage: local result = UnitInAnyGroup([unit, partyIndex]))", 1, true), err)
+            "#,
+        )
+        .unwrap();
+    assert!(group_events::is_member(script.lua(), 7) && !group_events::is_member(script.lua(), 3));
+
+    // A raid of three: its roster has the player, and members of the other groups.
+    let row_of = |guid| RaidMemberInfo {
+        guid,
+        ..Default::default()
+    };
+    script.set_party(PartyState {
+        raid: vec![row_of(3), row_of(7), row_of(9)],
+        own_guid: 3,
+        ..Default::default()
+    });
+    assert_eq!(numbers(&script), row("true,true,3"));
+    for guid in [3, 7, 9] {
+        assert!(group_events::is_member(script.lua(), guid), "{guid}");
+    }
+    assert!(!group_events::is_member(script.lua(), 0));
 }
 
 fn watch_group(script: &UiScript) {
