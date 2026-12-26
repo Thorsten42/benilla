@@ -610,7 +610,19 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
         "FARCLIP,BENILLA_OPTION_FOG_DISTANCE,ENVIRONMENT_DETAIL,\
          BENILLA_OPTION_ENVIRONMENT_DISTANCE,BENILLA_OPTION_GROUND_COVER_DENSITY,TEXTURE_DETAIL"
     );
-    assert_eq!(names(2), "RESOLUTION,BENILLA_OPTION_RENDER_SCALE");
+    assert_eq!(
+        names(2),
+        "RESOLUTION,BENILLA_OPTION_RENDER_SCALE,BENILLA_OPTION_UPSCALER,\
+         BENILLA_OPTION_RCAS_SHARPNESS,BENILLA_OPTION_FRAME_GENERATION"
+    );
+    assert!(
+        s.eval::<bool>(
+            "local o = GameOptions[2].options[3] \
+             return type(getglobal(o.identifier .. 'Dropdown_Init')) == 'function'"
+        )
+        .unwrap(),
+        "Turtle's window fills a dropdown through this global"
+    );
     assert_eq!(names(4), "BENILLA_OPTION_HD_PATCHES");
     assert_eq!(names(6), "BENILLA_OPTION_DISABLE_SPAM_FILTER");
     assert_eq!(names(7), "BENILLA_OPTION_AUTO_LOOT");
