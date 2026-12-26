@@ -172,31 +172,32 @@ fn a_delete_clears_each_slot_that_holds_the_macro_and_no_other() {
 }
 
 /// `SStrCopy` into the record's 0x40-byte name (`0x4f11fc`, `0x4f12e1`) keeps 63 bytes and does not
-/// trim; the body keeps 256 characters (`0x4f1580`). The stock edit boxes stop shorter on their own.
+/// trim; the body keeps 512 characters (`0x4f1580`). The macro window's edit boxes stop shorter on
+/// their own.
 #[test]
-fn the_verbs_keep_a_63_byte_name_and_a_256_character_body() {
+fn the_verbs_keep_a_63_byte_name_and_a_512_character_body() {
     let s = script();
     s.run(&format!(
         r#"CreateMacro("{}", 1, "{}")"#,
         "N".repeat(100),
-        "b".repeat(300)
+        "b".repeat(600)
     ))
     .unwrap();
     let (name, body) = s
         .eval::<(String, String)>("local n, _, b = GetMacroInfo(1) return n, b")
         .unwrap();
-    assert_eq!((name.len(), body.len()), (63, 256));
+    assert_eq!((name.len(), body.len()), (63, 512));
 
     s.run(&format!(
         r#"EditMacro(1, "{}", nil, "{}")"#,
         "M".repeat(70),
-        "c".repeat(257)
+        "c".repeat(513)
     ))
     .unwrap();
     let (name, body) = s
         .eval::<(String, String)>("local n, _, b = GetMacroInfo(1) return n, b")
         .unwrap();
-    assert_eq!((name.len(), body.len()), (63, 256));
+    assert_eq!((name.len(), body.len()), (63, 512));
 
     // A cut inside a character stops at its boundary: 62 of the 63 bytes of 40 two-byte characters
     // (the deviation of `cut_name`).
@@ -217,10 +218,11 @@ fn the_verbs_keep_a_63_byte_name_and_a_256_character_body() {
     assert_eq!(s.eval::<String>("return GetMacroInfo(1)").unwrap(), "");
 }
 
-/// A body is copied through 0x400 bytes (`0x4f1556`) and then counted to 256 characters. 255
-/// four-byte characters and two more fit the 1023 bytes, so the 256th character is kept and the
-/// 257th cut; 300 four-byte characters do not, and the 256th, cut in its fourth byte, is dropped
-/// whole, because the decoder returns -1 at the NUL inside it (`0x41ab69` into `0x41aada`).
+/// A body is copied through 0x400 bytes (`0x4f1556`) and then counted to 512 characters. 500
+/// two-byte characters and 23 more fill the 1023 bytes, so the 512th character is kept and the
+/// 513th cut; 300 four-byte characters do not fit, and the 256th, cut in its fourth byte, is
+/// dropped whole, because the decoder returns -1 at the NUL inside it (`0x41ab69` into
+/// `0x41aada`).
 #[test]
 fn a_body_is_cut_to_1023_bytes_before_it_is_counted() {
     let s = script();
@@ -233,8 +235,9 @@ fn a_body_is_cut_to_1023_bytes_before_it_is_counted() {
         kept
     };
     let emoji = "\u{1F600}";
-    let fits = kept(format!("{}ab", emoji.repeat(255)));
-    assert_eq!(fits, format!("{}a", emoji.repeat(255)));
+    let wide = "\u{e9}".repeat(500);
+    let fits = kept(format!("{wide}{}", "a".repeat(23)));
+    assert_eq!(fits, format!("{wide}{}", "a".repeat(12)));
     assert_eq!(kept(emoji.repeat(300)), emoji.repeat(255));
 }
 
