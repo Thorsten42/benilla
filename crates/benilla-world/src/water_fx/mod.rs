@@ -530,6 +530,7 @@ fn push_water_foam(
                 main_entity: Entity::PLACEHOLDER,
                 light: None,
                 clip: None,
+                motion: crate::particles::buffer::EffectMotion::Static,
             },
         );
     }

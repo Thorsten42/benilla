@@ -633,6 +633,11 @@ fn warm_ui_quad_lane(warm: Res<WarmPass>, mut quads: ResMut<crate::ui_pass::UiQu
 /// per warm view: `wow_effect` is a specialized lane whose pipelines exist only when a draw is
 /// queued, so no menagerie entity reaches it. Per frame, as the stream clears every frame.
 ///
+/// While the world upscales, `EffectVelocityPipeline` draws the same stream again for the world
+/// camera's motion, so these draws warm its pipelines too. An upscaler switched on after the warm
+/// set has run finds them cold: each then compiles on its first draw, as the world's other
+/// pipelines for the changed view do.
+///
 /// [`EffectPipelineKey`]: benilla_world::particles::render::EffectPipelineKey
 fn warm_effect_lane(
     warm: Res<WarmPass>,
@@ -696,6 +701,7 @@ fn warm_effect_lane(
                             main_entity: cam,
                             light: None,
                             clip: None,
+                            motion: benilla_world::particles::buffer::EffectMotion::Static,
                         },
                     );
                 }
@@ -728,6 +734,7 @@ fn warm_effect_lane(
                 main_entity: cam,
                 light: None,
                 clip: None,
+                motion: benilla_world::particles::buffer::EffectMotion::Static,
             },
         );
     }

@@ -215,6 +215,8 @@ pub(crate) fn simulate_ribbons(
         // Keeps the camera's `&GlobalTransform` read disjoint from these writes.
         Without<WorldCamera>,
     >,
+    // Each drawn head's place last frame, and this one's, for its motion.
+    mut heads: Local<[bevy::ecs::entity::EntityHashMap<Vec3>; 2]>,
 ) {
     *verdict = RibbonVerdict::default();
     let Ok((cam, cam_tf, frustum, projection)) = world_cam.single() else {
@@ -226,6 +228,12 @@ pub(crate) fn simulate_ribbons(
     let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
     let dt = time.delta_secs().min(0.1);
     let now = time.elapsed_secs();
+    let track_motion = quads.tracks_motion();
+    let [last_heads, heads_now] = &mut *heads;
+    heads_now.clear();
+    if !track_motion {
+        last_heads.clear();
+    }
     for (entity, mut trail, mut entity_tf, mut entity_global) in &mut trails {
         let RibbonTrail {
             def,
@@ -428,8 +436,17 @@ pub(crate) fn simulate_ribbons(
             ));
         }
         verdict.drawn += 1;
+        // The head moved; the edges behind it stay where they were laid.
+        let head_moved = if track_motion {
+            heads_now.insert(entity, node);
+            last_heads
+                .get(&entity)
+                .map_or(Vec3::ZERO, |last| node - *last)
+        } else {
+            Vec3::ZERO
+        };
         let start = quads.begin();
-        for w in pairs.windows(2) {
+        for (i, w) in pairs.windows(2).enumerate() {
             let ((t0, b0, a0), (t1, b1, a1)) = (w[0], w[1]);
             let (ua0, ua1) = (u0 + (u1 - u0) * a0, u0 + (u1 - u0) * a1);
             for (pos, uv) in [
@@ -443,6 +460,15 @@ pub(crate) fn simulate_ribbons(
                     uv,
                     color: rgba,
                 });
+            }
+            if track_motion {
+                // The head pair is the first quad's `b₀` and `t₀`.
+                let head = if i == 0 {
+                    head_moved.to_array()
+                } else {
+                    [0.0; 3]
+                };
+                quads.motion.extend([head, [0.0; 3], [0.0; 3], head]);
             }
         }
         quads.commit_quads(
@@ -480,9 +506,11 @@ pub(crate) fn simulate_ribbons(
                 main_entity: entity,
                 light: None, // trails never carry a light override (world lane only)
                 clip: None,  // …and never ride a UI model pane's atlas cell
+                motion: crate::particles::buffer::EffectMotion::PerVertex,
             },
         );
     }
+    std::mem::swap(last_heads, heads_now);
 }
 
 /// Registers the per-frame ribbon simulation; the model spawn sites call [`spawn_ribbon`].

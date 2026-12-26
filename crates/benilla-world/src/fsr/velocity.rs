@@ -10,9 +10,9 @@
 //!   names, raid marks). Skinned parts skin twice (`velocity.wesl`), from the live palettes and from
 //!   last world frame's copy of the shared light buffer ([`RigPalettePrev`]).
 //!
-//! The effect lane (particles, ribbons, trails, decals) writes no motion yet: where it draws, the
-//! surface behind it reprojects and the reactive mask answers for the effect. Nothing else moves
-//! geometry: the sky sits at depth 0 and reprojects by rotation, and terrain, WMOs, `static_gx` and
+//! - **Effects** (`effect_velocity.rs`): the particles, ribbons, trails and decals, after the parts.
+//!
+//! Nothing else moves geometry: the sky sits at depth 0 and reprojects by rotation, and terrain, WMOs, `static_gx` and
 //! water are static, their animated shading left to the shading-change detector and that mask.
 //!
 //! From tripleslash's benilla-bourbon.
@@ -35,13 +35,15 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::ViewDepthStencilTexture;
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewUniformOffset};
 use bevy::shader::ShaderDefVal;
 use bytemuck::{Pod, Zeroable};
 
+use super::effect_velocity::EffectVelocityFrame;
 use super::upscaler::FsrState;
 use super::{FsrVelocityTarget, FsrView};
 use crate::lighting::SharedLightBuffer;
+use crate::particles::render::EffectMeta;
 
 /// How a part covers the pixels it draws, as the main pass's own test: opaque everywhere, alpha
 /// test at the vanilla 224/255, a blend where alpha is at least one half, an add where the colour
@@ -570,8 +572,15 @@ pub(super) fn prepare_velocity(
 /// it, and refresh the previous-pose copy of the rig palettes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fsr_velocity_pass(
-    view: ViewQuery<(&FsrVelocityTarget, &ViewDepthStencilTexture)>,
+    view: ViewQuery<(
+        &FsrVelocityTarget,
+        &ViewDepthStencilTexture,
+        &ExtractedView,
+        &ViewUniformOffset,
+    )>,
     frame: Res<VelocityFrame>,
+    effects: Res<EffectVelocityFrame>,
+    effect_meta: Res<EffectMeta>,
     mut prev: ResMut<RigPalettePrev>,
     light: Option<Res<SharedLightBuffer>>,
     meshes: Res<RenderAssets<RenderMesh>>,
@@ -579,7 +588,7 @@ pub(super) fn fsr_velocity_pass(
     pipeline_cache: Res<PipelineCache>,
     mut render_context: RenderContext,
 ) {
-    let (target, depth) = view.into_inner();
+    let (target, depth, extracted, view_offset) = view.into_inner();
     let diagnostics = render_context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     {
@@ -651,6 +660,13 @@ pub(super) fn fsr_velocity_pass(
                 }
             }
         }
+        effects.draw(
+            &mut pass,
+            &pipeline_cache,
+            &effect_meta,
+            extracted.retained_view_entity.main_entity,
+            view_offset.offset,
+        );
         span.end(&mut pass);
     }
     // This frame's pose becomes the next world frame's previous one, while a skinned part is in

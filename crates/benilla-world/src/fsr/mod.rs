@@ -5,6 +5,7 @@
 //! - [`caps`]: the device's narrow storage formats.
 //! - [`upscaler`]: the upscaler chain, `Core3d` systems on views carrying [`FsrView`].
 //! - [`velocity`]: the velocity target moving model parts draw their motion into.
+//! - [`effect_velocity`]: the effect lane's draws of that pass.
 //!
 //! The world reprojects from depth, by the camera's movement; what [`velocity`] draws overrides it.
 //!
@@ -17,11 +18,14 @@ use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::ExtractResourcePlugin;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureUsages};
+use bevy::render::render_resource::{
+    CachedPipelineState, PipelineCache, SpecializedRenderPipelines, TextureUsages,
+};
 use bevy::render::renderer::{render_system, RenderAdapter, RenderDevice};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 pub mod caps;
+pub mod effect_velocity;
 pub mod upscaler;
 pub mod velocity;
 
@@ -204,6 +208,7 @@ fn debug_views(
     views: Query<(Entity, &FsrView, &FsrState)>,
     pipelines: Option<Res<upscaler::FsrPipelines>>,
     velocity: Res<velocity::VelocityFrame>,
+    effects: Res<effect_velocity::EffectVelocityFrame>,
     pipeline_cache: Res<PipelineCache>,
     mut last: Local<Option<bevy::platform::time::Instant>>,
 ) {
@@ -238,7 +243,10 @@ fn debug_views(
         "FSR_UPSCALE ran={ran} compiling={compiling} depth_unbindable={unbindable} pending={pending:?}"
     );
     let (parts, skinned) = velocity.draw_counts();
-    info!("FSR_VELOCITY parts={parts} skinned={skinned}");
+    info!(
+        "FSR_VELOCITY parts={parts} skinned={skinned} effects={}",
+        effects.draw_count()
+    );
 }
 
 pub struct FsrPlugin;
@@ -261,17 +269,28 @@ impl Plugin for FsrPlugin {
         render_app
             .init_resource::<velocity::RigPalettePrev>()
             .init_resource::<velocity::VelocityFrame>()
+            .init_resource::<effect_velocity::EffectVelocityFrame>()
+            .init_resource::<SpecializedRenderPipelines<effect_velocity::EffectVelocityPipeline>>()
             // Startup runs again when the renderer is rebuilt, which leaves cached ids stale.
             .add_systems(RenderStartup, |mut commands: Commands| {
                 commands.remove_resource::<upscaler::FsrPipelines>();
                 commands.remove_resource::<velocity::VelocityPipelines>();
                 commands.insert_resource(velocity::VelocityFrame::default());
+                commands.remove_resource::<effect_velocity::EffectVelocityPipeline>();
+                commands.insert_resource(effect_velocity::EffectVelocityFrame::default());
+                commands.insert_resource(SpecializedRenderPipelines::<
+                    effect_velocity::EffectVelocityPipeline,
+                >::default());
                 commands.insert_resource(velocity::RigPalettePrev::default());
             })
             .add_systems(
                 Render,
                 (
-                    (upscaler::init_pipelines, velocity::init_pipelines)
+                    (
+                        upscaler::init_pipelines,
+                        velocity::init_pipelines,
+                        effect_velocity::init_pipeline,
+                    )
                         .run_if(any_with_component::<FsrView>)
                         .run_if(not(resource_exists::<upscaler::FsrPipelines>)),
                     upscaler::prepare_fsr,
@@ -279,6 +298,11 @@ impl Plugin for FsrPlugin {
                 )
                     .chain()
                     .in_set(RenderSystems::PrepareResources),
+            )
+            // After the lane's merge walk (`prepare_effects`, `PrepareResources`).
+            .add_systems(
+                Render,
+                effect_velocity::prepare_effect_velocity.in_set(RenderSystems::PrepareBindGroups),
             )
             .add_systems(
                 Core3d,
