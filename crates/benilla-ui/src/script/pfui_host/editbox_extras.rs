@@ -119,6 +119,20 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     methods.set(
+        "SetReadOnly",
+        lua.create_function(|lua, (this, read_only): (Table, Value)| {
+            let on = !matches!(read_only, Value::Nil | Value::Boolean(false));
+            with_box(lua, &this, |eb| eb.read_only = on)?;
+            Ok(())
+        })?,
+    )?;
+    methods.set(
+        "IsReadOnly",
+        lua.create_function(|lua, this: Table| {
+            Ok(with_box(lua, &this, |eb| eb.read_only)?.unwrap_or(false))
+        })?,
+    )?;
+    methods.set(
         "IsInIMECompositionMode",
         lua.create_function(|lua, this: Table| {
             frame_handle_of(lua, &this)?;

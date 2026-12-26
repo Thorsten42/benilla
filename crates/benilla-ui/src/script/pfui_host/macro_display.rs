@@ -50,9 +50,19 @@ fn repaint(model: &mut Model, id: u32) {
     ));
 }
 
-/// The bridge `macro_display.lua` runs with.
+/// The bridge `macro_display.lua` runs with, and after it the slot readers of `action_reads.lua`.
 pub fn bridge(lua: &Lua) -> mlua::Result<Table> {
     let bridge = lua.create_table()?;
+    // `extra_slots()`: a list of the layer's own slots (121 to 360) that hold an action, nil for
+    // none.
+    bridge.set(
+        "extra_slots",
+        lua.create_function(|lua, ()| {
+            let slots =
+                super::action_find::extra_slots(&lua.app_data_ref::<Model>().expect("model"));
+            Ok((!slots.is_empty()).then_some(slots))
+        })?,
+    )?;
     // `binding(index)`: the macro's id, cached spell (0 none, -1 a value that named nothing) and
     // its pet-book flag; nothing for an empty entry.
     bridge.set(

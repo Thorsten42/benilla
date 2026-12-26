@@ -60,6 +60,9 @@ pub(crate) mod land;
 mod move_trace;
 mod movement_net;
 pub(crate) use movement_net::send_heartbeat;
+// ClassicAPI's camera centring and held swim commands, read off the interface.
+#[cfg(feature = "pfui")]
+pub(crate) mod pfui;
 mod posture;
 // A movement command's press or release, run inside the frame's input records.
 mod press;
@@ -73,6 +76,8 @@ mod server_ride;
 mod setup;
 mod state;
 mod swim;
+#[cfg(feature = "pfui")]
+mod swim_hold;
 mod view_subject;
 /// A far-sight pose, for a test that seats the camera on another object.
 #[cfg(test)]

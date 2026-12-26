@@ -167,6 +167,12 @@ fn notify(lua: &Lua, object: Target, enter: bool, motion: bool, moved: bool) {
         }
         Target::Frame(h) => h,
     };
+    let _notifying = moved.then(|| enter_leave_motion::notifying(lua, h));
+    notify_frame(lua, h, enter);
+}
+
+/// Frame `h`'s own enter or leave notify, by its type; one destroyed gets nothing.
+pub(super) fn notify_frame(lua: &Lua, h: FrameHandle, enter: bool) {
     // A disabled Button is hovered and runs neither script ([`button::hover_notify_runs`]), read
     // as its notify runs, after what the ones before it did.
     let script = {
@@ -178,12 +184,37 @@ fn notify(lua: &Lua, object: Target, enter: bool, motion: bool, moved: bool) {
             .then(|| model.frame_to_id.get(&h).copied())
             .flatten()
     };
-    let _notifying = moved.then(|| enter_leave_motion::notifying(lua, h));
     match script {
         _ if !enter => mouseover::leave(lua, h, script),
         Some(id) => mouseover::enter(lua, h, id),
         // One with motion scripts while disabled runs its bare `OnEnter`.
         None => mouseover::disabled_motion(lua, h, "OnEnter"),
+    }
+}
+
+/// `object` as Lua has it; none for one destroyed.
+pub(super) fn wrapper(lua: &Lua, object: Target) -> mlua::Result<Option<Table>> {
+    match object {
+        Target::Frame(h) => {
+            let id = {
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                if model.arena.frame(h).is_none() {
+                    return Ok(None);
+                }
+                model.frame_id(h)
+            };
+            frame_wrapper(lua, id).map(Some)
+        }
+        Target::Region(rh) => {
+            let id = {
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                if model.arena.region(rh).is_none() {
+                    return Ok(None);
+                }
+                model.region_id(rh)
+            };
+            region_wrapper(lua, id).map(Some)
+        }
     }
 }
 
@@ -215,29 +246,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 .unwrap_or_default();
             let list = lua.create_table()?;
             for object in objects {
-                let wrapper = match object {
-                    Target::Frame(h) => {
-                        let id = {
-                            let mut model = lua.app_data_mut::<Model>().expect("model");
-                            if model.arena.frame(h).is_none() {
-                                continue;
-                            }
-                            model.frame_id(h)
-                        };
-                        frame_wrapper(lua, id)?
-                    }
-                    Target::Region(rh) => {
-                        let id = {
-                            let mut model = lua.app_data_mut::<Model>().expect("model");
-                            if model.arena.region(rh).is_none() {
-                                continue;
-                            }
-                            model.region_id(rh)
-                        };
-                        region_wrapper(lua, id)?
-                    }
-                };
-                list.raw_push(wrapper)?;
+                if let Some(object) = wrapper(lua, object)? {
+                    list.raw_push(object)?;
+                }
             }
             Ok(list)
         })?,

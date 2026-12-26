@@ -747,7 +747,11 @@ pub(crate) fn push_answered_record(
                 script.set_item_template(id, view);
             }
             None if !items.template_answered(entry) => return,
-            None => script.drop_item_template(entry),
+            None => {
+                script.drop_item_template(entry);
+                #[cfg(feature = "pfui")]
+                benilla_ui::script::pfui_host::item_result(script.lua(), entry, false);
+            }
         }
         items.vm_took(entry);
     });
@@ -855,8 +859,6 @@ pub(super) fn feed_item_stats(
                 .into_iter()
                 .filter(|&id| items.template(id, 0, Ask::Read).is_some()),
         );
-        #[cfg(feature = "pfui")]
-        crate::pfui::resolve_item_misses(script, pending, &items);
         if pending.is_empty() {
             return;
         }

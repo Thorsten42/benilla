@@ -25,6 +25,10 @@ pub(super) use events_regions::new_region;
 pub(crate) use events_regions::{broken_handler, xml_title_region};
 #[cfg(feature = "pfui")]
 pub(crate) use events_regions::{frame_script_name, set_script};
+#[cfg(feature = "pfui")]
+pub(in crate::script) use events_regions::{
+    register as register_event, unregister as unregister_event,
+};
 mod frame_state;
 mod layout_methods;
 #[cfg(feature = "pfui")]

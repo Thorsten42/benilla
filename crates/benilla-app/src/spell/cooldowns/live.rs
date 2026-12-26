@@ -7,7 +7,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_ui::script::{CooldownQuery, CooldownTriple, GlobalCooldownQuery};
+use benilla_ui::script::{CooldownQuery, CooldownSource, CooldownSourceQuery, CooldownTriple};
 
 use super::Cooldowns;
 use crate::query_cache::Ask;
@@ -102,9 +102,9 @@ impl CooldownLive<'_, '_> {
         }
     }
 
-    /// [`GlobalCooldownQuery`]'s answer: the spell, with item 0, on the player's list as
+    /// [`CooldownSourceQuery`]'s answer: the spell, with item 0, on the player's list as
     /// [`Self::read`]'s `Spell` arm reads it, or the pet's as its `PetSpell` arm does.
-    fn global(&self, spell: u32, pet: bool) -> Option<bool> {
+    fn source(&self, spell: u32, pet: bool) -> Option<CooldownSource> {
         let catalog = self.spells.as_deref().map(|s| &s.catalog);
         let list = if pet {
             &self.pet.as_deref()?.cooldowns
@@ -117,13 +117,21 @@ impl CooldownLive<'_, '_> {
             catalog.and_then(|c| c.get(spell)),
             std::time::Instant::now(),
         );
-        Some(info.remaining_ms > 0 && info.global)
+        Some(if info.remaining_ms == 0 {
+            CooldownSource::default()
+        } else {
+            CooldownSource {
+                category: info.category,
+                global: info.global,
+                remaining_ms: info.remaining_ms,
+            }
+        })
     }
 }
 
 impl crate::script_calls::live::LiveFamily for CooldownLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|q: &CooldownQuery| self.read(*q))
-            || ask.answer(|q: &GlobalCooldownQuery| self.global(q.0, q.1))
+            || ask.answer(|q: &CooldownSourceQuery| self.source(q.0, q.1))
     }
 }

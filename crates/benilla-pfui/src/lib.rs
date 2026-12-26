@@ -5,6 +5,7 @@
 //! pfUI's load gate requires, beside a table that marks the surface as emulated and partial.
 //! The headless audit is separate from the client and does not install or modify addons.
 
+mod action_reads;
 mod attributes;
 pub mod bags;
 mod baselib;
@@ -16,7 +17,7 @@ pub mod combat_file;
 pub mod combat_log;
 pub mod creature;
 mod curve_eval;
-mod cvar_bits;
+pub mod cvar_bits;
 pub mod damage_meter;
 mod defaults;
 pub mod display;
@@ -142,6 +143,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "ClearFocus",
         "IsInGroup",
         "IsInRaid",
+        "GetNumGroupMembers",
+        "UnitInAnyGroup",
         "UnitSubName",
         "C_NamePlate",
         "C_NamePlateManager",
@@ -480,26 +483,6 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 .map_or_else(|| lua.create_table(), Ok)
         })?,
     )?;
-    // `carried_items()`: the player list's items in slots 0-68 as `{slot, entry, contents}`, a
-    // container's held entries in `contents` (`GetAverageItemLevel`'s walk).
-    engine.set(
-        "carried_items",
-        lua.create_function(|lua, ()| {
-            use benilla_ui::script::pfui_host::spell_state::CarriedItemsQuery;
-            let items = benilla_ui::script::live::ask(lua, &CarriedItemsQuery).unwrap_or_default();
-            let out = lua.create_table()?;
-            for (slot, entry, contents) in items {
-                let item = lua.create_table()?;
-                item.set("slot", slot)?;
-                item.set("entry", entry)?;
-                if let Some(contents) = contents {
-                    item.set("contents", lua.create_sequence_from(contents)?)?;
-                }
-                out.raw_push(item)?;
-            }
-            Ok(out)
-        })?,
-    )?;
     // `C_AuctionHouse.PostItem`'s engine half: whether an auctioneer is open, a bag slot's
     // `(id, count, guid)`, the free general bag slot for a split, and one stack posted.
     engine.set(
@@ -780,6 +763,20 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         "item_use_spell",
         lua.create_function(|lua, item: mlua::Value| {
             benilla_ui::script::pfui_host::items::use_spell(lua, item)
+        })?,
+    )?;
+    // `item_id(item)`: the ID in a number, an `item:` string or a link (`Item::Arg::ResolveItemID`).
+    engine.set(
+        "item_id",
+        lua.create_function(|lua, item: mlua::Value| {
+            benilla_ui::script::pfui_host::items::item_id(lua, item)
+        })?,
+    )?;
+    // `item_info_id(item)`: the ID any `ItemInfo` names (`Item::Location::IDForArg`).
+    engine.set(
+        "item_info_id",
+        lua.create_function(|lua, item: mlua::Value| {
+            benilla_ui::script::pfui_host::items::id_for_arg(lua, item, true)
         })?,
     )?;
     let ui_colors = crate::chunk(lua, include_str!("ui_colors.lua"))?
@@ -1135,6 +1132,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             // ClassicAPI's `CVAR_UPDATE` by name for the CVars that moved since the last frame,
             // ahead of everything else the frame runs (`cvar/Update.cpp`).
             benilla_ui::script::drain_cvar_updates(lua);
+            // The gamepad settings that moved, beside them (`gamepad/ActionStorage.cpp`).
+            benilla_ui::script::pfui_host::gamepad::frame(lua);
             let timers = timer_pass.call::<()>(());
             let durations = duration_pass.call::<()>(());
             // Tiled textures follow the sizes the fills above just set.
@@ -1157,6 +1156,8 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
             benilla_ui::script::pfui_host::units::targetable_frame(lua);
             // The sounds an addon started that ended, `SOUNDKIT_FINISHED`.
             benilla_ui::script::pfui_host::sounds::frame(lua);
+            // A changed average item level, `PLAYER_AVG_ITEM_LEVEL_UPDATE`.
+            benilla_ui::script::pfui_host::average_level::frame(lua);
             // The soft-target icons, last, as the DLL's frame tick runs at the render's tail.
             let icons = icon_pass.call::<()>(());
             let tooltip = tooltip_pass.call::<()>(());
@@ -1203,6 +1204,13 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
                 benilla_ui::script::register_extension_cvar(lua, &name, &default)
             })?,
         )?;
+    {
+        use benilla_ui::script::check_extension_cvar;
+        use benilla_ui::script::pfui_host::{gamepad, interface_style};
+        check_extension_cvar(lua, interface_style::CVAR, interface_style::check);
+        check_extension_cvar(lua, "GamePadEnable", gamepad::check_enable);
+        check_extension_cvar(lua, "GamePadSingleActiveID", gamepad::check_active_device);
+    }
     // `camera/Settings.cpp`'s validators: a value outside the range is refused with
     // "Value out of range (min - max)".
     {
@@ -1343,15 +1351,22 @@ pub fn install(script: &UiScript) -> mlua::Result<()> {
         .set_name("@benilla-pfui/engine_tail.lua")
         .call::<()>(engine.clone())?;
     lua.set_named_registry_value(spell::LOCKOUTS, engine.get::<Value>("lockouts")?)?;
+    lua.set_named_registry_value(spell::BUFS, engine.get::<Value>("spell_bufs")?)?;
+    let slots = benilla_ui::script::pfui_host::macro_display::bridge(lua)?;
     crate::chunk(lua, include_str!("macro_display.lua"))?
         .set_name("@benilla-pfui/macro_display.lua")
         .call::<()>((
-            benilla_ui::script::pfui_host::macro_display::bridge(lua)?,
+            slots.clone(),
             lua.named_registry_value::<mlua::Table>("__benilla_tooltip_methods")?,
         ))?;
+    lua.set_named_registry_value(action_reads::SLOTS, &slots)?;
     crate::chunk(lua, include_str!("events.lua"))?
         .set_name("@benilla-pfui/events.lua")
-        .call::<()>(engine)?;
+        .call::<()>((
+            engine,
+            slots,
+            lua.named_registry_value::<mlua::Table>("benilla.pfui.equipment_bridge")?,
+        ))?;
     // `C_APIDocumentation` over the names this layer answers: the state table's built rows.
     let documented = lua.create_table()?;
     for row in include_str!("../SURFACE.tsv").lines() {
@@ -1593,11 +1608,18 @@ mod durations_tests;
 mod aura_tests;
 
 #[cfg(test)]
+mod auto_loot_tests;
+
+#[cfg(test)]
 mod font_string_tests;
 #[cfg(test)]
 mod frame_alpha_tests;
 #[cfg(test)]
+mod gamepad_tests;
+#[cfg(test)]
 mod globals_tests;
+#[cfg(test)]
+mod plate_stacking_tests;
 
 #[cfg(test)]
 mod state_events_tests;
@@ -1608,6 +1630,8 @@ mod group_input_tests;
 #[cfg(test)]
 mod focus_retention_tests;
 
+#[cfg(test)]
+mod action_reads_tests;
 #[cfg(test)]
 mod actions_bindings_tests;
 #[cfg(test)]
@@ -1629,7 +1653,11 @@ mod map_travel_tests;
 mod records_tests;
 
 #[cfg(test)]
+mod animation_tests;
+#[cfg(test)]
 mod animation_xml_tests;
+#[cfg(test)]
+mod binding_context_tests;
 #[cfg(test)]
 mod click_script_tests;
 #[cfg(test)]
@@ -1637,9 +1665,17 @@ mod cooldown_tests;
 #[cfg(test)]
 mod equipment_action_tests;
 #[cfg(test)]
+mod event_dispatch_tests;
+#[cfg(test)]
 mod flag_argument_tests;
 #[cfg(test)]
+mod host_ask_tests;
+#[cfg(test)]
+mod item_info_tests;
+#[cfg(test)]
 mod line_mask_tests;
+#[cfg(test)]
+mod mail_tests;
 #[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]
@@ -1649,6 +1685,8 @@ mod modified_click_tests;
 #[cfg(test)]
 mod own_globals_tests;
 #[cfg(test)]
+mod pet_slot_tests;
+#[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
 mod region_input_tests;
@@ -1656,6 +1694,8 @@ mod region_input_tests;
 mod runner_tests;
 #[cfg(test)]
 mod script_argument_tests;
+#[cfg(test)]
+mod scripted_input_tests;
 #[cfg(test)]
 mod skill_and_talent_tests;
 #[cfg(test)]
@@ -1670,6 +1710,8 @@ mod tooltip_change_tests;
 mod tooltip_lines_tests;
 #[cfg(test)]
 mod tooltip_script_tests;
+#[cfg(test)]
+mod trade_skill_filter_tests;
 #[cfg(test)]
 mod widgets_d7_tests;
 #[cfg(test)]

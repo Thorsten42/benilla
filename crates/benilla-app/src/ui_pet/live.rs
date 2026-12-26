@@ -8,7 +8,10 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use benilla_protocol::messages::PetActionEntry;
 use benilla_ui::script::live::LiveAsk;
+#[cfg(feature = "pfui")]
+use benilla_ui::script::pfui_host::pet_slots::{PetEntryQuery, PetWordQuery};
 use benilla_ui::script::{
     PetActionView, PetBarFlags, PetBarFlagsView, PetBookNow, PetBookState, PetMenuNow, PetSlot,
     PetSlots, PetStats, PetStatsNow,
@@ -77,6 +80,11 @@ impl PetLive<'_, '_> {
     /// asks itself.
     fn slot(&self, bar: &PetBar, index: usize) -> Option<PetActionView> {
         let entry = *bar.spells.bar.get(index).filter(|_| bar.has_bar())?;
+        Some(self.paint(bar, entry))
+    }
+
+    /// A slot word as `0x4bdc50` paints it, on the pet's state as it stands.
+    fn paint(&self, bar: &PetBar, entry: PetActionEntry) -> PetActionView {
         let pet = self.unit(bar.spells.pet_guid);
         let attacking = self.latch.as_deref().is_some_and(PetAttackLatch::up);
         let display = entry
@@ -84,14 +92,7 @@ impl PetLive<'_, '_> {
             .then(|| self.spells.as_deref()?.catalog.get(entry.action()))
             .flatten();
         let active = super::active_aura_press(entry, pet, display).is_some();
-        Some(super::bar::slot_view(
-            entry,
-            &bar.spells,
-            display,
-            None,
-            attacking,
-            active,
-        ))
+        super::bar::slot_view(entry, &bar.spells, display, None, attacking, active)
     }
 
     /// The ten slots, none with no guid.
@@ -153,6 +154,20 @@ impl crate::script_calls::live::LiveFamily for PetLive<'_, '_> {
         let Some(bar) = self.bar.as_deref() else {
             return false;
         };
+        #[cfg(feature = "pfui")]
+        if ask.answer(|q: &PetWordQuery| {
+            Some(
+                bar.has_bar()
+                    .then(|| self.paint(bar, PetActionEntry::from(q.0))),
+            )
+        }) || ask.answer(|_: &PetEntryQuery| {
+            Some(
+                self.unit(bar.spells.pet_guid)
+                    .and_then(|pet| pet.0.object_entry()),
+            )
+        }) {
+            return true;
+        }
         ask.answer(|_: &PetBarFlags| Some(self.flags(bar)))
             || ask.answer(|q: &PetSlot| Some(self.slot(bar, q.0)))
             || ask.answer(|_: &PetSlots| Some(self.slots(bar)))

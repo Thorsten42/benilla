@@ -936,7 +936,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             // index less one, compared unsigned, so 0 is past the bar (`0x532806`, `0x532812`).
             let Some(view) = u32::try_from(index)
                 .ok()
-                .and_then(|i| super::pet::slot_now(lua, i))
+                .and_then(|i| super::pet::shown_slot(lua, i))
                 .filter(|v| !v.is_token)
             else {
                 return Ok(Value::Nil);

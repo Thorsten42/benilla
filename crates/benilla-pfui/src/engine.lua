@@ -425,10 +425,8 @@ local function keptCoords(self)
 end
 -- `SetAtlas(atlas [, useAtlasSize, filterMode, resetTexCoords, wrapH, wrapV])`: the caller's
 -- corners are kept unless `resetTexCoords`; the atlas's tiling replaces the texture's where it
--- can repeat. A missing name drops the atlas and leaves the texture.
--- Deviation: a missing name draws the caller's corners again, as a SetTexture does; ClassicAPI
--- drops the record alone, so the texture keeps the composed rect and the next SetAtlas reads it
--- as the caller's and composes it a second time.
+-- can repeat. A missing name or nil drops the atlas alone (`DropAtlas`): the file stays, under the
+-- caller's corners.
 textures.SetAtlas = function(self, name, useAtlasSize, filterMode, resetTexCoords)
   name = stringArg(name)
   local info = name and atlas(name)

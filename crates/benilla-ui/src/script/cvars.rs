@@ -283,13 +283,13 @@ impl super::UiScript {
         match model.cvars.get_mut(&key) {
             Some(slot) => {
                 #[cfg(feature = "pfui")]
-                let moved = slot.value != value;
+                let before = (slot.value != value).then(|| slot.value.clone());
                 slot.value = value.to_string();
                 slot.pending = None;
                 #[cfg(feature = "pfui")]
-                if moved {
+                if let Some(before) = before {
                     let registered = slot.name.clone();
-                    note_update(&mut model, &registered);
+                    note_update(&mut model, &registered, &before);
                 }
             }
             None => warn_unknown(&mut model, name),
@@ -533,6 +533,8 @@ fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> 
             model.cvar_changes.extend(fill);
             return None;
         }
+        #[cfg(feature = "pfui")]
+        let before = slot.value.clone();
         slot.value = value.clone();
         let registered = slot.name.clone();
         #[cfg(feature = "pfui")]
@@ -543,7 +545,7 @@ fn store_with(model: &mut Model, key: &str, value: String, fill_reset: bool) -> 
         });
         model.cvar_changes.extend(fill);
         #[cfg(feature = "pfui")]
-        note_update(model, &registered);
+        note_update(model, &registered, &before);
         #[cfg(feature = "pfui")]
         cascaded(model, key, cascade);
         return Some(registered);
@@ -582,6 +584,8 @@ pub(super) fn restore_cvar(model: &mut Model, key: &str, to_default: bool) {
     if slot.value.eq_ignore_ascii_case(&text) {
         return;
     }
+    #[cfg(feature = "pfui")]
+    let before = slot.value.clone();
     slot.value = text.clone();
     let registered = slot.name.clone();
     model.cvar_changes.push(CvarWrite::Restore {
@@ -589,14 +593,18 @@ pub(super) fn restore_cvar(model: &mut Model, key: &str, to_default: bool) {
         value: text,
     });
     #[cfg(feature = "pfui")]
-    note_update(model, &registered);
+    note_update(model, &registered, &before);
 }
 
 /// ClassicAPI's `CVAR_UPDATE` hook on `CVar::Set` (`cvar/Update.cpp`): a value that moved while a
 /// frame listens is queued once, in the order of its first change. Every write reaches it, a
 /// script's, the console's and the host's alike; it never fires inside the write.
 #[cfg(feature = "pfui")]
-fn note_update(model: &mut Model, registered: &str) {
+fn note_update(model: &mut Model, registered: &str, before: &str) {
+    if registered.eq_ignore_ascii_case(super::pfui_host::interface_style::CVAR) {
+        model.interface_style_moved = true;
+    }
+    super::pfui_host::gamepad::moved(model, registered, before);
     let listened = model
         .event_to_frames
         .get("CVAR_UPDATE")
@@ -785,6 +793,15 @@ pub fn cvar_text(lua: &Lua, name: &str) -> Option<String> {
         .cvars
         .get(&name.to_ascii_lowercase())
         .map(|slot| slot.value.clone())
+}
+
+/// A write to an extension's CVar from the engine's side, queued as a script's `SetCVar` is
+/// (`CVar::Factory::SetString`), so the config file keeps it.
+#[cfg(feature = "pfui")]
+pub fn set_extension_cvar(lua: &Lua, name: &str, value: &str) {
+    if let Some(mut model) = lua.app_data_mut::<super::Model>() {
+        set_from_engine(&mut model, name, value.to_string());
+    }
 }
 
 /// Whether a CVar is read-only (the flag `0x63e0ba` tests before a write), by any spelling of its

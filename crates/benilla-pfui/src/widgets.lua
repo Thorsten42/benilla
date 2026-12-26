@@ -2,7 +2,7 @@
 -- wrapper), SetFormattedText, RegisterUnitEvent with its unit filters.
 -- Follows ClassicAPI's `frame/Modern.cpp`, `frame/UnitEvent.cpp`, `frame/FormattedText.cpp` and
 -- `frame/ScriptBindings.cpp`.
-local native, unitEventName, hasFont, wrap, bindings = ...
+local native, unitEventName, hasFont, wrap, bindings, dispatchState = ...
 -- pfUI replaces the global error function with a chat printer after this installs.
 local error, type, tostring, select, pcall, format = error, type, tostring, select, pcall,
   string.format
@@ -81,11 +81,15 @@ function methods:RegisterUnitEvent(kind, ...)
   -- The engine matches an event name without case.
   kind = canonical or kind
   local wasRegistered = self:IsEventRegistered(kind)
+  local editsBefore = dispatchState(kind)
   register(self, kind)
-  if not self:IsEventRegistered(kind) then
+  -- While its event is handed out the register waits, or cancelled a waiting removal: a known one.
+  local edits, dispatching = dispatchState(kind)
+  local registered = self:IsEventRegistered(kind)
+  if not registered and not dispatching then
     unitEventError(self, 'Attempt to register unknown event "' .. kind .. '"')
   end
-  local changed = not wasRegistered
+  local changed = registered and not wasRegistered or edits ~= editsBefore
   local key = canonical or kind
   local events = filters[self]
   local existing = events and events[key]

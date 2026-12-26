@@ -2,22 +2,24 @@
 //! each node's in turn behind the engine's own load of it, a template's ahead of the element's, for
 //! every region an XML builds, a button's label and state textures included:
 //!
-//! - `<KeyValues>`, `parentKey` and `parentArray`, `alpha`, `<Scripts>`;
+//! - `<KeyValues>`, `parentKey` and `parentArray`, `alpha`, `ignoreParentAlpha`, `<Scripts>`;
 //! - a font string's `wordwrap`, `indented`, `bytes`, `degrees` and `radians`;
 //! - a texture's `rotation`, `hWrapMode` and `vWrapMode`, `horizTile` and `vertTile`, `mask`,
-//!   `atlas` with `useAtlasSize` and the node's `<Color>` as its tint, and `desaturated`.
+//!   `atlas` with `useAtlasSize` and the node's `<Color>` as its tint, `<RadialProgressBar>`, and
+//!   `desaturated`.
 //!
 //! Each goes through the method of the region's type, past a mixin's of the same name.
 //!
 //! Follows ClassicAPI's `xml/TypeLoad.cpp`, `xml/NativeSetters.cpp`, `fontstring/WordWrap.cpp`,
 //! `fontstring/IndentedWordWrap.cpp`, `texture/Transform.cpp`, `texture/Wrap.cpp`,
-//! `texture/Tile.cpp`, `texture/Atlas.cpp`, `frame/RegionScripts.cpp`.
+//! `texture/Tile.cpp`, `texture/Atlas.cpp`, `texture/Radial.cpp`, `frame/IgnoreParentAlpha.cpp`,
+//! `frame/RegionScripts.cpp`.
 
 use mlua::{Lua, Table, Value};
 
 use super::own_methods::{self, Node};
 use super::xml::{active, apply_key_values, attr_handler, warn};
-use super::{handler_names, region_input, tiling};
+use super::{handler_names, radial, region_input, tiling};
 use crate::framexml::Element;
 use crate::script::binding_abi::{name_of, s_str_to_float};
 use crate::script::region::region_handle_of;
@@ -57,6 +59,7 @@ pub(crate) fn after_node(lua: &Lua, el: &Element, region: &Table) -> mlua::Resul
         let alpha = if alpha > 0.0 { alpha.min(1.0) } else { 0.0 };
         node.set("SetAlpha", f64::from((alpha * 255.0) as u8) / 255.0)?;
     }
+    node.set_flags(&[("ignoreParentAlpha", "SetIgnoreParentAlpha")])?;
     if font_string {
         node.text(rh)?;
     } else {
@@ -119,7 +122,26 @@ impl Node<'_> {
         if let Some(mask) = self.attr("mask") {
             self.set("SetMask", mask)?;
         }
+        self.radial_bars()?;
         self.atlas()
+    }
+
+    /// Each `<RadialProgressBar>` turns the bar on and sets the values it gives.
+    fn radial_bars(&self) -> mlua::Result<()> {
+        let nodes = self.el.children.iter();
+        for bar in nodes.filter(|child| child.tag.eq_ignore_ascii_case("RadialProgressBar")) {
+            let given = |attr: &str| bar.attr(attr).filter(|value| !value.is_empty());
+            let share =
+                |attr: &str| given(attr).map(|v| (s_str_to_float(v) as f32).clamp(0.0, 1.0));
+            radial::turn_on(self.lua, self.object, |state| {
+                state.percent = share("barFillPercent").unwrap_or(state.percent);
+                state.start = share("startOffset").unwrap_or(state.start);
+                state.end = share("endOffset").unwrap_or(state.end);
+                state.feather = share("feather").unwrap_or(state.feather);
+                state.reverse = given("reverse").map_or(state.reverse, string_to_bool);
+            })?;
+        }
+        Ok(())
     }
 
     /// The wrap modes and tiled axes, a node leaving the axis it does not name as the one before set

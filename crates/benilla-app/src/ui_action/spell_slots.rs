@@ -17,6 +17,9 @@ use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::query_cache::Ask;
 
+#[cfg(feature = "pfui")]
+mod pfui;
+
 /// What the bar's legs of a spell packet's handler write and read: the slots, the VM's copy of
 /// them and its macro records, and what a spell slot's icon resolves through.
 #[derive(SystemParam)]
@@ -55,6 +58,8 @@ impl SpellSlots<'_, '_> {
             debug!("ui_action: unlearned spell {spell} clears wire slot {slot}");
             self.write(slot, None, None, lane);
         }
+        #[cfg(feature = "pfui")]
+        self.refresh_extra(spell, lane);
     }
 
     /// `ReplaceActionSpell 0x4e5e60(old, new)`: the 120 slots in order. A slot whose spell
@@ -98,6 +103,10 @@ impl SpellSlots<'_, '_> {
                     rebound = true;
                 }
             }
+        }
+        #[cfg(feature = "pfui")]
+        {
+            rebound |= self.replace_extra(old, new, spells, &mut records, lane);
         }
         if let (true, Some(records), Some(script)) = (rebound, records, self.script.as_deref_mut())
         {
