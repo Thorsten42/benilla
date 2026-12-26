@@ -103,6 +103,9 @@ pub struct ViewDistance {
     /// tortoise: the `fogPatches` CVar, how much the mist's small clouds and the windows between
     /// them count (`benilla_farview::drift::octaves`), [`PATCHES_RANGE`]; 0 leaves the banks alone.
     pub patches: f32,
+    /// tortoise: the `lampLight` CVar, how bright lamps, torches and lit windows light what is
+    /// round them (`crate::lighting::LampTable`), 0 to 2; 0, the reference, lights nothing.
+    pub lamp_light: f32,
 }
 
 /// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
@@ -365,6 +368,15 @@ impl ViewDistance {
         };
     }
 
+    /// tortoise: set the lamps' brightness from a `lampLight` write, clamped to 0 to 2.
+    pub fn set_lamp_light(&mut self, v: f32) {
+        self.lamp_light = if v.is_finite() {
+            v.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -415,7 +427,15 @@ impl Default for ViewDistance {
             drift: 1.0,
             drift_speed: 1.0,
             patches: 1.0,
+            lamp_light: 0.0,
         };
+        // `$WOW_LAMP_LIGHT` (0 to 2) lights the lamps for the session.
+        if let Some(v) = std::env::var("WOW_LAMP_LIGHT")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_lamp_light(v);
+        }
         // `$WOW_MIST_DRIFT` (0 to 1) sets the banks' share for the session.
         if let Some(v) = std::env::var("WOW_MIST_DRIFT")
             .ok()
@@ -692,6 +712,7 @@ mod tests {
             drift: 1.0,
             drift_speed: 1.0,
             patches: 1.0,
+            lamp_light: 0.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
