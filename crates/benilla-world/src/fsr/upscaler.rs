@@ -8,7 +8,7 @@
 //! The passes, in the SDK's order (`shaders/fsr/*.wgsl`):
 //!
 //! 0. `motion` — benilla's input adapter: camera motion by depth reprojection, moving content from
-//!    the velocity target (empty until a lane draws into it), and the generated reactive mask.
+//!    the velocity target (`velocity.rs`), and the generated reactive mask.
 //! 1. `prepare_inputs` — depth extents, dilated motion, luma, the reconstructed previous depth.
 //! 2. `shading_change_pyramid` and 3. `shading_change` — the shading-change detector.
 //! 4. `prepare_reactivity` — disocclusion, reactivity, shading change, accumulation, new locks.
@@ -118,9 +118,8 @@ pub struct FsrOutput {
 
 /// The velocity target moving content draws into, after the transparent pass and before
 /// [`fsr_upscale_pass`]: uv motion (previous − current, jitter-free) in `xy`, the written flag in
-/// `w`, at render resolution. No lane writes it yet, and wgpu zeroes a fresh texture, so every `w`
-/// reads 0 and the adapter reprojects the whole view from depth. The pass that first draws into it
-/// also clears it each frame.
+/// `w`, at render resolution. [`super::velocity::fsr_velocity_pass`] clears it each frame and draws
+/// the moving model parts into it.
 #[derive(Component, Clone)]
 pub struct FsrVelocityTarget {
     pub view: TextureView,
@@ -271,12 +270,21 @@ pub struct FsrState {
     epoch: u32,
     /// [`FsrOutput`] holds this frame's upscale: false from [`prepare_fsr`] until the chain lands.
     output_ready: bool,
+    /// This frame's clip-from-world matrices: jittered (the raster), unjittered, and last frame's
+    /// unjittered, for the model parts' motion.
+    clip: [Mat4; 3],
 }
 
 impl FsrState {
     /// The upscaled image, once the chain has written it this frame.
     pub fn output(&self) -> Option<&TextureView> {
         self.output_ready.then_some(&self.targets.output)
+    }
+
+    /// `[raster, current, previous]` clip-from-world: the jittered matrix the frame rasterized
+    /// with, and the unjittered current and previous ones.
+    pub fn clip_from_world(&self) -> [Mat4; 3] {
+        self.clip
     }
 }
 
@@ -610,6 +618,7 @@ pub(crate) fn prepare_fsr(
                 prev: None,
                 epoch: fsr.epoch,
                 output_ready: false,
+                clip: [Mat4::IDENTITY; 3],
             }),
         };
 
@@ -636,6 +645,13 @@ pub(crate) fn prepare_fsr(
         let [cur_rel_from_clip, clip_from_cur_rel, prev_clip_from_cur_rel] =
             frame_matrices(eye, rot, proj, jittered, prev);
         state.output_ready = false;
+        let view_from_world = view.world_from_view.to_matrix().inverse();
+        let prev_view_from_world = Mat4::from_rotation_translation(prev.1, prev.0).inverse();
+        state.clip = [
+            jittered * view_from_world,
+            proj * view_from_world,
+            prev.2 * prev_view_from_world,
+        ];
 
         let (r, d) = (render.as_vec2(), display.as_vec2());
         let params = Fsr3Params {
