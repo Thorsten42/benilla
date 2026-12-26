@@ -505,6 +505,12 @@
             .. "them, each in a pool of its own colour. Where they stand is read from the file "
             .. "benilla-config/lamps.txt. 100% is the usual brightness.\n\n"
             .. "Without that file, or at 0%, nights are lit as in the original game."
+        -- tortoise: 1.12 draws the sun as a disc and a glare.
+        BENILLA_TOOLTIP_SUN_SHAFTS =
+            "With the sun low, its light falls in beams past the hills, trees and houses that "
+            .. "stand before it. 100% is the usual strength.\n\n"
+            .. "At 0% the sun is drawn as in the original game. The beams need Multisampling "
+            .. "off."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -570,7 +576,7 @@
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
-                "RowLampLight",
+                "RowLampLight", "RowSunShafts",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -2209,12 +2215,25 @@
                                                 BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the next frame reads it. -->
+                                        <Frame name="$parentRowSunShafts" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLampLight" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLampLight" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "sunShafts", "Sunbeams",
+                                                    "BENILLA_TOOLTIP_SUN_SHAFTS")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLampLight" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLampLight" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,

@@ -164,6 +164,7 @@
             BENILLA_OPTION_LIGHT_TABLE = "Light Tables"
             BENILLA_OPTION_THUNDER = "Thunderstorms"
             BENILLA_OPTION_LAMP_LIGHT = "Lamp Light"
+            BENILLA_OPTION_SUN_SHAFTS = "Sunbeams"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
             BENILLA_OPTION_UPSCALER = "Upscaler"
             BENILLA_OPTION_RCAS_SHARPNESS = "FSR Sharpening"
@@ -261,6 +262,8 @@
             })
             Insert(world, "thunder", Slider("BENILLA_OPTION_LAMP_LIGHT", "lampLight",
                 BENILLA_TOOLTIP_LAMP_LIGHT, 0, 2, 0.25, "0%", { "Classic", "200%" }))
+            Insert(world, "lampLight", Slider("BENILLA_OPTION_SUN_SHAFTS", "sunShafts",
+                BENILLA_TOOLTIP_SUN_SHAFTS, 0, 2, 0.25, "0%", { "Classic", "200%" }))
 
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
                 "renderScale", BENILLA_TOOLTIP_RENDER_SCALE, 0.5, 2, 0.05, "100%",
