@@ -391,6 +391,25 @@ fn resolve_mist(
         own.over(&rule, map, [at[0], at[1]], clock.minute as f32)
             .lerp(&rule, light.storm_bcc)
     });
+    // By night the mist takes the scene's fog colour, which the far land ends in and the sky has at
+    // the horizon (`$WOW_MIST_MEET=<0..1>`, 0 keeps each layer's colour), and stands higher before the
+    // open sky (`$WOW_MIST_VEIL=<sine>`, 0.035 the day's).
+    static MEET: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let meet = *MEET.get_or_init(|| {
+        std::env::var("WOW_MIST_MEET")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(air::MEET_SKY)
+    });
+    static VEIL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let veil_by_night = *VEIL.get_or_init(|| {
+        std::env::var("WOW_MIST_VEIL")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(air::VEIL_NIGHT)
+    });
+    let night = air::night(light.celestial_dir.y);
+    layers = layers.meet_sky(light.fog_color, night, meet);
     // Rain and snow lay the mist evenly: the banks are fine weather's, as the clear spells are.
     layers.banks *= air::calm(light.storm_bcc);
     if ffx.runs(false) {
@@ -417,6 +436,7 @@ fn resolve_mist(
         fair: air::calm(light.storm_bcc),
         toward: light.cloud_glow_dir.to_array(),
         sky: horizon.distance().unwrap_or(CAM_FAR),
+        veil: air::veil(night, veil_by_night),
         // A far view ends as it does under the outdoor fog; without one the world ends at the wall.
         ends: match horizon.distance() {
             Some(far) => (ring::haze_knee(far, view.farclip), far),

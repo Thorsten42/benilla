@@ -157,6 +157,7 @@ mod tests {
             fair: 1.0,
             toward: [0.0, 1.0, 0.0],
             sky: 1000.0,
+            veil: 0.0,
             ends: (500.0, 1000.0),
         };
         let mut app = App::new();
