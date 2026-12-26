@@ -389,6 +389,8 @@ pub(crate) fn register_binding_readers(world: &mut World, script: &mut UiScript)
 fn read_account_set(script: &mut UiScript, account: &Option<std::path::PathBuf>) {
     if let Some(overrides) = read_diff(account) {
         let defaults = script.default_bindings();
+        #[cfg(feature = "pfui")]
+        let overrides = crate::pfui::binding_contexts::seed(script, 1, overrides);
         script.seed_binding_set(1, Some(store::resolve(&overrides, &defaults)));
         #[cfg(feature = "pfui")]
         crate::pfui::modified_clicks::read(script, 1, account);
@@ -403,6 +405,8 @@ fn read_account_set(script: &mut UiScript, account: &Option<std::path::PathBuf>)
 fn read_character_set(script: &mut UiScript, character: &Option<std::path::PathBuf>) {
     if let Some(overrides) = read_diff(character) {
         let defaults = script.default_bindings();
+        #[cfg(feature = "pfui")]
+        let overrides = crate::pfui::binding_contexts::seed(script, 2, overrides);
         script.seed_binding_set(2, Some(store::resolve(&overrides, &defaults)));
         #[cfg(feature = "pfui")]
         crate::pfui::modified_clicks::read(script, 2, character);
@@ -526,7 +530,11 @@ fn drain_binding_requests(
             let text = store::to_diff(&saved, &defaults);
             // The section's file beside the diff, the whole table in the reference's form
             // (`0x4b65b0`).
-            let table = store::to_cache(&store::from_diff(&text), &defaults);
+            let overrides = store::from_diff(&text);
+            #[cfg(feature = "pfui")]
+            let table = crate::pfui::binding_contexts::to_cache(script, overrides, &defaults);
+            #[cfg(not(feature = "pfui"))]
+            let table = store::to_cache(&overrides, &defaults);
             // A ClassicAPI client's modified clicks after the keys.
             #[cfg(feature = "pfui")]
             let (text, table) = (
@@ -2935,6 +2943,59 @@ mod tests {
         app.update();
         assert_eq!(eval_str(&app, selfcast), "CTRL", "the character's own set");
         assert_eq!(eval_str(&app, r#"return GetBindingKey("JUMP")"#), "J");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A key bound both to an ordinary command and to one of a ClassicAPI context keeps both
+    /// through its set's files, a plain line each.
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_sets_files_carry_its_context_commands() {
+        let tmp = std::env::temp_dir().join(format!("benilla-bind-ctx-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let (mut app, account, _) = file_harness(&tmp);
+        let vm = |app: &App, chunk: &str| {
+            let script = app.world().non_send::<UiScript>();
+            script.run(chunk).expect("run")
+        };
+        {
+            let script = app.world().non_send::<UiScript>();
+            benilla_pfui::install(script).unwrap();
+            let xml = r#"<Bindings><Binding name="PLACE" bindingContext="HousingEditor">x()</Binding></Bindings>"#;
+            script.declare_modified_clicks(xml, "Interface/AddOns/House/Bindings.xml");
+            let bindings = benilla_ui::bindings_xml::parse(xml).expect("well-formed");
+            script.register_addon_bindings("House", &bindings);
+        }
+        vm(
+            &app,
+            r#"SetBinding("G", "JUMP") SetBinding("G", "PLACE") SetBinding("ALT-G", "SPELL Heal")
+               SaveBindings(1)"#,
+        );
+        app.update();
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+        assert!(read(&account).contains("bind PLACE G\n"));
+        let table = read(&tmp.join("bindings/account.wtf"));
+        assert!(table.contains("bind G JUMP\r\n"), "{table}");
+        assert!(table.contains("bind ALT-G SPELL Heal\r\n"), "{table}");
+        assert!(table.ends_with("\r\nbind G PLACE\r\n"), "{table}");
+
+        vm(
+            &app,
+            r#"SetBinding("G") SetBinding("G", nil, 1) SetBinding("ALT-G")"#,
+        );
+        app.world()
+            .resource::<crate::account_data::AccountData>()
+            .owe_reader_for_test(2);
+        app.update();
+        vm(&app, "LoadBindings(1)");
+        assert_eq!(
+            eval_str(
+                &app,
+                r#"return GetBindingAction("G") .. " " .. GetBindingAction("G", nil, 1)
+                    .. " " .. GetBindingAction("ALT-G")"#
+            ),
+            "JUMP PLACE SPELL Heal"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 

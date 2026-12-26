@@ -103,6 +103,11 @@ fn is_valid_binding_key(key: &str) -> bool {
         "MOUSEWHEELDOWN",
         "MOUSEWHEELUP",
     ];
+    // The layer takes a gamepad button's name as well (ClassicAPI's `gamepad/Buttons.cpp`).
+    #[cfg(feature = "pfui")]
+    if super::pfui_host::key_state::pad_button(rest) {
+        return true;
+    }
     NAMES.contains(&rest)
 }
 
@@ -160,6 +165,9 @@ pub(crate) struct KeybindState {
     /// ClassicAPI's modified clicks, which every set holds beside its keys.
     #[cfg(feature = "pfui")]
     pub(super) clicks: super::pfui_host::modified_clicks::ModifiedClicks,
+    /// ClassicAPI's binding contexts and the keys their commands have in every set.
+    #[cfg(feature = "pfui")]
+    pub(super) contexts: super::pfui_host::binding_contexts::Contexts,
 }
 
 impl KeybindState {
@@ -241,10 +249,29 @@ impl KeybindState {
     /// both getters there answer one key too few; it is not reproduced because it is a client
     /// fault.
     fn keys_of<'a>(&'a self, command: &'a str) -> impl Iterator<Item = &'a String> + 'a {
-        self.live
+        let live = &self.live[..];
+        // A command of a ClassicAPI binding context has the keys of that context alone.
+        #[cfg(feature = "pfui")]
+        let (live, own) = match self.contexts.keys_of(command) {
+            Some(own) => (&live[..0], own),
+            None => (live, Vec::new()),
+        };
+        let keys = live
             .iter()
             .filter(move |(_, c)| c.eq_ignore_ascii_case(command))
-            .map(|(k, _)| k)
+            .map(|(k, _)| k);
+        #[cfg(feature = "pfui")]
+        let keys = keys.chain(own);
+        keys
+    }
+
+    /// `keys` with those set `which` has in ClassicAPI's binding contexts, 3 the live set.
+    #[cfg(feature = "pfui")]
+    fn with_contexts(&self, keys: &[KeyBinding], which: u32) -> Vec<KeyBinding> {
+        keys.iter()
+            .cloned()
+            .chain(self.contexts.pairs(which))
+            .collect()
     }
 
     /// `set` as `(command, chords)`: every declared command in registration order, then any other
@@ -296,8 +323,12 @@ impl KeybindState {
         let Some(key) = normalize_binding_key(key) else {
             return false;
         };
-        bind_key(&mut self.live, key, command);
         self.generation += 1;
+        #[cfg(feature = "pfui")]
+        if self.bind_context_command(&key, command) {
+            return true;
+        }
+        bind_key(&mut self.live, key, command);
         true
     }
 
@@ -317,13 +348,17 @@ impl KeybindState {
         };
         self.live = list.clone();
         self.generation += 1;
-        // The modified clicks of the set the keys came from.
+        // The modified clicks and the context commands' keys of the set the keys came from.
         #[cfg(feature = "pfui")]
-        self.clicks.load(match set {
-            2 if self.stored[1].is_some() => 2,
-            1 | 2 if self.stored[0].is_some() => 1,
-            _ => 0,
-        });
+        {
+            let source = match set {
+                2 if self.stored[1].is_some() => 2,
+                1 | 2 if self.stored[0].is_some() => 1,
+                _ => 0,
+            };
+            self.clicks.load(source);
+            self.contexts.load(source);
+        }
     }
 
     /// `SaveBindings(which)`: store the live table as set `which` and make it current. Saving the
@@ -334,7 +369,10 @@ impl KeybindState {
         }
         self.stored[(which - 1) as usize] = Some(self.live.clone());
         #[cfg(feature = "pfui")]
-        self.clicks.save(which);
+        {
+            self.clicks.save(which);
+            self.contexts.save(which);
+        }
         if which == 1 {
             self.stored[1] = None;
         }
@@ -460,7 +498,10 @@ impl super::UiScript {
     /// any other name a key is bound to, for the tests.
     pub fn keybind_snapshot(&self) -> Vec<(String, Vec<String>)> {
         let kb = &self.model_mut().keybinds;
-        kb.snapshot(&kb.live)
+        let live = &kb.live;
+        #[cfg(feature = "pfui")]
+        let live = &kb.with_contexts(live, 3);
+        kb.snapshot(live)
     }
 
     /// Stored set `which` (1 account, 2 character) in [`Self::keybind_snapshot`]'s form, the copy
@@ -469,6 +510,8 @@ impl super::UiScript {
     pub fn stored_binding_snapshot(&self, which: u32) -> Option<Vec<(String, Vec<String>)>> {
         let kb = &self.model_mut().keybinds;
         let set = kb.stored.get(which.checked_sub(1)? as usize)?.as_ref()?;
+        #[cfg(feature = "pfui")]
+        let set = &kb.with_contexts(set, which);
         Some(kb.snapshot(set))
     }
 

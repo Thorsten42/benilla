@@ -381,7 +381,7 @@ fn a_slot_argument_is_read_as_the_engine_reads_it() {
         Hold(First); PlaceAction("6.9")
         assert(GetActionText(6) == "First" and GetActionText("6") == "First")
         assert(GetActionText(6.5) == "First" and HasAction(6.5) == 1)
-        Hold(Second); PlaceAction(0); PlaceAction(121); PickupAction(-1)
+        Hold(Second); PlaceAction(0); PlaceAction(361); PickupAction(-1)
         assert(Held() == "equipmentset Second")
         for _, verb in ipairs({ "PlaceAction", "PickupAction", "UseAction" }) do
           local ok, message = pcall(_G[verb], {})

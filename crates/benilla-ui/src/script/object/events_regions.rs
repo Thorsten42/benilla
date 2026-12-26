@@ -14,7 +14,7 @@ use super::{decode_id, draw_layer_from_str, frame_handle_of, publish_global};
 
 /// Append `h` to `event`'s listener list unless it is there (`0x7021a8` → `0x702264`): the walk
 /// (`0x703e50`) follows registration order, and a re-register keeps its place and never fires twice.
-fn register(model: &mut Model, h: FrameHandle, event: &str) {
+pub(in crate::script) fn register(model: &mut Model, h: FrameHandle, event: &str) {
     if !model.event_to_frames.contains_key(event) {
         model.event_to_frames.insert(event.to_string(), Vec::new());
     }
@@ -31,6 +31,16 @@ fn register(model: &mut Model, h: FrameHandle, event: &str) {
         .entry(h)
         .or_default()
         .insert(event.to_string());
+}
+
+/// Take `h` off `event`'s listener list.
+pub(in crate::script) fn unregister(model: &mut Model, h: FrameHandle, event: &str) {
+    if let Some(list) = model.event_to_frames.get_mut(event) {
+        list.retain(|x| x != &h);
+    }
+    if let Some(set) = model.frame_events.get_mut(&h) {
+        set.remove(event);
+    }
 }
 
 /// Populate `m`'s event, script and region-creation methods.
@@ -52,9 +62,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let Some(event) = key else {
                 return Ok(());
             };
-            register(&mut model, h, &event);
             #[cfg(feature = "pfui")]
-            model.pfui_order.registered(&event);
+            {
+                model.pfui_order.registered(&event);
+                if crate::script::pfui_host::event_dispatch::defer(lua, &event, h, false) {
+                    return Ok(());
+                }
+            }
+            register(&mut model, h, &event);
             Ok(())
         })?,
     )?;
@@ -72,12 +87,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let Some(event) = key else {
                 return Ok(());
             };
-            if let Some(list) = model.event_to_frames.get_mut(&event) {
-                list.retain(|x| x != &h);
+            #[cfg(feature = "pfui")]
+            if crate::script::pfui_host::event_dispatch::defer(lua, &event, h, true) {
+                return Ok(());
             }
-            if let Some(set) = model.frame_events.get_mut(&h) {
-                set.remove(&event);
-            }
+            unregister(&mut model, h, &event);
             Ok(())
         })?,
     )?;
@@ -92,6 +106,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             for &event in model.vm.events() {
                 register(&mut model, h, event);
             }
+            #[cfg(feature = "pfui")]
+            crate::script::pfui_host::event_dispatch::registered_all(lua, h);
             Ok(())
         })?,
     )?;
@@ -101,7 +117,19 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
-            let events = model.frame_events.remove(&h).unwrap_or_default();
+            #[cfg_attr(not(feature = "pfui"), allow(unused_mut))]
+            let mut events = model.frame_events.remove(&h).unwrap_or_default();
+            // On a ClassicAPI client the events being handed out keep the frame until they end.
+            #[cfg(feature = "pfui")]
+            {
+                let mut kept = HashSet::new();
+                for event in crate::script::pfui_host::event_dispatch::defer_all(lua, h) {
+                    kept.extend(events.take(&event));
+                }
+                if !kept.is_empty() {
+                    model.frame_events.insert(h, kept);
+                }
+            }
             for event in events {
                 if let Some(list) = model.event_to_frames.get_mut(&event) {
                     list.retain(|x| x != &h);
@@ -125,7 +153,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 Some(Value::Nil) => None,
                 _ => return Err(usage(lua, &this, line)),
             };
-            set_script(lua, &this, &name, func)
+            #[cfg(feature = "pfui")]
+            let sets = func.is_some();
+            set_script(lua, &this, &name, func)?;
+            #[cfg(feature = "pfui")]
+            if sets {
+                crate::script::pfui_host::gamepad::handler_set(lua, &this, &name)?;
+            }
+            Ok(())
         })?,
     )?;
     m.set(

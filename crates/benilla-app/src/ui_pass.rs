@@ -32,6 +32,7 @@ use bevy::window::PrimaryWindow;
 
 #[cfg(feature = "pfui")]
 pub(crate) mod masked;
+pub(crate) mod round;
 
 /// One `(u, v)` per screen corner, in [`Run::push_quad`]'s winding (top-left, top-right,
 /// bottom-right, bottom-left), not a `(min, max)` rect: a `<TexCoords>` with `left > right` (the

@@ -1,5 +1,6 @@
 //! ActionCam: the `ActionCam` and `pitchLimit` console commands, the vertical stabilizer and
-//! head movement here, dynamic pitch, over-shoulder and target focus in [`view`]. The camera's seat calls [`Rig::seat`] each frame; with the
+//! head movement here, dynamic pitch, over-shoulder and target focus in [`view`], the follow camera
+//! in [`follow`]. The camera's seat calls [`Rig::seat`] each frame; with the
 //! defaults (`CameraKeepCharacterCentered` 1, `test_cameraHeadMovementStrength` 0) the pivot lift
 //! and the eye offset stay exactly 0, so the camera is the stock one. The settings' range checks
 //! are installed with the CVars (`benilla-pfui`'s `lib.rs`).
@@ -12,9 +13,11 @@
 //! `camera/HeadMovement.cpp`, `camera/ActionCam.cpp` and `camera/PitchLimit.cpp`.
 
 mod collision;
+mod follow;
 mod view;
 
 pub(crate) use collision::{indirect_visibility, sweep_eye_offset, Around};
+pub(crate) use follow::{Body, Lock, Seen, Stance, Turn};
 pub(crate) use view::{FocusFeed, ViewIn, ViewState, AIM_HEIGHT, FADE_HIDDEN};
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -60,6 +63,20 @@ pub(crate) struct Settings {
     interact_yaw: f32,
     indirect_visibility: bool,
     indirect_offset: f32,
+    follow_on_stick: bool,
+    follow_yaw_speed: f32,
+    follow_pitch_speed: f32,
+    follow_pitch_strength: f32,
+    /// Degrees, as the offset and the snap angle.
+    follow_pitch_dead_zone: f32,
+    follow_pitch_offset: f32,
+    /// Seconds, as the ease-in.
+    follow_adjust_delay: f32,
+    follow_ease_in: f32,
+    follow_snap_angle: f32,
+    pub(crate) follow_target: bool,
+    follow_target_combat: bool,
+    follow_target_pvp: bool,
 }
 
 impl Default for Settings {
@@ -90,6 +107,18 @@ impl Default for Settings {
             interact_yaw: 1.0,
             indirect_visibility: false,
             indirect_offset: 6.0,
+            follow_on_stick: false,
+            follow_yaw_speed: 1.0,
+            follow_pitch_speed: 1.0,
+            follow_pitch_strength: 0.7,
+            follow_pitch_dead_zone: 5.0,
+            follow_pitch_offset: 15.0,
+            follow_adjust_delay: 1.0,
+            follow_ease_in: 1.0,
+            follow_snap_angle: 45.0,
+            follow_target: false,
+            follow_target_combat: true,
+            follow_target_pvp: false,
         }
     }
 }
@@ -139,6 +168,18 @@ impl Settings {
             interact_yaw: f("test_cameraTargetFocusInteractStrengthYaw", d.interact_yaw),
             indirect_visibility: i("cameraIndirectVisibility", 0) != 0,
             indirect_offset: f("cameraIndirectOffset", d.indirect_offset),
+            follow_on_stick: i("CameraFollowOnStick", 0) != 0,
+            follow_yaw_speed: f("CameraFollowYawSpeed", d.follow_yaw_speed),
+            follow_pitch_speed: f("CameraFollowPitchSpeed", d.follow_pitch_speed),
+            follow_pitch_strength: f("CameraFollowPitchStrength", d.follow_pitch_strength),
+            follow_pitch_dead_zone: f("CameraFollowPitchDeadZone", d.follow_pitch_dead_zone),
+            follow_pitch_offset: f("CameraFollowPitchOffset", d.follow_pitch_offset),
+            follow_adjust_delay: f("CameraFollowGamepadAdjustDelay", d.follow_adjust_delay),
+            follow_ease_in: f("CameraFollowGamepadAdjustEaseIn", d.follow_ease_in),
+            follow_snap_angle: f("CameraFollowSnapCharacterAngle", d.follow_snap_angle),
+            follow_target: i("CameraFollowTarget", 0) != 0,
+            follow_target_combat: i("CameraFollowTargetCombat", 1) != 0,
+            follow_target_pvp: i("CameraFollowTargetPvp", 0) != 0,
         }
     }
 }
@@ -154,6 +195,7 @@ struct Fed {
     settings: Settings,
     head: Option<Vec3>,
     focus: FocusFeed,
+    lock: Option<Lock>,
 }
 
 impl Feed {
@@ -167,6 +209,13 @@ impl Feed {
     pub(crate) fn store_focus(&self, focus: FocusFeed) {
         if let Ok(mut fed) = self.0.lock() {
             fed.focus = focus;
+        }
+    }
+
+    /// The locked target the follow camera can turn to, by the soft-target feed.
+    pub(crate) fn store_lock(&self, lock: Option<Lock>) {
+        if let Ok(mut fed) = self.0.lock() {
+            fed.lock = lock;
         }
     }
 
@@ -187,6 +236,9 @@ pub(crate) struct Frame {
     settings: Settings,
     head: Option<Vec3>,
     focus: FocusFeed,
+    lock: Option<Lock>,
+    /// What the follow camera reads of the body, set by the controller before its seat.
+    pub(crate) body: Body,
     /// `OBJECT_FIELD_SCALE_X`, 0 with no fields.
     scale: f32,
     /// `CMovement::GetCurrentFallSpeed`, positive downward.
@@ -213,6 +265,8 @@ impl Frame {
             settings: fed.settings,
             head: fed.head,
             focus: fed.focus,
+            lock: fed.lock,
+            body: Body::default(),
             scale: scale.unwrap_or(0.0),
             fall_speed: -vel_y,
             jump: move_flags & FALLING != 0 && launch_vz != 0.0,
@@ -250,6 +304,9 @@ pub(crate) struct Rig {
     stabilizer: Stabilizer,
     head: Head,
     view: ViewState,
+    follow: follow::Follow,
+    /// The follow camera's turn of the character, until the controller takes it.
+    facing: f32,
     /// This frame's far sight and solved height, from [`Rig::seat`], for the view steps.
     far_sight: bool,
     solved_height: f32,
@@ -287,6 +344,28 @@ impl Rig {
             mounted,
             scale: frame.scale,
         }
+    }
+
+    /// The follow camera's step: the camera's turn, the character's kept for
+    /// [`Self::take_facing`].
+    pub(crate) fn follow(&mut self, frame: &Frame, at: &Stance, dt: f32) -> Turn {
+        let at = Stance {
+            busy: at.busy || self.far_sight,
+            ..*at
+        };
+        let turn = self.follow.step(frame, &at, dt);
+        self.facing = turn.facing;
+        turn
+    }
+
+    /// The follow camera's turn of the character this frame.
+    pub(crate) fn take_facing(&mut self) -> Option<f32> {
+        Some(std::mem::take(&mut self.facing)).filter(|turn| *turn != 0.0)
+    }
+
+    /// The finished frame, which the follow camera measures the next one against.
+    pub(crate) fn record(&mut self, seen: Seen) {
+        self.follow.record((!self.far_sight).then_some(seen));
     }
 
     /// The view steps' state.

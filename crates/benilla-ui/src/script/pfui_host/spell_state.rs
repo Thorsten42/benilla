@@ -115,6 +115,12 @@ pub fn auto_repeat(lua: &Lua) -> Option<u32> {
     crate::script::action::cast_view(lua).auto_repeat
 }
 
+/// `StopAutoRepeatSpell 0x6ea080` for a repeat that runs: `SpellStopCasting`'s host half, which stops
+/// the repeat and leaves a cast alone (`0x6e6e80`).
+pub fn stop_auto_repeat(lua: &Lua) -> mlua::Result<()> {
+    crate::script::calls::submit(lua, crate::script::ScriptCall::SpellStopCasting)
+}
+
 /// The spell cells and the attack as they stand, for Nampower's `GetCurrentCastingInfo`.
 pub fn cast_cells(lua: &Lua) -> crate::script::action::CastView {
     crate::script::action::cast_view(lua)

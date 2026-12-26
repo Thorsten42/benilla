@@ -187,7 +187,7 @@ fn facts_of_pane(lua: &Lua, this: &Table) -> mlua::Result<Option<Arc<ModelFileFa
 }
 
 /// Registry key of the `Model` method table (the MAXCSTACK discipline: a Lua-side root).
-pub(super) const REG_MODEL_METHODS: &str = "__benilla_model_methods";
+pub(crate) const REG_MODEL_METHODS: &str = "__benilla_model_methods";
 
 /// Registry key of the `PlayerModel` table, its own three methods only: `Model`'s 23 are reached
 /// on a miss, as `0x506260` falls through to `0x76f870`.

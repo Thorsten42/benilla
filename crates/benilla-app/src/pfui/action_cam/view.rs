@@ -75,7 +75,7 @@ fn smooth2(a: &mut Spring, b: &mut Spring, ta: f32, tb: f32, omega: f32, dt: f32
 }
 
 /// `GetVectorPitchAngle` (`0x142a567e0`): the angle below horizontal of a Bevy vector.
-fn pitch_of(v: Vec3) -> f32 {
+pub(super) fn pitch_of(v: Vec3) -> f32 {
     let length = v.length();
     if length == 0.0 {
         return 0.0;
@@ -84,12 +84,12 @@ fn pitch_of(v: Vec3) -> f32 {
 }
 
 /// A Bevy vector's yaw, as `Quat::from_rotation_y(yaw) * -Z` points.
-fn yaw_of(v: Vec3) -> f32 {
+pub(super) fn yaw_of(v: Vec3) -> f32 {
     (-v.x).atan2(-v.z)
 }
 
 /// `FUN_142a5c410`: an angle wrapped into -π..π.
-fn wrap(mut a: f32) -> f32 {
+pub(super) fn wrap(mut a: f32) -> f32 {
     use std::f32::consts::PI;
     while a > PI {
         a -= 2.0 * PI;

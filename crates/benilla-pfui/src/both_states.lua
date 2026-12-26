@@ -1,13 +1,12 @@
 -- ClassicAPI's functions that it registers in both Lua states, the game's and the glue screens':
--- `table.count`, `table.create`, `table.maxn`, `C_TableUtil.FindIndexedMismatch`, the
--- C_StringUtil text functions, the 5.1 operator helpers `__len` and `__mod`, `GetTickTime` and
--- `GetCursorDelta`. Their argument
--- errors are the DLL's generated readers' (`lua/Arg.cpp`): "bad argument #<n> to '?'
+-- `table.count`, `table.create`, `table.maxn`, `table.contains`, `C_TableUtil.FindIndexedMismatch`,
+-- `math.clamp`, `math.round`, the C_StringUtil text functions, the 5.1 operator helpers `__len` and
+-- `__mod`, `GetTickTime` and `GetCursorDelta`. Their argument errors are the DLL's generated readers' (`lua/Arg.cpp`): "bad argument #<n> to '?'
 -- (<what> - <usage>)", 199 characters at most, raised with no position; the curves read theirs
 -- through the same two, left in the private table. The `#` they measure is the layer's own 5.1 `#`,
 -- a border of the table (`table/Border.h`).
 -- Follows ClassicAPI's `table/Count.cpp`, `table/Create.cpp`, `table/Maxn.cpp`,
--- `table/FindIndexedMismatch.cpp`, `text/StringUtil.cpp`, `luasyntax/Transpile.cpp`,
+-- `table/Contains.cpp`, `table/FindIndexedMismatch.cpp`, `baselib/MathLib.cpp`, `text/StringUtil.cpp`, `luasyntax/Transpile.cpp`,
 -- `time/TickTime.cpp` and `input/CursorDelta.cpp`.
 local bridge = ...
 local strfind, strsub, strlen, strbyte, strchar = string.find, string.sub, string.len, string.byte, string.char
@@ -61,6 +60,18 @@ local function uint32(v, slot, usage)
   end
   return n - math.mod(n, 1)
 end
+-- `Arg::Int32`, cut toward zero; 0 for an optional one that is missing.
+local function int32(v, slot, usage, optional)
+  if v == nil then
+    if optional then return 0 end
+    argError(slot, usage)
+  end
+  local n = tonumber(v)
+  if not (n and n >= -2147483648 and n <= 2147483647) then
+    argError(slot, usage, "outside of expected range -2147483648 to 2147483647")
+  end
+  return n < 0 and math.ceil(n) or floor(n)
+end
 -- `Arg::Bool`, optional: false when missing.
 local function flag(v) return v ~= nil and v ~= false end
 bridge.argError, bridge.finiteFloat = argError, finiteFloat
@@ -91,20 +102,9 @@ end
 -- `table.create(arraySizeHint [, nodeSizeHint])`: a new table; the hints are int32 arguments,
 -- clamped to 0..0x100000, and only size what the table reserves.
 local createUsage = "Usage: local table = table.create(arraySizeHint [, nodeSizeHint])"
-local function int32(v, slot, optional)
-  if v == nil then
-    if optional then return 0 end
-    argError(slot, createUsage)
-  end
-  local n = tonumber(v)
-  if not (n and n >= -2147483648 and n <= 2147483647) then
-    argError(slot, createUsage, "outside of expected range -2147483648 to 2147483647")
-  end
-  return n
-end
 function table.create(arraySize, nodeSize)
-  int32(arraySize, 1)
-  int32(nodeSize, 2, true)
+  int32(arraySize, 1, createUsage)
+  int32(nodeSize, 2, createUsage, true)
   return {}
 end
 
@@ -117,6 +117,57 @@ function table.maxn(t)
   end
   return max
 end
+
+-- `table.contains(table [, value])`: whether a value of the table equals it (`__eq` runs), false
+-- for no value.
+function table.contains(t, value)
+  if type(t) ~= "table" then
+    argError(1, "Usage: local containsValue = table.contains(table [, value])")
+  end
+  if value == nil then return false end
+  for _, held in next, t do
+    if held == value then return true end
+  end
+  return false
+end
+
+---------------------------------------------------------------------------------------------------
+-- math: 1.60.1's two, which read a number and no numeric string
+---------------------------------------------------------------------------------------------------
+
+local function numberOnly(v, slot, usage)
+  if type(v) ~= "number" then argError(slot, usage) end
+  return v
+end
+
+-- `math.clamp(value, minimum, maximum)`: the maximum when it is below the minimum, the minimum
+-- for a value that is no number.
+local clampUsage = "Usage: local clampedValue = math.clamp(value, minimum, maximum)"
+function math.clamp(value, minimum, maximum)
+  numberOnly(value, 1, clampUsage)
+  numberOnly(minimum, 2, clampUsage)
+  numberOnly(maximum, 3, clampUsage)
+  if not (minimum <= maximum) then return maximum end
+  if not (minimum <= value) then return minimum end
+  return value <= maximum and value or maximum
+end
+
+-- `math.round(value [, decimalPlaces])`: a half away from zero, never -0; 0 where the places round
+-- a million away.
+local roundUsage = "Usage: local roundedValue = math.round(value [, decimalPlaces])"
+local pow, ceil = math.pow, math.ceil
+function math.round(value, decimalPlaces)
+  numberOnly(value, 1, roundUsage)
+  local scale = pow(10, int32(decimalPlaces, 2, roundUsage, true))
+  if scale < 1e-6 then return 0 end
+  local scaled = scale * value
+  if 0 <= scaled then return floor(scaled + 0.5) / scale end
+  return (ceil(scaled - 0.5) + 0) / scale
+end
+
+---------------------------------------------------------------------------------------------------
+-- more of table
+---------------------------------------------------------------------------------------------------
 
 -- The border 5.1's `#` gives a table, which `__len` and FindIndexedMismatch read.
 local border = bridge.border

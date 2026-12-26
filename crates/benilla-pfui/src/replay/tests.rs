@@ -282,7 +282,15 @@ fn write_fight(name: &str) {
             0,
             &format!(
                 "SPELL_DAMAGE,Player-0-00000010,\"Zaphot\",0x511,0x0,{bear},\
-                 \"Rabid Thistle Bear\",0xa48,0x0,8921,\"Moonfire\",64,40,40,0,64,0,0,0,nil,nil,nil"
+                 \"Rabid Thistle Bear\",0xa48,0x0,8921,\"Moonfire\",64,40,40,0,64,0,0,5,nil,nil,nil"
+            ),
+        ),
+        at(
+            8,
+            200,
+            &format!(
+                "SPELL_PERIODIC_MISSED,Player-0-00000010,\"Zaphot\",0x511,0x0,{bear},\
+                 \"Rabid Thistle Bear\",0xa48,0x0,8921,\"Moonfire\",64,ABSORB,nil,7,7"
             ),
         ),
         at(9, 0, "SWING_DAMAGE,Player-0-00000010,\"Zaphot\",0x511,0x0,0000000000000000,nil,0x80000000,0x80000000,5,5,0,1,0,0,0,nil,nil,nil"),
@@ -460,13 +468,14 @@ fn load_replay_runs_on_a_worker_and_the_getters_read_the_stretch() {
         local before = C_CombatLogReplay.GetDamageMeterSession(0, 7.5)
         assert(table.getn(before.combatSources) == 0 and before.durationSeconds == nil)
         local s = C_CombatLogReplay.GetDamageMeterSession(0, 8.5)
-        assert(table.getn(s.combatSources) == 1 and s.totalAmount == 40, tostring(s.totalAmount))
+        -- 40 and the 5 a shield took of it, then a tick that was absorbed whole.
+        assert(table.getn(s.combatSources) == 1 and s.totalAmount == 52, tostring(s.totalAmount))
         local zaphot = s.combatSources[1]
-        assert(zaphot.name == "Zaphot" and zaphot.isLocalPlayer == true and zaphot.totalAmount == 40)
+        assert(zaphot.name == "Zaphot" and zaphot.isLocalPlayer == true and zaphot.totalAmount == 52)
         local taken = C_CombatLogReplay.GetDamageMeterSession(10, 8.5)
         assert(taken.combatSources[1].name == "Rabid Thistle Bear", taken.combatSources[1].name)
         local source = C_CombatLogReplay.GetDamageMeterSessionSource(0, 8.5, zaphot.sourceGUID)
-        assert(source.combatSpells[1].spellID == 8921 and source.totalAmount == 40)
+        assert(source.combatSpells[1].spellID == 8921 and source.totalAmount == 52)
         -- Earlier again: fed anew.
         assert(table.getn(C_CombatLogReplay.GetDamageMeterSession(0, 7.5).combatSources) == 0)
         local ok, why = pcall(C_CombatLogReplay.GetDamageMeterSession)

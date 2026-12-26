@@ -73,7 +73,8 @@ local function show(icon, role, guid, dt)
     icon.tex = parent:CreateTexture(nil, "ARTWORK")
     icon.shown = true
   end
-  if not SetUnitCursorTexture(icon.tex, guid) then return hide(icon) end
+  -- The gamepad's interact icon for the unit it names, else the cursor's image.
+  if not SetUnitCursorTexture(icon.tex, guid, nil, nil, true) then return hide(icon) end
   local height = parent:GetHeight()
   local size
   if plate then

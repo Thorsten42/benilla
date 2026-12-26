@@ -606,10 +606,41 @@ fn child_ignoring_case(dir: &Path, name: &str) -> Option<PathBuf> {
 /// add-on scan: a `Blizzard*` folder holding `<name>\<name>.toc` (`0x51fbf0`, walked by `0x51fb50`
 /// at `0x46a8eb`), renamed `%s.old` so the stock add-on loads from the archive. benilla moves
 /// nothing a player put there; it registers no add-on from such a folder and reads no file in it.
+/// With ClassicAPI the folders [`keep_loose_addons`] names stay.
 pub fn moved_aside(dir: &Path, name: &str) -> bool {
+    #[cfg(feature = "classicapi")]
+    if KEPT_ADDONS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&name.to_ascii_lowercase())
+    {
+        return false;
+    }
+    is_blizzard_folder(dir, name)
+}
+
+/// A `Blizzard*` folder holding `<name>\<name>.toc`, which the sweep of [`moved_aside`] finds.
+pub fn is_blizzard_folder(dir: &Path, name: &str) -> bool {
     name.get(..8)
         .is_some_and(|p| p.eq_ignore_ascii_case("blizzard"))
         && child_ignoring_case(dir, &format!("{name}.toc")).is_some_and(|toc| toc.is_file())
+}
+
+/// The folders [`keep_loose_addons`] named last, lower case.
+#[cfg(feature = "classicapi")]
+static KEPT_ADDONS: std::sync::RwLock<std::collections::BTreeSet<String>> =
+    std::sync::RwLock::new(std::collections::BTreeSet::new());
+
+/// ClassicAPI's `addons/LooseBlizzard.cpp`: names the `Blizzard*` folders whose add-on the
+/// archives do not hold. Such a folder replaces nothing, so it is not moved aside.
+#[cfg(feature = "classicapi")]
+pub fn keep_loose_addons(names: impl IntoIterator<Item = String>) {
+    *KEPT_ADDONS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = names
+        .into_iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
 }
 
 /// Sprite handles by key, a miss as `None`, each with the open that made it. The key holds no

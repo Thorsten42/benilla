@@ -6,6 +6,9 @@
 //! its own alpha keeps it through the engine's fades: nameplate addons lay their frames over the
 //! plate and set theirs once.
 //!
+//! A frame that ignores its parent's alpha draws at its own, and its children multiply by that;
+//! one in a nameplate keeps the flag and draws as before.
+//!
 //! Follows ClassicAPI's `frame/Alpha.cpp`.
 
 use super::{FrameHandle, WidgetArena};
@@ -61,6 +64,25 @@ impl WidgetArena {
         }
     }
 
+    /// Whether `h` draws at its own alpha alone.
+    pub(crate) fn ignores_parent_alpha(&self, h: FrameHandle) -> bool {
+        self.frame(h).is_some_and(|f| f.ignores_parent_alpha)
+    }
+
+    /// Draw `h` at its own alpha alone, or at it times its parent's again.
+    pub(crate) fn set_ignore_parent_alpha(&mut self, h: FrameHandle, ignore: bool) {
+        let Some(f) = self
+            .frame_mut(h)
+            .filter(|f| f.ignores_parent_alpha != ignore)
+        else {
+            return;
+        };
+        f.ignores_parent_alpha = ignore;
+        if !self.in_nameplate(h) {
+            self.draw_alpha(h);
+        }
+    }
+
     /// `h` came under its parent, as it was made or by `SetParent`.
     pub(super) fn inherit_alpha(&mut self, h: FrameHandle) {
         if !self.in_nameplate(h) {
@@ -71,8 +93,12 @@ impl WidgetArena {
     /// The drawn byte of `h` off its own alpha and its parent's drawn one, then of what it holds.
     fn draw_alpha(&mut self, h: FrameHandle) {
         let Some(f) = self.frame(h) else { return };
+        let own = f.own_alpha.unwrap_or(255);
         let parent = f.parent.and_then(|p| self.frame(p));
-        let drawn = product(f.own_alpha.unwrap_or(255), parent.map_or(255, |p| p.alpha));
+        let drawn = match parent {
+            Some(parent) if !f.ignores_parent_alpha => product(own, parent.alpha),
+            _ => own,
+        };
         if f.alpha == drawn {
             return;
         }
@@ -162,6 +188,32 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_that_ignores_its_parents_alpha_draws_at_its_own() {
+        let mut a = arena();
+        let parent = a.create(FrameKind::Frame, None, None);
+        let child = a.create(FrameKind::Frame, None, Some(parent));
+        let inside = a.create(FrameKind::Frame, None, Some(child));
+        a.set_alpha(parent, 100);
+        a.set_alpha(child, 128);
+        assert_eq!(bytes(&a, inside), (255, 50));
+        a.set_ignore_parent_alpha(child, true);
+        assert!(a.ignores_parent_alpha(child) && !a.ignores_parent_alpha(inside));
+        assert_eq!(bytes(&a, child), (128, 128));
+        assert_eq!(
+            bytes(&a, inside),
+            (255, 128),
+            "its children multiply by that"
+        );
+        a.set_alpha(parent, 0);
+        assert_eq!(bytes(&a, inside), (255, 128));
+        a.set_alpha(child, 200);
+        assert_eq!(bytes(&a, inside), (255, 200));
+        a.set_ignore_parent_alpha(child, false);
+        assert_eq!(bytes(&a, child), (200, 0));
+        assert_eq!(bytes(&a, inside), (255, 0));
+    }
+
+    #[test]
     fn a_nameplates_fade_leaves_an_overlay_its_own_alpha() {
         let mut a = arena();
         let world = a.create(FrameKind::WorldFrame, None, None);
@@ -182,5 +234,9 @@ mod tests {
         assert_eq!(bytes(&a, part), (255, 255));
         let late = a.create(FrameKind::Frame, None, Some(plate));
         assert_eq!(bytes(&a, late), (255, 255), "no parent's alpha there");
+        a.set_ignore_parent_alpha(bar, true);
+        assert!(a.ignores_parent_alpha(bar));
+        a.set_alpha(plate, 90);
+        assert_eq!(bytes(&a, bar), (90, 90), "the flag counts for nothing");
     }
 }

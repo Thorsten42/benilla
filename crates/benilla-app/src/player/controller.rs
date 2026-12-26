@@ -590,6 +590,11 @@ pub(super) fn control(
                 }
             }
             let head = player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS);
+            #[cfg(feature = "pfui")]
+            {
+                dynamics.action_cam.body =
+                    follow_body(&time, &rig, mouse_motion.delta, &player, transports, false);
+            }
             // Far sight outlives all three (Sentry Totem has no interrupt flags), and the
             // auto-follow runs through the reference's `Track` and `Fear` states.
             camera::seat_on_subject(
@@ -903,6 +908,8 @@ pub(super) fn control(
                 }
             }
         }
+        #[cfg(feature = "pfui")]
+        super::swim_hold::keep_pitch(&mut player, swimming);
         let mut swim_pitch = 0.0_f32;
         // Pre-step feet Y, the true take-off height: the step already rises one jump tick.
         let launch_y = player.pos.y;
@@ -1061,6 +1068,12 @@ pub(super) fn control(
                 rig.pivot.probe().1,
             );
         }
+        #[cfg(feature = "pfui")]
+        {
+            let ours = may_turn && world_q.6.foreign_mover.is_none();
+            dynamics.action_cam.body =
+                follow_body(&time, &rig, mouse_motion.delta, &player, transports, ours);
+        }
         // `turn_delta` is our own turn; the deck's yaw reached `cam.yaw` in the ride carry.
         let follow = camera::FollowInput {
             cfg: follow_cfg,
@@ -1081,6 +1094,11 @@ pub(super) fn control(
             &follow,
             &dynamics,
         );
+        // The ClassicAPI layer's follow camera turns the character too (`camera/AutoFollow.cpp`).
+        #[cfg(feature = "pfui")]
+        if let Some(turn) = rig.action_cam.take_facing() {
+            player.face_yaw = wrap_pi(player.face_yaw + turn);
+        }
 
         let steering_ourselves = world_q.6.foreign_mover.is_none();
         // The loot window's walk-away, the movement-start guard `0x60e990`: forward, back, strafe,
@@ -1136,6 +1154,24 @@ pub(super) fn control(
         // to extrapolate; a no-op once stopped.
         movement_net::park_mover(&net.0 .0, &mut player);
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
+    }
+}
+
+/// What the ClassicAPI layer's follow camera reads of the body, `may_turn` for our own alone.
+#[cfg(feature = "pfui")]
+fn follow_body(
+    time: &Time,
+    rig: &CameraControl,
+    mouse: Vec2,
+    player: &Player,
+    transports: &TransportQuery,
+    may_turn: bool,
+) -> crate::pfui::action_cam::Body {
+    crate::pfui::action_cam::Body {
+        now: time.elapsed_secs_f64(),
+        adjusted: rig.look.is_some() && mouse != Vec2::ZERO,
+        may_turn,
+        deck: ride::deck(player, transports),
     }
 }
 

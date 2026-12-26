@@ -84,10 +84,18 @@ pub(in crate::script) fn copy_selection(lua: &Lua) -> Option<String> {
     with_eb(lua, h, |eb| eb.selected_text()).flatten()
 }
 
-/// Ctrl+X (`0x77e1d0`): copy, then delete the selection as an ordinary edit.
+/// Ctrl+X (`0x77e1d0`): copy, then delete the selection as an ordinary edit, which a read-only box
+/// keeps.
 pub(in crate::script) fn cut_selection(lua: &Lua) -> Option<String> {
     let h = focused(lua)?;
-    let copied = with_eb(lua, h, |eb| eb.cut_selection()).flatten()?;
+    let copied = with_eb(lua, h, |eb| {
+        if eb.read_only {
+            eb.selected_text()
+        } else {
+            eb.cut_selection()
+        }
+    })
+    .flatten()?;
     sync_text_region(lua, h);
     Some(copied)
 }

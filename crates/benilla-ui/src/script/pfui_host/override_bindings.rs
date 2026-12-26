@@ -6,6 +6,8 @@
 //! wins, then the newest normal one. A winning override whose command the table lacks leaves its
 //! key with no binding. The dispatch reads the overrides through [`overlay`], so a change moves the
 //! binding table's generation; `GetBindingAction(key, true)` and `GetBindingByKey(key)` see them.
+//! Behind them, and in front of the saved bindings, come the active binding contexts
+//! ([`super::binding_contexts`]).
 //!
 //! The owner is a frame. pfUI's page master overrides modifier chords of the action keys. The
 //! typed forms (`SetBindingSpell`, `SetOverrideBindingSpell` and kin) and the direct actions they
@@ -53,16 +55,16 @@ fn changed(lua: &Lua) {
     }
 }
 
-/// `live` with each overridden key's winning override in place of its saved binding; a winner
-/// whose command the table lacks unbinds its key.
+/// `live` with each key's winning override, else its command by the active contexts, in place of
+/// its saved binding; a winner whose command the table lacks unbinds its key.
 pub(crate) fn overlay(lua: &Lua, mut live: Vec<KeyBinding>) -> Vec<KeyBinding> {
     let Some(overrides) = lua.app_data_ref::<Overrides>() else {
         return live;
     };
-    if overrides.0.is_empty() {
-        return live;
-    }
     let model = lua.app_data_ref::<Model>();
+    if let Some(model) = &model {
+        super::binding_contexts::overlay(&model.keybinds, &mut live);
+    }
     for entry in &overrides.0 {
         let Some(command) = overrides.active(&entry.key) else {
             continue;
@@ -192,14 +194,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // GetBindingAction(key[, checkOverride]) sees the winning override when asked.
+    // GetBindingAction(key[, checkOverride[, context]]) sees the winning override when asked, then
+    // the binding of a given context.
     let saved: mlua::Function = lua.globals().get("GetBindingAction")?;
     let saved_stock = saved.clone();
     lua.globals().set(
         "GetBindingAction",
-        lua.create_function(move |lua, (key, check): (Value, Value)| {
-            if let Some(k) = string(&key).filter(|_| flag_arg(&check)) {
-                if let Some(command) = active(lua, &k) {
+        lua.create_function(move |lua, (key, check, context): (Value, Value, Value)| {
+            if let Some(k) = string(&key) {
+                let command = flag_arg(&check)
+                    .then(|| active(lua, &k))
+                    .flatten()
+                    .or_else(|| super::binding_contexts::action_in(lua, &k, context));
+                if let Some(command) = command {
                     return Ok(Value::String(lua.create_string(command)?));
                 }
             }
@@ -207,7 +214,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // GetBindingByKey(key): what a press of the key runs, 4.3.4's reduced keys in turn, each its
-    // override first, then its saved binding; a command the table does not know is passed over.
+    // override first, then its command by the active contexts, then its saved binding; a command
+    // the table does not know is passed over.
     let stock: mlua::Function = saved_stock;
     lua.globals().set(
         "GetBindingByKey",
@@ -218,7 +226,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             for reduced in reduced_keys(&key) {
-                let command = match active(lua, &reduced) {
+                let by_context = || {
+                    let model = lua.app_data_ref::<Model>()?;
+                    let command = model.keybinds.contexts.runs(&key_of(&reduced))?;
+                    Some(command.to_string())
+                };
+                let command = match active(lua, &reduced).or_else(by_context) {
                     Some(command) => command,
                     None => match stock.call::<Value>(reduced.as_str())? {
                         Value::String(s) => s.to_string_lossy(),

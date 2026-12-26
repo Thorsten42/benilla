@@ -9,6 +9,10 @@
 //!   The click's caller records it ([`clicking`]); a click nobody recorded reads false.
 //! - `upInside`, the value `OnMouseUp` gets after the button's name: whether the cursor is inside
 //!   the frame's hit rect at the release.
+//!
+//!   Deviation: true for a release a script makes (`frame:MouseUp()`), where ClassicAPI asks the
+//!   cursor, because such a release is a click on the frame's centre by ClassicAPI's own account,
+//!   and a texture's already gets true.
 //! - `GetMouseButtonClicked` names the mouse button that started the handler running now:
 //!   `OnMouseDown`, `OnMouseUp`, `PreClick`, `OnClick`, `PostClick` or `OnDoubleClick`, on any
 //!   frame, and the helpers it calls; nil at any other time. The name is "LeftButton",
@@ -31,6 +35,8 @@ struct Clicks {
     button: Option<String>,
     /// The innermost `OnMouseUp`'s frame, and whether the cursor is inside it.
     up: Option<(u32, bool)>,
+    /// The frame a script releases a button on now, at its centre.
+    centred: Option<u32>,
     /// The button a caller is about to click, and its `down`, until the click takes it.
     pending: Option<(u32, bool)>,
     /// The innermost click's button and its `down`.
@@ -103,7 +109,12 @@ pub(crate) fn enter<'a>(lua: &'a Lua, id: u32, script: &str, first: Option<&Valu
         }
         _ => "LeftButton".to_string(),
     };
-    let up = (script == "OnMouseUp").then(|| (id, cursor_inside(lua, id)));
+    let up = (script == "OnMouseUp").then(|| {
+        let centred = lua
+            .app_data_ref::<Clicks>()
+            .is_some_and(|c| c.centred == Some(id));
+        (id, centred || cursor_inside(lua, id))
+    });
     let mut clicks = lua.app_data_mut::<Clicks>().expect("looked up above");
     let up = match up {
         Some(up) => clicks.up.replace(up),
@@ -112,6 +123,28 @@ pub(crate) fn enter<'a>(lua: &'a Lua, id: u32, script: &str, first: Option<&Valu
     let button = clicks.button.replace(name);
     mark.outer = Some(Outer { button, up });
     mark
+}
+
+/// Puts an outer scripted release back when this one ends.
+pub(super) struct Centred<'a> {
+    lua: &'a Lua,
+    outer: Option<u32>,
+}
+
+/// A script releases a button on frame `id`, at its centre, until the guard drops.
+pub(super) fn release_inside(lua: &Lua, id: u32) -> Centred<'_> {
+    let outer = lua
+        .app_data_mut::<Clicks>()
+        .and_then(|mut clicks| clicks.centred.replace(id));
+    Centred { lua, outer }
+}
+
+impl Drop for Centred<'_> {
+    fn drop(&mut self) {
+        if let Some(mut clicks) = self.lua.app_data_mut::<Clicks>() {
+            clicks.centred = self.outer;
+        }
+    }
 }
 
 /// Whether the cursor is inside frame `id`'s hit rect (`0x76b020`).

@@ -281,6 +281,81 @@ fn an_edit_box_keeps_its_highlight_history_and_letter_count() {
         .unwrap();
 }
 
+/// A read-only edit box (`editbox/ReadOnly.cpp`): the keyboard edits nothing, a cut copies and
+/// leaves the text, and moving, selecting, copying, scripts and `SetText` work.
+#[test]
+fn a_read_only_edit_box_takes_no_edit_from_the_keyboard() {
+    let mut script = extended();
+    load(
+        &script,
+        r#"<Ui>
+          <EditBox name="Fixed" readOnly="true" autoFocus="false" historyLines="4"/>
+          <EditBox name="Lines" multiLine="true" autoFocus="false"/>
+        </Ui>"#,
+    );
+    script
+        .run(
+            r#"
+        assert(Fixed:IsReadOnly() == true and Lines:IsReadOnly() == false)
+        Lines:SetReadOnly(0)
+        assert(Lines:IsReadOnly() == true, "0 counts as true")
+        Lines:SetReadOnly()
+        assert(Lines:IsReadOnly() == false)
+        Lines:SetReadOnly(true)
+        Fixed:AddHistoryLine("sent")
+        Fixed:SetText("words here")
+        Lines:SetText("one")
+        Entered = 0
+        Fixed:SetScript("OnEnterPressed", function() Entered = Entered + 1 end)
+        Fixed:SetFocus()
+    "#,
+        )
+        .unwrap();
+    script.char_input("x");
+    script.paste("pasted");
+    let delete = |unit, back| EditAction::Delete { unit, back };
+    for action in [
+        delete(EditUnit::Char, true),
+        delete(EditUnit::Word, true),
+        delete(EditUnit::Edge, true),
+        EditAction::DeleteToEdge { back: true },
+        EditAction::History { older: true },
+        EditAction::Move {
+            unit: EditUnit::Row,
+            back: true,
+            extend: false,
+        },
+        EditAction::SelectAll,
+    ] {
+        script.editbox_action(action);
+    }
+    assert_eq!(script.editbox_cut().as_deref(), Some("words here"));
+    assert_eq!(script.editbox_copy().as_deref(), Some("words here"));
+    script.key_input("ENTER");
+    script
+        .run(
+            r#"
+        assert(Fixed:GetText() == "words here", Fixed:GetText())
+        assert(Entered == 1)
+        Fixed:Insert("new")
+        assert(Fixed:GetText() == "new", "a script edits it: " .. Fixed:GetText())
+        Lines:SetFocus()
+    "#,
+        )
+        .unwrap();
+    script.key_input("ENTER");
+    script
+        .run(
+            r#"
+        assert(Lines:GetText() == "one", Lines:GetText())
+        Lines:SetReadOnly(false)
+    "#,
+        )
+        .unwrap();
+    script.key_input("ENTER");
+    script.run(r#"assert(Lines:GetText() == "one\n")"#).unwrap();
+}
+
 /// A line equal to the newest is not kept twice, though the next Up starts at the newest again
 /// (`editbox/History.cpp`): only the newest line is compared, letter case included. The stock
 /// client keeps every line.
@@ -492,6 +567,77 @@ fn a_message_frame_inserts_removes_and_reports_refreshes() {
     script.run("assert(D7Refreshed >= 1, D7Refreshed)").unwrap();
 }
 
+/// `TransformMessages` (`scrollingmessageframe/MessageInfo.cpp`): each selected message becomes what
+/// the transform returns, as `AddMessage` takes it; one of the functions that touches the messages
+/// ends the walk, and so it does `RemoveMessagesByPredicate`'s, which then removes nothing.
+#[test]
+fn a_message_frame_rewrites_the_messages_a_predicate_selects() {
+    let script = extended();
+    script
+        .run(
+            r#"
+        local f = CreateFrame("ScrollingMessageFrame", "Chat")
+        f:SetWidth(200); f:SetHeight(100); f:SetPoint("CENTER", 0, 0)
+        f:SetFont("Fonts\\FRIZQT__.TTF", 12)
+        f:SetTextColor(0, 0, 1)
+        f:SetMaxLines(4)
+        f:AddMessage("one", 1, 0, 0, 7, "a")
+        f:AddMessage("two", 0, 1, 0, 8)
+        f:AddMessage("three", 0, 1, 0, 7)
+        local seen = {}
+        f:TransformMessages(function(text, r, g, b, id)
+          table.insert(seen, text)
+          return id == 7
+        end, function(text, r, g, b, id, extra)
+          return text .. "!", 0, 0.5, 1, 9, extra, "new"
+        end)
+        assert(table.concat(seen, " ") == "one two three", table.concat(seen, " "))
+        local text, r, g, b, id, extra, new = f:GetMessageInfo(1)
+        assert(text == "one!" and r == 0 and b == 1 and id == 9 and extra == "a" and new == "new")
+        assert(f:GetMessageInfo(2) == "two" and select(5, f:GetMessageInfo(2)) == 8)
+        f:UpdateColorByID(9, 1, 1, 1)
+        _, r, g = f:GetMessageInfo(3)
+        assert(r == 1 and g == 1, "found by its new id")
+
+        -- No text is an empty line, no colour the frame font's, no extras none.
+        f:TransformMessages(function(text) return text == "two" end, function() end)
+        text, r, g, b = f:GetMessageInfo(2)
+        assert(text == nil and r == 0 and g == 0 and b == 1)
+        assert(select('#', f:GetMessageInfo(2)) == 4 and f:GetNumMessages() == 3)
+
+        -- A raise leaves the message; a function that changes the messages ends the walk.
+        f:TransformMessages(function() return true end, function() error("boom") end)
+        assert(f:GetMessageInfo(1) == "one!")
+        local calls = 0
+        f:TransformMessages(function() calls = calls + 1; f:AddMessage("more"); return true end,
+          function() return "never" end)
+        assert(calls == 1 and f:GetMessageInfo(1) == "one!" and f:GetNumMessages() == 4)
+        calls = 0
+        f:RemoveMessagesByPredicate(function()
+          calls = calls + 1
+          if calls == 2 then f:SetMaxLines(4) end
+          return true
+        end)
+        assert(calls == 2 and f:GetNumMessages() == 0)
+
+        local ok, err = pcall(f.TransformMessages, f, function() end)
+        assert(not ok and string.find(err, "Usage: Chat:TransformMessages(predicate, transformFunction)", 1, true), err)
+        -- A back-filled message has the id AddMessage would give it.
+        f:AddMessage("newest")
+        f:BackFillMessage("oldest", 0, 0, 0, 5)
+        f:UpdateColorByID(5, 1, 0, 0)
+        _, r = f:GetMessageInfo(1)
+        assert(r == 1)
+    "#,
+        )
+        .unwrap();
+    let errors = script.errors();
+    assert!(
+        !errors.is_empty() && errors.iter().all(|e| e.contains("boom")),
+        "{errors:?}"
+    );
+}
+
 /// A slider's value as the later clients set it (`slider/Value.cpp`): it rounds onto the step before
 /// it is clamped, so the maximum is reachable, and a value a rounding hair from the held one runs
 /// nothing. `OnValueChanged(self, value, userInput)` tells the player's own moves, a drag or a
@@ -700,5 +846,52 @@ fn a_string_that_does_not_wrap_keeps_its_first_line_and_reads_truncated() {
         assert(off:GetNumLines() == 1 and off:IsTruncated())
     "#,
         )
+        .unwrap();
+}
+
+/// `model/PortraitClip.cpp`: the clip is any true value's, on every kind of model frame, and stays
+/// through a new model.
+#[test]
+fn a_model_pane_is_cut_to_the_ellipse_in_its_rect() {
+    use benilla_ui::script::QuadContent;
+    let mut script = extended();
+    script.set_screen_size(800.0, 600.0);
+    script
+        .run(
+            r#"
+        pane = CreateFrame("PlayerModel", "Round", UIParent)
+        pane:SetWidth(64); pane:SetHeight(64); pane:SetPoint("CENTER", 0, 0)
+    "#,
+        )
+        .unwrap();
+    let round = |script: &mut UiScript, code: &str| {
+        script.run(code).unwrap();
+        script.resolve();
+        let drawn = script
+            .extract()
+            .into_iter()
+            .find_map(|quad| match &quad.content {
+                QuadContent::ModelPane { name, round, .. } if name.as_deref() == Some("Round") => {
+                    Some(*round)
+                }
+                _ => None,
+            });
+        drawn.expect("the pane is on the paint list")
+    };
+    assert!(!round(&mut script, ""), "off by default");
+    assert!(round(
+        &mut script,
+        "assert(pane:SetPortraitClip(1) == true)"
+    ));
+    assert!(round(
+        &mut script,
+        r#"pane:SetModel("Creature\\Boar\\Boar.mdx")"#
+    ));
+    assert!(!round(
+        &mut script,
+        "assert(pane:SetPortraitClip() == false)"
+    ));
+    script
+        .run("assert(CreateFrame('Model'):SetPortraitClip(true) == true)")
         .unwrap();
 }

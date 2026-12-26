@@ -136,6 +136,35 @@ fn the_user_waypoint_sets_reads_links_and_clears() {
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
+/// `C_Sound.PlaySound`'s sixth argument scales the sound's volume; a number below 0 or a value of
+/// another type leaves it as it is, and the fifth, a priority, is taken and ignored.
+#[test]
+fn a_play_takes_its_volume() {
+    let mut script = extended();
+    script
+        .hosted(&mut World::default(), |s| {
+            s.run(
+                r#"
+            C_Sound.PlaySound(567, 'Master', false, false, nil, 0.25)
+            C_Sound.PlaySound(567, 'Master', false, false, 5, 0)
+            C_Sound.PlaySound(567, 'Master', false, false, nil, -1)
+            C_Sound.PlaySound(567, 'Master', false, false, nil, {})
+            C_Sound.PlaySound(567)
+            "#,
+            )
+        })
+        .unwrap();
+    let volumes: Vec<_> = script
+        .take_sounds()
+        .into_iter()
+        .filter_map(|request| match request {
+            SoundRequest::Handled(play) => Some(play.volume),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(volumes, [Some(0.25), Some(0.0), None, None, None]);
+}
+
 /// `C_Sound.PlaySound` queues a handled play and answers its handle; `IsPlaying` and the scaled
 /// volume read the handle's state at the call; `StopSound` stops only a handle this VM gave; the
 /// world tick's watch fires `SOUNDKIT_FINISHED` once for a play that asked for it; a muted file is
