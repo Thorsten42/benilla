@@ -119,6 +119,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     // The upscaler slot: the client owns the setting and the camera, the engine the chain.
     ("fsr::BlocksHeldFrames", "record"),
     ("fsr::FgBlocked", "record"),
+    ("fsr::FgHolds", "record"),
     ("fsr::FrameGeneration", "record"),
     ("fsr::FsrView", "record"),
     ("fsr::PresentsHeldFrames", "record"),
@@ -126,6 +127,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("fsr::RcasSharpness", "record"),
     ("fsr::UpscalerKind", "record"),
     ("fsr::resolve_upscaler", "record"),
+    ("fsr::take_presents", "record"),
     ("instance_tint::InstanceTintMirrors", "record"),
     ("instance_tint::InstanceTints", "record"),
     ("interact::DoodadOccluders", "wall"),
