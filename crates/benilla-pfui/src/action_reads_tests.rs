@@ -175,7 +175,10 @@ fn fixture() -> UiScript {
         ..Default::default()
     });
     script.set_pet_book(PetBookState {
-        slots: vec![slot((BITE, "Bite"))],
+        slots: vec![SpellSlotView {
+            packed: 0x0100_0000 | BITE,
+            ..slot((BITE, "Bite"))
+        }],
         ..Default::default()
     });
     script
@@ -569,8 +572,9 @@ fn the_spell_forms_read_the_books_and_the_repeat() {
       C_SpellBook.PickupSpellBookItem('2.9', 0)
       kind, id = held(); assert(id == 139)
       ClearCursor()
+      -- The pet's goes as a pet action, which the cursor names by its kind alone.
       C_SpellBook.PickupSpellBookItem(1, 1)
-      kind, id, book = held(); assert(id == 17253 and book == 'pet')
+      kind, id = held(); assert(kind == 'petaction' and id == nil)
       ClearCursor()
       for _, slot in ipairs({ 6, 40, 0, -1 }) do C_SpellBook.PickupSpellBookItem(slot) end
       C_SpellBook.PickupSpellBookItem(nil); C_SpellBook.PickupSpellBookItem('x')

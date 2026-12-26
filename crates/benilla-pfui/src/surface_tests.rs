@@ -169,10 +169,13 @@ fn vm() -> UiScript {
 
 /// CVars the app registers in its own table (ClassicAPI's, its Turtle build only), each named in
 /// that file.
-const APP_CVARS: &[(&str, &str)] = &[(
-    "lastCharacterGuid",
-    "benilla-app/src/pfui/character_order.rs",
-)];
+const APP_CVARS: &[(&str, &str)] = &[
+    (
+        "lastCharacterGuid",
+        "benilla-app/src/pfui/character_order.rs",
+    ),
+    ("autoLootDefault", "benilla-app/src/cvars/table.rs"),
+];
 
 /// Names the app installs from its own modules, which this crate cannot load, or installs only in
 /// its Turtle build (the DLL's `Turtle::Detected()` registrations): each is defined in that file.

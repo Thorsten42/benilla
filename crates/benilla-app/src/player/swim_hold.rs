@@ -13,8 +13,8 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
-use benilla_ui::script::pfui_host::swim_commands::{self, SwimCommands};
-use benilla_ui::script::{BindingInput, FiredInput, HeldInput, UiScript};
+use benilla_ui::script::pfui_host::swim_commands::SwimCommands;
+use benilla_ui::script::{BindingInput, FiredInput, HeldInput};
 use bevy::prelude::*;
 
 use super::camera::follow_cmd as bit;
@@ -32,6 +32,13 @@ pub(crate) struct SwimHold {
     restore: Option<f32>,
     /// This swim's climb has jumped out.
     surfaced: bool,
+}
+
+impl SwimHold {
+    /// Nothing is pressed and nothing waits to be given back.
+    pub(super) fn idle(&self) -> bool {
+        !self.owns_forward && self.restore.is_none()
+    }
 }
 
 /// +1 climbing, -1 sinking, 0 for neither command or both.
@@ -92,21 +99,15 @@ fn press_forward(binds: &mut BindingsState, state: &mut SwimHold, press: bool) {
     state.owns_forward = press;
 }
 
-/// The frame's step, ahead of the movement tick, which takes the forward and the jump it presses.
-fn hold(
-    script: Option<NonSend<UiScript>>,
-    mover: Query<(), With<crate::net::ActiveMover>>,
-    mut binds: ResMut<BindingsState>,
-    mut player: ResMut<Player>,
-    mut state: ResMut<SwimHold>,
+/// The frame's step, ahead of the movement tick, which takes the forward and the jump it presses:
+/// `held` are the commands held now, `has_mover` whether the player drives a body.
+pub(super) fn step(
+    held: SwimCommands,
+    has_mover: bool,
+    binds: &mut BindingsState,
+    player: &mut Player,
+    state: &mut SwimHold,
 ) {
-    let held = script.map_or_else(SwimCommands::default, |script| {
-        swim_commands::held(script.lua())
-    });
-    if held == SwimCommands::default() && !state.owns_forward && state.restore.is_none() {
-        return;
-    }
-    let has_mover = player.active && !mover.is_empty();
     let swimming = has_mover && player.swimming;
     if !swimming {
         state.surfaced = false;
@@ -114,17 +115,17 @@ fn hold(
     let vertical = vertical(held);
     if vertical == 0 || !swimming {
         if state.owns_forward {
-            press_forward(&mut binds, &mut state, false);
+            press_forward(binds, state, false);
         }
         if let Some(pitch) = state.restore.take() {
             player.held_pitch = None;
             if has_mover {
-                set_pitch(&mut player, pitch);
+                set_pitch(player, pitch);
             }
         }
         return;
     }
-    let word = super::input_control_word(&binds, &player);
+    let word = super::input_control_word(binds, player);
     let axis = forward_axis(word, state.owns_forward);
     if state.restore.is_none() {
         state.restore = Some(player.mover_pitch);
@@ -132,145 +133,17 @@ fn hold(
     player.held_pitch = Some(climb_pitch(vertical, axis));
     if axis == 0 {
         if !state.owns_forward || !binds.pressed(Input::MoveForward) {
-            press_forward(&mut binds, &mut state, true);
+            press_forward(binds, state, true);
         }
     } else if state.owns_forward {
-        press_forward(&mut binds, &mut state, false);
+        press_forward(binds, state, false);
     }
-    if vertical > 0 && !state.surfaced && at_surface(&player) {
+    if vertical > 0 && !state.surfaced && at_surface(player) {
         state.surfaced = true;
         binds.apply_unhosted(BindingInput::Fire(FiredInput::Jump));
     }
 }
 
-pub(crate) fn register(app: &mut App) {
-    app.init_resource::<SwimHold>().add_systems(
-        Update,
-        hold.in_set(super::WorldMouse)
-            .after(super::camera::focus_on_look_edges)
-            .before(super::press::press_commands)
-            .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-            .in_set(crate::client_state::InWorldGated),
-    );
-}
-
 #[cfg(test)]
-mod tests {
-    use bevy::ecs::system::RunSystemOnce;
-
-    use super::*;
-
-    #[test]
-    fn a_climb_goes_as_pitch_and_forward() {
-        assert_eq!(climb_pitch(1, 0), FRAC_PI_2, "no key: straight up");
-        assert_eq!(climb_pitch(-1, 0), -FRAC_PI_2);
-        assert_eq!(climb_pitch(1, 2), FRAC_PI_4, "forward: up ahead");
-        assert_eq!(climb_pitch(1, -1), -FRAC_PI_4, "backward: up behind");
-        assert_eq!(climb_pitch(-1, -1), FRAC_PI_4);
-    }
-
-    #[test]
-    fn a_forward_of_its_own_is_no_input() {
-        assert_eq!(forward_axis(bit::FORWARD, false), 1);
-        assert_eq!(forward_axis(bit::FORWARD, true), 0);
-        assert_eq!(forward_axis(bit::RIGHT_MOUSE, false), 0, "one button alone");
-        assert_eq!(forward_axis(bit::RIGHT_MOUSE | bit::LEFT_MOUSE, true), 1);
-        assert_eq!(forward_axis(bit::AUTORUN | bit::BACKWARD, false), 0);
-    }
-
-    /// A world with a swimmer 5 yards down and an interface state with the layer.
-    fn world() -> World {
-        let mut world = World::new();
-        let script = UiScript::new().expect("a VM");
-        benilla_pfui::install(&script).expect("the layer installs");
-        world.insert_non_send(script);
-        world.insert_resource(BindingsState::default());
-        world.insert_resource(SwimHold::default());
-        world.insert_resource(Player {
-            active: true,
-            swimming: true,
-            liquid_surface: Some(5.0),
-            mover_pitch: 0.2,
-            ..Default::default()
-        });
-        world.spawn(crate::net::ActiveMover);
-        world
-    }
-
-    /// One frame: last frame's edges spent, then the step, then the mover's seam.
-    fn frame(world: &mut World) {
-        world.resource_mut::<BindingsState>().next_frame_for_test();
-        world.run_system_once(hold).expect("the step runs");
-        let mut player = world.resource_mut::<Player>();
-        let swimming = player.swimming;
-        keep_pitch(&mut player, swimming);
-    }
-
-    fn call(world: &World, lua: &str) {
-        let script = world.non_send::<UiScript>();
-        script.lua().load(lua).exec().expect("the call runs");
-    }
-
-    fn forward(world: &World) -> bool {
-        world
-            .resource::<BindingsState>()
-            .pressed(Input::MoveForward)
-    }
-
-    /// The command held with no key presses forward and turns the body up; the player's own
-    /// backward takes the forward's place; the release gives both back.
-    #[test]
-    fn a_held_ascend_climbs_until_it_is_let_go() {
-        let mut world = world();
-        frame(&mut world);
-        assert!(!forward(&world), "nothing is held");
-
-        call(&world, "JumpOrAscendStart()");
-        frame(&mut world);
-        assert!(forward(&world));
-        assert_eq!(world.resource::<Player>().mover_pitch, FRAC_PI_2);
-        assert!(world.resource::<Player>().set_pitch_due);
-        assert!(
-            !world.resource::<BindingsState>().fired(Input::Jump),
-            "deep down no jump"
-        );
-
-        world
-            .resource_mut::<BindingsState>()
-            .apply_unhosted(BindingInput::Start(HeldInput::MoveBackward));
-        frame(&mut world);
-        assert!(!forward(&world));
-        assert_eq!(world.resource::<Player>().mover_pitch, -FRAC_PI_4);
-
-        call(&world, "AscendStop()");
-        frame(&mut world);
-        assert!(!forward(&world));
-        assert_eq!(world.resource::<Player>().mover_pitch, 0.2);
-        assert_eq!(*world.resource::<SwimHold>(), SwimHold::default());
-    }
-
-    /// Both commands at once cancel; a climb jumps once at the surface.
-    #[test]
-    fn a_climb_jumps_out_once() {
-        let mut world = world();
-        call(&world, "JumpOrAscendStart(); SitStandOrDescendStart()");
-        frame(&mut world);
-        assert!(!forward(&world), "both held is neither");
-
-        call(&world, "DescendStop()");
-        let rest =
-            super::super::swim::swim_enter_depth(world.resource::<Player>().collision_height.0);
-        world.resource_mut::<Player>().pos.y = 5.0 - rest;
-        frame(&mut world);
-        assert!(world.resource::<BindingsState>().fired(Input::Jump));
-        frame(&mut world);
-        assert!(
-            !world.resource::<BindingsState>().fired(Input::Jump),
-            "once a swim"
-        );
-        world.resource_mut::<Player>().swimming = false;
-        frame(&mut world);
-        assert!(!forward(&world), "out of the water nothing is held");
-        assert!(!world.resource::<SwimHold>().surfaced);
-    }
-}
+#[path = "swim_hold_tests.rs"]
+mod tests;

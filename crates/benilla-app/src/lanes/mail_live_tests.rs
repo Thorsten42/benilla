@@ -642,6 +642,8 @@ fn a_letter_of_two_items_is_two_mails_on_the_wire() {
             (SECOND + 1, (second >> 32) as u32),
         ],
     );
+    // An object, so the walk-away watch leaves the window open.
+    c.frame(vec![vec![created(MAILBOX, EntityKind::GameObject, &[])]]);
     c.open_mailbox();
     c.frame(vec![]);
     c.eval::<()>(

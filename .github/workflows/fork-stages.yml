@@ -67,6 +67,9 @@ jobs:
       # Set and empty: no install, as the gates' test-no-install runs.
       WOW_DATA: ""
       CARGO_BUILD_JOBS: ${{ matrix.jobs }}
+      # The app's test program in groups: over all of its tests in one process it outgrows a
+      # runner's 16 GB, with the same end as above.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/test-in-groups.sh
       CUT: ${{ matrix.cut }}
       FEATURES: ${{ matrix.features }}
     steps:

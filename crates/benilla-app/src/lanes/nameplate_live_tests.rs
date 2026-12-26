@@ -868,8 +868,10 @@ fn stacking_plates_stand_on_each_other() {
         .spawn((Mesh3d::default(), ViewVisibility::HIDDEN, ChildOf(wolf)))
         .id();
     world.get_mut::<ViewVisibility>(part).unwrap().set_visible();
-    // How far apart the two plates' left edges and tops are.
+    // How far apart the two plates' left edges and tops are, once a pass has their boxes: those
+    // the frame before laid out.
     let apart = |app: &mut App| -> (f32, f32) {
+        plate_pass(app, None);
         plate_pass(app, None);
         crate::script_calls::eval_in_vm(
             app.world(),

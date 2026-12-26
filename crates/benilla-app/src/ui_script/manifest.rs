@@ -564,15 +564,17 @@ mod tests {
             )
             .unwrap();
         let row = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            rows,
-            [
-                row(&["HEADER_INTERFACE"]),
-                row(&["TOGGLEBACKPACK", "B"]),
-                row(&["HEADER_MOVEMENT"]),
-                row(&["JUMP", "J"]),
-            ]
-        );
+        let mut commands = vec![
+            row(&["HEADER_INTERFACE"]),
+            row(&["TOGGLEBACKPACK", "B"]),
+            row(&["HEADER_MOVEMENT"]),
+            row(&["JUMP", "J"]),
+        ];
+        // ClassicAPI's two at the tail of its section (`benilla_pfui::bindings`).
+        if cfg!(feature = "pfui") {
+            commands.extend([row(&["JUMPORASCEND"]), row(&["SITSTANDORDESCEND"])]);
+        }
+        assert_eq!(rows, commands);
         assert!(s.execute_binding("JUMP", true).unwrap());
         assert_eq!(s.eval::<String>("return PROBED").unwrap(), "edited jump");
         for skipped in ["TOGGLESTATS", "EMPTYROW", "NESTEDROW", "ITUNES_PLAYPAUSE"] {

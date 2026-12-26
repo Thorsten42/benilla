@@ -2,7 +2,7 @@
 
 use benilla_ui::script::{
     ContainerSlot, ContainerState, ItemTemplateView, MailCall, MailInboxRow, MailRowVerb,
-    MailSendRequest, MailState, StationeryView, UiScript,
+    MailSendRequest, MailState, StationeryView, UiScript, UnitState,
 };
 
 const CLOTH: u32 = 2589;
@@ -42,6 +42,15 @@ fn stage() -> UiScript {
     script.keep_calls();
     super::install(&script).unwrap();
     script.set_money(10_000);
+    // An inbox item is taken only while the player's own object is there.
+    script.set_unit(
+        "player",
+        Some(UnitState {
+            guid: 3,
+            exists: true,
+            ..Default::default()
+        }),
+    );
     script.set_mail(Some(MailState {
         open: true,
         ..Default::default()
@@ -146,7 +155,7 @@ fn twelve_items_go_on_a_mail() {
         for i = 1, 12 do
             assert(HasSendMailItem(i) == true, i)
             local name, _, count = GetSendMailItem(i)
-            assert(name == "Linen Cloth" and count == i, i)
+            assert(name == "Cloth " .. i and count == i, i)
             local link, id = GetSendMailItemLink(i)
             assert(string.find(link, "%[Cloth " .. i .. "%]") and id == 2589, link)
         end

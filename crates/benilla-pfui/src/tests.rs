@@ -1477,7 +1477,7 @@ fn color_util_wraps_text_in_a_color_code() {
 }
 
 /// ClassicAPI 1.23's Settings window pieces: `editbox:HasFocus()`, `C_SettingsUtil` firing its two
-/// events inside the call, and the soft-interact CVars at Classic Era's defaults
+/// events inside the call, and the soft-interact CVars at the newer client's defaults
 /// (`editbox/Methods.cpp`, `settings/Panel.cpp`, `target/SoftInteract.cpp`).
 #[test]
 fn settings_window_pieces_answer_as_classicapi() {
@@ -1494,7 +1494,7 @@ fn settings_window_pieces_answer_as_classicapi() {
         C_SettingsUtil.OpenSettingsPanel('pfUI', 'Fonts')
         C_SettingsUtil.NotifySettingsLoaded()
         assert(table.concat(got, ';') == 'SETTINGS_PANEL_OPEN pfUI Fonts;SETTINGS_LOADED nil nil', table.concat(got, ';'))
-        assert(GetCVar('SoftTargetInteract') == '0' and GetCVar('SoftTargetInteractRange') == '10')
+        assert(GetCVar('SoftTargetInteract') == '1' and GetCVar('SoftTargetInteractRange') == '10')
         assert(GetCVar('TargetPriorityAutoTargetIgnoreWindow') == '500' and GetCVar('countdownForCooldowns') == '0')
         -- ClassicAPI's CVars are the engine's: the addons keep all 30 RegisterCVar slots.
         for i = 1, 30 do RegisterCVar('ProbeAddonCVar' .. i, '1') end

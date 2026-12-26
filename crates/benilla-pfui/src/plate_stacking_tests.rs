@@ -176,6 +176,8 @@ fn a_covering_plate_draws_over_the_one_it_covers_and_takes_the_mouse() {
             levels = {plates[1]:GetFrameLevel(), Mark5:GetFrameLevel(), Mark6:GetFrameLevel()}",
         )
         .unwrap();
+    // A new plate draws from the next frame on.
+    script.tick(0.0);
     script.resolve();
     let depth = |guid, focus, distance_sq| PlateDepth {
         guid,

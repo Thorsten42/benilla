@@ -1236,7 +1236,7 @@ mod tests {
         s.run(&format!(
             r#"CreateMacro("{}", 1, "{}")"#,
             "N".repeat(100),
-            "b".repeat(400)
+            "b".repeat(600)
         ))
         .unwrap();
         let (name, body) = s

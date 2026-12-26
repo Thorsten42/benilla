@@ -5,7 +5,7 @@
 //! and without `ReloadUI`'s test of the input event ([`step`]).
 //!
 //! The style is read once per interface state, at the first question or the first frame, so a CVar
-//! the client seats from its file before then is the state's own. `INPUT_DEVICE_INTERFACE_TRANSITION`
+//! the client seats from its file before then is the state's own. "INPUT_DEVICE_INTERFACE_TRANSITION"
 //! is known and never fires.
 //!
 //! Follows ClassicAPI's `input/InterfaceStyle.cpp`.

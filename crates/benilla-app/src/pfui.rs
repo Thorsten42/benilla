@@ -295,8 +295,7 @@ impl Plugin for PfuiPlugin {
         action_slots::register(app);
         pet_slots::register(app);
         input::register(app);
-        crate::player::swim_hold::register(app);
-        crate::player::camera_center::register(app);
+        crate::player::pfui::register(app);
         combat_file::register(app);
         combat_log::register(app);
         resurrect::register(app);
