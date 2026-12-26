@@ -308,6 +308,8 @@ mod tests {
             .filter(|p| p.starts_with("benilla_"))
             // tortoise: the fog module has no entry point; every world shader's case composes it.
             .filter(|p| *p != "benilla_assets/shaders/air.wesl")
+            // tortoise: nor has the lamps' module.
+            .filter(|p| *p != "benilla_assets/shaders/lamps.wesl")
             .collect();
         ours.sort_unstable();
         let mut named: Vec<&str> = cases.iter().map(|(p, _)| *p).collect();

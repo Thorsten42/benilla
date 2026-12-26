@@ -498,6 +498,13 @@
             .. "and the land for a moment, and its thunder follows, sooner and louder the "
             .. "nearer it struck.\n\n"
             .. "With this off, rain is as in the original game."
+        -- tortoise: 1.12 lights the ground by the three lights nearest a patch of it, at its
+        -- corners, and places none at a lamp post in the open.
+        BENILLA_TOOLTIP_LAMP_LIGHT =
+            "Lamps, torches and lit windows light the ground, the walls and whoever stands by "
+            .. "them, each in a pool of its own colour. Where they stand is read from the file "
+            .. "benilla-config/lamps.txt. 100% is the usual brightness.\n\n"
+            .. "Without that file, or at 0%, nights are lit as in the original game."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -563,6 +570,7 @@
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
+                "RowLampLight",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -2187,12 +2195,26 @@
                                                     "BENILLA_TOOLTIP_THUNDER")
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the light pack reads it
+                                             live. -->
+                                        <Frame name="$parentRowLampLight" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowThunder" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowThunder" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "lampLight", "Lamp Light",
+                                                    "BENILLA_TOOLTIP_LAMP_LIGHT")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowThunder" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowThunder" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLampLight" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLampLight" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,
