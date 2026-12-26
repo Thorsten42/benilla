@@ -464,6 +464,24 @@ pub(super) fn update_time_lighting(
     if let Some(flash) = thunder.as_ref().map(|t| t.flash).filter(|f| *f > 0.0) {
         crate::weather::lit(&mut resolved, flash);
     }
+    // tortoise: with Lamp Light on the night's own light comes down, so that the lamps carry the
+    // picture (`$WOW_LAMP_NIGHT=<0..1>`, the share taken off at deep night and full Lamp Light; 0
+    // keeps the night as it is).
+    // Deviation (tortoise, a darker night under Lamp Light): 1.12.1 lights the night by its
+    // ambient and moon colours alone and has no lamps that light the ground, because with lamps
+    // lighting the ground at the reference's night brightness they hardly show.
+    if view.lamp_light > 0.0 {
+        static DIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        let dim = *DIM.get_or_init(|| {
+            std::env::var("WOW_LAMP_NIGHT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(LAMP_NIGHT_DIM)
+        });
+        let keep = lamp_night_keep(view.lamp_light, celestial_dir.y, dim);
+        resolved.ambient = hsv_value_scale(resolved.ambient, keep);
+        resolved.diffuse = hsv_value_scale(resolved.diffuse, keep);
+    }
     // Assigned only on a change: the deref marks the resource changed, and readers gate on that.
     if *lighting != resolved {
         *lighting = resolved;
@@ -676,6 +694,18 @@ mod ocean_ramp_tests {
     }
 }
 
+/// The share of the night's own light that Lamp Light takes off at deep night, at a setting of 1
+/// or more.
+pub const LAMP_NIGHT_DIM: f32 = 0.35;
+
+/// What is left of the night's ambient and moon light under Lamp Light: all of it by day, and
+/// `1 - dim` at deep night with the setting at 1 or more; a lower setting takes less.
+pub fn lamp_night_keep(lamp_light: f32, sun_height: f32, dim: f32) -> f32 {
+    let t = ((0.05 - sun_height) / 0.17).clamp(0.0, 1.0);
+    let night = t * t * (3.0 - 2.0 * t);
+    1.0 - dim.clamp(0.0, 1.0) * lamp_light.clamp(0.0, 1.0) * night
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,5 +817,14 @@ mod tests {
         let (_, start, end) = ramp.blend(Some(target), [0.0; 3], 0.0, 200.0, 300.0, 4.0);
         assert!((end - 300.0).abs() < 1e-4);
         assert!((start - 75.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn lamp_light_darkens_the_night_and_leaves_the_day() {
+        assert_eq!(lamp_night_keep(2.0, 0.6, LAMP_NIGHT_DIM), 1.0);
+        assert_eq!(lamp_night_keep(0.0, -0.6, LAMP_NIGHT_DIM), 1.0);
+        assert!((lamp_night_keep(2.0, -0.6, LAMP_NIGHT_DIM) - (1.0 - LAMP_NIGHT_DIM)).abs() < 1e-6);
+        let half = lamp_night_keep(0.5, -0.6, LAMP_NIGHT_DIM);
+        assert!(half > 1.0 - LAMP_NIGHT_DIM && half < 1.0);
     }
 }
