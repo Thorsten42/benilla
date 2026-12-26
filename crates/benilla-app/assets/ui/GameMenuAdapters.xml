@@ -159,6 +159,9 @@
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
+            BENILLA_OPTION_UPSCALER = "Upscaler"
+            BENILLA_OPTION_RCAS_SHARPNESS = "FSR Sharpening"
+            BENILLA_OPTION_FRAME_GENERATION = "Frame Generation"
             BENILLA_OPTION_HD_PATCHES = "HD Patches"
             BENILLA_OPTION_AUTO_LOOT = "Auto Loot"
             BENILLA_OPTION_DISABLE_SPAM_FILTER = "Disable Spam Filter"
@@ -231,6 +234,31 @@
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
                 "renderScale", BENILLA_TOOLTIP_RENDER_SCALE, 0.5, 2, 0.05, "100%",
                 { "50%", "200%" }))
+            -- The two rows under it are grey without it, as Turtle's own dependent rows are.
+            function BenillaUpscalerDropdown_Init()
+                for _, choice in ipairs({ { OFF or "Off", "off" }, { "AMD FSR 3.1", "fsr" } }) do
+                    local info = UIDropDownMenu_CreateInfo()
+                    info.text, info.value = choice[1], choice[2]
+                    info.func = OptionsFrameDropdown_OnValueChanged
+                    UIDropDownMenu_AddButton(info)
+                end
+                UIDropDownMenu_SetSelectedValue(getglobal(UIDROPDOWNMENU_INIT_MENU),
+                    GetCVar("upscaler"))
+            end
+            Insert(Page(DISPLAY, VIDEO), "renderScale", {
+                name = "BENILLA_OPTION_UPSCALER", desc = Desc(BENILLA_TOOLTIP_UPSCALER),
+                type = "dropdown", cvar = "upscaler", identifier = "BenillaUpscaler",
+            })
+            local sharpness = Slider("BENILLA_OPTION_RCAS_SHARPNESS", "rcasSharpness",
+                BENILLA_TOOLTIP_RCAS_SHARPNESS, 0, 1, 0.025, nil, { "0%", "100%" })
+            sharpness.dependency = { "upscaler", "fsr" }
+            Insert(Page(DISPLAY, VIDEO), "upscaler", sharpness)
+            Insert(Page(DISPLAY, VIDEO), "rcasSharpness", {
+                name = "BENILLA_OPTION_FRAME_GENERATION",
+                desc = Desc(BENILLA_TOOLTIP_FRAME_GENERATION),
+                type = "checkbutton", cvar = "frameGeneration",
+                dependency = { "upscaler", "fsr" },
+            })
 
             -- The setting is read before the first archive opens, so a change offers the
             -- restart, and a change undone withdraws the offer.
