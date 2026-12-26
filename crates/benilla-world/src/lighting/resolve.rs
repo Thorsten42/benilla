@@ -699,6 +699,8 @@ mod tests {
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
+            drift_speed: 1.0,
+            patches: 1.0,
         }
     }
 

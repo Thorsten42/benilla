@@ -77,7 +77,7 @@ struct FarVsOut {
     // A flat part's colour of this surface, in the texel's place; white for a textured part.
     @location(3) @interpolate(flat) surface: vec3<f32>,
     // How thick the mist's banks are before this corner (`air::banked`).
-    @location(4) bank: vec2<f32>,
+    @location(4) bank: vec4<f32>,
 }
 
 struct FarFsOut {
