@@ -57,10 +57,10 @@ mod tests {
             );
         }
         // One per `embedded_asset!` line in `plugin`.
-        assert_eq!(found, 8, "the engine's shader set changed size");
+        assert_eq!(found, 9, "the engine's shader set changed size");
     }
 
-    /// Every `.wgsl` file under `dir` of the embedded source.
+    /// Every `.wesl` file under `dir` of the embedded source.
     fn embedded_shaders(
         source: &bevy::asset::io::AssetSource,
         dir: &std::path::Path,
@@ -77,16 +77,14 @@ mod tests {
         for path in entries {
             if bevy::tasks::block_on(reader.is_directory(&path)).unwrap_or(false) {
                 embedded_shaders(source, &path, out);
-            } else if path.extension().is_some_and(|e| e == "wgsl") {
+            } else if path.extension().is_some_and(|e| e == "wesl") {
                 let text = bevy::tasks::block_on(async {
                     let mut bytes = Vec::new();
-                    reader
-                        .read(&path)
-                        .await
-                        .ok()?
-                        .read_to_end(&mut bytes)
+                    let mut r = reader
+                        .read(bevy::asset::CowArc::Borrowed(&path))
                         .await
                         .ok()?;
+                    r.read_to_end(&mut bytes).await.ok()?;
                     String::from_utf8(bytes).ok()
                 });
                 let name: Vec<_> = path
@@ -98,16 +96,13 @@ mod tests {
         }
     }
 
-    /// tortoise: every world shader takes its fog from one module (`air.wesl`), and no gate draws
-    /// a frame: each is composed with it here as the pipeline cache does, in every variant that
-    /// changes the code around the fog, and must validate and translate.
+    /// tortoise: every world shader takes its fog from one module (`air.wesl`) and reads the
+    /// mist's rows off the light block. Each is composed with the module here as the pipeline
+    /// cache does, and the rows must stand where `LightStd430` writes them, and be as many. The
+    /// app's `every_shader_composes_validates_and_translates` holds the variants.
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "bevy's `ShaderCache` fixes the module loader's `PipelineCacheError` return"
-    )]
-    fn every_fogged_shader_composes_with_the_air() {
-        use bevy::shader::{Shader, ShaderCache, ShaderCacheSource, ShaderDefVal};
+    fn every_fogged_shader_reads_the_mist_where_it_is_written() {
+        use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal};
         let mut app = App::new();
         app.add_plugins(
             crate::boot::tuned_default_plugins(Window::default())
@@ -136,25 +131,25 @@ mod tests {
         let mut files = Vec::new();
         embedded_shaders(source, std::path::Path::new(""), &mut files);
 
-        let mut cache: ShaderCache<naga::Module, ()> = ShaderCache::new(
-            bevy::render::render_resource::WgpuFeatures::SHADER_EARLY_DEPTH_TEST,
-            bevy::render::render_resource::DownlevelFlags::all(),
-            |_, source, _| match source {
-                ShaderCacheSource::Naga(module) => Ok(module),
-                _ => panic!("a WGSL shader composes to a naga module"),
-            },
-        );
+        let mut cache: ShaderCache<naga::Module, ()> =
+            ShaderCache::new((), |_, source, _| match source {
+                ShaderCacheSource::Wgsl(text) => naga::front::wgsl::parse_str(&text)
+                    .map_err(|e| ShaderCacheError::ProcessShaderError(e.emit_to_string(&text))),
+                ShaderCacheSource::SpirV(_) => panic!("a WESL shader composes to WGSL"),
+            });
         let mut ids = std::collections::BTreeMap::new();
         for (i, (path, text)) in files.into_iter().enumerate() {
             let id = AssetId::<Shader>::Uuid {
                 uuid: bevy::asset::uuid::Uuid::from_u128(i as u128 + 1),
             };
-            cache.set_shader(id, Shader::from_wgsl(text, format!("embedded://{path}")));
+            cache.set_shader(id, Shader::from_wesl(text, format!("embedded://{path}")));
             ids.insert(path, id);
         }
 
-        // The vertex layouts of bevy's mesh pipeline, and each shader's own switches.
+        // The vertex layout of bevy's mesh pipeline, for the shaders that draw through it.
         const MESH: &[&str] = &[
+            "MESH_PIPELINE",
+            "VERTEX_OUTPUT_INSTANCE_INDEX",
             "VERTEX_POSITIONS",
             "VERTEX_NORMALS",
             "VERTEX_UVS",
@@ -162,109 +157,51 @@ mod tests {
             "VERTEX_UVS_B",
             "VERTEX_COLORS",
         ];
-        // A device that takes no promise about the depth gets none, or the shader fails there.
-        const FAR: &[&[&str]] = &[&[], &["DEPTH_PROMISE"]];
-        /// A shader, its vertex layout and each of its variants.
-        type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a [&'a str]]);
-        let shaders: &[Case] = &[
-            ("benilla_assets/shaders/terrain.wesl", MESH, &[&[]]),
-            (
-                "benilla_assets/shaders/wow_model.wesl",
-                MESH,
-                &[
-                    &[],
-                    &["WOW_RIG_SKIN"],
-                    &["WOW_MERGED_FADE", "WOW_MERGED_SLOT"],
-                ],
-            ),
-            ("benilla_assets/shaders/liquid.wesl", MESH, &[&[]]),
-            ("benilla_assets/shaders/wdl.wesl", MESH, &[&[]]),
-            ("benilla_assets/shaders/far_tile.wesl", MESH, FAR),
-            ("benilla_assets/shaders/far_water.wesl", MESH, FAR),
-            ("benilla_assets/shaders/far_object.wesl", MESH, FAR),
+        let shaders: &[(&str, &[&str])] = &[
+            ("benilla_assets/shaders/terrain.wesl", MESH),
+            ("benilla_assets/shaders/wow_model.wesl", MESH),
+            ("benilla_assets/shaders/liquid.wesl", MESH),
+            ("benilla_assets/shaders/wdl.wesl", MESH),
+            ("benilla_assets/shaders/far_tile.wesl", MESH),
+            ("benilla_assets/shaders/far_water.wesl", MESH),
+            ("benilla_assets/shaders/far_object.wesl", MESH),
             (
                 "benilla_world/shaders/mist.wesl",
-                &["VERTEX_POSITIONS"],
-                &[&[]],
-            ),
-            (
-                "benilla_world/shaders/static_gx.wesl",
-                &[],
-                &[&[], &["GX_CUTOUT"]],
-            ),
-            (
-                "benilla_world/shaders/wow_effect.wesl",
-                &[],
                 &[
-                    &["BLEND_ADD"],
-                    &["BLEND_OPAQUE"],
-                    &["BLEND_ALPHAKEY", "EFFECT_LIT"],
-                    &["BLEND_MULTIPLY", "DECAL_WORLD_CLIP"],
-                    &["BLEND_MOD2X", "WOW_PARTICLE_FLAT"],
+                    "MESH_PIPELINE",
+                    "VERTEX_OUTPUT_INSTANCE_INDEX",
+                    "VERTEX_POSITIONS",
                 ],
             ),
+            ("benilla_world/shaders/static_gx.wesl", &[]),
+            ("benilla_world/shaders/wow_effect.wesl", &["BLEND_ADD"]),
         ];
         let limits = bevy::render::settings::WgpuLimits::default();
-        for &(path, layout, variants) in shaders {
+        for (pipeline, &(path, layout)) in shaders.iter().enumerate() {
             let id = *ids
                 .get(path)
                 .unwrap_or_else(|| panic!("{path} is embedded"));
-            for variant in variants {
-                let mut defs: Vec<ShaderDefVal> = layout
-                    .iter()
-                    .chain(*variant)
-                    .chain(&["MESH_PIPELINE", "VERTEX_OUTPUT_INSTANCE_INDEX"])
-                    .map(|&d| d.into())
-                    .collect();
-                for (name, value) in [
-                    (
-                        "MATERIAL_BIND_GROUP",
-                        bevy::pbr::MATERIAL_BIND_GROUP_INDEX as u32,
-                    ),
-                    (
-                        "AVAILABLE_STORAGE_BUFFER_BINDINGS",
-                        limits.max_storage_buffers_per_shader_stage,
-                    ),
-                    ("MAX_DIRECTIONAL_LIGHTS", 10),
-                    ("MAX_CASCADES_PER_LIGHT", 4),
-                ] {
-                    defs.push(ShaderDefVal::UInt(name.into(), value));
+            let mut defs: Vec<ShaderDefVal> = layout.iter().map(|&d| d.into()).collect();
+            defs.push(ShaderDefVal::UInt(
+                "MATERIAL_BIND_GROUP".into(),
+                bevy::pbr::MATERIAL_BIND_GROUP_INDEX as u32,
+            ));
+            defs.push(ShaderDefVal::UInt(
+                "AVAILABLE_STORAGE_BUFFER_BINDINGS".into(),
+                limits.max_storage_buffers_per_shader_stage,
+            ));
+            let module = cache
+                .get(pipeline, id, &defs)
+                .unwrap_or_else(|e| panic!("{path} does not compose: {e}"));
+            let mist = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+                naga::TypeInner::Struct { members, .. } => {
+                    members.iter().find(|m| m.name.as_deref() == Some("mist"))
                 }
-                let module = cache
-                    .get(&(), 0, id, &defs)
-                    .unwrap_or_else(|e| panic!("{path} {variant:?} does not compose: {e:?}"));
-                let promises = module
-                    .entry_points
-                    .iter()
-                    .any(|e| e.early_depth_test.is_some());
-                assert_eq!(promises, variant.contains(&"DEPTH_PROMISE"), "{path}");
-                // The mist's rows stand where `LightStd430` writes them, and are as many.
-                let mist = module.types.iter().find_map(|(_, ty)| match &ty.inner {
-                    naga::TypeInner::Struct { members, .. } => {
-                        members.iter().find(|m| m.name.as_deref() == Some("mist"))
-                    }
-                    _ => None,
-                });
-                let mist = mist.unwrap_or_else(|| panic!("{path} reads the mist"));
-                let bytes = module.types[mist.ty].inner.size(module.to_ctx());
-                assert_eq!((mist.offset, bytes), crate::lighting::MIST_ROWS, "{path}");
-                let info = naga::valid::Validator::new(
-                    naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::all(),
-                )
-                .validate(&module)
-                .unwrap_or_else(|e| panic!("{path} {variant:?} does not validate: {e:?}"));
-                naga::back::spv::write_vec(
-                    &module,
-                    &info,
-                    &naga::back::spv::Options {
-                        capabilities: None,
-                        ..Default::default()
-                    },
-                    None,
-                )
-                .unwrap_or_else(|e| panic!("{path} {variant:?} does not translate: {e:?}"));
-            }
+                _ => None,
+            });
+            let mist = mist.unwrap_or_else(|| panic!("{path} reads the mist"));
+            let bytes = module.types[mist.ty].inner.size(module.to_ctx());
+            assert_eq!((mist.offset, bytes), crate::lighting::MIST_ROWS, "{path}");
         }
     }
 
