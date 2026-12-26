@@ -6,6 +6,7 @@
 
 import bevy_render::view::View;
 import benilla_assets::shaders::air;
+import benilla_assets::shaders::lamps;
 
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -31,6 +32,8 @@ struct WowLight {
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
     mist: air::Air,
+    // tortoise: the lamps round the eye (`lamps.wesl`).
+    lamps: lamps::Lamps,
     // lighting::prop_probes: 8192 slots of 7 rows; the buffer's later regions are not mirrored.
     prop_probes: array<vec4<f32>, 57344>,
 }
@@ -212,6 +215,35 @@ fn vertex_light(normal: vec3<f32>, point_lit: vec4<f32>, vc: vec4<f32>, word: u3
     return clamp(vc.rgb * e, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// tortoise: the lamps' light on a surface at `at` that faces `n` (`lamps.wesl`): the lamps of the
+// point's cell, up to eight. Nothing while there are none.
+fn lamp_light(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (wow_light.lamps.state.x < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let c = lamps::cell(wow_light.lamps.state, wow_light.lamps.grid, at);
+    if (c < 0) {
+        return vec3<f32>(0.0);
+    }
+    let row = wow_light.lamps.cells[c];
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let pair = u32(row[k / 2u]);
+        let i = select(pair & 1023u, pair >> 10u, (k & 1u) == 1u);
+        if (i == 0u) {
+            break;
+        }
+        sum += lamps::glow(
+            wow_light.lamps.grid,
+            wow_light.lamps.table[2u * i - 2u],
+            wow_light.lamps.table[2u * i - 1u],
+            at,
+            n,
+        );
+    }
+    return sum;
+}
+
 // ---- the pass ----
 
 struct GxVertex {
@@ -237,6 +269,8 @@ struct GxVsOut {
     // not: they carry what the corner asked of the mist before it (`air::banked`), and
     // their pixels work out the rest.
     @location(6) haze: vec4<f32>,
+    // tortoise: the surface's normal, for the lamps' light at the pixel.
+    @location(7) normal: vec3<f32>,
 }
 
 @vertex
@@ -247,6 +281,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     if ((recs[v.word & 0xffffu].w & 1u) != 0u) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         out.world_position = vec4<f32>(0.0);
+        out.normal = vec3<f32>(0.0);
         out.uv = vec2<f32>(0.0);
         out.word = v.word;
         out.primary = vec3<f32>(0.0);
@@ -270,6 +305,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     out.uv = v.uv;
     out.word = v.word;
     out.color = v.color;
+    out.normal = v.normal;
     // Up to 3 nearest point lights, chosen from the placement origin. WMO surfaces take none,
     // as in the reference; interior props neither: the probe holds their group's MOLR lights.
     var point_lit = vec4<f32>(0.0);
@@ -363,6 +399,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             );
         }
     }
+    // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
+    rgb += base.rgb * lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.normal));
     // Unlit (M2 UNLIT 0x01, WMO UNLIT on an exterior group): texture × vertex colour, no light.
     if ((in.word & WORD_UNLIT) != 0u) {
         rgb = folded;
