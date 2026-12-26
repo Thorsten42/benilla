@@ -78,7 +78,7 @@ struct LiquidVsOut {
     // `MeshTag` bit 30: the room's per-frame interior-fog gate, the reference's `[0xca7f00]`.
     @location(6) @interpolate(flat) room_fog: u32,
     // tortoise: how thick the mist's banks are before this corner (`air::banked`).
-    @location(7) bank: vec2<f32>,
+    @location(7) bank: vec4<f32>,
 }
 
 // Sun sheen (`secondary`): the Blinn highlight `light_spec.rgb · (N·H)^shininess`.
@@ -119,7 +119,7 @@ fn apply_scroll(uv: vec2<f32>) -> vec2<f32> {
 // (`0x6cf054`). Only the WMO geometry pass (`0x6b51d9`/`0x6b51ea`) and the WMO liquid pass
 // (`0x6b6323` to `0x6b6342`) submit block 2, under the room gate `[0xca7f00]`: `w.kind.z` is its
 // static half (`MOGI & 0x48`), `room_fog` the per-frame half.
-fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32, bank: vec2<f32>) -> vec3<f32> {
+fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>, room_fog: u32, bank: vec4<f32>) -> vec3<f32> {
     var fog_color = wow_light.fog_color;
     var fog_span = wow_light.fog_params.xy;
     let in_room = w.kind.z > 0.5 && room_fog != 0u;
