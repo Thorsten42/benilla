@@ -4,10 +4,9 @@
 //!
 //! - [`caps`]: the device's narrow storage formats.
 //! - [`upscaler`]: the upscaler chain, `Core3d` systems on views carrying [`FsrView`].
+//! - [`velocity`]: the velocity target moving model parts draw their motion into.
 //!
-//! The world reprojects from depth alone, by the camera's movement. What moves by itself needs a
-//! pass that draws its motion into [`FsrVelocityTarget`], between the transparent pass and
-//! [`upscaler::fsr_upscale_pass`].
+//! The world reprojects from depth, by the camera's movement; what [`velocity`] draws overrides it.
 //!
 //! From tripleslash's benilla-bourbon, over physics-rs's WGSL port of the FidelityFX SDK (MIT,
 //! `LICENSE-FIDELITYFX.txt`).
@@ -17,12 +16,14 @@ use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureUsages};
 use bevy::render::renderer::{render_system, RenderAdapter, RenderDevice};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 pub mod caps;
 pub mod upscaler;
+pub mod velocity;
 
 pub use upscaler::{FsrOutput, FsrState, FsrVelocityTarget};
 
@@ -122,9 +123,12 @@ pub struct FsrShaders {
     /// `motion`, `prepare_inputs`, `shading_change_pyramid`, `shading_change`,
     /// `prepare_reactivity`, `luma_instability`, `accumulate`, `rcas`.
     pub upscaler: [Handle<Shader>; 8],
+    /// Model parts' motion (`velocity.wesl`).
+    pub velocity: Handle<Shader>,
 }
 
 const COMMON: &str = include_str!("../shaders/fsr/common.wgsl");
+const VELOCITY: &str = include_str!("../shaders/fsr/velocity.wesl");
 const PASSES: [(&str, &str); 8] = [
     ("motion", include_str!("../shaders/fsr/motion.wgsl")),
     (
@@ -199,6 +203,7 @@ fn sample_depth(mut cameras: Query<&mut Camera3d, Added<FsrView>>) {
 fn debug_views(
     views: Query<(Entity, &FsrView, &FsrState)>,
     pipelines: Option<Res<upscaler::FsrPipelines>>,
+    velocity: Res<velocity::VelocityFrame>,
     pipeline_cache: Res<PipelineCache>,
     mut last: Local<Option<bevy::platform::time::Instant>>,
 ) {
@@ -232,30 +237,45 @@ fn debug_views(
     info!(
         "FSR_UPSCALE ran={ran} compiling={compiling} depth_unbindable={unbindable} pending={pending:?}"
     );
+    let (parts, skinned) = velocity.draw_counts();
+    info!("FSR_VELOCITY parts={parts} skinned={skinned}");
 }
 
 pub struct FsrPlugin;
 
 impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ExtractComponentPlugin::<FsrView>::default())
+        app.init_resource::<velocity::FsrMotionParts>()
+            .add_plugins((
+                ExtractComponentPlugin::<FsrView>::default(),
+                ExtractResourcePlugin::<velocity::FsrMotionParts>::default(),
+            ))
             // `Last`: after the camera's viewport and every transform are final, before extraction.
-            .add_systems(Last, (advance_jitter, sample_depth));
+            .add_systems(
+                Last,
+                (advance_jitter, sample_depth, velocity::collect_motion_parts),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
+            .init_resource::<velocity::RigPalettePrev>()
+            .init_resource::<velocity::VelocityFrame>()
             // Startup runs again when the renderer is rebuilt, which leaves cached ids stale.
             .add_systems(RenderStartup, |mut commands: Commands| {
                 commands.remove_resource::<upscaler::FsrPipelines>();
+                commands.remove_resource::<velocity::VelocityPipelines>();
+                commands.insert_resource(velocity::VelocityFrame::default());
+                commands.insert_resource(velocity::RigPalettePrev::default());
             })
             .add_systems(
                 Render,
                 (
-                    upscaler::init_pipelines
+                    (upscaler::init_pipelines, velocity::init_pipelines)
                         .run_if(any_with_component::<FsrView>)
                         .run_if(not(resource_exists::<upscaler::FsrPipelines>)),
                     upscaler::prepare_fsr,
+                    velocity::prepare_velocity,
                 )
                     .chain()
                     .in_set(RenderSystems::PrepareResources),
@@ -270,6 +290,9 @@ impl Plugin for FsrPlugin {
                         .after(main_opaque_pass_3d)
                         .before(bevy::pbr::main_transmissive_pass_3d)
                         .before(main_transparent_pass_3d),
+                    velocity::fsr_velocity_pass
+                        .in_set(Core3dSystems::MainPass)
+                        .after(main_transparent_pass_3d),
                     // Before the FFXGlow filter, which reads the upscaled image.
                     upscaler::fsr_upscale_pass.in_set(Core3dSystems::EarlyPostProcess),
                 ),
@@ -301,8 +324,13 @@ impl Plugin for FsrPlugin {
                 format!("benilla_fsr/{name}.wgsl"),
             ))
         });
+        let velocity = shaders.add(Shader::from_wesl(VELOCITY, "benilla_fsr/velocity.wesl"));
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            render_app.insert_resource(FsrShaders { formats, upscaler });
+            render_app.insert_resource(FsrShaders {
+                formats,
+                upscaler,
+                velocity,
+            });
         }
     }
 }
