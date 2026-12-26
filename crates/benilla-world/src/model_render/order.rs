@@ -19,14 +19,12 @@ use std::cmp::Ordering;
 
 use bevy::asset::{AssetEvent, UntypedAssetId};
 use bevy::core_pipeline::core_3d::Transparent3d;
-use bevy::ecs::query::QueryItem;
 use bevy::math::Affine3A;
 use bevy::pbr::RenderMaterialInstances;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_phase::{sort_phase_system, ViewSortedRenderPhases};
-use bevy::render::sync_component::SyncComponent;
+use bevy::render::sync_world::{MainEntity, MainEntityHashMap};
 use bevy::render::view::ExtractedView;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
@@ -101,8 +99,8 @@ pub struct M2SortLink {
 }
 
 /// [`M2SortLink`] in the render world.
-#[derive(Component, Clone)]
-pub struct RenderSortLink {
+#[derive(Clone)]
+struct RenderSortLink {
     instance: u64,
     depth_fill: bool,
     fill_copy: bool,
@@ -112,18 +110,9 @@ pub struct RenderSortLink {
     world: Affine3A,
 }
 
-// Removing the link removes its render twin.
-impl SyncComponent<RenderApp> for M2SortLink {
-    type Target = RenderSortLink;
-}
-
-impl ExtractComponent<RenderApp> for M2SortLink {
-    type QueryData = &'static Self;
-    type QueryFilter = Changed<Self>;
-    type Out = RenderSortLink;
-
-    fn extract_component(link: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
-        Some(RenderSortLink {
+impl From<&M2SortLink> for RenderSortLink {
+    fn from(link: &M2SortLink) -> Self {
+        Self {
             instance: link.instance.to_bits(),
             depth_fill: link.depth_fill,
             fill_copy: link.fill_copy,
@@ -131,7 +120,27 @@ impl ExtractComponent<RenderApp> for M2SortLink {
             mesh_pivot: link.mesh_pivot,
             key_point: link.key_point,
             world: link.world,
-        })
+        }
+    }
+}
+
+/// Every batch's link, by its main-world entity: the one a queued mesh item always names. Bevy
+/// queues it with a placeholder for its render entity.
+#[derive(Resource, Default)]
+struct SortLinks(MainEntityHashMap<RenderSortLink>);
+
+/// Mirror the new, moved and removed links.
+fn extract_sort_links(
+    mut links: ResMut<SortLinks>,
+    changed: Extract<Query<(Entity, &M2SortLink), Changed<M2SortLink>>>,
+    mut removed: Extract<RemovedComponents<M2SortLink>>,
+) {
+    // Removals first: a link taken and given back within the frame is in both.
+    for entity in removed.read() {
+        links.0.remove(&MainEntity::from(entity));
+    }
+    for (entity, link) in &changed {
+        links.0.insert(entity.into(), link.into());
     }
 }
 
@@ -435,7 +444,7 @@ fn order_m2_transparents(
     views: Query<&ExtractedView>,
     materials: Res<RenderMaterialInstances>,
     sorts: Res<MaterialSorts>,
-    links: Query<&RenderSortLink>,
+    links: Res<SortLinks>,
 ) {
     for view in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
@@ -447,7 +456,7 @@ fn order_m2_transparents(
         let mut m2 = Vec::new();
         // The phase is retained and keyed by `(render, main)` entity; rebuilt below in the order.
         for (_, mut item) in std::mem::take(&mut phase.items) {
-            let keys = links.get(item.entity.0).ok().and_then(|link| {
+            let keys = links.0.get(&item.entity.1).and_then(|link| {
                 let sort = materials
                     .instances
                     .get(&item.entity.1)
@@ -485,18 +494,21 @@ fn order_m2_transparents(
 /// links are taken after `CheckVisibility`, once every pass that places a transform before it
 /// (cards, nameplates, raid marks) has run.
 pub(crate) fn plugin(app: &mut App) {
-    app.add_plugins(ExtractComponentPlugin::<M2SortLink>::default())
-        .add_systems(
-            PostUpdate,
-            (link_m2_batches, refresh_m2_links)
-                .chain()
-                .after(crate::billboard::BillboardPlace)
-                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        );
+    app.add_systems(
+        PostUpdate,
+        (link_m2_batches, refresh_m2_links)
+            .chain()
+            .after(crate::billboard::BillboardPlace)
+            .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+    );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render
             .init_resource::<MaterialSorts>()
-            .add_systems(ExtractSchedule, extract_material_sorts)
+            .init_resource::<SortLinks>()
+            .add_systems(
+                ExtractSchedule,
+                (extract_material_sorts, extract_sort_links),
+            )
             .add_systems(
                 Render,
                 order_m2_transparents
@@ -553,6 +565,49 @@ mod tests {
             .collect();
         all.sort_by(|a, b| m2_cmp(&a.0, &b.0));
         all.into_iter().map(|(_, i)| i).collect()
+    }
+
+    /// The render world holds a link under its batch's main entity while the batch has it, and
+    /// follows a move.
+    #[test]
+    fn a_link_is_mirrored_by_its_main_entity_and_goes_with_it() {
+        let mut main = bevy::render::MainWorld::default();
+        let link = |z: f32| M2SortLink {
+            key: KeyPoint {
+                frame: None,
+                origin: Vec3::ZERO,
+            },
+            instance: Entity::from_raw_u32(9).unwrap(),
+            depth_fill: true,
+            fill_copy: false,
+            order: None,
+            mesh_pivot: Vec3::ZERO,
+            key_point: Vec3::new(0.0, 0.0, z),
+            world: Affine3A::IDENTITY,
+        };
+        let batch = main.spawn(link(-1.0)).id();
+        let mut render = World::new();
+        render.init_resource::<SortLinks>();
+        render.insert_resource(main);
+        let extract = render.register_system(extract_sort_links);
+        let held = |render: &World| {
+            let links = render.resource::<SortLinks>();
+            links.0.get(&MainEntity::from(batch)).map(|l| l.key_point.z)
+        };
+        render.run_system(extract).unwrap();
+        assert_eq!(held(&render), Some(-1.0));
+
+        let mut main = render.resource_mut::<bevy::render::MainWorld>();
+        main.clear_trackers();
+        main.get_mut::<M2SortLink>(batch).unwrap().key_point.z = -2.0;
+        render.run_system(extract).unwrap();
+        assert_eq!(held(&render), Some(-2.0));
+
+        render
+            .resource_mut::<bevy::render::MainWorld>()
+            .despawn(batch);
+        render.run_system(extract).unwrap();
+        assert_eq!(held(&render), None);
     }
 
     /// `HangingSkullLight01` under depth fill: its glow (unit 0, plane 1) sits farther from the
