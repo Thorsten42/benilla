@@ -32,6 +32,9 @@ struct VelocityPart {
 struct SkinRegions {
     _header: array<vec4<f32>, 21>,
     _points: array<vec4<f32>, 512>,
+    // tortoise: the mist's rows (`air.wesl`'s `Air`, `benilla_farview::air::ROWS` of them), which lie
+    // between the point table and the probes; the test beside the pipelines holds the count.
+    _mist: array<vec4<f32>, 44>,
     _prop_probes: array<vec4<f32>, 57344>,
     rig_table: array<u32, 2048>,
     _rig_tint: array<u32, 2048>,
