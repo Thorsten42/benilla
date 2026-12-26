@@ -645,7 +645,7 @@ fn compute_rig_palettes(
 /// The render-world mirror: `Arc` bumps and the frame's dirty ranges.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
-struct RigPaletteExtract {
+pub(crate) struct RigPaletteExtract {
     rows: Arc<Vec<[f32; 4]>>,
     table: Arc<Vec<u32>>,
     origins: Arc<Vec<[f32; 4]>>,
@@ -653,6 +653,16 @@ struct RigPaletteExtract {
     table_generation: u64,
     origin_generation: u64,
     origin_mirror_generation: u64,
+    /// The bone offset above which no rig is allocated.
+    bone_watermark: u32,
+}
+
+impl RigPaletteExtract {
+    /// The shared light buffer's bytes up to the last allocated bone: the bound of the velocity
+    /// pass's previous-pose copy (`fsr/velocity.rs`), which reads nothing above them.
+    pub(crate) fn live_bytes(&self) -> u64 {
+        palette_region_offset() + u64::from(self.bone_watermark) * BONE_BYTES
+    }
 }
 
 impl Default for RigPaletteExtract {
@@ -666,6 +676,7 @@ impl Default for RigPaletteExtract {
             table_generation: u64::MAX,
             origin_generation: u64::MAX,
             origin_mirror_generation: u64::MAX,
+            bone_watermark: 0,
         }
     }
 }
@@ -696,6 +707,8 @@ fn publish_rig_palettes(mut palettes: ResMut<RigPalettes>, mut out: ResMut<RigPa
     out.table_generation = p.table_generation;
     out.origin_generation = p.origin_generation;
     out.origin_mirror_generation = p.origin_mirror_generation;
+    // Moves only with an alloc or a free, which bump the table generation.
+    out.bone_watermark = p.bone_watermark();
 }
 
 /// The glue and portrait booths' studio light buffers, which mirror the palette regions.
@@ -1006,6 +1019,29 @@ mod tests {
         assert_eq!(p.rows[3 * base as usize], [0.0; 4]);
         // The free is a dirty range too, so the GPU copy zeroes as well.
         assert!(p.dirty.contains(&(base, 2, false)));
+    }
+
+    /// The published watermark follows an alloc and a free, so the previous-pose copy covers every
+    /// allocated bone and no more.
+    #[test]
+    fn the_published_live_bytes_end_at_the_last_bone() {
+        let mut app = App::new();
+        app.init_resource::<RigPalettes>()
+            .init_resource::<RigPaletteExtract>()
+            .add_systems(Update, publish_rig_palettes);
+        let bytes = |app: &mut App| {
+            app.update();
+            app.world().resource::<RigPaletteExtract>().live_bytes() - palette_region_offset()
+        };
+        assert_eq!(bytes(&mut app), 0);
+        let slot = {
+            let mut p = app.world_mut().resource_mut::<RigPalettes>();
+            p.alloc(4).unwrap();
+            p.alloc(6).unwrap().0
+        };
+        assert_eq!(bytes(&mut app), 10 * BONE_BYTES);
+        app.world_mut().resource_mut::<RigPalettes>().free(slot);
+        assert_eq!(bytes(&mut app), 4 * BONE_BYTES);
     }
 
     /// The copy-on-write clone copies only the live prefix; a free while shared still zeroes.

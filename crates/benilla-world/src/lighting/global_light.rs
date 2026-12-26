@@ -169,7 +169,8 @@ pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
     SharedLightBuffer(device.create_buffer(&BufferDescriptor {
         label: Some("wow_shared_light"),
         size: light_blob_bytes(),
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        // `COPY_SRC`: the upscaler keeps last frame's rig palettes (`fsr/velocity.rs`).
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     }))
 }
