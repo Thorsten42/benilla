@@ -18,6 +18,8 @@ import bevy_render::view::View;
 struct EffectMotionMatrices {
     clip_from_cur_rel: mat4x4<f32>,
     prev_clip_from_cur_rel: mat4x4<f32>,
+    // tortoise: x the far-clip wall in yards of eye depth, 0 for none.
+    wall: vec4<f32>,
 }
 @group(2) @binding(0) var<uniform> motion: EffectMotionMatrices;
 
@@ -36,6 +38,8 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
     @location(2) cur_clip: vec4<f32>,
     @location(3) prev_clip: vec4<f32>,
+    // Planar eye-Z for the far-clip wall, positive in front of the camera.
+    @location(4) view_z: f32,
 }
 
 @vertex
@@ -44,6 +48,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     var rel = v.position;
     @if(DECAL_WORLD_CLIP) {
         out.clip_position = view.clip_from_world * vec4<f32>(v.position, 1.0);
+        out.view_z = -(view.view_from_world * vec4<f32>(v.position, 1.0)).z;
         rel = v.position - view.world_position.xyz;
     } @else {
         let view_pos = mat3x3<f32>(
@@ -52,6 +57,7 @@ fn vertex(v: Vertex) -> VertexOutput {
             view.view_from_world[2].xyz,
         ) * v.position;
         out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
+        out.view_z = -view_pos.z;
     }
     out.cur_clip = motion.clip_from_cur_rel * vec4<f32>(rel, 1.0);
     out.prev_clip = motion.prev_clip_from_cur_rel * vec4<f32>(rel - v.delta, 1.0);
@@ -78,6 +84,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         covers = c.a >= 224.0 / 255.0;
     }
     if (!covers || in.cur_clip.w <= 1.0e-6 || in.prev_clip.w <= 1.0e-6) {
+        discard;
+    }
+    // tortoise: the lane's wall (`wow_effect.wesl`). A near effect ends at the far clip and a far
+    // view's landmark fire begins there, so each writes its motion on its own side alone; land
+    // past the wall would else move with smoke that is not drawn on it.
+    var past_wall = false;
+    @if(PAST_WALL) {
+        past_wall = true;
+    }
+    if (motion.wall.x > 0.0 && (in.view_z > motion.wall.x) != past_wall) {
         discard;
     }
     let cur = ndc_to_uv(in.cur_clip.xy / in.cur_clip.w);
