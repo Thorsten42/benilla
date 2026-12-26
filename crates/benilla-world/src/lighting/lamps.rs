@@ -201,12 +201,37 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 /// The look's dials, read once: `$WOW_LAMP_REACH` stretches every lamp's two ranges,
 /// `$WOW_LAMP_FALL` is the power its easing-out is raised to (1, the default, eases evenly; 2
 /// keeps the light close to the lamp), `$WOW_LAMP_WRAP` how far round a surface turned away the light still
-/// comes.
+/// comes, `$WOW_LAMP_FLICKER` how far a fire's light wavers (0 to 3 times [`FLICKER`]; 0, every
+/// lamp is steady).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Dials {
     reach: f32,
     fall: f32,
     wrap: f32,
+    flicker: f32,
+}
+
+/// How far a fire's light wavers round its own: a tenth either way at the most.
+pub(crate) const FLICKER: f32 = 0.1;
+
+/// How much of a lamp's light counts at the moment `clock` (seconds; 0, every lamp is steady): 1
+/// for a lantern, and wavering round 1 by up to `amount` for a lamp whose colour is a fire's,
+/// orange or red, each on a beat of its own from where it hangs. `lamps.wesl`'s `waver`, the
+/// same sum, so a fire's halo beats with its light on the ground.
+pub(crate) fn waver(x: f32, z: f32, colour: [f32; 3], amount: f32, clock: f32) -> f32 {
+    if amount <= 0.0 || clock <= 0.0 {
+        return 1.0;
+    }
+    let fire = smooth(0.2, 0.45, (colour[0] - colour[1]) / colour[0].max(1e-4));
+    if fire <= 0.0 {
+        return 1.0;
+    }
+    let turn = x * 0.137 + z * 0.291;
+    let seed = (turn - turn.floor()) * std::f32::consts::TAU;
+    let beat = 0.5 * (clock * 9.1 + seed).sin()
+        + 0.3 * (clock * 14.7 + seed * 2.3).sin()
+        + 0.2 * (clock * 23.3 + seed * 3.7).sin();
+    1.0 + amount * fire * beat
 }
 
 impl Default for Dials {
@@ -215,6 +240,7 @@ impl Default for Dials {
             reach: 1.0,
             fall: 1.0,
             wrap: 0.35,
+            flicker: 1.0,
         }
     }
 }
@@ -234,6 +260,7 @@ impl Dials {
                 reach: dial("WOW_LAMP_REACH", 0.25, 4.0, d.reach),
                 fall: dial("WOW_LAMP_FALL", 0.25, 4.0, d.fall),
                 wrap: dial("WOW_LAMP_WRAP", 0.0, 1.0, d.wrap),
+                flicker: dial("WOW_LAMP_FLICKER", 0.0, 3.0, d.flicker),
             }
         })
     }
@@ -259,7 +286,12 @@ fn pack_with(lamps: &[Lamp], cell: IVec2, gain: f32, dials: Dials) -> Vec<[f32; 
     }
     let origin = (cell - IVec2::splat(CELLS as i32 / 2)).as_vec2() * CELL;
     rows[0] = [1.0, origin.x, origin.y, 1.0 / CELL];
-    rows[1] = [CELLS as f32, dials.fall, dials.wrap, 0.0];
+    rows[1] = [
+        CELLS as f32,
+        dials.fall,
+        dials.wrap,
+        FLICKER * dials.flicker,
+    ];
     // By cell: how much each lamp entered counts, and its number.
     let mut held = vec![[(0.0f32, 0u32); SLOTS]; CELLS * CELLS];
     for (i, (d, l)) in near.iter().enumerate() {
@@ -423,6 +455,20 @@ impl LampWork<'_> {
 }
 
 impl LampWork<'_> {
+    /// The moment a fire's waver is read at, for the light buffer's row 12 `.w`: seconds, never
+    /// 0, while there are lamps; 0 without, so the row stays the reference's then.
+    pub(crate) fn clock(&self, seconds: f64) -> f32 {
+        match self.out.as_ref() {
+            Some(out) if out.made_for.is_some() => (seconds.rem_euclid(3600.0) + 1.0) as f32,
+            _ => 0.0,
+        }
+    }
+
+    /// How far a fire's light wavers this session ([`FLICKER`] times its dial).
+    pub(crate) fn flicker() -> f32 {
+        FLICKER * Dials::session().flicker
+    }
+
     /// The frame's halo strength, from the setting, the hour and the mist.
     pub(crate) fn halo(&mut self, frame: crate::lamp_halos::LampHalosFrame) {
         if let Some(halo) = self.halo.as_mut() {
@@ -468,6 +514,33 @@ pub(super) fn upload_lamps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fire_wavers_and_a_lantern_is_steady() {
+        let (fire, lantern, moonwell) = ([1.0, 0.54, 0.07], [1.0, 0.83, 0.47], [0.4, 0.7, 1.0]);
+        let mut seen = (f32::MAX, f32::MIN);
+        for step in 0..600 {
+            let clock = 1.0 + step as f32 * 0.05;
+            assert_eq!(waver(10.0, -7.0, lantern, FLICKER, clock), 1.0);
+            assert_eq!(waver(10.0, -7.0, moonwell, FLICKER, clock), 1.0);
+            let w = waver(10.0, -7.0, fire, FLICKER, clock);
+            seen = (seen.0.min(w), seen.1.max(w));
+        }
+        // Round 1, by a tenth at the most, and it does move.
+        assert!(
+            seen.0 >= 1.0 - FLICKER - 1e-5 && seen.1 <= 1.0 + FLICKER + 1e-5,
+            "{seen:?}"
+        );
+        assert!(seen.1 - seen.0 > FLICKER, "{seen:?}");
+        // Steady with the dial at 0, and before the clock runs.
+        assert_eq!(waver(10.0, -7.0, fire, 0.0, 5.0), 1.0);
+        assert_eq!(waver(10.0, -7.0, fire, FLICKER, 0.0), 1.0);
+        // Two fires beat apart.
+        assert_ne!(
+            waver(10.0, -7.0, fire, FLICKER, 5.0),
+            waver(31.0, 12.0, fire, FLICKER, 5.0)
+        );
+    }
 
     fn lamp(x: f32, z: f32, end: f32) -> Lamp {
         Lamp {
