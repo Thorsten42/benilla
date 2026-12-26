@@ -297,6 +297,20 @@ pub(crate) fn layout_character_path(realm: &str, character: &str) -> Option<Path
     character_path(CharacterFile::Layout, realm, character)
 }
 
+/// `benilla-config/action-slots/<realm>-<character>.txt`: the ClassicAPI layer's action slots past
+/// the server's 120, as its `ClassicAPI_ActionSlots.txt` ([`crate::pfui::action_slots`]).
+#[cfg(feature = "pfui")]
+pub(crate) fn action_slots_path(realm: &str, character: &str) -> Option<PathBuf> {
+    character_path(CharacterFile::ActionSlots, realm, character)
+}
+
+/// `benilla-config/pet-action-slots/<realm>-<character>.txt`: the ClassicAPI layer's pet action
+/// slots past the server's 10, as its `ClassicAPI_PetActionSlots.txt` ([`crate::pfui::pet_slots`]).
+#[cfg(feature = "pfui")]
+pub(crate) fn pet_action_slots_path(realm: &str, character: &str) -> Option<PathBuf> {
+    character_path(CharacterFile::PetActionSlots, realm, character)
+}
+
 /// The state benilla keeps per character, the analog of the reference's per-character folder
 /// `WTF\Account\<account>\<realm>\<character>\`, each a file or folder named
 /// `<realm>-<character>` in a folder of its kind. Every per-character path goes through
@@ -321,10 +335,16 @@ pub(crate) enum CharacterFile {
     ConfigCache,
     /// [`bindings_cache_character_path`].
     BindingsCache,
+    /// [`action_slots_path`].
+    #[cfg(feature = "pfui")]
+    ActionSlots,
+    /// [`pet_action_slots_path`].
+    #[cfg(feature = "pfui")]
+    PetActionSlots,
 }
 
 impl CharacterFile {
-    pub(crate) const ALL: [CharacterFile; 9] = [
+    pub(crate) const ALL: [CharacterFile; 9 + 2 * cfg!(feature = "pfui") as usize] = [
         CharacterFile::AddonState,
         CharacterFile::Macros,
         CharacterFile::Bindings,
@@ -334,6 +354,10 @@ impl CharacterFile {
         CharacterFile::Layout,
         CharacterFile::ConfigCache,
         CharacterFile::BindingsCache,
+        #[cfg(feature = "pfui")]
+        CharacterFile::ActionSlots,
+        #[cfg(feature = "pfui")]
+        CharacterFile::PetActionSlots,
     ];
 
     /// The folder under the home, and the suffix of the key (none for a folder).
@@ -348,6 +372,10 @@ impl CharacterFile {
             CharacterFile::Layout => ("layout", ".txt"),
             CharacterFile::ConfigCache => ("config-cache", ".wtf"),
             CharacterFile::BindingsCache => ("bindings", ".wtf"),
+            #[cfg(feature = "pfui")]
+            CharacterFile::ActionSlots => ("action-slots", ".txt"),
+            #[cfg(feature = "pfui")]
+            CharacterFile::PetActionSlots => ("pet-action-slots", ".txt"),
         }
     }
 }
@@ -560,6 +588,10 @@ mod tests {
                 layout_character_path(realm, character),
                 config_cache_character_path(realm, character),
                 bindings_cache_character_path(realm, character),
+                #[cfg(feature = "pfui")]
+                action_slots_path(realm, character),
+                #[cfg(feature = "pfui")]
+                pet_action_slots_path(realm, character),
             ]
             .map(Option::unwrap)
         };

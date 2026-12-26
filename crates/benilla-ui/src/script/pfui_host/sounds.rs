@@ -316,6 +316,11 @@ pub fn frame(lua: &Lua) {
     }
 }
 
+/// `SetVolume`: a number from 0 up scales the sound's own volume, 1 leaving it as it is.
+fn volume_option(value: &Value) -> Option<f32> {
+    number_type(value).filter(|v| *v >= 0.0).map(|v| v as f32)
+}
+
 fn number_type(value: &Value) -> Option<f64> {
     match value {
         Value::Integer(n) => Some(*n as f64),
@@ -340,18 +345,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Nil);
             let Some(id) = number_type(&arg(0)) else {
                 return Err(mlua::Error::runtime(
-                    "Usage: C_Sound.PlaySound(soundKitID [, channel [, forceNoDuplicates \
-                     [, runFinishCallback]]])",
+                    "Usage: C_Sound.PlaySound(soundKitID [, channel, forceNoDuplicates, \
+                     runFinishCallback, overridePriority, volumeOverride])",
                 ));
             };
             let truthy = |v: Value| !matches!(v, Value::Nil | Value::Boolean(false));
+            // `overridePriority` is taken and ignored: nothing here ranks sounds.
             start(
                 lua,
                 HandledSource::Kit(u32::try_from(id as i32).unwrap_or(0)),
                 channel_arg(&arg(1)),
                 truthy(arg(2)),
                 truthy(arg(3)),
-                None,
+                volume_option(&arg(5)),
             )
         })?,
     )?;
@@ -370,9 +376,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Nil | Value::Boolean(false)
                 ))
             };
-            let volume = number_type(&params.get::<Value>("volumeOverride")?)
-                .filter(|v| *v >= 0.0)
-                .map(|v| v as f32);
+            let volume = volume_option(&params.get::<Value>("volumeOverride")?);
             start(
                 lua,
                 HandledSource::Kit(u32::try_from(id as i32).unwrap_or(0)),

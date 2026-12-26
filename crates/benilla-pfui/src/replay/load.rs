@@ -871,13 +871,14 @@ impl<'r> Loader<'r> {
         }
         // Damage: amount, baseAmount, overkill, school, resisted, blocked, absorbed, critical;
         // heals: amount, baseAmount, overhealing, absorbed, critical; misses: missType,
-        // isOffHand. The damage suffix also follows DAMAGE_SHIELD (Thorns) and DAMAGE_SPLIT,
-        // whose names do not end in _DAMAGE.
+        // isOffHand, and for an absorb the amount. The damage suffix also follows DAMAGE_SHIELD
+        // (Thorns) and DAMAGE_SPLIT, whose names do not end in _DAMAGE.
         let suffix = suffix_at(kind, self.advanced);
         if kind.ends_with("_DAMAGE") || kind == "DAMAGE_SHIELD" || kind == "DAMAGE_SPLIT" {
             e.has_amount = true;
             e.amount = f.int(suffix);
             e.over_amount = f.int(suffix + 2).max(0);
+            e.absorbed = f.int(suffix + 6);
             e.critical = f.get(suffix + 7) == "1";
         } else if kind.ends_with("_HEAL") {
             e.has_amount = true;
@@ -887,6 +888,9 @@ impl<'r> Loader<'r> {
         } else if kind.ends_with("_MISSED") {
             e.miss_type = f.get(suffix).to_owned();
             e.off_hand = f.get(suffix + 1) == "1";
+            if e.miss_type == "ABSORB" {
+                e.absorbed = f.int(suffix + 2);
+            }
         }
         // A cast's start is open until the caster's success or failure of the same spell, a
         // SPELL_INTERRUPT of that spell on the caster, or the caster's death.

@@ -337,8 +337,9 @@ function EventUtil.ContinueOnAddOnLoaded(name, callback)
   continueWhen("ADDON_LOADED", IsAddOnLoaded(name), callback,
     function(loaded) return string.lower(loaded) == string.lower(name) end)
 end
--- `table.wipe(t)` (`table/Wipe.cpp`): every key removed raw, the table kept, its `getn` length
--- reset to 0 so inserts resume at t[1]; returns `t`.
+-- `table.wipe(t)` (`table/Wipe.cpp`): every key removed raw, the table kept, and its remembered
+-- `getn` length dropped (a negative size is one `luaL_getn` counts past), so it counts as a new
+-- table does however it is filled again; returns `t`.
 function table.wipe(value)
   if type(value) ~= 'table' then error('Usage: table.wipe(table)', 0) end
   local key = next(value)
@@ -346,7 +347,7 @@ function table.wipe(value)
     rawset(value, key, nil)
     key = next(value)
   end
-  if table.setn then table.setn(value, 0) end
+  if table.setn then table.setn(value, -1) end
   return value
 end
 -- ClassicAPI registers it as a global too, which its addon reads back as `ClassicAPI.wipe`.

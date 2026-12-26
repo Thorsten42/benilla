@@ -342,6 +342,8 @@ impl ClickCastDrain<'_, '_> {
     /// answered (`0x5f06e1`-`0x5f06ef`).
     pub(crate) fn then(&mut self, script: Option<&mut UiScript>, then: ClickCastThen) {
         if let (Some(byte), Some(script)) = (then.0, script) {
+            #[cfg(feature = "pfui")]
+            script.skin_decided();
             script.set_auto_loot(byte);
         }
     }
@@ -440,11 +442,7 @@ fn press_slot(
     } = p;
     let selection = &targeting.selection;
     let action = press.action;
-    let slot = match u8::try_from(action.saturating_sub(1)) {
-        Ok(s) => s,
-        Err(_) => return UseOutcome::Done,
-    };
-    match slots.buttons.get(&slot) {
+    match slots.at(action.max(1)) {
         Some(b) if b.kind == ACTION_KIND_SPELL && b.action == SPELL_ATTACK => {
             // `UseAction` casts Attack through TryCast, so its dead rung comes first: "You are
             // dead", where the binding, which skips TryCast, reads "Can't attack while dead."
@@ -626,8 +624,7 @@ impl ActionBarSteps<'_> {
 
     /// The word the 1-based `lua_id` holds.
     pub(crate) fn button(&self, lua_id: u32) -> Option<&ActionButton> {
-        let slot = u8::try_from(lua_id.checked_sub(1)?).ok()?;
-        self.slots.as_deref()?.buttons.get(&slot)
+        self.slots.as_deref()?.at(lua_id)
     }
 
     /// `call` inside its verb.
@@ -666,6 +663,13 @@ impl ActionBarSteps<'_> {
     /// already mirrors: `CMSG_SET_ACTION_BUTTON` sent, ahead of the `ACTIONBAR_SLOT_CHANGED` the
     /// VM signals after it, and the slot stored (`0x4e590a`).
     pub(crate) fn set(&mut self, lua_id: u32, packed: u32) {
+        #[cfg(feature = "pfui")]
+        if crate::pfui::action_slots::ExtraSlots::owns(lua_id) {
+            if let Some(slots) = self.slots.as_deref_mut() {
+                slots.extra.set(lua_id, packed);
+            }
+            return;
+        }
         let Ok(slot) = u8::try_from(lua_id.saturating_sub(1)) else {
             debug!("ui_action: set_action_button lua id {lua_id} out of range — ignored");
             return;

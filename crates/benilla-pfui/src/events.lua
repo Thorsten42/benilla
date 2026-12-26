@@ -5,8 +5,10 @@
 -- Follows ClassicAPI's `action/RangeCheck.cpp`, `action/UsableChanged.cpp`,
 -- `spell/ActivationOverlay.cpp`, `unit/PolledEvent.cpp`, `unit/InRangeEvent.cpp`,
 -- `unit/DistanceCheck.cpp` and `spell/Cast.cpp` (`PollInterruptible`).
-local bridge = ...
+local bridge, slots, sets = ...
 local fire = bridge.fire
+-- The bar's own slots, and the last of the layer's past them.
+local BAR_SLOTS, LAST_SLOT = 120, 360
 
 -- One frame runs the world-tick passes after the frame's OnUpdate walk has run its own.
 local driver = CreateFrame("Frame")
@@ -29,7 +31,7 @@ function C_ActionBar.EnableActionRangeCheck(slot, enable)
   local n = number(slot)
   if not n then usage("Usage: C_ActionBar.EnableActionRangeCheck(slot, enable)") end
   n = trunc(n)
-  if n < 1 or n > 120 then return end
+  if n < 1 or n > LAST_SLOT then return end
   local s = rangeSlots[n] or { refs = 0, last = "none" }
   rangeSlots[n] = s
   if enable then
@@ -40,7 +42,7 @@ function C_ActionBar.EnableActionRangeCheck(slot, enable)
 end
 onFrame(function()
   if not next(rangeSlots) or not bridge.has_listeners("ACTION_RANGE_CHECK_UPDATE") then return end
-  for slot = 1, 120 do
+  for slot = 1, LAST_SLOT do
     local s = rangeSlots[slot]
     if s and s.refs > 0 then
       local answer = IsActionInRange(slot)
@@ -56,7 +58,8 @@ end)
 ---------------------------------------------------------------------------------------------------
 -- ACTION_USABLE_CHANGED: right after each ACTIONBAR_UPDATE_USABLE walk, the slots whose usable /
 -- noMana pair differs from the one stored, as `{ slot, usable, noMana }` entries in one list
--- refilled each time. A slot's own refresh (ACTIONBAR_SLOT_CHANGED) stores its pair silently.
+-- refilled each time; the layer's own slots follow the bar's. A slot's own refresh
+-- (ACTIONBAR_SLOT_CHANGED) stores its pair silently.
 ---------------------------------------------------------------------------------------------------
 local usable, changes = {}, {}
 local function usableOf(slot)
@@ -67,23 +70,29 @@ local slotFrame = CreateFrame("Frame")
 slotFrame:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
 slotFrame:SetScript("OnEvent", function()
   local slot = tonumber(arg1)
-  if slot and slot >= 1 and slot <= 120 then
+  if slot and slot >= 1 and slot <= LAST_SLOT then
     local u, n = usableOf(slot)
     usable[slot] = { u, n }
   end
 end)
+-- Slot `slot`'s pair stored, and listed as change `count + 1` when it differs; the count after it.
+local function compare(slot, count)
+  local u, n = usableOf(slot)
+  local was = usable[slot]
+  if (was and was[1] or false) ~= u or (was and was[2] or false) ~= n then
+    count = count + 1
+    local entry = changes[count]
+    if type(entry) ~= "table" then entry = {}; changes[count] = entry end
+    entry.slot, entry.usable, entry.noMana = slot, u, n
+  end
+  usable[slot] = { u, n }
+  return count
+end
 bridge.after_usable(function()
   local count = 0
-  for slot = 1, 120 do
-    local u, n = usableOf(slot)
-    local was = usable[slot]
-    if (was and was[1] or false) ~= u or (was and was[2] or false) ~= n then
-      count = count + 1
-      local entry = changes[count]
-      if type(entry) ~= "table" then entry = {}; changes[count] = entry end
-      entry.slot, entry.usable, entry.noMana = slot, u, n
-    end
-    usable[slot] = { u, n }
+  for slot = 1, BAR_SLOTS do count = compare(slot, count) end
+  for _, slot in ipairs(sets.extraSets(slots.extra_slots()) or {}) do
+    count = compare(slot, count)
   end
   for i = table.getn(changes), count + 1, -1 do changes[i] = nil end
   table.setn(changes, count)

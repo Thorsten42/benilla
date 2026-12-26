@@ -1,4 +1,4 @@
--- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.25.5), so its
+-- ClassicAPI's CVars, each at the default its C++ registers (src/**/*.cpp, v1.27.0), so its
 -- Settings window and the addons that read them find every one. They are the engine's, as
 -- ClassicAPI's are, so they leave the scripts' RegisterCVar budget of 30 to the addons; a CVar the
 -- client already has keeps its own. `ActionButtonUseKeyDown`, `ShakeStrengthUI` and
@@ -11,20 +11,22 @@ local cvars = {
   -- action/UseKeyDown.cpp, ui/ShakeStrength.cpp
   ActionButtonUseKeyDown = "0", ShakeStrengthUI = "1.000000",
   -- target/SoftUnit.cpp, Reason.cpp, SoftTargetIcon.cpp, SoftInteract.cpp
-  SoftTargetEnemy = "0", SoftTargetEnemyArc = "2", SoftTargetEnemyRange = "45",
+  SoftTargetEnemy = "1", SoftTargetEnemyArc = "2", SoftTargetEnemyRange = "45",
   SoftTargetFriend = "0", SoftTargetFriendArc = "2", SoftTargetFriendRange = "45",
   SoftTargetForce = "1", SoftTargetMatchLocked = "1", SoftTargetWithLocked = "1",
   SoftTargetIconEnemy = "0", SoftTargetIconFriend = "0", SoftTargetIconGameObject = "0",
   SoftTargetIconInteract = "1", SoftTargetLowPriorityIcons = "0", SoftTargetNameplateSize = "19",
   SoftTargetWorldtextFarDist = "40", SoftTargetWorldtextNearDist = "4",
   SoftTargetWorldtextNearScale = "1", SoftTargetWorldtextSize = "32",
-  SoftTargetInteract = "0", SoftTargetInteractArc = "0", SoftTargetInteractRange = "10",
+  SoftTargetInteract = "1", SoftTargetInteractArc = "0", SoftTargetInteractRange = "10",
   SoftTargetInteractRangeIsHard = "0",
   -- target/SoftTargetTooltip.cpp
   SoftTargetTooltipInteract = "0", SoftTargetTooltipLocked = "0", SoftTargetTooltipEnemy = "0",
   SoftTargetTooltipFriend = "0", SoftTargetTooltipDurationMs = "2000",
-  -- nameplate/Filter.cpp, NameColor.cpp; frame/Alpha.cpp
-  SoftTargetNameplateFriend = "0", SoftTargetNameplateInteract = "0",
+  -- nameplate/Filter.cpp, NameColor.cpp, Distance.cpp, Stacking.cpp; frame/Alpha.cpp
+  SoftTargetNameplateEnemy = "0", SoftTargetNameplateFriend = "0",
+  SoftTargetNameplateInteract = "0", nameplateMaxDistance = "41", nameplateOverlapH = "0.8",
+  nameplateOverlapV = "1.1", nameplateStackingTypes = "\002",
   nameplateShowEnemyGuardians = "1", nameplateShowEnemyMinions = "1",
   nameplateShowEnemyPets = "1", nameplateShowEnemyTotems = "1", nameplateShowFriendlyNpcs = "1",
   nameplateShowFriendlyPlayerGuardians = "1", nameplateShowFriendlyPlayerMinions = "1",
@@ -69,6 +71,44 @@ local cvars = {
   test_cameraTargetFocusEnemyStrengthYaw = "0.500000", test_cameraTargetFocusInteractEnable = "0",
   test_cameraTargetFocusInteractStrengthPitch = "0.750000",
   test_cameraTargetFocusInteractStrengthYaw = "1.000000",
+  -- camera/AutoFollow.cpp
+  CameraFollowGamepadAdjustDelay = "1.000000", CameraFollowGamepadAdjustEaseIn = "1.000000",
+  CameraFollowOnStick = "0", CameraFollowPitchDeadZone = "5.000000",
+  CameraFollowPitchOffset = "15.000000", CameraFollowPitchSpeed = "1.000000",
+  CameraFollowPitchStrength = "0.700000", CameraFollowSnapCharacterAngle = "45.000000",
+  CameraFollowTarget = "0", CameraFollowTargetCombat = "1", CameraFollowTargetPvp = "0",
+  CameraFollowYawSpeed = "1.000000",
+  -- input/InterfaceStyle.cpp; gamepad/Cursor.cpp
+  InputDeviceInterfaceStyle = "0", CursorCenteredYPos = "0.6",
+  -- gamepad/GamePad.cpp, Cursor.cpp, Movement.cpp, Buttons.cpp, Targeting.cpp, ActionStorage.cpp and
+  -- InterfaceCVars.cpp
+  GamePadEnable = "0", GamePadFactionColor = "1", GamePadSingleActiveID = "0",
+  GamePadStickAxisButtons = "0", GamePadTouchCursorAccel = "1.0", GamePadTouchCursorEnable = "1",
+  GamePadTouchCursorMoveThreshold = "0.042", GamePadTouchCursorSpeed = "1.0",
+  GamePadTouchTapButtons = "0", GamePadTouchTapMaxMs = "200", GamePadTouchTapOnlyClick = "1",
+  GamePadTouchTapRightClick = "0", GamePadVibrationStrength = "1",
+  GamePadCursorAutoDisableJump = "1", GamePadCursorAutoDisableSticks = "2",
+  GamePadCursorAutoEnable = "1", GamePadCursorCenteredEmulation = "1", GamePadCursorCentering = "0",
+  GamePadCursorForTargeting = "1", GamePadCursorOnLogin = "1", GamePadCursorPushCamera = "1",
+  GamePadCursorSpeedAccel = "2", GamePadCursorSpeedMax = "1", GamePadCursorSpeedStart = "0.1",
+  GamePadAnalogMovement = "0", GamePadCameraLookMaxPitch = "0", GamePadCameraLookMaxYaw = "0",
+  GamePadCameraPitchSpeed = "1", GamePadCameraYawSpeed = "1", GamePadFaceMovementMaxAngle = "0",
+  GamePadFaceMovementMaxAngleCombat = "180", GamePadOverlapMouseMs = "2000",
+  GamePadRunThreshold = "0.5", GamePadTankTurnSpeed = "0", GamePadTurnWithCamera = "1",
+  GamePadCursorLeftClick = "PADRTRIGGER", GamePadCursorRightClick = "PADRSHOULDER",
+  GamePadEmulateAlt = "none", GamePadEmulateCtrl = "PADLSHOULDER",
+  GamePadEmulateShift = "PADLTRIGGER", GamePadEmulateTapWindowMs = "350",
+  GamepadTargetingAnalogDeadzone = "0.6", GamepadTargetingAnalogPullbackThreshold = "0.15",
+  GamepadPossessBarOverride = "1", GamepadStanceBarOverride = "3",
+  GamepadCompassCustomFilterBoss = "0", GamepadCompassCustomFilterCritter = "0",
+  GamepadCompassCustomFilterEnemy = "0", GamepadCompassCustomFilterFriendly = "0",
+  GamepadCompassCustomFilterParty = "0", GamepadEnableReticleSwingTimer = "1",
+  GamepadHudModifierUsesToggle = "0", GamepadRaidTargetingHoverMode = "0",
+  GamepadShowPersistentInputLegend = "1", GamepadSwapFriendlyTargetActions = "0",
+  GamepadSwapHostileTargetActions = "0", GamepadSwapTargetModifiers = "0",
+  GamepadTabFriendlyTargetAction = "1", GamepadTabHostileTargetAction = "1",
+  GamepadTargetingModifierVisualDelay = "0.350000", GamepadUsePartyTargeting = "1",
+  SmartNavigationScrollSpeed = "5000.000000",
   -- profile/AddOnProfilerApi.cpp; combatlog/File.cpp
   addonPerformanceMsgWarning = "0", classicCombatLogging = "1",
 }

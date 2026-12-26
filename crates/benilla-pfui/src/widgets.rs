@@ -21,6 +21,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.named_registry_value::<Table>(super::baselib::SECURE)?
                 .get::<mlua::Function>("wrap")?,
             benilla_ui::script::pfui_host::script_bindings::host(lua)?,
+            lua.create_function(|lua, event: String| {
+                Ok(benilla_ui::script::pfui_host::event_dispatch::state(
+                    lua, &event,
+                ))
+            })?,
         ))?;
     lua.set_named_registry_value("benilla.pfui.widgets", methods.clone())?;
     lua.set_named_registry_value("benilla.pfui.unit_events", methods.get::<Table>("filters")?)?;

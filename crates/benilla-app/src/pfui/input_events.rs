@@ -1,13 +1,15 @@
 //! The host's half of ClassicAPI's player input events
 //! ([`benilla_ui::script::pfui_host::input_events`]): the input controller's word, the body's
-//! facing and the camera's yaw relative to it, as the world tick finds them.
+//! facing and the camera's yaw relative to it, as the world tick finds them; and whether a key is
+//! held ([`benilla_ui::script::pfui_host::key_state`]), by its binding name under the active layout.
 //!
-//! Follows ClassicAPI's `player/InputEvents.cpp`.
+//! Follows ClassicAPI's `player/InputEvents.cpp` and `input/KeyState.cpp`.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_ui::script::pfui_host::input_events::{PlayerInput, PlayerInputQuery};
+use benilla_ui::script::pfui_host::key_state::KeyHeldQuery;
 
 #[derive(SystemParam)]
 pub(crate) struct InputEventsLive<'w, 's> {
@@ -19,6 +21,9 @@ pub(crate) struct InputEventsLive<'w, 's> {
     me: Query<'w, 's, (), With<crate::net::SelfPlayer>>,
     /// The camera rig's view.
     cams: Query<'w, 's, &'static crate::player::camera::FlyCam>,
+    keys: Option<Res<'w, ButtonInput<KeyCode>>>,
+    /// The names the active layout gives the keys.
+    layout: Option<Res<'w, crate::bindings::LayoutNames>>,
 }
 
 impl InputEventsLive<'_, '_> {
@@ -36,11 +41,24 @@ impl InputEventsLive<'_, '_> {
             camera_yaw: self.cams.iter().next().map(|cam| cam.yaw_from(body_yaw)),
         })
     }
+
+    /// Whether a held key goes by this binding name.
+    fn key_held(&self, name: &str) -> bool {
+        let us = crate::bindings::LayoutNames::default();
+        let layout = self.layout.as_deref().unwrap_or(&us);
+        self.keys.as_deref().is_some_and(|keys| {
+            keys.get_pressed().any(|key| {
+                crate::bindings::chord::key_token(*key, layout)
+                    .is_some_and(|token| token.to_string() == name)
+            })
+        })
+    }
 }
 
 impl crate::script_calls::live::LiveFamily for InputEventsLive<'_, '_> {
     fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
         ask.answer(|_: &PlayerInputQuery| Some(self.input()))
+            || ask.answer(|key: &KeyHeldQuery| Some(self.key_held(&key.0)))
     }
 }
 

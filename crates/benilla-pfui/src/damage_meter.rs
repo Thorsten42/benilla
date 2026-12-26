@@ -1,12 +1,13 @@
 //! ClassicAPI's damage meter: retail's `C_DamageMeter` and its three events over 1.12's combat
 //! log, for the stock-shaped meter window ClassicAPI ships (`ClassicAPI_DamageMeter`).
 //!
-//! Sessions. During an encounter (a hostile boss fights the group) the session is the encounter,
-//! named after its first boss: a fight already open when the boss joins becomes it, else its
-//! start opens a new one. Otherwise a session runs while the player or a group member in view is
-//! in combat; a hit between an ally and an enemy also opens one (the first hit of a pull can come
-//! before the server's combat flag), which ends only after the group was seen in combat. After an
-//! encounter ends no session opens until the group leaves combat. Entering an instance map other
+//! Sessions follow the 1.60.1 client's collector. One starts when the player or a group member in
+//! view goes into combat, or at a hit between an ally and an enemy, which can come before the
+//! server's combat flag (a tick starts none). When combat ends it closes for 3 seconds: hits still
+//! count and combat that starts in that time goes on with it; then it ends, at the time the combat
+//! ended. A session a hit started waits for the combat flag first. An encounter (a hostile boss
+//! fights the group) takes over a session that has run for 3 seconds or less, else starts its own,
+//! named after its first boss; its end does nothing to the session. Entering an instance map other
 //! than the last one entered drops every session while `damageMeterResetOnNewInstance` is on;
 //! turning `damageMeterEnabled` off drops them too, and a logout forgets them with no event.
 //!
@@ -49,10 +50,10 @@ pub(crate) const TYPE_GUARDIAN: u32 = 0x2000;
 pub struct Live {
     meter: Meter,
     clock: Option<Instant>,
-    /// The serial of the encounter the open session is, 0 for one that is not.
-    session_encounter: u32,
+    /// The serial of the last encounter that has its session, 0 for none.
+    encounter: u32,
+    /// The group was in combat since the running session started or closed.
     saw_fighting: bool,
-    wait_combat_drop: bool,
     last_instance_map: Option<u32>,
     pending_reset: bool,
     pending_current: bool,
@@ -68,17 +69,32 @@ impl Live {
         start.elapsed().as_millis() as i64
     }
 
-    fn open(&mut self, name: &str, encounter: u32, saw_fighting: bool) {
-        let now = self.now_ms();
-        self.meter.open(now, name);
-        self.session_encounter = encounter;
-        self.saw_fighting = saw_fighting;
+    /// A new session runs.
+    fn started(&mut self) {
+        self.saw_fighting = false;
         self.pending_current = true;
     }
 
-    fn close(&mut self) {
-        self.meter.close();
-        self.session_encounter = 0;
+    fn open(&mut self) {
+        let now = self.now_ms();
+        self.meter.open(now, "");
+        self.started();
+    }
+
+    /// Ends a session that closed long enough ago. It has its final duration then, which changes
+    /// every amount per second with no new data, so its storages are sent once more.
+    fn expire(&mut self, now_ms: i64) {
+        let held = self.meter.expire(now_ms);
+        if held != 0 {
+            self.mark(held);
+        }
+    }
+
+    /// The storages `changed` of the latest session have to be sent.
+    fn mark(&mut self, changed: u32) {
+        if let Some(id) = self.meter.current().map(|s| s.id) {
+            *self.dirty.entry(id).or_default() |= changed;
+        }
     }
 
     /// Drops every session; `announce` false sends no reset when there was nothing to drop.
@@ -87,55 +103,37 @@ impl Live {
             self.pending_reset = true;
         }
         self.meter.reset();
-        self.session_encounter = 0;
+        self.encounter = 0;
         self.saw_fighting = false;
         self.dirty.clear();
         self.pending_current = false;
     }
 
-    /// The encounter under way has its session: the fight already open when its first boss
-    /// joins, renamed after that boss, or a new one. A session that is another encounter's is
-    /// never taken over.
-    fn open_encounter(&mut self, encounter: Option<(u32, String)>) -> bool {
-        let Some((serial, name)) = encounter else {
-            return false;
+    /// Gives the encounter under way its session, once: at the entry that starts it, or at the
+    /// next frame after a reset.
+    fn start_encounter(&mut self, encounter: Option<(u32, String)>) {
+        let Some((serial, name)) = encounter.filter(|(serial, _)| *serial != self.encounter) else {
+            return;
         };
-        if self.meter.is_open() && self.session_encounter == 0 {
-            self.meter.rename(&name);
-            self.session_encounter = serial;
-        } else if !self.meter.is_open() || self.session_encounter != serial {
-            self.open(&name, serial, true);
+        self.encounter = serial;
+        let now = self.now_ms();
+        if self.meter.start_encounter(now, &name) {
+            self.started();
         }
-        true
-    }
-
-    /// The encounter's session ends at the end of the frame its encounter ended in, not at the
-    /// entry that ended it (1.12's server sends a boss's killing blow after its death).
-    fn encounter_boundary(&mut self, encounter: Option<(u32, String)>) -> bool {
-        if self.open_encounter(encounter) {
-            return true;
-        }
-        if self.session_encounter != 0 {
-            self.close();
-            self.wait_combat_drop = true;
-            return true;
-        }
-        false
     }
 
     fn combat_boundary(&mut self, fighting: bool) {
-        if self.meter.is_open() {
-            if fighting {
-                self.saw_fighting = true;
-            } else if self.saw_fighting {
-                self.close();
+        let now = self.now_ms();
+        if fighting {
+            if self.meter.is_open() {
+                self.meter.resume(now);
+            } else {
+                self.open();
             }
-            return;
-        }
-        if !fighting {
-            self.wait_combat_drop = false;
-        } else if !self.wait_combat_drop {
-            self.open("", 0, true);
+            self.saw_fighting = true;
+        } else if self.saw_fighting {
+            self.meter.begin_closing(now);
+            self.saw_fighting = false;
         }
     }
 
@@ -305,6 +303,15 @@ fn event_of(lua: &Lua, e: &Event, time_ms: i64) -> Option<MeterEvent> {
             }
             out.amount = v(0);
             out.overkill = v(1);
+            out.absorbed = v(5);
+        }
+        // A hit that was absorbed whole is logged as a miss.
+        "SWING_MISSED" | "RANGE_MISSED" | "SPELL_MISSED" | "SPELL_PERIODIC_MISSED" if matches!(e.values.get(p), Some(ScriptValue::Str(kind)) if kind == "ABSORB") =>
+        {
+            if e.subevent == "SWING_MISSED" {
+                out.spell_id = MELEE_SPELL;
+            }
+            out.absorbed = v(2);
         }
         "SPELL_HEAL" | "SPELL_PERIODIC_HEAL" => {
             out.kind = EventKind::Heal;
@@ -339,6 +346,8 @@ fn event_of(lua: &Lua, e: &Event, time_ms: i64) -> Option<MeterEvent> {
         return None;
     }
     out.time_ms = time_ms;
+    out.periodic = e.subevent.starts_with("SPELL_PERIODIC_");
+    out.instanced = out.kind == EventKind::Damage && in_dungeon_or_raid(lua);
     if let Some(source) = source {
         out.source = actor_of(lua, source);
     }
@@ -348,15 +357,11 @@ fn event_of(lua: &Lua, e: &Event, time_ms: i64) -> Option<MeterEvent> {
     Some(out)
 }
 
-/// A pull: damage between an ally and an enemy, by the entry's flags.
-fn pull(e: &Event, kind: EventKind) -> bool {
-    if kind != EventKind::Damage {
-        return false;
-    }
-    let flags = |u: &Option<Unit>| u.as_ref().map_or(0, |u| u.flags);
-    let (s, d) = (flags(&e.source), flags(&e.dest));
-    let fights = |a: u32, b: u32| a & AFFILIATION_GROUP != 0 && b & REACTION_ENEMY != 0;
-    fights(s, d) || fights(d, s)
+/// `Map::Instance::IsDungeonOrRaid` of the map the player is on (`Map.dbc`'s InstanceType 1 or 2).
+fn in_dungeon_or_raid(lua: &Lua) -> bool {
+    benilla_ui::script::live::ask(lua, &pfui_host::unit_position::CurrentMapQuery)
+        .flatten()
+        .is_some_and(|(_, _, kind)| matches!(kind, Some(1 | 2)))
 }
 
 /// One combat log entry, after the encounter saw it (`Live::Observe`).
@@ -370,18 +375,14 @@ pub fn observe(lua: &Lua, e: &Event) {
     };
     let encounter = encounter(lua);
     with(lua, |live| {
-        if !live.open_encounter(encounter)
-            && !live.meter.is_open()
-            && !live.wait_combat_drop
-            && pull(e, event.kind)
-        {
-            live.open("", 0, false);
+        live.expire(event.time_ms);
+        live.start_encounter(encounter);
+        if !live.meter.is_open() && event.starts_session() {
+            live.open();
         }
         let changed = live.meter.feed(&event);
         if changed != 0 {
-            if let Some(id) = live.meter.current().map(|s| s.id) {
-                *live.dirty.entry(id).or_default() |= changed;
-            }
+            live.mark(changed);
         }
     });
 }
@@ -397,7 +398,10 @@ pub fn frame(lua: &Lua) {
             live.clear(false);
         }
         live.was_enabled = on;
-        if on && !live.encounter_boundary(encounter) {
+        if on {
+            let now = live.now_ms();
+            live.expire(now);
+            live.start_encounter(encounter);
             live.combat_boundary(fighting);
         }
         live.take_sends()

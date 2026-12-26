@@ -99,6 +99,8 @@ pub(crate) struct TileRequest {
     pub alpha: f32,
     /// The enclosing ScrollFrame's clip, in the quad pass's space.
     pub clip: Option<Rect>,
+    /// Drawn inside the ellipse inscribed in the rect alone ([`crate::ui_pass::round`]).
+    pub round: bool,
 }
 
 /// Where a tile sits in the atlas, in texels, `y` down.
@@ -1698,7 +1700,7 @@ pub(crate) fn composite_quads(bridge: &UiModelTiles) -> Vec<UiQuad> {
                 (cell.origin.x + cell.size.x) as f32 / a.x,
                 (cell.origin.y + cell.size.y) as f32 / a.y,
             );
-            Some(UiQuad {
+            let quad = UiQuad {
                 rect: req.rect,
                 z_key: req.z_key,
                 texture: Some(atlas.clone()),
@@ -1709,8 +1711,10 @@ pub(crate) fn composite_quads(bridge: &UiModelTiles) -> Vec<UiQuad> {
                 premultiplied: true,
                 clip: req.clip,
                 ..default()
-            })
+            };
+            Some(crate::ui_pass::round::pane_quads(quad, req.round))
         })
+        .flatten()
         .collect();
     out.sort_by_key(|q| q.z_key);
     out
@@ -2275,6 +2279,7 @@ mod tests {
             z_key: 3_458_840_389_530_157_056,
             alpha: 0.5,
             clip: Some(Rect::new(0.0, 700.0, 400.0, 800.0)),
+            round: false,
         };
         let mut bridge = UiModelTiles::default();
         bridge.requests.insert(handle, req.clone());
@@ -2348,6 +2353,7 @@ mod tests {
                     z_key: 1_000 + i as u128,
                     alpha: 1.0,
                     clip: None,
+                    round: false,
                 },
             );
             if i < 2 {
@@ -2520,6 +2526,7 @@ mod tests {
                 z_key: 1,
                 alpha: 1.0,
                 clip: None,
+                round: false,
             },
         );
         bridge.cells.insert(
@@ -2647,6 +2654,7 @@ mod tests {
             z_key: 0,
             alpha: 1.0,
             clip: None,
+            round: false,
         }
     }
 

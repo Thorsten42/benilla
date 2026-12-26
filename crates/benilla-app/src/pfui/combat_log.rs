@@ -71,6 +71,13 @@ enum Item {
         change: Change,
         at: Instant,
     },
+    /// A unit's health field moved from `old` to `new`.
+    Health {
+        unit: u64,
+        old: u32,
+        new: u32,
+        at: Instant,
+    },
     /// `SMSG_UPDATE_AURA_DURATION` for the player's `slot`, which held `spell` as it came.
     Duration {
         slot: u8,
@@ -103,64 +110,76 @@ fn struck(event: &SessionEvent) -> Option<u64> {
     }
 }
 
-/// ClassicAPI's `Predicted` (`combatlog/Packets.cpp`): the server sends a damage or heal message
-/// before the health update that ends its tick, so the health a message finds is the health
-/// before it, and a tick's second message on a unit must count its first. The messages since the
-/// health field last changed are kept as a change of health.
-struct Predicted {
-    /// The field's value the change was taken against.
-    health: i64,
-    /// The messages since, as a change of health.
-    delta: i64,
-    at: Instant,
+/// The messages on a unit that its health field has not answered yet: the `Pending` of ClassicAPI's
+/// `combatlog/PredictedHealth.cpp`, which gives 1.12's hits the overkill and its heals the
+/// overhealing the server does not send.
+///
+/// Most damage and heal messages come before the health update that ends their tick, so the health
+/// a message finds is the health before it, and a tick's second message on a unit must count its
+/// first. A melee kill comes the other way round: the health of 0 arrives before the swing's
+/// message, and what the unit had left before that is what the killing blow had to take
+/// ([`health_changed`]).
+struct Pending {
+    /// The field's value the messages came on: they count only while it has it.
+    field: i64,
+    /// What they do to the unit's health.
+    change: i64,
+    /// The first of them.
+    since: Instant,
 }
 
-/// `kPredictedStaleMs`: a prediction older than this starts over.
-const PREDICTED_STALE: Duration = Duration::from_millis(2000);
+impl Pending {
+    fn stale(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) > PENDING_STALE
+    }
+}
+
+/// `kStaleMs`: messages the field has not answered this long after the first of them cost the unit
+/// no health (a game master in god mode, a creature a script holds at 1).
+const PENDING_STALE: Duration = Duration::from_millis(1000);
 /// `kHiddenMaxHealth`: a server that hides health sends a percentage with this maximum, whose
 /// damage would read as overkill, so such a unit gets no prediction.
 const HIDDEN_MAX_HEALTH: u32 = 100;
 
-type Predictions = HashMap<u64, Predicted>;
+type Predictions = HashMap<u64, Pending>;
 
-/// `PredictedHealth` over `PredictedFor`: the unit's health as the tick's earlier messages leave
-/// it, its maximum, and its entry. A changed field is a fresh snapshot that already counts the
-/// messages, except the kill: the server deals the killing damage before it sends its message, so
-/// a field at 0 while the messages left the unit alive keeps that health for the killing blow.
-/// `None` for a unit out of view or one whose health is hidden.
-fn predicted(
-    table: &mut Predictions,
-    guid: u64,
-    field: Option<(u32, u32)>,
-    now: Instant,
-) -> Option<(i64, i64, &mut Predicted)> {
-    let (health, max) = field?;
-    if max == HIDDEN_MAX_HEALTH {
-        return None;
-    }
-    let health = i64::from(health);
-    let entry = table.entry(guid).or_insert(Predicted {
-        health,
-        delta: 0,
-        at: now,
-    });
-    let stale = now.duration_since(entry.at) > PREDICTED_STALE;
-    if entry.health != health || stale {
-        let before = entry.health + entry.delta;
-        entry.delta = if health == 0 && !stale && before > 0 {
-            before
-        } else {
-            0
-        };
-        entry.health = health;
-    }
-    entry.at = now;
-    Some((health + entry.delta, i64::from(max), entry))
+/// `Predict`: the unit's health with the messages since its field became `field`.
+fn predict(table: &Predictions, guid: u64, field: i64, now: Instant) -> i64 {
+    table
+        .get(&guid)
+        .filter(|p| p.field == field && !p.stale(now))
+        .map_or(field, |p| field + p.change)
 }
 
-/// `SetDamage`: the damage past the target's health, counted for the tick's later messages, and
-/// the health before the hit (the death recap's `currentHP`). A target whose health is hidden
-/// keeps its field's value there and has no overkill.
+/// `Count`: one more message, as the change it makes to the unit's health.
+fn count(table: &mut Predictions, guid: u64, field: i64, change: i64, now: Instant) {
+    table.retain(|_, p| !p.stale(now));
+    let fresh = || Pending {
+        field,
+        change: 0,
+        since: now,
+    };
+    let p = table.entry(guid).or_insert_with(fresh);
+    if p.field != field {
+        *p = fresh();
+    }
+    p.change += change;
+}
+
+/// `OnHealthChanged`, the field's watcher: a changed field already counts the messages before it.
+/// The exception is the drop to 0, which the killing blow's message may still follow: the health
+/// they left the unit is kept for it, as a change from 0.
+fn health_changed(table: &mut Predictions, guid: u64, old: u32, new: u32, now: Instant) {
+    let left = predict(table, guid, i64::from(old as i32), now);
+    table.remove(&guid);
+    if left > 0 && new == 0 {
+        count(table, guid, 0, left, now);
+    }
+}
+
+/// `PredictedHealth::Damage`: the damage past the target's health, and the health before the hit
+/// (the death recap's `currentHP`), `None` for a target out of view. A target whose health is
+/// hidden keeps its field's value there and has no overkill.
 fn overkill(
     table: &mut Predictions,
     guid: u64,
@@ -168,22 +187,23 @@ fn overkill(
     now: Instant,
     damage: u32,
 ) -> (i64, Option<u32>) {
-    let Some((health, _, entry)) = predicted(table, guid, field, now) else {
-        return (0, field.map(|(health, _)| health));
+    let Some((field, max)) = field else {
+        return (0, None);
     };
+    if max == HIDDEN_MAX_HEALTH {
+        return (0, Some(field));
+    }
+    let field = i64::from(field as i32);
+    let health = predict(table, guid, field, now).max(0);
     let damage = i64::from(damage);
     let over = (damage - health).max(0);
     if damage > 0 {
-        entry.delta -= damage - over;
+        count(table, guid, field, over - damage, now);
     }
-    (
-        if damage > 0 { over } else { 0 },
-        Some(health.max(0) as u32),
-    )
+    (over, Some(health as u32))
 }
 
-/// `Overhealing`: the heal past the health the target is missing, counted for the tick's later
-/// messages.
+/// `PredictedHealth::Heal`: the heal past the health the target is missing.
 fn overhealing(
     table: &mut Predictions,
     guid: u64,
@@ -191,18 +211,19 @@ fn overhealing(
     now: Instant,
     amount: u32,
 ) -> i64 {
-    let amount = i64::from(amount);
-    let Some((health, max, entry)) = predicted(table, guid, field, now).filter(|_| amount > 0)
+    let Some((field, max)) = field.filter(|(_, max)| amount > 0 && *max != HIDDEN_MAX_HEALTH)
     else {
         return 0;
     };
-    let over = (amount - (max - health).max(0)).max(0);
-    entry.delta += amount - over;
+    let (field, amount) = (i64::from(field as i32), i64::from(amount));
+    let missing = i64::from(max as i32) - predict(table, guid, field, now);
+    let over = (amount - missing).clamp(0, amount);
+    count(table, guid, field, amount - over, now);
     over
 }
 
-/// What the feed keeps for one interface: who was alive, so a death is an event, and the health
-/// its messages predict.
+/// What the feed keeps for one interface: who was alive, so a death is an event, and the messages
+/// the health fields have not answered.
 #[derive(Default)]
 struct Seen {
     alive: HashMap<u64, bool>,
@@ -457,8 +478,9 @@ fn aura_steps(
 }
 
 /// An update packet's end: the aura watcher's calls and the stack bytes' edges its notify pass
-/// wrote, in the pass's order, as the engine calls its aura handlers inside the packet. Each
-/// stack byte is its own watch (`0x604ea0`), called on any change with the old byte.
+/// wrote, in the pass's order, as the engine calls its aura handlers inside the packet, and the
+/// health fields' edges. Each stack byte is its own watch (`0x604ea0`), called on any change with
+/// the old byte.
 fn watched(
     In(event): In<SessionEvent>,
     mut calls: MessageReader<crate::net::AuraFieldsChanged>,
@@ -466,10 +488,11 @@ fn watched(
     objects: crate::net::Objects,
     mut events: ResMut<Events>,
 ) {
-    use benilla_protocol::field::FIELD_UNIT_AURAAPPLICATIONS;
+    use benilla_protocol::field::{FIELD_UNIT_AURAAPPLICATIONS, FIELD_UNIT_HEALTH};
     let SessionEvent::ObjectUpdateEnd = event else {
         return;
     };
+    let at = Instant::now();
     let mut steps: Vec<(crate::lanes::Stamp, u64, Change)> = Vec::new();
     for call in calls.read() {
         let alive = call.health as i32 > 0;
@@ -480,6 +503,14 @@ fn watched(
         );
     }
     for edge in edges.read() {
+        if edge.unit_field(FIELD_UNIT_HEALTH) {
+            events.0.push(Item::Health {
+                unit: edge.guid,
+                old: edge.old,
+                new: edge.new,
+                at,
+            });
+        }
         let Some(word) = edge.unit_array_slot(FIELD_UNIT_AURAAPPLICATIONS, SLOTS as u16 / 4) else {
             continue;
         };
@@ -506,7 +537,6 @@ fn watched(
         }
     }
     steps.sort_by_key(|step| step.0);
-    let at = Instant::now();
     events.0.extend(
         steps
             .into_iter()
@@ -1147,6 +1177,33 @@ impl sources::Facts for Describe<'_, '_> {
                 .any(|aura| matches!(*aura, PERIODIC_DAMAGE | PERIODIC_LEECH))
         })
     }
+
+    /// `Unit::AddSpellAuraHolder`'s rule for a copy from another caster: a persistent area aura and
+    /// a channel stand beside it, and so does a spell with `SPELL_ATTR_EX3_DOT_STACKING_RULE` or
+    /// one that applies nothing but damage and healing over time, drains and dummies.
+    fn one_holder(&self, spell: u32) -> bool {
+        const PERSISTENT_AREA_AURA: u32 = 27;
+        const CHANNELED: u32 = 0x4 | 0x40;
+        const DOT_STACKING_RULE: u32 = 0x80;
+        self.def(spell).is_some_and(|d| {
+            !d.effects.contains(&PERSISTENT_AREA_AURA)
+                && d.attributes_ex & CHANNELED == 0
+                && d.attributes_ex3 & DOT_STACKING_RULE == 0
+                && d.effect_apply_aura
+                    .iter()
+                    .any(|aura| !matches!(aura, 0 | 3 | 4 | 8 | 20 | 21 | 53 | 64 | 86 | 89 | 162))
+        })
+    }
+
+    fn slot_of(&self, unit: u64, spell: u32) -> Option<u8> {
+        let at = self.aura_ids(unit)?.iter().position(|id| *id == spell)?;
+        u8::try_from(at).ok()
+    }
+
+    fn holds(&self, unit: u64, slot: u8, spell: u32) -> bool {
+        self.aura_ids(unit)
+            .is_some_and(|ids| ids.get(usize::from(slot)) == Some(&spell))
+    }
 }
 
 /// The reaction bit of a unit that is no one's of ours (`combatlog/Entry.cpp:195-212`): friendly
@@ -1615,6 +1672,17 @@ fn feed(
         auras.sources = Sources::default();
     }
     auras.map = map;
+    auras.sources.leaving(events.0.iter().filter_map(|item| {
+        let Item::Aura {
+            unit,
+            change: Change::Removed { slot, spell, .. },
+            ..
+        } = item
+        else {
+            return None;
+        };
+        Some((*unit, *spell, *slot))
+    }));
     for item in events.0.drain(..) {
         let Arrived {
             event,
@@ -1625,6 +1693,10 @@ fn feed(
             Item::Packet(arrived) => *arrived,
             Item::Aura { unit, change, at } => {
                 aura_change(&e, &d, auras, unit, change, at);
+                continue;
+            }
+            Item::Health { unit, old, new, at } => {
+                health_changed(&mut e.predicted.borrow_mut(), unit, old, new, at);
                 continue;
             }
             // `aura/Data.cpp`: a duration for a slot that held its aura already, and had a
@@ -2041,7 +2113,7 @@ fn feed(
     carnage(lua, &d, auras, &mut seen.send, now);
     publish(lua, &d, &auras.sources, &mut seen.published, now);
     let mut predicted = e.predicted.into_inner();
-    predicted.retain(|_, p| now.duration_since(p.at) <= PREDICTED_STALE);
+    predicted.retain(|_, p| !p.stale(now));
     seen.predicted = predicted;
 }
 
@@ -2137,6 +2209,18 @@ impl sources::Facts for CastFacts<'_, '_, '_> {
 
     fn drains(&self, spell: u32) -> bool {
         self.d.drains(spell)
+    }
+
+    fn one_holder(&self, spell: u32) -> bool {
+        self.d.one_holder(spell)
+    }
+
+    fn slot_of(&self, unit: u64, spell: u32) -> Option<u8> {
+        self.d.slot_of(unit, spell)
+    }
+
+    fn holds(&self, unit: u64, slot: u8, spell: u32) -> bool {
+        self.d.holds(unit, slot, spell)
     }
 }
 
@@ -2479,7 +2563,7 @@ fn aura_change(e: &Emit, d: &Describe, auras: &mut Auras, unit: u64, change: Cha
     match change {
         Change::Removed { slot, spell, alive } => {
             let caster = sources.caster(unit, spell, slot);
-            sources.remove(unit, spell, slot);
+            sources.remove(unit, spell, slot, at, d);
             if alive && d.logs_aura(spell) {
                 line("SPELL_AURA_REMOVED", caster, spell, slot, None);
             }
@@ -3130,11 +3214,9 @@ mod tests {
         );
     }
 
-    /// ClassicAPI's `Predicted`: a tick's second message counts its first, a changed field is a
-    /// fresh snapshot, and a field already at 0 keeps the health the messages left for the
-    /// killing blow.
+    /// A tick's second message counts its first, and a changed field already counts both.
     #[test]
-    fn overkill_counts_the_ticks_earlier_messages_and_the_kill() {
+    fn overkill_counts_the_ticks_earlier_messages() {
         let mut table = Predictions::new();
         let t = Instant::now();
         // Two hits of 300 on 400 health in one tick.
@@ -3146,15 +3228,16 @@ mod tests {
             overkill(&mut table, 7, Some((400, 1000)), t, 300),
             (200, Some(100))
         );
-        // The next tick's field counts them: a fresh snapshot.
+        // The field answers them; so does a value no watcher told of (a unit back in view).
+        health_changed(&mut table, 7, 400, 250, t);
+        assert!(table.is_empty());
         assert_eq!(
             overkill(&mut table, 7, Some((250, 1000)), t, 50),
             (0, Some(250))
         );
-        // The kill: the field reads 0 when the killing blow's message comes.
         assert_eq!(
-            overkill(&mut table, 7, Some((0, 1000)), t, 500),
-            (300, Some(200))
+            overkill(&mut table, 7, Some((220, 1000)), t, 50),
+            (0, Some(220))
         );
         // A message with no damage reads the health and predicts nothing.
         assert_eq!(
@@ -3167,8 +3250,83 @@ mod tests {
         );
     }
 
+    /// The server sends a melee kill's health of 0 before the swing: the swing finds what the unit
+    /// had left, however long ago the last message was, and a second one finds nothing.
     #[test]
-    fn a_hidden_or_unseen_health_has_no_overkill_and_a_stale_prediction_starts_over() {
+    fn a_killing_swing_is_measured_against_the_health_before_the_kill() {
+        let mut table = Predictions::new();
+        let t = Instant::now();
+        health_changed(&mut table, 7, 120, 0, t);
+        assert_eq!(
+            overkill(&mut table, 7, Some((0, 1000)), t, 500),
+            (380, Some(120))
+        );
+        assert_eq!(
+            overkill(&mut table, 7, Some((0, 1000)), t, 50),
+            (50, Some(0))
+        );
+        // The tick's earlier messages count against what was left.
+        assert_eq!(
+            overkill(&mut table, 9, Some((400, 1000)), t, 300),
+            (0, Some(400))
+        );
+        health_changed(&mut table, 9, 400, 0, t);
+        assert_eq!(
+            overkill(&mut table, 9, Some((0, 1000)), t, 150),
+            (50, Some(100))
+        );
+        // A proc that already took all of it leaves the swing nothing.
+        overkill(&mut table, 11, Some((400, 1000)), t, 400);
+        health_changed(&mut table, 11, 400, 0, t);
+        assert_eq!(
+            overkill(&mut table, 11, Some((0, 1000)), t, 60),
+            (60, Some(0))
+        );
+    }
+
+    /// A killing swing through the feed: the update that takes the unit's last 120 health, then
+    /// the swing's packet, which finds the field at 0.
+    #[test]
+    fn the_feed_logs_a_killing_swings_overkill() {
+        use crate::pfui::test_support::ME;
+        use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
+        use benilla_protocol::messages::AttackerState;
+        let fields = [(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_MAXHEALTH, 1000)];
+        let mut app = logging(&[(MOB, &fields)], Vec::new());
+        let at = Instant::now();
+        app.world_mut().resource_mut::<Events>().0.extend([
+            Item::Health {
+                unit: MOB,
+                old: 120,
+                new: 0,
+                at,
+            },
+            Item::Packet(Box::new(Arrived {
+                event: SessionEvent::AttackerState(AttackerState {
+                    attacker: ME,
+                    victim: MOB,
+                    hit_info: 0,
+                    damage: 500,
+                    victim_state: 1,
+                    absorb: 0,
+                    resist: 0,
+                    blocked: 0,
+                    melee_spell_id: 0,
+                    school: 0,
+                }),
+                health: Some((0, 1000)),
+                harmful: Vec::new(),
+                at,
+            })),
+        ]);
+        assert_eq!(
+            lines(&mut app, Vec::new()),
+            ["SWING_DAMAGE 9: 500 380 1 nil nil nil nil nil nil nil"]
+        );
+    }
+
+    #[test]
+    fn a_hidden_or_unseen_health_has_no_overkill_and_unanswered_messages_are_dropped() {
         let mut table = Predictions::new();
         let t = Instant::now();
         // A percentage out of 100 is no health to measure damage against.
@@ -3182,17 +3340,17 @@ mod tests {
             overkill(&mut table, 9, Some((400, 1000)), t, 300),
             (0, Some(400))
         );
-        let later = t + PREDICTED_STALE + Duration::from_millis(1);
+        // The second counts from the first, so a steady stream of hits does run out.
+        let second = t + PENDING_STALE;
+        assert_eq!(
+            overkill(&mut table, 9, Some((400, 1000)), second, 50),
+            (0, Some(100))
+        );
+        let later = second + Duration::from_millis(1);
         assert_eq!(
             overkill(&mut table, 9, Some((400, 1000)), later, 300),
             (0, Some(400)),
-            "the same field after two seconds is a new reading"
-        );
-        // A stale reading is no kill either.
-        let last = later + PREDICTED_STALE + Duration::from_millis(1);
-        assert_eq!(
-            overkill(&mut table, 9, Some((0, 1000)), last, 50),
-            (50, Some(0))
+            "a second after the first the field did not move: they cost no health"
         );
     }
 

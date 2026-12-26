@@ -17,6 +17,9 @@ use crate::script::Model;
 
 /// `ACTION_TABLE_MAX_SLOTS`: the bar's 120 slots, 1-based here as the model keys them.
 const ACTION_SLOTS: u32 = 120;
+/// `Action::Extended`'s last slot: 121 to 360 are the layer's own, which the host keeps beside the
+/// bar's in a file of the character's.
+pub(super) const LAST_SLOT: u32 = 360;
 /// The pet bar's ten slot words.
 const PET_SLOTS: u32 = 10;
 /// The pet slot word's type byte (`(word >> 24) & 0x3F`) for a spell, first and last, and for a
@@ -29,11 +32,12 @@ const PET_COMMAND_ATTACK: u32 = 2;
 const ACTION_BAR_SET_MKB: i64 = 1;
 const ACTION_BAR_SET_ALL: i64 = 3;
 
-/// The 1-based slots holding `spell` as a spell action, in slot order: the stored spell ID
-/// compared whole, so a macro or an item casting it, or another rank, is not it.
+/// The 1-based slots holding `spell` as a spell action, in slot order, the layer's own among them:
+/// the stored spell ID compared whole, so a macro or an item casting it, or another rank, is not
+/// it.
 fn spell_slots(lua: &Lua, spell: u32) -> Vec<u32> {
     let model = lua.app_data_ref::<Model>().expect("model app_data");
-    (1..=ACTION_SLOTS)
+    (1..=LAST_SLOT)
         .filter(|slot| {
             model
                 .actions
@@ -57,6 +61,18 @@ fn on_pet_bar(lua: &Lua, spell: u32) -> bool {
                 && slot.packed & 0xFFFF == spell
         })
     })
+}
+
+/// The layer's own slots that hold an action, in order.
+pub(super) fn extra_slots(model: &Model) -> Vec<u32> {
+    let mut slots: Vec<u32> = model
+        .actions
+        .keys()
+        .copied()
+        .filter(|slot| (ACTION_SLOTS + 1..=LAST_SLOT).contains(slot))
+        .collect();
+    slots.sort_unstable();
+    slots
 }
 
 /// `Args`: the spell argument 1 resolves to (0 for none) and whether the set at argument 2,
@@ -124,18 +140,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMacroBody",
         lua.create_function(|lua, macro_arg: Value| {
+            let index = super::macro_run::macro_arg(lua, &macro_arg)?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let index = match lua.coerce_number(macro_arg.clone())? {
-                Some(n) => usize::try_from(n as i32).ok(),
-                None => match &macro_arg {
-                    Value::String(name) => {
-                        Some(model.macros.index_by_name(&name.to_string_lossy()))
-                    }
-                    _ => None,
-                },
-            };
             let Some(body) = index
-                .filter(|i| *i > 0)
                 .and_then(|i| model.macros.get(i))
                 .map(|m| m.body.clone())
             else {

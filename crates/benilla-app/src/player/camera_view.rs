@@ -356,10 +356,30 @@ impl ViewBlend {
         Self::arm(&mut self.pitch, 0.0, 1.0, 1.0);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pfui"))]
     pub(super) fn pitch_in_flight(&self) -> bool {
         self.pitch.in_flight()
     }
+}
+
+/// ClassicAPI's `CenterCamera`: the pitch armed to 15 degrees down and the yaw to straight behind,
+/// each through its own armer (`0x512830`, `0x512c70`) with delay 0 and factor 0.25, at its speed
+/// CVar and with no bound on the time.
+#[cfg(feature = "pfui")]
+pub(super) fn center(rig: &mut CameraControl, cam: &FlyCam, face_yaw: f32, config: &FollowConfig) {
+    const FACTOR: f32 = 0.25;
+    let arm = Arm {
+        factor: FACTOR,
+        ..Arm::at(-15.0_f32.to_radians(), config.pitch_speed.to_radians())
+    };
+    let pitch = &mut rig.view_blend.pitch;
+    // The same request again changes nothing; any other starts from where the pitch stands.
+    if !(pitch.in_flight() && pitch.arm(&arm) == Armed::Already) {
+        pitch.snap(cam.pitch);
+        pitch.arm(&arm);
+    }
+    rig.follow
+        .arm_behind(wrap_pi(cam.yaw - face_yaw), config.yaw_speed, FACTOR);
 }
 
 /// The pitch channel's step in the camera's update (`0x50f576`): its motion, added to what the

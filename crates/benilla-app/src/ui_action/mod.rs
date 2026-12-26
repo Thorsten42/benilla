@@ -92,9 +92,39 @@ pub(crate) struct ActionSlots {
     /// Whether this login's bar holds what the arrival loaded: set by the load, cleared by the
     /// game entry, which empties the bar.
     loaded: bool,
+    /// The ClassicAPI layer's slots past the wire's 120.
+    #[cfg(feature = "pfui")]
+    pub(crate) extra: crate::pfui::action_slots::ExtraSlots,
 }
 
+/// The last slot's Lua action id: the wire's 120, and with the ClassicAPI layer its own past them.
+#[cfg(not(feature = "pfui"))]
+pub(crate) const LAST_ACTION: u32 = 120;
+#[cfg(feature = "pfui")]
+pub(crate) const LAST_ACTION: u32 = crate::pfui::action_slots::LAST_SLOT;
+
 impl ActionSlots {
+    /// The word at the 1-based Lua id `action`.
+    pub(crate) fn at(&self, action: u32) -> Option<&ActionButton> {
+        #[cfg(feature = "pfui")]
+        if crate::pfui::action_slots::ExtraSlots::owns(action) {
+            return self.extra.get(action);
+        }
+        let slot = u8::try_from(action.checked_sub(1)?).ok()?;
+        self.buttons.get(&slot)
+    }
+
+    /// Every filled slot by its 1-based Lua id, the wire's in no order.
+    pub(crate) fn words(&self) -> impl Iterator<Item = (u32, &ActionButton)> {
+        let wire = self
+            .buttons
+            .iter()
+            .map(|(&slot, word)| (u32::from(slot) + 1, word));
+        #[cfg(feature = "pfui")]
+        let wire = wire.chain(self.extra.iter());
+        wire
+    }
+
     /// `SMSG_ACTION_BUTTONS`'s 120 words staged, every one replaced (`0x5e6680` into `0xc4c2b4`);
     /// the bar itself waits for our player's arrival.
     pub(crate) fn stage(&mut self, buttons: impl IntoIterator<Item = ActionButton>) {
@@ -127,6 +157,9 @@ impl ActionSlots {
             self.buttons.insert(b.slot, b);
             loaded.push(u32::from(b.slot) + 1);
         }
+        // The layer's own were read at the game entry and take the arrival's counts and pairs.
+        #[cfg(feature = "pfui")]
+        loaded.extend(self.extra.iter().map(|(action, _)| action));
         loaded
     }
 

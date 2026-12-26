@@ -752,13 +752,19 @@ local function stackable(slot)
   local data = cachedRecord(slotItem(slot))
   return data and (data.maxStackSize or 0) > 1 or false
 end
+-- For the slot reads of `action_reads.lua`.
+bridge.slot_item, bridge.stackable = slotItem, stackable
+-- The bar's own 120 slots.
 function IsStackableAction(slot)
-  if tonumber(slot) == nil then error("Usage: IsStackableAction(slot)", 0) end
-  return stackable(math.floor(tonumber(slot))) and 1 or nil
+  slot = tonumber(slot)
+  if slot == nil then error("Usage: IsStackableAction(slot)", 0) end
+  return slot < 121 and stackable(math.floor(slot)) and 1 or nil
 end
+-- Nothing outside the slots, the layer's own past the bar's 120 included.
 function C_ActionBar.IsStackableAction(slot)
-  if tonumber(slot) == nil then error("Usage: C_ActionBar.IsStackableAction(actionID)", 0) end
-  return stackable(math.floor(tonumber(slot)))
+  slot = tonumber(slot)
+  if slot == nil then error("Usage: C_ActionBar.IsStackableAction(actionID)", 0) end
+  if slot >= 1 and slot < 361 then return stackable(math.floor(slot)) end
 end
 function C_ActionBar.GetItemActionOnEquipSpellID(slot)
   if tonumber(slot) == nil then
