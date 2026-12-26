@@ -319,6 +319,9 @@ fn pack(lamps: &[Lamp], cell: IVec2, gain: f32) -> Vec<[f32; 4]> {
 #[extract_app(bevy::render::RenderApp)]
 pub(crate) struct LampRows {
     rows: Arc<Vec<[f32; 4]>>,
+    /// The lamps nearest the eye's cell, for their halos ([`crate::lamp_halos`]): where each
+    /// hangs and its ball's radius, then its light.
+    halos: Arc<Vec<[f32; 8]>>,
     /// The map, the eye's cell and the gain's bits; `None` for no lamps at all.
     made_for: Option<(u32, IVec2, u32)>,
     generation: u64,
@@ -328,10 +331,43 @@ impl Default for LampRows {
     fn default() -> Self {
         Self {
             rows: Arc::new(Vec::new()),
+            halos: Arc::new(Vec::new()),
             made_for: None,
             generation: 0,
         }
     }
+}
+
+impl LampRows {
+    /// The lamps that wear a halo this frame, nearest first.
+    pub(crate) fn halos(&self) -> &[[f32; 8]] {
+        &self.halos
+    }
+}
+
+/// The halos of the lamps round `middle`: the nearest [`crate::lamp_halos::MAX_HALOS`] within
+/// its reach, each as where it hangs and its ball's radius, then its light.
+fn halos(lamps: &[Lamp], middle: Vec2) -> Vec<[f32; 8]> {
+    use crate::lamp_halos::{radius, MAX_HALOS, REACH};
+    let away = |l: &Lamp| Vec2::new(l.at.x, l.at.z).distance(middle);
+    let mut near: Vec<&Lamp> = lamps.iter().filter(|l| away(l) < REACH + CELL).collect();
+    near.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    near.truncate(MAX_HALOS);
+    near.into_iter()
+        .map(|l| {
+            let light = l.colour.map(|c| c * l.strength.min(2.0));
+            [
+                l.at.x,
+                l.at.y,
+                l.at.z,
+                radius(l.end),
+                light[0],
+                light[1],
+                light[2],
+                0.0,
+            ]
+        })
+        .collect()
 }
 
 /// The lamps' part of the light pack: what [`LampWork::resolve`] reads and the rows it writes.
@@ -343,6 +379,7 @@ pub(crate) struct LampWork<'w> {
     // Both optional: a test app that packs the light alone has neither.
     table: Option<Res<'w, LampTable>>,
     out: Option<ResMut<'w, LampRows>>,
+    halo: Option<ResMut<'w, crate::lamp_halos::LampHalosFrame>>,
 }
 
 impl LampWork<'_> {
@@ -363,7 +400,7 @@ impl LampWork<'_> {
         if out.made_for == want {
             return;
         }
-        let rows = match want {
+        let (rows, halos) = match want {
             Some((map, cell, _)) => {
                 let middle = (cell.as_vec2() + 0.5) * CELL;
                 let near = table
@@ -371,13 +408,28 @@ impl LampWork<'_> {
                     .get(&map)
                     .map(|m| m.near(middle, REACH))
                     .unwrap_or_default();
-                pack_with(&near, cell, gain, Dials::session())
+                (
+                    pack_with(&near, cell, gain, Dials::session()),
+                    halos(&near, middle),
+                )
             }
-            None => vec![[0.0; 4]; ROWS],
+            None => (vec![[0.0; 4]; ROWS], Vec::new()),
         };
         out.rows = Arc::new(rows);
+        out.halos = Arc::new(halos);
         out.made_for = want;
         out.generation += 1;
+    }
+}
+
+impl LampWork<'_> {
+    /// The frame's halo strength, from the setting, the hour and the mist.
+    pub(crate) fn halo(&mut self, frame: crate::lamp_halos::LampHalosFrame) {
+        if let Some(halo) = self.halo.as_mut() {
+            if **halo != frame {
+                **halo = frame;
+            }
+        }
     }
 }
 
