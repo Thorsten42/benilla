@@ -289,6 +289,8 @@ mod tests {
                     plain(&["BLEND_ALPHAKEY"]),
                     plain(&["BLEND_OPAQUE"]),
                     plain(&["BLEND_ADD", "DECAL_WORLD_CLIP"]),
+                    // tortoise: a far view's landmark fire, past the wall.
+                    plain(&["BLEND_ADD", "PAST_WALL"]),
                 ],
             ),
         ];
