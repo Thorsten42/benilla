@@ -9,7 +9,7 @@ struct Lamps {
     // x = on (>0.5); y, z = the grid's corner, world x and z; w = cells a yard.
     state: vec4<f32>,
     // x = the grid's cells a side, y = the power a lamp's easing-out is raised to, z = how far
-    // round a surface turned away its light still comes.
+    // round a surface turned away its light still comes, w = how far a fire's light wavers.
     grid: vec4<f32>,
     // Two rows a lamp: xyz = where it hangs, w = the yards its light ends at; then rgb = its
     // colour as it counts here, w = the yards its light is full to.
@@ -41,6 +41,25 @@ fn glow(grid: vec4<f32>, place: vec4<f32>, light: vec4<f32>, at: vec3<f32>, n: v
         1.0,
     );
     return light.rgb * (fall * facing);
+}
+
+/// How much of a lamp's light counts at the moment `clock` (seconds; 0, every lamp is steady): 1
+/// for a lantern, and wavering round 1 by up to `amount` for a lamp whose colour is a fire's,
+/// orange or red, each fire on a beat of its own. `benilla_world::lighting::lamps::waver` is the
+/// same sum for the halos.
+fn waver(place: vec4<f32>, light: vec4<f32>, amount: f32, clock: f32) -> f32 {
+    if (amount <= 0.0 || clock <= 0.0) {
+        return 1.0;
+    }
+    let fire = smoothstep(0.2, 0.45, (light.r - light.g) / max(light.r, 1e-4));
+    if (fire <= 0.0) {
+        return 1.0;
+    }
+    let seed = fract(place.x * 0.137 + place.z * 0.291) * 6.2831853;
+    let beat = 0.5 * sin(clock * 9.1 + seed)
+        + 0.3 * sin(clock * 14.7 + seed * 2.3)
+        + 0.2 * sin(clock * 23.3 + seed * 3.7);
+    return 1.0 + amount * fire * beat;
 }
 
 /// What a surface lit `primary` already takes of the lamps' light `lamp`. The frame is a byte a
