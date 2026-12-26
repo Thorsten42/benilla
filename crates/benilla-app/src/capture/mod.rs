@@ -171,11 +171,11 @@ fn glue_capture() -> bool {
 /// machine picks, `0x5f3cb0`). A missing `GAMEOBJECT_STATE` reads as 0, ACTIVE, which on a model
 /// with no `Opened` sequence resolves elsewhere.
 ///
-/// Knobs, defaults in parentheses: `WOW_FX_AGE` s after attach (1.0), `WOW_FX_AZ`/`WOW_FX_EL`
-/// orbit degrees (0/10), `WOW_FX_DIST` yd (5), `WOW_FX_FLY` yd/s along the facing (0),
-/// `WOW_FX_YAW` degrees (0), `WOW_FX_TURN` deg/s after spawn (0), `WOW_FX_GROUND=1` seats it on
-/// the terrain for ground decals, `WOW_FX_HOLD=1` keeps it past one sequence pass,
-/// `WOW_FX_MINUTE` the clock (720).
+/// Knobs, defaults in parentheses: `WOW_FX_AGE` s after attach (1.0), `WOW_FX_AZ`/`WOW_FX_EL` orbit
+/// degrees (0/10), `WOW_FX_ORBIT` deg/s the camera circles (0), `WOW_FX_DIST` yd (5), `WOW_FX_FLY`
+/// yd/s along the facing (0), `WOW_FX_YAW` degrees (0), `WOW_FX_TURN` deg/s after spawn (0),
+/// `WOW_FX_GROUND=1` seats it on the terrain for ground decals, `WOW_FX_HOLD=1` keeps it past one
+/// sequence pass, `WOW_FX_MINUTE` the clock (720).
 #[derive(Resource)]
 pub(crate) struct FxViewRequest {
     pub(crate) model_path: String,
@@ -195,6 +195,7 @@ pub(crate) struct FxViewRequest {
     pub(crate) scale: f32,
     pub(crate) age: f32,
     pub(crate) az_deg: f32,
+    pub(crate) orbit: f32,
     pub(crate) el_deg: f32,
     pub(crate) dist: f32,
     pub(crate) fly: f32,
@@ -493,6 +494,7 @@ impl Plugin for CapturePlugin {
                     scale: knob("WOW_FX_SCALE", 1.0),
                     age: knob("WOW_FX_AGE", 1.0),
                     az_deg: knob("WOW_FX_AZ", 0.0),
+                    orbit: knob("WOW_FX_ORBIT", 0.0),
                     el_deg: knob("WOW_FX_EL", 10.0),
                     dist: knob("WOW_FX_DIST", 5.0),
                     fly: knob("WOW_FX_FLY", 0.0),
@@ -749,6 +751,7 @@ fn pin_scene(
     mut perf: ResMut<PerfHud>,
     fx_req: Option<Res<FxViewRequest>>,
     fx_state: Option<Res<FxViewState>>,
+    time: Res<Time>,
     mut player: ResMut<crate::player::Player>,
     roots: Query<&Transform, Without<WorldCamera>>,
     mut cam: Query<&mut Transform, With<WorldCamera>>,
@@ -789,7 +792,10 @@ fn pin_scene(
                 .map(|t| t.translation)
                 .unwrap_or_else(|| wow_to_bevy(FXVIEW_POS));
             let look = root_pos + Vec3::Y;
-            let orbit = Quat::from_rotation_y(req.az_deg.to_radians())
+            // Counted back from the shutter's age, so the shot's own angle stays `WOW_FX_AZ`.
+            let lived = state.attached_at.map_or(0.0, |at| time.elapsed_secs() - at);
+            let az = req.az_deg + req.orbit * (lived - req.age);
+            let orbit = Quat::from_rotation_y(az.to_radians())
                 * Quat::from_rotation_x(-req.el_deg.to_radians());
             (look + orbit * (Vec3::Z * req.dist), look)
         }
