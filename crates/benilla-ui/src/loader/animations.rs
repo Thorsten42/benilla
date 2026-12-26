@@ -26,7 +26,7 @@ const REG_HOST: &str = "benilla.pfui.animation_xml";
 const MAX_CHAIN_DEPTH: usize = 32;
 
 /// The attributes read with `atof`.
-const FLOATS: [&str; 19] = [
+const FLOATS: [&str; 21] = [
     "offsetX",
     "offsetY",
     "degrees",
@@ -44,6 +44,8 @@ const FLOATS: [&str; 19] = [
     "duration",
     "fromAlpha",
     "toAlpha",
+    "fromPercent",
+    "toPercent",
     "x",
     "y",
 ];
@@ -58,7 +60,7 @@ const COUNTS: [&str; 5] = [
 ];
 
 /// The elements of a group that are animations; any other is passed over.
-const ANIMATIONS: [&str; 11] = [
+const ANIMATIONS: [&str; 12] = [
     "Animation",
     "Translation",
     "Rotation",
@@ -70,6 +72,7 @@ const ANIMATIONS: [&str; 11] = [
     "TextureCoordTranslation",
     "LineScale",
     "LineTranslation",
+    "RadialProgress",
 ];
 
 /// What a node is loaded onto.

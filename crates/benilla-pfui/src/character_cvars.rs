@@ -78,6 +78,6 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(info("SoftTargetEnemy"), "0 0 false false");
+        assert_eq!(info("SoftTargetEnemy"), "1 1 false false");
     }
 }

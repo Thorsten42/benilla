@@ -1,4 +1,4 @@
-//! The layer's state table (`SURFACE.tsv`): every name ClassicAPI v1.25.5 and Nampower v4.6.1
+//! The layer's state table (`SURFACE.tsv`): every name ClassicAPI v1.27.0 and Nampower v4.6.1
 //! register, each either built, waiting for the plan session that builds it, or left out on
 //! purpose with a reason Thorsten accepted (2026-12-10). The test asks a freshly installed VM for
 //! every name, so a name built without its row turning `built`, or a row that claims more than
@@ -104,7 +104,7 @@ add(try(function() return f:CreateLine() end))
 add(try(function() return f:CreateMaskTexture() end))
 local group = try(function() return f:CreateAnimationGroup() end); add(group)
 if group then
-  for _, a in ipairs({"Animation","Alpha","Translation","Scale","Rotation","Path","LineTranslation","LineScale","TextureCoordTranslation","FlipBook","VertexColor"}) do
+  for _, a in ipairs({"Animation","Alpha","Translation","Scale","Rotation","Path","LineTranslation","LineScale","TextureCoordTranslation","FlipBook","VertexColor","RadialProgress"}) do
     local an = try(function() return group:CreateAnimation(a) end); add(an)
     if an and an.CreateControlPoint then add(try(function() return an:CreateControlPoint() end)) end
   end
@@ -169,10 +169,13 @@ fn vm() -> UiScript {
 
 /// CVars the app registers in its own table (ClassicAPI's, its Turtle build only), each named in
 /// that file.
-const APP_CVARS: &[(&str, &str)] = &[(
-    "lastCharacterGuid",
-    "benilla-app/src/pfui/character_order.rs",
-)];
+const APP_CVARS: &[(&str, &str)] = &[
+    (
+        "lastCharacterGuid",
+        "benilla-app/src/pfui/character_order.rs",
+    ),
+    ("autoLootDefault", "benilla-app/src/cvars/table.rs"),
+];
 
 /// Names the app installs from its own modules, which this crate cannot load, or installs only in
 /// its Turtle build (the DLL's `Turtle::Detected()` registrations): each is defined in that file.

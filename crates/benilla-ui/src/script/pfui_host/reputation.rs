@@ -377,11 +377,29 @@ fn install_by_id(lua: &Lua, namespace: &Table) -> mlua::Result<()> {
     for (field, stock) in [
         ("IsFactionInactive", "IsFactionInactive"),
         ("SetFactionInactive", "SetFactionInactive"),
-        ("SetFactionActive", "SetFactionActive"),
         ("ToggleFactionAtWar", "FactionToggleAtWar"),
         ("SetSelectedFaction", "SetSelectedFaction"),
     ] {
         namespace.set(field, g.get::<mlua::Function>(stock)?)?;
     }
+    // SetFactionActive(factionSortIndex, setActive): both ways through the engine's setter, where
+    // the stock global of the name reads the index alone and always makes the faction active.
+    namespace.set(
+        "SetFactionActive",
+        lua.create_function(|lua, (index, active): (Value, Value)| {
+            use crate::script::pfui_host::client_errors::{bool_arg, index_arg};
+            let usage = "C_Reputation.SetFactionActive(factionSortIndex, setActive)";
+            let index = index_arg(lua, index, 1, usage)?;
+            let active = bool_arg(&active, 2, usage)?;
+            let faction = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                faction_at(&model, index as usize + 1)
+            };
+            if faction == 0 {
+                return Ok(());
+            }
+            super::set_inactive_of(lua, faction, !active)
+        })?,
+    )?;
     Ok(())
 }

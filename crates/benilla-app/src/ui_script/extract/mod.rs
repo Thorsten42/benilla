@@ -1345,6 +1345,7 @@ fn convert_plain(
             light,
             fog,
             ffx,
+            round,
         } => {
             use crate::portrait::PortraitSource;
             // A `ModelFFX`'s scene draws once, at its own bucket's ARTWORK callback (`0x46fa90`
@@ -1413,6 +1414,7 @@ fn convert_plain(
                         // The copy draws at the widget's own alpha (`0x76d120`).
                         alpha: own_alpha,
                         clip,
+                        round,
                         size_px: UVec2::new(
                             (rect.width() * dpi).round().max(1.0) as u32,
                             (rect.height() * dpi).round().max(1.0) as u32,
@@ -1451,6 +1453,7 @@ fn convert_plain(
                         // The instance draws at the widget's own alpha (`0x76d120`).
                         alpha: own_alpha,
                         clip,
+                        round,
                     },
                 );
                 if crate::ui_models::trace_on() {

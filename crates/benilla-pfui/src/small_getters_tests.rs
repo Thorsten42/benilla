@@ -2,16 +2,18 @@
 //! reactive check and the cast counts (`spell/Reactive.cpp`, `spell/CastCount.cpp`), the book's
 //! tabs (`spell/Tabs.cpp`), an aura by its spell (`aura/Api.cpp`), the standings
 //! (`faction/Info.cpp`), the recent sound files (`sound/Mute.cpp`), the power divisor
-//! (`unit/Power.cpp`) and the lockdown answer (`unit/Combat.cpp`).
+//! (`unit/Power.cpp`), the lockdown answer (`unit/Combat.cpp`), the chat line by a language's id
+//! (`chat/Send.cpp`) and the forbidden aspects (`security/Restrictions.cpp`).
 
 use std::collections::BTreeMap;
 
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::pfui_host::items::{set_instances, Instance};
 use benilla_ui::script::pfui_host::spell_state::{CarriedItemsQuery, ReactiveQuery};
+use benilla_ui::script::pfui_host::{self, session};
 use benilla_ui::script::{
     CallHost, CallTail, FactionEntry, ItemTemplateView, ReputationState, ScriptCall,
-    SpellBookState, SpellSlotView, SpellTabName, SpellTabView, UiScript, UnitGuids,
+    SpellBookState, SpellSlotView, SpellTabName, SpellTabView, UiScript, UnitGuids, UnitState,
 };
 
 use crate::spell::Spell;
@@ -63,34 +65,51 @@ fn spell(name: &str, reagents: Vec<(u32, u32)>, effect: u32) -> Spell {
     }
 }
 
-/// `GetAverageItemLevel`: the best item per place over everything carried and over the worn slots,
-/// both rings, a two-hander over 16 places; while a record is being fetched the last whole answer
-/// stands, and `PLAYER_AVG_ITEM_LEVEL_READY` comes with the last one.
-#[test]
-fn the_average_item_level_takes_the_best_of_each_place() {
-    let mut script = stage();
+/// Item `id` as the server describes it, seated in the interface's copy.
+fn item(script: &mut UiScript, id: u32, inventory_type: u32, item_level: u32) {
+    script.set_item_template(
+        id,
+        ItemTemplateView {
+            name: format!("Item {id}"),
+            inventory_type,
+            item_level,
+            ..Default::default()
+        },
+    );
+}
+
+/// A helmet, two rings, a two-hander and a bag with a better helmet and a thing nobody wears; the
+/// interface counts its `PLAYER_AVG_ITEM_LEVEL_UPDATE`s.
+fn dressed(store: &session::SessionStore) -> (UiScript, Bags) {
+    let mut script = UiScript::new().unwrap();
+    session::retain(script.lua(), store.clone());
+    super::install(&script).unwrap();
     crate::spell::Catalog(BTreeMap::new())
         .install(script.lua())
         .unwrap();
-    let item = |script: &mut UiScript, id: u32, inventory_type: u32, item_level: u32| {
-        script.set_item_template(
-            id,
-            ItemTemplateView {
-                name: format!("Item {id}"),
-                inventory_type,
-                item_level,
-                ..Default::default()
-            },
-        );
-    };
-    item(&mut script, 1, 1, 20);
-    item(&mut script, 2, 11, 10);
-    item(&mut script, 3, 11, 12);
-    item(&mut script, 4, 17, 40);
-    item(&mut script, 5, 18, 5);
-    item(&mut script, 6, 1, 30);
-    item(&mut script, 8, 0, 90);
-    let mut bags = Bags {
+    for (id, inventory_type, item_level) in [
+        (1, 1, 20),
+        (2, 11, 10),
+        (3, 11, 12),
+        (4, 17, 40),
+        (5, 18, 5),
+        (6, 1, 30),
+        (8, 0, 90),
+    ] {
+        item(&mut script, id, inventory_type, item_level);
+    }
+    script
+        .run(
+            r#"
+        updates = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_AVG_ITEM_LEVEL_UPDATE")
+        f:SetScript("OnEvent", function(_, _, ...) assert(select('#', ...) == 0) updates = updates + 1 end)
+        function levels() return table.concat({ GetAverageItemLevel() }, " ") end
+    "#,
+        )
+        .unwrap();
+    let bags = Bags {
         carried: vec![
             (0, 1, None),
             (10, 2, None),
@@ -99,32 +118,83 @@ fn the_average_item_level_takes_the_best_of_each_place() {
             (19, 5, Some(vec![6, 8])),
         ],
     };
-    script
-        .run(
-            r#"
-        ready = 0
-        local f = CreateFrame("Frame")
-        f:RegisterEvent("PLAYER_AVG_ITEM_LEVEL_READY")
-        f:SetScript("OnEvent", function() ready = ready + 1 end)
-        function levels()
-          local total, equipped = GetAverageItemLevel()
-          return total .. " " .. equipped
-        end
-    "#,
-        )
-        .unwrap();
+    (script, bags)
+}
+
+/// The three averages a call answers.
+fn levels(script: &mut UiScript, bags: &mut Bags) -> String {
+    script.hosted(bags, |s| s.eval("return levels()").unwrap())
+}
+
+/// The updates a frame brought.
+fn updates(script: &mut UiScript, bags: &mut Bags) -> i64 {
+    script.hosted(bags, |s| {
+        s.run("updates = 0").unwrap();
+        s.tick(0.1);
+        s.eval("return updates").unwrap()
+    })
+}
+
+/// `GetAverageItemLevel`: the best item per place over everything carried and over the worn slots,
+/// both rings, a two-hander over 16 places, and the first again as the PvP average. A call computes
+/// it anew, and `PLAYER_AVG_ITEM_LEVEL_UPDATE` comes once, at the end of the frame it changed in.
+#[test]
+fn the_average_item_level_takes_the_best_of_each_place() {
+    let (mut script, mut bags) = dressed(&session::SessionStore::default());
     // (30 + 12 + 10 + 40) / 16 with the helmet in the bag, (20 + 12 + 10 + 40) / 16 as worn.
-    let read = |script: &mut UiScript, bags: &mut Bags| -> String {
-        script.hosted(bags, |s| s.eval("return levels()").unwrap())
-    };
-    assert_eq!(read(&mut script, &mut bags), "5.75 5.125");
-    // A necklace whose record is on its way: the last answer until it is here.
+    assert_eq!(levels(&mut script, &mut bags), "5.75 5.125 5.75");
+    assert_eq!(updates(&mut script, &mut bags), 1);
+    assert_eq!(updates(&mut script, &mut bags), 0, "once");
+    // A main-hand sword and a shield beat the two-hander: (30 + 12 + 10 + 50 + 50) / 17.
+    item(&mut script, 9, 21, 50);
+    item(&mut script, 10, 14, 50);
+    bags.carried.extend([(20, 9, None), (21, 10, None)]);
+    assert_eq!(updates(&mut script, &mut bags), 0, "nothing told of them");
+    script.fire_event("SKILL_LINES_CHANGED", Vec::new());
+    assert_eq!(updates(&mut script, &mut bags), 1);
+    let total: f64 = script.hosted(&mut bags, |s| {
+        s.eval("return (GetAverageItemLevel())").unwrap()
+    });
+    assert!((total - 152.0 / 17.0).abs() < 1e-5, "{total}");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// While a record is on its way the last whole answer stands and nothing is asked twice; its
+/// landing computes again, a refusal does not.
+#[test]
+fn the_average_item_level_waits_for_every_record() {
+    let (mut script, mut bags) = dressed(&session::SessionStore::default());
+    assert_eq!(updates(&mut script, &mut bags), 0, "no input changed yet");
+    assert_eq!(levels(&mut script, &mut bags), "5.75 5.125 5.75");
+    assert_eq!(updates(&mut script, &mut bags), 1);
     bags.carried.push((1, 7, None));
-    assert_eq!(read(&mut script, &mut bags), "5.75 5.125");
-    assert_eq!(script.eval::<i64>("return ready").unwrap(), 0);
+    assert_eq!(levels(&mut script, &mut bags), "5.75 5.125 5.75");
+    assert_eq!(updates(&mut script, &mut bags), 0);
     item(&mut script, 7, 2, 16);
-    assert_eq!(script.eval::<i64>("return ready").unwrap(), 1);
-    assert_eq!(read(&mut script, &mut bags), "6.75 6.125");
+    assert_eq!(updates(&mut script, &mut bags), 1);
+    assert_eq!(levels(&mut script, &mut bags), "6.75 6.125 6.75");
+    // An item the server does not know: the answer stays, frame after frame.
+    bags.carried.push((2, 11, None));
+    assert_eq!(levels(&mut script, &mut bags), "6.75 6.125 6.75");
+    pfui_host::item_result(script.lua(), 11, false);
+    assert_eq!(updates(&mut script, &mut bags), 0);
+    assert_eq!(levels(&mut script, &mut bags), "6.75 6.125 6.75");
+    assert!(script.errors().is_empty(), "{:?}", script.errors());
+}
+
+/// The answer outlives the interface, as the later clients' player field does: a `/reload` with the
+/// same things carried tells of no change.
+#[test]
+fn a_reload_changes_no_average_item_level() {
+    let store = session::SessionStore::default();
+    let (mut script, mut bags) = dressed(&store);
+    script.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
+    assert_eq!(updates(&mut script, &mut bags), 1);
+    drop(script);
+    let (mut script, mut bags) = dressed(&store);
+    script.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
+    assert_eq!(updates(&mut script, &mut bags), 0);
+    assert_eq!(levels(&mut script, &mut bags), "5.75 5.125 5.75");
     assert!(script.errors().is_empty(), "{:?}", script.errors());
 }
 
@@ -358,4 +428,66 @@ fn the_power_divisor_and_the_lockdown() {
     "#,
         )
         .unwrap();
+}
+
+/// `chat/Send.cpp`: the language by its id, the race's own for nil, and nothing sent for an id with
+/// no row; a name still goes as 1.12 takes it.
+#[test]
+fn a_chat_line_names_its_language_by_id() {
+    let mut s = stage();
+    s.keep_calls();
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            exists: true,
+            ..Default::default()
+        }),
+    );
+    s.set_language_table(vec![(1, "Orcish".into()), (7, "Common".into())]);
+    s.run(
+        r#"
+        local send = C_ChatInfo.SendChatMessage
+        send('a', 'SAY', 7)
+        send('b')
+        send('c', 'WHISPER', 1.9, 'Bob')
+        send('d', 'SAY', 3)
+        send('e', 'SAY', -1)
+        send('f', 'YELL', 'common')
+        local ok, message = pcall(send, 'g', 'SAY', 'Klingon')
+        assert(not ok and string.find(message, 'Unknown language', 1, true), message)
+        "#,
+    )
+    .unwrap();
+    let sent: Vec<_> = s
+        .take_chat_sends()
+        .into_iter()
+        .map(|c| (c.text, c.language, c.target))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("a".to_string(), Some(7), None),
+            ("b".to_string(), None, None),
+            ("c".to_string(), Some(1), Some("Bob".to_string())),
+            ("f".to_string(), Some(7), None),
+        ]
+    );
+}
+
+/// `security/Restrictions.cpp`: every region takes the aspects and keeps none.
+#[test]
+fn forbidden_aspects_are_taken_and_forgotten() {
+    let s = stage();
+    s.run(
+        r#"
+        local f = CreateFrame('Button')
+        for _, region in ipairs({ f, f:CreateTexture(), f:CreateFontString() }) do
+          assert(region:AddForbiddenAspects(Enum.ForbiddenAspect.ChangeParent) == nil)
+          region:AddForbiddenAspects('4')
+          local ok, message = pcall(region.AddForbiddenAspects, region)
+          assert(not ok and string.find(message, 'number expected, got no value', 1, true), message)
+        end
+        "#,
+    )
+    .unwrap();
 }

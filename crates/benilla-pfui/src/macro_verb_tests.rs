@@ -278,7 +278,7 @@ fn an_items_use_spell_and_a_click_frame_resolve() {
         assert(C_Item.GetItemSpell(12345) == nil)
         GetSpellInfo = function(id) if id == 8690 then return "Hearthstone" end end
         assert(select(2, C_Item.GetItemSpell(12345)) == 8690)
-        -- A carried item's name, any case (a deviation: CLASSICAPI-FINDINGS.md 5).
+        -- A carried item's name, any case.
         assert(select(2, C_Item.GetItemSpell("an item of testing")) == 8690)
         assert(C_Item.GetItemSpell("an item not carried") == nil)
         assert(select(2, C_Item.GetItemSpell("item:12345")) == 8690)

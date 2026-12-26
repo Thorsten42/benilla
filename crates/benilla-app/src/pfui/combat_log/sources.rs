@@ -62,6 +62,14 @@ pub(super) trait Facts {
     fn fits(&self, spell: u32, to: Selector) -> bool;
     /// `HasPeriodicDamageOrLeech`: an effect applies periodic damage (3) or periodic leech (53).
     fn drains(&self, spell: u32) -> bool;
+    /// `OneHolderPerTarget`: the server keeps one aura of the spell on a unit, whoever casts it
+    /// (Sunder Armor, Faerie Fire, most buffs), where two casters' damage over time stand side by
+    /// side.
+    fn one_holder(&self, spell: u32) -> bool;
+    /// `DescriptorSlotOf`: the unit's first slot that holds the spell now.
+    fn slot_of(&self, unit: u64, spell: u32) -> Option<u8>;
+    /// Whether the unit's `slot` holds the spell now.
+    fn holds(&self, unit: u64, slot: u8, spell: u32) -> bool;
 }
 
 /// A tick-speed compression (`TickCompression`): while an aura of `trigger` is up, its caster's
@@ -96,8 +104,9 @@ impl Compressed {
     }
 }
 
-/// One aura instance, identified as the server identifies one: target, spell and caster. A cast
-/// captures it without a slot; its application seats it in one.
+/// One aura instance, identified as the server identifies one: target, spell and caster, or target
+/// and spell alone for a spell it keeps once per target ([`Facts::one_holder`]). A cast captures it
+/// without a slot; its application seats it in one.
 #[derive(Clone, Debug)]
 struct Instance {
     target: u64,
@@ -173,6 +182,9 @@ pub(super) struct Sources {
     refreshed: Vec<(u64, u32, Option<u8>)>,
     /// `g_compressStates`, each with its rule's percent.
     compressed: Vec<(Compressed, u32)>,
+    /// The losses this frame's packets still bring, `(unit, spell, slot)`: the unit's fields no
+    /// longer show such an aura, which the DLL still reads there at an earlier packet.
+    leaving: std::collections::HashSet<(u64, u32, u8)>,
 }
 
 impl Sources {
@@ -208,6 +220,35 @@ impl Sources {
             .filter(|(_, i)| i.target == target && i.spell == spell);
         let (first, _) = of.next()?;
         of.next().is_none().then_some(first)
+    }
+
+    /// `FindHolder`: the unit's one instance of a spell the server keeps once per target, whoever
+    /// cast it: the one seated in a slot that holds the spell, else a capture still waiting for its
+    /// slot. One seated in a slot that has since changed is stale, so it is never the holder.
+    fn holder(&self, target: u64, spell: u32, facts: &impl Facts) -> Option<usize> {
+        let mut waiting = None;
+        for (at, i) in self.list.iter().enumerate() {
+            if i.target != target || i.spell != spell {
+                continue;
+            }
+            match i.slot {
+                None => waiting = waiting.or(Some(at)),
+                Some(slot)
+                    if self.leaving.contains(&(target, spell, slot))
+                        || facts.holds(target, slot, spell) =>
+                {
+                    return Some(at);
+                }
+                Some(_) => {}
+            }
+        }
+        waiting
+    }
+
+    /// The losses the frame's packets bring, before the first of them is read.
+    pub(super) fn leaving(&mut self, losses: impl IntoIterator<Item = (u64, u32, u8)>) {
+        self.leaving.clear();
+        self.leaving.extend(losses);
     }
 
     /// `FindInstance`: the instance seated in `slot`, else the unit's sole one of the spell.
@@ -321,7 +362,8 @@ impl Sources {
 
     /// `StoreFromCast`: a cast's hit. A second caster of the spell opens its own instance; a
     /// recast by the same caster, or the first cast seen on a lone instance without a caster,
-    /// is that one's refresh.
+    /// is that one's refresh. Of a spell the server keeps once per target, any cast is the
+    /// holder's refresh and makes it this caster's: often no aura field changes then.
     pub(super) fn cast(
         &mut self,
         target: u64,
@@ -334,10 +376,14 @@ impl Sources {
             return;
         }
         let duration = facts.duration(spell, caster);
-        let found = self.by_caster(target, spell, caster).or_else(|| {
-            self.sole(target, spell)
-                .filter(|&i| self.list[i].caster == 0)
-        });
+        let found = if facts.one_holder(spell) {
+            self.holder(target, spell, facts)
+        } else {
+            self.by_caster(target, spell, caster).or_else(|| {
+                self.sole(target, spell)
+                    .filter(|&i| self.list[i].caster == 0)
+            })
+        };
         let i = match found {
             Some(i) => {
                 let instance = &mut self.list[i];
@@ -520,9 +566,36 @@ impl Sources {
         self.list.iter().map(|i| i.target).collect()
     }
 
-    /// `Evict`: the aura left `slot`, and its instance goes.
-    pub(super) fn remove(&mut self, target: u64, spell: u32, slot: u8) {
-        if let Some(i) = self.instance(target, spell, slot) {
+    /// `Evict`: the aura left `slot`, and its instance goes. An aura the server keeps once per
+    /// target can have moved instead: another caster's copy takes the first free slot, and the
+    /// unit's fields list it there already. The instance that copy's cast just wrote follows it;
+    /// an older one is the replaced holder's.
+    pub(super) fn remove(
+        &mut self,
+        target: u64,
+        spell: u32,
+        slot: u8,
+        now: Instant,
+        facts: &impl Facts,
+    ) {
+        self.leaving.remove(&(target, spell, slot));
+        let Some(i) = self.instance(target, spell, slot) else {
+            return;
+        };
+        let seated = |to: u8| {
+            self.list
+                .iter()
+                .any(|e| (e.target, e.spell, e.slot) == (target, spell, Some(to)))
+        };
+        let moved = facts.slot_of(target, spell).filter(|&to| {
+            to != slot
+                && now.saturating_duration_since(self.list[i].at) <= SEAT_WINDOW
+                && !seated(to)
+                && facts.one_holder(spell)
+        });
+        if moved.is_some() {
+            self.list[i].slot = moved;
+        } else {
             self.list.swap_remove(i);
         }
     }
@@ -563,8 +636,8 @@ impl Sources {
 
     /// `ApplyTriggeredAuras`, one unit a cast hit: `aura` is a spell an effect of the cast
     /// triggers, whose own cast packet may never come. Its application is armed for `caster`;
-    /// one `caster` already holds on the unit (`listed`: the unit's fields still show the
-    /// spell) is cast again in place, a refresh.
+    /// the instance on the unit it refreshes, by [`Sources::cast`]'s identity (`listed`: the
+    /// unit's fields still show the spell), is cast again in place.
     pub(super) fn triggered(
         &mut self,
         victim: u64,
@@ -575,7 +648,12 @@ impl Sources {
         facts: &impl Facts,
     ) {
         self.triggered.arm((victim, aura, caster), (), now);
-        if listed && self.by_caster(victim, aura, caster).is_some() {
+        let held = if facts.one_holder(aura) {
+            self.holder(victim, aura, facts)
+        } else {
+            self.by_caster(victim, aura, caster)
+        };
+        if listed && held.is_some() {
             self.cast(victim, aura, caster, now, facts);
         }
     }
@@ -833,7 +911,7 @@ mod tests {
 
     /// Corruption 172 and Mark of the Wild 1126 last 18 s, the judgement debuff 21183 10 s,
     /// Serpent Sting 1978 15 s; Fire Vulnerability 22959 lasts 30 s and Scorch 2948 applies no
-    /// aura.
+    /// aura. The server keeps one Sunder Armor 7386, of 18 s here, on a unit. No unit is in view.
     struct Dbc;
 
     const STING: Selector = Selector {
@@ -867,6 +945,97 @@ mod tests {
         fn drains(&self, spell: u32) -> bool {
             spell == 172
         }
+        fn one_holder(&self, spell: u32) -> bool {
+            spell == 7386
+        }
+        fn slot_of(&self, _: u64, _: u32) -> Option<u8> {
+            None
+        }
+        fn holds(&self, _: u64, _: u8, _: u32) -> bool {
+            false
+        }
+    }
+
+    /// [`Dbc`] with units in view: what their fields show, `(unit, slot, spell)`.
+    struct Shown<'a>(&'a [(u64, u8, u32)]);
+
+    impl Facts for Shown<'_> {
+        fn applies_aura(&self, spell: u32) -> bool {
+            Dbc.applies_aura(spell)
+        }
+        fn duration(&self, spell: u32, caster: u64) -> Option<Duration> {
+            Dbc.duration(spell, caster)
+        }
+        fn judgement(&self, spell: u32) -> bool {
+            Dbc.judgement(spell)
+        }
+        fn fits(&self, spell: u32, to: Selector) -> bool {
+            Dbc.fits(spell, to)
+        }
+        fn drains(&self, spell: u32) -> bool {
+            Dbc.drains(spell)
+        }
+        fn one_holder(&self, spell: u32) -> bool {
+            Dbc.one_holder(spell)
+        }
+        fn slot_of(&self, unit: u64, spell: u32) -> Option<u8> {
+            let shown = self.0.iter().find(|s| (s.0, s.2) == (unit, spell));
+            shown.map(|s| s.1)
+        }
+        fn holds(&self, unit: u64, slot: u8, spell: u32) -> bool {
+            self.0.contains(&(unit, slot, spell))
+        }
+    }
+
+    /// Sunder Armor: another warrior's cast on the unit that has one makes it theirs with its full
+    /// time, though no aura field changes.
+    #[test]
+    fn a_second_casters_copy_of_a_shared_aura_is_its_refresh() {
+        let ms = clock();
+        let mut sources = Sources::default();
+        let shown = Shown(&[(9, 32, 7386)]);
+        let full = Some(Duration::from_secs(18));
+        sources.cast(9, 7386, 1, ms(0), &Shown(&[]));
+        sources.apply(9, 7386, 32, 7, ms(100), &shown, NOBODY);
+        assert_eq!(sources.get(9, 7386, 32), Some((1, full, Some(ms(18_000)))));
+        assert!(sources.take_refreshed().is_empty());
+        sources.cast(9, 7386, 2, ms(10_000), &shown);
+        assert_eq!(sources.take_refreshed(), [(9, 7386, Some(32))]);
+        assert_eq!(sources.get(9, 7386, 32), Some((2, full, Some(ms(28_000)))));
+        // The stack it added keeps the caster.
+        sources.apply(9, 7386, 32, 7, ms(10_100), &shown, NOBODY);
+        assert_eq!(sources.caster(9, 7386, 32), 2);
+        // A trigger's cast is the holder's refresh too.
+        sources.triggered(9, 7386, 3, true, ms(11_000), &shown);
+        assert_eq!(sources.caster(9, 7386, 32), 3);
+        assert_eq!(sources.list.len(), 1);
+        // Its slot changed while the unit was out of sight: a cast waits for a slot of its own.
+        sources.cast(9, 7386, 4, ms(12_000), &Shown(&[(9, 32, 172)]));
+        assert_eq!(sources.list.len(), 2);
+        assert_eq!(sources.list[1].slot, None);
+    }
+
+    /// The new copy can take a lower free slot, which comes as a loss and an arrival, and the
+    /// fields show both by the time the frame's packets are read.
+    #[test]
+    fn a_shared_aura_that_moves_keeps_the_caster_its_cast_gave_it() {
+        let ms = clock();
+        let mut sources = Sources::default();
+        let after = Shown(&[(9, 33, 7386)]);
+        sources.cast(9, 7386, 1, ms(0), &Shown(&[]));
+        sources.apply(9, 7386, 35, 7, ms(100), &Shown(&[(9, 35, 7386)]), NOBODY);
+        sources.leaving([(9, 7386, 35)]);
+        sources.cast(9, 7386, 2, ms(20_000), &after);
+        sources.remove(9, 7386, 35, ms(20_000), &after);
+        sources.apply(9, 7386, 33, 7, ms(20_000), &after, NOBODY);
+        assert_eq!(sources.list.len(), 1);
+        assert_eq!(
+            sources.get(9, 7386, 33),
+            Some((2, Some(Duration::from_secs(18)), Some(ms(38_000))))
+        );
+        // With no cast seen it is the replaced holder's, and goes with its slot.
+        sources.remove(9, 7386, 33, ms(40_000), &Shown(&[(9, 32, 7386)]));
+        assert!(sources.list.is_empty());
     }
 
     const HARVEST: Selector = Selector {
@@ -917,7 +1086,7 @@ mod tests {
             "another warlock's stays"
         );
         // The channel ends at 4.5 s: the end is where 2.5 s of it drained to, and stays.
-        sources.remove(mob, 52550, 34);
+        sources.remove(mob, 52550, 34, at(4_500), &Dbc);
         sources.compress(at(4_500), &rules, &Dbc);
         assert_eq!(end(&sources, 32), Some(at(17_250)));
         sources.compress(at(9_000), &rules, &Dbc);
@@ -950,9 +1119,9 @@ mod tests {
         assert_eq!(sources.take_refreshed(), [(9, 172, Some(33))]);
         assert_eq!(sources.list.len(), 2);
         // Each loss takes its own instance.
-        sources.remove(9, 172, 32);
+        sources.remove(9, 172, 32, ms(6000), &Dbc);
         assert_eq!(sources.caster(9, 172, 33), 2);
-        sources.remove(9, 172, 33);
+        sources.remove(9, 172, 33, ms(6000), &Dbc);
         assert!(sources.list.is_empty());
     }
 

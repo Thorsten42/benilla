@@ -5,10 +5,6 @@
 //! nothing, the body is walked once more: the first of those calls whose argument resolves, a
 //! quoted name through the books or a positive number as the id, is the macro's spell.
 //!
-//! Deviation: a body with a line over 240 bytes keeps its stock binding, where ClassicAPI skips
-//! the stock derivation for it and so loses a `/cast` there, because that skip only guards the
-//! reference's 256-byte line buffer, which this client does not have.
-//!
 //! Follows ClassicAPI's `spell/MacroPrimarySpell.cpp`.
 
 use crate::script::{resolve_spell_in_books, MacroBinding, PetBookState, SpellBookState};

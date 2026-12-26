@@ -459,6 +459,9 @@ pub struct ModelState {
     /// `0x4ee206`). `SetModel`'s own create pushes flags 5 (`0x76ccf5`), whose bit 0 turns depth
     /// fill off (`0x707a48`).
     pub depth_fill: bool,
+    /// The pane shows the ellipse inscribed in its rect alone: a ClassicAPI client's
+    /// `SetPortraitClip`, which outlives the model; a stock client's pane never does.
+    pub round: bool,
     /// What the model raised for a ClassicAPI client's `OnModelLoaded` and `OnAnimStarted`.
     #[cfg(feature = "pfui")]
     pub events: ModelEvents,
@@ -558,6 +561,7 @@ impl Default for ModelState {
             select_fill: false,
             instance: 0,
             depth_fill: false,
+            round: false,
             #[cfg(feature = "pfui")]
             events: ModelEvents::default(),
         }

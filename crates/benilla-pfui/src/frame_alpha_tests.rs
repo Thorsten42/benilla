@@ -1,7 +1,8 @@
 //! `frame/Alpha.cpp`: a frame draws at its own alpha times its parent's, and default nameplates
-//! keep 1.12's rule but for the frames an addon lays over them.
+//! keep 1.12's rule but for the frames an addon lays over them; `frame/IgnoreParentAlpha.cpp`: what
+//! ignores its parent's alpha.
 
-use benilla_ui::script::{PlateGeometry, PlateState, UiScript};
+use benilla_ui::script::{PlateGeometry, PlateState, QuadContent, UiScript};
 
 fn extended() -> UiScript {
     let mut script = UiScript::new().unwrap();
@@ -39,6 +40,58 @@ fn a_frame_keeps_its_own_alpha_and_draws_at_it_times_its_parents() {
             child:SetParent(late) is(child, 127, 127) is(inside, 255, 127)",
         )
         .unwrap();
+}
+
+#[test]
+fn a_frame_or_a_region_can_ignore_its_parents_alpha() {
+    let mut script = extended();
+    let doc = benilla_ui::framexml::parse(
+        r#"<Ui>
+        <Frame name="Faded" virtual="true" ignoreParentAlpha="true"/>
+        <Frame name="Host" alpha="0.5">
+            <Size x="10" y="10"/><Anchors><Anchor point="CENTER"/></Anchors>
+            <Layers><Layer level="ARTWORK">
+                <Texture name="Bright" ignoreParentAlpha="true" setAllPoints="true"><Color r="1" g="1" b="1"/></Texture>
+                <FontString name="Label" ignoreParentAlpha="false"/>
+            </Layer></Layers>
+            <Frames>
+                <Frame name="Kept" inherits="Faded"/>
+                <Frame name="Follows" inherits="Faded" ignoreParentAlpha="false"/>
+            </Frames>
+        </Frame></Ui>"#,
+    )
+    .expect("parses");
+    let report = benilla_ui::loader::load(&script, &doc, &|_| None);
+    assert!(report.errors.is_empty(), "load: {:?}", report.errors);
+    script
+        .run(
+            "assert(Kept:IsIgnoringParentAlpha() == true and Follows:IsIgnoringParentAlpha() == false)
+            is(Kept, 255, 255) is(Follows, 255, 127)
+            Kept:SetAlpha(.5) is(Kept, 127, 127)
+            local inside = CreateFrame('Frame', nil, Kept) is(inside, 255, 127)
+            Host:SetAlpha(0) is(inside, 255, 127) is(Follows, 255, 0)
+            Kept:SetIgnoreParentAlpha(false) is(Kept, 127, 0) is(inside, 255, 0)
+            Kept:SetIgnoreParentAlpha(0) assert(Kept:IsIgnoringParentAlpha() == true)
+            local ok, err = pcall(Kept.SetIgnoreParentAlpha, Kept)
+            assert(not ok and string.find(err, 'Usage: self:SetIgnoreParentAlpha(ignore)', 1, true), err)
+            Kept:SetToDefaults() assert(Kept:IsIgnoringParentAlpha() == false)
+            assert(Bright:IsIgnoringParentAlpha() == true and Label:IsIgnoringParentAlpha() == false)
+            Host:SetAlpha(.25)",
+        )
+        .unwrap();
+    script.resolve();
+    let alpha = |script: &UiScript| {
+        let texture = |q: &benilla_ui::script::ExtractedQuad| {
+            matches!(q.content, QuadContent::Texture { .. })
+        };
+        let quad = script.extract().into_iter().find(texture);
+        (quad.expect("drawn").alpha * 255.0).round()
+    };
+    assert_eq!(alpha(&script), 255.0);
+    script.run("Bright:SetAlpha(.5)").unwrap();
+    assert_eq!(alpha(&script), 127.0, "its own still counts");
+    script.run("Bright:SetIgnoreParentAlpha(false)").unwrap();
+    assert_eq!(alpha(&script), 31.0);
 }
 
 /// A nameplate addon lays its frame over the plate and sets its alpha once: the fade between the

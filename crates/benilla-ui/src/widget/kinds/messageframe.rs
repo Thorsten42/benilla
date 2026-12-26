@@ -32,6 +32,10 @@ pub struct MessageLine {
     /// extra arguments under: unique in its frame, 0 on a plain MessageFrame.
     #[cfg(feature = "pfui")]
     pub serial: u64,
+    /// The record holds no text at all, where ClassicAPI's `TransformMessages` was given none: an
+    /// empty line that `GetMessageInfo` answers nil for.
+    #[cfg(feature = "pfui")]
+    pub no_text: bool,
 }
 
 /// A `CSimpleMessageScrollFrame`'s runtime state (ctor `0x787670`): a drop-oldest ring of lines,
@@ -475,11 +479,13 @@ impl ScrollingMessageState {
             rows_key: 0,
             #[cfg(feature = "pfui")]
             serial: self.next_serial,
+            #[cfg(feature = "pfui")]
+            no_text: false,
         }
     }
 
-    /// ClassicAPI's `BackFillMessage`: a line written as the oldest, id 0, into a ring that is
-    /// not full (`false` when it is). The ring is turned so the records hold the lines oldest
+    /// ClassicAPI's `BackFillMessage`: a line written as the oldest into a ring that is not full
+    /// (`false` when it is). The ring is turned so the records hold the lines oldest
     /// first from slot 0, the write position the newest; the anchor moves with the line it
     /// held. A shown frame whose lines do not reach the oldest keeps its layout; any other is
     /// laid out again, at the new write position at the bottom, else at the moved anchor.
@@ -488,6 +494,7 @@ impl ScrollingMessageState {
         &mut self,
         text: String,
         color: crate::color::Rgba8,
+        id: u32,
         viewport: impl Into<Viewport>,
     ) -> bool {
         let viewport = viewport.into();
@@ -497,7 +504,7 @@ impl ScrollingMessageState {
         let held = self.lines.len();
         let anchored = self.index_of(self.anchor);
         let off_screen = held > 0 && viewport.visible && !self.at_top;
-        let line = self.new_line(text, color, 0);
+        let line = self.new_line(text, color, id);
         self.lines.push_front(line);
         self.lines_gen = self.lines_gen.wrapping_add(1);
         self.write_pos = held as i32;
@@ -515,6 +522,29 @@ impl ScrollingMessageState {
         };
         self.layout(at, viewport);
         true
+    }
+
+    /// One record of ClassicAPI's `TransformMessages`: the line `serial` written in place as
+    /// [`Self::new_line`] writes a new one, under the serial it has. The caller relayouts after the
+    /// last.
+    #[cfg(feature = "pfui")]
+    pub fn rewrite(
+        &mut self,
+        serial: u64,
+        text: Option<String>,
+        color: crate::color::Rgba8,
+        id: u32,
+    ) {
+        let no_text = text.is_none();
+        let line = MessageLine {
+            serial,
+            no_text,
+            ..self.new_line(text.unwrap_or_default(), color, id)
+        };
+        if let Some(held) = self.lines.iter_mut().find(|held| held.serial == serial) {
+            *held = line;
+            self.lines_gen = self.lines_gen.wrapping_add(1);
+        }
     }
 
     /// ClassicAPI's `RemoveMessagesByPredicate` (4.3.4's `RemoveLines` over the ring): the lines
@@ -932,6 +962,8 @@ impl MessageFrameState {
             rows_key: 0,
             #[cfg(feature = "pfui")]
             serial: 0,
+            #[cfg(feature = "pfui")]
+            no_text: false,
         });
     }
 

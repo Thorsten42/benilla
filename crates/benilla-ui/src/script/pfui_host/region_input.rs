@@ -337,6 +337,20 @@ pub(super) fn click(lua: &Lua, rh: RegionHandle, button: &str, up: Option<(f32, 
     };
 }
 
+/// A press or release of `button` a script makes on region `rh`: `OnMouseDown(self, button)`,
+/// `OnMouseUp(self, button, true)`.
+pub(super) fn scripted_click(lua: &Lua, rh: RegionHandle, button: &str, down: bool) {
+    let name = lua
+        .create_string(button)
+        .map(Value::String)
+        .unwrap_or(Value::Nil);
+    if down {
+        run(lua, rh, "OnMouseDown", vec![name]);
+    } else {
+        run(lua, rh, "OnMouseUp", vec![name, Value::Boolean(true)]);
+    }
+}
+
 /// The wheel regions under `(x, y)` with an `OnMouseWheel` handler, top first with their keys.
 pub(crate) fn wheel_candidates(lua: &Lua, x: f32, y: f32) -> Vec<(Key, RegionHandle)> {
     candidates(lua, (x, y), |s| s.wheel)

@@ -24,6 +24,9 @@ pub const SPELL_CONTROL: &str = "benilla.pfui.spell_control";
 /// Registry key of the spell lockout getters `engine_tail.lua` defines for `C_Spell` and
 /// `C_SpellBook`, attached when the catalog makes those tables.
 pub const LOCKOUTS: &str = "benilla.pfui.spell_lockouts";
+/// The registry key of `engine_tail.lua`'s function that lets the getters made here fill a table
+/// the caller gives.
+pub const BUFS: &str = "benilla.pfui.spell_bufs";
 /// `SPELL_EFFECT_LEARN_SPELL` and `SPELL_EFFECT_CREATE_ITEM`.
 const EFFECT_LEARN_SPELL: f64 = 36.0;
 const EFFECT_CREATE_ITEM: f64 = 24.0;
@@ -67,6 +70,8 @@ pub struct Spell {
 /// `RecordFields.cpp`, `Info.cpp`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Record {
+    /// `ActiveIconID` (column 118) is set: a toggle, a stance or an aspect.
+    pub active_icon: bool,
     /// `AttributesEx` (column 7) and `AttributesEx2` (8).
     pub attributes_ex: u32,
     pub attributes_ex2: u32,
@@ -234,17 +239,21 @@ impl Catalog {
                 }
                 effects.push(effect);
             }
-            // `ValidateSpellItemTarget`'s enchant leg runs for either enchant effect in any slot.
+            // `ValidateSpellItemTarget`'s enchant leg runs for either enchant effect in any slot;
+            // the item level is a permanent enchant's alone.
+            let effect_ids = [number(row, 61)?, number(row, 62)?, number(row, 63)?];
             let mut enchant_target = None;
-            for i in 0..3 {
-                if matches!(number(row, 61 + i)?, 53 | 54) {
-                    enchant_target =
-                        Some(benilla_ui::script::pfui_host::target_item::EnchantTarget {
-                            class: number(row, 58)? as i32,
-                            subclass_mask: number(row, 59)?,
-                            inventory_type_mask: number(row, 60)?,
-                        });
-                }
+            if effect_ids.iter().any(|id| matches!(id, 53 | 54)) {
+                enchant_target = Some(benilla_ui::script::pfui_host::target_item::EnchantTarget {
+                    class: number(row, 58)? as i32,
+                    subclass_mask: number(row, 59)?,
+                    inventory_type_mask: number(row, 60)?,
+                    item_level: if effect_ids.contains(&53) {
+                        number(row, 28)?
+                    } else {
+                        0
+                    },
+                });
             }
             result.insert(
                 number(row, 0)?,
@@ -280,6 +289,7 @@ impl Catalog {
                     prevention_type: number(row, 165)?,
                     enchant_target,
                     record: Record {
+                        active_icon: number(row, 118)? != 0,
                         attributes_ex: number(row, 7)?,
                         attributes_ex2: number(row, 8)?,
                         interrupt_flags: number(row, 21)?,
@@ -378,7 +388,8 @@ impl Catalog {
         // ClassicAPI's `C_SpellBook.GetSpellBookItemInfo(slotIndex, spellBank)` (`spell/Info.cpp`):
         // the 1-based slot of the player's book (bank 0) or the pet's (1), nil for an empty or
         // out-of-range slot. Spell or PetAction, the spell id as the action, the rank as
-        // `subName` ("" for none), the icon as its path (no file ids), never off-spec.
+        // `subName` ("" for none), the icon as its path (no file ids), never off-spec, and the
+        // spellbook tab as `skillLineIndex`.
         book.set(
             "GetSpellBookItemInfo",
             lua.create_function(|lua, (slot, bank): (Value, Option<i64>)| {
@@ -402,6 +413,11 @@ impl Catalog {
                 info.set("iconID", view.texture)?;
                 info.set("isPassive", view.passive)?;
                 info.set("isOffSpec", false)?;
+                // The spellbook tab that holds the slot; the pet's book has none.
+                if !pet {
+                    let tab = getters::tab_of_slot(lua, index as i64 + 1);
+                    info.set("skillLineIndex", tab)?;
+                }
                 Ok(Some(info))
             })?,
         )?;
@@ -678,7 +694,11 @@ impl Catalog {
                 }
             }
         }
-        runtime::install(lua, records)
+        runtime::install(lua, records.clone())?;
+        if let Some(takes_bufs) = lua.named_registry_value::<Option<mlua::Function>>(BUFS)? {
+            takes_bufs.call::<()>(())?;
+        }
+        crate::action_reads::install(lua, records)
     }
 }
 
@@ -698,4 +718,25 @@ end
 
 -- Modern's link alone; the global `GetSpellLink` adds the id.
 function C_Spell.GetSpellLink(spell) return (GetSpellLink(spell)) end
+
+-- A spell of a book onto the cursor through the engine's own pickup; a passive one is refused before
+-- the cursor is touched (`spell/Pickup.cpp`).
+local pickup = PickupSpell
+local function fromBook(slot, bank)
+  local info = C_SpellBook.GetSpellBookItemInfo(slot, bank)
+  if info and not info.isPassive then pickup(slot, bank == 1 and "pet" or "spell") end
+end
+-- A spell the player's own book holds.
+function C_Spell.PickupSpell(spell)
+  local info = C_Spell.GetSpellInfo(spell)
+  local slot, book = nil, nil
+  if info then slot, book = FindSpellBookSlotByID(info.spellID) end
+  if book == "spell" then fromBook(slot, 0) end
+end
+function C_SpellBook.PickupSpellBookItem(slot, bank)
+  slot = tonumber(slot)
+  if not slot or slot < 1 then return end
+  bank = tonumber(bank)
+  fromBook(math.floor(slot), bank and bank >= 1 and bank < 2 and 1 or 0)
+end
 "#;

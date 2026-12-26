@@ -4,6 +4,7 @@
 //! the plates in use by frame and by GUID, the size every plate takes (which the seat, the hit
 //! rect, the health bar and the level text follow), how far in from each edge a friendly or an
 //! enemy plate stops taking the mouse, and what an alpha a script writes on a plate stands for.
+//! [`stacking`] holds what stacking plates need.
 //!
 //! Follows ClassicAPI's `nameplate/Info.cpp`, `nameplate/Events.cpp`, `nameplate/Size.cpp`,
 //! `nameplate/HitTest.cpp`, `frame/Alpha.cpp`.
@@ -12,6 +13,9 @@ use super::{Model, Plate, PlateGeometry, PlateState};
 use crate::{script::ScriptValue, widget::FrameHandle};
 use mlua::{Lua, Table, Value};
 use std::collections::{HashMap, HashSet};
+
+#[path = "plate_stacking.rs"]
+pub(crate) mod stacking;
 
 #[derive(Default)]
 struct Plates {
@@ -37,6 +41,10 @@ struct Plates {
     insets: [[f32; 4]; 2],
     /// Each bound unit's side for the hit test, friendly or not, while any inset is set.
     friendly: HashMap<u64, bool>,
+    /// Each plate's stacking bounds frame (`nameplate/Stacking.cpp`'s `g_bounds`).
+    bounds: HashMap<FrameHandle, FrameHandle>,
+    /// The plates to order for the draw, none while they do not stack.
+    depths: Vec<stacking::PlateDepth>,
 }
 
 /// The size a script set for every plate, in UI units (`nameplate/Size.cpp`'s `g_uiWidth`,
@@ -409,7 +417,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    lua.globals().set("C_NamePlateManager", manager)
+    lua.globals().set("C_NamePlateManager", manager)?;
+    stacking::install(lua)
 }
 
 /// `NAME_PLATE_UNIT_REMOVED` for a binding: the slot's token while it still names the unit, the

@@ -115,6 +115,15 @@ fn by_guid(lua: &Lua, model: &Model, guid: u64) -> Option<Found> {
         })
 }
 
+/// Whether the player wears or carries item `guid`, the bank aside.
+pub(in crate::script::pfui_host) fn carries(lua: &Lua, model: &Model, guid: u64) -> bool {
+    let worn = crate::script::worn::worn_keys(lua, model);
+    worn.iter().flatten().any(|(worn, _)| *worn == guid)
+        || crate::script::held::bag_items(lua, model)
+            .into_iter()
+            .any(|(bag, _, item)| item.guid == guid && !super::is_bank(bag))
+}
+
 /// `Item::Location::Resolve`: the item a location names, `None` for an empty or unknown place.
 fn resolve(lua: &Lua, value: &Value) -> Option<Found> {
     let model = lua.app_data_ref::<Model>().expect("model");
@@ -218,6 +227,19 @@ fn location_table(lua: &Lua, place: Place) -> mlua::Result<Table> {
     Ok(table)
 }
 
+/// `FindLocationByGUID` and `PushLocation`: the location table of the item `guid`; `None` for one the
+/// player does not hold.
+pub(in crate::script::pfui_host) fn location_of(
+    lua: &Lua,
+    guid: u64,
+) -> mlua::Result<Option<Table>> {
+    let place = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        by_guid(lua, &model, guid).map(|found| found.place)
+    };
+    place.map(|place| location_table(lua, place)).transpose()
+}
+
 /// The item record's icon, asking for a record not cached (`PushIconForItemID`).
 /// ClassicAPI's `PushIconForItemID` (`item/Info.cpp`): a cached item's icon path, nil for an
 /// uncached item (asked for) or one with no path.
@@ -264,14 +286,11 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
                     "Usage: C_Item.GetItemLocation(itemGUID)",
                 ));
             };
-            let place = parse_guid(&text.to_string_lossy()).and_then(|guid| {
-                let model = lua.app_data_ref::<Model>().expect("model");
-                by_guid(lua, &model, guid).map(|found| found.place)
-            });
-            match place {
-                Some(place) => Ok(Value::Table(location_table(lua, place)?)),
-                None => Ok(Value::Nil),
-            }
+            let location = match parse_guid(&text.to_string_lossy()) {
+                Some(guid) => location_of(lua, guid)?,
+                None => None,
+            };
+            Ok(location.map_or(Value::Nil, Value::Table))
         })?,
     )?;
     api.set(
@@ -313,11 +332,11 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
             super::name_for_id(lua, found.item_id, 0)
         })?,
     )?;
-    // The id inside an id, an `item:` string or a link, the record not needed; nothing otherwise.
+    // The id an `ItemInfo` names, the record not needed; nothing otherwise.
     api.set(
         "GetItemIDForItemInfo",
         lua.create_function(|lua, value: Value| {
-            Ok(match super::id(lua, value)? {
+            Ok(match super::id_for_arg(lua, value, true)? {
                 Some(id) => MultiValue::from_vec(vec![Value::Integer(i64::from(id))]),
                 None => MultiValue::new(),
             })
@@ -633,25 +652,16 @@ fn temp_values(enchant: Option<super::super::spell_state::TempEnchant>) -> Vec<V
     ]
 }
 
-/// `GetItemIcon(itemID)`, ClassicAPI's global: the icon path for a number (or a numeric
-/// string, as `lua_isnumber` takes it), truncated; an id below 1 answers nil.
+/// `GetItemIcon(item)`, ClassicAPI's global: the icon path of the item an `ItemInfo` names, nil for
+/// anything else.
 pub(super) fn install_global(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetItemIcon",
-        lua.create_function(|lua, value: Value| {
-            let id = match value {
-                Value::Integer(_) | Value::Number(_) | Value::String(_) => {
-                    lua.coerce_number(value)?
-                }
-                _ => None,
-            };
-            let Some(id) = id else {
-                return Err(mlua::Error::runtime("Usage: GetItemIcon(itemID)"));
-            };
-            match u32::try_from(id.trunc() as i64) {
-                Ok(id) if id > 0 => icon(lua, id),
-                _ => Ok(Value::Nil),
-            }
-        })?,
+        lua.create_function(
+            |lua, value: Value| match super::id_for_arg(lua, value, true)? {
+                Some(id) => icon(lua, id),
+                None => Ok(Value::Nil),
+            },
+        )?,
     )
 }

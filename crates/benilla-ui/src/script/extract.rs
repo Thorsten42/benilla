@@ -60,6 +60,8 @@ impl UiScript {
     pub fn extract(&self) -> Vec<ExtractedQuad> {
         // The files set since the last draw take their stamps: this draw forces them.
         self.model_mut().texels.flush();
+        #[cfg(feature = "pfui")]
+        super::nameplate::pfui::stacking::before_draw(self.lua());
         let model = self.model_ref();
         let list = order::traversal(&model.arena);
         let default_data = super::RegionData::default();
@@ -161,6 +163,7 @@ impl UiScript {
                             light: m.light,
                             fog: m.scene_fog(),
                             ffx: m.ffx,
+                            round: m.round,
                         },
                         // A ClassicAPI scene, once its step has published a view.
                         #[cfg(feature = "pfui")]
@@ -300,8 +303,9 @@ impl UiScript {
                     }
                     // One hop (region combine `0x772180`): the region's alpha times its owner's
                     // byte, which `SetAlpha 0x76a690` already carries down the tree.
-                    let alpha = owner_frame.map_or(1.0, |f| crate::color::alpha_f32(f.alpha))
-                        * data.alpha.map_or(1.0, crate::color::alpha_f32);
+                    let owner_alpha = data
+                        .owner_alpha(owner_frame.map_or(1.0, |f| crate::color::alpha_f32(f.alpha)));
+                    let alpha = owner_alpha * data.alpha.map_or(1.0, crate::color::alpha_f32);
                     // A region draws at its resolved rect: drawable regions carry anchors
                     // (authored, or `region::implicit_creation_anchor`), so a region that never
                     // resolved draws nowhere, as in the reference. After a failed resolve
@@ -455,7 +459,7 @@ impl UiScript {
                                 .map(|g| g.vertex_colors()),
                             blend: drawn_blend(
                                 data.blend,
-                                owner_frame.map_or(1.0, |f| crate::color::alpha_f32(f.alpha)),
+                                owner_alpha,
                                 data.alpha.map_or(1.0, crate::color::alpha_f32),
                                 data.vertex_color.map(crate::color::Rgba8::to_f32),
                                 data.gradient.map(|g| g.vertex_colors()),

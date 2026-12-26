@@ -107,6 +107,15 @@ pub(crate) fn slot_now(lua: &Lua, i: u32) -> Option<PetActionView> {
     }
 }
 
+/// [`slot_now`], and the layer's slots past the bar's own.
+pub(crate) fn shown_slot(lua: &Lua, i: u32) -> Option<PetActionView> {
+    #[cfg(feature = "pfui")]
+    if super::super::pfui_host::pet_slots::owns(lua, i) {
+        return super::super::pfui_host::pet_slots::view(lua, i);
+    }
+    slot_now(lua, i)
+}
+
 /// Seat the copy's bar from the host's, for a verb that runs the bar's own core on the words as
 /// they stand (the drag `0x4bc9a0`, the autocast flip `0x4bcbb0`); the copy as it is with no host.
 pub(crate) fn seat_bar(lua: &Lua) {

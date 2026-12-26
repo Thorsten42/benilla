@@ -588,6 +588,107 @@ fn an_attachment_whose_object_is_gone_asks_no_record() {
     assert_eq!(asks(&mut c), 0, "a gone object asks nothing");
 }
 
+/// ClassicAPI's letter of two items through the packets (`mail/Send.cpp`): a mail for each, the
+/// second once the first's result is in and its item has left the player, the money with the last.
+/// An item still there when the yes comes is asked after with the next-mail-time query.
+#[cfg(feature = "pfui")]
+#[test]
+fn a_letter_of_two_items_is_two_mails_on_the_wire() {
+    use benilla_protocol::field::{FIELD_PLAYER_FIELD_COINAGE, FIELD_PLAYER_INV_SLOT_HEAD};
+    const FREE: u32 = 9_312;
+    /// The backpack's second slot.
+    const SECOND: u16 = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 24;
+    let mut c = client();
+    let world = c.app.world_mut();
+    world.insert_resource(crate::ui_mail::Stationery(
+        benilla_formats::StationeryCatalog::from_rows(vec![benilla_formats::StationeryRow {
+            id: 6,
+            item: FREE,
+            texture: "FREE".into(),
+            flags: 1,
+        }]),
+    ));
+    let mut items = world.resource_mut::<crate::items::Items>();
+    items.insert_template(FREE, Some(crate::items::test_template("Free Paper")));
+    items.insert_template(WOOL, Some(crate::items::test_template("Wool Cloth")));
+    crate::script_calls::with_hosted_vm(world, |s| benilla_pfui::install(s.expect("a VM")))
+        .expect("the layer installs");
+    let own = |c: &mut Client, pairs: &[(u16, u32)]| {
+        let world = c.app.world_mut();
+        let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+        let mut store = world.get_mut::<crate::net::ObjectStore>(me).unwrap();
+        store
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(pairs));
+    };
+    let mails = |c: &mut Client| -> Vec<(u64, u32)> {
+        let sent = c.sent.try_iter().filter_map(|sent| match sent {
+            ClientCommand::SendMail {
+                item_guid, money, ..
+            } => Some((item_guid, money)),
+            _ => None,
+        });
+        sent.collect()
+    };
+
+    carry(&mut c, item_guid(2), WOOL, 2);
+    carry(&mut c, item_guid(1), WOOL, 3);
+    let second = item_guid(2);
+    own(
+        &mut c,
+        &[
+            (FIELD_PLAYER_FIELD_COINAGE, 1000),
+            (SECOND, second as u32),
+            (SECOND + 1, (second >> 32) as u32),
+        ],
+    );
+    // An object, so the walk-away watch leaves the window open.
+    c.frame(vec![vec![created(MAILBOX, EntityKind::GameObject, &[])]]);
+    c.open_mailbox();
+    c.frame(vec![]);
+    c.eval::<()>(
+        true,
+        r#"Heard = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("MAIL_SUCCESS")
+        f:RegisterEvent("MAIL_FAILED")
+        f:SetScript("OnEvent", function() table.insert(Heard, event) end)
+        assert(GetNumStationeries() == 1)
+        SelectStationery(1)
+        PickupContainerItem(0, 1) ClickSendMailItemButton(1)
+        PickupContainerItem(0, 2) ClickSendMailItemButton(2)
+        SetSendMailMoney(50)
+        SendMail("Bob", "Cloth", "")"#,
+    );
+    assert_eq!(mails(&mut c), [(item_guid(1), 0)]);
+
+    // The yes comes before the item goes.
+    c.frame(vec![vec![sent_ok()]]);
+    let asks = c.sent();
+    let asks = asks.iter().filter(|s| s.starts_with("QueryNextMailTime"));
+    assert_eq!(asks.count(), 1);
+    seat_in_backpack(&mut c, 0);
+    c.frame(vec![
+        vec![SessionEvent::ObjectDestroyed(item_guid(1))],
+        vec![SessionEvent::NextMailTime { seconds: -86400.0 }],
+    ]);
+    assert_eq!(mails(&mut c), [(item_guid(2), 50)]);
+
+    // The last item is gone with its yes.
+    let heard = "local h = Heard Heard = {} return h";
+    assert!(c.eval::<Vec<String>>(false, heard).is_empty());
+    own(&mut c, &[(SECOND, 0), (SECOND + 1, 0)]);
+    c.frame(vec![
+        vec![SessionEvent::ObjectDestroyed(item_guid(2))],
+        vec![sent_ok()],
+    ]);
+    assert_eq!(
+        c.eval::<Vec<String>>(false, heard),
+        ["MAIL_FAILED", "MAIL_SUCCESS"]
+    );
+    assert!(mails(&mut c).is_empty());
+}
+
 /// The store a carried paper's row, 5, names, and its item.
 const PAPER_ROW: u32 = 5;
 const PAPER: u32 = 9_311;
