@@ -23,8 +23,9 @@ use super::upscaler::FsrState;
 use crate::particles::buffer::EffectBlend;
 use crate::particles::render::{EffectMeta, EffectPipeline};
 
-/// The two camera-relative matrices of `effect_velocity.wesl`.
-const MATRICES_BYTES: u64 = 128;
+/// The two camera-relative matrices of `effect_velocity.wesl`, and (tortoise) the row with the
+/// far-clip wall.
+const MATRICES_BYTES: u64 = 144;
 
 /// Texture groups kept before the ones no draw used are dropped.
 const TEXTURE_GROUPS: usize = 512;
@@ -46,6 +47,8 @@ pub struct EffectVelocityKey {
     raster_bias: i32,
     raster_slope_bits: u32,
     no_depth_test: bool,
+    /// tortoise: the draw lies past the far-clip wall, a far view's landmark fire.
+    past_wall: bool,
 }
 
 /// The coverage rule of a blend, `effect_velocity.wesl`'s define; `None` for one that only tints
@@ -83,6 +86,9 @@ impl SpecializedRenderPipeline for EffectVelocityPipeline {
         }
         if key.raster_bias != 0 {
             shader_defs.push("DECAL_WORLD_CLIP".into());
+        }
+        if key.past_wall {
+            shader_defs.push("PAST_WALL".into());
         }
         RenderPipelineDescriptor {
             label: Some("fsr_effect_velocity".into()),
@@ -152,7 +158,7 @@ pub(super) fn init_pipeline(
         motion_layout: BindGroupLayoutDescriptor::new(
             "fsr_effect_velocity_motion_layout",
             &BindGroupLayoutEntries::single(
-                ShaderStages::VERTEX,
+                ShaderStages::VERTEX_FRAGMENT,
                 uniform_buffer_sized(false, std::num::NonZero::new(MATRICES_BYTES)),
             ),
         ),
@@ -233,6 +239,7 @@ pub(super) fn prepare_effect_velocity(
     mut frame: ResMut<EffectVelocityFrame>,
     views: Query<(&ExtractedView, &FsrState)>,
     held: Res<super::FsrHeld>,
+    light: Option<Res<crate::lighting::WowLightData>>,
 ) {
     if held.0 {
         return;
@@ -256,6 +263,10 @@ pub(super) fn prepare_effect_velocity(
         .clip_from_camera_relative()
         .map(|m| m.to_cols_array_2d());
     queue.write_buffer(matrices, 0, bytemuck::cast_slice(&rows));
+    // tortoise: the lane cuts a near effect at the far-clip wall and begins a far view's landmark
+    // fire there (`wow_effect.wesl`); the motion pass cuts where the picture does.
+    let wall = [light.map_or(0.0, |l| l.farclip_wall()), 0.0, 0.0, 0.0];
+    queue.write_buffer(matrices, 128, bytemuck::cast_slice(&wall));
     if frame.motion.is_none() {
         frame.motion = Some(device.create_bind_group(
             "fsr_effect_velocity_motion",
@@ -292,6 +303,7 @@ pub(super) fn prepare_effect_velocity(
                 raster_bias: merged.raster_bias,
                 raster_slope_bits: merged.raster_slope.to_bits(),
                 no_depth_test: merged.no_depth_test,
+                past_wall: merged.past_wall,
             },
         );
         frame.draws.push(EffectVelocityDraw {
