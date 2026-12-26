@@ -269,10 +269,18 @@ pub(super) fn install(lua: &Lua, container: &Table) -> mlua::Result<()> {
             Ok(total as i64)
         })?,
     )?;
-    // By ID only: a number, a numeric string, an `item:` string or a link.
-    let by_id = lua.create_function(|lua, item: Value| Ok(cooldown(lua, super::id(lua, item)?)))?;
-    container.set("GetItemCooldown", by_id.clone())?;
-    lua.globals().set("GetItemCooldown", by_id)?;
+    // By ID only: a number, a numeric string, an `item:` string or a link; the global takes any
+    // `ItemInfo` (`item/Cooldown.cpp`).
+    container.set(
+        "GetItemCooldown",
+        lua.create_function(|lua, item: Value| Ok(cooldown(lua, super::id(lua, item)?)))?,
+    )?;
+    lua.globals().set(
+        "GetItemCooldown",
+        lua.create_function(|lua, item: Value| {
+            Ok(cooldown(lua, super::id_for_arg(lua, item, true)?))
+        })?,
+    )?;
     // The first hearthstone in bags 0-4 (6948, or any item that uses its spell): its ID, nothing
     // for none.
     container.set(

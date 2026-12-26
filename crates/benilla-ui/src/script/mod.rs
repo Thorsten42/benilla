@@ -301,7 +301,7 @@ pub use container::{
     BagAutoStore, ContainerMove, ContainerSlot, ContainerState, ContainerUse, EnchantView,
     PendingWrap, PetitionSlotView, RandomPropertyView, UiCursorMode, UseArm, UseFork,
 };
-pub use cooldown_read::{CooldownQuery, CooldownTriple, GlobalCooldownQuery};
+pub use cooldown_read::{CooldownQuery, CooldownSource, CooldownSourceQuery, CooldownTriple};
 pub use craft::{
     CraftBookQuery, CraftCall, CraftDifficulty, CraftDisplayLineQuery, CraftNameQuery,
     CraftReagent, CraftRecipe, CraftRecipeQuery, CraftState, CraftTooltip,
@@ -333,7 +333,7 @@ pub use cvars::small_cull_text;
 #[cfg(feature = "pfui")]
 pub use cvars::{
     cascade_extension_cvar, check_extension_cvar, clamp_extension_cvar, cvar_read_only, cvar_text,
-    drain_cvar_updates, register_extension_cvar,
+    drain_cvar_updates, register_extension_cvar, set_extension_cvar,
 };
 pub use cvars::{
     CvarWrite, MultisampleFormat, MultisampleFormatsQuery, ScreenModes, ScreenModesQuery,

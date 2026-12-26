@@ -123,6 +123,10 @@ pub(crate) fn action_in_range(
     if !passes {
         return Some(false);
     }
-    (IN_RANGE_TARGETS.contains(&def.effect_implicit_target_a[0]) && ctx.selection_guid.is_some())
-        .then_some(true)
+    (goes_to_a_unit(def) && ctx.selection_guid.is_some()).then_some(true)
+}
+
+/// Whether the spell's first effect has one of the [`IN_RANGE_TARGETS`].
+pub(crate) fn goes_to_a_unit(def: &SpellDisplay) -> bool {
+    IN_RANGE_TARGETS.contains(&def.effect_implicit_target_a[0])
 }

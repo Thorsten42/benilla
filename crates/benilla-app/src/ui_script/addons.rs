@@ -413,6 +413,10 @@ pub(super) fn sweep_loose_interface() {
         .map(str::to_string)
         .collect();
     if let Some(root) = root() {
+        #[cfg(feature = "pfui")]
+        crate::pfui::toc::keep_loose_blizzard(&root, |toc| {
+            super::reference_ui::read(toc).is_some()
+        });
         if let Ok(entries) = std::fs::read_dir(&root) {
             for e in entries.flatten() {
                 if let Some(name) = e.file_name().to_str() {
@@ -476,7 +480,8 @@ fn discover_in(root: &Path) -> Vec<Addon> {
                     crate::pfui::toc::manifest(&dir, &name).or_else(|| manifest_in(&dir, &name))?;
                 // ClassicAPI's rewrite of every addon TOC it reads; an `## OnlyBetaAndPTR` addon's
                 // TOC does not exist on a live client, so the folder never registers.
-                let (text, info) = crate::pfui::toc::rebuild(&text, super::client_locale().name());
+                let locale = super::client_locale().name();
+                let (text, info) = crate::pfui::toc::rebuild_addon(&name, &text, locale);
                 if info.only_beta_and_ptr {
                     info!("ui_script: {name} is OnlyBetaAndPTR — not registered");
                     return None;
@@ -2814,11 +2819,55 @@ mod tests {
             "the AddOns.txt write empties the index"
         );
         write_addon(&home, "Blizzard_Foo", "## Interface: 11200\nfoo.lua\n", &[]);
+        let _chain = crate::ui_script::reference_ui::fixture::lay(&[(
+            "Interface/AddOns/Blizzard_Foo/Blizzard_Foo.toc",
+            Some(b"## Interface: 11200\n"),
+        )]);
         let before = cell.generation();
         sweep_loose_interface();
         assert!(
             cell.generation() > before,
             "a Blizzard* copy empties it at the glue build"
+        );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// `addons/LooseBlizzard.cpp`: a loose `Blizzard*` folder the archives do not hold is no copy of
+    /// theirs, so it registers like any add-on; its TOC, which names no version or another one,
+    /// gets the client's (`addons/TocRewrite.cpp`).
+    #[cfg(feature = "pfui")]
+    #[test]
+    fn a_loose_blizzard_addon_the_archives_lack_registers() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (home, _h) = hermetic_root("loose-blizzard");
+        write_addon(
+            &home,
+            "Blizzard_NewUI",
+            "## Interface: 38002\nnew.lua\n",
+            &[],
+        );
+        write_addon(&home, "Blizzard_OldUI", "old.lua\n", &[]);
+        write_addon(&home, "MyUI", "## Interface: 38002\nmy.lua\n", &[]);
+        let _chain = crate::ui_script::reference_ui::fixture::lay(&[
+            ("Interface/AddOns/Blizzard_NewUI/Blizzard_NewUI.toc", None),
+            (
+                "Interface/AddOns/Blizzard_OldUI/Blizzard_OldUI.toc",
+                Some(b"## Interface: 11200\n"),
+            ),
+        ]);
+        sweep_loose_interface();
+        let found: Vec<(String, u32)> = discover_in(&home.join("AddOns"))
+            .iter()
+            .map(|a| (a.name.clone(), info_for(a).interface))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Blizzard_NewUI".to_string(), 11200),
+                ("MyUI".to_string(), 0)
+            ]
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }

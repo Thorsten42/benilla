@@ -554,6 +554,22 @@ impl FollowRig {
         Some(dur)
     }
 
+    /// ClassicAPI's `CenterCamera` on the channel ([`super::camera_view::center`]): to straight
+    /// behind, delay 0 and the caller's factor; the same request in flight stands (`0x512ceb`).
+    #[cfg(feature = "pfui")]
+    pub(super) fn arm_behind(&mut self, offset: f32, rate: f32, factor: f32) {
+        let same = |a: &FollowArm| a.to == 0.0 && a.armed_with == (0.0, factor);
+        if self.arm.as_ref().is_some_and(same) {
+            return;
+        }
+        if self.arm_view(offset, 0.0, rate).is_some() {
+            if let Some(arm) = self.arm.as_mut() {
+                arm.dur *= factor;
+                arm.armed_with = (0.0, factor);
+            }
+        }
+    }
+
     /// A timed view's shared duration (`0x5132a1`).
     pub(super) fn set_duration(&mut self, dur: f32) {
         if let Some(arm) = self.arm.as_mut() {
@@ -1754,6 +1770,43 @@ pub(super) fn seat_on_subject(
     );
 }
 
+/// The ClassicAPI layer's follow camera, after the yaw and pitch channels as the DLL runs it
+/// (`camera/Follow.cpp`): its turns of the camera, the character's left for the controller
+/// (`action_cam::Rig::take_facing`).
+#[cfg(feature = "pfui")]
+fn follow_step(
+    rig: &mut CameraControl,
+    cam: &mut FlyCam,
+    feet: Vec3,
+    follow: &FollowInput,
+    dynamics: &DynamicsInput,
+    dt: f32,
+) {
+    use crate::pfui::action_cam::{Stance, Turn};
+    let held = |bits: u32| follow.command & bits != 0;
+    let looks = held(follow_cmd::RIGHT_MOUSE);
+    let at = Stance {
+        feet,
+        yaw: cam.yaw,
+        pitch_down: -(cam.pitch + rig.smart_pivot.bias()),
+        pitch_bounds: pitch_bounds(),
+        face_yaw: follow.face_yaw,
+        flip_yaw: rig.flip_yaw,
+        target_distance: rig.target_distance,
+        busy: rig.look.is_some()
+            || rig.follow.probe().is_some()
+            || rig.view_blend.pitch_in_flight(),
+        driven: looks || held(follow_cmd::STRAFE_BITS | follow_cmd::MOVE_BITS),
+        turn_keys: !looks && held(follow_cmd::TURN_BITS),
+        move_flags: dynamics.subject.move_flags,
+    };
+    let turn = rig.action_cam.follow(&dynamics.action_cam, &at, dt);
+    if turn != Turn::default() {
+        cam.yaw = wrap_pi(cam.yaw + turn.yaw);
+        cam.pitch = clamp_pitch(cam.pitch - turn.pitch_down);
+    }
+}
+
 /// Seat the third-person camera: orient it, sweep the arm from `head` toward the ideal seat
 /// (snapping in, easing out), write the transform, and set the self-avatar fade. A keyboard turn
 /// (and the drunk veer on `turn_delta`) carries the camera rigidly; a transport deck's turn is
@@ -1784,6 +1837,8 @@ pub(super) fn seat_camera(
     if let Some(yaw) = rig.follow.advance(follow, cam.yaw, dt, look_held) {
         cam.yaw = yaw;
     }
+    #[cfg(feature = "pfui")]
+    follow_step(rig, cam, player_pos, follow, dynamics, dt);
     // The framing pivot is `feet + cam_pivot_height`; at zoom 0 the camera sits on it. One sweep
     // runs from the head (the capsule's top hemisphere centre) to `pivot - fwd·zoom`, and body
     // collision keeps the head inside the room, so the camera never ends up past a wall or ceiling.
@@ -1933,6 +1988,14 @@ pub(super) fn seat_camera(
             None => rotation,
         }
     };
+    #[cfg(feature = "pfui")]
+    rig.action_cam.record(crate::pfui::action_cam::Seen {
+        feet: player_pos,
+        pivot: player_pos + Vec3::Y * cam_pivot_height,
+        eye: translation,
+        forward: rotation * Vec3::NEG_Z,
+        deck: dynamics.action_cam.body.deck,
+    });
     // Written only on a change, so a settled camera does not mark its transform changed every
     // frame; bit equality, so a sub-epsilon drift still lands.
     {

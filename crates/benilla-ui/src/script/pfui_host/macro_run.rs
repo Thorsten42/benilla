@@ -58,6 +58,24 @@ pub fn run_body(lua: &Lua, body: &str, macro_id: Option<u32>, button: Option<Str
     with_running(lua, |running| *running = outer);
 }
 
+/// `Macro::Arg::Slot`: the 1-based index of the macro an argument names, a number (numeric strings
+/// too) its index and any other string its name without case; `None` where no macro is there.
+pub(super) fn macro_arg(lua: &Lua, value: &Value) -> mlua::Result<Option<usize>> {
+    let number = lua.coerce_number(value.clone())?;
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let index = match (number, value) {
+        (Some(n), _) => usize::try_from(n as i32).unwrap_or(0),
+        (None, Value::String(name)) => model.macros.index_by_name(&name.to_string_lossy()),
+        _ => 0,
+    };
+    Ok((index > 0 && model.macros.get(index).is_some()).then_some(index))
+}
+
+/// The button a run is given, a string or a number's text.
+fn button_arg(lua: &Lua, value: Value) -> mlua::Result<Option<String>> {
+    Ok(lua.coerce_string(value)?.map(|s| s.to_string_lossy()))
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
     // StopMacro(): the body running now ends after its line; nothing when none runs.
@@ -99,16 +117,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     ))
                 }
             };
-            let button = match button {
-                Value::String(s) => Some(s.to_string_lossy()),
-                _ => None,
-            };
+            let button = button_arg(lua, button)?;
             // The engine's copy keeps the body's last byte for the NUL.
             let mut end = text.len().min(crate::script::macros::BODY_COPY_BYTES);
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
             run_body(lua, &text[..end], None, button);
+            Ok(())
+        })?,
+    )?;
+    // RunMacro(macro [, button]): a saved macro by its index or name, run as its action button
+    // runs it; nothing where no macro is there.
+    g.set(
+        "RunMacro",
+        lua.create_function(|lua, (named, button): (Value, Value)| {
+            let Some(index) = macro_arg(lua, &named)? else {
+                return Ok(());
+            };
+            let button = button_arg(lua, button)?;
+            let saved = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                model.macros.get(index).map(|m| (m.body.clone(), m.id))
+            };
+            if let Some((body, id)) = saved {
+                run_body(lua, &body, Some(id), button);
+            }
             Ok(())
         })?,
     )?;

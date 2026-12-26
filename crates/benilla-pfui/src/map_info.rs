@@ -22,6 +22,9 @@ const MAP_TYPE_CONTINENT: i64 = 2;
 const MAP_TYPE_ZONE: i64 = 3;
 const MAP_TYPE_DUNGEON: i64 = 4;
 
+/// `Enum.UIMapType`'s last value, Orphan; 1.12 has no maps of the types 0, 5 and 6.
+const MAP_TYPE_MAX: u32 = 6;
+
 /// The world view's art folder and name (`Interface\WorldMap\World\World1..12`).
 const WORLD_DIR: &str = "World";
 
@@ -41,16 +44,29 @@ fn names(lua: &Lua) -> mlua::AppDataRef<'_, Names> {
     lua.app_data_ref::<Names>().expect("map names")
 }
 
-/// `PushMapInfo`: the `UiMapDetails` of a `uiMapID`, `None` when it names no map. A zone is
-/// parented to its map's continent row; a continent (an `areaID == 0` row of an open-world map)
-/// to the world; an instance map is a dungeon with no parent; a stray zero-rect row names none.
-fn map_info(lua: &Lua, catalog: &Catalog, names: &Names, id: i64) -> mlua::Result<Option<Table>> {
+/// `Map::Instance::IsDungeonOrRaid` of a map: its `Map.dbc` `InstanceType` is 1 or 2.
+pub(crate) fn is_dungeon_or_raid(lua: &Lua, map: i32) -> bool {
+    u32::try_from(map)
+        .ok()
+        .and_then(|map| catalog(lua).map_types.get(&map).copied())
+        .is_some_and(|kind| matches!(kind, 1 | 2))
+}
+
+/// A map's name, its `Enum.UIMapType` and its parent's id.
+struct Details {
+    name: Option<String>,
+    kind: i64,
+    parent: i64,
+}
+
+/// `ReadDetails`: the details of a `uiMapID`, `None` when it names no map. A zone is parented to
+/// its map's continent row; a continent (an `areaID == 0` row of an open-world map) to the world;
+/// an instance map is a dungeon with no parent; a stray zero-rect row names none.
+fn details(catalog: &Catalog, names: &Names, id: i64) -> Option<Details> {
     let (name, kind, parent) = if id == WORLD_UI_MAP_ID {
         (Some(WORLD_DIR.to_owned()), MAP_TYPE_WORLD, 0)
     } else {
-        let Some(row_id) = catalog.row_for_ui_map(id) else {
-            return Ok(None);
-        };
+        let row_id = catalog.row_for_ui_map(id)?;
         let row = catalog.row(row_id).expect("a resolved row");
         if id > 0 {
             let parent = catalog.continent_row(row.map).map_or(0, |c| -i64::from(c));
@@ -61,7 +77,7 @@ fn map_info(lua: &Lua, catalog: &Catalog, names: &Names, id: i64) -> mlua::Resul
             )
         } else {
             if catalog.is_stray(row_id, row.map) {
-                return Ok(None);
+                return None;
             }
             // A custom map with no `Map.dbc` row takes the row's own name.
             let name = names.map(row.map).unwrap_or(&row.name).to_owned();
@@ -72,13 +88,25 @@ fn map_info(lua: &Lua, catalog: &Catalog, names: &Names, id: i64) -> mlua::Resul
             }
         }
     };
+    Some(Details { name, kind, parent })
+}
+
+/// `PushDetails`: a map's `UiMapDetails`.
+fn details_table(lua: &Lua, id: i64, details: Details) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     table.set("mapID", id)?;
-    table.set("name", name.unwrap_or_default())?;
-    table.set("mapType", kind)?;
-    table.set("parentMapID", parent)?;
+    table.set("name", details.name.unwrap_or_default())?;
+    table.set("mapType", details.kind)?;
+    table.set("parentMapID", details.parent)?;
     table.set("flags", 0)?;
-    Ok(Some(table))
+    Ok(table)
+}
+
+/// `PushMapInfo`: the `UiMapDetails` of a `uiMapID`, `None` when it names no map.
+fn map_info(lua: &Lua, catalog: &Catalog, names: &Names, id: i64) -> mlua::Result<Option<Table>> {
+    details(catalog, names, id)
+        .map(|details| details_table(lua, id, details))
+        .transpose()
 }
 
 /// The art folder of a `uiMapID`: the world's, else its row's name.
@@ -259,14 +287,31 @@ fn get_map_info(lua: &Lua, id: Value) -> mlua::Result<Option<Table>> {
     map_info(lua, &catalog(lua), &names(lua), id)
 }
 
-/// `C_Map.GetMapChildrenInfo(uiMapID)`: the world's continents (each open-world map's continent
-/// row), or a continent's or an instance map's zones (its map's zone rows), in row order; empty
-/// for a zone and anything else.
-fn map_children_info(lua: &Lua, id: Value) -> mlua::Result<Table> {
+/// `C_Map.GetMapChildrenInfo(uiMapID [, mapType, allDescendants])`: the maps below one, one level
+/// or all of them, of one `Enum.UIMapType` or any; always a table.
+fn map_children_info(lua: &Lua, (id, kind, all): (Value, Value, Value)) -> mlua::Result<Table> {
+    let usage = "local info = C_Map.GetMapChildrenInfo(uiMapID [, mapType, allDescendants])";
+    let kind =
+        benilla_ui::script::pfui_host::client_errors::enum_arg(lua, kind, 2, MAP_TYPE_MAX, usage)?;
+    let all = !matches!(all, Value::Nil | Value::Boolean(false));
     let out = lua.create_table()?;
-    let Some(id) = int_arg(lua, &id) else {
-        return Ok(out);
-    };
+    if let Some(id) = int_arg(lua, &id) {
+        append_children(lua, &out, id, kind.map(i64::from), all)?;
+    }
+    Ok(out)
+}
+
+/// `AppendChildren`: the maps one level below `id`, in row order, onto `out`: the world's
+/// continents (each open-world map's continent row), or a continent's or an instance map's zones
+/// (its map's zone rows); a zone has none. Each child of the asked `kind` goes in, then, with
+/// `all`, what is below it, whether or not the child itself was of that kind.
+fn append_children(
+    lua: &Lua,
+    out: &Table,
+    id: i64,
+    kind: Option<i64>,
+    all: bool,
+) -> mlua::Result<()> {
     let catalog = catalog(lua);
     let names = names(lua);
     let continents = id == WORLD_UI_MAP_ID;
@@ -277,9 +322,8 @@ fn map_children_info(lua: &Lua, id: Value) -> mlua::Result<Table> {
         .filter(|&(row, map)| !catalog.is_stray(row, map))
         .map(|(_, map)| map);
     if !continents && zones_of.is_none() {
-        return Ok(out);
+        return Ok(());
     }
-    let mut n = 0;
     for (&row_id, row) in &catalog.rows {
         let child = if continents {
             if row.area != 0
@@ -295,12 +339,15 @@ fn map_children_info(lua: &Lua, id: Value) -> mlua::Result<Table> {
             }
             i64::from(row.area)
         };
-        if let Some(info) = map_info(lua, &catalog, &names, child)? {
-            n += 1;
-            out.raw_set(n, info)?;
+        let found = details(&catalog, &names, child);
+        if let Some(found) = found.filter(|found| kind.is_none_or(|kind| found.kind == kind)) {
+            out.raw_push(details_table(lua, child, found)?)?;
+        }
+        if all {
+            append_children(lua, out, child, kind, all)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// `C_Map.GetMapInfoAtPosition(uiMapID, x, y)`: the zone at a 0..1 point on a map (through the
@@ -730,6 +777,22 @@ mod tests {
             assert(table.getn(C_Map.GetMapChildrenInfo(-7)) == 1)
             assert(table.getn(C_Map.GetMapChildrenInfo(14)) == 0)
             assert(table.getn(C_Map.GetMapChildrenInfo(-4)) == 0)
+            -- Of one type, and every level: a continent's zones come behind it, also when the
+            -- continents themselves are not asked for.
+            local function ids(...)
+              local seen = {}
+              for i, map in ipairs(C_Map.GetMapChildrenInfo(unpack(arg))) do seen[i] = map.mapID end
+              return table.concat(seen, " ")
+            end
+            assert(ids(947, Enum.UIMapType.Continent) == "-1 -5" and ids(947, 3) == "")
+            assert(ids(947, nil, true) == "-1 14 17 -5 12", ids(947, nil, true))
+            assert(ids(947, "3.7", 0) == "14 17 12" and ids(947, Enum.UIMapType.Dungeon, true) == "")
+            assert(ids(-1, nil, true) == "14 17" and ids("x", 3, true) == "")
+            for _, wrong in ipairs({ 7, -1, "zone", {} }) do
+              local ok, err = pcall(C_Map.GetMapChildrenInfo, 947, wrong)
+              assert(not ok and err == "bad argument #2 to '?' (Usage: local info = "
+                .. "C_Map.GetMapChildrenInfo(uiMapID [, mapType, allDescendants]))", err)
+            end
             -- World (-100, -100) on Kalimdor: inside the Barrens' rect deeper, on Durotar's overlay.
             assert(C_Map.GetMapInfoAtPosition(-1, 0.55, 0.525).mapID == 14)
             assert(C_Map.GetMapInfoAtPosition(-1, 0.99, 0.01) == nil)

@@ -3,17 +3,18 @@
 //! builds and for one `CreateFrame` makes of a template:
 //!
 //! - `parentKey` and `parentArray`, `useParentLevel`, `clipChildren`, `propagateKeyboardInput`,
-//!   `dontSavePosition`, `scale`, `registerForDrag`, `<Attributes>`;
+//!   `dontSavePosition`, `ignoreParentAlpha`, `scale`, `registerForDrag`, `<Attributes>`;
 //! - `enableMouseClicks` and `enableMouseMotion`, `propagateMouseInput` and its mask,
 //!   `passThroughButtons`;
 //! - a button's `motionScriptsWhileDisabled`, `registerForClicks` and the `style` of its fonts, an
-//!   edit box's `countInvisibleLetters`, a slider's `obeyStepOnDrag` and `stepsPerPage`, a status
+//!   edit box's `countInvisibleLetters` and `readOnly`, a slider's `obeyStepOnDrag` and `stepsPerPage`, a status
 //!   bar's `rotatesTexture`, `reverseFill` and `fillStyle`, a scene's layer, fog and insets.
 //!
 //! Each goes through the method of the frame's type, and a type without the method skips it.
 //!
 //! Follows ClassicAPI's `xml/ParentKey.cpp`, `xml/NativeSetters.cpp`, `frame/Attributes.cpp`,
-//! `frame/MouseInput.cpp`, `frame/ClickMask.cpp`, `slider/Value.cpp`, `statusbar/Fill.cpp`.
+//! `frame/IgnoreParentAlpha.cpp`, `frame/MouseInput.cpp`, `frame/ClickMask.cpp`,
+//! `slider/Value.cpp`, `statusbar/Fill.cpp`, `editbox/ReadOnly.cpp`.
 
 use mlua::{Lua, Table, Value};
 
@@ -24,20 +25,22 @@ use crate::script::binding_abi::s_str_to_float;
 use crate::strings::string_to_bool;
 
 /// The attributes that are a flag and nothing else, each present and not empty, with its setter.
-const FLAGS: [(&str, &str); 5] = [
+const FLAGS: [(&str, &str); 6] = [
     ("useParentLevel", "SetUsingParentLevel"),
     ("clipChildren", "SetClipsChildren"),
     ("propagateKeyboardInput", "SetPropagateKeyboardInput"),
     ("dontSavePosition", "SetDontSavePosition"),
+    ("ignoreParentAlpha", "SetIgnoreParentAlpha"),
     (
         "motionScriptsWhileDisabled",
         "SetMotionScriptsWhileDisabled",
     ),
 ];
 
-/// What follows the part of the frame's type: an edit box's flag, then a status bar's two.
-const TYPE_FLAGS: [(&str, &str); 3] = [
+/// What follows the part of the frame's type: an edit box's two flags, then a status bar's two.
+const TYPE_FLAGS: [(&str, &str); 4] = [
     ("countInvisibleLetters", "SetCountInvisibleLetters"),
+    ("readOnly", "SetReadOnly"),
     ("rotatesTexture", "SetRotatesTexture"),
     ("reverseFill", "SetReverseFill"),
 ];

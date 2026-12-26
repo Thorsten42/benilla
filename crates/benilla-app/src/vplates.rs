@@ -397,9 +397,13 @@ fn drive_vplates(
     group: Res<crate::ui_party::GroupState>,
     mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
     #[cfg(feature = "pfui")] switches: Option<Res<crate::pfui::switches::LayerSwitches>>,
+    #[cfg(feature = "pfui")] time: Option<Res<Time>>,
+    #[cfg(feature = "pfui")] mut stacks: Local<
+        crate::ui_script::VmMemo<crate::pfui::plate_stacking::PlateStacks>,
+    >,
 ) {
     let range_sq = MAX_DIST_SQ;
-    // Nampower's `NP_NameplateDistance`.
+    // ClassicAPI's `nameplateMaxDistance` and Nampower's `NP_NameplateDistance`.
     #[cfg(feature = "pfui")]
     let range_sq = switches.map_or(range_sq, |sw| sw.plate_range_sq());
     // The plates' widgets change after the turn, with the host lent: each plate's `OnShow` and
@@ -570,11 +574,48 @@ fn drive_vplates(
         // The spatial tests run with both bits off too, for the gate a packet runs once a script
         // turns them on: the reference's projects there and then (`0x60f773`), so the units in
         // view are the ones this frame found, not none.
-        if !mode.enemies && !mode.friends {
+        if !mode.enemies && !mode.friends && cands.is_empty() {
             world.spots.0 = spots;
             return PlateStep::Retire;
         }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // ClassicAPI's stacking places its plates first (`nameplate/Stacking.cpp`), and the seat
+        // below solves every other one off them.
+        #[cfg(feature = "pfui")]
+        let stacked = {
+            use crate::pfui::plate_stacking::{lay_out, Screen, Shown};
+            let shown: Vec<Shown> = (cands.iter())
+                .map(|&(_, point, _, _, is_player, entity, guid, store)| Shown {
+                    guid: guid.0,
+                    is_player,
+                    store,
+                    point,
+                    at: (world.units.get(entity))
+                        .map_or(Vec3::ZERO, |(_, _, _, tf, _)| tf.translation),
+                })
+                .collect();
+            let screen = Screen {
+                viewport,
+                plate: Vec2::new(seat_w, seat_h),
+                seam,
+                scale,
+            };
+            let target = world.selection.guid;
+            let focus =
+                |guid| (world.soft.as_deref()).map_or(0, |soft| soft.focus_rank(guid, target));
+            let placed = stacks.get(script);
+            lay_out(
+                script,
+                placed,
+                &mut bucket,
+                &judge,
+                focus,
+                &shown,
+                &screen,
+                cam_pose.translation,
+                time.as_deref().map_or(0.0, Time::delta_secs),
+            )
+        };
         for (_, screen, anchor, rank, is_player, entity, guid, store) in cands {
             plates.0.insert(entity);
 
@@ -609,6 +650,10 @@ fn drive_vplates(
                 screen.y + seat_h,
             );
             let solved = bucket.resolve(desired, viewport);
+            #[cfg(feature = "pfui")]
+            let solved = (stacked.iter())
+                .find(|(unit, _)| *unit == guid.0)
+                .map_or(solved, |&(_, seat)| seat);
             // Snap the left edge, not the centre, which an odd width would put between texels; the
             // claim takes the snapped rect, so later plates dodge what is drawn.
             let top = device_snap(solved.min.y, scale);

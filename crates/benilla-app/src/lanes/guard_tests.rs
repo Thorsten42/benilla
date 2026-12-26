@@ -846,6 +846,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     // The add-on identity `C_AddOns.SaveAddOns` writes the enable state under.
     #[cfg(feature = "pfui")]
     "::ui_script::lifecycle::AddOnIdentity",
+    // The names the player's keyboard layout gives the keys, which the layer's key questions read
+    // through the host; only the reader of the raw key messages writes them.
+    #[cfg(feature = "pfui")]
+    "::bindings::layout::LayoutNames",
 ];
 
 /// Every lane's queue, by type: what a handler fills there fires in the packets' order.

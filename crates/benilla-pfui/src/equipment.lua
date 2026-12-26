@@ -290,18 +290,21 @@ function api.SaveEquipmentSet(id, icon)
   changed()
   bridge.repaintSet(id)
 end
-function api.ModifyEquipmentSet(id, newName)
+function api.ModifyEquipmentSet(id, newName, newIcon)
   id = setIDArg(id)
   local raw = stringArg(newName)
   if id == 0 or not raw or raw == '' then
-    usage('Usage: C_EquipmentSet.ModifyEquipmentSet(setID, newName)')
+    usage('Usage: C_EquipmentSet.ModifyEquipmentSet(setID, newName [, newIcon])')
   end
   newName = nameArg(newName)
   local set = get(id)
   if not set or newName == '' then return end
   local clash = byName(newName)
+  -- A name that another set has changes nothing, the icon included.
   if clash and clash.id ~= id then return end
   set.name = newName
+  newIcon = stringArg(newIcon)
+  if newIcon and newIcon ~= '' then set.icon = newIcon end
   changed()
   bridge.repaintSet(id)
 end
