@@ -876,6 +876,21 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own — the reference has no off-screen buffer to hang a resolution dial \
          on; its nearest equivalent, `gxResolution`, drops the interface with the world",
     ),
+    // benilla's own: what fills in below a render scale of 1, `fsr` (AMD FSR 3.1.5) or `off` (the
+    // bilinear stretch). The knob is [`crate::world_backdrop::UpscalerChoice`]; `$WOW_UPSCALER`
+    // overrides it for the session.
+    ours(
+        "upscaler",
+        "off",
+        "benilla's own — 1.12 draws at the window's resolution and has nothing to upscale",
+    ),
+    // benilla's own: FSR's RCAS sharpening on the SDK's 0 to 1 dial. The knob is
+    // [`benilla_world::fsr::RcasSharpness`].
+    ours(
+        "rcasSharpness",
+        "0.875",
+        "benilla's own — 1.12 has no upscaler to sharpen",
+    ),
     // benilla's own: `/console fpsJournal 1` appends a per-second row of position, frame cost and
     // per-pass GPU time to `benilla-config/Diagnostics/fps-journal.csv`. The knob is
     // [`crate::perf::FpsJournalSetting`].
