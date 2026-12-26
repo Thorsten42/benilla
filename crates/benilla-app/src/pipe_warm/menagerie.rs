@@ -831,6 +831,10 @@ mod tests {
         // `FfxCombinePipeline` compiles covered the same way (first frame, pre-world, a bake's
         // fixed format; a world view's pair every frame in `prepare_textures`); this mention of
         // its name is what passes it here.
+        // `FgPresentPipeline` (frame generation's present copy, `fsr/framegen.rs`) has one
+        // variant, keyed on the format and sample count of the target it draws into: the
+        // player-UI camera's, specialised at `RenderStartup` (`init_pipelines`), behind the
+        // entry cover, whether or not frame generation is on.
         let exempt = ["UiGammaPipeline"];
         let own_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let warm_src = std::fs::read_to_string(own_src.join("pipe_warm/mod.rs")).unwrap()
