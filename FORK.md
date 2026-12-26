@@ -96,6 +96,7 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: small clouds drift through the mist, and windows open between them
 - tortoise: an effect's motion ends at the wall its picture ends at
 - tortoise: lamps light the ground and the walls round them, the Lamp Light option
+- tortoise: the low sun's light falls in beams past what stands before it, the Sunbeams option
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

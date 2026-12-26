@@ -244,7 +244,8 @@ impl Targets {
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            output: internal("fsr_output", f16, display),
+            // tortoise: also drawn onto, by the sunbeams' add (`crate::sun_shafts`).
+            output: clearable("fsr_output", f16, display),
         }
     }
 }
