@@ -48,7 +48,7 @@ struct FarVsOut {
     // The depth coordinate, 0 at the shore to 1.
     @location(3) depth: f32,
     // How thick the mist's banks are before this corner (`air::banked`).
-    @location(4) bank: vec2<f32>,
+    @location(4) bank: vec4<f32>,
 }
 
 struct FarFsOut {

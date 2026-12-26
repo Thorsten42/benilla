@@ -150,7 +150,7 @@ struct WowVsOut {
     // Stage 1's coordinate, generated or the vertex's UV set 1; (0, 0) without a stage 1.
     @location(11) stage1_uv: vec2<f32>,
     // tortoise: how thick the mist's banks are before this corner (`air::banked`).
-    @location(12) bank: vec2<f32>,
+    @location(12) bank: vec4<f32>,
 }
 
 // The generated environment coordinate of `Model2.bls` (its programs for a stage whose coordinate

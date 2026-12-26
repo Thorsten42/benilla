@@ -91,6 +91,7 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: heavy rain thunders, the Thunderstorms option
 - tortoise: a strike's channel is drawn in the sky, where it fell
 - tortoise: a thunder is muffled under a roof
+- tortoise: small clouds drift through the mist, and windows open between them
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

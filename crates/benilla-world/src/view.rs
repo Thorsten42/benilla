@@ -97,6 +97,12 @@ pub struct ViewDistance {
     /// tortoise: the `fogDrift` CVar, how much the mist's banks count (`benilla_farview::drift`),
     /// 0 to 1; 0 lays the mist evenly and still. Without mist it changes nothing.
     pub drift: f32,
+    /// tortoise: the `fogDriftSpeed` CVar, how fast the mist's banks and small clouds travel
+    /// against their own pace, a multiplier in [`DRIFT_SPEED_RANGE`]; 1 is their own.
+    pub drift_speed: f32,
+    /// tortoise: the `fogPatches` CVar, how much the mist's small clouds and the windows between
+    /// them count (`benilla_farview::drift::octaves`), [`PATCHES_RANGE`]; 0 leaves the banks alone.
+    pub patches: f32,
 }
 
 /// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
@@ -104,6 +110,13 @@ const HORIZON_RANGE: std::ops::RangeInclusive<f32> = 1000.0..=8000.0;
 
 /// tortoise: the settable range of [`ViewDistance::mist`].
 const MIST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+
+/// tortoise: the settable range of [`ViewDistance::drift_speed`], from a quarter of the mist's own
+/// pace to four times it.
+const DRIFT_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.25..=4.0;
+
+/// tortoise: the settable range of [`ViewDistance::patches`].
+const PATCHES_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
 
 /// tortoise: the settable range of [`ViewDistance::environment`], from the reference's distances
 /// to four times them.
@@ -335,6 +348,24 @@ impl ViewDistance {
         };
     }
 
+    /// tortoise: set the mist's pace from a `fogDriftSpeed` write, clamped to its range.
+    pub fn set_drift_speed(&mut self, v: f32) {
+        self.drift_speed = if v.is_finite() {
+            v.clamp(*DRIFT_SPEED_RANGE.start(), *DRIFT_SPEED_RANGE.end())
+        } else {
+            1.0
+        };
+    }
+
+    /// tortoise: set the small clouds' share from a `fogPatches` write, clamped to its range.
+    pub fn set_patches(&mut self, v: f32) {
+        self.patches = if v.is_finite() {
+            v.clamp(*PATCHES_RANGE.start(), *PATCHES_RANGE.end())
+        } else {
+            1.0
+        };
+    }
+
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -383,6 +414,8 @@ impl Default for ViewDistance {
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
+            drift_speed: 1.0,
+            patches: 1.0,
         };
         // `$WOW_MIST_DRIFT` (0 to 1) sets the banks' share for the session.
         if let Some(v) = std::env::var("WOW_MIST_DRIFT")
@@ -390,6 +423,20 @@ impl Default for ViewDistance {
             .and_then(|v| v.parse::<f32>().ok())
         {
             view.set_drift(v);
+        }
+        // `$WOW_MIST_SPEED` (a multiple) sets the mist's pace for the session, and
+        // `$WOW_MIST_PATCHES` (0 to 2) the small clouds' share.
+        if let Some(v) = std::env::var("WOW_MIST_SPEED")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_drift_speed(v);
+        }
+        if let Some(v) = std::env::var("WOW_MIST_PATCHES")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_patches(v);
         }
         // `$WOW_HORIZON_DISTANCE` (yd) opens the far view for the session.
         if let Some(v) = std::env::var("WOW_HORIZON_DISTANCE")
@@ -644,6 +691,8 @@ mod tests {
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
+            drift_speed: 1.0,
+            patches: 1.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
