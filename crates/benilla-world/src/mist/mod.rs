@@ -85,13 +85,18 @@ struct Lie {
     /// The second the banks stand at for the whole session, for a picture that comes out alike
     /// twice; `None` lets them drift.
     pinned: Option<f32>,
+    /// [`Air::puffs`].
+    puffs: air::Puffs,
 }
 
 impl Lie {
     /// `$WOW_MIST_SINK` (0 to 1), `$WOW_MIST_DROP` (yards, 0 for none), `$WOW_MIST_NEAR` (yards, 0
     /// for a mist that begins before the eye) and `$WOW_MIST_HAZE` (a multiple) set them for the
     /// session, and `$WOW_MIST_TIME` (seconds) the moment the banks
-    /// stand at.
+    /// stand at. The small clouds' looks ([`air::Puffs`]) have dials of their own for trying one
+    /// out: `$WOW_MIST_PUFF_TONE`, `_NEAR`, `_FAR`, `_GLOW`, `_OPEN` and `_EDGE` (the
+    /// height under which a window is open, and how far above it it is shut), `_FAR_OPEN` and
+    /// `_FAR_EDGE`, `_THICK` (0 keeps the mist's mean) and `_REACH` (yards).
     fn get() -> Self {
         static LIE: std::sync::OnceLock<Lie> = std::sync::OnceLock::new();
         let dial = |name: &str, usual: f32| {
@@ -107,6 +112,21 @@ impl Lie {
             near: dial("WOW_MIST_NEAR", NEAR),
             haze: dial("WOW_MIST_HAZE", 1.0),
             pinned: Some(dial("WOW_MIST_TIME", -1.0)).filter(|secs| *secs >= 0.0),
+            puffs: {
+                let open = dial("WOW_MIST_PUFF_OPEN", 0.8);
+                let far_open = dial("WOW_MIST_PUFF_FAR_OPEN", 1.3);
+                air::Puffs {
+                    spread: 1.0,
+                    tone: dial("WOW_MIST_PUFF_TONE", 0.6),
+                    near: dial("WOW_MIST_PUFF_NEAR", 0.08),
+                    far: dial("WOW_MIST_PUFF_FAR", 0.5),
+                    glow: dial("WOW_MIST_PUFF_GLOW", 0.4),
+                    far_open: (-far_open, dial("WOW_MIST_PUFF_FAR_EDGE", 1.8) - far_open),
+                    open: (-open, dial("WOW_MIST_PUFF_EDGE", 0.8) - open),
+                    thick: dial("WOW_MIST_PUFF_THICK", 0.0),
+                    reach: dial("WOW_MIST_PUFF_REACH", 1200.0),
+                }
+            },
         })
     }
 }
@@ -317,13 +337,16 @@ fn resolve_mist(
     // A session's banks start where the game's clock stands once it is known, so two logins at
     // one place do not meet the same ones.
     let banks = match lie.pinned {
-        Some(secs) => Banks::at(f64::from(secs), 0.0),
+        Some(secs) => Banks::at(f64::from(secs * view.drift_speed), 0.0),
         None => {
             if banks.is_none() && clock.source != ClockSource::Fallback {
                 *banks = Some(Banks::at(f64::from(clock.minute) * 60.0, 0.0));
             }
             banks.as_mut().map_or_else(Banks::default, |banks| {
-                banks.advance(f64::from(time.delta_secs()), light.storm_bcc);
+                banks.advance(
+                    f64::from(time.delta_secs() * view.drift_speed),
+                    light.storm_bcc,
+                );
                 *banks
             })
         }
@@ -387,6 +410,10 @@ fn resolve_mist(
         near: lie.near,
         banks,
         drift: view.drift,
+        puffs: air::Puffs {
+            spread: view.patches,
+            ..lie.puffs
+        },
         fair: air::calm(light.storm_bcc),
         toward: light.cloud_glow_dir.to_array(),
         sky: horizon.distance().unwrap_or(CAM_FAR),

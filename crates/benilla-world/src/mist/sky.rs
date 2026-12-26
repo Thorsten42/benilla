@@ -153,6 +153,7 @@ mod tests {
             near: 0.0,
             banks: Default::default(),
             drift: 0.0,
+            puffs: benilla_farview::air::Puffs::default(),
             fair: 1.0,
             toward: [0.0, 1.0, 0.0],
             sky: 1000.0,

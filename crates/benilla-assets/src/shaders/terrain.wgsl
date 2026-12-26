@@ -70,7 +70,7 @@ struct TerrainVsOut {
     // The MCNR normal, read by the cliff projection alone.
     @location(7) world_normal: vec3<f32>,
     // tortoise: how thick the mist's banks are before this corner (`air::banked`).
-    @location(8) bank: vec2<f32>,
+    @location(8) bank: vec4<f32>,
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere

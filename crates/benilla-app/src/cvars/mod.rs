@@ -1012,6 +1012,14 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("fogDrift", v.map(|s| s.drift.to_string())));
     }
+    if set("WOW_MIST_SPEED") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("fogDriftSpeed", v.map(|s| s.drift_speed.to_string())));
+    }
+    if set("WOW_MIST_PATCHES") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("fogPatches", v.map(|s| s.patches.to_string())));
+    }
     if set("WOW_CLIFF_DETAIL") {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("cliffDetail", v.map(|s| flag(s.cliff_detail))));
@@ -1751,6 +1759,8 @@ mod tests {
         assert_eq!(d["horizonDistance"], 0.0);
         assert_eq!(d["mistDensity"], 0.0);
         assert_eq!(d["fogDrift"], 1.0);
+        assert_eq!(d["fogDriftSpeed"], 1.0);
+        assert_eq!(d["fogPatches"], 1.0);
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -2133,6 +2143,19 @@ mod tests {
         assert_eq!(res::<ViewDistance>(&app).drift, 1.0);
         apply(&mut app, "fogDrift", "0");
         assert_eq!(res::<ViewDistance>(&app).drift, 0.0);
+        // tortoise: the mist's pace, a quarter to four times its own, and its small clouds.
+        assert_eq!(res::<ViewDistance>(&app).drift_speed, 1.0);
+        apply(&mut app, "fogDriftSpeed", "2.5");
+        assert_eq!(res::<ViewDistance>(&app).drift_speed, 2.5);
+        apply(&mut app, "fogdriftspeed", "9");
+        assert_eq!(res::<ViewDistance>(&app).drift_speed, 4.0);
+        apply(&mut app, "fogDriftSpeed", "0");
+        assert_eq!(res::<ViewDistance>(&app).drift_speed, 0.25);
+        assert_eq!(res::<ViewDistance>(&app).patches, 1.0);
+        apply(&mut app, "fogPatches", "0");
+        assert_eq!(res::<ViewDistance>(&app).patches, 0.0);
+        apply(&mut app, "fogpatches", "5");
+        assert_eq!(res::<ViewDistance>(&app).patches, 2.0);
         // tortoise: the cliff projection, a switch.
         apply(&mut app, "lightTable", "1");
         assert!(res::<ViewDistance>(&app).light_table);
@@ -3126,6 +3149,8 @@ mod tests {
                 horizon: 0.0,
                 mist: 0.0,
                 drift: 1.0,
+                drift_speed: 1.0,
+                patches: 1.0,
             })
             .insert_resource(MsaaSetting { samples: 1 })
             // Literal: `TexFilterSetting::default()` reads `$WOW_TRILINEAR`/`$WOW_ANISO`.

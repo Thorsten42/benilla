@@ -234,7 +234,7 @@ struct GxVsOut {
     @location(5) color: vec4<f32>,
     // tortoise: the mist before a doodad (`air::through`), worked out at its corners: leaves
     // overlap many times, and their triangles are small beside the mist. A building's walls are
-    // not: they carry in xy how thick the mist's banks are before the corner (`air::banked`), and
+    // not: they carry what the corner asked of the mist before it (`air::banked`), and
     // their pixels work out the rest.
     @location(6) haze: vec4<f32>,
 }
@@ -292,7 +292,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
                 bank,
             );
         } else {
-            out.haze = vec4<f32>(bank, 0.0, 0.0);
+            out.haze = bank;
         }
     }
     return out;
@@ -388,7 +388,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
                     view.world_position.xyz,
                     in.world_position.xyz,
                     eye_z,
-                    in.haze.xy,
+                    in.haze,
                 );
             }
             rgb = haze.rgb + rgb * haze.w;

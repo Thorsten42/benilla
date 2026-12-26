@@ -79,6 +79,26 @@ struct Air {
     // four waves to four rows, their turns per yard along x, the same along z, their phases at
     // the eye and their heights. A height of 0 in the first: no banks.
     banks: array<vec4<f32>, 12>,
+    // The small clouds, `benilla_farview::drift::octaves`: two rows an octave of noise, the near
+    // layers' three and then the far layers' two. The first row turns yards on the map into the
+    // lattice's cells, x and z to the first number by xy and to the second by zw; the second is
+    // the eye's place in the lattice, the octave's height and its cells per yard of height. A
+    // height of 0 in the first: none.
+    clouds: array<vec4<f32>, 10>,
+    // x = how much lighter a thick cloud is than the mist's own colour, and darker a thin one;
+    // y is not read; z = the least of their thickness the two near layers keep in a window; w = the least the far one and the glow keep.
+    puff: vec4<f32>,
+    // x = the clouds' height under which a window is open; y = the height from which it is shut;
+    // z = how much of a far window the glow takes part in; w = how much thicker than its own a
+    // near layer is where the clouds stand shut.
+    window: vec4<f32>,
+    // The same two heights for the far layer and the glow; z = how far the near layers' windows
+    // are shut on average, w = the far ones'.
+    far_window: vec4<f32>,
+    // The yards across the largest of the near layers' clouds in x, of the far layers' in y;
+    // z = the yards of a way in the near layers, on the map, over which its clouds count in
+    // full; w = how much the clouds count at all, 1 a field of the full spread.
+    reach: vec4<f32>,
 };
 
 /// The least a way rises for the mist: on a level one two heights' difference has no digits left.
@@ -179,10 +199,8 @@ fn laid(under: vec4<f32>, l: Layer, lit: f32, depth: f32) -> vec4<f32> {
 
 /// How thick the banks are along `way`, from the eye to a surface: in x for the broad layer and
 /// in y for the low sheet, each on the part of the way that lies in it, against the layers' own
-/// thickness. A surface works this out at its corners and hands its pixels what lies between
-/// them, as banks are hundreds of yards wide and a pixel has no time for twelve waves; what has
-/// no corners of its own asks for it at the pixel.
-fn banked(a: Air, way: vec3<f32>) -> vec2<f32> {
+/// thickness.
+fn bank_pair(a: Air, way: vec3<f32>) -> vec2<f32> {
     if (a.banks[3].x == 0.0) {
         return vec2<f32>(1.0);
     }
@@ -199,9 +217,192 @@ fn banked(a: Air, way: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(high, banks(a, way, part_low.x, part_low.y));
 }
 
-/// The mist along `way` over `behind`, which is such a pair. `bank` is [`banked`] of the way.
-fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>, bank: vec2<f32>) -> vec4<f32> {
+/// `benilla_farview::drift::lattice`: a lattice point's own number, 0 to 1.
+fn lattice(p: vec2<u32>) -> f32 {
+    var h = (p.x * 0x9E3779B1u) ^ (p.y * 0x85EBCA77u);
+    h = h ^ (h >> 15u);
+    h = h * 0x2C1B3C6Du;
+    h = h ^ (h >> 12u);
+    h = h * 0x297A2D39u;
+    h = h ^ (h >> 15u);
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+/// `benilla_farview::drift::noise`: the lattice's numbers eased between its points, about a mean
+/// of nothing. A function and no texture, as every world shader reads the mist and none has a
+/// binding to spare for it.
+fn noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let s = f * f * (3.0 - 2.0 * f);
+    let wrap = vec2<u32>(1023u, 1023u);
+    let i = vec2<u32>(vec2<i32>(cell)) & wrap;
+    let j = (i + vec2<u32>(1u, 1u)) & wrap;
+    let low = mix(lattice(i), lattice(vec2<u32>(j.x, i.y)), s.x);
+    let high = mix(lattice(vec2<u32>(i.x, j.y)), lattice(j), s.x);
+    return mix(low, high, s.y) - 0.5;
+}
+
+/// One octave of the small clouds at `at` from the eye; `cells` and `own` are its two rows.
+fn octave(cells: vec4<f32>, own: vec4<f32>, at: vec3<f32>) -> f32 {
+    let lean = at.y * own.w;
+    let p = own.xy + vec2<f32>(dot(cells.xy, at.xz) + lean, dot(cells.zw, at.xz) + 0.6 * lean);
+    return own.z * noise(p);
+}
+
+/// The spread of the near layers' three octaves against their largest alone
+/// (`benilla_farview::drift`'s heights 1, 0.7 and 0.45).
+const WIDEST: f32 = 1.3;
+
+/// The largest octave of the near layers' clouds alone, scaled to the spread of all three: what
+/// a place far along a way is read by, where the finer ones would cost more than they show.
+fn widest_cloud(a: Air, at: vec3<f32>) -> f32 {
+    return WIDEST * octave(a.clouds[0], a.clouds[1], at);
+}
+
+/// The two large octaves of the near layers' clouds at `at` from the eye: how thick they are
+/// there, about their mean of nothing. A way's mean would even a cloud out, so the field is read
+/// at a few places of the way ([`clouded`]).
+fn coarse_cloud(a: Air, at: vec3<f32>) -> f32 {
+    return octave(a.clouds[0], a.clouds[1], at) + octave(a.clouds[2], a.clouds[3], at);
+}
+
+/// `benilla_farview::drift::cloud_at` of the near layers' three: the ragged edges too.
+fn cloud(a: Air, at: vec3<f32>) -> f32 {
+    return coarse_cloud(a, at) + octave(a.clouds[4], a.clouds[5], at);
+}
+
+/// The far layers' clouds over the land a way ends at, on the map alone, so a cliff stands in
+/// one cloud from foot to top.
+fn far_clouds(a: Air, way: vec3<f32>) -> f32 {
+    return octave(a.clouds[6], a.clouds[7], way) + octave(a.clouds[8], a.clouds[9], way);
+}
+
+/// The angle a cloud takes up from top to bottom, in radians, under which it counts for nothing
+/// and from which for all it is.
+const UPRIGHT: vec2<f32> = vec2<f32>(0.008, 0.03);
+
+/// How much of itself a cloud `cell` yards across shows where `way` ends, 0 to 1. Clouds lie on
+/// the land, and land seen flat from afar draws each of them out into a line: there they even
+/// out into the mist's mean, as the many a long look crosses do.
+fn upright(cell: f32, way: vec3<f32>, len: f32) -> f32 {
+    return smoothstep(UPRIGHT.x, UPRIGHT.y, cell * abs(way.y) / (len * len));
+}
+
+/// How far a window is shut where the small clouds are `height` thick: 0 is open, 1 shut.
+fn shut(a: Air, height: f32) -> f32 {
+    return smoothstep(a.window.x, a.window.y, height);
+}
+
+/// The map distances from the eye of the three places a way reads the small clouds at, in the
+/// yards the mist takes to hide a thing at the eye's height, and the least and most yards one
+/// such unit is.
+const NEAR_MARKS: vec3<f32> = vec3<f32>(0.5, 1.2, 2.6);
+const NEAR_SPAN: vec2<f32> = vec2<f32>(120.0, 350.0);
+
+/// What the small clouds make of the mist along `way`: in x how thick the two near layers are
+/// against their own, in y how much lighter than the mist's own colour its first depth is (and
+/// darker, below 0), in z how much the far layer and the glow keep. The mean of x and of z is 1,
+/// so a mist with clouds is no thinner on the whole.
+fn clouded(a: Air, way: vec3<f32>) -> vec3<f32> {
     let len = max(length(way), 0.001);
+    let rise = select(way.y, LEAST_RISE, abs(way.y) < LEAST_RISE);
+    let down = sunk(a, a.high, rise);
+    // A corner that can show no cloud reads none: most of a far view lies flat before the eye
+    // or far below it, and the noise is the costly part.
+    var kept = 1.0;
+    if (len > min(a.start.y, a.start.z)) {
+        // From a height one looks down through all of the haze wherever it is thin, and a
+        // window there is a dark slab of land before pale mountains: none from above.
+        let level = 1.0 - smoothstep(0.03, 0.12, -way.y / len);
+        let told = upright(a.reach.y, way, len) * level * a.reach.w;
+        if (told > 0.02) {
+            // Thin where the far layers' clouds are thin on the way to that land.
+            let thin = smoothstep(a.far_window.x, a.far_window.y, far_clouds(a, 0.8 * way));
+            // What the windows take away the haze between them carries: no thinner on the whole.
+            kept = mix(a.puff.w, 1.0, mix(a.far_window.w, thin, told))
+                / mix(a.puff.w, 1.0, a.far_window.w);
+        }
+    }
+    // The small clouds are read at places that do not move as the eye looks up or down: a
+    // place that slid along the way with its slope would draw every cloud out into a line.
+    let plan = max(length(way.xz), 0.001);
+    // The part of the way that lies in the layer, as two shares of it.
+    let part = within(a.high, a.high.x + down, rise, min(a.start.x / len, 1.0));
+    // A long way through the layer crosses many clouds and meets their mean: from a height
+    // the far land lies in an even mist, and the patches show on the land below. The clouds
+    // count in full over `reach` yards of it and not at all from three times that.
+    let span = (part.y - part.x) * plan;
+    let few = clamp(1.5 - 0.5 * span / a.reach.z, 0.0, 1.0) * a.reach.w;
+    if (few <= 0.0) {
+        return vec3<f32>(1.0, 0.0, kept);
+    }
+    // Three places at set distances from the eye on the map: half the yards the mist takes to
+    // hide a thing at the eye's height, a little more than them, and well beyond.
+    let level = -1.0 / min(a.depth.x * exp2(max(a.high.x, 0.0) * a.high.w), -0.000001);
+    let out_at = clamp(NEAR_MARKS * level, NEAR_MARKS * NEAR_SPAN.x, NEAR_MARKS * NEAR_SPAN.y);
+    let s = out_at / plan;
+    // Each counts as far as the way is in the layer there.
+    let edge = plan / (0.3 * out_at);
+    let w = clamp((part.y - s) * edge, vec3<f32>(0.0), vec3<f32>(1.0))
+        * clamp((s - part.x) * edge + 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+    // A window through the two near layers: the way is clear as far as the clouds are thin
+    // at the places that count; one that does not count is the mist's mean. The tone is told
+    // by the places before the eye alone: told from where a way ends, a view from a height
+    // paints every far slope light or dark.
+    var shuts = 0.0;
+    var seen = 0.0;
+    if (w.x > 0.0) {
+        let c = cloud(a, way * min(s.x, 1.0));
+        shuts += w.x * shut(a, c);
+        seen += w.x * c;
+    }
+    if (w.y > 0.0) {
+        let c = coarse_cloud(a, way * min(s.y, 1.0));
+        shuts += w.y * shut(a, c);
+        seen += 0.6 * w.y * c;
+    }
+    if (w.z > 0.0) {
+        shuts += w.z * shut(a, widest_cloud(a, way * min(s.z, 1.0)));
+    }
+    // And two where a way ends in the layer, on the land it lies on: there and a step back.
+    let ended = smoothstep(0.8, 1.0, part.y) * upright(a.reach.x, way, len);
+    if (ended > 0.0) {
+        let back = min(0.5 * (part.y - part.x), 600.0 / plan);
+        shuts += ended
+            * (shut(a, coarse_cloud(a, way * part.y))
+                + shut(a, widest_cloud(a, way * (part.y - back))));
+    }
+    let counted = w.x + w.y + w.z + 2.0 * ended;
+    let closed = mix(a.far_window.z, (shuts + (5.0 - counted) * a.far_window.z) / 5.0, few);
+    return vec3<f32>(mix(a.puff.z, a.window.w, closed), few * seen, kept);
+}
+
+/// What a surface asks of the mist at its corners and hands its pixels, as banks and clouds are
+/// far wider than a triangle and a pixel has time neither for twelve waves nor for the clouds'
+/// noise: in xy how thick the broad layer and the low sheet are along `way` against their own, by
+/// the banks ([`bank_pair`]) and the small clouds' windows; in z the clouds' tone; in w how much
+/// the far layer and the glow keep ([`clouded`]).
+fn banked(a: Air, way: vec3<f32>) -> vec4<f32> {
+    let pair = bank_pair(a, way);
+    if (a.clouds[1].z == 0.0) {
+        return vec4<f32>(pair, 0.0, 1.0);
+    }
+    let c = clouded(a, way);
+    return vec4<f32>(pair * c.x, c.y, c.z);
+}
+
+/// The same with the small clouds at their mean, for what has no corners of its own and asks at
+/// every pixel: the open sky's rim, a particle.
+fn even(a: Air, way: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(bank_pair(a, way), 0.0, 1.0);
+}
+
+/// The mist along `way` over `behind`, which is such a pair. `corners` is [`banked`] of the way,
+/// or [`even`] of it.
+fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>, corners: vec4<f32>) -> vec4<f32> {
+    let len = max(length(way), 0.001);
+    let bank = max(corners.xy, vec2<f32>(LEAST_BANK));
     let lit = dot(way, a.toward.xyz) / len;
     let rise = select(way.y, LEAST_RISE, abs(way.y) < LEAST_RISE);
     let down = sunk(a, a.high, rise);
@@ -209,14 +410,16 @@ fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>, bank: vec2<f32>) -> vec4<f3
     var out = behind;
     // The two that begin farther out: the far one, and the glow before it.
     if (len > min(a.start.y, a.start.z)) {
+        // A window in them is wide-edged: far haze thins out, it does not end ([`clouded`]).
+        let kept = corners.w;
         // The far one thins out so slowly that the middle of its way stands for the whole.
         let beyond = max(len - a.start.z, 0.0);
         let middle = max(a.high.x + down + way.y * (1.0 - 0.5 * beyond / len), 0.0);
         // It also thins the higher the eye stands over what it looks at: from a hill one sees the
         // land below, while a level way and one up to the mountains keep all of it.
         let over = max(-way.y, 0.0) * a.layer[2].light.w;
-        let far = a.depth.z * beyond * exp2(middle * a.layer[2].shade.w + over);
-        let glow = a.depth.y * max(len - a.start.y, 0.0) * share;
+        let far = a.depth.z * beyond * exp2(middle * a.layer[2].shade.w + over) * kept;
+        let glow = a.depth.y * max(len - a.start.y, 0.0) * share * mix(1.0, kept, a.window.z);
         out = laid(out, a.layer[2], lit, far);
         out = laid(out, a.layer[1], lit, glow);
     }
@@ -237,11 +440,21 @@ fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>, bank: vec2<f32>) -> vec4<f3
         near = mix(near, colour(a.layer[3], lit), part);
         limit = mix(limit, a.layer[3].scatter.w, part);
     }
+    // What the eye sees of a mist is its first depth: there a thick cloud is lighter than the
+    // mist's own colour and a thin one darker ([`clouded`]), by the share of the mist's light
+    // that comes from before the places that tell it: from a height the mist at the eye is thin,
+    // and what one sees is the mist on the land far below.
+    if (corners.z != 0.0) {
+        let level = -1.0 / min(a.depth.x * exp2(max(a.high.x, 0.0) * a.high.w), -0.000001);
+        let told = clamp(NEAR_MARKS.y * level, NEAR_MARKS.y * NEAR_SPAN.x, NEAR_MARKS.y * NEAR_SPAN.y);
+        let first = min((1.0 - exp2(-told / level)) / max(1.0 - exp2(depth), 0.001), 1.0);
+        near *= 1.0 + a.puff.x * first * clamp(corners.z, -1.5, 1.5);
+    }
     return mix(out, vec4<f32>(near, 0.0), limit * (1.0 - exp2(depth)));
 }
 
 /// The mist before what is the horizon's own colour already: the far mountains' outline.
-fn before(a: Air, rgb: vec3<f32>, eye: vec3<f32>, at: vec3<f32>, bank: vec2<f32>) -> vec3<f32> {
+fn before(a: Air, rgb: vec3<f32>, eye: vec3<f32>, at: vec3<f32>, bank: vec4<f32>) -> vec3<f32> {
     return layers(a, vec4<f32>(rgb, 0.0), at - eye, bank).rgb;
 }
 
@@ -254,7 +467,7 @@ fn sky(a: Air, way: vec3<f32>) -> vec4<f32> {
     }
     let rise = max(way.y, 0.0) / 0.035;
     let far = way * a.toward.w;
-    let out = layers(a, vec4<f32>(0.0, 0.0, 0.0, 1.0), far, banked(a, far));
+    let out = layers(a, vec4<f32>(0.0, 0.0, 0.0, 1.0), far, even(a, far));
     return vec4<f32>(out.rgb, 1.0 - out.w) * exp(-rise * rise);
 }
 
@@ -267,7 +480,7 @@ fn through(
     eye: vec3<f32>,
     at: vec3<f32>,
     eye_z: f32,
-    bank: vec2<f32>,
+    bank: vec4<f32>,
 ) -> vec4<f32> {
     // The world ends into the sky behind it, at the far view's horizon or at the wall: a range
     // from the eye, as in `closing`.
@@ -284,7 +497,7 @@ fn seen(
     at: vec3<f32>,
     eye_z: f32,
     rgb: vec3<f32>,
-    bank: vec2<f32>,
+    bank: vec4<f32>,
 ) -> vec3<f32> {
     let haze = through(a, fog, eye, at, eye_z, bank);
     return haze.rgb + rgb * haze.w;

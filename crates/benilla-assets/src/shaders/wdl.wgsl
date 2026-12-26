@@ -45,7 +45,7 @@ struct WdlVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     // tortoise: how thick the mist's banks are before this corner (`air::banked`).
-    @location(1) bank: vec2<f32>,
+    @location(1) bank: vec4<f32>,
 }
 
 struct WdlFsOut {

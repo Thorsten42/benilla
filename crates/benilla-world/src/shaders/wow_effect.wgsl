@@ -175,7 +175,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 view.world_position,
                 view.world_position + in.from_eye,
                 in.view_z,
-                air::banked(wow_light.mist, in.from_eye),
+                air::even(wow_light.mist, in.from_eye),
             );
             // Its colour comes weighted, the other policies' has to be.
             let own = wow_params.fog.x < 1.5;

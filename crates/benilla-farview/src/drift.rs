@@ -19,6 +19,16 @@
 //! mist of a whole neighbourhood thins for a few minutes and comes back, as on a fine day it does.
 //! They are three waves many miles long that run on by the clock alone, so they need no place in the
 //! shader: a view lies within one stretch of them, and the frame takes their height at the eye.
+//!
+//! And through all of it drift the small clouds ([`octaves`]): a mist is not one grey mass but
+//! thick and thin side by side, and where it is thinnest a window opens through which the land
+//! stands nearly clear, until the next cloud closes it. No sum of waves looks like that: a few
+//! waves show their lattice, and bent by one another they show marble. So the small clouds are
+//! noise, values on a lattice from a whole-number hash ([`lattice`]) that the shader works out
+//! itself at a few places of each way (`air.wgsl`'s `cloud`), with no texture and no binding.
+//! Three octaves a few hundred yards and less across belong to the two near layers, two the size
+//! of a valley to the far layer and the glow. Each is drawn out along its wind and leans with
+//! height, and each travels with a wind of its own, the small ones faster than the banks.
 
 /// How many waves the field is made of.
 pub const WAVES: usize = 12;
@@ -31,7 +41,42 @@ const LENGTHS: [(f32, f32); 2] = [(620.0, 1400.0), (300.0, 620.0)];
 /// How much the second pattern counts against the first.
 const SECOND: f32 = 0.75;
 /// The winds that carry the two patterns in clear weather, yards a second along x and z.
-pub const WINDS: [[f32; 2]; 2] = [[2.8, 1.0], [2.0, 3.6]];
+pub const WINDS: [[f32; 2]; 2] = [[7.0, 2.5], [5.0, 9.0]];
+
+/// How many octaves of noise the small clouds are made of: the near layers' three, each less than
+/// half the size of the one before, then the two of the far layers' windows.
+pub const CLOUDS_NEAR: usize = 3;
+/// The far layers' octaves.
+pub const CLOUDS_FAR: usize = 2;
+/// All of them.
+pub const CLOUDS: usize = CLOUDS_NEAR + CLOUDS_FAR;
+/// The rows they take in the light buffer, two an octave.
+pub const CLOUD_ROWS: usize = 2 * CLOUDS;
+/// The octaves' cells, yards across the wind, and their heights against the first of their kind.
+/// A cloud is a cell or two across: the near ones a few hundred yards with ragged edges of tens,
+/// the far ones the size of a valley.
+const CLOUD_CELLS: [(f32, f32); CLOUDS] = [
+    (240.0, 1.0),
+    (105.0, 0.7),
+    (46.0, 0.45),
+    (1100.0, 1.0),
+    (460.0, 0.5),
+];
+/// How much longer a cloud is along the wind than across it: the wind draws mist out.
+const CLOUD_STRETCH: f32 = 1.6;
+/// How many yards a cloud leans over for each yard of height: a field that knew no height would
+/// hang in the air as curtains; leaning, a cloud is a wisp drawn up and along.
+const CLOUD_LEAN: f32 = 1.2;
+/// The wind that carries the small clouds, across the banks' two so they slide over each other.
+pub const CLOUD_WIND: [f32; 2] = [9.5, -5.0];
+/// How much faster each finer octave travels than the one before, and how far its wind is turned
+/// from it, in radians: the edges of a cloud run ahead of its body, so it changes as it goes.
+const CLOUD_SHEAR: (f32, f32) = (0.22, 0.16);
+/// The lattice comes back after this many cells: far more than a view holds, and few enough for
+/// a place in it to keep its digits.
+const LATTICE: f64 = 1024.0;
+/// The spread of one octave of [`noise`]: lattice numbers spread evenly over one, eased between.
+const NOISE_SPREAD: f32 = 0.214_45;
 /// The most a wave runs on by itself, turns a second: banks grow and pass away as they travel.
 const OWN: f32 = 0.001;
 /// The shortest stretch of a wave a way's mean is taken over, in turns. A way that runs along a
@@ -118,12 +163,102 @@ pub fn waves() -> [Wave; WAVES] {
     waves
 }
 
+/// The yards across the largest of the near layers' clouds, and of the far layers'.
+pub fn cloud_cells() -> (f32, f32) {
+    (CLOUD_CELLS[0].0, CLOUD_CELLS[CLOUDS_NEAR].0)
+}
+
+/// One octave of the small clouds' noise.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Octave {
+    /// The lattice's cells from yards on the map: a place's x and z give its cell's first number
+    /// by the first two of these and its second by the last two.
+    pub cells: [f32; 4],
+    /// Its height in a field whose spread is 1.
+    pub height: f32,
+    /// Cells per yard of height, along the lattice's first axis.
+    pub lean: f32,
+    /// The wind that carries it, yards a second along x and z.
+    pub wind: [f32; 2],
+}
+
+/// The octaves, the same in every session: the near layers' first, each kind's heights such that
+/// its sum has the spread 1. Every octave's lattice is turned against the others', so no line of
+/// one shows through the sum, and drawn out along its wind.
+pub fn octaves() -> [Octave; CLOUDS] {
+    let blows = CLOUD_WIND[1].atan2(CLOUD_WIND[0]);
+    std::array::from_fn(|i| {
+        let far = i >= CLOUDS_NEAR;
+        let k = if far { i - CLOUDS_NEAR } else { i };
+        let (cell, height) = CLOUD_CELLS[i];
+        let kind = if far {
+            &CLOUD_CELLS[CLOUDS_NEAR..]
+        } else {
+            &CLOUD_CELLS[..CLOUDS_NEAR]
+        };
+        let spread = kind.iter().map(|(_, h)| h * h).sum::<f32>().sqrt() * NOISE_SPREAD;
+        // The far windows travel with the banks' own winds, slower than the small clouds.
+        let wind = if far {
+            WINDS[k % 2]
+        } else {
+            let (faster, turned) = (1.0 + CLOUD_SHEAR.0 * k as f32, CLOUD_SHEAR.1 * k as f32);
+            let (sin, cos) = turned.sin_cos();
+            [
+                faster * (CLOUD_WIND[0] * cos - CLOUD_WIND[1] * sin),
+                faster * (CLOUD_WIND[0] * sin + CLOUD_WIND[1] * cos),
+            ]
+        };
+        let along = if far { wind[1].atan2(wind[0]) } else { blows };
+        // Along the wind and across it, then the lattice's own turn.
+        let (sin, cos) = along.sin_cos();
+        let (u, v) = ([cos / CLOUD_STRETCH, sin / CLOUD_STRETCH], [-sin, cos]);
+        let (turn_sin, turn_cos) = (0.6 + 1.1 * i as f32).sin_cos();
+        Octave {
+            cells: [
+                (u[0] * turn_cos - v[0] * turn_sin) / cell,
+                (u[1] * turn_cos - v[1] * turn_sin) / cell,
+                (u[0] * turn_sin + v[0] * turn_cos) / cell,
+                (u[1] * turn_sin + v[1] * turn_cos) / cell,
+            ],
+            height: height / spread,
+            lean: if far { 0.0 } else { CLOUD_LEAN / cell },
+            wind,
+        }
+    })
+}
+
+/// A lattice point's own number, 0 to 1: `air.wgsl`'s `lattice`, bit for bit.
+pub fn lattice(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    (h >> 8) as f32 * (1.0 / 16_777_216.0)
+}
+
+/// `air.wgsl`'s `noise`: the lattice's numbers eased between its points, about a mean of nothing.
+/// No texture: every world shader reads the mist, and a function costs none of them a binding.
+pub fn noise([x, y]: [f32; 2]) -> f32 {
+    let (cx, cy) = (x.floor(), y.floor());
+    let ease = |f: f32| f * f * (3.0 - 2.0 * f);
+    let (sx, sy) = (ease(x - cx), ease(y - cy));
+    let wrap = |c: f32, step: i32| ((c as i32).wrapping_add(step) as u32) & 1023;
+    let at = |dx, dy| lattice(wrap(cx, dx), wrap(cy, dy));
+    let low = at(0, 0) + (at(1, 0) - at(0, 0)) * sx;
+    let high = at(0, 1) + (at(1, 1) - at(0, 1)) * sx;
+    low + (high - low) * sy - 0.5
+}
+
 /// Where the banks are: each wave's phase at the map's origin, in turns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Banks {
     phase: [f64; WAVES],
     /// The slow waves' phases at the map's origin, in turns.
     slow: [f64; SPELL_WAVES],
+    /// How far its wind has carried each octave of the small clouds, in yards along x and z.
+    carried: [[f64; 2]; CLOUDS],
 }
 
 impl Default for Banks {
@@ -138,6 +273,7 @@ impl Banks {
         let mut banks = Self {
             phase: std::array::from_fn(|i| f64::from(scatter(i + 17))),
             slow: std::array::from_fn(|i| f64::from(scatter(i + 29))),
+            carried: [[0.0; 2]; CLOUDS],
         };
         banks.advance(secs, storm);
         banks
@@ -150,6 +286,10 @@ impl Banks {
             let wind = WINDS[i / IN_PATTERN];
             let carried = f64::from(w.turn[0] * wind[0] + w.turn[1] * wind[1]) * gust;
             *phase = (*phase + (f64::from(w.own) - carried) * dt).rem_euclid(1.0);
+        }
+        for (o, carried) in octaves().iter().zip(&mut self.carried) {
+            carried[0] += f64::from(o.wind[0]) * gust * dt;
+            carried[1] += f64::from(o.wind[1]) * gust * dt;
         }
         for (slow, minutes) in self.slow.iter_mut().zip(SPELL_MINUTES) {
             *slow = (*slow + dt / (60.0 * minutes)).rem_euclid(1.0);
@@ -192,6 +332,52 @@ impl Banks {
         }
         rows
     }
+
+    /// The small clouds' rows for an eye at `eye`, two an octave: the lattice's cells from yards
+    /// ([`Octave::cells`]); then the eye's own place in the lattice, the octave's height in a
+    /// field of the spread `amount`, and its cells per yard of height.
+    pub fn cloud_rows(&self, eye: [f32; 3], amount: f32) -> [[f32; 4]; CLOUD_ROWS] {
+        let mut rows = [[0.0; 4]; CLOUD_ROWS];
+        for (i, o) in octaves().iter().enumerate() {
+            let x = f64::from(eye[0]) - self.carried[i][0];
+            let z = f64::from(eye[2]) - self.carried[i][1];
+            let lean = f64::from(o.lean) * f64::from(eye[1]);
+            let [a, b, c, d] = o.cells.map(f64::from);
+            // Each octave starts somewhere else in the lattice.
+            let first = a * x + b * z + lean + 37.3 + 211.7 * i as f64;
+            let second = c * x + d * z + LEAN_SECOND * lean + 91.1 + 163.3 * i as f64;
+            rows[2 * i] = o.cells;
+            rows[2 * i + 1] = [
+                first.rem_euclid(LATTICE) as f32,
+                second.rem_euclid(LATTICE) as f32,
+                o.height * amount.max(0.0),
+                o.lean,
+            ];
+        }
+        rows
+    }
+}
+
+/// How much of a cloud's lean goes along the lattice's second axis.
+const LEAN_SECOND: f64 = 0.6;
+
+/// `air.wgsl`'s `cloud`: the small clouds' height at `way` from the eye the rows were made for,
+/// summed over the octaves `which` of them.
+pub fn cloud_at(
+    rows: &[[f32; 4]; CLOUD_ROWS],
+    way: [f32; 3],
+    which: std::ops::Range<usize>,
+) -> f32 {
+    which
+        .map(|i| {
+            let (m, o) = (rows[2 * i], rows[2 * i + 1]);
+            let lean = way[1] * o[3];
+            o[2] * noise([
+                o[0] + m[0] * way[0] + m[1] * way[2] + lean,
+                o[1] + m[2] * way[0] + m[3] * way[2] + LEAN_SECOND as f32 * lean,
+            ])
+        })
+        .sum()
 }
 
 /// The rows' waves one by one: turns per yard along x and z, the phase at the eye, the height.
@@ -410,6 +596,80 @@ mod tests {
 
     /// No two waves are alike, a pattern's waves point all round, and the second pattern is the
     /// finer one.
+    #[test]
+    fn the_small_clouds_have_no_mean_and_the_spread_asked_for() {
+        let rows = Banks::at(300.0, 0.0).cloud_rows([900.0, 40.0, -2100.0], 1.0);
+        for which in [0..CLOUDS_NEAR, CLOUDS_NEAR..CLOUDS] {
+            // A field of noise has no mean only over many of its largest cells.
+            let step = if which.start == 0 { 97.0 } else { 353.0 };
+            let (mut sum, mut square, mut n) = (0.0f64, 0.0f64, 0.0f64);
+            for i in 0..200 {
+                for j in 0..200 {
+                    let way = [(i as f32 - 100.0) * step, 0.0, (j as f32 - 100.0) * step];
+                    let h = f64::from(cloud_at(&rows, way, which.clone()));
+                    sum += h;
+                    square += h * h;
+                    n += 1.0;
+                }
+            }
+            let mean = sum / n;
+            let spread = (square / n - mean * mean).sqrt();
+            assert!(mean.abs() < 0.08, "mean {mean}");
+            assert!((spread - 1.0).abs() < 0.08, "spread {spread}");
+        }
+        let none = Banks::default().cloud_rows([0.0; 3], 0.0);
+        assert_eq!(cloud_at(&none, [300.0, 0.0, 100.0], 0..CLOUDS), 0.0);
+    }
+
+    #[test]
+    fn the_noise_has_no_seam_at_a_cell_or_where_the_lattice_comes_back() {
+        for (x, y) in [
+            (3.0f32, 7.3f32),
+            (1023.0, 512.4),
+            (0.0, 0.0),
+            (700.25, 1024.0),
+        ] {
+            let before = noise([x - 0.0005, y]);
+            let after = noise([x + 0.0005, y]);
+            assert!((before - after).abs() < 0.002, "{x} {y}: {before} {after}");
+        }
+        assert!((noise([5.3, 9.7]) - noise([5.3 - 1024.0, 9.7 + 1024.0])).abs() < 1e-3);
+        // The lattice's numbers fill their range.
+        let all: Vec<f32> = (0..64)
+            .flat_map(|x| (0..64).map(move |y| lattice(x, y)))
+            .collect();
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        assert!((mean - 0.5).abs() < 0.02, "{mean}");
+        assert!(all.iter().all(|v| (0.0..1.0).contains(v)));
+    }
+
+    #[test]
+    fn the_small_clouds_stand_in_the_world_and_travel_with_their_wind() {
+        let banks = Banks::at(1234.0, 0.0);
+        let place = [431.0f32, 55.0, -1290.0];
+        let seen = |banks: &Banks, eye: [f32; 3], place: [f32; 3]| {
+            let way = [place[0] - eye[0], place[1] - eye[1], place[2] - eye[2]];
+            cloud_at(&banks.cloud_rows(eye, 1.0), way, 0..CLOUDS)
+        };
+        let here = seen(&banks, [0.0, 30.0, 0.0], place);
+        let there = seen(&banks, [15_000.0, 210.0, -9000.0], place);
+        assert!((here - there).abs() < 0.02, "{here} {there}");
+        // The first octave alone a while later, where its wind has carried it.
+        let wind = octaves()[0].wind;
+        let first = |banks: &Banks, place: [f32; 3]| {
+            cloud_at(&banks.cloud_rows([0.0; 3], 1.0), place, 0..1)
+        };
+        let mut later = banks;
+        later.advance(20.0, 0.0);
+        let moved = [
+            place[0] + 20.0 * wind[0],
+            place[1],
+            place[2] + 20.0 * wind[1],
+        ];
+        assert!((first(&banks, place) - first(&later, moved)).abs() < 0.02);
+        assert!((first(&banks, place) - first(&later, place)).abs() > 0.02);
+    }
+
     #[test]
     fn the_waves_differ() {
         let w = waves();
