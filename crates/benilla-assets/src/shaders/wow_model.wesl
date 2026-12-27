@@ -23,6 +23,7 @@ import bevy_pbr::render::{
     mesh_functions,
 };
 import benilla_assets::shaders::air;
+import benilla_assets::shaders::lamps;
 
 // bevy_pbr's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -95,6 +96,8 @@ struct WowLight {
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
     mist: air::Air,
+    // tortoise: the lamps round the eye (`lamps.wesl`).
+    lamps: lamps::Lamps,
     // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
     // shader declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 57344>,
@@ -402,6 +405,33 @@ fn body_tint(fade_tag: u32) -> vec3<f32> {
 fn highlight_add(raw_tag: u32) -> vec3<f32> {
     return select(vec3<f32>(0.0), wow_light.light_ambient.rgb, (raw_tag & 0x80000000u) != 0u);
 }
+
+// tortoise: the lamps' light on a surface at `at` that faces `n` (`lamps.wesl`): the lamps of the
+// point's cell, up to eight. Nothing while there are none.
+fn lamp_light(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (wow_light.lamps.state.x < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let c = lamps::cell(wow_light.lamps.state, wow_light.lamps.grid, at);
+    if (c < 0) {
+        return vec3<f32>(0.0);
+    }
+    let row = wow_light.lamps.cells[c];
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let pair = u32(row[k / 2u]);
+        let i = select(pair & 1023u, pair >> 10u, (k & 1u) == 1u);
+        if (i == 0u) {
+            break;
+        }
+        let place = wow_light.lamps.table[2u * i - 2u];
+        let light = wow_light.lamps.table[2u * i - 1u];
+        sum += lamps::glow(wow_light.lamps.grid, place, light, at, n)
+            * lamps::waver(place, light, wow_light.lamps.grid.w, wow_light.sh_c16.w);
+    }
+    return sum;
+}
+
 
 // The lit colour at one vertex: the reference lights in the vertex stage (`Model2.bls` evaluates
 // the SH and writes `oD0`; WMO and clutter run FFP T&L) and the rasterizer interpolates the
@@ -839,6 +869,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             );
         }
     }
+    // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
+    lit_rgb += base.rgb
+        * select(vec3<f32>(1.0), m.tint.rgb, is_wmo)
+        * lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.world_normal));
     // The unlit path: an M2's unlit program outputs `c28 + c29` (`0x70c663`-`0x70c693` fold the
     // tint·M2Color term into `c29` beside the highlight), so the texel modulates
     // `clamp(C·tint + highlight)`, C the M2Color. A WMO keeps the plain modulate.
