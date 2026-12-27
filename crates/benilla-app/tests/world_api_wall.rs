@@ -134,6 +134,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("mac_quit::MacQuitPlugin", "record"),
     ("mat_anim_table::MatAnimMirrors", "record"),
     ("mat_anim_table::MatAnimTable", "record"),
+    ("lighting::LampTable", "record"),
     ("mat_anim_table::affine_row", "record"),
     ("mesh_tag::HIGHLIGHT_BIT", "record"),
     ("mist::MistTable", "record"),
