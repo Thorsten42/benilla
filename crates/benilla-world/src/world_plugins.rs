@@ -119,6 +119,10 @@ impl PluginGroup for WorldPlugins {
             // Water foam decals (`CWater0Ripple`): wake, ring and step-in splash.
             .add(crate::water_fx::WaterFxPlugin)
             .add(crate::ffx_glow::FfxGlowPlugin)
+            // tortoise: sunbeams past what stands before the sun, drawn before the glow (`sunShafts`).
+            .add(crate::sun_shafts::SunShaftsPlugin)
+            // tortoise: a halo round each lamp, in the mist at night (`lampLight`).
+            .add(crate::lamp_halos::LampHalosPlugin)
             .add(crate::ribbons::RibbonPlugin)
             // Stuck-modifier reconciliation: macOS system shortcuts (⇧⌘5) swallow modifier
             // releases without a focus loss, wedging every bare-key binding.
