@@ -253,6 +253,7 @@
             end
 
             local world = Page(WORLD_APPEARANCE)
+            local detailRow = "smallCull"
             if ( world ) then
                 -- Terrain Distance runs on to the 3.3.5 client's 1277, on our window's step,
                 -- which keeps 1.12's stops (177 + n * 60).
@@ -262,6 +263,13 @@
                         option.step = BENILLA_FARCLIP_STEP
                         option.desc = Desc(option.desc, "777, the original game's farthest")
                         option.benillaValue = "yards"
+                    end
+                    -- Environment Detail: Turtle's row reads and writes `smallCull` as a stop 0..2,
+                    -- which here holds the reference's 0.07/0.04/0.01, so the row always read Low
+                    -- and moved nothing. `WorldDetail` is the stop itself.
+                    if ( option.cvar == "smallCull" and option.maxval == 2 ) then
+                        option.cvar = "WorldDetail"
+                        detailRow = "WorldDetail"
                     end
                 end
             end
@@ -329,7 +337,7 @@
                 BENILLA_TOOLTIP_MIST, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "farclip", Slider("BENILLA_OPTION_HORIZON_DISTANCE", "horizonDistance",
                 BENILLA_TOOLTIP_HORIZON_DISTANCE, 0, 8000, 1000, "0", { "Classic", "8000" }))
-            Insert(world, "smallCull", Slider("BENILLA_OPTION_ENVIRONMENT_DISTANCE",
+            Insert(world, detailRow, Slider("BENILLA_OPTION_ENVIRONMENT_DISTANCE",
                 "environmentDistance", BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE, 1, 4, 0.25, "100%",
                 classicToMore))
             Insert(world, "environmentDistance", Slider("BENILLA_OPTION_GROUND_COVER_DENSITY",
