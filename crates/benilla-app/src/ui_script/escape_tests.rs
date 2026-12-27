@@ -607,11 +607,12 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
     let names = |page: u32| s.eval::<String>(&format!("return Names({page})")).unwrap();
     assert_eq!(
         names(3),
-        "FARCLIP,BENILLA_OPTION_HORIZON_DISTANCE,BENILLA_OPTION_MIST,BENILLA_OPTION_FOG_DISTANCE,\
+        "BENILLA_OPTION_GRAPHICS_STYLE,FARCLIP,BENILLA_OPTION_HORIZON_DISTANCE,BENILLA_OPTION_MIST,BENILLA_OPTION_FOG_DISTANCE,\
          ENVIRONMENT_DETAIL,\
          BENILLA_OPTION_ENVIRONMENT_DISTANCE,BENILLA_OPTION_GROUND_COVER_DENSITY,\
          BENILLA_OPTION_CLIFF_DETAIL,BENILLA_OPTION_LIGHT_TABLE,BENILLA_OPTION_THUNDER,\
-         BENILLA_OPTION_LAMP_LIGHT,BENILLA_OPTION_SUN_SHAFTS,TEXTURE_DETAIL"
+         BENILLA_OPTION_LAMP_LIGHT,BENILLA_OPTION_SUN_SHAFTS,BENILLA_OPTION_WATER_DETAIL,\
+         TEXTURE_DETAIL"
     );
     assert_eq!(
         names(2),
@@ -631,19 +632,19 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
     assert_eq!(names(7), "BENILLA_OPTION_AUTO_LOOT");
     assert_eq!(names(8), "", "the Interface page's Display keeps its rows");
     assert_eq!(
-        s.eval::<String>("local o = GameOptions[3].options[1] return o.maxval .. ',' .. o.step")
+        s.eval::<String>("local o = GameOptions[3].options[2] return o.maxval .. ',' .. o.step")
             .unwrap(),
         "1277,20"
     );
     assert_eq!(
-        s.eval::<String>("return GameOptions[3].options[4].desc")
+        s.eval::<String>("return GameOptions[3].options[5].desc")
             .unwrap(),
         "Fog.\n\nClassic: 100%",
         "Turtle's rows write at once, so our window's Apply line goes"
     );
 
     assert_eq!(
-        s.eval::<String>("return GameOptions[3].options[4].cvar")
+        s.eval::<String>("return GameOptions[3].options[5].cvar")
             .unwrap(),
         "fogDistance",
         "its sliders write on release, so ours write their CVar as its own rows do"
@@ -652,7 +653,7 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
     // window greys while the new fog is on (its own `dependency` rule, a CVar and its value).
     assert_eq!(
         s.eval::<String>(
-            "local fog, classic = GameOptions[3].options[3], GameOptions[3].options[4] \
+            "local fog, classic = GameOptions[3].options[4], GameOptions[3].options[5] \
              return getglobal(fog.name) .. ',' .. getglobal(classic.name) .. ',' \
                  .. table.concat(classic.dependency, '=')"
         )
