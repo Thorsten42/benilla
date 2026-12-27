@@ -289,11 +289,15 @@ fn waves(p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
         );
         let n = wave_noise(q);
         // Folded into a ridge and squared: sharp crests, broad troughs.
+        // The crest is rounded, the more the less of the wave a pixel shows: a sharp one is a
+        // hard line that a coarse picture breaks into steps.
         let fold = 2.0 * n.x - 1.0;
-        let r = 1.0 - abs(fold);
+        let soft = clamp(0.12 + 1.6 * footprint / cell, 0.12, 1.0);
+        let bent = sqrt(fold * fold + soft * soft);
+        let r = 1.0 - (bent - soft);
         let keep = clamp(cell / (3.0 * footprint) - 0.33, 0.0, 1.0);
         let amp = 0.055 * cell * keep;
-        let dr = -2.0 * sign(fold) * vec2<f32>(n.y / cell, n.z / (2.4 * cell));
+        let dr = -2.0 * (fold / bent) * vec2<f32>(n.y / cell, n.z / (2.4 * cell));
         let dh = amp * 2.0 * r * dr;
         slope += vec2<f32>(turn.x * dh.x - turn.y * dh.y, turn.y * dh.x + turn.x * dh.y);
         height += (r * r - 0.4) * keep * 0.4;
@@ -372,12 +376,10 @@ fn grain_at(at: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
 }
 
-fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixel: vec2<f32>) -> vec4<f32> {
+fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixel: vec2<f32>, footprint: f32) -> vec4<f32> {
     let to_eye = view.world_position.xyz - world_pos;
     let dist = length(to_eye);
     let v = to_eye / max(dist, 0.001);
-    // The yards one pixel covers on the sheet: farther and flatter, more.
-    let footprint = dist * 0.0011 / max(abs(v.y), 0.05);
     var calm = 0.42;
     var rough = 0.45;
     var shine = 0.3;
@@ -559,6 +561,10 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     var alpha = swatch.w;
 
     // tortoise: the waves, the sky's mirror image and the glitter (`waterDetail`), before the fog.
+    // The yards one pixel covers on the sheet, the longer of its two sides: farther, flatter
+    // and at a smaller Render Scale, more. Taken here, outside the branch, as slopes must be.
+    let across = in.world_position.xz;
+    let footprint = max(length(dpdx(across)), length(dpdy(across)));
     if (wow_light.wmo_fog_params.w > 0.0) {
         let wet = waved(
             vec4<f32>(rgb, alpha),
@@ -566,6 +572,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
             w.kind.y > 0.5,
             wow_light.wmo_fog_params.w,
             in.clip_position.xy,
+            footprint,
         );
         rgb = wet.rgb;
         alpha = wet.a;
