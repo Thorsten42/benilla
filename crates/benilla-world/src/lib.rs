@@ -164,6 +164,7 @@ pub mod thread_qos;
 pub mod view;
 pub mod vis_chain;
 pub mod water_fx;
+pub mod water_scene;
 pub mod wdl;
 pub mod weather;
 pub mod wmo_portal;

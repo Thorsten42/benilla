@@ -1024,6 +1024,10 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("lampLight", v.map(|s| s.lamp_light.to_string())));
     }
+    if set("WOW_WATER_DETAIL") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("waterDetail", v.map(|s| s.water_detail.to_string())));
+    }
     if set("WOW_SUN_SHAFTS") {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("sunShafts", v.map(|s| s.sun_shafts.to_string())));
@@ -1771,6 +1775,7 @@ mod tests {
         assert_eq!(d["fogPatches"], 1.0);
         assert_eq!(d["lampLight"], 0.0);
         assert_eq!(d["sunShafts"], 0.0);
+        assert_eq!(d["waterDetail"], 0.0);
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -3179,6 +3184,7 @@ mod tests {
                 patches: 1.0,
                 lamp_light: 0.0,
                 sun_shafts: 0.0,
+                water_detail: 0.0,
             })
             .insert_resource(MsaaSetting { samples: 1 })
             // Literal: `TexFilterSetting::default()` reads `$WOW_TRILINEAR`/`$WOW_ANISO`.
