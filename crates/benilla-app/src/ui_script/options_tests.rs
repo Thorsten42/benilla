@@ -2628,6 +2628,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             ("BENILLA_TOOLTIP_LAMP_LIGHT", "GraphicsRowLampLight"),
             ("BENILLA_TOOLTIP_SUN_SHAFTS", "GraphicsRowSunShafts"),
             ("BENILLA_TOOLTIP_WATER_DETAIL", "GraphicsRowWaterDetail"),
+            ("BENILLA_TOOLTIP_GRAPHICS_STYLE", "GraphicsRowGraphicsStyle"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             (
                 "BENILLA_TOOLTIP_BACKGROUND_SOUND",
