@@ -511,6 +511,19 @@
             .. "stand before it. 100% is the usual strength.\n\n"
             .. "At 0% the sun is drawn as in the original game. The beams need Multisampling "
             .. "off."
+        -- tortoise: one row for our rows together.
+        BENILLA_TOOLTIP_GRAPHICS_STYLE =
+            "Sets the rows of this page together.\n\n"
+            .. "Classic: the original game's look.\n"
+            .. "Enhanced: a far view, fog, waves and lamp light at moderate cost.\n"
+            .. "Full: all of them, the farthest view and sunbeams.\n\n"
+            .. "Any row can still be moved by hand; the style then reads Custom."
+        -- tortoise: 1.12's water is a flat sheet with a scrolling ripple.
+        BENILLA_TOOLTIP_WATER_DETAIL =
+            "Waves run over the sea, the lakes and the rivers, the water rises and falls with "
+            .. "the swell, mirrors the sky at a flat angle and glitters under the sun. 100% is "
+            .. "the usual strength.\n\n"
+            .. "At 0% water is drawn as in the original game."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -571,12 +584,13 @@
                 "RowBackgroundSound",
             },
             Graphics = {
+                "RowGraphicsStyle",
                 "RowUiScale", "RowFarclip", "RowHorizonDistance", "RowMist",
                 "RowFogDistance",
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
-                "RowLampLight", "RowSunShafts",
+                "RowLampLight", "RowSunShafts", "RowWaterDetail",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -918,6 +932,7 @@
                 BenillaOptionsRow_Set(row, "0")
             end
             BenillaOptionsPage_UpdateDependencies(BenillaOptionsFrame.selectedCategory)
+            BenillaOptionsStyle_Show()
         end
 
         function BenillaOptionsSlider_OnValueChanged(slider, value)
@@ -957,7 +972,97 @@
                 if row.governs then
                     BenillaOptionsPage_UpdateDependencies(row.governs)
                 end
+                BenillaOptionsStyle_Show()
             end
+        end
+
+        -- ── tortoise: the Graphics Style row ──
+        -- One row sets the others: the original game's look, or two looks of ours. A row moved
+        -- by hand since reads Custom. Resolution, upscaling and the HD patches depend on the
+        -- machine, not on taste, and stay out of it. Turtle's window reads the same table
+        -- (`GameMenuAdapters.xml`).
+        BENILLA_GRAPHICS_STYLES = {
+            { name = "Classic", values = {
+                farclip = 777, horizonDistance = 0, mistDensity = 0, fogDistance = 1,
+                environmentDistance = 1, groundCoverDensity = 1, cliffDetail = 0,
+                lightTable = 0, thunder = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
+            } },
+            { name = "Enhanced", values = {
+                farclip = 777, horizonDistance = 4000, mistDensity = 1, fogDistance = 1,
+                environmentDistance = 2, groundCoverDensity = 1, cliffDetail = 1,
+                lightTable = 0, thunder = 1, lampLight = 1, sunShafts = 0, waterDetail = 1,
+            } },
+            { name = "Full", values = {
+                farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
+                environmentDistance = 3, groundCoverDensity = 2, cliffDetail = 1,
+                lightTable = 1, thunder = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
+            } },
+        }
+
+        -- The style the values `read(cvar)` gives stand at, or one past the last for Custom.
+        function BenillaGraphicsStyle_Of(read)
+            for index, style in ipairs(BENILLA_GRAPHICS_STYLES) do
+                local same = 1
+                for cvar, want in pairs(style.values) do
+                    local have = tonumber(read(cvar))
+                    if not have or math.abs(have - want) > 0.001 then same = nil end
+                end
+                if same then return index end
+            end
+            return table.getn(BENILLA_GRAPHICS_STYLES) + 1
+        end
+
+        -- By the settings as they are stored (Turtle's window writes at once).
+        function BenillaGraphicsStyle_Get()
+            return BenillaGraphicsStyle_Of(GetCVar)
+        end
+
+        -- This window's rows by their CVar; a staged value counts before the stored one.
+        local function GraphicsRowsByCvar()
+            local rows = {}
+            for _, rkey in ipairs(BENILLA_OPTIONS_PAGE_ROWS.Graphics) do
+                local row = getglobal("BenillaOptionsFrameContainerBodyGraphics" .. rkey)
+                if row and row.cvar then rows[row.cvar] = row end
+            end
+            return rows
+        end
+
+        function BenillaOptionsStyle_Get()
+            local rows = GraphicsRowsByCvar()
+            return BenillaGraphicsStyle_Of(function(cvar)
+                local row = rows[cvar]
+                return row and row.pending or GetCVar(cvar)
+            end)
+        end
+
+        -- Each row of the style is written as a hand on it would: staged where the row waits
+        -- for Apply, at once elsewhere.
+        function BenillaOptionsStyle_Set(index)
+            local style = BENILLA_GRAPHICS_STYLES[tonumber(index) or 0]
+            if not style then return end
+            local rows = GraphicsRowsByCvar()
+            for cvar, value in pairs(style.values) do
+                local row = rows[cvar]
+                local str = string.gsub(string.format("%.2f", value), "%.?0+$", "")
+                if not row then
+                    SetCVar(cvar, str)
+                elseif row.deferred then
+                    if str == BenillaOptionsRow_Get(row) then
+                        row.pending = nil
+                    else
+                        row.pending = str
+                    end
+                else
+                    BenillaOptionsRow_Set(row, str)
+                end
+            end
+            BenillaOptionsPage_Refresh("Graphics")
+        end
+
+        -- The style row follows a row moved by hand.
+        function BenillaOptionsStyle_Show()
+            local row = getglobal("BenillaOptionsFrameContainerBodyGraphicsRowGraphicsStyle")
+            if row and row.entries then BenillaOptionsDropdown_ShowValue(row) end
         end
 
         function BenillaOptionsPage_Refresh(key)
@@ -2036,10 +2141,29 @@
                                         <Anchor point="BOTTOMRIGHT"/>
                                     </Anchors>
                                     <Frames>
-                                        <Frame name="$parentRowUiScale" inherits="BenillaOptionsSliderRowTemplate">
+                                        <!-- tortoise: our own row; it sets the rows of
+                                             `BENILLA_GRAPHICS_STYLES` together. -->
+                                        <Frame name="$parentRowGraphicsStyle" inherits="BenillaOptionsDropdownRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT"><Offset><AbsDimension x="10" y="-12"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT"><Offset><AbsDimension x="-20" y="-12"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsNumFuncRow_OnLoad(this, BenillaOptionsStyle_Get,
+                                                    BenillaOptionsStyle_Set, "4", "Graphics Style",
+                                                    "BENILLA_TOOLTIP_GRAPHICS_STYLE")
+                                                BenillaOptionsDropdownRow_Setup(this, {
+                                                    { text = "Classic", value = "1" },
+                                                    { text = "Enhanced", value = "2" },
+                                                    { text = "Full", value = "3" },
+                                                    { text = "Custom", value = "4" },
+                                                })
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowUiScale" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGraphicsStyle" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGraphicsStyle" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "uiScale", "UI Scale",
@@ -2185,7 +2309,7 @@
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowCliffDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
-                                                BenillaOptionsRow_OnLoad(this, "lightTable", "Light Tables",
+                                                BenillaOptionsRow_OnLoad(this, "lightTable", "Custom Sky Light",
                                                     "BENILLA_TOOLTIP_LIGHT_TABLE")
                                             </OnLoad></Scripts>
                                         </Frame>
@@ -2228,12 +2352,25 @@
                                                 BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the next light pack reads it. -->
+                                        <Frame name="$parentRowWaterDetail" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "waterDetail", "Water Detail",
+                                                    "BENILLA_TOOLTIP_WATER_DETAIL")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,
