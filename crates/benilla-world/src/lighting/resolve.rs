@@ -758,6 +758,7 @@ mod tests {
             patches: 1.0,
             lamp_light: 0.0,
             sun_shafts: 0.0,
+            water_detail: 0.0,
         }
     }
 

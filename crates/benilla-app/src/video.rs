@@ -451,6 +451,8 @@ impl VideoKnobs<'_> {
             "lamplight" => view.set_lamp_light(v),
             // tortoise: the sunbeams' strength, read by the next frame.
             "sunshafts" => view.set_sun_shafts(v),
+            // tortoise: the water's waves, read by the next light pack.
+            "waterdetail" => view.set_water_detail(v),
             // tortoise: the cliff projection of the terrain shader, read by the next light pack.
             "cliffdetail" => view.cliff_detail = ev.flag(),
             // tortoise: the player's own light tables or the game's, read by the next resolve.

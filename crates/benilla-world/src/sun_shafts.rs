@@ -238,7 +238,8 @@ fn init_pipelines(
     // Added to the frame; the frame's alpha stays its own.
     let add_blend = BlendState {
         color: BlendComponent {
-            src_factor: BlendFactor::One,
+            // The less, the brighter the frame is there already: a bright sky does not clip.
+            src_factor: BlendFactor::OneMinusDst,
             dst_factor: BlendFactor::One,
             operation: BlendOperation::Add,
         },

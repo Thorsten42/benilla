@@ -341,6 +341,9 @@ pub(super) fn setup_liquid(
     };
     // Light, fog and the water swatches come off the shared global-light buffer, as for terrain.
     let mut assets = LiquidAssets::default();
+    // tortoise: the water's picture of the scene, one for every water material.
+    let scene = images.add(crate::water_scene::WaterScene::image());
+    commands.insert_resource(crate::water_scene::WaterScene(scene.clone()));
     for &(kind, dir, stem, count) in FRAME_SETS {
         let Some((frames, frame_count)) =
             load_frame_array(&mut world_assets, &mut images, kind, dir, stem, count)
@@ -415,6 +418,7 @@ pub(super) fn setup_liquid(
                         },
                     ),
                     light_buf: world_assets.shared_light.clone(),
+                    scene: scene.clone(),
                 },
             });
             assets
