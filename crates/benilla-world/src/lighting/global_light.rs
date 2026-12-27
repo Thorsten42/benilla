@@ -276,7 +276,8 @@ fn build_light_data(
         fog_enable,
     ];
     let cliffs = f32::from(u8::from(view.cliff_detail));
-    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, cliffs, 0.0];
+    // tortoise: 19.w is the `waterDetail` strength, the liquid shader's; 0 is the reference.
+    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, cliffs, view.water_detail];
     // Rows 0-2, 6-12.xyz and 17.yzw: the model-light core.
     pack_model_core_rows(rows, l.ambient, l.diffuse, l.sun_dir);
     // The point table: lights within [`POINT_PACK_RADIUS`], nearest first past capacity. Dividing
@@ -326,7 +327,8 @@ fn build_light_data(
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
     pts.truncate(MAX_POINT_LIGHTS);
-    fresh.rows[20] = [pts.len() as f32, 0.0, 0.0, 0.0];
+    // tortoise: 20.yzw is the sky a little under its zenith, which the water mirrors.
+    fresh.rows[20] = [pts.len() as f32, l.sky[1][0], l.sky[1][1], l.sky[1][2]];
     for (i, (_, p, range, rgb)) in pts.iter().enumerate() {
         fresh.points[2 * i] = [p.x, p.y, p.z, *range];
         fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], 0.0];

@@ -58,8 +58,8 @@ struct WowLight {
     water_ocean: array<vec4<f32>, 2>, // 15-16 ocean shallow, deep (IntBand 14/15); w = alpha
     _grade: vec4<f32>,             // 17
     wmo_fog_color: vec4<f32>,      // 18 rgb = interior fog (block 2); w = enable
-    wmo_fog_params: vec4<f32>,     // 19 x = start yd; y = end yd
-    _point_count: vec4<f32>,       // 20
+    wmo_fog_params: vec4<f32>,     // 19 x = start yd; y = end yd; w = `waterDetail` (tortoise)
+    sky_high: vec4<f32>,           // 20 yzw = the sky under its zenith (tortoise); x unread
     _points: array<vec4<f32>, 512>,
     mist: air::Air,
 };
@@ -144,6 +144,16 @@ fn vertex(in: Vertex) -> LiquidVsOut {
     let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
     out.world_position =
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
+    // tortoise: with `waterDetail` the map's water rises and falls with the swell (the reference's
+    // sheet is flat): the sea by a quarter of a yard, a lake or river by a tenth.
+    if (wow_light.wmo_fog_params.w > 0.0 && w.path.x < 0.5 && w.kind.x < 0.5) {
+        var calm_v = 0.42;
+        if (w.kind.y > 0.5) {
+            calm_v = 1.0;
+        }
+        out.world_position.y += swell(out.world_position.xz, anim_time(), calm_v).x
+            * min(wow_light.wmo_fog_params.w, 1.0);
+    }
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
     out.uv = in.uv;
@@ -192,6 +202,164 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
         swatch_row(shallow, deep, min(i0 + 1.0, 63.0), ocean),
         t - i0,
     );
+}
+
+// ── tortoise: waves, the sky's mirror image and the sun's glitter (`waterDetail`) ────────────
+//
+// Deviation (tortoise, `waterDetail` above 0): the reference's water is a flat sheet with one
+// scrolling ripple texture and a sheen worked out at its corners, because that is all 1.12 draws;
+// with the setting the sheet carries waves worked out at every pixel, mirrors the sky by the
+// angle of view and glitters under the sun. At 0 none of this runs.
+//
+// The waves are noise, not trains of sines: a sum of sines shows a lattice from above. Each octave
+// is value noise over a lattice of cells that is stretched along the crests, turned a little
+// against the octave before and folded into ridges, so a crest is a line and a trough is broad.
+// An octave whose cells are smaller than three pixels on screen fades out.
+fn wave_hash(i: vec2<i32>) -> f32 {
+    var n = (bitcast<u32>(i.x) * 0x27d4eb2du) ^ (bitcast<u32>(i.y) * 0x165667b1u);
+    n = (n ^ (n >> 15u)) * 0x2c1b3c6du;
+    n = (n ^ (n >> 12u)) * 0x297a2d39u;
+    n = n ^ (n >> 15u);
+    return f32(n >> 8u) / 16777216.0;
+}
+
+// x = the noise, 0 to 1; yz = its slope along the lattice's two axes.
+fn wave_noise(q: vec2<f32>) -> vec3<f32> {
+    let cell = floor(q);
+    let f = q - cell;
+    let i = vec2<i32>(cell);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let a = wave_hash(i);
+    let b = wave_hash(i + vec2<i32>(1, 0));
+    let c = wave_hash(i + vec2<i32>(0, 1));
+    let d = wave_hash(i + vec2<i32>(1, 1));
+    let k = a - b - c + d;
+    return vec3<f32>(
+        a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y,
+        du.x * ((b - a) + k * u.y),
+        du.y * ((c - a) + k * u.x),
+    );
+}
+
+// The yards across an octave's cell along the wind, at sea.
+const WAVE_CELLS: array<f32, 5> = array<f32, 5>(11.0, 5.6, 2.9, 1.5, 0.8);
+// The turn of each octave's lattice against the wind, as cosine and sine.
+const WAVE_TURNS: array<vec2<f32>, 5> = array<vec2<f32>, 5>(
+    vec2<f32>(0.966, 0.259), vec2<f32>(0.906, -0.423), vec2<f32>(0.819, 0.574),
+    vec2<f32>(0.985, -0.174), vec2<f32>(0.707, 0.707),
+);
+
+// The long swell that lifts the sheet itself: x = its height in yards, yz = its slope along x
+// and z. Smooth noise, two octaves, travelling.
+fn swell(p: vec2<f32>, t: f32, calm: f32) -> vec3<f32> {
+    let q0 = p / (27.0 * calm) + vec2<f32>(0.11 * t, 0.04 * t);
+    let q1 = vec2<f32>(0.8 * p.x + 0.6 * p.y, -0.6 * p.x + 0.8 * p.y) / (15.0 * calm)
+        + vec2<f32>(0.17 * t, -0.05 * t);
+    let n0 = wave_noise(q0);
+    let n1 = wave_noise(q1);
+    let a0 = 0.34 * calm;
+    let a1 = 0.16 * calm;
+    let g1 = vec2<f32>(0.8 * n1.y - 0.6 * n1.z, 0.6 * n1.y + 0.8 * n1.z) / (15.0 * calm);
+    return vec3<f32>(
+        a0 * (n0.x - 0.5) + a1 * (n1.x - 0.5),
+        a0 * n0.yz / (27.0 * calm) + a1 * g1,
+    );
+}
+
+// xy = the surface's slope along x and z; z = its height, -1 to 1 roughly; w = how near a
+// breaking crest this is, 0 to 1.
+fn waves(p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
+    var slope = vec2<f32>(0.0);
+    var height = 0.0;
+    var crest = 1.0;
+    for (var i = 0; i < 5; i++) {
+        let cell = WAVE_CELLS[i] * calm;
+        let turn = WAVE_TURNS[i];
+        // Along the wind in x, along the crest in y, where a cell is 2.4 times as long.
+        let along = turn.x * p.x + turn.y * p.y;
+        let across = -turn.y * p.x + turn.x * p.y;
+        let q = vec2<f32>(
+            along / cell - 0.9 * t / sqrt(cell) + f32(i) * 7.3,
+            across / (2.4 * cell) + 0.07 * t * f32(i + 1),
+        );
+        let n = wave_noise(q);
+        // Folded into a ridge and squared: sharp crests, broad troughs.
+        let fold = 2.0 * n.x - 1.0;
+        let r = 1.0 - abs(fold);
+        let keep = clamp(cell / (3.0 * footprint) - 0.33, 0.0, 1.0);
+        let amp = 0.055 * cell * keep;
+        let dr = -2.0 * sign(fold) * vec2<f32>(n.y / cell, n.z / (2.4 * cell));
+        let dh = amp * 2.0 * r * dr;
+        slope += vec2<f32>(turn.x * dh.x - turn.y * dh.y, turn.y * dh.x + turn.x * dh.y);
+        height += (r * r - 0.4) * keep * 0.4;
+        if i < 2 {
+            crest *= mix(1.0, r, keep);
+        }
+    }
+    return vec4<f32>(slope, height, crest);
+}
+
+// The water's colour and alpha with the waves on it: `base` is the reference's combine.
+fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32) -> vec4<f32> {
+    let to_eye = view.world_position.xyz - world_pos;
+    let dist = length(to_eye);
+    let v = to_eye / max(dist, 0.001);
+    // The yards one pixel covers on the sheet: farther and flatter, more.
+    let footprint = dist * 0.0011 / max(abs(v.y), 0.05);
+    var calm = 0.42;
+    var rough = 0.45;
+    var shine = 0.3;
+    if ocean {
+        calm = 1.0;
+        rough = 1.0;
+        shine = 1.0;
+    }
+    let t = anim_time();
+    let wv = waves(world_pos.xz, t, calm, footprint);
+    let sw = swell(world_pos.xz, t, calm);
+    let n = normalize(vec3<f32>(
+        -(wv.x * rough + sw.y),
+        1.0,
+        -(wv.y * rough + sw.z),
+    ));
+    let ndv = clamp(dot(n, v), 0.0, 1.0);
+    // Schlick's mirror share of water, 2 % straight down and all of it at a flat angle.
+    let mirror = (0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * min(strength, 1.0);
+    var r = reflect(-v, n);
+    r.y = abs(r.y);
+    let sky = mix(wow_light.fog_color.rgb, wow_light.sky_high.yzw, pow(clamp(r.y, 0.0, 1.0), 0.5));
+    let to_light = -normalize(wow_light.light_sun.xyz);
+    let rl = max(dot(r, to_light), 0.0);
+    // Sparks where a wave's facet mirrors the sun. Where the waves are too fine for the screen
+    // their sparks run together into the sun's path: narrow to the sides, long toward the eye.
+    var flat_r = reflect(-v, vec3<f32>(0.0, 1.0, 0.0));
+    let side = dot(normalize(flat_r.xz), normalize(to_light.xz));
+    let rise = flat_r.y - to_light.y;
+    let toward = max(side, 0.0);
+    // The path shows on the facets that lean toward the sun, so the waves break it up.
+    let lean = smoothstep(-0.02, 0.07, dot(wv.xy * rough + sw.yz, normalize(to_light.xz)));
+    let path = pow(toward, 1400.0) * exp(-rise * rise * 9.0) * (0.2 + 1.5 * lean);
+    // The sparks keep to a fan about the sun's path, wider near the eye.
+    let fan = pow(toward, 90.0);
+    let sun_colour = max(wow_light.light_spec.rgb, wow_light.light_diffuse.rgb * 0.8);
+    let glitter = min(
+        sun_colour * (3.4 * pow(rl, 420.0) * fan + 0.05 * pow(rl, 30.0) + 2.0 * shine * path),
+        vec3<f32>(0.85),
+    );
+    // Crests a little lighter, troughs a little darker, as light gathers and thins in them.
+    let body = base.rgb * (1.0 + 0.22 * wv.z * strength);
+    var rgb = mix(body, sky, mirror * (0.6 + 0.3 * shine)) + glitter * strength;
+    // At sea the highest crests break into a fleck of foam, lit like the land.
+    if ocean {
+        let lit = clamp(
+            wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * 0.6,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+        rgb = mix(rgb, lit, smoothstep(0.86, 0.97, wv.w) * 0.55 * min(strength, 1.0));
+    }
+    return vec4<f32>(rgb, mix(base.a, 1.0, mirror));
 }
 
 @fragment
@@ -287,7 +455,14 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     var rgb = primary * swatch.rgb + detail.rgb + (secondary + vec3<f32>(0.25)) * detail.a;
 
     // `colorTex.a`, over the same V as the colour: deeper water is more opaque.
-    let alpha = swatch.w;
+    var alpha = swatch.w;
+
+    // tortoise: the waves, the sky's mirror image and the glitter (`waterDetail`), before the fog.
+    if (wow_light.wmo_fog_params.w > 0.0) {
+        let wet = waved(vec4<f32>(rgb, alpha), in.world_position.xyz, w.kind.y > 0.5, wow_light.wmo_fog_params.w);
+        rgb = wet.rgb;
+        alpha = wet.a;
+    }
 
     rgb = apply_fog(rgb, in.world_position.xyz, in.room_fog, in.bank);
 
