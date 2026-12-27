@@ -161,10 +161,12 @@
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
-            BENILLA_OPTION_LIGHT_TABLE = "Light Tables"
+            BENILLA_OPTION_LIGHT_TABLE = "Custom Sky Light"
+            BENILLA_OPTION_GRAPHICS_STYLE = "Graphics Style"
             BENILLA_OPTION_THUNDER = "Thunderstorms"
             BENILLA_OPTION_LAMP_LIGHT = "Lamp Light"
             BENILLA_OPTION_SUN_SHAFTS = "Sunbeams"
+            BENILLA_OPTION_WATER_DETAIL = "Water Detail"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
             BENILLA_OPTION_UPSCALER = "Upscaler"
             BENILLA_OPTION_RCAS_SHARPNESS = "FSR Sharpening"
@@ -188,7 +190,41 @@
                 return {
                     name = name, desc = Desc(desc, classic), type = "slider", cvar = cvar,
                     minval = minval, maxval = maxval, step = step, benillaLabels = labels,
+                    -- Our sliders count in yards past 100, in percent below.
+                    benillaValue = maxval > 100 and "yards" or "percent",
                 }
+            end
+
+            -- A row's value as its tooltip names it.
+            function BenillaTurtleOption_ValueText(option, value)
+                value = tonumber(value)
+                if ( not value ) then
+                    return nil
+                end
+                if ( option.benillaValue == "percent" ) then
+                    return math.floor(value * 100 + 0.5) .. "%"
+                elseif ( option.benillaValue == "yards" ) then
+                    return math.floor(value + 0.5) .. " yards"
+                end
+                -- The window's own sliders: a number where it labels the ends with numbers, a
+                -- share where the slider runs from 0 to 1, else the stop by name or by count.
+                local minval, maxval, step = option.minval, option.maxval, option.step
+                if ( not minval or not maxval or not step or step <= 0 or maxval <= minval ) then
+                    return nil
+                end
+                if ( option.numberLabels ) then
+                    return (string.gsub(string.format("%.2f", value), "%.?0+$", ""))
+                end
+                local stops = math.floor((maxval - minval) / step + 0.5) + 1
+                local stop = math.floor((value - minval) / step + 0.5) + 1
+                if ( stops == 2 ) then
+                    return stop == 1 and LOW or HIGH
+                elseif ( stops == 3 ) then
+                    return stop == 1 and LOW or stop == 2 and "Medium" or HIGH
+                elseif ( minval == 0 and maxval == 1 ) then
+                    return math.floor(value * 100 + 0.5) .. "%"
+                end
+                return stop .. " of " .. stops
             end
 
             -- A page by name; `section` picks between the two Display pages by their header.
@@ -217,6 +253,7 @@
             end
 
             local world = Page(WORLD_APPEARANCE)
+            local detailRow = "smallCull"
             if ( world ) then
                 -- Terrain Distance runs on to the 3.3.5 client's 1277, on our window's step,
                 -- which keeps 1.12's stops (177 + n * 60).
@@ -225,8 +262,69 @@
                         option.maxval = math.max(option.maxval or 0, BENILLA_FARCLIP_MAX)
                         option.step = BENILLA_FARCLIP_STEP
                         option.desc = Desc(option.desc, "777, the original game's farthest")
+                        option.benillaValue = "yards"
+                    end
+                    -- Environment Detail: Turtle's row reads and writes `smallCull` as a stop 0..2,
+                    -- which here holds the reference's 0.07/0.04/0.01, so the row always read Low
+                    -- and moved nothing. `WorldDetail` is the stop itself.
+                    if ( option.cvar == "smallCull" and option.maxval == 2 ) then
+                        option.cvar = "WorldDetail"
+                        detailRow = "WorldDetail"
                     end
                 end
+            end
+            -- One row sets the others (`BENILLA_GRAPHICS_STYLES`, `OptionsFrame.xml`): the
+            -- original game's look, or two looks of ours. A row moved by hand since reads Custom.
+            -- The page is laid out anew a frame later: this runs inside the dropdown's click.
+            local styleRefresh = CreateFrame("Frame")
+            styleRefresh:Hide()
+            styleRefresh:SetScript("OnUpdate", function()
+                this:Hide()
+                if ( OptionsFrame and OptionsFrame:IsShown() and OptionsListButton_OnClick ) then
+                    for index, category in ipairs(GameOptions) do
+                        if ( category == world ) then
+                            OptionsListButton_OnClick(index)
+                        end
+                    end
+                end
+            end)
+            -- Each row of the style is written as the window writes a row moved by hand, so its
+            -- Cancel takes every one of them back.
+            function BenillaGraphicsStyle_Set(index)
+                local style = BENILLA_GRAPHICS_STYLES[tonumber(index) or 0]
+                if ( not style or not world ) then
+                    return
+                end
+                for _, option in ipairs(world.options) do
+                    local value = option.cvar and style.values[option.cvar]
+                    if ( value ) then
+                        SetCVar(option.cvar, value, option.name)
+                        option.changedValue = value
+                    end
+                end
+                styleRefresh:Show()
+            end
+            function BenillaGraphicsStyleDropdown_Init()
+                for index, style in ipairs(BENILLA_GRAPHICS_STYLES) do
+                    local info = UIDropDownMenu_CreateInfo()
+                    info.text, info.value = style.name, index
+                    info.func = OptionsFrameDropdown_OnValueChanged
+                    UIDropDownMenu_AddButton(info)
+                end
+                local info = UIDropDownMenu_CreateInfo()
+                info.text, info.value = "Custom", table.getn(BENILLA_GRAPHICS_STYLES) + 1
+                info.func = OptionsFrameDropdown_OnValueChanged
+                UIDropDownMenu_AddButton(info)
+                UIDropDownMenu_SetSelectedValue(getglobal(UIDROPDOWNMENU_INIT_MENU),
+                    BenillaGraphicsStyle_Get())
+            end
+            if ( world ) then
+                table.insert(world.options, 1, {
+                    name = "BENILLA_OPTION_GRAPHICS_STYLE",
+                    desc = Desc(BENILLA_TOOLTIP_GRAPHICS_STYLE),
+                    type = "dropdown", identifier = "BenillaGraphicsStyle",
+                    getter = "BenillaGraphicsStyle_Get", setter = "BenillaGraphicsStyle_Set",
+                })
             end
             local classicToMore = { "Classic", "400%" }
             -- The original game's fog is drawn outdoors while Fog is at its Classic end alone,
@@ -239,7 +337,7 @@
                 BENILLA_TOOLTIP_MIST, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "farclip", Slider("BENILLA_OPTION_HORIZON_DISTANCE", "horizonDistance",
                 BENILLA_TOOLTIP_HORIZON_DISTANCE, 0, 8000, 1000, "0", { "Classic", "8000" }))
-            Insert(world, "smallCull", Slider("BENILLA_OPTION_ENVIRONMENT_DISTANCE",
+            Insert(world, detailRow, Slider("BENILLA_OPTION_ENVIRONMENT_DISTANCE",
                 "environmentDistance", BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE, 1, 4, 0.25, "100%",
                 classicToMore))
             Insert(world, "environmentDistance", Slider("BENILLA_OPTION_GROUND_COVER_DENSITY",
@@ -264,6 +362,8 @@
                 BENILLA_TOOLTIP_LAMP_LIGHT, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "lampLight", Slider("BENILLA_OPTION_SUN_SHAFTS", "sunShafts",
                 BENILLA_TOOLTIP_SUN_SHAFTS, 0, 2, 0.25, "0%", { "Classic", "200%" }))
+            Insert(world, "sunShafts", Slider("BENILLA_OPTION_WATER_DETAIL", "waterDetail",
+                BENILLA_TOOLTIP_WATER_DETAIL, 0, 2, 0.25, "0%", { "Classic", "200%" }))
 
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
                 "renderScale", BENILLA_TOOLTIP_RENDER_SCALE, 0.5, 2, 0.05, "100%",
@@ -333,6 +433,39 @@
                     if ( option and option.benillaLabels and frame.minval and frame:IsShown() ) then
                         frame.minval:SetText(option.benillaLabels[1])
                         frame.maxval:SetText(option.benillaLabels[2])
+                    end
+                end
+            end
+            -- A slider's tooltip ends with the value it stands at, kept current as it lands.
+            local function ValueLine(frame)
+                local option = frame and frame.option
+                if ( not option or option.type ~= "slider" or not frame.control ) then
+                    return
+                end
+                local value = frame.control:GetValue()
+                if ( option.inverted and option.maxval and option.minval ) then
+                    value = option.maxval - value + option.minval
+                end
+                local text = BenillaTurtleOption_ValueText(option, value)
+                if ( text ) then
+                    GameTooltip:AddLine("Current: " .. text, 1.0, 1.0, 1.0)
+                    GameTooltip:Show()
+                end
+            end
+            local enter = OptionsFrameControl_OnEnter
+            if ( enter ) then
+                function OptionsFrameControl_OnEnter(parent)
+                    enter(parent)
+                    ValueLine(parent and this:GetParent() or this)
+                end
+            end
+            local landed = OptionsFrameSlider_OnValueChanged
+            if ( landed ) then
+                function OptionsFrameSlider_OnValueChanged()
+                    landed()
+                    local frame = this:GetParent()
+                    if ( GameTooltip:IsOwned(frame) or GameTooltip:IsOwned(this) ) then
+                        OptionsFrameControl_OnEnter(GameTooltip:IsOwned(frame) and 1 or nil)
                     end
                 end
             end

@@ -109,6 +109,9 @@ pub struct ViewDistance {
     /// tortoise: the `sunShafts` CVar, how strong the sun's beams fall past what stands before it
     /// (`crate::sun_shafts`), 0 to 2; 0, the reference, draws none.
     pub sun_shafts: f32,
+    /// tortoise: the `waterDetail` CVar, how much of the waves, the sky's mirror image and the
+    /// sun's glitter the map's water shows (`liquid.wesl`), 0 to 2; 0, the reference, shows none.
+    pub water_detail: f32,
 }
 
 /// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
@@ -380,6 +383,15 @@ impl ViewDistance {
         };
     }
 
+    /// tortoise: set the water's waves from a `waterDetail` write, clamped to 0 to 2.
+    pub fn set_water_detail(&mut self, v: f32) {
+        self.water_detail = if v.is_finite() {
+            v.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+
     /// tortoise: set the sunbeams' strength from a `sunShafts` write, clamped to 0 to 2.
     pub fn set_sun_shafts(&mut self, v: f32) {
         self.sun_shafts = if v.is_finite() {
@@ -441,7 +453,15 @@ impl Default for ViewDistance {
             patches: 1.0,
             lamp_light: 0.0,
             sun_shafts: 0.0,
+            water_detail: 0.0,
         };
+        // `$WOW_WATER_DETAIL` (0 to 2) lays waves on the water for the session.
+        if let Some(v) = std::env::var("WOW_WATER_DETAIL")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_water_detail(v);
+        }
         // `$WOW_SUN_SHAFTS` (0 to 2) draws the sunbeams for the session.
         if let Some(v) = std::env::var("WOW_SUN_SHAFTS")
             .ok()
@@ -749,6 +769,7 @@ mod tests {
             patches: 1.0,
             lamp_light: 0.0,
             sun_shafts: 0.0,
+            water_detail: 0.0,
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
