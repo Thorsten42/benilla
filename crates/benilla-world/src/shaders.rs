@@ -18,6 +18,8 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/wow_effect.wesl");
     bevy::asset::embedded_asset!(app, "shaders/effect_velocity.wesl");
     bevy::asset::embedded_asset!(app, "shaders/static_gx.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/sun_shafts.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/lamp_halos.wesl");
     bevy::asset::embedded_asset!(app, "shaders/mist.wesl");
 }
 
@@ -58,7 +60,7 @@ mod tests {
             );
         }
         // One per `embedded_asset!` line in `plugin`.
-        assert_eq!(found, 10, "the engine's shader set changed size");
+        assert_eq!(found, 12, "the engine's shader set changed size");
     }
 
     /// Every `.wesl` file under `dir` of the embedded source.
@@ -103,7 +105,9 @@ mod tests {
     /// app's `every_shader_composes_validates_and_translates` holds the variants.
     #[test]
     fn every_fogged_shader_reads_the_mist_where_it_is_written() {
-        use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal};
+        use bevy::shader::{
+            Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal,
+        };
         let mut app = App::new();
         app.add_plugins(
             crate::boot::tuned_default_plugins(Window::default())
@@ -203,6 +207,26 @@ mod tests {
             let mist = mist.unwrap_or_else(|| panic!("{path} reads the mist"));
             let bytes = module.types[mist.ty].inner.size(module.to_ctx());
             assert_eq!((mist.offset, bytes), crate::lighting::MIST_ROWS, "{path}");
+            // tortoise: the three shaders of the near world read the lamps' region too, where
+            // `lighting::lamps` writes it; the rest end before it.
+            let lamps = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+                naga::TypeInner::Struct { members, .. } => {
+                    members.iter().find(|m| m.name.as_deref() == Some("lamps"))
+                }
+                _ => None,
+            });
+            let lit = ["terrain.wesl", "wow_model.wesl", "static_gx.wesl"]
+                .iter()
+                .any(|name| path.ends_with(name));
+            assert_eq!(lamps.is_some(), lit, "{path}");
+            if let Some(lamps) = lamps {
+                let bytes = module.types[lamps.ty].inner.size(module.to_ctx());
+                assert_eq!(
+                    (lamps.offset, bytes),
+                    crate::lighting::lamp_region(),
+                    "{path}"
+                );
+            }
         }
     }
 

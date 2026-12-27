@@ -118,6 +118,10 @@ impl PluginGroup for WorldPlugins {
             // Water foam decals (`CWater0Ripple`): wake, ring and step-in splash.
             .add(crate::water_fx::WaterFxPlugin)
             .add(crate::ffx_glow::FfxGlowPlugin)
+            // tortoise: sunbeams past what stands before the sun, drawn before the glow (`sunShafts`).
+            .add(crate::sun_shafts::SunShaftsPlugin)
+            // tortoise: a halo round each lamp, in the mist at night (`lampLight`).
+            .add(crate::lamp_halos::LampHalosPlugin)
             // The upscaler slot (FSR 3.1.5) the glow reads, inert without an `FsrView`.
             .add(crate::fsr::FsrPlugin)
             .add(crate::ribbons::RibbonPlugin)

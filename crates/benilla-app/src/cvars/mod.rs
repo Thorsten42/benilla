@@ -1020,6 +1020,14 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("fogPatches", v.map(|s| s.patches.to_string())));
     }
+    if set("WOW_LAMP_LIGHT") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("lampLight", v.map(|s| s.lamp_light.to_string())));
+    }
+    if set("WOW_SUN_SHAFTS") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("sunShafts", v.map(|s| s.sun_shafts.to_string())));
+    }
     if set("WOW_CLIFF_DETAIL") {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("cliffDetail", v.map(|s| flag(s.cliff_detail))));
@@ -1769,6 +1777,8 @@ mod tests {
         assert_eq!(d["fogDrift"], 1.0);
         assert_eq!(d["fogDriftSpeed"], 1.0);
         assert_eq!(d["fogPatches"], 1.0);
+        assert_eq!(d["lampLight"], 0.0);
+        assert_eq!(d["sunShafts"], 0.0);
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -2185,6 +2195,22 @@ mod tests {
         assert_eq!(res::<ViewDistance>(&app).patches, 0.0);
         apply(&mut app, "fogpatches", "5");
         assert_eq!(res::<ViewDistance>(&app).patches, 2.0);
+        // tortoise: the lamps' brightness: 0 is off, 2 is its most.
+        assert_eq!(res::<ViewDistance>(&app).lamp_light, 0.0);
+        apply(&mut app, "lampLight", "1");
+        assert_eq!(res::<ViewDistance>(&app).lamp_light, 1.0);
+        apply(&mut app, "lamplight", "9");
+        assert_eq!(res::<ViewDistance>(&app).lamp_light, 2.0);
+        apply(&mut app, "lampLight", "0");
+        assert_eq!(res::<ViewDistance>(&app).lamp_light, 0.0);
+        // tortoise: the sunbeams' strength: 0 is off, 2 is its most.
+        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 0.0);
+        apply(&mut app, "sunShafts", "1");
+        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 1.0);
+        apply(&mut app, "sunshafts", "9");
+        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 2.0);
+        apply(&mut app, "sunShafts", "0");
+        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 0.0);
         // tortoise: the cliff projection, a switch.
         apply(&mut app, "lightTable", "1");
         assert!(res::<ViewDistance>(&app).light_table);
@@ -3182,6 +3208,8 @@ mod tests {
                 drift: 1.0,
                 drift_speed: 1.0,
                 patches: 1.0,
+                lamp_light: 0.0,
+                sun_shafts: 0.0,
             })
             .insert_resource(MsaaSetting { samples: 1 })
             // Literal: `TexFilterSetting::default()` reads `$WOW_TRILINEAR`/`$WOW_ANISO`.

@@ -452,6 +452,12 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             .map(|path| benilla_world::mist::MistTable::read(&path))
             .unwrap_or_default(),
     )
+    // tortoise: the player's own lamps, before the engine that lights them.
+    .insert_resource(
+        local_state::lamp_table_path()
+            .map(|path| benilla_world::lighting::LampTable::read(&path))
+            .unwrap_or_default(),
+    )
     // tortoise: the player's own light tables, before the engine that reads them.
     .insert_resource(benilla_world::lighting::OwnLightTables(
         local_state::light_tables_dir(),

@@ -17,6 +17,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals},
 };
 import benilla_assets::shaders::air;
+import benilla_assets::shaders::lamps;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -41,7 +42,7 @@ struct WowLight {
     fog_color: vec4<f32>,     // rgb = row 7 fog (raw, gamma 0..1); w = enable (>0.5 ⇒ blend).
     fog_params: vec4<f32>,    // x = fog_start yd; y = fog_end yd; z unused; w = farclip wall.
     _sh: array<vec4<f32>, 6>, // rows 6-11: model SH coefficients, unread by terrain.
-    sh_c16: vec4<f32>,        // row 12: xyz = the models' c16 quad band; w free.
+    sh_c16: vec4<f32>,        // row 12: xyz = the models' c16 quad band; w = the lamps' waver clock.
     _water: array<vec4<f32>, 4>, // rows 13-16: liquid swatches, unread by terrain.
     grade: vec4<f32>,         // row 17: reserved, layout only.
     _wmo_fog: vec4<f32>,      // row 18: interior fog, unread by terrain.
@@ -51,6 +52,8 @@ struct WowLight {
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
     mist: air::Air,
+    // tortoise: the lamps round the eye (`lamps.wesl`).
+    lamps: lamps::Lamps,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> wow_light: WowLight;
 
@@ -67,7 +70,7 @@ struct TerrainVsOut {
     // carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
     // where clamping per pixel would pin a wide plateau at white.
     @location(6) primary: vec3<f32>,
-    // The MCNR normal, read by the cliff projection alone.
+    // The MCNR normal, read by the cliff projection and (tortoise) the lamps' light.
     @location(7) world_normal: vec3<f32>,
     // tortoise: how thick the mist's banks are before this corner (`air::banked`).
     @location(8) bank: vec4<f32>,
@@ -122,6 +125,32 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
         let atten = 1.0 / (0.7 * d + 0.03 * d * d);
         let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
         sum += wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl);
+    }
+    return sum;
+}
+
+// tortoise: the lamps' light on a surface at `at` that faces `n` (`lamps.wesl`): the lamps of the
+// point's cell, up to eight. Nothing while there are none.
+fn lamp_light(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (wow_light.lamps.state.x < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let c = lamps::cell(wow_light.lamps.state, wow_light.lamps.grid, at);
+    if (c < 0) {
+        return vec3<f32>(0.0);
+    }
+    let row = wow_light.lamps.cells[c];
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let pair = u32(row[k / 2u]);
+        let i = select(pair & 1023u, pair >> 10u, (k & 1u) == 1u);
+        if (i == 0u) {
+            break;
+        }
+        let place = wow_light.lamps.table[2u * i - 2u];
+        let light = wow_light.lamps.table[2u * i - 1u];
+        sum += lamps::glow(wow_light.lamps.grid, place, light, at, n)
+            * lamps::waver(place, light, wow_light.lamps.grid.w, wow_light.sh_c16.w);
     }
     return sum;
 }
@@ -352,7 +381,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     specmask = mix(specmask, s2.a * lit.z, a.g);
     specmask = mix(specmask, s3.a * lit.w, a.b);
 
-    let primary = in.primary;
+    // tortoise: the lamps' light, at the pixel.
+    let primary = in.primary
+        + lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.world_normal));
 
     // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through
     // `terrainp_s.bls`, which reads the MCSH bit from the blend texture's alpha (1 lit, 0 shadowed)

@@ -80,7 +80,7 @@ pub fn pack_model_core_rows(
     rows[6][3] = ambient[0]; // the DC lanes carry ambient alone
     rows[7][3] = ambient[1];
     rows[8][3] = ambient[2];
-    rows[12][0] = sun[6].x; // 12 sh_c16 xyz; .w is free
+    rows[12][0] = sun[6].x; // 12 sh_c16 xyz; .w is the lamps' waver clock (tortoise)
     rows[12][1] = sun[6].y;
     rows[12][2] = sun[6].z;
     // 17 `.yzw`: the sun's SH DC at intensity 1; `.x` (SIDN) is the scene's.
@@ -159,11 +159,20 @@ pub struct SharedLightBuffer(pub Buffer);
 
 /// Registers the light pack, the probe publish, their extracts and the render-world uploads.
 pub(super) fn register(app: &mut App) {
+    // tortoise: `$WOW_LAMP_TABLE` names a lamp table for the session.
+    if let Some(path) = std::env::var_os("WOW_LAMP_TABLE") {
+        app.insert_resource(super::lamps::LampTable::read(std::path::Path::new(&path)));
+    }
     app.init_resource::<WowLightData>()
         .init_resource::<super::prop_probes::PropProbeExtract>()
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
         .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
+        // tortoise: the lamps round the eye, made anew by the light pack when the eye comes into
+        // another cell.
+        .init_resource::<super::lamps::LampTable>()
+        .init_resource::<super::lamps::LampRows>()
+        .add_plugins(ExtractResourcePlugin::<super::lamps::LampRows>::default())
         // After transform propagation: a carried light (a torch in a hand) is a child of a moving
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
@@ -178,7 +187,11 @@ pub(super) fn register(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             Render,
-            (upload_light, super::prop_probes::upload_prop_probes)
+            (
+                upload_light,
+                super::lamps::upload_lamps,
+                super::prop_probes::upload_prop_probes,
+            )
                 .in_set(RenderSystems::PrepareResources),
         );
     }
@@ -197,16 +210,18 @@ pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
 }
 
 /// The shared light buffer's full size: the per-frame blob ([`LIGHT_HEADER_ROWS`] rows and the
-/// point table), the interior-prop probe region and the skin-palette regions. Every buffer bound
+/// point table), the lamps' region, the interior-prop probe region and the skin-palette regions. Every buffer bound
 /// as `wow_light` must be this big: wgpu validates the bound size against `wow_model.wesl`'s
 /// whole layout at each draw.
 pub fn light_blob_bytes() -> u64 {
     per_frame_blob_bytes()
+        + super::lamps::region_bytes()
         + (7 * MAX_PROP_PROBES * 16) as u64
         + crate::rig_palette::palette_regions_bytes()
 }
 
-/// The per-frame prefix's size, which is also the probe region's offset.
+/// The per-frame prefix's size, which is also the offset of the lamps' region (tortoise,
+/// `super::lamps`); the probes follow that.
 pub(super) fn per_frame_blob_bytes() -> u64 {
     std::mem::size_of::<LightStd430>() as u64
 }
@@ -225,6 +240,9 @@ fn build_light_data(
     // The per-frame portal PVS, for the rooms term.
     portals: Query<&crate::wmo_portal::WmoPortalInstance>,
     mut data: ResMut<WowLightData>,
+    mut lamps: super::lamps::LampWork,
+    // tortoise: the sunbeams' frame; absent in a test app that packs the light alone.
+    mut shafts: Option<ResMut<crate::sun_shafts::SunShaftsFrame>>,
     time: Res<Time>,
     mut last_dump: Local<f64>,
     mut last_rows_dump: Local<f64>,
@@ -250,7 +268,7 @@ fn build_light_data(
     rows[16] = [od[0], od[1], od[2], oda]; // 16 water ocean deep
     rows[17][0] = l.sidn_night;
     // Row 17 `.x` is the SIDN night fraction and `.yzw` the core packer's; 18/19 are the interior
-    // fog triple with the cliff switch on 19.z, and 19.w and 12.w are free.
+    // fog triple with the cliff switch on 19.z; 19.w is free, 12.w the lamps' waver clock.
     rows[18] = [
         l.wmo_fog_color[0],
         l.wmo_fog_color[1],
@@ -265,6 +283,22 @@ fn build_light_data(
     // by 4π undoes the spawn's premultiply, so the colour is the authored `colour × intensity`,
     // committed raw. Entries past the count stay stale; the count row guards every reader.
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
+    lamps.resolve(view.lamp_light, cam.single().ok().map(|t| t.translation()));
+    // tortoise: the moment a fire's light wavers at, on the free 12.w; 0 without lamps.
+    let waver_clock = lamps.clock(time.elapsed_secs_f64());
+    rows[12][3] = waver_clock;
+    lamps.halo(crate::lamp_halos::LampHalosFrame::of(
+        view.lamp_light,
+        l,
+        crate::lamp_halos::mist_per_yard(mist.air()),
+        waver_clock,
+    ));
+    if let Some(shafts) = shafts.as_mut() {
+        let frame = crate::sun_shafts::SunShaftsFrame::of(l, view.sun_shafts);
+        if **shafts != frame {
+            **shafts = frame;
+        }
+    }
     fresh.mist = match mist.air() {
         Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.to_array()),
         _ => [[0.0; 4]; air::ROWS],

@@ -282,6 +282,12 @@ pub(crate) fn mist_table_path() -> Option<PathBuf> {
     home().map(|h| h.join("mist.txt"))
 }
 
+/// tortoise: `benilla-config/lamps.txt`, a player's own lamps, read once at the start and never
+/// written ([`benilla_world::lighting::LampTable`]).
+pub(crate) fn lamp_table_path() -> Option<PathBuf> {
+    home().map(|h| h.join("lamps.txt"))
+}
+
 /// tortoise: `benilla-config/light`, a player's own light tables, read once at the start and
 /// never written ([`benilla_world::lighting::OwnLightTables`]).
 pub(crate) fn light_tables_dir() -> Option<PathBuf> {
