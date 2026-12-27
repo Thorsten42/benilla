@@ -292,7 +292,7 @@ fn waves(p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
         // The crest is rounded, the more the less of the wave a pixel shows: a sharp one is a
         // hard line that a coarse picture breaks into steps.
         let fold = 2.0 * n.x - 1.0;
-        let soft = clamp(0.12 + 1.6 * footprint / cell, 0.12, 1.0);
+        let soft = clamp(0.1 + 0.7 * footprint / cell, 0.1, 1.0);
         let bent = sqrt(fold * fold + soft * soft);
         let r = 1.0 - (bent - soft);
         let keep = clamp(cell / (3.0 * footprint) - 0.33, 0.0, 1.0);
