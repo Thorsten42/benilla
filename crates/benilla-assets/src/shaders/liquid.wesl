@@ -449,9 +449,14 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
     // distances are too coarse far out.
     let bed = textureSampleLevel(scene, scene_samp, pixel / view.viewport.zw, 0.0).a;
     if (bed >= 0.0) {
-        let under = max(bed - dist, 0.0);
-        let reach = 0.35 + 0.9 * calm * (0.5 + 0.5 * wv.w);
-        let foam = (1.0 - smoothstep(0.0, reach, under))
+        // The ground's depth under the sheet, not the ray's way through the water: seen from
+        // above a ray's way is the depth itself, and a shoal a yard under the sheet was foam
+        // all over. A hand's breadth at the waterline, a little more as the swell runs up,
+        // and broken by the waves, so it is a ragged line and no flat band.
+        let under = max(bed - dist, 0.0) * clamp(abs(v.y), 0.15, 1.0);
+        let reach = 0.1 + 0.22 * calm * (0.5 + 0.5 * wv.w);
+        let edge = 1.0 - smoothstep(0.0, reach, under);
+        let foam = edge * smoothstep(0.25, 0.7, wv.w + 0.6 * edge)
             * (1.0 - smoothstep(90.0, 220.0, dist))
             * min(strength, 1.0);
         let lit = clamp(
@@ -459,8 +464,8 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
-        rgb = mix(rgb, lit, foam * 0.6);
-        alpha = max(alpha, foam * 0.7);
+        rgb = mix(rgb, lit, foam * 0.45);
+        alpha = max(alpha, foam * 0.55);
     }
     return vec4<f32>(rgb, alpha);
 }
