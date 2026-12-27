@@ -560,6 +560,12 @@ pub struct LiquidExt {
     /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).
     #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
+    /// tortoise: the frame before the water, rgb its colour and a each surface's distance from
+    /// the eye (`benilla_world::water_scene`), for the mirror images and the shore; read with
+    /// `waterDetail` above 0 alone.
+    #[texture(103, visibility(fragment))]
+    #[sampler(104, visibility(fragment))]
+    pub scene: Handle<Image>,
 }
 
 impl MaterialExtension for LiquidExt {
