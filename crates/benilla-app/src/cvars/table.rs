@@ -1017,6 +1017,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
          trees and houses that stand before it, strongest with the sun low, and 0 is the \
          reference",
     ),
+    // tortoise: waves on the water. The knob is
+    // [`benilla_world::view::ViewDistance::water_detail`], 0 to 2
+    // (`ViewDistance::set_water_detail`); `$WOW_WATER_DETAIL` overrides it for the session.
+    ours(
+        "waterDetail",
+        "0",
+        "tortoise: the reference's water is a flat sheet with one scrolling ripple texture and a \
+         sheen worked out at its corners; a strength here lays waves on the map's water at every \
+         pixel, lets the sheet rise and fall with a swell, mirrors the sky by the angle of view \
+         and glitters under the sun, and 0 is the reference",
+    ),
     // tortoise: a player's own light tables. The knob is
     // [`benilla_world::view::ViewDistance::light_table`]; `$WOW_LIGHT_TABLE`, a folder of them,
     // chooses them for the session.

@@ -511,6 +511,12 @@
             .. "stand before it. 100% is the usual strength.\n\n"
             .. "At 0% the sun is drawn as in the original game. The beams need Multisampling "
             .. "off."
+        -- tortoise: 1.12's water is a flat sheet with a scrolling ripple.
+        BENILLA_TOOLTIP_WATER_DETAIL =
+            "Waves run over the sea, the lakes and the rivers, the water rises and falls with "
+            .. "the swell, mirrors the sky at a flat angle and glitters under the sun. 100% is "
+            .. "the usual strength.\n\n"
+            .. "At 0% water is drawn as in the original game."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -576,7 +582,7 @@
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
-                "RowLampLight", "RowSunShafts",
+                "RowLampLight", "RowSunShafts", "RowWaterDetail",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -2185,7 +2191,7 @@
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowCliffDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
-                                                BenillaOptionsRow_OnLoad(this, "lightTable", "Light Tables",
+                                                BenillaOptionsRow_OnLoad(this, "lightTable", "Custom Sky Light",
                                                     "BENILLA_TOOLTIP_LIGHT_TABLE")
                                             </OnLoad></Scripts>
                                         </Frame>
@@ -2228,12 +2234,25 @@
                                                 BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the next light pack reads it. -->
+                                        <Frame name="$parentRowWaterDetail" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "waterDetail", "Water Detail",
+                                                    "BENILLA_TOOLTIP_WATER_DETAIL")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSunShafts" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,

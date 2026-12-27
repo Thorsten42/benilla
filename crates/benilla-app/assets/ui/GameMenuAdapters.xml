@@ -161,10 +161,12 @@
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
-            BENILLA_OPTION_LIGHT_TABLE = "Light Tables"
+            BENILLA_OPTION_LIGHT_TABLE = "Custom Sky Light"
+            BENILLA_OPTION_GRAPHICS_STYLE = "Graphics Style"
             BENILLA_OPTION_THUNDER = "Thunderstorms"
             BENILLA_OPTION_LAMP_LIGHT = "Lamp Light"
             BENILLA_OPTION_SUN_SHAFTS = "Sunbeams"
+            BENILLA_OPTION_WATER_DETAIL = "Water Detail"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
             BENILLA_OPTION_UPSCALER = "Upscaler"
             BENILLA_OPTION_RCAS_SHARPNESS = "FSR Sharpening"
@@ -188,7 +190,22 @@
                 return {
                     name = name, desc = Desc(desc, classic), type = "slider", cvar = cvar,
                     minval = minval, maxval = maxval, step = step, benillaLabels = labels,
+                    -- Our sliders count in yards past 100, in percent below.
+                    benillaValue = maxval > 100 and "yards" or "percent",
                 }
+            end
+
+            -- A row's value as its tooltip names it.
+            function BenillaTurtleOption_ValueText(option, value)
+                value = tonumber(value)
+                if ( not value ) then
+                    return nil
+                end
+                if ( option.benillaValue == "percent" ) then
+                    return math.floor(value * 100 + 0.5) .. "%"
+                elseif ( option.benillaValue == "yards" ) then
+                    return math.floor(value + 0.5) .. " yards"
+                end
             end
 
             -- A page by name; `section` picks between the two Display pages by their header.
@@ -225,8 +242,101 @@
                         option.maxval = math.max(option.maxval or 0, BENILLA_FARCLIP_MAX)
                         option.step = BENILLA_FARCLIP_STEP
                         option.desc = Desc(option.desc, "777, the original game's farthest")
+                        option.benillaValue = "yards"
                     end
                 end
+            end
+            -- One row sets the others: the original game's look, or two looks of ours. A row
+            -- moved by hand since reads Custom. Resolution, upscaling and the HD patches depend
+            -- on the machine, not on taste, and stay out of it.
+            BENILLA_GRAPHICS_STYLES = {
+                { name = "Classic", values = {
+                    farclip = 777, horizonDistance = 0, mistDensity = 0, fogDistance = 1,
+                    environmentDistance = 1, groundCoverDensity = 1, cliffDetail = 0,
+                    lightTable = 0, thunder = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
+                } },
+                { name = "Enhanced", values = {
+                    farclip = 777, horizonDistance = 4000, mistDensity = 1, fogDistance = 1,
+                    environmentDistance = 2, groundCoverDensity = 1, cliffDetail = 1,
+                    lightTable = 0, thunder = 1, lampLight = 1, sunShafts = 0, waterDetail = 1,
+                } },
+                { name = "Full", values = {
+                    farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
+                    environmentDistance = 3, groundCoverDensity = 2, cliffDetail = 1,
+                    lightTable = 1, thunder = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
+                } },
+            }
+            local CUSTOM_STYLE = table.getn(BENILLA_GRAPHICS_STYLES) + 1
+            -- The style the settings stand at now, or Custom.
+            function BenillaGraphicsStyle_Get()
+                for index, style in ipairs(BENILLA_GRAPHICS_STYLES) do
+                    local same = 1
+                    for cvar, want in pairs(style.values) do
+                        local have = tonumber(GetCVar(cvar))
+                        if ( not have or math.abs(have - want) > 0.001 ) then
+                            same = nil
+                        end
+                    end
+                    if ( same ) then
+                        return index
+                    end
+                end
+                return CUSTOM_STYLE
+            end
+            -- The page is laid out anew a frame later: this runs inside the dropdown's click.
+            local styleRefresh = CreateFrame("Frame")
+            styleRefresh:Hide()
+            styleRefresh:SetScript("OnUpdate", function()
+                this:Hide()
+                if ( OptionsFrame and OptionsFrame:IsShown() and OptionsListButton_OnClick ) then
+                    for index, category in ipairs(GameOptions) do
+                        if ( category == world ) then
+                            OptionsListButton_OnClick(index)
+                        end
+                    end
+                end
+            end)
+            -- Each row of the style is written as the window writes a row moved by hand, so its
+            -- Cancel takes every one of them back.
+            function BenillaGraphicsStyle_Set(index)
+                local style = BENILLA_GRAPHICS_STYLES[tonumber(index) or 0]
+                if ( not style or not world ) then
+                    return
+                end
+                for _, option in ipairs(world.options) do
+                    local value = option.cvar and style.values[option.cvar]
+                    if ( value ) then
+                        SetCVar(option.cvar, value, option.name)
+                        option.changedValue = value
+                    end
+                end
+                styleRefresh:Show()
+            end
+            function BenillaGraphicsStyleDropdown_Init()
+                for index, style in ipairs(BENILLA_GRAPHICS_STYLES) do
+                    local info = UIDropDownMenu_CreateInfo()
+                    info.text, info.value = style.name, index
+                    info.func = OptionsFrameDropdown_OnValueChanged
+                    UIDropDownMenu_AddButton(info)
+                end
+                local info = UIDropDownMenu_CreateInfo()
+                info.text, info.value = "Custom", CUSTOM_STYLE
+                info.func = OptionsFrameDropdown_OnValueChanged
+                UIDropDownMenu_AddButton(info)
+                UIDropDownMenu_SetSelectedValue(getglobal(UIDROPDOWNMENU_INIT_MENU),
+                    BenillaGraphicsStyle_Get())
+            end
+            if ( world ) then
+                table.insert(world.options, 1, {
+                    name = "BENILLA_OPTION_GRAPHICS_STYLE",
+                    desc = "Sets the rows of this page together.\n\n"
+                        .. "Classic: the original game's look.\n"
+                        .. "Enhanced: a far view, fog, waves and lamp light at moderate cost.\n"
+                        .. "Full: all of them, the farthest view and sunbeams.\n\n"
+                        .. "Any row can still be moved by hand; the style then reads Custom.",
+                    type = "dropdown", identifier = "BenillaGraphicsStyle",
+                    getter = "BenillaGraphicsStyle_Get", setter = "BenillaGraphicsStyle_Set",
+                })
             end
             local classicToMore = { "Classic", "400%" }
             -- The original game's fog is drawn outdoors while Fog is at its Classic end alone,
@@ -264,6 +374,8 @@
                 BENILLA_TOOLTIP_LAMP_LIGHT, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "lampLight", Slider("BENILLA_OPTION_SUN_SHAFTS", "sunShafts",
                 BENILLA_TOOLTIP_SUN_SHAFTS, 0, 2, 0.25, "0%", { "Classic", "200%" }))
+            Insert(world, "sunShafts", Slider("BENILLA_OPTION_WATER_DETAIL", "waterDetail",
+                BENILLA_TOOLTIP_WATER_DETAIL, 0, 2, 0.25, "0%", { "Classic", "200%" }))
 
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
                 "renderScale", BENILLA_TOOLTIP_RENDER_SCALE, 0.5, 2, 0.05, "100%",
@@ -333,6 +445,35 @@
                     if ( option and option.benillaLabels and frame.minval and frame:IsShown() ) then
                         frame.minval:SetText(option.benillaLabels[1])
                         frame.maxval:SetText(option.benillaLabels[2])
+                    end
+                end
+            end
+            -- A slider's tooltip ends with the value it stands at, kept current as it lands.
+            local function ValueLine(frame)
+                local option = frame and frame.option
+                if ( not option or not option.benillaValue or not frame.control ) then
+                    return
+                end
+                local text = BenillaTurtleOption_ValueText(option, frame.control:GetValue())
+                if ( text ) then
+                    GameTooltip:AddLine("Current: " .. text, 1.0, 1.0, 1.0)
+                    GameTooltip:Show()
+                end
+            end
+            local enter = OptionsFrameControl_OnEnter
+            if ( enter ) then
+                function OptionsFrameControl_OnEnter(parent)
+                    enter(parent)
+                    ValueLine(parent and this:GetParent() or this)
+                end
+            end
+            local landed = OptionsFrameSlider_OnValueChanged
+            if ( landed ) then
+                function OptionsFrameSlider_OnValueChanged()
+                    landed()
+                    local frame = this:GetParent()
+                    if ( GameTooltip:IsOwned(frame) or GameTooltip:IsOwned(this) ) then
+                        OptionsFrameControl_OnEnter(GameTooltip:IsOwned(frame) and 1 or nil)
                     end
                 end
             end
