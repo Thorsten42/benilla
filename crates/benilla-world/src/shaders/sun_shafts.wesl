@@ -69,11 +69,23 @@ fn fs_march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @group(0) @binding(2) var rays: texture_2d<f32>;
 @group(0) @binding(3) var rays_sampler: sampler;
 
-// Added to the frame by the pipeline's blend (one and one; the frame's alpha stays).
+// Added to the frame by the pipeline's blend, which gives a pixel the less the brighter it
+// is already (one minus the frame, and one): a sky bright round the sun stays a sky and does
+// not run out into one white patch that ends at a tree's outline.
 @fragment
 fn fs_add(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let r = textureSample(rays, rays_sampler, in.uv).r;
+    // The march's picture is a quarter of the frame's size: read over a small ring, so a
+    // beam's edge at a trunk or a roof is soft and its coarse texels do not show.
+    let texel = 1.0 / vec2<f32>(textureDimensions(rays));
+    var r = textureSample(rays, rays_sampler, in.uv).r * 0.28;
+    var open = sky(in.uv) * 0.28;
+    for (var i = 0; i < 6; i = i + 1) {
+        let turn = f32(i) * 1.0471976;
+        let off = vec2<f32>(cos(turn), sin(turn)) * texel * 1.6;
+        r += textureSample(rays, rays_sampler, in.uv + off).r * 0.12;
+        open += sky(in.uv + off) * 0.12;
+    }
     // The beams show on what stands before the sun; bare sky takes a share.
-    let share = mix(1.0, shafts.tune.w, sky(in.uv));
+    let share = mix(1.0, shafts.tune.w, open);
     return vec4<f32>(shafts.colour.rgb * (r * share), 0.0);
 }
