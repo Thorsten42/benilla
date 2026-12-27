@@ -387,6 +387,32 @@
         end
 
         -- `/errors` toggles the log and `/errors clear` empties it; `/err` is the short form.
+        -- `/spot`: where the character stands and faces, as one line for a picture of the same view
+        -- (map, world x/y/z, the facing as a bearing clockwise from north, the game's clock, the
+        -- zone). It reads `UnitPosition` and `GetPlayerFacing`, which the addon layer installs,
+        -- and copies the line when the layer's `CopyToClipboard` is there.
+        SLASH_BENILLA_SPOT1 = "/spot"
+        SlashCmdList["BENILLA_SPOT"] = function()
+            if ( not UnitPosition or not GetPlayerFacing ) then
+                DEFAULT_CHAT_FRAME:AddMessage("/spot needs the addon layer's build.", 1.0, 1.0, 0.0)
+                return
+            end
+            local x, y, z, map = UnitPosition("player")
+            local facing = GetPlayerFacing()
+            if ( not x or not facing ) then
+                DEFAULT_CHAT_FRAME:AddMessage("/spot: no position yet.", 1.0, 1.0, 0.0)
+                return
+            end
+            local bearing = math.mod(360 - facing * 180 / math.pi + 360, 360)
+            local hour, minute = GetGameTime()
+            local line = string.format("spot map=%s x=%.1f y=%.1f z=%.1f bearing=%.0f time=%02d:%02d zone=%s",
+                tostring(map), x, y, z, bearing, hour or 0, minute or 0, GetRealZoneText() or "?")
+            DEFAULT_CHAT_FRAME:AddMessage(line, 1.0, 1.0, 0.0)
+            if ( CopyToClipboard ) then
+                pcall(CopyToClipboard, line)
+            end
+        end
+
         SLASH_BENILLA_ERRORS1 = "/errors"
         SLASH_BENILLA_ERRORS2 = "/err"
         SlashCmdList["BENILLA_ERRORS"] = function(msg)
