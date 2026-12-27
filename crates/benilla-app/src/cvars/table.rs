@@ -974,6 +974,28 @@ pub(crate) const REGISTERED: &[Registered] = &[
          window opens on the land behind; 0 here leaves the banks alone, 2 doubles the clouds' \
          spread; with `mistDensity` 0, the reference, this changes nothing",
     ),
+    // tortoise: lamp light. The knob is
+    // [`benilla_world::view::ViewDistance::lamp_light`], 0 to 2 (`ViewDistance::set_lamp_light`);
+    // `$WOW_LAMP_LIGHT` overrides it for the session.
+    ours(
+        "lampLight",
+        "0",
+        "tortoise: the reference lights at a draw's corners from at most three lights and has \
+         none at a lamp post in the open; a strength here lets the lamps, torches and lit windows \
+         of a player's own table (`benilla-config/lamps.txt`) light the ground, the walls and \
+         whoever stands by them at every pixel, and 0 is the reference",
+    ),
+    // tortoise: sunbeams. The knob is
+    // [`benilla_world::view::ViewDistance::sun_shafts`], 0 to 2 (`ViewDistance::set_sun_shafts`);
+    // `$WOW_SUN_SHAFTS` overrides it for the session.
+    ours(
+        "sunShafts",
+        "0",
+        "tortoise: the reference draws the sun as a disc and a glare and has no pass that reads \
+         the frame's depth; a strength here lets the sun's light fall in shafts past the land, \
+         trees and houses that stand before it, strongest with the sun low, and 0 is the \
+         reference",
+    ),
     // tortoise: a player's own light tables. The knob is
     // [`benilla_world::view::ViewDistance::light_table`]; `$WOW_LIGHT_TABLE`, a folder of them,
     // chooses them for the session.

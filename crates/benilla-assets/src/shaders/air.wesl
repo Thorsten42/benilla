@@ -84,7 +84,8 @@ struct Air {
     // height of 0 in the first: none.
     clouds: array<vec4<f32>, 10>,
     // x = how much lighter a thick cloud is than the mist's own colour, and darker a thin one;
-    // y is not read; z = the least of their thickness the two near layers keep in a window; w = the least the far one and the glow keep.
+    // y = the sine of the angle over the horizon at which the mist before the open sky has
+    // thinned to 1/e, 0 for the day's 0.035; z = the least of their thickness the two near layers keep in a window; w = the least the far one and the glow keep.
     puff: vec4<f32>,
     // x = the clouds' height under which a window is open; y = the height from which it is shut;
     // z = how much of a far window the glow takes part in; w = how much thicker than its own a
@@ -457,13 +458,15 @@ fn before(a: Air, rgb: vec3<f32>, eye: vec3<f32>, at: vec3<f32>, bank: vec4<f32>
 }
 
 /// The mist before the open sky along the unit vector `way`, to lay over it: its colour, already
-/// weighted, and how much of the sky it hides. That is the lowest two degrees, where the ground
-/// ends in it: above them the sky keeps its glow, and the mountains stand dark before it.
+/// weighted, and how much of the sky it hides. By day that is the lowest two degrees, where the
+/// ground ends in it: above them the sky keeps its glow, and the mountains stand dark before it.
+/// By night it stands higher (`puff.y`), so a night's clouds end in it and not at an edge.
 fn sky(a: Air, way: vec3<f32>) -> vec4<f32> {
-    if (way.y > 0.1) {
+    let span = select(0.035, a.puff.y, a.puff.y > 0.0);
+    if (way.y > span * 2.857) {
         return vec4<f32>(0.0);
     }
-    let rise = max(way.y, 0.0) / 0.035;
+    let rise = max(way.y, 0.0) / span;
     let far = way * a.toward.w;
     let out = layers(a, vec4<f32>(0.0, 0.0, 0.0, 1.0), far, even(a, far));
     return vec4<f32>(out.rgb, 1.0 - out.w) * exp(-rise * rise);

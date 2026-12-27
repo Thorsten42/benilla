@@ -269,6 +269,10 @@ mod tests {
                 "benilla_world/shaders/static_gx.wesl",
                 vec![plain(&[]), plain(&["GX_CUTOUT"])],
             ),
+            // tortoise: the sunbeams' march and add.
+            ("benilla_world/shaders/sun_shafts.wesl", vec![plain(&[])]),
+            // tortoise: the lamps' halos.
+            ("benilla_world/shaders/lamp_halos.wesl", vec![plain(&[])]),
             (
                 "benilla_world/shaders/wow_effect.wesl",
                 vec![
@@ -296,6 +300,8 @@ mod tests {
             .filter(|p| p.starts_with("benilla_"))
             // tortoise: the fog module has no entry point; every world shader's case composes it.
             .filter(|p| *p != "benilla_assets/shaders/air.wesl")
+            // tortoise: nor has the lamps' module.
+            .filter(|p| *p != "benilla_assets/shaders/lamps.wesl")
             .collect();
         ours.sort_unstable();
         let mut named: Vec<&str> = cases.iter().map(|(p, _)| *p).collect();

@@ -145,6 +145,19 @@ impl Layers {
         self
     }
 
+    /// The same mist by night, when it is to meet the sky: every layer's own colour goes
+    /// [`MEET_SKY`] of the way to the `horizon`'s colour, the scene's own fog colour that the far
+    /// land ends in, by how far it is `night`.
+    /// A zone's fog colour made brighter, or a table's hour from other data than the sky's, left
+    /// far land standing pale before a darker sky of another hue, with a line where the two met.
+    pub fn meet_sky(mut self, horizon: [f32; 3], night: f32, share: f32) -> Self {
+        let t = (share * night).clamp(0.0, 1.0);
+        for layer in &mut self.of {
+            layer.shade = mix3(layer.shade, horizon, t);
+        }
+        self
+    }
+
     /// The same mist for a frame that 1.12's full-screen glow of this `weight` goes over: it adds
     /// the square of the blurred picture, so a land full of mist would shine by itself. The light
     /// round the sun keeps it.
@@ -157,6 +170,38 @@ impl Layers {
         }
         self
     }
+}
+
+/// How far the mist's colour goes to the sky's by night ([`Layers::meet_sky`]).
+pub const MEET_SKY: f32 = 0.85;
+
+/// The sine of the angle over the horizon at which the mist before the open sky has thinned to
+/// 1/e by day: two degrees, the ground's own end, over which the sky keeps its glow.
+pub const VEIL_DAY: f32 = 0.035;
+
+/// The same by night: seven degrees. A night's clouds have no glow to keep and may be of quite
+/// another colour than the mist, which then lay under them as a pale band with an edge.
+pub const VEIL_NIGHT: f32 = 0.12;
+
+/// How high the mist stands before the open sky ([`Air::veil`]) by how far it is `night`.
+pub fn veil(night: f32, by_night: f32) -> f32 {
+    VEIL_DAY + (by_night - VEIL_DAY) * night.clamp(0.0, 1.0)
+}
+
+/// What is left of the small clouds' spread by full night. A window is read where a way ends, so
+/// land behind may have less mist than the land before it; by day that is a clearing, by night
+/// the dark land in it stood as a black band with an edge behind a pale meadow.
+pub const PUFFS_NIGHT: f32 = 0.4;
+
+/// The share of the small clouds' spread that is drawn by how far it is `night`.
+pub fn puffs_kept(night: f32) -> f32 {
+    1.0 + (PUFFS_NIGHT - 1.0) * night.clamp(0.0, 1.0)
+}
+
+/// How far it is night, from the height of the sun: 0 with the sun up, 1 once it stands well
+/// under the horizon.
+pub fn night(sun_height: f32) -> f32 {
+    smooth(0.05, -0.12, sun_height)
 }
 
 /// What a zone's light tells about its air.
@@ -206,7 +251,7 @@ impl Zone {
     pub fn layers(&self) -> Layers {
         // The low sun of morning and evening, when the mist is thickest and catches the most light.
         let low_sun = smooth(0.62, 0.05, self.sun_height) * smooth(-0.17, -0.05, self.sun_height);
-        let night = smooth(0.05, -0.12, self.sun_height);
+        let night = night(self.sun_height);
         let clear = 1.0 - self.storm;
         // 1.12's sunlight is a full orange all day long; the mist takes it paler the higher the
         // sun stands, or noon would glow like the evening.
@@ -299,6 +344,9 @@ pub struct Air {
     pub toward: [f32; 3],
     /// How much mist lies before the open sky, as a distance.
     pub sky: f32,
+    /// How high that mist stands before the open sky: the sine of the angle over the horizon at
+    /// which it has thinned to 1/e ([`veil`]). 0 is the day's [`VEIL_DAY`].
+    pub veil: f32,
     /// Where the world ends: from the first, in yards before the eye's plane, every surface fades
     /// into the sky behind it; the second, in yards from the eye, is where it is gone.
     pub ends: (f32, f32),
@@ -433,7 +481,7 @@ impl Air {
         let p = self.puffs;
         rows[at] = [
             p.tone.max(0.0),
-            0.0,
+            self.veil.max(0.0),
             p.near.clamp(0.0, 1.0),
             p.far.clamp(0.0, 1.0),
         ];
@@ -660,6 +708,7 @@ mod tests {
             puffs: Puffs::default(),
             fair: 1.0,
             toward: [0.6, 0.2, 0.774_596_7],
+            veil: 0.0,
             sky: 8000.0,
             ends: (1277.0, 8000.0),
         }
@@ -1380,5 +1429,35 @@ mod tests {
         let counts = rows[ROWS - 2];
         assert!((counts[2] - mean_shut((-1.0, -0.2))).abs() < 1e-6 && counts[2] > 0.7);
         assert_eq!(rows[ROWS - 1][..2], [240.0, 1100.0]);
+    }
+
+    #[test]
+    fn the_small_clouds_are_whole_by_day_and_fainter_by_night() {
+        assert_eq!(puffs_kept(night(0.6)), 1.0);
+        assert!((puffs_kept(night(-0.5)) - PUFFS_NIGHT).abs() < 1e-6);
+    }
+
+    #[test]
+    fn by_night_the_mist_takes_the_colour_of_the_sky() {
+        let zone = Zone {
+            fog: [0.2, 0.3, 0.4],
+            sunlight: [1.0, 0.8, 0.6],
+            sun_height: -0.5,
+            storm: 0.0,
+            thick: 1.0,
+            tall: 1.0,
+            low: 0.0,
+        };
+        let sky = [0.30, 0.10, 0.20];
+        let day = zone.layers().meet_sky(sky, night(0.6), MEET_SKY);
+        assert_eq!(day.of[FAR].shade, zone.layers().of[FAR].shade);
+        let dark = zone.layers().meet_sky(sky, night(-0.5), MEET_SKY);
+        for (got, (own, sky)) in dark.of[FAR]
+            .shade
+            .iter()
+            .zip(zone.layers().of[FAR].shade.iter().zip(sky))
+        {
+            assert!((got - (own + (sky - own) * MEET_SKY)).abs() < 1e-6);
+        }
     }
 }

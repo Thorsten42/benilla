@@ -560,7 +560,7 @@ fn init_pipelines(
 /// One view's ¼-res ping-pong pair (the reference downsamples full to ¼ in one Box4 pass,
 /// `0x6ca9d0`) and the GPU objects built from it, kept across frames.
 #[derive(Component)]
-struct FfxGlowTextures {
+pub(crate) struct FfxGlowTextures {
     quarter_a: CachedTexture,
     quarter_b: CachedTexture,
     /// The combine's 32-byte uniform, `(gain, death, haze, dither)` then the wave phases,
@@ -828,7 +828,7 @@ impl FfxPassState {
 }
 
 /// The glow's filter passes, and the combine of a view no backdrop claims.
-fn ffx_glow_pass(
+pub(crate) fn ffx_glow_pass(
     world: &World,
     view: ViewQuery<(&ViewTarget, &FfxGlowTextures, &FfxGlow, &ExtractedCamera)>,
     mut render_context: RenderContext,
