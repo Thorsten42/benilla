@@ -188,6 +188,16 @@ pub fn veil(night: f32, by_night: f32) -> f32 {
     VEIL_DAY + (by_night - VEIL_DAY) * night.clamp(0.0, 1.0)
 }
 
+/// What is left of the small clouds' spread by full night. A window is read where a way ends, so
+/// land behind may have less mist than the land before it; by day that is a clearing, by night
+/// the dark land in it stood as a black band with an edge behind a pale meadow.
+pub const PUFFS_NIGHT: f32 = 0.4;
+
+/// The share of the small clouds' spread that is drawn by how far it is `night`.
+pub fn puffs_kept(night: f32) -> f32 {
+    1.0 + (PUFFS_NIGHT - 1.0) * night.clamp(0.0, 1.0)
+}
+
 /// How far it is night, from the height of the sun: 0 with the sun up, 1 once it stands well
 /// under the horizon.
 pub fn night(sun_height: f32) -> f32 {
@@ -1419,6 +1429,12 @@ mod tests {
         let counts = rows[ROWS - 2];
         assert!((counts[2] - mean_shut((-1.0, -0.2))).abs() < 1e-6 && counts[2] > 0.7);
         assert_eq!(rows[ROWS - 1][..2], [240.0, 1100.0]);
+    }
+
+    #[test]
+    fn the_small_clouds_are_whole_by_day_and_fainter_by_night() {
+        assert_eq!(puffs_kept(night(0.6)), 1.0);
+        assert!((puffs_kept(night(-0.5)) - PUFFS_NIGHT).abs() < 1e-6);
     }
 
     #[test]

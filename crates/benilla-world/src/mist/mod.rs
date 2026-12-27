@@ -430,7 +430,7 @@ fn resolve_mist(
         banks,
         drift: view.drift,
         puffs: air::Puffs {
-            spread: view.patches,
+            spread: view.patches * air::puffs_kept(night),
             ..lie.puffs
         },
         fair: air::calm(light.storm_bcc),
