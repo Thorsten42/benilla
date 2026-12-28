@@ -51,8 +51,9 @@ fn from_afar(
     glint: f32,
 ) -> vec4<f32> {
     // The waves' slopes, a mean one: a rough sheet never lies as flat to the eye as a mirror, so
-    // the far sea keeps its own colour and shows the sky from higher up.
-    let tilt = select(0.1, 0.17, ocean);
+    // the far sea keeps some of its own colour and shows the sky from higher up. As much of it as
+    // the near sheet keeps, or a deep patch before the wall stood out darker than the same nearer.
+    let tilt = select(0.1, 0.12, ocean);
     let shine = select(0.3, 1.0, ocean);
     let level = clamp(v.y, 0.0, 1.0);
     let facing = min(sqrt(level * level + tilt * tilt), 1.0);

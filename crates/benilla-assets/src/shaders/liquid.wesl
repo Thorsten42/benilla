@@ -156,8 +156,15 @@ fn vertex(in: Vertex) -> LiquidVsOut {
         if (w.kind.y > 0.5) {
             calm_v = 1.0;
         }
+        // Flat again at the far-clip wall, where a far view's water goes on: seen from the side a
+        // sheet a hand too low ends yards before the wall, and the ground showed through.
+        var ends = 0.0;
+        if (wow_light.fog_params.w > 0.0) {
+            let off = -(view.view_from_world * vec4<f32>(out.world_position.xyz, 1.0)).z;
+            ends = smoothstep(0.5, 0.9, off / wow_light.fog_params.w);
+        }
         out.world_position.y += swell(out.world_position.xz, anim_time(), calm_v).x
-            * min(wow_light.wmo_fog_params.w, 1.0);
+            * min(wow_light.wmo_fog_params.w, 1.0) * (1.0 - ends);
     }
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);

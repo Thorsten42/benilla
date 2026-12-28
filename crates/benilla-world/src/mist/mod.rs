@@ -314,6 +314,35 @@ fn weight(d: f32) -> f32 {
     ((GROUND_REACH - d) / (GROUND_REACH - GROUND_NEAR)).clamp(0.0, 1.0)
 }
 
+/// How fast the view's place travels over the map, evened out over some seconds.
+#[derive(Default)]
+struct Travel {
+    last: Option<(u32, [f32; 3])>,
+    pace: f32,
+}
+
+/// The seconds a change of pace takes to tell for the most part.
+const PACE_SECS: f32 = 2.5;
+/// A step no traveller makes in a frame, in yards: a teleport, which has no pace.
+const LEAP: f32 = 60.0;
+
+impl Travel {
+    /// The pace in yards a second, `dt` seconds after the last look, now `at` this place of a map.
+    fn step(&mut self, (map, at): (u32, [f32; 3]), dt: f32) -> f32 {
+        let last = self.last.replace((map, at));
+        let gone = match last {
+            Some((m, from)) if m == map => (at[0] - from[0]).hypot(at[1] - from[1]),
+            _ => f32::MAX,
+        };
+        if gone > LEAP {
+            self.pace = 0.0;
+        } else if dt > 0.0 {
+            self.pace += (gone / dt - self.pace) * (1.0 - (-dt / PACE_SECS).exp());
+        }
+        self.pace
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_mist(
     view: Res<ViewDistance>,
@@ -328,6 +357,7 @@ fn resolve_mist(
     (areas, table): (Res<AreaAir>, Res<MistTable>),
     time: Res<Time>,
     mut ground: Local<Ground>,
+    mut travel: Local<Travel>,
     mut banks: Local<Option<Banks>>,
     mut dumped: Local<u32>,
     mut mist: ResMut<Mist>,
@@ -359,6 +389,7 @@ fn resolve_mist(
     }
     let map = map.map_or(0, |m| m.0);
     let at = focus.resolve(cam.single().ok().map(|c| c.translation()));
+    let pace = travel.step((map, at), time.delta_secs());
     let whole = viewer.world_covered || viewer.at.is_none();
     let secs = time.elapsed_secs();
     let found = ground.step((map, at), whole, (secs, time.delta_secs()), || {
@@ -449,7 +480,7 @@ fn resolve_mist(
         banks,
         drift: view.drift,
         puffs: air::Puffs {
-            spread: view.patches * air::puffs_kept(night),
+            spread: view.patches * air::puffs_kept(night) * air::puffs_passed(pace),
             ..lie.puffs
         },
         fair: air::calm(light.storm_bcc),
@@ -491,6 +522,30 @@ mod tests {
             floor: Some(v),
             hangs: USUAL,
         }
+    }
+
+    /// The pace follows a flight within some seconds and falls back after it; a teleport and a
+    /// change of map have none.
+    #[test]
+    fn the_pace_follows_the_traveller() {
+        let mut travel = Travel::default();
+        let dt = 1.0 / 60.0;
+        let mut x = 0.0;
+        let mut go = |travel: &mut Travel, speed: f32, secs: f32| {
+            let mut pace = 0.0;
+            for _ in 0..(secs / dt) as usize {
+                x += speed * dt;
+                pace = travel.step((1, [x, 50.0, 9.0]), dt);
+            }
+            pace
+        };
+        assert_eq!(go(&mut travel, 0.0, 1.0), 0.0);
+        assert!((go(&mut travel, 32.0, 15.0) - 32.0).abs() < 0.5);
+        assert!(go(&mut travel, 7.0, 15.0) < 7.5);
+        go(&mut travel, 32.0, 15.0);
+        assert_eq!(travel.step((1, [9000.0, 50.0, 9.0]), dt), 0.0);
+        assert_eq!(travel.step((0, [9000.0, 50.0, 9.0]), dt), 0.0);
+        assert_eq!(travel.step((0, [9000.0, 50.0, 9.0]), 0.0), 0.0);
     }
 
     /// The mist's height follows the ground without a step, and rests on it in the end.
