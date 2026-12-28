@@ -612,6 +612,17 @@ mod tests {
             let near = benilla_assets::materials::LIQUID_WGSL;
             assert_eq!(code(near, name), code(far, name));
         }
+        // With `waterDetail` on, the shoals' passage, the look from afar and the glitter's colour
+        // are the shared module's, and the detailed water is wholly in that look at the wall.
+        let near = benilla_assets::materials::LIQUID_WGSL;
+        for call in [
+            "water::shelving(",
+            "water::from_afar(",
+            "water::sun_colour(",
+        ] {
+            assert!(near.contains(call) && far.contains(call), "{call}");
+        }
+        assert!(near.contains("far, smoothstep(0.5, 0.96, eye_z / wall));"));
     }
 
     /// Far cliffs begin at the detailed terrain's slope.

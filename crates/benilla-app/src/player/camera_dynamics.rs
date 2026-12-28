@@ -183,6 +183,9 @@ pub(super) struct SubjectState {
     pub(super) command: u32,
     /// The aura-76 FOV lock of the spyglass scope (`[cam+0x90] & 0x8`).
     pub(super) scoped: bool,
+    /// tortoise: our own body's Stand box in yards, `[min, max]` about its feet, forward, left and
+    /// up. `None` on a mount, without a model and while the view is another's.
+    pub(super) body: Option<[Vec3; 2]>,
 }
 
 impl SubjectState {

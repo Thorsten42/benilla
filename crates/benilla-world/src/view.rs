@@ -88,6 +88,9 @@ pub struct ViewDistance {
     /// tortoise: the `thunder` CVar: heavy rain strikes lightning and thunders
     /// (`crate::weather::Thunder`); off is the reference, whose rain never does.
     pub thunder: bool,
+    /// tortoise: the `cloudBanks` CVar: seas of cloud lie round the highest peaks
+    /// (`crate::cloud_banks`); false, the reference, has none.
+    pub cloud_banks: bool,
     /// tortoise: the `horizonDistance` CVar, how far lit and coloured terrain is drawn past
     /// `farclip` (`crate::far_view`), yards; 0, the reference, draws the flat `.wdl` hull there.
     pub horizon: f32,
@@ -446,6 +449,8 @@ impl Default for ViewDistance {
             light_table: std::env::var_os("WOW_LIGHT_TABLE").is_some(),
             // `$WOW_THUNDER=1` arms it for the session.
             thunder: std::env::var("WOW_THUNDER").is_ok_and(|v| v == "1"),
+            // `$WOW_CLOUDS=1` draws the banks for the session.
+            cloud_banks: std::env::var("WOW_CLOUDS").is_ok_and(|v| v == "1"),
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,
@@ -762,6 +767,7 @@ mod tests {
             cliff_detail: false,
             light_table: false,
             thunder: false,
+            cloud_banks: false,
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,

@@ -42,6 +42,8 @@ pub struct M2Bounds {
     /// and returns `out+0x20 − out+0x14`. The overhead name instead uses `0x608640`, the live posed
     /// attachment, which bobs. The header box's Z for a model with no sequences.
     pub stand_box_z: f32,
+    /// tortoise: the Stand box itself, `[min, max]` about the model's origin.
+    pub stand_box: [[f32; 3]; 2],
     /// How far the camera pivot drops while swimming: Stand's box `max.z` less Swim's, and `0.0`
     /// without a Swim sequence. The reference adds the neck height (`attach17.z + 0.0972222`,
     /// `0x808ab0`) to three presets, near, far and swimming, `cam+0x11c`/`+0x120`/`+0x124`
@@ -205,6 +207,12 @@ pub fn parse_m2_bounds(bytes: &[u8]) -> Result<M2Bounds> {
         ring_footprint,
         pivot_z: model.pivot_attach_z,
         stand_box_z: rz.max(0.0),
+        stand_box: stand_record(bytes)
+            .and_then(|rec| {
+                let at = |i: usize| bytes.f32_at(rec + 0x24 + 4 * i);
+                Some([[at(0)?, at(1)?, at(2)?], [at(3)?, at(4)?, at(5)?]])
+            })
+            .unwrap_or([h.bounding_box_min, h.bounding_box_max]),
         swim_pivot_drop: pivot_drop(bytes, SWIM_ANIM_ID),
         posture_pivot_drops: STAND_STATE_ANIMS.map(|id| id.map_or(0.0, |id| pivot_drop(bytes, id))),
         mounted_pivot_drop: pivot_drop(bytes, MOUNT_ANIM_ID),

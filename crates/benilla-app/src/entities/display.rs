@@ -194,6 +194,8 @@ pub(crate) struct DisplayModel {
     /// The Stand sequence box's z-extent, the chat bubble's anchor height (`0x711a20`): a file
     /// constant, so the bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
+    /// tortoise: that box, `[min, max]`, model-local WoW yards before scale.
+    pub(super) stand_box_local: [[f32; 3]; 2],
     /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
     /// GameObject (the reference's `[def+0x5c]` anchor).
     pub(super) bake_center_local: Vec3,
@@ -322,6 +324,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         bbox_z_local: 0.0,
         bbox_local: [[0.0; 3]; 2],
         stand_box_z_local: 0.0,
+        stand_box_local: [[0.0; 3]; 2],
         bake_center_local: Vec3::ZERO,
         terrain_tilt: 0,
         is_character_body: false,
@@ -379,6 +382,7 @@ pub(super) fn build_parts(
     let mut bbox_z_local = 0.0;
     let mut bbox_local = [[0.0; 3]; 2];
     let mut stand_box_z_local = 0.0;
+    let mut stand_box_local = [[0.0; 3]; 2];
     let mut bake_center_local = Vec3::ZERO;
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
@@ -410,6 +414,7 @@ pub(super) fn build_parts(
                 .map_or([[0.0; 3]; 2], |b| [b.bbox_min, b.bbox_max]);
             // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
+            stand_box_local = model.bounds.map_or([[0.0; 3]; 2], |b| b.stand_box);
             bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
                 benilla_assets::coords::wow_to_bevy([
                     (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
@@ -562,6 +567,7 @@ pub(super) fn build_parts(
     dm.bbox_z_local = bbox_z_local;
     dm.bbox_local = bbox_local;
     dm.stand_box_z_local = stand_box_z_local;
+    dm.stand_box_local = stand_box_local;
     dm.bake_center_local = bake_center_local;
     dm.terrain_tilt = terrain_tilt;
 }
