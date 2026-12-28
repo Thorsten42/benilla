@@ -128,6 +128,9 @@ pub struct WorldPointLight {
     pub range: f32,
 }
 
+/// The yards round the eye in which a building's own lights are lamps (`lampLight`).
+const HOUSE_REACH: f32 = 160.0;
+
 /// The packed light for this frame, extracted for [`upload_light`].
 #[derive(Resource, Clone, Copy, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
@@ -286,7 +289,29 @@ fn build_light_data(
     // by 4π undoes the spawn's premultiply, so the colour is the authored `colour × intensity`,
     // committed raw. Entries past the count stay stale; the count row guards every reader.
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
-    lamps.resolve(view.lamp_light, cam.single().ok().map(|t| t.translation()));
+    // tortoise: with Lamp Light on, a building's own lights are lamps too. All of them in reach,
+    // whether their rooms are drawn or not, or turning the head would make the region anew.
+    let house: Vec<super::lamps::Lamp> = if view.lamp_light > 0.0 {
+        lights_q
+            .iter()
+            .filter(|(_, gt, rooms)| {
+                rooms.is_some()
+                    && gt.translation().distance_squared(cam_pos) < HOUSE_REACH * HOUSE_REACH
+            })
+            .filter_map(|(pl, gt, _)| {
+                let s = pl.intensity / (4.0 * std::f32::consts::PI);
+                let rgb = commit_raw(pl.color.map(|c| c * s));
+                super::lamps::house_lamp(gt.translation(), rgb)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    lamps.resolve(
+        view.lamp_light,
+        cam.single().ok().map(|t| t.translation()),
+        &house,
+    );
     // tortoise: the moment a fire's light wavers at, on the free 12.w; 0 without lamps.
     let waver_clock = lamps.clock(time.elapsed_secs_f64());
     rows[12][3] = waver_clock;
