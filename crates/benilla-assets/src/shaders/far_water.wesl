@@ -10,9 +10,10 @@ import bevy_pbr::render::{
     mesh_functions,
     forward_io::Vertex,
     view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, globals},
 };
 import benilla_assets::shaders::air;
+import benilla_assets::shaders::water;
 
 // The shared global light (`lighting::global_light`), mirrored up to the rows read here.
 struct WowLight {
@@ -25,7 +26,10 @@ struct WowLight {
     _sh: array<vec4<f32>, 7>, // 6-12
     water_river: array<vec4<f32>, 2>, // 13-14 shallow, deep
     water_ocean: array<vec4<f32>, 2>, // 15-16 shallow, deep
-    _rows: array<vec4<f32>, 4>, // 17-20
+    grade: vec4<f32>,         // 17 x = how far it is night
+    _wmo_fog_color: vec4<f32>, // 18
+    wmo_fog_params: vec4<f32>, // 19 w = `waterDetail`
+    sky_high: vec4<f32>,      // 20 yzw = the sky under its zenith
     _points: array<vec4<f32>, 512>,
     mist: air::Air,
 };
@@ -93,6 +97,8 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
 }
 
 fn shade(in: FarVsOut) -> FarFsOut {
+    let at = in.world_position.xz;
+    let grain = max(length(dpdx(at)), length(dpdy(at)));
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
     let open_sea = in.kind > 2.5;
@@ -112,12 +118,36 @@ fn shade(in: FarVsOut) -> FarFsOut {
         var swatch = swatch_at(w.water_river[0], w.water_river[1], in.depth, false);
         if (in.kind > 0.5) {
             swatch = swatch_at(w.water_ocean[0], w.water_ocean[1], in.depth, true);
+            if (w.wmo_fog_params.w > 0.0) {
+                swatch = water::shelving(
+                    swatch,
+                    w.water_ocean[0],
+                    w.water_ocean[1],
+                    in.depth,
+                    w.wmo_fog_params.w,
+                );
+            }
         }
         alpha = swatch.w;
         let to_view = normalize(view.world_position.xyz - in.world_position.xyz);
         let half_v = normalize(to_light + to_view);
         let sheen = w.light_spec.rgb * pow(max(half_v.y, 0.0), SHININESS);
         rgb = primary * swatch.rgb + in.sheet.rgb + (sheen + vec3<f32>(0.25)) * in.sheet.a;
+        if (w.wmo_fog_params.w > 0.0) {
+            let seen = water::from_afar(
+                vec4<f32>(rgb, alpha),
+                to_view,
+                to_light,
+                w.fog_color.rgb,
+                w.sky_high.yzw,
+                water::sun_colour(w.light_spec.rgb, w.light_diffuse.rgb, w.grade.x),
+                in.kind > 0.5,
+                w.wmo_fog_params.w,
+                water::glints(at, globals.time, grain),
+            );
+            rgb = seen.rgb;
+            alpha = seen.a;
+        }
     }
 
     if (w.fog_color.w > 0.5) {

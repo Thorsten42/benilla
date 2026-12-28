@@ -29,6 +29,7 @@ pub fn register_shaders(app: &mut App) {
     if app.world().contains_resource::<Assets<Shader>>() {
         bevy::shader::load_shader_library!(app, "shaders/air.wesl");
         bevy::shader::load_shader_library!(app, "shaders/lamps.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/water.wesl");
     }
     bevy::asset::embedded_asset!(app, "shaders/terrain.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wesl");

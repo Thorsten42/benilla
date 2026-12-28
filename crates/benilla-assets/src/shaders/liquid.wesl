@@ -29,6 +29,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals},
 };
 import benilla_assets::shaders::air;
+import benilla_assets::shaders::water;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var frames: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var frames_samp: sampler;
@@ -438,10 +439,11 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
     let path = pow(toward, 1400.0) * exp(-rise * rise * 9.0) * (0.2 + 1.5 * lean);
     // The sparks keep to a fan about the sun's path, wider near the eye.
     let fan = pow(toward, 90.0);
-    // The game's light never sets and its highlight is white all night, so a pond shone like
-    // snow at four in the morning: the sun's sparks go with the sun, and a gleam is left.
-    let sun_colour = max(wow_light.light_spec.rgb, wow_light.light_diffuse.rgb * 0.8)
-        * mix(1.0, 0.07, clamp(wow_light.grade.x, 0.0, 1.0));
+    let sun_colour = water::sun_colour(
+        wow_light.light_spec.rgb,
+        wow_light.light_diffuse.rgb,
+        wow_light.grade.x,
+    );
     let glitter = min(
         sun_colour * (3.4 * pow(rl, 420.0) * fan + 0.05 * pow(rl, 30.0) + 2.0 * shine * path),
         vec3<f32>(0.85),
@@ -482,6 +484,23 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
         );
         rgb = mix(rgb, lit, foam * 0.45);
         alpha = max(alpha, foam * 0.55);
+    }
+    // Toward the far-clip wall the sheet passes into the look a far view's water has behind it.
+    let wall = wow_light.fog_params.w;
+    let eye_z = -(view.view_from_world * vec4<f32>(world_pos, 1.0)).z;
+    if (wall > 0.0 && eye_z > 0.5 * wall) {
+        let far = water::from_afar(
+            base,
+            v,
+            to_light,
+            wow_light.fog_color.rgb,
+            wow_light.sky_high.yzw,
+            sun_colour,
+            ocean,
+            strength,
+            water::glints(world_pos.xz, t, footprint),
+        );
+        return mix(vec4<f32>(rgb, alpha), far, smoothstep(0.5, 0.96, eye_z / wall));
     }
     return vec4<f32>(rgb, alpha);
 }
@@ -573,7 +592,10 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     let secondary = in.secondary_vtx;
 
     // colorTex: the stage-0 depth swatch.
-    let swatch = swatch_at(shallow, deep, depth, w.kind.y > 0.5);
+    var swatch = swatch_at(shallow, deep, depth, w.kind.y > 0.5);
+    if (wow_light.wmo_fog_params.w > 0.0 && w.kind.y > 0.5) {
+        swatch = water::shelving(swatch, shallow, deep, depth, wow_light.wmo_fog_params.w);
+    }
 
     // The `ocean0_s.bls` combine.
     var rgb = primary * swatch.rgb + detail.rgb + (secondary + vec3<f32>(0.25)) * detail.a;

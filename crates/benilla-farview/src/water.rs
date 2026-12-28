@@ -24,13 +24,19 @@ pub struct WaterQuad {
     pub depths: [f32; 4],
 }
 
+/// How far the open sea runs in under the tiles beside it, yards. Its one quad and a tile's many
+/// share an edge but not the corners along it, and through the cracks that leaves the sky shone in
+/// a dotted line.
+const LAP: f32 = 4.0;
+
 /// The sea on a position of the map grid that has no tile: the whole square at sea level.
 pub fn open_sea((col, row): TileId) -> WaterQuad {
     let (north, west) = (
-        MAP_CENTER - row as f32 * TILE_SIZE,
-        MAP_CENTER - col as f32 * TILE_SIZE,
+        MAP_CENTER - row as f32 * TILE_SIZE + LAP,
+        MAP_CENTER - col as f32 * TILE_SIZE + LAP,
     );
-    let (south, east) = (north - TILE_SIZE, west - TILE_SIZE);
+    let side = TILE_SIZE + 2.0 * LAP;
+    let (south, east) = (north - side, west - side);
     WaterQuad {
         kind: LiquidKind::Ocean,
         corners: [
@@ -295,8 +301,11 @@ mod tests {
         let quad = open_sea((32, 33));
         assert_eq!(quad.kind, LiquidKind::Ocean);
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.01);
-        assert!(near(quad.corners[0], [-TILE_SIZE, 0.0, 0.0]));
-        assert!(near(quad.corners[2], [-2.0 * TILE_SIZE, -TILE_SIZE, 0.0]));
+        assert!(near(quad.corners[0], [LAP - TILE_SIZE, LAP, 0.0]));
+        assert!(near(
+            quad.corners[2],
+            [-2.0 * TILE_SIZE - LAP, -TILE_SIZE - LAP, 0.0]
+        ));
         assert_eq!(quad.corners[1][0], quad.corners[2][0]);
         assert_eq!(quad.corners[3][1], quad.corners[2][1]);
     }
