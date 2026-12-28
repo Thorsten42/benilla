@@ -110,6 +110,7 @@ pub(super) fn dynamics_input(
             speed: speeds.map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags)),
             command: follow_command,
             scoped,
+            body: None,
         },
     }
 }
@@ -410,6 +411,11 @@ pub(super) fn control(
         scoped.active(),
         sample.facing,
     );
+    if view_subject.remote.is_none() && !dynamics.subject.mounted {
+        dynamics.subject.body = body.single().ok().and_then(|(_, _, _, pivot, .., net)| {
+            pivot.map(|p| p.stand_box(net.map_or(1.0, |n| n.scale)))
+        });
+    }
     #[cfg(feature = "pfui")]
     {
         let store = body
