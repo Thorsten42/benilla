@@ -204,6 +204,14 @@ pub fn night(sun_height: f32) -> f32 {
     smooth(0.05, -0.12, sun_height)
 }
 
+/// How much of its glow the mist takes from a moon whose height over the horizon has the sine
+/// `height`: none from a moon that has set, all of it from five degrees up. The glow turns to the
+/// moon at 22:10 and leaves it at 04:40, while the moon itself stands over the horizon from about
+/// 22:20 to 03:30 only, and a set moon shone through the land as a pale ball.
+pub fn moon_up(height: f32) -> f32 {
+    smooth(0.0, 0.087, height)
+}
+
 /// What a zone's light tells about its air.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Zone {
@@ -907,6 +915,14 @@ mod tests {
             veil(near, mix(broad.limit, low.limit, part), b + w);
             out
         }
+    }
+
+    #[test]
+    fn a_moon_that_has_set_lights_no_mist() {
+        assert_eq!(moon_up(-0.125), 0.0);
+        assert_eq!(moon_up(0.0), 0.0);
+        assert!(moon_up(0.04) > 0.0 && moon_up(0.04) < 1.0);
+        assert_eq!(moon_up(0.8), 1.0);
     }
 
     /// What the shader draws against thousands of small steps through the layers, from eyes under,
