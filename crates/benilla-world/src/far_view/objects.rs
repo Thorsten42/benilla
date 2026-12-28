@@ -803,6 +803,7 @@ mod tests {
                 fly_seat_drop: 0.0,
                 pivot_z: None,
                 stand_box_z: 100.0,
+                stand_box: [[-40.0, -40.0, 0.0], [40.0, 40.0, 100.0]],
                 swim_pivot_drop: 0.0,
                 collision_min: [0.0; 3],
                 collision_max: [0.0; 3],

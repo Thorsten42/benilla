@@ -807,6 +807,7 @@ pub(super) fn attach_entity_visuals(
                 mounted_drop_local: dm.map(|d| d.mounted_pivot_drop_local).unwrap_or(0.0),
                 seat_z_local: dm.and_then(|d| d.seat_z_local),
                 fly_seat_drop_local: dm.map(|d| d.fly_seat_drop_local).unwrap_or(0.0),
+                stand_box_local: dm.map_or([[0.0; 3]; 2], |d| d.stand_box_local),
             });
             // The overhead fallback for a model with no PlayerName attachment (`0x608640`).
             commands.entity(entity).insert(super::OverheadFallback(

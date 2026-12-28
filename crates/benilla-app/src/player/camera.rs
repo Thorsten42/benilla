@@ -1589,6 +1589,8 @@ pub(crate) struct CameraPivot {
     /// ([`benilla_formats::M2Bounds::seat_z`], [`benilla_formats::M2Bounds::fly_seat_drop`]).
     pub seat_z_local: Option<f32>,
     pub fly_seat_drop_local: f32,
+    /// tortoise: the model's Stand box, `[min, max]`, model-local before scale; zero without one.
+    pub stand_box_local: [[f32; 3]; 2],
 }
 
 /// What a mount adds to its rider's framing pivot (`0x50ca90`).
@@ -1631,6 +1633,52 @@ impl Mounts<'_, '_> {
             lift_local: mount.seat_z_local.map_or(0.0, |z| z - sunk),
         })
     }
+}
+
+impl CameraPivot {
+    /// tortoise: the Stand box of a body of `scale`, in yards: forward, left and up.
+    pub(super) fn stand_box(&self, scale: f32) -> [Vec3; 2] {
+        self.stand_box_local.map(|p| Vec3::from(p) * scale)
+    }
+}
+
+/// How far from the camera's pivot a body has to reach toward the eye before the first-person fade
+/// takes note of it, and from where on it does so in full, yards. Every playable race standing
+/// upright stays under the first but a tauren at the corners of its box.
+const LONG_BODY: [f32; 2] = [1.4, 2.0];
+
+/// The way the first-person fade adds for a body that reaches far behind its head, in yards.
+///
+/// Deviation (tortoise, because in bear and cat form the reference puts the eye inside the body):
+/// the reference fades the own model by the eye's distance from the pivot alone (`0x5b7bb0`), the
+/// last 1.83 yards of it, which is measure enough for an upright body. A bear's rump is two yards
+/// behind the pivot and a cat's tail nearly three, so the last steps of the zoom showed the
+/// half-faded body from within, and it hid what lies behind it from the passes that read the
+/// frame's depth. Such a body is gone before the eye enters it; the others keep the reference's
+/// fade. `body` is the Stand box about the feet, `height` the pivot's over them, `to_eye` the way
+/// from the pivot.
+fn long_body_reach(body: [Vec3; 2], facing: f32, height: f32, to_eye: Vec3) -> f32 {
+    let Some(way) = to_eye.try_normalize() else {
+        return 0.0;
+    };
+    let turned = Quat::from_rotation_y(-facing) * way;
+    let way = Vec3::new(-turned.z, -turned.x, turned.y);
+    let [low, high] = body;
+    let from =
+        Vec3::new(0.0, 0.0, height.min(high.z)).clamp(low.min(Vec3::ZERO), high.max(Vec3::ZERO));
+    let reach = (0..3)
+        .filter(|&k| way[k].abs() > 1.0e-4)
+        .map(|k| {
+            let side = if way[k] > 0.0 { high[k] } else { low[k] };
+            (side - from[k]) / way[k]
+        })
+        .fold(f32::MAX, f32::min);
+    if !reach.is_finite() || reach == f32::MAX {
+        return 0.0;
+    }
+    let t = ((reach - LONG_BODY[0]) / (LONG_BODY[1] - LONG_BODY[0])).clamp(0.0, 1.0);
+    // A little past the box: it is the standing body's, and a running one swings out of it.
+    (reach + 0.15) * t * t * (3.0 - 2.0 * t)
 }
 
 /// The mouse-look session: start, stop and hand-off between the buttons, cursor grab and restore,
@@ -2332,8 +2380,17 @@ pub(super) fn seat_camera(
 
     // Fade by the realized camera-to-pivot distance from the seated eye, not the bobbed one, and
     // the live `nearclip`: the fade finishes where the near plane starts cutting.
+    let to_eye = seated - pivot;
+    let long_body = dynamics.subject.body.map_or(0.0, |body| {
+        long_body_reach(
+            body,
+            dynamics.subject.facing,
+            pivot.y - player_pos.y,
+            to_eye,
+        )
+    });
     rig.self_fade_alpha = self_model_fade_alpha(
-        (seated - pivot).length(),
+        to_eye.length() - long_body,
         dynamics.nearclip,
         SELF_FADE_WINDOW,
     );
@@ -2619,6 +2676,37 @@ mod tests {
 
     /// Two ordered compares (`0x510f62`-`0x510f85`, `0x513265`-`0x513286`): `f32::clamp` would
     /// panic on an inverted pair, and a NaN meets neither.
+    /// The fade adds a way for a body that reaches far toward the eye, a bear's or a cat's from
+    /// behind, and none for an upright one, from the side, from above or while there is no box.
+    #[test]
+    fn a_long_body_fades_before_the_eye_enters_it() {
+        let boxed = |low: [f32; 3], high: [f32; 3]| [Vec3::from(low), Vec3::from(high)];
+        let human = boxed([-0.62, -0.56, 0.0], [0.38, 0.56, 2.1]);
+        let orc = boxed([-0.74, -0.9, 0.0], [0.82, 0.84, 2.42]);
+        let bear = boxed([-2.03, -1.16, -0.14], [2.0, 1.08, 1.92]);
+        for facing in [0.0f32, 1.1, -2.6] {
+            let turn = Quat::from_rotation_y(facing);
+            let (back, side) = (turn * Vec3::Z, turn * Vec3::X);
+            let reach = |body, height, way: Vec3| long_body_reach(body, facing, height, way * 1.5);
+            for i in 0..32 {
+                let round = Quat::from_rotation_y(i as f32 * 0.2) * Vec3::Z;
+                assert_eq!(reach(human, 1.9, round), 0.0);
+                assert_eq!(reach(orc, 2.1, round), 0.0);
+                assert_eq!(reach([Vec3::ZERO; 2], 1.8, round), 0.0);
+            }
+            let behind = reach(bear, 1.5, back);
+            assert!((behind - 2.18).abs() < 1.0e-3, "{behind}");
+            // The eye is hidden from the body all the way out of it, and the body whole again
+            // the reference's window farther on.
+            let alpha = |dist: f32| self_model_fade_alpha(dist - behind, 0.1, SELF_FADE_WINDOW);
+            assert_eq!(alpha(2.03), 0.0);
+            assert_eq!(alpha(2.2 + SELF_FADE_WINDOW + 0.1), 1.0);
+            assert_eq!(reach(bear, 1.5, side), 0.0);
+            assert_eq!(reach(bear, 1.5, (back + Vec3::Y).normalize()), 0.0);
+        }
+        assert_eq!(long_body_reach(bear, 0.0, 1.5, Vec3::ZERO), 0.0);
+    }
+
     #[test]
     fn the_time_bound_is_two_ordered_compares() {
         for (duration, min, max, expected) in [
