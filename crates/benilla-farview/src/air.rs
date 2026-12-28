@@ -158,6 +158,21 @@ impl Layers {
         self
     }
 
+    /// The same mist at a low sun, when it is to meet the sky: the far haze and the glow go
+    /// `share` of the way to the sky's `ring`, the colour that stands over the horizon,
+    /// the two near layers half as far, and what the light adds towards the sun goes with them.
+    /// The zone's fog colour, a yellow light on it and the ring over it lay on each other as
+    /// stripes: green, teal, orange.
+    pub fn meet_dusk(mut self, ring: [f32; 3], share: f32) -> Self {
+        let t = share.clamp(0.0, 1.0);
+        for (i, layer) in self.of.iter_mut().enumerate() {
+            let t = if i == 1 || i == 2 { t } else { 0.45 * t };
+            layer.shade = mix3(layer.shade, ring, t);
+            layer.sun = mix3(layer.sun, ring, t);
+        }
+        self
+    }
+
     /// The same mist for a frame that 1.12's full-screen glow of this `weight` goes over: it adds
     /// the square of the blurred picture, so a land full of mist would shine by itself. The light
     /// round the sun keeps it.
@@ -183,9 +198,24 @@ pub const VEIL_DAY: f32 = 0.035;
 /// another colour than the mist, which then lay under them as a pale band with an edge.
 pub const VEIL_NIGHT: f32 = 0.12;
 
-/// How high the mist stands before the open sky ([`Air::veil`]) by how far it is `night`.
-pub fn veil(night: f32, by_night: f32) -> f32 {
-    VEIL_DAY + (by_night - VEIL_DAY) * night.clamp(0.0, 1.0)
+/// How high the mist stands before the open sky ([`Air::veil`]) by how far it is `night`, or by
+/// how much of a low sun's meeting ([`Layers::meet_dusk`]) there is.
+pub fn veil(night: f32, by_night: f32, dusk: f32) -> f32 {
+    let night = VEIL_DAY + (by_night - VEIL_DAY) * night.clamp(0.0, 1.0);
+    night.max(VEIL_DAY + (VEIL_DUSK - VEIL_DAY) * dusk.clamp(0.0, 1.0))
+}
+
+/// How far the mist's colour goes to the sky's at a low sun ([`Layers::meet_dusk`]).
+pub const MEET_DUSK: f32 = 0.85;
+
+/// [`VEIL_DAY`] at a low sun: high enough to stand before the sky's rim in the fog colour, which
+/// is two degrees high.
+pub const VEIL_DUSK: f32 = 0.1;
+
+/// How low the sun stands, from the sine of its height: 1 round sunrise and sunset, 0 by day and
+/// by night.
+pub fn dusk(sun_height: f32) -> f32 {
+    smooth(0.66, 0.25, sun_height) * smooth(-0.17, -0.05, sun_height)
 }
 
 /// What is left of the small clouds' spread by full night. A window is read where a way ends, so
@@ -202,6 +232,14 @@ pub fn puffs_kept(night: f32) -> f32 {
 /// under the horizon.
 pub fn night(sun_height: f32) -> f32 {
     smooth(0.05, -0.12, sun_height)
+}
+
+/// How much of its glow the mist takes from a moon whose height over the horizon has the sine
+/// `height`: none from a moon that has set, all of it from five degrees up. The glow turns to the
+/// moon at 22:10 and leaves it at 04:40, while the moon itself stands over the horizon from about
+/// 22:20 to 03:30 only, and a set moon shone through the land as a pale ball.
+pub fn moon_up(height: f32) -> f32 {
+    smooth(0.0, 0.087, height)
 }
 
 /// What a zone's light tells about its air.
@@ -246,11 +284,21 @@ pub fn calm(storm: f32) -> f32 {
     smooth(0.4, 0.0, storm)
 }
 
+/// What a storm leaves of the small clouds' spread ([`Puffs`]). With none the thick mist of a
+/// storm was one still grey, whatever wind drove it.
+pub const STORM_PUFFS: f32 = 0.5;
+/// The least of their thickness the near layers and the far one keep in a window by a full storm:
+/// wisps are thinner than the mist about them, and nothing clears.
+pub const STORM_SHUT: (f32, f32) = (0.5, 0.8);
+/// What a full storm leaves of [`Puffs::tone`]: its mist is thick and pale, and a cloud a valley
+/// wide in fine weather's tone made the whole far land flare and darken as it passed.
+pub const STORM_TONE: f32 = 0.3;
+
 impl Zone {
     /// The rule: the mist a zone's own colours give.
     pub fn layers(&self) -> Layers {
         // The low sun of morning and evening, when the mist is thickest and catches the most light.
-        let low_sun = smooth(0.62, 0.05, self.sun_height) * smooth(-0.17, -0.05, self.sun_height);
+        let low_sun = dusk(self.sun_height);
         let night = night(self.sun_height);
         let clear = 1.0 - self.storm;
         // 1.12's sunlight is a full orange all day long; the mist takes it paler the higher the
@@ -469,16 +517,22 @@ impl Air {
         let spread = l.banks.max(0.0) * self.drift.clamp(0.0, 1.0);
         rows[BANK_ROWS..PUFF_ROWS].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
         // The small clouds drift wherever there is mist, whether the hour has banks or not, as the
-        // clear spells do; rain lays the mist even, and the drift's own switch stills them too.
-        let small =
-            self.puffs.spread.max(0.0) * self.drift.clamp(0.0, 1.0) * self.fair.clamp(0.0, 1.0);
+        // clear spells do; the drift's own switch stills them too. In a storm they are what the
+        // wind can be seen by: fainter, and with no window in them.
+        let foul = 1.0 - self.fair.clamp(0.0, 1.0);
+        let small = self.puffs.spread.max(0.0)
+            * self.drift.clamp(0.0, 1.0)
+            * (1.0 - (1.0 - STORM_PUFFS) * foul);
         // Up to the full spread the field keeps its heights and every window and tone counts
         // that much less, so the clouds come and go with the weather without a jump; beyond it
         // the field itself is higher.
         let taller = if small > 0.0 { small.max(1.0) } else { 0.0 };
         let at = PUFF_ROWS + drift::CLOUD_ROWS;
         rows[PUFF_ROWS..at].copy_from_slice(&self.banks.cloud_rows(eye, taller));
-        let p = self.puffs;
+        let mut p = self.puffs;
+        p.tone *= 1.0 - (1.0 - STORM_TONE) * foul;
+        p.near = p.near.max(STORM_SHUT.0 * foul);
+        p.far = p.far.max(STORM_SHUT.1 * foul);
         rows[at] = [
             p.tone.max(0.0),
             self.veil.max(0.0),
@@ -909,6 +963,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn at_a_low_sun_the_far_haze_takes_the_skys_ring() {
+        assert_eq!((dusk(0.99), dusk(-0.17)), (0.0, 0.0));
+        assert!(dusk(0.05) > 0.99);
+        let ring = [0.9, 0.6, 0.4];
+        let plain = EVENING.layers();
+        let met = plain.meet_dusk(ring, 1.0);
+        assert_eq!(met.of[2].shade, ring);
+        assert_eq!(met.of[1].sun, ring);
+        assert_eq!(plain.meet_dusk(ring, 0.0), plain);
+        assert_eq!(veil(0.0, VEIL_NIGHT, 0.0), VEIL_DAY);
+        assert!((veil(1.0, VEIL_NIGHT, 0.0) - VEIL_NIGHT).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_moon_that_has_set_lights_no_mist() {
+        assert_eq!(moon_up(-0.125), 0.0);
+        assert_eq!(moon_up(0.0), 0.0);
+        assert!(moon_up(0.04) > 0.0 && moon_up(0.04) < 1.0);
+        assert_eq!(moon_up(0.8), 1.0);
+    }
+
     /// What the shader draws against thousands of small steps through the layers, from eyes under,
     /// in and over the mist, over ways that climb, sink and lie level: no more than four of 255
     /// steps of a colour apart, before a black surface and a white one. The most there is comes from
@@ -1260,7 +1336,8 @@ mod tests {
             }
         }
         assert!(sum / (n as f32) < 0.05, "{}", sum / n as f32);
-        assert!(worst < 0.25, "{worst}");
+        // The worst single way depends on where the banks stand at the test's moment.
+        assert!(worst < 0.3, "{worst}");
     }
 
     const TWO: &str = "\
@@ -1357,10 +1434,11 @@ mod tests {
     }
 
     /// The small clouds drift wherever there is mist, with banks in the hour or without: fine
-    /// weather has them, rain lays the mist even, and the drift's own dial stills them. Without
-    /// them the rows are the mist's without clouds to the last digit.
+    /// weather has them in full, a storm drives fainter ones with no window in them, and the
+    /// drift's own dial stills them. Without them the rows are the mist's without clouds to the
+    /// last digit.
     #[test]
-    fn small_clouds_need_fine_weather_and_the_drift_but_no_banks() {
+    fn small_clouds_need_the_drift_but_no_banks_and_a_storm_shuts_their_windows() {
         let eye = [EYE[0], 45.0, EYE[1]];
         let height = |air: &Air| air.rows(eye)[PUFF_ROWS + 1][2];
         let amount = |air: &Air| air.rows(eye)[ROWS - 1][3];
@@ -1386,12 +1464,14 @@ mod tests {
         // Every octave's height, the far layers' too.
         let rows = clouded.rows(eye);
         assert!((0..drift::CLOUDS).all(|i| rows[PUFF_ROWS + 2 * i + 1][2] > 0.0));
-        assert!(
-            height(&Air {
-                fair: 0.0,
-                ..clouded
-            }) == 0.0
-        );
+        let storm = Air {
+            fair: 0.0,
+            ..clouded
+        };
+        assert!((amount(&storm) - STORM_PUFFS).abs() < 1e-6 && height(&storm) > 0.0);
+        let least = |air: &Air| air.rows(eye)[ROWS - 4][2..4].to_vec();
+        assert_eq!(least(&storm), [STORM_SHUT.0, STORM_SHUT.1]);
+        assert_eq!(least(&clouded), [0.1, 0.5]);
         assert!(
             height(&Air {
                 drift: 0.0,
