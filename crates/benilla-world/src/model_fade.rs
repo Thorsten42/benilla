@@ -206,6 +206,11 @@ pub struct ModelAlphas<'w, 's> {
 }
 
 impl ModelAlphas<'_, '_> {
+    /// [`Self::get`] of an instance still in the world, `None` once it is despawned.
+    pub fn of_live(&self, instance: Entity) -> Option<f32> {
+        self.chain.contains(instance).then(|| self.get(instance))
+    }
+
     /// `instance`'s composed alpha; a despawned link (its effects freed with it) ends the walk.
     pub fn get(&self, instance: Entity) -> f32 {
         let mut alpha = 1.0;
@@ -1088,6 +1093,12 @@ mod tests {
             alphas.get(gone),
             1.0,
             "a despawned instance never gates a draw"
+        );
+        assert_eq!(alphas.of_live(item), Some(0.25));
+        assert_eq!(
+            alphas.of_live(gone),
+            None,
+            "no reading is not an opaque one"
         );
     }
 
