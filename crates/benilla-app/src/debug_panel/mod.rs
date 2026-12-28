@@ -361,7 +361,7 @@ fn debug_panel_ui(
                     } = &mut *debug;
                     egui::CollapsingHeader::new("World")
                         .default_open(true)
-                        .show(ui, |ui| world_section(ui, &mut world));
+                        .show(ui, |ui| world_section(ui, &mut world, clock.minute));
 
                     egui::CollapsingHeader::new("Models")
                         .default_open(false)
