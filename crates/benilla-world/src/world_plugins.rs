@@ -120,6 +120,7 @@ impl PluginGroup for WorldPlugins {
             .add(crate::ffx_glow::FfxGlowPlugin)
             // tortoise: sunbeams past what stands before the sun, drawn before the glow (`sunShafts`).
             .add(crate::sun_shafts::SunShaftsPlugin)
+            .add(crate::cloud_banks::CloudBanksPlugin)
             .add(crate::water_scene::WaterScenePlugin)
             // tortoise: a halo round each lamp, in the mist at night (`lampLight`).
             .add(crate::lamp_halos::LampHalosPlugin)
