@@ -36,7 +36,7 @@ pub(super) struct WorldReadout<'w, 's> {
 }
 
 /// Render the section: who, map, zone, position and tiles, the buttons last.
-pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
+pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout, minute: u32) {
     match world.self_guid.0 {
         Some(guid) => {
             let name = world
@@ -177,9 +177,58 @@ pub(super) fn world_section(ui: &mut egui::Ui, world: &mut WorldReadout) {
         };
         ui.ctx().copy_text(line);
     }
+    // tortoise: the camera's view as one `/spot` line, for a picture of the same view: the eye, its
+    // bearing clockwise from north, its pitch (up is positive) and the minute the light is drawn
+    // at, which a scrubbed clock moves away from the server's.
+    if let Ok(camera) = world.camera.single() {
+        if ui.button("copy spot").clicked() {
+            let zone = world
+                .area
+                .0
+                .zip(world.areas.as_ref())
+                .and_then(|(leaf, a)| a.0.top_zone(leaf).and_then(|z| a.0.name(z)))
+                .unwrap_or("?");
+            let line = spot_line(map_id.unwrap_or(0), camera, minute, zone);
+            ui.ctx().copy_text(line);
+        }
+    }
     // The button form of the dev chord's `G`, only while detached: attached, the camera sits
     // behind the avatar.
     if detached_at.is_some() && ui.button("land here").clicked() {
         world.land.write(LandHere);
+    }
+}
+
+/// The `/spot` line of a camera's view.
+fn spot_line(map: u32, camera: &Transform, minute: u32, zone: &str) -> String {
+    let [x, y, z] = bevy_to_wow(camera.translation);
+    let [fx, fy, fz] = bevy_to_wow(camera.forward().as_vec3());
+    let bearing = (-fy.atan2(fx).to_degrees()).rem_euclid(360.0);
+    let pitch = fz.clamp(-1.0, 1.0).asin().to_degrees();
+    format!(
+        "spot map={map} x={x:.1} y={y:.1} z={z:.1} bearing={bearing:.1} pitch={pitch:.1} \
+         time={:02}:{:02} eye=camera zone={zone}",
+        minute / 60 % 24,
+        minute % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_assets::coords::wow_to_bevy;
+
+    /// North is bearing 0, east 90 (the world's -y), and looking up is a positive pitch.
+    #[test]
+    fn a_spot_line_tells_the_cameras_view() {
+        let eye = wow_to_bevy([-4467.8, -1688.3, 529.5]);
+        let line = |to: [f32; 3]| {
+            let camera = Transform::from_translation(eye).looking_to(wow_to_bevy(to), Vec3::Y);
+            spot_line(0, &camera, 1185, "Dun Morogh")
+        };
+        let up = line([0.0, -1.0, 1.0]);
+        assert!(up.starts_with("spot map=0 x=-4467.8 y=-1688.3 z=529.5 bearing=90.0 pitch=45.0 "));
+        assert!(up.ends_with(" time=19:45 eye=camera zone=Dun Morogh"));
+        assert!(line([-1.0, 0.0, 0.0]).contains("bearing=180.0 "));
     }
 }
