@@ -107,6 +107,7 @@ pub mod bgwin;
 pub mod billboard;
 pub mod boot;
 pub mod build_id;
+mod cloud_banks;
 pub mod clouds;
 pub mod clutter;
 pub mod collision;

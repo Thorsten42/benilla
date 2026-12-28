@@ -272,6 +272,8 @@ mod tests {
             // tortoise: the sunbeams' march and add.
             ("benilla_world/shaders/sun_shafts.wesl", vec![plain(&[])]),
             ("benilla_world/shaders/water_scene.wesl", vec![plain(&[])]),
+            // tortoise: the cloud banks' march and lay.
+            ("benilla_world/shaders/cloud_banks.wesl", vec![plain(&[])]),
             // tortoise: the lamps' halos.
             ("benilla_world/shaders/lamp_halos.wesl", vec![plain(&[])]),
             (
@@ -315,6 +317,8 @@ mod tests {
             .filter(|p| *p != "benilla_assets/shaders/air.wesl")
             // tortoise: nor has the lamps' module.
             .filter(|p| *p != "benilla_assets/shaders/lamps.wesl")
+            // tortoise: nor has the one both waters share.
+            .filter(|p| *p != "benilla_assets/shaders/water.wesl")
             .collect();
         ours.sort_unstable();
         let mut named: Vec<&str> = cases.iter().map(|(p, _)| *p).collect();

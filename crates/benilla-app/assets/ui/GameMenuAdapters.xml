@@ -164,6 +164,7 @@
             BENILLA_OPTION_LIGHT_TABLE = "Custom Sky Light"
             BENILLA_OPTION_GRAPHICS_STYLE = "Graphics Style"
             BENILLA_OPTION_THUNDER = "Thunderstorms"
+            BENILLA_OPTION_CLOUD_BANKS = "Mountain Clouds"
             BENILLA_OPTION_LAMP_LIGHT = "Lamp Light"
             BENILLA_OPTION_SUN_SHAFTS = "Sunbeams"
             BENILLA_OPTION_WATER_DETAIL = "Water Detail"
@@ -358,7 +359,12 @@
                 desc = Desc(BENILLA_TOOLTIP_THUNDER, "off"),
                 type = "checkbutton", cvar = "thunder",
             })
-            Insert(world, "thunder", Slider("BENILLA_OPTION_LAMP_LIGHT", "lampLight",
+            Insert(world, "thunder", {
+                name = "BENILLA_OPTION_CLOUD_BANKS",
+                desc = Desc(BENILLA_TOOLTIP_CLOUD_BANKS, "off"),
+                type = "checkbutton", cvar = "cloudBanks",
+            })
+            Insert(world, "cloudBanks", Slider("BENILLA_OPTION_LAMP_LIGHT", "lampLight",
                 BENILLA_TOOLTIP_LAMP_LIGHT, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "lampLight", Slider("BENILLA_OPTION_SUN_SHAFTS", "sunShafts",
                 BENILLA_TOOLTIP_SUN_SHAFTS, 0, 2, 0.25, "0%", { "Classic", "200%" }))
