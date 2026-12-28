@@ -255,8 +255,9 @@ struct BanksFrame {
     clock: Option<f64>,
     day: [f32; 3],
     ambient: [f32; 3],
-    /// The game's own sky clouds: toward the sun, their slopes, their base.
-    cloud: [[f32; 3]; 3],
+    /// The game's own sky clouds: toward the sun, and their base.
+    cloud: [[f32; 3]; 2],
+    fog: [f32; 3],
     low_sky: [f32; 3],
     high_sky: [f32; 3],
 }
@@ -302,7 +303,8 @@ fn extract(
         ),
         day: l.diffuse,
         ambient: l.ambient,
-        cloud: l.cloud_colors,
+        cloud: [l.cloud_colors[0], l.cloud_colors[2]],
+        fog: l.fog_color,
         low_sky: l.sky[4],
         high_sky: l.sky[2],
     };
@@ -633,7 +635,7 @@ fn cloud_banks_pass(
         frame.ambient,
         frame.cloud[0],
         frame.cloud[1],
-        frame.cloud[2],
+        frame.fog,
         frame.low_sky,
         frame.high_sky,
     ]

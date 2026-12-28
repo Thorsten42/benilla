@@ -28,10 +28,11 @@ struct Banks {
     // rgb = the hour's direct light.
     day: vec4<f32>,
     ambient: vec4<f32>,
-    // The game's own clouds: toward the sun, their slopes, their base.
+    // The game's own clouds: toward the sun, and their base.
     glow: vec4<f32>,
-    slope: vec4<f32>,
     base: vec4<f32>,
+    // The outdoor fog's colour.
+    fog: vec4<f32>,
     low_sky: vec4<f32>,
     high_sky: vec4<f32>,
     banks: array<Bank, 6>,
@@ -181,6 +182,10 @@ fn fs_march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         rgb += share * one.rgb;
         a += share * one.a;
     }
+    // Rain takes a cloud's own colour: its grey is then that of the air round it.
+    let grey = vec3<f32>(0.3, 0.59, 0.11);
+    let air = u.fog.rgb / max(dot(u.fog.rgb, grey), 0.05);
+    rgb = mix(rgb, dot(rgb, grey) * air, 0.8 * u.sun.w);
     return vec4<f32>(rgb, a);
 }
 
