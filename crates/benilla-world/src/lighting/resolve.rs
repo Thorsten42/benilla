@@ -751,6 +751,7 @@ mod tests {
             cliff_detail: false,
             light_table: false,
             thunder: false,
+            cloud_banks: false,
             horizon: 0.0,
             mist: 0.0,
             drift: 1.0,

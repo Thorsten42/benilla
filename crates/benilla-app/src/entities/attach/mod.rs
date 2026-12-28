@@ -803,6 +803,7 @@ pub(super) fn attach_entity_visuals(
                 // The pivot's drop while swimming, the reference's third preset `cam+0x124`
                 // (`0x50ccf6`); 0 without a Swim sequence.
                 swim_drop_local: dm.map(|d| d.swim_pivot_drop_local).unwrap_or(0.0),
+                stand_box_local: dm.map_or([[0.0; 3]; 2], |d| d.stand_box_local),
             });
             // The overhead fallback for a model with no PlayerName attachment (`0x608640`).
             commands.entity(entity).insert(super::OverheadFallback(
