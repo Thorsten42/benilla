@@ -106,7 +106,13 @@ fn shade(in: FarVsOut) -> FarFsOut {
     let wall = w.fog_params.w;
     let open_sea = in.kind > 2.5;
     let alone = open_sea || in.bare == 1u;
-    if (wall > 0.0 && !alone && eye_z <= wall) {
+    // With `waterDetail` it starts two yards inside the wall: both waters look alike there, and a
+    // pixel's rounding left bright dashes between them.
+    var inside = 0.0;
+    if (w.wmo_fog_params.w > 0.0) {
+        inside = 2.0;
+    }
+    if (wall > 0.0 && !alone && eye_z <= wall - inside) {
         discard;
     }
 
