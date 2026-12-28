@@ -272,6 +272,8 @@ mod tests {
             // tortoise: the sunbeams' march and add.
             ("benilla_world/shaders/sun_shafts.wesl", vec![plain(&[])]),
             ("benilla_world/shaders/water_scene.wesl", vec![plain(&[])]),
+            // tortoise: the cloud banks' march and lay.
+            ("benilla_world/shaders/cloud_banks.wesl", vec![plain(&[])]),
             // tortoise: the lamps' halos.
             ("benilla_world/shaders/lamp_halos.wesl", vec![plain(&[])]),
             (

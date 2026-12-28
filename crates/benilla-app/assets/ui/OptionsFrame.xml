@@ -498,6 +498,12 @@
             .. "and the land for a moment, and its thunder follows, sooner and louder the "
             .. "nearer it struck.\n\n"
             .. "With this off, rain is as in the original game."
+        -- tortoise: 1.12's clouds are its sky alone.
+        BENILLA_TOOLTIP_CLOUD_BANKS =
+            "A sea of cloud lies round the highest mountains, such as Hyjal and Blackrock, and "
+            .. "their summits stand above it. It drifts, and grows before rain.\n\n"
+            .. "With this off, clouds are in the sky alone, as in the original game. It needs a "
+            .. "long Horizon Distance to show, and Multisampling off."
         -- tortoise: 1.12 lights the ground by the three lights nearest a patch of it, at its
         -- corners, and places none at a lamp post in the open.
         BENILLA_TOOLTIP_LAMP_LIGHT =
@@ -590,6 +596,7 @@
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
+                "RowCloudBanks",
                 "RowLampLight", "RowSunShafts", "RowWaterDetail",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
@@ -985,17 +992,17 @@
             { name = "Classic", values = {
                 farclip = 777, horizonDistance = 0, mistDensity = 0, fogDistance = 1,
                 environmentDistance = 1, groundCoverDensity = 1, cliffDetail = 0,
-                lightTable = 0, thunder = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
+                lightTable = 0, thunder = 0, cloudBanks = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
             } },
             { name = "Enhanced", values = {
                 farclip = 777, horizonDistance = 4000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 2, groundCoverDensity = 1, cliffDetail = 1,
-                lightTable = 0, thunder = 1, lampLight = 1, sunShafts = 0, waterDetail = 1,
+                lightTable = 0, thunder = 1, cloudBanks = 0, lampLight = 1, sunShafts = 0, waterDetail = 1,
             } },
             { name = "Full", values = {
                 farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 3, groundCoverDensity = 2, cliffDetail = 1,
-                lightTable = 1, thunder = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
+                lightTable = 1, thunder = 1, cloudBanks = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
             } },
         }
 
@@ -2325,12 +2332,23 @@
                                                     "BENILLA_TOOLTIP_THUNDER")
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the next frame reads it. -->
+                                        <Frame name="$parentRowCloudBanks" inherits="BenillaOptionsCheckboxRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowThunder" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowThunder" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "cloudBanks", "Mountain Clouds",
+                                                    "BENILLA_TOOLTIP_CLOUD_BANKS")
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- tortoise: our own row; the light pack reads it
                                              live. -->
                                         <Frame name="$parentRowLampLight" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowThunder" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowThunder" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowCloudBanks" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowCloudBanks" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "lampLight", "Lamp Light",
