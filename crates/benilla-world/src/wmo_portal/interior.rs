@@ -47,6 +47,11 @@ use crate::terrain_stream::{terrain_height_under, PropLobeLight, TerrainStreamer
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerWmoRoom(pub Option<WmoRoom>);
 
+/// Where [`PlayerWmoRoom`] was asked for, at the character's own height; `None` before there is a
+/// body. The interior fog is measured from here while the camera orbits the player.
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub(crate) struct PlayerRoomProbe(pub(crate) Option<Vec3>);
+
 /// The WMO room a remote unit stands in, its own liquid claim, re-rayed only when the unit moves
 /// or a building streams in or out.
 #[derive(Component, Clone, Copy, Default, PartialEq)]
@@ -225,7 +230,14 @@ pub(super) fn track_current_interior(
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     mut room: ResMut<PlayerWmoRoom>,
+    probe: Option<ResMut<PlayerRoomProbe>>,
 ) {
+    if let Some(mut probe) = probe {
+        let at = viewer.at.map(|body| body + Vec3::Y * INTERIOR_PROBE_HEIGHT);
+        if probe.0 != at {
+            probe.0 = at;
+        }
+    }
     let eye_world = if let Some(body) = viewer.at {
         body + Vec3::Y * INTERIOR_PROBE_HEIGHT
     } else if let Some(cam_t) = cam.iter().next() {
