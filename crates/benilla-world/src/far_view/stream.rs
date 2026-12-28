@@ -76,6 +76,8 @@ struct Tile {
     want: Want,
     /// Its ADT could not be read: the hull stays.
     unreadable: bool,
+    /// What its entities were last told: whether no detailed tile stands here, and which they were.
+    told: Option<(bool, [Option<Entity>; 2])>,
 }
 
 impl Tile {
@@ -94,6 +96,22 @@ impl Tile {
             landmarks: self.has.landmarks,
             ..Want::default()
         };
+    }
+
+    /// Tells the shaders whether the tile is `bare` of detailed ground, so that it draws what lies
+    /// before the wall too: toward the picture's sides the wall's plane reaches past the square the
+    /// detailed world is loaded in, and the sky shone through between them.
+    fn tell(&mut self, bare: bool, commands: &mut Commands) {
+        let now = Some((bare, [self.entity, self.water]));
+        if self.told == now {
+            return;
+        }
+        self.told = now;
+        for e in [self.entity, self.water].into_iter().flatten() {
+            commands
+                .entity(e)
+                .insert(bevy::mesh::MeshTag::new(u32::from(bare)));
+        }
     }
 
     /// What is still to be made.
@@ -294,6 +312,11 @@ fn stream_far_tiles(
                 &mut commands,
                 &mut stores,
             );
+        }
+    }
+    if let Some(detailed) = map.streamer.as_ref() {
+        for (id, tile) in &mut far.tiles {
+            tile.tell(!detailed.stands(*id), &mut commands);
         }
     }
     let eye = camera.single().ok().map(|c| c.translation());
@@ -528,6 +551,30 @@ mod tests {
         assert_eq!(tile.missing(), Some(level));
         tile.unreadable = true;
         assert_eq!(tile.missing(), None);
+    }
+
+    /// The shaders hear once of each change: of detailed ground coming or going, and of a part
+    /// that is new.
+    #[test]
+    fn a_tile_tells_its_parts_whether_it_is_bare() {
+        let mut world = World::new();
+        let parts = [world.spawn_empty().id(), world.spawn_empty().id()];
+        let mut tile = Tile {
+            entity: Some(parts[0]),
+            ..default()
+        };
+        let tag =
+            |world: &World, i: usize| world.get::<bevy::mesh::MeshTag>(parts[i]).map(|t| t.value);
+        tile.tell(true, &mut world.commands());
+        world.flush();
+        assert_eq!((tag(&world, 0), tag(&world, 1)), (Some(1), None));
+        tile.water = Some(parts[1]);
+        tile.tell(true, &mut world.commands());
+        world.flush();
+        assert_eq!(tag(&world, 1), Some(1));
+        tile.tell(false, &mut world.commands());
+        world.flush();
+        assert_eq!((tag(&world, 0), tag(&world, 1)), (Some(0), Some(0)));
     }
 
     /// A tile the view came close to gives its ground back to the detailed world and keeps what

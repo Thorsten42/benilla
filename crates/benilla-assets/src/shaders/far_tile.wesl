@@ -59,6 +59,10 @@ struct FarVsOut {
     @location(1) uv: vec2<f32>,
     // How thick the mist's banks are before this corner (`air::banked`).
     @location(2) bank: vec4<f32>,
+    // 1 while no detailed tile stands here (`far_view::stream`): the wall is a plane before the
+    // eye and the detailed world a square round it, so toward the picture's sides a tile can lie
+    // before the wall and past that square.
+    @location(3) @interpolate(flat) bare: u32,
 }
 
 struct FarFsOut {
@@ -74,6 +78,7 @@ fn vertex(in: Vertex) -> FarVsOut {
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.uv = in.uv;
+    out.bare = mesh_functions::get_tag(in.instance_index);
     out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
@@ -95,7 +100,7 @@ fn no_finer(d: vec2<f32>, least: f32) -> vec2<f32> {
 fn shade(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
-    if (wall > 0.0 && eye_z < wall - FAR_OVERLAP) {
+    if (wall > 0.0 && in.bare == 0u && eye_z < wall - FAR_OVERLAP) {
         discard;
     }
 
@@ -161,7 +166,7 @@ fn shade(in: FarVsOut) -> FarFsOut {
     // Raw gamma out; the frame decodes once, in the FFXGlow combine.
     out.color = vec4<f32>(rgb, 1.0);
     var depth = in.clip_position.z;
-    if (wall > 0.0) {
+    if (wall > 0.0 && in.bare == 0u) {
         depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);
     }
     out.depth = depth;

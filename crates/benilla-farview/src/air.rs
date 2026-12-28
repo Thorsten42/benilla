@@ -223,6 +223,20 @@ pub fn dusk(sun_height: f32) -> f32 {
 /// the dark land in it stood as a black band with an edge behind a pale meadow.
 pub const PUFFS_NIGHT: f32 = 0.4;
 
+/// The paces, in yards a second, between which a traveller leaves the small clouds behind, and
+/// what is left of them past the second: a run is 7, a fast mount 14, a flight 32.
+const PASSING: (f32, f32) = (9.0, 30.0);
+const PASSED: f32 = 0.15;
+
+/// How much of the small clouds shows to someone travelling at `pace` yards a second. A look meets
+/// them at a few set distances from the eye, a few hundred yards; on a flight each of those places
+/// crosses a cloud in some seconds, in every direction at once, and the whole mist raced. As they
+/// go their share becomes the mist's mean, and the wide banks still pass.
+pub fn puffs_passed(pace: f32) -> f32 {
+    let t = ((pace - PASSING.0) / (PASSING.1 - PASSING.0)).clamp(0.0, 1.0);
+    1.0 - (1.0 - PASSED) * t * t * (3.0 - 2.0 * t)
+}
+
 /// The share of the small clouds' spread that is drawn by how far it is `night`.
 pub fn puffs_kept(night: f32) -> f32 {
     1.0 + (PUFFS_NIGHT - 1.0) * night.clamp(0.0, 1.0)
@@ -1509,6 +1523,17 @@ mod tests {
         let counts = rows[ROWS - 2];
         assert!((counts[2] - mean_shut((-1.0, -0.2))).abs() < 1e-6 && counts[2] > 0.7);
         assert_eq!(rows[ROWS - 1][..2], [240.0, 1100.0]);
+    }
+
+    /// The small clouds are whole for all that goes on land, nearly so on the fastest mount, and
+    /// next to nothing on a flight.
+    #[test]
+    fn a_flight_leaves_the_small_clouds_behind() {
+        assert_eq!(puffs_passed(0.0), 1.0);
+        assert_eq!(puffs_passed(7.0), 1.0);
+        assert!(puffs_passed(14.0) > 0.8);
+        assert!((puffs_passed(32.0) - PASSED).abs() < 1e-6);
+        assert!((0..40).all(|i| puffs_passed(i as f32) >= puffs_passed(i as f32 + 1.0)));
     }
 
     #[test]

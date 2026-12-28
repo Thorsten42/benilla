@@ -147,6 +147,13 @@ impl TerrainStreamer {
         self.window.as_ref() == Some(window)
     }
 
+    /// Whether the detailed ground of tile `(col, row)` stands in the world, all of it.
+    pub(crate) fn stands(&self, (col, row): (u32, u32)) -> bool {
+        self.tiles
+            .get(&(col as i32, row as i32))
+            .is_some_and(|t| t.furnished)
+    }
+
     /// `(spawned, requested)` tiles for the debug panel: furnished, and all in the window.
     pub fn residency(&self) -> (usize, usize) {
         let spawned = self.tiles.values().filter(|t| t.furnished).count();
