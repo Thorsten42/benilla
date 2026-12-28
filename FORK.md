@@ -126,6 +126,7 @@ the mist.)
 - tortoise: clouds travel along Hyjal's lower range and melt away at times
 - [benilla PR #3236] A cloud keeps its model's fade while it drains past the model
 - tortoise: far ground fills in where no detailed tile is loaded before the wall
+- tortoise: on a flight the mist's small clouds even out, so it no longer races
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
