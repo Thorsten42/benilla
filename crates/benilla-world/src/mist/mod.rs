@@ -410,14 +410,33 @@ fn resolve_mist(
     });
     let night = air::night(light.celestial_dir.y);
     layers = layers.meet_sky(light.fog_color, night, meet);
+    // At a low sun it takes the colour the sky has a few degrees over the horizon, between its
+    // rings at 3.7 and 9.8 degrees: the lowest one often still has the fog's own hue
+    // (`$WOW_MIST_DUSK=<0..1>`, 0 keeps the zone's own). A storm's sky is grey and has no dusk.
+    static DUSK: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let dusk = *DUSK.get_or_init(|| {
+        std::env::var("WOW_MIST_DUSK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(air::MEET_DUSK)
+    }) * air::dusk(light.celestial_dir.y)
+        * air::calm(light.storm_bcc);
+    let over = std::array::from_fn(|i| 0.5 * (light.sky[3][i] + light.sky[2][i]));
+    layers = layers.meet_dusk(over, dusk);
     // Rain and snow lay the mist evenly: the banks are fine weather's, as the clear spells are.
     layers.banks *= air::calm(light.storm_bcc);
     if ffx.runs(false) {
         layers = layers.under_glow(light.glow);
     }
     // The body in the sky changes at dawn and dusk, when the clouds' own glow has died away.
+    // By night it is the moon, which lights nothing once it has set.
+    let up = if light.cloud_glow_dir == light.celestial_dir {
+        1.0
+    } else {
+        air::moon_up(light.cloud_glow_dir.normalize_or_zero().y)
+    };
     for layer in &mut layers.of {
-        layer.strength *= light.cloud_glow_track;
+        layer.strength *= light.cloud_glow_track * up;
     }
     let air = Air {
         layers,
@@ -436,7 +455,7 @@ fn resolve_mist(
         fair: air::calm(light.storm_bcc),
         toward: light.cloud_glow_dir.to_array(),
         sky: horizon.distance().unwrap_or(CAM_FAR),
-        veil: air::veil(night, veil_by_night),
+        veil: air::veil(night, veil_by_night, dusk),
         // A far view ends as it does under the outdoor fog; without one the world ends at the wall.
         ends: match horizon.distance() {
             Some(far) => (ring::haze_knee(far, view.farclip), far),

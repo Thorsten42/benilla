@@ -354,8 +354,9 @@ pub(crate) struct LampRows {
     /// The lamps nearest the eye's cell, for their halos ([`crate::lamp_halos`]): where each
     /// hangs and its ball's radius, then its light.
     halos: Arc<Vec<[f32; 8]>>,
-    /// The map, the eye's cell and the gain's bits; `None` for no lamps at all.
-    made_for: Option<(u32, IVec2, u32)>,
+    /// The map, the eye's cell, the gain's bits and the buildings' lamps ([`mark`]); `None` for no
+    /// lamps at all.
+    made_for: Option<(u32, IVec2, u32, u64)>,
     generation: u64,
 }
 
@@ -402,6 +403,53 @@ fn halos(lamps: &[Lamp], middle: Vec2) -> Vec<[f32; 8]> {
         .collect()
 }
 
+/// A building's own light as a lamp: the torches, braziers and chandeliers whose place the game's
+/// data does know, `colour` as the light pack commits it. The game gives such a light no end
+/// ([`HOUSE_END`]), and its `strength` lies in its colour, which may pass 1.
+///
+/// Deviation (tortoise, `lampLight` above 0): the reference lights a room by such a light at the
+/// corners of its walls alone; here it lights every pixel near it too, because a wall's corners
+/// lie yards apart and a torch between them left it dark.
+pub(crate) fn house_lamp(at: Vec3, colour: [f32; 3]) -> Option<Lamp> {
+    let most = colour.iter().fold(0.0f32, |m, c| m.max(*c));
+    // A flame's light, no pure yellow: many are authored as red and green alike, which the
+    // corners' baked light evens out, and a lamp's pixels turned a brown wall green.
+    let [r, g, b] = colour;
+    let colour = if b < 0.6 * r {
+        [r, g.min(0.78 * r), b]
+    } else {
+        colour
+    };
+    (most > 0.02).then(|| Lamp {
+        at,
+        colour: colour.map(|c| (c / most).clamp(0.0, 1.0)),
+        start: 0.0,
+        end: HOUSE_END,
+        strength: HOUSE_STRENGTH * most.min(1.0),
+    })
+}
+
+/// The yards a building's own light reaches: a torch lights its wall and the floor before it, and
+/// hardly the room next door, for the lamps know no walls.
+const HOUSE_END: f32 = 13.0;
+/// How much of its colour it adds: the reference's own light of it stays, at the corners.
+const HOUSE_STRENGTH: f32 = 0.8;
+/// A building's light this near a lamp of the player's table is that lamp.
+const SAME_LAMP: f32 = 3.0;
+
+/// A number that changes when the set of `lamps` does, whatever order they come in.
+fn mark(lamps: &[Lamp]) -> u64 {
+    lamps
+        .iter()
+        .map(|l| {
+            let [x, y, z] = l.at.to_array().map(|v| (v * 4.0).round() as i64 as u64);
+            x.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ y.wrapping_mul(0xC2B2_AE3D_27D4_EB4F).rotate_left(21)
+                ^ z.wrapping_mul(0x1656_67B1_9E37_79F9).rotate_left(42)
+        })
+        .fold(lamps.len() as u64, u64::wrapping_add)
+}
+
 /// The lamps' part of the light pack: what [`LampWork::resolve`] reads and the rows it writes.
 /// One parameter of `build_light_data` and no system of its own, so the lamps bring no new
 /// order between systems.
@@ -415,31 +463,41 @@ pub(crate) struct LampWork<'w> {
 }
 
 impl LampWork<'_> {
-    /// Makes the region anew when the eye has come into another cell, the map has changed or
-    /// the setting has moved; with the setting at 0 or no table it stays empty.
-    pub(crate) fn resolve(&mut self, gain: f32, eye: Option<Vec3>) {
+    /// Makes the region anew when the eye has come into another cell, the map has changed, the
+    /// setting has moved or another set of `house` lamps ([`house_lamp`]) stands round the eye;
+    /// with the setting at 0 or no lamps at all it stays empty.
+    pub(crate) fn resolve(&mut self, gain: f32, eye: Option<Vec3>, house: &[Lamp]) {
         let (Some(table), Some(out)) = (self.table.as_ref(), self.out.as_mut()) else {
             return;
         };
         let want = (|| {
-            if gain <= 0.0 || table.is_empty() {
+            if gain <= 0.0 || (table.is_empty() && house.is_empty()) {
                 return None;
             }
             let eye = eye?;
             let cell = (Vec2::new(eye.x, eye.z) / CELL).floor().as_ivec2();
-            Some((self.map.as_ref()?.0, cell, gain.to_bits()))
+            Some((self.map.as_ref()?.0, cell, gain.to_bits(), mark(house)))
         })();
         if out.made_for == want {
             return;
         }
         let (rows, halos) = match want {
-            Some((map, cell, _)) => {
+            Some((map, cell, _, _)) => {
                 let middle = (cell.as_vec2() + 0.5) * CELL;
-                let near = table
+                let mut near = table
                     .maps
                     .get(&map)
                     .map(|m| m.near(middle, REACH))
                     .unwrap_or_default();
+                let known = near.len();
+                for lamp in house {
+                    if near[..known]
+                        .iter()
+                        .all(|l| l.at.distance(lamp.at) > SAME_LAMP)
+                    {
+                        near.push(*lamp);
+                    }
+                }
                 (
                     pack_with(&near, cell, gain, Dials::session()),
                     halos(&near, middle),
@@ -484,9 +542,18 @@ impl LampWork<'_> {
 fn resolve_lamps(
     view: Res<ViewDistance>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
+    house: Query<(&super::WorldPointLight, &GlobalTransform)>,
     mut work: LampWork,
 ) {
-    work.resolve(view.lamp_light, cam.single().ok().map(|t| t.translation()));
+    let house: Vec<Lamp> = house
+        .iter()
+        .filter_map(|(l, t)| house_lamp(t.translation(), l.color))
+        .collect();
+    work.resolve(
+        view.lamp_light,
+        cam.single().ok().map(|t| t.translation()),
+        &house,
+    );
 }
 
 /// Render world, in `PrepareResources`: writes the region when it was made anew; the per-frame
@@ -693,6 +760,43 @@ mod tests {
         assert!(LampTable::parse("map 0\n1 2 3")
             .unwrap_err()
             .contains("line 2"));
+    }
+
+    /// A torch in a hall is a lamp with no table at all, and one the table has too counts once.
+    #[test]
+    fn a_buildings_own_lights_are_lamps() {
+        for (table, lamps) in [("", 1), ("map 0\n0 0 0 255 200 100 2 15 1", 1)] {
+            let mut app = App::new();
+            app.insert_resource(ViewDistance {
+                lamp_light: 1.0,
+                ..default()
+            })
+            .insert_resource(CurrentMap(0))
+            .insert_resource(LampTable::parse(table).unwrap())
+            .init_resource::<LampRows>()
+            .add_systems(Update, resolve_lamps);
+            app.world_mut()
+                .spawn((WorldCamera, GlobalTransform::from_xyz(1.0, 2.0, 1.0)));
+            app.update();
+            let before = app.world().resource::<LampRows>().generation;
+            app.world_mut().spawn((
+                super::super::WorldPointLight {
+                    color: [1.0, 0.6, 0.2],
+                    intensity: 1.0,
+                    range: 48.0,
+                },
+                GlobalTransform::from_xyz(0.5, 0.5, 0.0),
+            ));
+            app.update();
+            let rows = app.world().resource::<LampRows>();
+            assert_eq!(rows.generation, before + 1, "{table:?}");
+            let lit = (0..MAX_LAMPS)
+                .filter(|i| rows.rows[2 + 2 * i][3] > 0.0)
+                .count();
+            assert_eq!(lit, lamps, "{table:?}");
+            app.update();
+            assert_eq!(app.world().resource::<LampRows>().generation, before + 1);
+        }
     }
 
     /// The region is made anew only when the eye's cell, the map or the setting moves.
