@@ -158,6 +158,21 @@ impl Layers {
         self
     }
 
+    /// The same mist at a low sun, when it is to meet the sky: the far haze and the glow go
+    /// `share` of the way to the sky's `ring`, the colour that stands over the horizon,
+    /// the two near layers half as far, and what the light adds towards the sun goes with them.
+    /// The zone's fog colour, a yellow light on it and the ring over it lay on each other as
+    /// stripes: green, teal, orange.
+    pub fn meet_dusk(mut self, ring: [f32; 3], share: f32) -> Self {
+        let t = share.clamp(0.0, 1.0);
+        for (i, layer) in self.of.iter_mut().enumerate() {
+            let t = if i == 1 || i == 2 { t } else { 0.45 * t };
+            layer.shade = mix3(layer.shade, ring, t);
+            layer.sun = mix3(layer.sun, ring, t);
+        }
+        self
+    }
+
     /// The same mist for a frame that 1.12's full-screen glow of this `weight` goes over: it adds
     /// the square of the blurred picture, so a land full of mist would shine by itself. The light
     /// round the sun keeps it.
@@ -183,9 +198,24 @@ pub const VEIL_DAY: f32 = 0.035;
 /// another colour than the mist, which then lay under them as a pale band with an edge.
 pub const VEIL_NIGHT: f32 = 0.12;
 
-/// How high the mist stands before the open sky ([`Air::veil`]) by how far it is `night`.
-pub fn veil(night: f32, by_night: f32) -> f32 {
-    VEIL_DAY + (by_night - VEIL_DAY) * night.clamp(0.0, 1.0)
+/// How high the mist stands before the open sky ([`Air::veil`]) by how far it is `night`, or by
+/// how much of a low sun's meeting ([`Layers::meet_dusk`]) there is.
+pub fn veil(night: f32, by_night: f32, dusk: f32) -> f32 {
+    let night = VEIL_DAY + (by_night - VEIL_DAY) * night.clamp(0.0, 1.0);
+    night.max(VEIL_DAY + (VEIL_DUSK - VEIL_DAY) * dusk.clamp(0.0, 1.0))
+}
+
+/// How far the mist's colour goes to the sky's at a low sun ([`Layers::meet_dusk`]).
+pub const MEET_DUSK: f32 = 0.85;
+
+/// [`VEIL_DAY`] at a low sun: high enough to stand before the sky's rim in the fog colour, which
+/// is two degrees high.
+pub const VEIL_DUSK: f32 = 0.1;
+
+/// How low the sun stands, from the sine of its height: 1 round sunrise and sunset, 0 by day and
+/// by night.
+pub fn dusk(sun_height: f32) -> f32 {
+    smooth(0.66, 0.25, sun_height) * smooth(-0.17, -0.05, sun_height)
 }
 
 /// What is left of the small clouds' spread by full night. A window is read where a way ends, so
@@ -258,7 +288,7 @@ impl Zone {
     /// The rule: the mist a zone's own colours give.
     pub fn layers(&self) -> Layers {
         // The low sun of morning and evening, when the mist is thickest and catches the most light.
-        let low_sun = smooth(0.62, 0.05, self.sun_height) * smooth(-0.17, -0.05, self.sun_height);
+        let low_sun = dusk(self.sun_height);
         let night = night(self.sun_height);
         let clear = 1.0 - self.storm;
         // 1.12's sunlight is a full orange all day long; the mist takes it paler the higher the
@@ -915,6 +945,20 @@ mod tests {
             veil(near, mix(broad.limit, low.limit, part), b + w);
             out
         }
+    }
+
+    #[test]
+    fn at_a_low_sun_the_far_haze_takes_the_skys_ring() {
+        assert_eq!((dusk(0.99), dusk(-0.17)), (0.0, 0.0));
+        assert!(dusk(0.05) > 0.99);
+        let ring = [0.9, 0.6, 0.4];
+        let plain = EVENING.layers();
+        let met = plain.meet_dusk(ring, 1.0);
+        assert_eq!(met.of[2].shade, ring);
+        assert_eq!(met.of[1].sun, ring);
+        assert_eq!(plain.meet_dusk(ring, 0.0), plain);
+        assert_eq!(veil(0.0, VEIL_NIGHT, 0.0), VEIL_DAY);
+        assert!((veil(1.0, VEIL_NIGHT, 0.0) - VEIL_NIGHT).abs() < 1e-6);
     }
 
     #[test]
