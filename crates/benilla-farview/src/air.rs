@@ -284,6 +284,16 @@ pub fn calm(storm: f32) -> f32 {
     smooth(0.4, 0.0, storm)
 }
 
+/// What a storm leaves of the small clouds' spread ([`Puffs`]). With none the thick mist of a
+/// storm was one still grey, whatever wind drove it.
+pub const STORM_PUFFS: f32 = 0.5;
+/// The least of their thickness the near layers and the far one keep in a window by a full storm:
+/// wisps are thinner than the mist about them, and nothing clears.
+pub const STORM_SHUT: (f32, f32) = (0.5, 0.8);
+/// What a full storm leaves of [`Puffs::tone`]: its mist is thick and pale, and a cloud a valley
+/// wide in fine weather's tone made the whole far land flare and darken as it passed.
+pub const STORM_TONE: f32 = 0.3;
+
 impl Zone {
     /// The rule: the mist a zone's own colours give.
     pub fn layers(&self) -> Layers {
@@ -507,16 +517,22 @@ impl Air {
         let spread = l.banks.max(0.0) * self.drift.clamp(0.0, 1.0);
         rows[BANK_ROWS..PUFF_ROWS].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
         // The small clouds drift wherever there is mist, whether the hour has banks or not, as the
-        // clear spells do; rain lays the mist even, and the drift's own switch stills them too.
-        let small =
-            self.puffs.spread.max(0.0) * self.drift.clamp(0.0, 1.0) * self.fair.clamp(0.0, 1.0);
+        // clear spells do; the drift's own switch stills them too. In a storm they are what the
+        // wind can be seen by: fainter, and with no window in them.
+        let foul = 1.0 - self.fair.clamp(0.0, 1.0);
+        let small = self.puffs.spread.max(0.0)
+            * self.drift.clamp(0.0, 1.0)
+            * (1.0 - (1.0 - STORM_PUFFS) * foul);
         // Up to the full spread the field keeps its heights and every window and tone counts
         // that much less, so the clouds come and go with the weather without a jump; beyond it
         // the field itself is higher.
         let taller = if small > 0.0 { small.max(1.0) } else { 0.0 };
         let at = PUFF_ROWS + drift::CLOUD_ROWS;
         rows[PUFF_ROWS..at].copy_from_slice(&self.banks.cloud_rows(eye, taller));
-        let p = self.puffs;
+        let mut p = self.puffs;
+        p.tone *= 1.0 - (1.0 - STORM_TONE) * foul;
+        p.near = p.near.max(STORM_SHUT.0 * foul);
+        p.far = p.far.max(STORM_SHUT.1 * foul);
         rows[at] = [
             p.tone.max(0.0),
             self.veil.max(0.0),
@@ -1418,10 +1434,11 @@ mod tests {
     }
 
     /// The small clouds drift wherever there is mist, with banks in the hour or without: fine
-    /// weather has them, rain lays the mist even, and the drift's own dial stills them. Without
-    /// them the rows are the mist's without clouds to the last digit.
+    /// weather has them in full, a storm drives fainter ones with no window in them, and the
+    /// drift's own dial stills them. Without them the rows are the mist's without clouds to the
+    /// last digit.
     #[test]
-    fn small_clouds_need_fine_weather_and_the_drift_but_no_banks() {
+    fn small_clouds_need_the_drift_but_no_banks_and_a_storm_shuts_their_windows() {
         let eye = [EYE[0], 45.0, EYE[1]];
         let height = |air: &Air| air.rows(eye)[PUFF_ROWS + 1][2];
         let amount = |air: &Air| air.rows(eye)[ROWS - 1][3];
@@ -1447,12 +1464,14 @@ mod tests {
         // Every octave's height, the far layers' too.
         let rows = clouded.rows(eye);
         assert!((0..drift::CLOUDS).all(|i| rows[PUFF_ROWS + 2 * i + 1][2] > 0.0));
-        assert!(
-            height(&Air {
-                fair: 0.0,
-                ..clouded
-            }) == 0.0
-        );
+        let storm = Air {
+            fair: 0.0,
+            ..clouded
+        };
+        assert!((amount(&storm) - STORM_PUFFS).abs() < 1e-6 && height(&storm) > 0.0);
+        let least = |air: &Air| air.rows(eye)[ROWS - 4][2..4].to_vec();
+        assert_eq!(least(&storm), [STORM_SHUT.0, STORM_SHUT.1]);
+        assert_eq!(least(&clouded), [0.1, 0.5]);
         assert!(
             height(&Air {
                 drift: 0.0,
