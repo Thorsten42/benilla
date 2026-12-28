@@ -127,6 +127,7 @@ the mist.)
 - [benilla PR #3236] A cloud keeps its model's fade while it drains past the model
 - tortoise: far ground fills in where no detailed tile is loaded before the wall
 - tortoise: on a flight the mist's small clouds even out, so it no longer races
+- tortoise: a cave's haze goes by the room the player is in, not by the camera
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

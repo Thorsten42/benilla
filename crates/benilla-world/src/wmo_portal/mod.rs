@@ -32,7 +32,9 @@ pub use interior::{
     INTERIOR_PROBE_HEIGHT,
 };
 pub(crate) use interior::{surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT};
-use interior::{track_area_interior, track_current_interior, track_unit_interiors};
+use interior::{
+    track_area_interior, track_current_interior, track_unit_interiors, PlayerRoomProbe,
+};
 pub use interior::{
     CurrentAreaInterior, CurrentWmoInterior, EntityOutdoors, PlayerAreaRoom, PlayerWmoRoom,
     UnitWmoRoom, WmoInteriorKeys,
@@ -249,6 +251,7 @@ impl Plugin for WmoPortalPlugin {
         )
         .init_resource::<CurrentWmoInterior>()
         .init_resource::<PlayerWmoRoom>()
+        .init_resource::<PlayerRoomProbe>()
         .init_resource::<CurrentAreaInterior>()
         .init_resource::<PlayerAreaRoom>()
         .init_resource::<CameraWmoFog>()
@@ -310,6 +313,49 @@ pub(crate) struct SeedFixes {
     /// interior fog and the exterior windows stay off. An open-sky room ([`EXTERIOR_LIT`]) ends
     /// at the top of its highest doorway ([`room_ceiling`]).
     pub(crate) eye_must_be_inside: bool,
+    /// The camera orbits the player: the interior fog goes by the player's room, over the flood's
+    /// own answer ([`player_haze`]).
+    pub(crate) haze_by_player: bool,
+}
+
+/// How far (yd) from the body an eye still orbits it: the longest camera boom is 50. Past it the
+/// view is elsewhere, and the interior fog is the eye's alone.
+const ORBIT_REACH: f32 = 60.0;
+
+/// Whether a group is a true interior, the only kind that takes a building's MFOG.
+fn true_interior(nav: &WmoGroupNav) -> bool {
+    nav.flags & (EXTERIOR | EXTERIOR_LIT) == 0
+}
+
+/// The rooms that take the interior fog with the player in `room`: every true interior a chain of
+/// true interiors joins to it, whichever way the camera looks. Empty when `room` is none.
+///
+/// Deviation (tortoise, because the haze of a cave changed colour as the camera turned): the
+/// reference takes the fog record the eye is in (`0x69de20`). In Wailing Caverns an eye high above
+/// a ledge is in another record than the ledge, brown for teal, while the player stands still.
+/// `$WOW_CULL_REFERENCE=1` restores the eye's.
+fn player_haze(model: &WmoModel, room: usize) -> Vec<usize> {
+    let nav = &model.group_nav;
+    if !nav.get(room).is_some_and(true_interior) {
+        return Vec::new();
+    }
+    let mut seen = vec![false; nav.len()];
+    seen[room] = true;
+    let mut rooms = vec![room];
+    let mut next = 0;
+    while let Some(&g) = rooms.get(next) {
+        next += 1;
+        let start = nav[g].ref_start as usize;
+        let end = (start + nav[g].ref_count as usize).min(model.portal_refs.len());
+        for r in model.portal_refs.get(start..end).unwrap_or_default() {
+            let to = r.group as usize;
+            if nav.get(to).is_some_and(true_interior) && !seen[to] {
+                seen[to] = true;
+                rooms.push(to);
+            }
+        }
+    }
+    rooms
 }
 
 /// Recompute each resident WMO's per-group visible set from the camera; a portal-less prop stays
@@ -322,6 +368,7 @@ pub(crate) fn compute_wmo_pvs(
     adt_tiles: Res<Assets<AdtTile>>,
     // Optional: a bare world that runs the flood alone has no tracker to publish it.
     player_room: Option<Res<PlayerWmoRoom>>,
+    player_probe: Option<Res<PlayerRoomProbe>>,
     mut probe: ResMut<WmoCullProbe>,
     mut camera_fog: ResMut<CameraWmoFog>,
     mut camera_claim: ResMut<CameraInteriorClaim>,
@@ -345,6 +392,10 @@ pub(crate) fn compute_wmo_pvs(
     let player_room = player_room
         .and_then(|room| room.0)
         .filter(|_| !reference_seed);
+    // tortoise: where the player's own room was asked for, while the eye orbits them ([`player_haze`]).
+    let player_at = player_probe
+        .and_then(|p| p.0)
+        .filter(|at| at.distance(eye_world) <= ORBIT_REACH);
     // `WOW_CULLDUMP=<path>` re-requests the dump every frame, last writer wins: a headless run has
     // no panel button, and a one-shot request at startup would catch an empty world.
     static ENV_DUMP: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
@@ -366,6 +417,8 @@ pub(crate) fn compute_wmo_pvs(
     // The fog target and the claim come from the flood's own seed; the first placement whose seed
     // claims a non-exterior group wins both.
     let mut fog_target: Option<WmoFogTarget> = None;
+    // The player's own ([`player_haze`]), over the eye's: `Some(None)` is a building of one record.
+    let mut player_fog: Option<Option<WmoFogTarget>> = None;
     let mut claim: Option<InteriorClaim> = None;
     // `None` is the driver's outside leg: no containing map object, one full-screen walk.
     let mut windows: Option<(Vec<Rect>, Vec<f32>)> = None;
@@ -410,6 +463,7 @@ pub(crate) fn compute_wmo_pvs(
                 .filter(|room| room.instance == entity)
                 .map(|room| usize::from(room.group)),
             eye_must_be_inside: !reference_seed,
+            haze_by_player: player_at.is_some(),
         };
         let mut fresh = compute_pvs_fixed(
             model,
@@ -420,6 +474,13 @@ pub(crate) fn compute_wmo_pvs(
             &world_from_local,
             &mut (&mut tap, &mut log),
         );
+        if let (Some(at), Some(n)) = (player_at, fixes.player.and_then(|g| model.group_nav.get(g)))
+        {
+            if true_interior(n) {
+                let at = bevy_to_wow(local_from_world.transform_point3(at));
+                player_fog = Some(select_wmo_fog(&model.fogs, n.fog_indices, at));
+            }
+        }
         if inst.bypass_change_detection().visible != fresh.visible {
             inst.bypass_change_detection().visible = fresh.visible;
             inst.set_changed();
@@ -489,6 +550,7 @@ pub(crate) fn compute_wmo_pvs(
             }
         }
     }
+    let fog_target = player_fog.unwrap_or(fog_target);
     if camera_fog.0 != fog_target {
         camera_fog.0 = fog_target;
     }
@@ -1025,6 +1087,14 @@ fn compute_pvs_fixed<T: FloodTrace>(
                     flood.visible[to] = true;
                 }
             }
+        }
+    }
+
+    // tortoise ([`SeedFixes::haze_by_player`]): the rooms joined to the player's take the interior
+    // fog, whichever room the eye is over.
+    if let Some(g) = fixes.player.filter(|_| fixes.haze_by_player) {
+        for room in player_haze(model, g) {
+            flood.interior_fog[room] = true;
         }
     }
 
@@ -1631,6 +1701,7 @@ mod tests {
         let fixes = SeedFixes {
             player: None,
             eye_must_be_inside: true,
+            haze_by_player: false,
         };
         let run = |flags: u32| {
             let mut model = doorway_model();
@@ -1676,6 +1747,7 @@ mod tests {
         let fixes = SeedFixes {
             player: Some(1),
             eye_must_be_inside: true,
+            haze_by_player: false,
         };
         let pvs = compute_pvs_fixed(
             &model,
@@ -1711,6 +1783,7 @@ mod tests {
         let fixes = SeedFixes {
             player: None,
             eye_must_be_inside: true,
+            haze_by_player: false,
         };
         let run = |z: f32, fixes: SeedFixes| {
             let mut tap = FixTap::default();
@@ -1772,6 +1845,7 @@ mod tests {
             let fixes = SeedFixes {
                 player,
                 eye_must_be_inside: true,
+                haze_by_player: false,
             };
             let pvs = compute_pvs_fixed(
                 &model,
@@ -1809,6 +1883,7 @@ mod tests {
         let fixes = SeedFixes {
             player: Some(0),
             eye_must_be_inside: true,
+            haze_by_player: false,
         };
         compute_pvs_fixed(
             &model,
@@ -1825,6 +1900,49 @@ mod tests {
         // A group index past the model's is no room.
         let (_, tap) = run(Some(99));
         assert!(tap.player_roots.is_empty());
+    }
+
+    /// The player stands in `g4`, joined to `g2` alone, and the eye hangs outside every room: the
+    /// player's room takes the interior fog, the exterior next door does not, and without the
+    /// switch nothing does (the outside leg).
+    #[test]
+    fn the_interior_fog_goes_by_the_players_room_while_the_camera_orbits_them() {
+        let model = doorway_model();
+        let eye = [-30.0, 0.0, 1.0];
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 30.0),
+            bevy::math::Vec3::new(0.0, 1.0, 0.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let fog = |player: Option<usize>, haze_by_player: bool| {
+            compute_pvs_fixed(
+                &model,
+                eye,
+                None,
+                SeedFixes {
+                    player,
+                    eye_must_be_inside: true,
+                    haze_by_player,
+                },
+                &clip,
+                &Affine3A::IDENTITY,
+                &mut (),
+            )
+            .interior_fog
+        };
+        assert_eq!(fog(Some(4), false), vec![false; 5]);
+        assert_eq!(fog(Some(4), true), vec![false, false, false, false, true]);
+        // An exterior group is no room to take a haze from, nor is one past the model's.
+        assert_eq!(fog(Some(2), true), vec![false; 5]);
+        assert_eq!(fog(Some(99), true), vec![false; 5]);
+        assert_eq!(fog(None, true), vec![false; 5]);
+
+        // Two true interiors behind one doorway share it, from either side.
+        let mut joined = doorway_model();
+        joined.group_nav[1].flags = 0x2000;
+        assert_eq!(player_haze(&joined, 0), vec![0, 1]);
+        assert_eq!(player_haze(&joined, 1), vec![1, 0]);
     }
 
     /// An interior room `g0` (floor at z=0, the seed) whose doorway `p0` (WoW x=0, y ∈ [-0.5,0.5],
