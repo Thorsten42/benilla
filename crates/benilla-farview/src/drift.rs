@@ -69,6 +69,11 @@ const CLOUD_STRETCH: f32 = 1.6;
 const CLOUD_LEAN: f32 = 1.2;
 /// The wind that carries the small clouds, across the banks' two so they slide over each other.
 pub const CLOUD_WIND: [f32; 2] = [9.5, -5.0];
+
+/// The share of the winds that blows in fine weather: the mist drifts, it does not race.
+pub const CALM_WIND: f32 = 0.45;
+/// The share of the winds a full storm blows.
+pub const STORM_WIND: f32 = 2.5;
 /// How much faster each finer octave travels than the one before, and how far its wind is turned
 /// from it, in radians: the edges of a cloud run ahead of its body, so it changes as it goes.
 const CLOUD_SHEAR: (f32, f32) = (0.22, 0.16);
@@ -279,9 +284,10 @@ impl Banks {
         banks
     }
 
-    /// `dt` seconds on. A storm's wind is up to two and a half times the usual.
+    /// `dt` seconds on. Fine weather has little wind and the banks travel at [`CALM_WIND`] of
+    /// their pace; a storm's wind carries them at up to [`STORM_WIND`] of it.
     pub fn advance(&mut self, dt: f64, storm: f32) {
-        let gust = f64::from(1.0 + 1.5 * storm.clamp(0.0, 1.0));
+        let gust = f64::from(CALM_WIND + (STORM_WIND - CALM_WIND) * storm.clamp(0.0, 1.0));
         for (i, (w, phase)) in waves().iter().zip(&mut self.phase).enumerate() {
             let wind = WINDS[i / IN_PATTERN];
             let carried = f64::from(w.turn[0] * wind[0] + w.turn[1] * wind[1]) * gust;
@@ -530,7 +536,7 @@ mod tests {
     #[test]
     fn a_pattern_travels_with_its_wind() {
         let before = Banks::at(500.0, 0.0);
-        for (storm, gust) in [(0.0f32, 1.0f32), (1.0, 2.5)] {
+        for (storm, gust) in [(0.0f32, CALM_WIND), (1.0, STORM_WIND)] {
             let mut after = before;
             after.advance(1.0, storm);
             let waves = waves();
@@ -660,11 +666,11 @@ mod tests {
             cloud_at(&banks.cloud_rows([0.0; 3], 1.0), place, 0..1)
         };
         let mut later = banks;
-        later.advance(20.0, 0.0);
+        later.advance(60.0, 0.0);
         let moved = [
-            place[0] + 20.0 * wind[0],
+            place[0] + 60.0 * CALM_WIND * wind[0],
             place[1],
-            place[2] + 20.0 * wind[1],
+            place[2] + 60.0 * CALM_WIND * wind[1],
         ];
         assert!((first(&banks, place) - first(&later, moved)).abs() < 0.02);
         assert!((first(&banks, place) - first(&later, place)).abs() > 0.02);

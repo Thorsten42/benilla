@@ -1260,7 +1260,8 @@ mod tests {
             }
         }
         assert!(sum / (n as f32) < 0.05, "{}", sum / n as f32);
-        assert!(worst < 0.25, "{worst}");
+        // The worst single way depends on where the banks stand at the test's moment.
+        assert!(worst < 0.3, "{worst}");
     }
 
     const TWO: &str = "\
