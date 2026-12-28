@@ -1104,6 +1104,14 @@ pub(crate) const REGISTERED: &[Registered] = &[
          lights the sky, the clouds, the fog and the ground for a moment, with its thunder \
          following by its distance, and 0 is the reference",
     ),
+    // tortoise: clouds round the highest peaks. The knob is
+    // [`benilla_world::view::ViewDistance::cloud_banks`]; `$WOW_CLOUDS=1` arms it for the session.
+    ours(
+        "cloudBanks",
+        "0",
+        "tortoise: the reference's clouds are its sky alone; 1 lays a sea of cloud round each of \
+         the highest mountains, where the far view draws them, and 0 is the reference",
+    ),
     // tortoise: steep terrain textured from the side. The knob is
     // [`benilla_world::view::ViewDistance::cliff_detail`]; `$WOW_CLIFF_DETAIL=1` arms it for the
     // session.

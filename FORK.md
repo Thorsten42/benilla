@@ -68,10 +68,13 @@ git log --oneline --reverse bevy-next..tortoise-next \
 
 (Swap the prefix in `--grep`.)
 
-## The branch `tortoise_far_view`
+## The branch `far-next`
 
-An extra branch on top of `tortoise_version` for a view past the far-clip wall and for mist on the
-land. Its three options are off by default, and the picture is then unchanged.
+An extra branch on top of `tortoise-next` for a view past the far-clip wall and for the picture:
+mist, lamps, sunbeams, water, thunderstorms, and cloud round the highest mountains. Each has an
+option, all are off by default, and the picture is then unchanged; the Graphics Style row sets
+them together. (`tortoise_far_view` is the older form on Bevy 0.18.1, as far as the small clouds in
+the mist.)
 
 - tortoise: a far-data crate and its picture tool, for a far view from the installed terrain
 - tortoise: a Cliff Detail option lays the ground textures on cliffs from the side
@@ -96,10 +99,29 @@ land. Its three options are off by default, and the picture is then unchanged.
 - tortoise: a thunder is muffled under a roof
 - tortoise: small clouds drift through the mist, and windows open between them
 - tortoise: an effect's motion ends at the wall its picture ends at
+- tortoise: the skinned motion pass counts the mist's rows of the light buffer
 - tortoise: lamps light the ground and the walls round them, the Lamp Light option
 - tortoise: the low sun's light falls in beams past what stands before it, the Sunbeams option
 - tortoise: a lamp wears a halo, larger and brighter in mist
 - tortoise: a fire's light wavers, on the ground and in its halo
+- tortoise: by night the mist takes the scene's fog colour and stands higher before the sky
+- tortoise: Lamp Light darkens the night, so the lamps stand out
+- tortoise: the mist's small clouds are fainter by night
+- tortoise: waves on the water, mirror images and shore foam (waterDetail)
+- tortoise: a Graphics Style row, a Water Detail row, and a slider's value in its tooltip
+- tortoise: the water's waves keep to what a pixel shows, so a small Render Scale draws no hard lines
+- tortoise: sunbeams no longer run a bright sky out to white, and their edges are soft
+- tortoise: Turtle's Environment Detail row reads and sets the detail stop
+- tortoise: the rounded wave crests keep more of their ripple
+- tortoise: /spot prints where the character stands and faces, for a picture of the same view
+- tortoise: the water's foam is torn flecks at sea and a thin line at the shore
+- tortoise: the mist drifts slowly in fine weather and fast in a storm's wind
+- tortoise: a moon that has set lights no mist, and water keeps no sun's glitter by night
+- tortoise: at a low sun the mist takes the colour of the sky over the horizon
+- tortoise: with Lamp Light on, a building's own torches are lamps
+- tortoise: the debug panel copies the camera's view as a /spot line
+- tortoise: a storm's wind drives faint wisps through the mist
+- tortoise: seas of cloud lie round the highest peaks, behind the Mountain Clouds option
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

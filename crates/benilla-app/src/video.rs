@@ -459,6 +459,8 @@ impl VideoKnobs<'_> {
             "lighttable" => view.light_table = ev.flag(),
             // tortoise: lightning and thunder in heavy rain, read by the weather's next tick.
             "thunder" => view.thunder = ev.flag(),
+            // tortoise: the clouds round the peaks, read by the next frame.
+            "cloudbanks" => view.cloud_banks = ev.flag(),
             // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the
             // change.
             "groundcoverdensity" => clutter.set_boost(v),
