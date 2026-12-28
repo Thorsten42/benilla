@@ -416,8 +416,14 @@ fn resolve_mist(
         layers = layers.under_glow(light.glow);
     }
     // The body in the sky changes at dawn and dusk, when the clouds' own glow has died away.
+    // By night it is the moon, which lights nothing once it has set.
+    let up = if light.cloud_glow_dir == light.celestial_dir {
+        1.0
+    } else {
+        air::moon_up(light.cloud_glow_dir.normalize_or_zero().y)
+    };
     for layer in &mut layers.of {
-        layer.strength *= light.cloud_glow_track;
+        layer.strength *= light.cloud_glow_track * up;
     }
     let air = Air {
         layers,

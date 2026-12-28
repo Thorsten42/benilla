@@ -438,7 +438,10 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
     let path = pow(toward, 1400.0) * exp(-rise * rise * 9.0) * (0.2 + 1.5 * lean);
     // The sparks keep to a fan about the sun's path, wider near the eye.
     let fan = pow(toward, 90.0);
-    let sun_colour = max(wow_light.light_spec.rgb, wow_light.light_diffuse.rgb * 0.8);
+    // The game's light never sets and its highlight is white all night, so a pond shone like
+    // snow at four in the morning: the sun's sparks go with the sun, and a gleam is left.
+    let sun_colour = max(wow_light.light_spec.rgb, wow_light.light_diffuse.rgb * 0.8)
+        * mix(1.0, 0.07, clamp(wow_light.grade.x, 0.0, 1.0));
     let glitter = min(
         sun_colour * (3.4 * pow(rl, 420.0) * fan + 0.05 * pow(rl, 30.0) + 2.0 * shine * path),
         vec3<f32>(0.85),
