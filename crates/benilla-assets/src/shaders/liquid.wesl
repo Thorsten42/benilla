@@ -56,7 +56,7 @@ struct WowLight {
     _sh_c16: vec4<f32>,            // 12
     water_river: array<vec4<f32>, 2>, // 13-14 river/lake shallow, deep (IntBand 16/17); w = alpha
     water_ocean: array<vec4<f32>, 2>, // 15-16 ocean shallow, deep (IntBand 14/15); w = alpha
-    _grade: vec4<f32>,             // 17
+    grade: vec4<f32>,              // 17 x = how far it is night (0 by day), the rest unread
     wmo_fog_color: vec4<f32>,      // 18 rgb = interior fog (block 2); w = enable
     wmo_fog_params: vec4<f32>,     // 19 x = start yd; y = end yd; w = `waterDetail` (tortoise)
     sky_high: vec4<f32>,           // 20 yzw = the sky under its zenith (tortoise); x unread
@@ -302,10 +302,22 @@ fn waves(p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
         slope += vec2<f32>(turn.x * dh.x - turn.y * dh.y, turn.y * dh.x + turn.x * dh.y);
         height += (r * r - 0.4) * keep * 0.4;
         if i < 2 {
-            crest *= mix(1.0, r, keep);
+            // The unrounded ridge: a rounded one is broad, and its foam was a blob yards wide.
+            crest *= mix(0.6, 1.0 - abs(fold), keep);
         }
     }
     return vec4<f32>(slope, height, crest);
+}
+
+// How much of a breaking crest's foam lies at a place, 0 to 1: a lace of streaks along the wind
+// that tears and closes, not a sheet. Where a pixel shows more than its threads, their mean.
+fn lace(p: vec2<f32>, t: f32, footprint: f32) -> f32 {
+    let a = wave_noise(vec2<f32>(0.94 * p.x + 0.34 * p.y, -0.34 * p.x + 0.94 * p.y)
+        / vec2<f32>(0.55, 0.95) - vec2<f32>(0.5 * t, 0.0));
+    let b = wave_noise(vec2<f32>(0.77 * p.x - 0.64 * p.y, 0.64 * p.x + 0.77 * p.y) / 0.24
+        + vec2<f32>(0.3 * t, 0.4 * t));
+    let threads = (1.0 - abs(2.0 * a.x - 1.0)) * (0.55 + 0.45 * b.x);
+    return mix(smoothstep(0.42, 0.85, threads), 0.3, clamp(3.0 * footprint, 0.0, 1.0));
 }
 
 // The water's colour and alpha with the waves on it: `base` is the reference's combine.
@@ -434,14 +446,15 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
     // Crests a little lighter, troughs a little darker, as light gathers and thins in them.
     let body = base.rgb * (1.0 + 0.22 * wv.z * strength);
     var rgb = mix(body, sky, mirror * (0.6 + 0.3 * shine)) + glitter * strength;
-    // At sea the highest crests break into a fleck of foam, lit like the land.
+    // At sea the highest crests break into flecks of foam, lit like the land.
     if ocean {
         let lit = clamp(
             wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * 0.6,
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
-        rgb = mix(rgb, lit, smoothstep(0.86, 0.97, wv.w) * 0.55 * min(strength, 1.0));
+        rgb = mix(rgb, lit, smoothstep(0.76, 0.94, wv.w)
+            * lace(world_pos.xz, t, footprint) * 0.6 * min(strength, 1.0));
     }
     var alpha = mix(base.a, 1.0, mirror);
     // The shore: where the ground lies close under the sheet along the eye's ray, a line of
@@ -449,9 +462,14 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
     // distances are too coarse far out.
     let bed = textureSampleLevel(scene, scene_samp, pixel / view.viewport.zw, 0.0).a;
     if (bed >= 0.0) {
-        let under = max(bed - dist, 0.0);
-        let reach = 0.35 + 0.9 * calm * (0.5 + 0.5 * wv.w);
-        let foam = (1.0 - smoothstep(0.0, reach, under))
+        // The ground's depth under the sheet, not the ray's way through the water: seen from
+        // above a ray's way is the depth itself, and a shoal a yard under the sheet was foam
+        // all over. A hand's breadth at the waterline, a little more as the swell runs up,
+        // and broken by the waves, so it is a ragged line and no flat band.
+        let under = max(bed - dist, 0.0) * clamp(abs(v.y), 0.15, 1.0);
+        let reach = 0.1 + 0.22 * calm * (0.5 + 0.5 * wv.w);
+        let edge = 1.0 - smoothstep(0.0, reach, under);
+        let foam = edge * smoothstep(0.25, 0.7, wv.w + 0.6 * edge)
             * (1.0 - smoothstep(90.0, 220.0, dist))
             * min(strength, 1.0);
         let lit = clamp(
@@ -459,8 +477,8 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
-        rgb = mix(rgb, lit, foam * 0.6);
-        alpha = max(alpha, foam * 0.7);
+        rgb = mix(rgb, lit, foam * 0.45);
+        alpha = max(alpha, foam * 0.55);
     }
     return vec4<f32>(rgb, alpha);
 }
