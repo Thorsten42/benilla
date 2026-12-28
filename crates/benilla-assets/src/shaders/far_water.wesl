@@ -53,6 +53,8 @@ struct FarVsOut {
     @location(3) depth: f32,
     // How thick the mist's banks are before this corner (`air::banked`).
     @location(4) bank: vec4<f32>,
+    // 1 while no detailed tile stands here, as in `far_tile.wesl`.
+    @location(5) @interpolate(flat) bare: u32,
 }
 
 struct FarFsOut {
@@ -68,6 +70,7 @@ fn vertex(in: Vertex) -> FarVsOut {
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.kind = in.uv.x;
+    out.bare = mesh_functions::get_tag(in.instance_index);
     out.depth = in.uv.y;
 @if(VERTEX_COLORS)
     out.sheet = in.color;
@@ -102,7 +105,14 @@ fn shade(in: FarVsOut) -> FarFsOut {
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     let wall = w.fog_params.w;
     let open_sea = in.kind > 2.5;
-    if (wall > 0.0 && !open_sea && eye_z <= wall) {
+    let alone = open_sea || in.bare == 1u;
+    // With `waterDetail` it starts two yards inside the wall: both waters look alike there, and a
+    // pixel's rounding left bright dashes between them.
+    var inside = 0.0;
+    if (w.wmo_fog_params.w > 0.0) {
+        inside = 2.0;
+    }
+    if (wall > 0.0 && !alone && eye_z <= wall - inside) {
         discard;
     }
 
@@ -170,7 +180,7 @@ fn shade(in: FarVsOut) -> FarFsOut {
     var out: FarFsOut;
     out.color = vec4<f32>(rgb, alpha);
     var depth = in.clip_position.z;
-    if (wall > 0.0 && !open_sea) {
+    if (wall > 0.0 && !alone) {
         depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);
     }
     out.depth = depth;

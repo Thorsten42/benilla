@@ -122,6 +122,15 @@ the mist.)
 - tortoise: the debug panel copies the camera's view as a /spot line
 - tortoise: a storm's wind drives faint wisps through the mist
 - tortoise: seas of cloud lie round the highest peaks, behind the Mountain Clouds option
+- tortoise: near and far water meet without a line, and shoals shelve softly
+- tortoise: a bear or a cat has faded before the camera enters it
+- tortoise: clouds travel along Hyjal's lower range and melt away at times
+- [benilla PR #3236] A cloud keeps its model's fade while it drains past the model
+- tortoise: far ground fills in where no detailed tile is loaded before the wall
+- tortoise: on a flight the mist's small clouds even out, so it no longer races
+- tortoise: a cave's haze goes by the room the player is in, not by the camera
+- tortoise: the near sea lies flat where the far sea takes over
+- tortoise: a storm's mountain clouds take the grey of the air round them
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
