@@ -6,9 +6,11 @@
 //! noise texture at a part of the picture's size ([`part_size`]) and then lays over the frame,
 //! after the upscaler and before the glow. It is lit from the sun or moon, takes its colours from
 //! the hour's light and sky, swells and sinks in rain, and thins out where its mountain is no
-//! longer drawn ([`shown`]). Off, nothing here runs. As the sunbeams it reads the frame's depth, so it
+//! longer drawn ([`shown`]). Round Hyjal the wind also carries banks along the lower range, and in
+//! fine weather all of them melt away for a while, so the whole mountain shows ([`cover`]). Off,
+//! nothing here runs. As the sunbeams it reads the frame's depth, so it
 //! needs multisampling off. `$WOW_CLOUDS=1` draws the banks for the session, `$WOW_CLOUD_TIME`
-//! (seconds) pins the moment they drift to.
+//! (seconds of the reference wind) pins the moment they drift to.
 
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
@@ -30,11 +32,19 @@ use crate::lighting::WowLighting;
 use crate::view::ViewDistance;
 
 /// The most banks one frame marches, the nearest of them.
-const MAX_BANKS: usize = 4;
+const MAX_BANKS: usize = 6;
 /// The uniform's `f32`s before the banks: a `mat4x4` and ten `vec4`.
 const HEAD: usize = 56;
-const FLOATS: usize = HEAD + MAX_BANKS * 8;
+const FLOATS: usize = HEAD + MAX_BANKS * EACH;
+/// The `f32`s of one bank: three `vec4`.
+const EACH: usize = 12;
 const BYTES: u64 = (FLOATS * 4) as u64;
+/// How fast the reference wind blows through a bank, in yards a second along x and z. The banks'
+/// clock runs at [`gust`] of it.
+const WIND: [f32; 2] = [6.0, 2.1];
+/// The seconds of the reference wind a bank takes along its [`Roam`]: twenty minutes in fine
+/// weather, under four in a storm.
+const ROAM_SECS: f32 = 540.0;
 /// The noise volume's edge, in texels.
 const NOISE: usize = 64;
 
@@ -49,6 +59,18 @@ struct Bank {
     high: f32,
     /// Dark smoke with fire under it, in place of cloud.
     smoke: bool,
+    /// Whether it melts away now and then in fine weather ([`cover`]).
+    clears: bool,
+    roam: Option<Roam>,
+}
+
+/// The way the wind carries a bank, from where it stands: it gathers at the start, melts away at
+/// the end and gathers anew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Roam {
+    to: [f32; 3],
+    /// The part of the way it has behind it at the clock's start.
+    start: f32,
 }
 
 const fn bank(map: u32, at: [f32; 3], wide: f32, high: f32) -> Bank {
@@ -58,12 +80,23 @@ const fn bank(map: u32, at: [f32; 3], wide: f32, high: f32) -> Bank {
         wide,
         high,
         smoke: false,
+        clears: false,
+        roam: None,
+    }
+}
+
+/// A bank on its way along a mountain's lower range.
+const fn roaming(b: Bank, to: [f32; 3], start: f32) -> Bank {
+    Bank {
+        clears: true,
+        roam: Some(Roam { to, start }),
+        ..b
     }
 }
 
 /// The peaks that stand highest over the land round them, read off the map's own heights, each
 /// with its foot under the summit so that the top stands clear.
-const PEAKS: [Bank; 9] = [
+const PEAKS: [Bank; 12] = [
     // Blackrock Mountain, 897 yards.
     Bank {
         smoke: true,
@@ -76,7 +109,28 @@ const PEAKS: [Bank; 9] = [
     // Grim Batol, 584.
     bank(0, [-3833.0, -3500.0, 355.0], 520.0, 105.0),
     // Hyjal, 1,971, and the World Tree above it.
-    bank(1, [5462.0, -3450.0, 1690.0], 1600.0, 330.0),
+    Bank {
+        clears: true,
+        ..bank(1, [5462.0, -3450.0, 1690.0], 1600.0, 330.0)
+    },
+    // Along its lower range, before the southern face over Ashenvale and Azshara (the rim there
+    // is 780 to 1,260 yards high), two of them half a way apart, and down the western face over
+    // Felwood (1,000 to 1,470).
+    roaming(
+        bank(1, [3850.0, -1300.0, 800.0], 820.0, 230.0),
+        [3950.0, -5000.0, 690.0],
+        0.1,
+    ),
+    roaming(
+        bank(1, [3800.0, -1300.0, 700.0], 700.0, 200.0),
+        [4000.0, -5000.0, 780.0],
+        0.6,
+    ),
+    roaming(
+        bank(1, [5900.0, -750.0, 760.0], 760.0, 220.0),
+        [4200.0, -1350.0, 860.0],
+        0.35,
+    ),
     // Winterspring's south, 1,153, and Frostsaber Rock, 1,062.
     bank(1, [7300.0, -3467.0, 930.0], 560.0, 130.0),
     bank(1, [8167.0, -4367.0, 890.0], 480.0, 110.0),
@@ -91,16 +145,85 @@ fn shown(away: f32, reach: f32) -> f32 {
     ((reach - away) / (0.15 * reach).max(1.0)).clamp(0.0, 1.0)
 }
 
-/// The nearest banks of `map` an eye at `eye` sees, nearest first, with how much of each.
-fn seen(map: u32, eye: Vec3, reach: f32) -> Vec<(Bank, f32)> {
-    let away = |b: &Bank| wow_to_bevy(b.at).distance(eye);
+/// The wind of a `storm` (0 to 1) as a part of the reference wind's, the mist's own rule.
+fn gust(storm: f32) -> f32 {
+    use benilla_farview::drift::{CALM_WIND, STORM_WIND};
+    CALM_WIND + (STORM_WIND - CALM_WIND) * storm.clamp(0.0, 1.0)
+}
+
+/// How whole the banks that clear are, 0 to 1, at `clock` seconds of the reference wind: three slow
+/// swings that leave them whole most of the time and gone about one part in six, for some minutes
+/// in fine weather. A storm keeps them whole.
+fn cover(clock: f32, storm: f32) -> f32 {
+    let swing = |secs: f32, at: f32| (std::f32::consts::TAU * (clock / secs + at)).sin();
+    let sum = 0.5 * swing(430.0, 0.12) + 0.3 * swing(271.0, 0.4) + 0.2 * swing(697.0, 0.7);
+    let t = ((sum + 0.6) / 0.6).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)).max((storm * 2.0).clamp(0.0, 1.0))
+}
+
+/// A bank as it is drawn now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drawn {
+    bank: Bank,
+    /// The middle of its foot, in Bevy space.
+    at: Vec3,
+    /// How much of it is drawn before the land ends.
+    share: f32,
+    /// How whole it is: at 0 it has melted away.
+    whole: f32,
+    /// How far the wind has carried what it is made of.
+    carried: Vec3,
+}
+
+fn drawn(bank: &Bank, clock: f32, storm: f32) -> Drawn {
+    let from = wow_to_bevy(bank.at);
+    let clear = if bank.clears {
+        cover(clock, storm)
+    } else {
+        1.0
+    };
+    let (at, whole, carried) = match bank.roam {
+        None => (
+            from,
+            clear,
+            Vec3::new(WIND[0] * clock, 0.0, WIND[1] * clock),
+        ),
+        Some(roam) => {
+            let part = (clock / ROAM_SECS + roam.start).rem_euclid(1.0);
+            let at = from.lerp(wow_to_bevy(roam.to), part);
+            // Gathering over the first fifth of the way and melting over the last.
+            let ends = (part.min(1.0 - part) / 0.2).clamp(0.0, 1.0);
+            let ends = ends * ends * (3.0 - 2.0 * ends);
+            // What it is made of goes with it. The round it is on keeps two rounds apart.
+            let round = (clock / ROAM_SECS + roam.start).div_euclid(1.0);
+            let own = Vec3::new(1370.0, 410.0, -930.0) * round;
+            (at, clear * ends, at - from + own)
+        }
+    };
+    Drawn {
+        bank: *bank,
+        at,
+        share: 1.0,
+        whole,
+        carried,
+    }
+}
+
+/// The nearest banks of `map` an eye at `eye` sees at `clock` in a `storm`, nearest first.
+fn seen(map: u32, eye: Vec3, reach: f32, clock: f32, storm: f32) -> Vec<Drawn> {
     let mut out: Vec<_> = PEAKS
         .iter()
         .filter(|b| b.map == map)
-        .map(|b| (*b, shown(away(b), reach)))
-        .filter(|(_, share)| *share > 0.0)
+        .map(|b| {
+            let d = drawn(b, clock, storm);
+            Drawn {
+                share: shown(d.at.distance(eye), reach),
+                ..d
+            }
+        })
+        .filter(|d| d.share > 0.0 && d.whole > 0.03)
         .collect();
-    out.sort_by(|a, b| away(&a.0).total_cmp(&away(&b.0)));
+    out.sort_by(|a, b| a.at.distance(eye).total_cmp(&b.at.distance(eye)));
     out.truncate(MAX_BANKS);
     out
 }
@@ -128,7 +251,8 @@ struct BanksFrame {
     reach: f32,
     to_sun: Vec3,
     storm: f32,
-    time: f32,
+    /// The seconds of the reference wind that have blown, `None` before the first frame.
+    clock: Option<f64>,
     day: [f32; 3],
     ambient: [f32; 3],
     /// The game's own sky clouds: toward the sun, their slopes, their base.
@@ -150,11 +274,17 @@ fn extract(
     eye: Extract<crate::liquid::EyeLiquid<'static>>,
     time: Extract<Res<Time>>,
 ) {
-    static AT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    static AT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     let (Some(l), Some(view), Some(map)) = (light.as_ref(), view.as_ref(), map.as_ref()) else {
         out.on = false;
         return;
     };
+    // Every session starts at another moment of the drift.
+    let clock = out.clock.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| (d.as_secs() % 36_000) as f64)
+    }) + f64::from(time.delta_secs() * gust(l.storm_bcc));
     let veiled = viewer.as_ref().is_some_and(|v| v.ghost) || eye.submersion().any();
     *out = BanksFrame {
         on: view.cloud_banks && !veiled,
@@ -166,9 +296,10 @@ fn extract(
             .max(view.farclip),
         to_sun: l.cloud_glow_dir.normalize_or_zero(),
         storm: l.storm_bcc,
-        time: AT
-            .get_or_init(|| std::env::var("WOW_CLOUD_TIME").ok()?.parse().ok())
-            .unwrap_or_else(|| time.elapsed_secs()),
+        clock: Some(
+            AT.get_or_init(|| std::env::var("WOW_CLOUD_TIME").ok()?.parse().ok())
+                .unwrap_or(clock),
+        ),
         day: l.diffuse,
         ambient: l.ambient,
         cloud: l.cloud_colors,
@@ -482,7 +613,13 @@ fn cloud_banks_pass(
     let eye = view.world_from_view.translation();
     let turn = view.world_from_view.rotation();
     let toward = turn * Vec3::NEG_Z;
-    let banks = seen(frame.map, eye, frame.reach);
+    let banks = seen(
+        frame.map,
+        eye,
+        frame.reach,
+        frame.clock.unwrap_or(0.0) as f32,
+        frame.storm,
+    );
     if banks.is_empty() {
         return;
     }
@@ -505,12 +642,12 @@ fn cloud_banks_pass(
     {
         u[28 + 4 * i..31 + 4 * i].copy_from_slice(c);
     }
-    u[31] = frame.time;
-    for (i, (b, share)) in banks.iter().enumerate() {
-        let p = wow_to_bevy(b.at);
+    for (i, d) in banks.iter().enumerate() {
+        let (b, p, w) = (&d.bank, d.at, d.carried);
         let smoke = f32::from(u8::from(b.smoke));
-        u[HEAD + 8 * i..HEAD + 8 * i + 8]
-            .copy_from_slice(&[p.x, p.y, p.z, b.wide, b.high, smoke, *share, 0.0]);
+        u[HEAD + EACH * i..HEAD + EACH * (i + 1)].copy_from_slice(&[
+            p.x, p.y, p.z, b.wide, b.high, smoke, d.share, 0.0, w.x, w.y, w.z, d.whole,
+        ]);
     }
     queue.write_buffer(&textures.uniform, 0, bytemuck::cast_slice(&u));
 
@@ -611,8 +748,8 @@ mod tests {
         assert!((half - 0.5).abs() < 1e-3, "{half}");
         // Behind the original's wall Blackrock's stays away from the Burning Steppes.
         let steppes = wow_to_bevy([-8050.0, -2100.0, 145.0]);
-        assert!(seen(0, steppes, 777.0).is_empty());
-        assert_eq!(seen(0, steppes, 8000.0)[0].0, PEAKS[0]);
+        assert!(seen(0, steppes, 777.0, 0.0, 0.0).is_empty());
+        assert_eq!(seen(0, steppes, 8000.0, 0.0, 0.0)[0].bank, PEAKS[0]);
     }
 
     /// Only the map's own banks, the nearest first, and never more than the shader holds.
@@ -620,16 +757,53 @@ mod tests {
     fn the_nearest_banks_of_the_map_are_seen() {
         for map in [0, 1, 30] {
             let eye = wow_to_bevy([6000.0, -3000.0, 1500.0]);
-            let got = seen(map, eye, 1.0e6);
+            let got = seen(map, eye, 1.0e6, 0.0, 0.0);
             assert!(got.len() <= MAX_BANKS);
-            assert!(got.iter().all(|(b, share)| b.map == map && *share == 1.0));
-            let away: Vec<f32> = got
-                .iter()
-                .map(|(b, _)| wow_to_bevy(b.at).distance(eye))
-                .collect();
+            assert!(got.iter().all(|d| d.bank.map == map && d.share == 1.0));
+            let away: Vec<f32> = got.iter().map(|d| d.at.distance(eye)).collect();
             assert!(away.is_sorted(), "{away:?}");
         }
-        assert!(seen(30, Vec3::ZERO, 1.0e6).is_empty());
+        assert!(seen(30, Vec3::ZERO, 1.0e6, 0.0, 0.0).is_empty());
+    }
+
+    /// In fine weather Hyjal's banks melt away now and then for some minutes and are whole for
+    /// longer; in a storm they never do, and the other mountains keep theirs.
+    #[test]
+    fn hyjal_shows_whole_now_and_then() {
+        let day: Vec<f32> = (0..20_000).map(|i| cover(i as f32 * 2.0, 0.0)).collect();
+        let part =
+            |f: fn(f32) -> bool| day.iter().filter(|c| f(**c)).count() as f32 / day.len() as f32;
+        let (gone, whole) = (part(|c| c < 0.1), part(|c| c > 0.9));
+        assert!((0.1..0.25).contains(&gone), "{gone}");
+        assert!(whole > 0.45, "{whole}");
+        assert!((0..20_000).all(|i| cover(i as f32 * 2.0, 0.6) == 1.0));
+        let clear = day.iter().position(|c| *c < 0.01).expect("a clear moment") as f32 * 2.0;
+        let eye = wow_to_bevy([-505.0, -3653.0, 104.0]);
+        let names = |storm| -> usize {
+            seen(1, eye, 1.0e6, clear, storm)
+                .iter()
+                .filter(|d| d.bank.clears)
+                .count()
+        };
+        assert_eq!(names(0.0), 0);
+        assert!(names(1.0) >= 2);
+        assert_eq!(drawn(&PEAKS[1], clear, 0.0).whole, 1.0);
+    }
+
+    /// A bank on its way is nothing where it starts and ends, so it never jumps, and it goes with
+    /// the wind.
+    #[test]
+    fn a_roaming_bank_gathers_and_melts() {
+        for b in PEAKS.iter().filter(|b| b.roam.is_some()) {
+            let start = b.roam.map_or(0.0, |r| r.start);
+            let at = |part: f32| drawn(b, (part + 1.0 - start) * ROAM_SECS, 1.0);
+            assert!(at(0.001).whole < 0.01 && at(0.999).whole < 0.01);
+            assert_eq!(at(0.5).whole, 1.0);
+            let way = at(0.7).at - at(0.3).at;
+            assert!(way.x * WIND[0] + way.z * WIND[1] > 0.0, "{way}");
+            let step = at(0.51).carried - at(0.5).carried;
+            assert!(step.distance(at(0.51).at - at(0.5).at) < 0.5);
+        }
     }
 
     /// The march's size keeps the picture's shape and stays within its bounds.

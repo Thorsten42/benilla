@@ -12,6 +12,8 @@ struct Bank {
     at: vec4<f32>,
     // x = the height, y = 1 for smoke, z = how much of the bank is drawn.
     look: vec4<f32>,
+    // xyz = how far the wind has carried what it is made of, w = how whole it is, 0 to 1.
+    carried: vec4<f32>,
 }
 
 struct Banks {
@@ -23,7 +25,7 @@ struct Banks {
     toward: vec4<f32>,
     // xyz = the way to the sun or moon, w = the storm, 0 to 1.
     sun: vec4<f32>,
-    // rgb = the hour's direct light, w = seconds.
+    // rgb = the hour's direct light.
     day: vec4<f32>,
     ambient: vec4<f32>,
     // The game's own clouds: toward the sun, their slopes, their base.
@@ -32,7 +34,7 @@ struct Banks {
     base: vec4<f32>,
     low_sky: vec4<f32>,
     high_sky: vec4<f32>,
-    banks: array<Bank, 4>,
+    banks: array<Bank, 6>,
 }
 
 @group(0) @binding(0) var depth: texture_depth_2d;
@@ -66,11 +68,12 @@ fn thick(b: Bank, p: vec3<f32>, fine: bool) -> f32 {
     let l = p - b.at.xyz + vec3<f32>(0.0, 0.35 * u.sun.w * b.look.x, 0.0);
     let y = l.y / high;
     if (y < -0.5 || y > 1.5) { return 0.0; }
-    let wind = vec3<f32>(1.0, 0.0, 0.35) * u.day.w * 4.0;
+    let wind = b.carried.xyz;
     // The outline wanders: no two sides of a bank are alike.
     let lay = textureSampleLevel(noise, smooth_noise, (p - 0.3 * wind) / (wide * 3.1) + b.at.zxy * 0.00013, 0.0).r;
     let way = length(l.xz) / wide + (lay - 0.5) * 1.05;
-    let body = 1.0 - way * way;
+    // It melts from the rim inward, and what is left of it sinks and breaks up.
+    let body = b.carried.w - way * way;
     if (body <= 0.0) { return 0.0; }
     let swell = textureSampleLevel(noise, smooth_noise, (p - wind) / (high * 7.0), 0.0);
     // The top: broad swells with rounded heaps on them, falling to the bank's rim.
