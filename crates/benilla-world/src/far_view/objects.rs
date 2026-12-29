@@ -6,11 +6,18 @@
 //! ([`super::workers`]), and it is dropped with the last tile that names it. The fire and smoke of
 //! a landmark, where they are large enough to show, are its own file's emitters
 //! ([`crate::terrain_stream::spawn_far_effects`]).
+//!
+//! A giant tree far off stands as its card ([`benilla_farview::card`]) and not as its copy: a
+//! forest of giants is thousands of parts for the frame to walk and draw one by one, and the
+//! cards of a neighbourhood (a [`Grove`]) are one mesh. Which of the two a tree is goes by how
+//! far it is from the eye, in its own heights.
 
 use std::collections::{HashMap, HashSet};
 
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Buffer, Face};
@@ -18,10 +25,12 @@ use bevy::render::render_resource::{Buffer, Face};
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::materials::{FarObjectExt, FarObjectMaterial};
 use benilla_assets::{m2_url, texture_url, M2Model};
+use benilla_farview::card::Card;
 use benilla_farview::gate::{Gate, When};
 use benilla_farview::landmark::{self, Blend, Draw, EffectSize, Key, Kind};
 use benilla_farview::ring::{TileId, WALL_OVERLAP};
 use benilla_farview::Landmark;
+use benilla_formats::TILE_SIZE;
 
 use super::workers::{model_part, ModelId, ModelPart, Workers};
 use crate::exterior_cull::ExteriorScene;
@@ -39,6 +48,48 @@ pub(super) fn wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WOW_FAR_OBJECTS").map_or(true, |v| v != "0"))
 }
+
+/// A tree stands as its card from this many of its own heights off: there it is a seventh of the
+/// picture's height at most, and its card's two flat pictures pass for its crown.
+const CARD_HEIGHTS: f32 = 7.0;
+/// And never nearer than this, yards: well past the wall of the longest Terrain Distance, so
+/// the trees next behind the wall are copies whatever their height.
+const CARD_LEAST: f32 = 2000.0;
+/// A card is its tree seen from the side: a tree the eye looks up or down at by more than this
+/// slope, its rise over its way along the ground, keeps its copy, whose crown has an underside.
+const CARD_SLOPE: f32 = 0.2;
+/// A grove's cards are blended, the farthest first as its mesh was made; it is made anew when the
+/// eye has moved this share of its way to the grove, or the order would show as far crowns
+/// painted over near ones.
+const GROVE_TURN: f32 = 0.15;
+/// A card comes back as its copy only this much nearer, so that a tree at the line does not go
+/// to and fro with every step.
+const CARD_BACK: f32 = 0.92;
+/// A tree taller than this, yards, keeps its copy at any distance: the World Tree is a place of
+/// its own, and a card of it would be a card of a whole skyline.
+const CARD_TALLEST: f32 = 700.0;
+/// The side of a grove's cell, yards: a map tile's.
+const GROVE: f32 = TILE_SIZE;
+
+/// `$WOW_FAR_CARDS=0` keeps every tree its far copy, to compare; `$WOW_FAR_CARDS=<heights>` moves
+/// the line (0.1 makes cards of all that may be).
+fn card_heights() -> Option<f32> {
+    static AT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| match std::env::var("WOW_FAR_CARDS") {
+        Err(_) => Some(CARD_HEIGHTS),
+        Ok(v) => v.trim().parse::<f32>().ok().filter(|h| *h > 0.0),
+    })
+}
+
+/// The distance from the eye, yards, from which a tree `tall` yards high stands as its card;
+/// `None` for one that never does.
+fn card_from(tall: f32, heights: Option<f32>) -> Option<f32> {
+    let heights = heights?;
+    (tall > 0.0 && tall <= CARD_TALLEST).then(|| (heights * tall).max(CARD_LEAST))
+}
+
+/// The cards of one file in one light and one cell of the map: one mesh.
+type GroveKey = (ModelId, bool, [i32; 2]);
 
 /// What one material is made for: a draw of a far copy, in the light of the ground it stands on.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -64,7 +115,45 @@ enum FarCopy {
         parts: Vec<Part>,
         effect: EffectSize,
         gate: Option<Gate>,
+        card: Option<CardLook>,
     },
+}
+
+impl Carded {
+    /// Whether the tree stands as its card with its middle `way` from the eye: far enough off,
+    /// and seen from the side. One that does comes back as its copy a little later than it
+    /// went, so that a tree at the line does not go to and fro with every step.
+    fn stands(&self, way: Vec3) -> bool {
+        let (near, steep) = if self.shown {
+            (CARD_BACK, 1.0 / CARD_BACK)
+        } else {
+            (1.0, 1.0)
+        };
+        way.length() > self.from * near && way.y.abs() <= CARD_SLOPE * steep * way.xz().length()
+    }
+}
+
+/// A file's card, uploaded: its picture and where its quads stand.
+struct CardLook {
+    picture: Handle<Image>,
+    shape: Card,
+}
+
+/// A grove that stands: a tile's cards of one file, in one mesh.
+struct Grove {
+    entity: Entity,
+    /// Its middle, and where the eye was when its cards were put in order.
+    centre: Vec3,
+    seen_from: Vec3,
+}
+
+/// A landmark that can stand as its card.
+struct Carded {
+    grove: GroveKey,
+    /// From this far off the eye it does, yards.
+    from: f32,
+    /// It stands as its card now, and has no parts of its own.
+    shown: bool,
 }
 
 /// A landmark's fire and smoke past the wall.
@@ -78,9 +167,12 @@ enum Effects {
 
 /// A landmark in the world.
 struct Standing {
+    id: ModelId,
     at: Transform,
     shaded: bool,
+    /// Its far copy's parts; none while it stands as its card.
     entities: Vec<(Entity, When)>,
+    card: Option<Carded>,
     effects: Effects,
     /// A ball around all of it, Bevy world space.
     centre: Vec3,
@@ -162,6 +254,10 @@ pub(super) struct Objects {
     standing: HashMap<Key, Standing>,
     copies: HashMap<ModelId, FarCopy>,
     materials: HashMap<Look, Handle<FarObjectMaterial>>,
+    /// The groves that stand, and those whose trees changed since their mesh was made.
+    groves: HashMap<GroveKey, Grove>,
+    stale: HashSet<GroveKey>,
+    card_materials: HashMap<(ModelId, bool), Handle<FarObjectMaterial>>,
     /// A list or a far copy came or went since the landmarks were last set up.
     changed: bool,
     /// The effects of a landmark are still loading.
@@ -197,6 +293,9 @@ impl Objects {
         for (_, standing) in self.standing.drain() {
             standing.despawn(commands);
         }
+        for (_, grove) in self.groves.drain() {
+            commands.entity(grove.entity).despawn();
+        }
         for entity in self
             .primers
             .take()
@@ -211,7 +310,8 @@ impl Objects {
     /// Takes up finished far copies, sets up the landmarks anew when something changed, lights
     /// those whose effects have loaded by `now`, hides those that lie whole before the wall
     /// `wall` yards from `eye` or whole past the view's end `end` yards from it, and shows a
-    /// gate's show piece or the part it copies. `view` is `(eye, wall, end)`.
+    /// gate's show piece or the part it copies, and makes a card of a tree that is far enough
+    /// and a copy of one that came near. `view` is `(eye, wall, end)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
@@ -221,28 +321,164 @@ impl Objects {
         now: f32,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
         stores: &mut ObjectStores,
     ) {
         self.prime(light, commands, meshes, stores);
-        self.set_up(workers, light, commands, meshes, stores);
+        let eye = view.map(|(eye, ..)| eye);
+        self.set_up(workers, light, eye, commands, meshes, images, stores);
         if std::mem::take(&mut self.loading) {
             for standing in self.standing.values_mut() {
                 self.loading |= standing.kindle(commands, stores, now);
             }
         }
-        let Some((eye, wall, end)) = view else {
-            return;
-        };
-        for standing in self.standing.values_mut() {
-            let unseen = standing.within(eye, wall) || standing.beyond(eye, end);
-            let state = (unseen, standing.shows_through_gate(eye));
-            if state != (standing.unseen, standing.through) {
-                (standing.unseen, standing.through) = state;
-                for &(entity, when) in &standing.entities {
-                    show(&mut commands.entity(entity), standing.draws(when));
+        if let Some((eye, wall, end)) = view {
+            let mut turned = Vec::new();
+            for (key, standing) in &mut self.standing {
+                let unseen = standing.within(eye, wall) || standing.beyond(eye, end);
+                let state = (unseen, standing.shows_through_gate(eye));
+                if state != (standing.unseen, standing.through) {
+                    // A card that leaves or joins the view leaves or joins its grove's mesh.
+                    if let Some(card) = standing.card.as_ref().filter(|card| card.shown) {
+                        if unseen != standing.unseen {
+                            self.stale.insert(card.grove.clone());
+                        }
+                    }
+                    (standing.unseen, standing.through) = state;
+                    for &(entity, when) in &standing.entities {
+                        show(&mut commands.entity(entity), standing.draws(when));
+                    }
+                }
+                if let Some(card) = &standing.card {
+                    if card.stands(standing.centre - eye) != card.shown {
+                        turned.push(key.clone());
+                    }
+                }
+            }
+            for key in turned {
+                self.turn(&key, light, commands, stores);
+            }
+            // A grove seen from another side has its cards in the wrong order.
+            for (key, grove) in &self.groves {
+                let moved = grove.seen_from.distance(eye);
+                if moved > GROVE_TURN * grove.centre.distance(eye) {
+                    self.stale.insert(key.clone());
                 }
             }
         }
+        self.plant(eye.unwrap_or(Vec3::ZERO), light, commands, meshes, stores);
+    }
+
+    /// Makes a card of a copy, or a copy of a card.
+    fn turn(
+        &mut self,
+        key: &Key,
+        light: &Buffer,
+        commands: &mut Commands,
+        stores: &mut ObjectStores,
+    ) {
+        let Some(standing) = self.standing.get_mut(key) else {
+            return;
+        };
+        let Some(card) = standing.card.as_mut() else {
+            return;
+        };
+        card.shown = !card.shown;
+        self.stale.insert(card.grove.clone());
+        if card.shown {
+            for (entity, _) in standing.entities.drain(..) {
+                commands.entity(entity).despawn();
+            }
+        } else if let Some(FarCopy::Ready { parts, .. }) = self.copies.get(&standing.id) {
+            standing.entities = raise(
+                parts,
+                (standing.id.kind, standing.shaded, standing.at),
+                &mut self.materials,
+                (light, commands, stores),
+                |when| standing.draws(when),
+            );
+        }
+    }
+
+    /// Makes the mesh of every grove whose trees changed anew: the cards that stand in view, the
+    /// farthest from `eye` first.
+    fn plant(
+        &mut self,
+        eye: Vec3,
+        light: &Buffer,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        stores: &mut ObjectStores,
+    ) {
+        if self.stale.is_empty() {
+            return;
+        }
+        let mut trees: HashMap<&GroveKey, Vec<Transform>> = HashMap::new();
+        for standing in self.standing.values().filter(|s| !s.unseen) {
+            if let Some(card) = standing.card.as_ref().filter(|card| card.shown) {
+                if self.stale.contains(&card.grove) {
+                    trees.entry(&card.grove).or_default().push(standing.at);
+                }
+            }
+        }
+        for at in trees.values_mut() {
+            at.sort_by(|a, b| {
+                let far = |t: &Transform| t.translation.distance_squared(eye);
+                far(b).total_cmp(&far(a))
+            });
+        }
+        for key in &self.stale {
+            let shape = match self.copies.get(&key.0) {
+                Some(FarCopy::Ready {
+                    card: Some(look), ..
+                }) => Some(look),
+                _ => None,
+            };
+            let made = shape
+                .zip(trees.get(key))
+                .and_then(|(look, trees)| Some((look, grove_mesh(&look.shape, trees)?)));
+            let Some((look, (mesh, bounds, centre))) = made else {
+                if let Some(grove) = self.groves.remove(key) {
+                    commands.entity(grove.entity).despawn();
+                }
+                continue;
+            };
+            let mesh = Mesh3d(meshes.add(mesh));
+            // The mesh holds its trees round its middle, which is where the grove is sorted by
+            // among all that blends.
+            let stands = Transform::from_translation(centre);
+            if let Some(grove) = self.groves.get_mut(key) {
+                commands.entity(grove.entity).insert((mesh, bounds, stands));
+                (grove.centre, grove.seen_from) = (centre, eye);
+                continue;
+            }
+            let material = self
+                .card_materials
+                .entry((key.0.clone(), key.1))
+                .or_insert_with(|| {
+                    let material = card_material(look.picture.clone(), key.1, light);
+                    stores.materials.add(material)
+                })
+                .clone();
+            let entity = commands
+                .spawn((
+                    mesh,
+                    MeshMaterial3d(material),
+                    bounds,
+                    NoAutoAabb,
+                    stands,
+                    Visibility::Inherited,
+                    ExteriorScene,
+                ))
+                .id();
+            let grove = Grove {
+                entity,
+                centre,
+                seen_from: eye,
+            };
+            self.groves.insert(key.clone(), grove);
+        }
+        self.stale.clear();
     }
 
     /// As the view opens, one empty triangle per pipeline a far copy can need stands for a few
@@ -261,7 +497,7 @@ impl Objects {
         }
         match &mut self.primers {
             None => {
-                let primers = pipelines()
+                let mut primers: Vec<Entity> = pipelines()
                     .into_iter()
                     .map(|(blend, two_sided, flat, colours)| {
                         let look = Look {
@@ -294,6 +530,21 @@ impl Objects {
                             .id()
                     })
                     .collect();
+                // A card's pipeline: a textured part's layout, tested.
+                let part = model_part(&primer(false, false));
+                let card = card_material(Handle::default(), false, light);
+                primers.push(
+                    commands
+                        .spawn((
+                            Mesh3d(meshes.add(part.mesh)),
+                            MeshMaterial3d(stores.materials.add(card)),
+                            part.bounds,
+                            NoAutoAabb,
+                            NoFrustumCulling,
+                            Transform::default(),
+                        ))
+                        .id(),
+                );
                 self.primers = Some((primers, PRIMER_FRAMES));
             }
             Some((primers, left)) => {
@@ -309,12 +560,15 @@ impl Objects {
 
     /// When a list or a far copy came or went: the landmarks no tile names any more leave, those
     /// new stand once their far copy is made.
+    #[allow(clippy::too_many_arguments)]
     fn set_up(
         &mut self,
         workers: &Workers,
         light: &Buffer,
+        eye: Option<Vec3>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
         stores: &mut ObjectStores,
     ) {
         for made in workers.take_copies(COPIES_PER_FRAME) {
@@ -330,6 +584,10 @@ impl Objects {
                     parts: made.parts.into_iter().map(part).collect(),
                     effect: made.effect,
                     gate: made.gate,
+                    card: made.card.map(|card| CardLook {
+                        picture: images.add(card.picture),
+                        shape: card.shape,
+                    }),
                 };
                 self.changed = true;
             }
@@ -338,12 +596,16 @@ impl Objects {
             return;
         }
         let wanted = joined(self.lists.values().flatten());
+        let stale = &mut self.stale;
         self.standing.retain(|key, standing| {
             let stays = wanted
                 .get(key)
                 .is_some_and(|l| l.shaded.unwrap_or(false) == standing.shaded);
             if !stays {
                 standing.despawn(commands);
+                if let Some(card) = standing.card.as_ref().filter(|card| card.shown) {
+                    stale.insert(card.grove.clone());
+                }
             }
             stays
         });
@@ -367,6 +629,7 @@ impl Objects {
                     parts,
                     effect,
                     gate,
+                    card,
                 }) => {
                     looks.extend(parts.iter().map(|part| Look {
                         kind: landmark.kind,
@@ -376,32 +639,31 @@ impl Objects {
                     if !self.standing.contains_key(key) {
                         let at = placed(landmark);
                         let (centre, radius) = ball(parts.iter().map(|p| &p.bounds), &at);
-                        let entities = parts
-                            .iter()
-                            .map(|part| {
-                                let look = Look {
-                                    kind: landmark.kind,
-                                    shaded,
-                                    draw: part.draw.clone(),
-                                };
-                                let material = self
-                                    .materials
-                                    .entry(look)
-                                    .or_insert_with_key(|look| {
-                                        stores.materials.add(material(look, light, &stores.server))
-                                    })
-                                    .clone();
-                                let mut entity = commands.spawn((
-                                    Mesh3d(part.mesh.clone()),
-                                    MeshMaterial3d(material),
-                                    part.bounds,
-                                    NoAutoAabb,
-                                    at,
-                                ));
-                                show(&mut entity, part.when != When::Through);
-                                (entity.id(), part.when)
-                            })
-                            .collect();
+                        let card = card.as_ref().and_then(|look| {
+                            let tall = look.shape.height() * landmark.scale;
+                            let from = card_from(tall, card_heights())?;
+                            let mut card = Carded {
+                                grove: (id.clone(), shaded, cell(at.translation)),
+                                from,
+                                shown: false,
+                            };
+                            // One that is far when it comes never has a copy's parts.
+                            card.shown = eye.is_some_and(|eye| card.stands(centre - eye));
+                            Some(card)
+                        });
+                        let entities = match &card {
+                            Some(card) if card.shown => {
+                                self.stale.insert(card.grove.clone());
+                                Vec::new()
+                            }
+                            _ => raise(
+                                parts,
+                                (landmark.kind, shaded, at),
+                                &mut self.materials,
+                                (light, commands, stores),
+                                |when| when != When::Through,
+                            ),
+                        };
                         let effects = if effect.shows(landmark.scale) {
                             self.loading = true;
                             Effects::Loading(stores.server.load(m2_url(&landmark.file)))
@@ -411,9 +673,11 @@ impl Objects {
                         self.standing.insert(
                             key.clone(),
                             Standing {
+                                id: id.clone(),
                                 at,
                                 shaded,
                                 entities,
+                                card,
                                 effects,
                                 centre,
                                 radius,
@@ -431,6 +695,113 @@ impl Objects {
         // A far copy and a material no landmark uses give their meshes and textures back.
         self.copies.retain(|id, _| files.contains(id));
         self.materials.retain(|look, _| looks.contains(look));
+        self.card_materials.retain(|(id, _), _| files.contains(id));
+    }
+}
+
+/// Puts the parts of a far copy in the world for a landmark of `kind` on `shaded` ground `at`
+/// its place, each shown as `shown` says of when it is drawn.
+fn raise(
+    parts: &[Part],
+    (kind, shaded, at): (Kind, bool, Transform),
+    materials: &mut HashMap<Look, Handle<FarObjectMaterial>>,
+    (light, commands, stores): (&Buffer, &mut Commands, &mut ObjectStores),
+    shown: impl Fn(When) -> bool,
+) -> Vec<(Entity, When)> {
+    parts
+        .iter()
+        .map(|part| {
+            let look = Look {
+                kind,
+                shaded,
+                draw: part.draw.clone(),
+            };
+            let material = materials
+                .entry(look)
+                .or_insert_with_key(|look| {
+                    stores.materials.add(material(look, light, &stores.server))
+                })
+                .clone();
+            let mut entity = commands.spawn((
+                Mesh3d(part.mesh.clone()),
+                MeshMaterial3d(material),
+                part.bounds,
+                NoAutoAabb,
+                at,
+            ));
+            show(&mut entity, shown(part.when));
+            (entity.id(), part.when)
+        })
+        .collect()
+}
+
+/// The cell of the map a tree at `at` (Bevy world) belongs to.
+fn cell(at: Vec3) -> [i32; 2] {
+    [at.x, at.z].map(|v| (v / GROVE).floor() as i32)
+}
+
+/// The cards of the trees that stand `at` their places as one mesh in the world's own space,
+/// with its bounds: two crossed quads a tree, each with its half of the picture. `None` for no
+/// tree.
+fn grove_mesh(shape: &Card, at: &[Transform]) -> Option<(Mesh, Aabb, Vec3)> {
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(at.len() * 8);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(at.len() * 8);
+    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(at.len() * 8);
+    for tree in at {
+        for view in 0..2 {
+            let quad = shape
+                .quad(view)
+                .map(|(p, uv)| (tree.transform_point(wow_to_bevy(p)), uv));
+            let across = (quad[1].0 - quad[0].0).normalize_or_zero();
+            let up = (quad[3].0 - quad[0].0).normalize_or_zero();
+            for (i, (p, uv)) in quad.into_iter().enumerate() {
+                // A crown is round and its leaves face every way: its card is lit as one seen
+                // from its side, each half from its own side and a little from above. Lit from
+                // above as a roof is, a forest of cards stood twice as bright as its copies.
+                let side = if i == 0 || i == 3 { -1.0 } else { 1.0 };
+                positions.push(p.to_array());
+                normals.push((across * side + up * 0.3).normalize_or(up).to_array());
+                uvs.push(uv);
+            }
+        }
+    }
+    // Round its middle: the grove's entity stands there.
+    let centre = Vec3::from(Aabb::enclosing(positions.iter().map(|&p| Vec3::from(p)))?.center);
+    for p in &mut positions {
+        *p = (Vec3::from(*p) - centre).to_array();
+    }
+    let bounds = Aabb::enclosing(positions.iter().map(|&p| Vec3::from(p)))?;
+    let indices = (0..positions.len() as u32 / 4)
+        .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
+        .collect();
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    Some((mesh, bounds, centre))
+}
+
+/// A grove's material: the file's card picture in the light of the ground its trees stand on,
+/// blended by its cover and seen from both sides.
+fn card_material(picture: Handle<Image>, shaded: bool, light: &Buffer) -> FarObjectMaterial {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            ..default()
+        },
+        extension: FarObjectExt {
+            texture: picture,
+            // A doodad's share of the sun, as its copy has it ([`drawn`]); 3 = a card.
+            kind: Vec4::new(if shaded { 0.5 } else { 1.0 }, 0.0, 0.0, 3.0),
+            cut: Vec4::ZERO,
+            light_buf: light.clone(),
+        },
     }
 }
 
@@ -574,6 +945,13 @@ fn drawn(look: &Look) -> (StandardMaterial, Vec4, Vec4) {
 mod tests {
     use super::*;
     use benilla_formats::{EmitParams, EmitTiming, ParamsNow, ParticleEmitterDef};
+
+    fn giant() -> ModelId {
+        ModelId {
+            kind: Kind::Model,
+            file: "world\\giant.m2".into(),
+        }
+    }
 
     fn tree(position: [f32; 3], shaded: Option<bool>) -> Landmark {
         Landmark {
@@ -869,8 +1247,10 @@ mod tests {
                 scale: Vec3::splat(2.0),
                 ..default()
             },
+            id: giant(),
             shaded: false,
             entities: Vec::new(),
+            card: None,
             effects: Effects::Loading(file.clone()),
             centre: Vec3::ZERO,
             radius: 0.0,
@@ -927,9 +1307,11 @@ mod tests {
         assert_eq!(centre, Vec3::new(1000.0, 105.0, 0.0));
         assert!((radius - Vec3::new(60.0, 100.0, 60.0).length()).abs() < 1e-3);
         let tree = Standing {
+            id: giant(),
             at,
             shaded: false,
             entities: Vec::new(),
+            card: None,
             effects: Effects::None,
             centre,
             radius,
@@ -965,5 +1347,119 @@ mod tests {
             let hidden = now.get::<Visibility>() == Some(&Visibility::Hidden);
             assert_eq!(hidden, !shown);
         }
+    }
+
+    /// A tree is its card from a few of its heights off and never before the longest wall; the
+    /// tallest keeps its copy, and with the cards off every tree does.
+    #[test]
+    fn a_tree_is_its_card_from_a_few_heights_off() {
+        let on = Some(CARD_HEIGHTS);
+        assert_eq!(card_from(200.0, on), Some(CARD_LEAST));
+        assert_eq!(card_from(460.0, on), Some(CARD_HEIGHTS * 460.0));
+        assert_eq!(card_from(1255.0, on), None);
+        assert_eq!(card_from(0.0, on), None);
+        assert_eq!(card_from(460.0, None), None);
+        // A card that comes back as its copy does so past the longest wall, where a copy is.
+        let back = card_from(100.0, on).map(|from| from * CARD_BACK);
+        assert!(back.is_some_and(|back| back > 1277.0 + WALL_OVERLAP));
+        // Far off and seen from the side it is its card; looked up at from below it is not.
+        let carded = |shown| Carded {
+            grove: (giant(), false, [0, 0]),
+            from: 2000.0,
+            shown,
+        };
+        assert!(carded(false).stands(Vec3::new(3000.0, 100.0, 0.0)));
+        assert!(!carded(false).stands(Vec3::new(1900.0, 0.0, 0.0)));
+        assert!(!carded(false).stands(Vec3::new(3000.0, 900.0, 0.0)));
+        assert!(!carded(false).stands(Vec3::new(0.0, -900.0, 3000.0)));
+        // A card stays one a little nearer and a little steeper than it became one.
+        assert!(carded(true).stands(Vec3::new(1900.0, 0.0, 0.0)));
+        assert!(carded(true).stands(Vec3::new(3000.0, 640.0, 0.0)));
+        assert!(!carded(false).stands(Vec3::new(3000.0, 640.0, 0.0)));
+    }
+
+    /// A grove's mesh holds two crossed quads a tree where the tree stands, upright, each with
+    /// its half of the picture and lit as a round crown is.
+    #[test]
+    fn a_grove_is_two_crossed_quads_a_tree() {
+        let shape = Card {
+            levels: Vec::new(),
+            axis: [0.0, 0.0],
+            half: 20.0,
+            foot: 0.0,
+            top: 100.0,
+        };
+        assert!(grove_mesh(&shape, &[]).is_none());
+        let at = [
+            Transform::from_xyz(1000.0, 50.0, -200.0).with_scale(Vec3::splat(2.0)),
+            Transform::from_xyz(1400.0, 60.0, -300.0),
+        ];
+        let (mesh, bounds, centre) = grove_mesh(&shape, &at).expect("two trees");
+        // The mesh holds its trees round its middle.
+        assert!((Vec3::from(bounds.center)).length() < 1e-2);
+        let positions: Vec<[f32; 3]> = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .expect("positions")
+            .iter()
+            .map(|&p| (Vec3::from(p) + centre).to_array())
+            .collect();
+        assert_eq!(positions.len(), 16);
+        assert_eq!(mesh.indices().map(|i| i.len()), Some(24));
+        // The first tree, twice the size: 80 yd wide and 200 tall, its foot on its place.
+        let first: Vec<Vec3> = positions[..8].iter().map(|&p| Vec3::from(p)).collect();
+        let (low, high) = first.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| {
+            (lo.min(*p), hi.max(*p))
+        });
+        assert!(
+            (low - Vec3::new(960.0, 50.0, -240.0)).length() < 1e-2,
+            "{low}"
+        );
+        assert!(
+            (high - Vec3::new(1040.0, 250.0, -160.0)).length() < 1e-2,
+            "{high}"
+        );
+        // The two quads cross: one runs along one ground axis, the other along the other.
+        let run = |quad: &[Vec3]| (quad[1] - quad[0]).normalize();
+        assert!(run(&first[..4]).dot(run(&first[4..])).abs() < 1e-4);
+        // The bounds hold both trees.
+        let (least, most) = (
+            Vec3::from(bounds.min()) + centre,
+            Vec3::from(bounds.max()) + centre,
+        );
+        assert!(
+            (least - Vec3::new(960.0, 50.0, -320.0)).length() < 1e-2,
+            "{least}"
+        );
+        assert!(
+            (most - Vec3::new(1420.0, 250.0, -160.0)).length() < 1e-2,
+            "{most}"
+        );
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) => uvs.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(uvs[0][0] < 0.01 && uvs[1][0] > 0.49 && uvs[1][0] < 0.5);
+        assert!(uvs[4][0] > 0.5 && uvs[5][0] > 0.99);
+        assert_eq!((uvs[0][1], uvs[3][1]), (1.0, 0.0));
+        let normals = mesh
+            .attribute(Mesh::ATTRIBUTE_NORMAL)
+            .and_then(|a| a.as_float3())
+            .expect("normals");
+        // Its sides look outwards and a little up, the top as the foot.
+        let (foot, top) = (Vec3::from(normals[0]), Vec3::from(normals[3]));
+        assert!(foot.dot(run(&first[..4])) < 0.0 && foot.y > 0.0);
+        assert!((top.y - foot.y).abs() < 1e-4 && foot.y < 0.5);
+        assert!(Vec3::from(normals[1]).dot(run(&first[..4])) > 0.0);
+    }
+
+    /// Trees a tile apart are two groves, and the shader blends a card by its cover.
+    #[test]
+    fn a_grove_is_a_tile_s_trees_and_a_card_is_blended() {
+        assert_eq!(cell(Vec3::new(10.0, 0.0, 10.0)), [0, 0]);
+        assert_eq!(cell(Vec3::new(-10.0, 900.0, GROVE + 1.0)), [-1, 1]);
+        let far = benilla_assets::materials::FAR_OBJECT_WGSL;
+        assert!(far.contains("let card = o.kind.w > 2.5;"));
+        assert!(far.contains("} else if (o.kind.w > 0.5) {\n        alpha = cover;"));
     }
 }

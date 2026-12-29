@@ -11,6 +11,7 @@ use benilla_formats::{
     wmo_group_submeshes, Chain, LiquidKind, TileMesh,
 };
 
+use crate::card::{self, Sheet};
 use crate::colour::{self, MISSING};
 use crate::gate::{self, Group, When};
 use crate::landmark::{self, EffectSize, FarCopy, Heights, Kind, Landmark, Part, Texel};
@@ -113,7 +114,34 @@ impl Baker {
             copy.parts
                 .extend(parts.into_iter().map(|part| Part { when, ..part }));
         }
+        if kind == Kind::Model {
+            copy.card = card::card(&copy.parts, &mut |name| self.sheet_of(name));
+        }
         Ok(copy)
+    }
+
+    /// A texture's picture for a card, at the level a card reads it.
+    fn sheet_of(&self, name: &str) -> Option<Sheet> {
+        let mut chain = blp_bytes_to_native_chain(&self.chain.read(name).ok()?).ok()?;
+        let level = (0..chain.mips.len())
+            .find(|&i| {
+                let (w, h) = chain.mip_size(i as u32);
+                w.max(h) <= card::SHEET_EDGE
+            })
+            .unwrap_or(chain.mips.len().checked_sub(1)?);
+        let (width, height) = chain.mip_size(level as u32);
+        let one = benilla_formats::BlpMipChain {
+            width,
+            height,
+            texels: chain.texels,
+            mips: vec![chain.mips.swap_remove(level)],
+        }
+        .into_rgba8();
+        Some(Sheet {
+            width: width as usize,
+            height: height as usize,
+            rgba: one.mips.into_iter().next()?,
+        })
     }
 
     /// What a far copy's texture holds, read once.

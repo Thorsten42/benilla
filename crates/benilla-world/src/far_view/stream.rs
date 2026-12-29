@@ -327,6 +327,7 @@ fn stream_far_tiles(
         time.elapsed_secs(),
         &mut commands,
         &mut stores.meshes,
+        &mut stores.images,
         &mut object_stores,
     );
 
