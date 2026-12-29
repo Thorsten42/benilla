@@ -53,6 +53,8 @@ pub const FAR_OBJECT_WGSL: &str = include_str!("shaders/far_object.wesl");
 
 /// The detailed water's shader source, which the far view's must agree with.
 pub const LIQUID_WGSL: &str = include_str!("shaders/liquid.wesl");
+/// tortoise: what both waters share (`water.wesl`), the waves among it, for the tests.
+pub const WATER_WGSL: &str = include_str!("shaders/water.wesl");
 
 /// The terrain shader's source, which the far view's must agree with.
 pub const TERRAIN_WGSL: &str = include_str!("shaders/terrain.wesl");
