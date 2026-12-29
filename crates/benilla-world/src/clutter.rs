@@ -366,8 +366,8 @@ fn build_chunk_clutter(
             let mut normals = Vec::with_capacity(vcount);
             let mut colors = Vec::with_capacity(vcount);
             let mut indices = Vec::with_capacity(sub.indices.len() * placements.len());
-            // tortoise: how high over its tuft's foot a vertex stands, and how much the plant
-            // gives in the wind (`crate::breeze`), read by the vertex stage alone.
+            // tortoise: where a vertex stands over its tuft's foot, and how much the plant gives
+            // in the wind (`crate::breeze::pack`), read by the vertex stage alone.
             let mut sways = Vec::with_capacity(vcount);
             let give = crate::breeze::give(model_path);
             for sp in placements {
@@ -381,9 +381,10 @@ fn build_chunk_clutter(
                 // `0x59cfec`): `wow_model.wesl` lights `clamp(grey × light) × texture`.
                 let tint = [sp.tint, sp.tint, sp.tint, 1.0];
                 for (i, p) in sub.positions.iter().enumerate() {
-                    positions.push((rot * (wow_to_bevy(*p) * inst_scale) + origin).to_array());
+                    let off = rot * (wow_to_bevy(*p) * inst_scale);
+                    positions.push((off + origin).to_array());
                     uvs.push(sub.uvs[i]);
-                    sways.push([(wow_to_bevy(*p).y * inst_scale).max(0.0), give]);
+                    sways.push(crate::breeze::pack(off, give));
                     normals.push(sp.ground_normal);
                     colors.push(tint);
                 }
