@@ -73,65 +73,33 @@ An extra branch on top of `tortoise-next` for a view past the far-clip wall and 
 mist, lamps, sunbeams, water, thunderstorms, wind in the grass, and cloud round the highest
 mountains. Each has an option, all are off by default, and the picture is then unchanged; the
 Graphics Style row sets them together. (`tortoise_far_view` is the older form on Bevy 0.18.1, as
-far as the small clouds in the mist.)
+far as the small clouds in the mist.) Since 2026-12-29 the branch's first 64 commits are 16, in
+their order, each with the tree of its run's last commit and the old messages in its own; the
+detailed series is the tag `archive/far-next-20261229-2`.
 
 - tortoise: a far-data crate and its picture tool, for a far view from the installed terrain
 - tortoise: a Cliff Detail option lays the ground textures on cliffs from the side
-- tortoise: a Horizon Distance option draws the land and the sea past Terrain Distance
-- tortoise: a far view shows its landmarks, the map's largest models and buildings
-- tortoise: a far view's landmarks burn past the wall
-- tortoise: a far city keeps its walls' textures and shows one cathedral at a time
-- tortoise: one fog function for every world shader
-- tortoise: a far view shades no pixel the land before it hides
-- tortoise: a Mist option lays mist on the land in place of the outdoor fog
-- tortoise: under the mist the evening's light comes from the setting sun
-- tortoise: from a hill the mist lies on the land below, not in the air between
-- tortoise: the far view ends at one range from the eye, at the picture's sides too
-- tortoise: the options name the mist Fog, and 1.12's fog Classic Fog Distance
-- tortoise: a ghost keeps the death light's own fog
-- tortoise: banks drift through the mist, so a view opens and closes again
-- tortoise: in fine weather the mist clears for a while, and in rain nothing opens
-- tortoise: the near mist sets in softly, so what stands close keeps its colours
+- tortoise: the Horizon Distance option: the land, the sea and the landmarks past Terrain Distance
+- tortoise: the Fog option: mist on the land in the outdoor fog's place, with drifting banks and
+  clear spells
 - tortoise: a player's own light tables can light the world, the Light Tables option
-- tortoise: heavy rain thunders, the Thunderstorms option
-- tortoise: a strike's channel is drawn in the sky, where it fell
-- tortoise: a thunder is muffled under a roof
+- tortoise: the Thunderstorms option: heavy rain strikes lightning and thunders
 - tortoise: small clouds drift through the mist, and windows open between them
-- tortoise: an effect's motion ends at the wall its picture ends at
-- tortoise: the skinned motion pass counts the mist's rows of the light buffer
-- tortoise: lamps light the ground and the walls round them, the Lamp Light option
-- tortoise: the low sun's light falls in beams past what stands before it, the Sunbeams option
-- tortoise: a lamp wears a halo, larger and brighter in mist
-- tortoise: a fire's light wavers, on the ground and in its halo
-- tortoise: by night the mist takes the scene's fog colour and stands higher before the sky
-- tortoise: Lamp Light darkens the night, so the lamps stand out
-- tortoise: the mist's small clouds are fainter by night
-- tortoise: waves on the water, mirror images and shore foam (waterDetail)
-- tortoise: a Graphics Style row, a Water Detail row, and a slider's value in its tooltip
-- tortoise: the water's waves keep to what a pixel shows, so a small Render Scale draws no hard lines
-- tortoise: sunbeams no longer run a bright sky out to white, and their edges are soft
-- tortoise: Turtle's Environment Detail row reads and sets the detail stop
-- tortoise: the rounded wave crests keep more of their ripple
-- tortoise: /spot prints where the character stands and faces, for a picture of the same view
-- tortoise: the water's foam is torn flecks at sea and a thin line at the shore
-- tortoise: the mist drifts slowly in fine weather and fast in a storm's wind
-- tortoise: a moon that has set lights no mist, and water keeps no sun's glitter by night
-- tortoise: at a low sun the mist takes the colour of the sky over the horizon
-- tortoise: with Lamp Light on, a building's own torches are lamps
-- tortoise: the debug panel copies the camera's view as a /spot line
-- tortoise: a storm's wind drives faint wisps through the mist
-- tortoise: seas of cloud lie round the highest peaks, behind the Mountain Clouds option
-- tortoise: near and far water meet without a line, and shoals shelve softly
-- tortoise: a bear or a cat has faded before the camera enters it
-- tortoise: clouds travel along Hyjal's lower range and melt away at times
+- tests: the far view's shaders and rows stand in the gates of the new base
+- tortoise: the Lamp Light and Sunbeams options, with halos, a fire's waver and a darker night
+- tortoise: the Water Detail option and the Graphics Style row
+- tortoise: /spot, and an evening's corrections to the water, the mist and the lamps
+- tortoise: the Mountain Clouds option, a seam in the water and a bear's fade
 - [benilla PR #3236] A cloud keeps its model's fade while it drains past the model
-- tortoise: far ground fills in where no detailed tile is loaded before the wall
-- tortoise: on a flight the mist's small clouds even out, so it no longer races
-- tortoise: a cave's haze goes by the room the player is in, not by the camera
-- tortoise: the near sea lies flat where the far sea takes over
-- tortoise: a storm's mountain clouds take the grey of the air round them
-- tortoise: gusts go through the ground cover, the Wind in the Grass option
-- tortoise: the mist carries a lamp's light, and a campfire's and lava's, to the eye
+- tortoise: corrections after an evening's play: a hole in the far ground, the mist on a flight, a
+  cave's haze
+- tortoise: the Wind in the Grass option, lamps that light the mist, and ground detail by
+  Environment Distance
+- tortoise: the sunbeams, the mountain clouds and the water do less work for the same picture
+- tortoise: a far tree seen from the side is two crossed pictures of itself
+- tortoise: the fork's settings of the view stand in one table
+- tortoise: the fork's steps of the light pack and resolve are in files of their own
+- tortoise: the waves are the shared water module's, not the liquid shader's
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
