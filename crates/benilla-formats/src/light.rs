@@ -721,6 +721,11 @@ impl LightCatalog {
         })
     }
 
+    /// Whether any light is the map's own; without one it borrows [`FALLBACK_LIGHT_ID`]'s.
+    pub fn lights_map(&self, map: u32) -> bool {
+        self.lights.iter().any(|l| l.map == map)
+    }
+
     /// Whether `LightParams` `p` has band rows in this chain, the client's `maxId` guard on the
     /// fixed magma and slime rows; checks the fog-colour row, which every real record carries.
     fn has_param(&self, p: u32) -> bool {
