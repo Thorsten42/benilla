@@ -28,6 +28,27 @@ pub struct WmoFogTarget {
     pub(crate) start_scalar: f32,
 }
 
+impl WmoFogTarget {
+    /// tortoise: `k` of the way to `to`; on it once the rest does not show, so a view that stands
+    /// still stops changing.
+    pub(crate) fn toward(self, to: Self, k: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * k;
+        let next = Self {
+            color: std::array::from_fn(|i| mix(self.color[i], to.color[i])),
+            end: mix(self.end, to.end),
+            start_scalar: mix(self.start_scalar, to.start_scalar),
+        };
+        let near = (0..3).all(|i| (next.color[i] - to.color[i]).abs() < 1.0 / 1024.0)
+            && (next.end - to.end).abs() < 0.05
+            && (next.start_scalar - to.start_scalar).abs() < 1.0 / 1024.0;
+        if near {
+            to
+        } else {
+            next
+        }
+    }
+}
+
 /// The fog target for a camera at `eye_local` (WMO model space, WoW axes) in a group with
 /// `fog_indices`; `None` on the one-record bail.
 pub(super) fn select_wmo_fog(
@@ -69,6 +90,69 @@ pub(super) fn select_wmo_fog(
     Some(acc)
 }
 
+/// The haze at `at`, the player's place in model space, of every record the rooms round them name
+/// (`rooms`, each room's four indices): the building's own record 0, and over it the mean of the
+/// records that reach here, each by how far inside it the place lies. `None` on the one-record bail.
+///
+/// Deviation (tortoise, because the haze jumped from room to room): the reference takes the records
+/// of one room and folds them nearest last ([`select_wmo_fog`]). Two rooms of Wailing Caverns name
+/// different ones, amber and teal, and two records that change places in the order swap the
+/// colour, so a step through a cave changed the whole view. A mean has no order and no border.
+pub(super) fn haze_at(
+    fogs: &[WmoFog],
+    rooms: impl IntoIterator<Item = [u8; 4]>,
+    at: [f32; 3],
+) -> Option<WmoFogTarget> {
+    if fogs.len() < 2 {
+        return None;
+    }
+    let mut named = vec![false; fogs.len()];
+    for i in rooms.into_iter().flatten() {
+        if let Some(n) = named.get_mut(usize::from(i)) {
+            *n = true;
+        }
+    }
+    let (mut sum, mut bare) = (0.0, 1.0);
+    let mut mean = WmoFogTarget {
+        color: [0.0; 3],
+        end: 0.0,
+        start_scalar: 0.0,
+    };
+    // A record of no reach is a room's filler (index 0, the building's own): it holds nowhere.
+    for (rec, _) in fogs
+        .iter()
+        .zip(&named)
+        .filter(|(rec, n)| **n && rec.flags & 1 == 0 && rec.radius_outer > 0.0)
+    {
+        let d = dist(at, rec.pos);
+        let span = rec.radius_outer - rec.radius_inner;
+        let w = if span > 0.0 {
+            (1.0 - (d - rec.radius_inner) / span).clamp(0.0, 1.0)
+        } else {
+            f32::from(d <= rec.radius_outer)
+        };
+        let t = triple(rec);
+        for (a, b) in mean.color.iter_mut().zip(t.color) {
+            *a += b * w;
+        }
+        mean.end += t.end * w;
+        mean.start_scalar += t.start_scalar * w;
+        sum += w;
+        bare *= 1.0 - w;
+    }
+    let seed = triple(&fogs[0]);
+    if sum <= 0.0 {
+        return Some(seed);
+    }
+    // Where no record holds in full, the building's own shows through.
+    let mix = |seed: f32, sum_of: f32| seed + (sum_of / sum - seed) * (1.0 - bare);
+    Some(WmoFogTarget {
+        color: std::array::from_fn(|i| mix(seed.color[i], mean.color[i])),
+        end: mix(seed.end, mean.end),
+        start_scalar: mix(seed.start_scalar, mean.start_scalar),
+    })
+}
+
 fn triple(rec: &WmoFog) -> WmoFogTarget {
     WmoFogTarget {
         color: unpack_argb(rec.color),
@@ -108,6 +192,36 @@ mod tests {
             uw_fog_start_scalar: 0.0,
             uw_color: 0,
         }
+    }
+
+    /// tortoise: a walk from one record into the next, past the place where they change order and
+    /// past their rims, never jumps; well inside one alone, it is that one.
+    #[test]
+    fn the_haze_along_a_walk_has_no_jump() {
+        let fogs = [
+            rec(0, [0.0; 3], 0.0, 0.0, 278.0, 0xff003d3e),
+            rec(0, [0.0; 3], 20.0, 60.0, 278.0, 0xff3e2f00),
+            rec(0, [70.0, 0.0, 0.0], 20.0, 60.0, 111.0, 0xff002c45),
+            rec(1, [35.0, 0.0, 0.0], 50.0, 60.0, 10.0, 0xffffffff),
+        ];
+        let at = |x: f32| haze_at(&fogs, [[1, 0, 0, 0], [2, 3, 0, 0]], [x, 0.0, 0.0]).unwrap();
+        assert!((at(0.0).end - 278.0).abs() < 1e-3);
+        assert!((at(70.0).end - 111.0).abs() < 1e-3);
+        let blue = triple(&fogs[2]).color[2];
+        assert!((at(70.0).color[2] - blue).abs() < 1e-5);
+        assert_eq!(
+            at(400.0),
+            triple(&fogs[0]),
+            "past every rim it is the building's own"
+        );
+        let mut was = at(-80.0);
+        for i in -799..=2000 {
+            let now = at(i as f32 * 0.1);
+            assert!((now.end - was.end).abs() < 2.0, "{i}: {was:?} {now:?}");
+            assert!((now.color[0] - was.color[0]).abs() < 0.01, "{i}");
+            was = now;
+        }
+        assert!(haze_at(&fogs[..1], [[0; 4]], [0.0; 3]).is_none());
     }
 
     #[test]
