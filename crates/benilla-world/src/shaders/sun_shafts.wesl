@@ -1,8 +1,9 @@
 // tortoise: sunbeams. Where land, trees and houses stand before the sun, its light falls past
-// them in shafts. Two passes on the world view, after the upscaler and before the glow: a march
+// them in shafts. Three passes on the world view, after the upscaler and before the glow: a march
 // at a quarter of the size that asks, for each pixel, how much open sky lies on the way to the
-// sun (`fs_march`), and an add of that onto the frame in the sun's colour (`fs_add`). The frame
-// is gamma bytes here, as in the glow. Off (`sunShafts` 0) neither runs.
+// sun (`fs_march`), a softening of that at the same size (`fs_soft`), and an add of it onto the
+// frame in the sun's colour (`fs_add`). The frame is gamma bytes here, as in the glow. Off
+// (`sunShafts` 0) none runs.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
@@ -46,8 +47,17 @@ fn sky(uv: vec2<f32>) -> f32 {
     return step(shafts.eye.w, ray.y);
 }
 
+// r = the beams' light, g = whether the frame shows open sky here, for the add's share.
 @fragment
 fn fs_march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    // The beams fade with the distance from the sun on the screen, a circle on any picture;
+    // past it there is nothing to march for.
+    let off = (in.uv - shafts.sun.xy) * vec2<f32>(shafts.sun.w, 1.0);
+    let near = 1.0 - clamp(length(off) / shafts.tune.z, 0.0, 1.0);
+    let open = sky(in.uv);
+    if (near <= 0.0) {
+        return vec4<f32>(0.0, open, 0.0, 1.0);
+    }
     let pace = (shafts.sun.xy - in.uv) * (shafts.tune.x / f32(STEPS));
     var uv = in.uv + pace * grain(in.position.xy);
     var weight = 1.0;
@@ -59,33 +69,42 @@ fn fs_march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         weight *= shafts.tune.y;
         uv += pace;
     }
-    // The beams fade with the distance from the sun on the screen, a circle on any picture.
-    let off = (in.uv - shafts.sun.xy) * vec2<f32>(shafts.sun.w, 1.0);
-    let near = 1.0 - clamp(length(off) / shafts.tune.z, 0.0, 1.0);
-    return vec4<f32>(light / sum * near * near * shafts.sun.z, 0.0, 0.0, 1.0);
+    return vec4<f32>(light / sum * near * near * shafts.sun.z, open, 0.0, 1.0);
 }
 
-// The add's own two, beside the depth and the uniform above; the march binds neither.
+// The softening's and the add's own two, beside the depth and the uniform above; the march
+// binds neither. The softening reads the march's picture, the add the softened one.
 @group(0) @binding(2) var rays: texture_2d<f32>;
 @group(0) @binding(3) var rays_sampler: sampler;
+
+// The march's picture read over a small ring, so a beam's edge at a trunk or a roof is soft and
+// its coarse texels do not show: r = the beams, the middle and the ring; g = the ring's share of
+// open sky. At the march's own size: the add reads it once a pixel of the frame, where reading
+// the ring there cost seven looks at the picture and seven at the depth for each of them.
+@fragment
+fn fs_soft(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(rays));
+    var r = textureSampleLevel(rays, rays_sampler, in.uv, 0.0).r * 0.28;
+    var open = 0.0;
+    for (var i = 0; i < 6; i = i + 1) {
+        let turn = f32(i) * 1.0471976;
+        let off = vec2<f32>(cos(turn), sin(turn)) * texel * 1.6;
+        let ring = textureSampleLevel(rays, rays_sampler, in.uv + off, 0.0);
+        r += ring.r * 0.12;
+        open += ring.g * (1.0 / 6.0);
+    }
+    return vec4<f32>(r, open, 0.0, 1.0);
+}
 
 // Added to the frame by the pipeline's blend, which gives a pixel the less the brighter it
 // is already (one minus the frame, and one): a sky bright round the sun stays a sky and does
 // not run out into one white patch that ends at a tree's outline.
 @fragment
 fn fs_add(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    // The march's picture is a quarter of the frame's size: read over a small ring, so a
-    // beam's edge at a trunk or a roof is soft and its coarse texels do not show.
-    let texel = 1.0 / vec2<f32>(textureDimensions(rays));
-    var r = textureSample(rays, rays_sampler, in.uv).r * 0.28;
-    var open = sky(in.uv) * 0.28;
-    for (var i = 0; i < 6; i = i + 1) {
-        let turn = f32(i) * 1.0471976;
-        let off = vec2<f32>(cos(turn), sin(turn)) * texel * 1.6;
-        r += textureSample(rays, rays_sampler, in.uv + off).r * 0.12;
-        open += sky(in.uv + off) * 0.12;
-    }
-    // The beams show on what stands before the sun; bare sky takes a share.
+    let soft = textureSampleLevel(rays, rays_sampler, in.uv, 0.0);
+    // The beams show on what stands before the sun; bare sky takes a share. The pixel's own
+    // word on that counts beside the ring's, so an outline keeps a little of its edge.
+    let open = 0.28 * sky(in.uv) + 0.72 * soft.g;
     let share = mix(1.0, shafts.tune.w, open);
-    return vec4<f32>(shafts.colour.rgb * (r * share), 0.0);
+    return vec4<f32>(shafts.colour.rgb * (soft.r * share), 0.0);
 }

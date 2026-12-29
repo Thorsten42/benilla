@@ -1,10 +1,10 @@
 //! tortoise: sunbeams. Where land, trees and houses stand before the sun, its light falls past
-//! them in shafts, while the `sunShafts` CVar is above 0. Two small passes on the world view,
+//! them in shafts, while the `sunShafts` CVar is above 0. Three small passes on the world view,
 //! after the upscaler and before the glow (`shaders/sun_shafts.wesl`): a march at a quarter of
 //! the size that asks of each pixel how much open sky lies between it and the sun on the screen,
-//! read off the frame's depth, and an add of that onto the frame (the upscaled one, where there
-//! is one) in the sun's colour, which the glow then blurs with the rest. At 0, the default,
-//! neither runs and the frame is the reference's.
+//! read off the frame's depth, a softening of that at the same size, and an add of it onto the
+//! frame (the upscaled one, where there is one) in the sun's colour, which the glow then blurs
+//! with the rest. At 0, the default, none runs and the frame is the reference's.
 //!
 //! The march reads a single-sampled depth: with `gxMultisample` above 1 there are no beams.
 //!
@@ -154,21 +154,41 @@ fn on_screen(clip_from_world: Mat4, eye: Vec3, to_sun: Vec3) -> Option<(Vec2, f3
     (keep > 0.0).then_some((uv, keep))
 }
 
-/// The two layouts and pipelines, built once at startup, so neither compiles in play.
+/// The two layouts and the three pipelines, built once at startup, so none compiles in play.
 #[derive(Resource)]
 struct ShaftPipelines {
     layout_march: BindGroupLayoutDescriptor,
+    /// The softening's too: it reads a picture as the add does.
     layout_add: BindGroupLayoutDescriptor,
     sampler: Sampler,
     march: CachedRenderPipelineId,
+    soft: CachedRenderPipelineId,
     add: CachedRenderPipelineId,
 }
 
-/// One world view's quarter-size beams and its uniform.
+/// One world view's quarter-size beams, as marched and as softened, and its uniform.
 #[derive(Component)]
 struct ShaftTextures {
     rays: CachedTexture,
+    soft: CachedTexture,
     uniform: Buffer,
+}
+
+/// The beams' light and the open sky's share, half floats.
+const RAYS_FORMAT: TextureFormat = TextureFormat::Rg16Float;
+
+/// The pixels of a picture `size` that lie within the beams' circle round the sun at `uv`
+/// (`spread` picture heights, `aspect` the picture's width over its height), as a scissor's
+/// corner and size with `margin` pixels to spare; `None` where the circle misses the picture.
+fn lit_part(uv: Vec2, spread: f32, aspect: f32, size: UVec2, margin: u32) -> Option<[u32; 4]> {
+    let reach = Vec2::new(spread / aspect.max(1e-3), spread);
+    let size_f = size.as_vec2();
+    let low = ((uv - reach) * size_f).floor() - margin as f32;
+    let high = ((uv + reach) * size_f).ceil() + margin as f32;
+    let low = low.max(Vec2::ZERO).min(size_f);
+    let high = high.max(Vec2::ZERO).min(size_f);
+    let span = (high - low).as_uvec2();
+    (span.x > 0 && span.y > 0).then_some([low.x as u32, low.y as u32, span.x, span.y])
 }
 
 fn init_pipelines(
@@ -232,7 +252,14 @@ fn init_pipelines(
         "sun_shafts_march",
         &layout_march,
         "fs_march",
-        TextureFormat::R16Float,
+        RAYS_FORMAT,
+        None,
+    ));
+    let soft = pipeline_cache.queue_render_pipeline(pipeline(
+        "sun_shafts_soft",
+        &layout_add,
+        "fs_soft",
+        RAYS_FORMAT,
         None,
     ));
     // Added to the frame; the frame's alpha stays its own.
@@ -261,11 +288,12 @@ fn init_pipelines(
         layout_add,
         sampler,
         march,
+        soft,
         add,
     });
 }
 
-/// Gives each world view its quarter-size target while there are beams to draw.
+/// Gives each world view its two quarter-size targets while there are beams to draw.
 fn prepare_textures(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
@@ -284,25 +312,30 @@ fn prepare_textures(
         let Some(size) = camera.physical_viewport_size else {
             continue;
         };
-        let rays = texture_cache.get(
-            &render_device,
-            TextureDescriptor {
-                label: Some("sun_shafts_rays"),
-                size: Extent3d {
-                    width: (size.x / 4).max(8),
-                    height: (size.y / 4).max(8),
-                    depth_or_array_layers: 1,
+        let mut quarter = |label: &'static str| {
+            texture_cache.get(
+                &render_device,
+                TextureDescriptor {
+                    label: Some(label),
+                    size: Extent3d {
+                        width: (size.x / 4).max(8),
+                        height: (size.y / 4).max(8),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: RAYS_FORMAT,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::R16Float,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-        );
-        if existing.is_some_and(|t| t.rays.texture.id() == rays.texture.id()) {
+            )
+        };
+        let (rays, soft) = (quarter("sun_shafts_rays"), quarter("sun_shafts_soft"));
+        if existing.is_some_and(|t| {
+            t.rays.texture.id() == rays.texture.id() && t.soft.texture.id() == soft.texture.id()
+        }) {
             continue;
         }
         let uniform = match existing {
@@ -314,9 +347,11 @@ fn prepare_textures(
                 mapped_at_creation: false,
             }),
         };
-        commands
-            .entity(entity)
-            .insert(ShaftTextures { rays, uniform });
+        commands.entity(entity).insert(ShaftTextures {
+            rays,
+            soft,
+            uniform,
+        });
     }
 }
 
@@ -331,9 +366,11 @@ type ShaftView = (
     Option<&'static crate::fsr::FsrState>,
 );
 
-/// `PostProcess`, before the glow: the march into the quarter-size target, then its add onto the
-/// frame the glow reads, the upscaled image where the upscaler has written one. Not on a held
-/// frame of frame generation, which draws no world: the add would land a second time.
+/// `PostProcess`, before the glow: the march into the quarter-size target, its softening into
+/// the second, then the add of that onto the frame the glow reads, the upscaled image where the
+/// upscaler has written one. Each only where the beams' circle round the sun lies on the
+/// picture. Not on a held frame of frame generation, which draws no world: the add would land a
+/// second time.
 fn sun_shafts_pass(
     view: ViewQuery<ShaftView>,
     frame: Option<Res<SunShaftsFrame>>,
@@ -360,8 +397,9 @@ fn sun_shafts_pass(
     {
         return;
     }
-    let (Some(march), Some(add)) = (
+    let (Some(march), Some(soft), Some(add)) = (
         pipeline_cache.get_render_pipeline(pipelines.march),
+        pipeline_cache.get_render_pipeline(pipelines.soft),
         pipeline_cache.get_render_pipeline(pipelines.add),
     ) else {
         return; // still compiling: this frame has no beams
@@ -393,43 +431,67 @@ fn sun_shafts_pass(
             textures.uniform.as_entire_binding(),
         )),
     );
-    let add_bind = device.create_bind_group(
-        "sun_shafts_add",
-        &pipeline_cache.get_bind_group_layout(&pipelines.layout_add),
-        &BindGroupEntries::with_indices((
-            (0, depth.attachment.depth_stencil_views().attachment_view()),
-            (1, textures.uniform.as_entire_binding()),
-            (2, &textures.rays.default_view),
-            (3, &pipelines.sampler),
-        )),
-    );
+    let reads = |label: &'static str, picture: &TextureView| {
+        device.create_bind_group(
+            label,
+            &pipeline_cache.get_bind_group_layout(&pipelines.layout_add),
+            &BindGroupEntries::with_indices((
+                (0, depth.attachment.depth_stencil_views().attachment_view()),
+                (1, textures.uniform.as_entire_binding()),
+                (2, picture),
+                (3, &pipelines.sampler),
+            )),
+        )
+    };
+    let soft_bind = reads("sun_shafts_soft", &textures.rays.default_view);
+    let add_bind = reads("sun_shafts_add", &textures.soft.default_view);
+    // The upscaled image, once the chain has written it, as the glow reads.
+    let (onto, onto_size) = match fsr.and_then(|f| f.output().map(|v| (v, f.display_size()))) {
+        Some(out) => out,
+        None => {
+            let s = target.main_texture().size();
+            (target.main_texture_view(), UVec2::new(s.width, s.height))
+        }
+    };
+    let quarter = {
+        let s = textures.rays.texture.size();
+        UVec2::new(s.width, s.height)
+    };
+    // The softening reads two texels round each of its own, the add one of the softened.
+    let part = |size: UVec2, margin: u32| lit_part(uv, dials.spread, aspect, size, margin);
+    let (Some(march_part), Some(soft_part), Some(add_part)) =
+        (part(quarter, 4), part(quarter, 2), part(onto_size, 0))
+    else {
+        return;
+    };
     let diagnostics = render_context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let passes: [(
-        &'static str,
-        &RenderPipeline,
-        &BindGroup,
-        &TextureView,
-        LoadOp<_>,
-    ); 2] = [
+    for (label, pipeline, bind, dst, load, [x, y, wide, high]) in [
         (
             "sun_shafts_march",
             march,
             &march_bind,
             &textures.rays.default_view,
             LoadOp::Clear(default()),
+            march_part,
+        ),
+        (
+            "sun_shafts_soft",
+            soft,
+            &soft_bind,
+            &textures.soft.default_view,
+            LoadOp::Clear(default()),
+            soft_part,
         ),
         (
             "sun_shafts_add",
             add,
             &add_bind,
-            // The upscaled image, once the chain has written it, as the glow reads.
-            fsr.and_then(|f| f.output())
-                .unwrap_or(target.main_texture_view()),
+            onto,
             LoadOp::Load,
+            add_part,
         ),
-    ];
-    for (label, pipeline, bind, dst, load) in passes {
+    ] {
         let mut pass = render_context
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -451,6 +513,7 @@ fn sun_shafts_pass(
         let span = diagnostics.pass_span(&mut pass, label);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
+        pass.set_scissor_rect(x, y, wide, high);
         pass.draw(0..3, 0..1);
         span.end(&mut pass);
     }
@@ -511,6 +574,23 @@ mod tests {
         assert_eq!(l.colour, [1.0, 0.8, 0.6]);
         // The setting scales it and ends at 2.
         assert!((SunShaftsFrame::of(&light(low, 0.0), 9.0).strength - 2.0).abs() < 1e-5);
+    }
+
+    /// The passes keep to the beams' circle: all of the picture with the sun in its middle, a
+    /// part with the sun at its side, nothing once the circle has left it.
+    #[test]
+    fn the_passes_keep_to_the_circle_round_the_sun() {
+        let size = UVec2::new(1600, 800);
+        let part = |uv: [f32; 2], spread, margin| lit_part(uv.into(), spread, 2.0, size, margin);
+        assert_eq!(part([0.5, 0.5], 1.0, 0), Some([0, 0, 1600, 800]));
+        // The sun at the left edge: the circle ends half the width in.
+        assert_eq!(part([0.0, 0.25], 1.0, 0), Some([0, 0, 800, 800]));
+        assert_eq!(part([0.0, 0.25], 1.0, 4), Some([0, 0, 804, 800]));
+        // A small circle well inside keeps its own box.
+        assert_eq!(part([0.5, 0.5], 0.125, 0), Some([700, 300, 200, 200]));
+        assert_eq!(part([0.5, 0.5], 0.125, 2), Some([698, 298, 204, 204]));
+        assert_eq!(part([-0.75, 0.5], 1.0, 0), None);
+        assert_eq!(part([0.5, 2.5], 1.0, 2), None);
     }
 
     /// The sun's place on the picture: the middle when the eye looks at it, nothing behind the
