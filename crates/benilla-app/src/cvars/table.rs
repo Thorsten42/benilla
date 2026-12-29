@@ -927,7 +927,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
          one-level stripes of a dark sky gradient; 0 is the reference's undithered framebuffer",
     ),
     // tortoise: a multiplier on the distances the reference hardcodes for small things: the
-    // ground clutter's 70 yd horizon and the size-banded doodad fade. The knob is
+    // ground clutter's 70 yd horizon and the size-banded doodad fade; `lodDist` takes it too, so
+    // the ground keeps its full shape as far out. The knob is
     // [`benilla_world::view::ViewDistance::environment`], clamped to
     // 1 to 4 (`ViewDistance::set_environment`); `$WOW_ENV_DISTANCE` overrides it for the session.
     ours(

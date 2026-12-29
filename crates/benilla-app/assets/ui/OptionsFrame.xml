@@ -446,8 +446,9 @@
         -- tortoise: 1.12 fixes these distances in code.
         BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE =
             "How far from the camera small things are drawn: grass and other ground cover, "
-            .. "and small objects such as candles, crates and fences. 100% is the original "
-            .. "game's distance; large objects and terrain follow Terrain Distance.\n\n"
+            .. "and small objects such as candles, crates and fences. The ground also keeps its "
+            .. "full shape that much farther out. 100% is the original game's distance; large "
+            .. "objects and the end of the terrain follow Terrain Distance.\n\n"
             .. "A longer distance draws more and costs frame rate. "
             .. "Applies when you click Apply."
         -- tortoise: past 1.12's densest setting.

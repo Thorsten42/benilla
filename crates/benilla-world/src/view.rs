@@ -73,7 +73,8 @@ pub struct ViewDistance {
     pub nearclip: f32,
     /// tortoise: the `environmentDistance` CVar, a multiplier in [`ENVIRONMENT_DISTANCE_RANGE`] on
     /// the distances the reference hardcodes for small things: the ground clutter's 70 yd horizon
-    /// (`crate::clutter`) and the size-banded doodad fade (`crate::model_fade`). 1 is the
+    /// (`crate::clutter`) and the size-banded doodad fade (`crate::model_fade`), and on `lodDist`,
+    /// past which the ground is drawn coarser ([`crate::terrain_stream::TerrainLod`]). 1 is the
     /// reference; `farclip` still bounds everything.
     pub environment: f32,
     /// tortoise: the `fogDistance` CVar, a multiplier in [`FOG_DISTANCE_RANGE`] on the zone's fog
