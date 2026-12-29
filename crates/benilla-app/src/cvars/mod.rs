@@ -1000,57 +1000,12 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("fogDistance", v.map(|s| s.fog.to_string())));
     }
-    if set("WOW_HORIZON_DISTANCE") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("horizonDistance", v.map(|s| s.horizon.to_string())));
-    }
-    if set("WOW_MIST_DENSITY") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("mistDensity", v.map(|s| s.mist.to_string())));
-    }
-    if set("WOW_MIST_DRIFT") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("fogDrift", v.map(|s| s.drift.to_string())));
-    }
-    if set("WOW_MIST_SPEED") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("fogDriftSpeed", v.map(|s| s.drift_speed.to_string())));
-    }
-    if set("WOW_MIST_PATCHES") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("fogPatches", v.map(|s| s.patches.to_string())));
-    }
-    if set("WOW_GRASS_WIND") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("grassWind", v.map(|s| s.grass_wind.to_string())));
-    }
-    if set("WOW_LAMP_LIGHT") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("lampLight", v.map(|s| s.lamp_light.to_string())));
-    }
-    if set("WOW_WATER_DETAIL") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("waterDetail", v.map(|s| s.water_detail.to_string())));
-    }
-    if set("WOW_SUN_SHAFTS") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("sunShafts", v.map(|s| s.sun_shafts.to_string())));
-    }
-    if set("WOW_CLIFF_DETAIL") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("cliffDetail", v.map(|s| flag(s.cliff_detail))));
-    }
-    if set("WOW_LIGHT_TABLE") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("lightTable", v.map(|s| flag(s.light_table))));
-    }
-    if set("WOW_THUNDER") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("thunder", v.map(|s| flag(s.thunder))));
-    }
-    if set("WOW_CLOUDS") {
-        let v = world.get_resource::<benilla_world::view::ViewDistance>();
-        out.push(("cloudBanks", v.map(|s| flag(s.cloud_banks))));
+    // tortoise: the fork's own settings of the view, by their table.
+    let view = world.get_resource::<benilla_world::view::ViewDistance>();
+    for setting in benilla_world::view::ViewDistance::own_settings() {
+        if set(setting.env) {
+            out.push((setting.cvar, view.map(|v| setting.text(&v.own))));
+        }
     }
     if set("WOW_CLUTTER_BOOST") {
         let v = world.get_resource::<benilla_world::clutter::ClutterConfig>();
@@ -1781,19 +1736,6 @@ mod tests {
         );
         assert_eq!(d["groundCoverDensity"], 1.0);
         assert_eq!(d["fogDistance"], 1.0);
-        assert_eq!(d["cliffDetail"], 0.0);
-        assert_eq!(d["lightTable"], 0.0);
-        assert_eq!(d["thunder"], 0.0);
-        assert_eq!(d["cloudBanks"], 0.0);
-        assert_eq!(d["horizonDistance"], 0.0);
-        assert_eq!(d["mistDensity"], 0.0);
-        assert_eq!(d["fogDrift"], 1.0);
-        assert_eq!(d["fogDriftSpeed"], 1.0);
-        assert_eq!(d["fogPatches"], 1.0);
-        assert_eq!(d["grassWind"], 0.0);
-        assert_eq!(d["lampLight"], 0.0);
-        assert_eq!(d["sunShafts"], 0.0);
-        assert_eq!(d["waterDetail"], 0.0);
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -2173,79 +2115,6 @@ mod tests {
         assert_eq!(res::<ViewDistance>(&app).fog, 1.0);
         apply(&mut app, "fogDistance", "40");
         assert_eq!(res::<ViewDistance>(&app).fog, 4.0);
-        // tortoise: the far view's distance: 0 is off, anything else is held to its range.
-        apply(&mut app, "horizonDistance", "6000");
-        assert_eq!(res::<ViewDistance>(&app).horizon, 6000.0);
-        apply(&mut app, "horizonDistance", "20000");
-        assert_eq!(res::<ViewDistance>(&app).horizon, 8000.0);
-        apply(&mut app, "horizonDistance", "300");
-        assert_eq!(res::<ViewDistance>(&app).horizon, 1000.0);
-        apply(&mut app, "horizonDistance", "0");
-        assert_eq!(res::<ViewDistance>(&app).horizon, 0.0);
-        // tortoise: the mist's strength: 0 is off, 2 is its most.
-        apply(&mut app, "mistDensity", "1.25");
-        assert_eq!(res::<ViewDistance>(&app).mist, 1.25);
-        apply(&mut app, "mistdensity", "7");
-        assert_eq!(res::<ViewDistance>(&app).mist, 2.0);
-        apply(&mut app, "mistDensity", "-1");
-        assert_eq!(res::<ViewDistance>(&app).mist, 0.0);
-        // tortoise: the banks' share of the mist: 1 is the whole, 0 stills them.
-        assert_eq!(res::<ViewDistance>(&app).drift, 1.0);
-        apply(&mut app, "fogDrift", "0.5");
-        assert_eq!(res::<ViewDistance>(&app).drift, 0.5);
-        apply(&mut app, "fogdrift", "3");
-        assert_eq!(res::<ViewDistance>(&app).drift, 1.0);
-        apply(&mut app, "fogDrift", "0");
-        assert_eq!(res::<ViewDistance>(&app).drift, 0.0);
-        // tortoise: the mist's pace, a quarter to four times its own, and its small clouds.
-        assert_eq!(res::<ViewDistance>(&app).drift_speed, 1.0);
-        apply(&mut app, "fogDriftSpeed", "2.5");
-        assert_eq!(res::<ViewDistance>(&app).drift_speed, 2.5);
-        apply(&mut app, "fogdriftspeed", "9");
-        assert_eq!(res::<ViewDistance>(&app).drift_speed, 4.0);
-        apply(&mut app, "fogDriftSpeed", "0");
-        assert_eq!(res::<ViewDistance>(&app).drift_speed, 0.25);
-        assert_eq!(res::<ViewDistance>(&app).patches, 1.0);
-        apply(&mut app, "fogPatches", "0");
-        assert_eq!(res::<ViewDistance>(&app).patches, 0.0);
-        apply(&mut app, "fogpatches", "5");
-        assert_eq!(res::<ViewDistance>(&app).patches, 2.0);
-        // tortoise: the lamps' brightness: 0 is off, 2 is its most.
-        assert_eq!(res::<ViewDistance>(&app).grass_wind, 0.0);
-        apply(&mut app, "grassWind", "3");
-        assert_eq!(res::<ViewDistance>(&app).grass_wind, 2.0);
-        assert_eq!(res::<ViewDistance>(&app).lamp_light, 0.0);
-        apply(&mut app, "lampLight", "1");
-        assert_eq!(res::<ViewDistance>(&app).lamp_light, 1.0);
-        apply(&mut app, "lamplight", "9");
-        assert_eq!(res::<ViewDistance>(&app).lamp_light, 2.0);
-        apply(&mut app, "lampLight", "0");
-        assert_eq!(res::<ViewDistance>(&app).lamp_light, 0.0);
-        // tortoise: the sunbeams' strength: 0 is off, 2 is its most.
-        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 0.0);
-        apply(&mut app, "sunShafts", "1");
-        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 1.0);
-        apply(&mut app, "sunshafts", "9");
-        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 2.0);
-        apply(&mut app, "sunShafts", "0");
-        assert_eq!(res::<ViewDistance>(&app).sun_shafts, 0.0);
-        // tortoise: the cliff projection, a switch.
-        apply(&mut app, "lightTable", "1");
-        assert!(res::<ViewDistance>(&app).light_table);
-        apply(&mut app, "lighttable", "0");
-        assert!(!res::<ViewDistance>(&app).light_table);
-        apply(&mut app, "thunder", "1");
-        assert!(res::<ViewDistance>(&app).thunder);
-        apply(&mut app, "Thunder", "0");
-        assert!(!res::<ViewDistance>(&app).thunder);
-        apply(&mut app, "cloudBanks", "1");
-        assert!(res::<ViewDistance>(&app).cloud_banks);
-        apply(&mut app, "cloudbanks", "0");
-        assert!(!res::<ViewDistance>(&app).cloud_banks);
-        apply(&mut app, "cliffDetail", "1");
-        assert!(res::<ViewDistance>(&app).cliff_detail);
-        apply(&mut app, "cliffdetail", "0");
-        assert!(!res::<ViewDistance>(&app).cliff_detail);
         // tortoise: the ground cover count's multiplier, held to its range, beside the level.
         apply(&mut app, "groundCoverDensity", "2.5");
         assert_eq!(res::<ClutterConfig>(&app).boost, 2.5);
@@ -3222,19 +3091,7 @@ mod tests {
                 nearclip: benilla_world::view::NEARCLIP_DEFAULT,
                 environment: benilla_world::view::ViewDistance::ENVIRONMENT_DEFAULT,
                 fog: 1.0,
-                cliff_detail: false,
-                light_table: false,
-                thunder: false,
-                cloud_banks: false,
-                horizon: 0.0,
-                mist: 0.0,
-                drift: 1.0,
-                drift_speed: 1.0,
-                patches: 1.0,
-                lamp_light: 0.0,
-                grass_wind: 0.0,
-                sun_shafts: 0.0,
-                water_detail: 0.0,
+                own: benilla_world::view::own::OwnView::classic(),
             })
             .insert_resource(MsaaSetting { samples: 1 })
             // Literal: `TexFilterSetting::default()` reads `$WOW_TRILINEAR`/`$WOW_ANISO`.
@@ -3447,6 +3304,9 @@ mod tests {
     fn res<T: Resource>(app: &App) -> &T {
         app.world().resource::<T>()
     }
+
+    // tortoise: the tests of the fork's own settings of the view, in a file of their own.
+    include!("far_tests.rs");
 
     /// `cvar_reset` restores the value `config.toml` held at start-up (`0x63dff0`, the reset text
     /// `Config.wtf`'s `set` gave the record) and `cvar_default` the default (`0x63e010`); each moves
