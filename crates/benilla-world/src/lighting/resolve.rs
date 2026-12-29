@@ -255,6 +255,7 @@ pub(super) fn setup_lighting(
         cloud_glow_dir: daynight::celestial_sun_direction(720.0), // noon: the sun
         cloud_glow_track: daynight::cloud_glow_track(720.0),
         dayless: false,
+        body_lift: 0.0,
     });
 }
 
@@ -438,6 +439,7 @@ pub(super) fn update_time_lighting(
         },
         cloud_glow_track: daynight::cloud_glow_track(minute_f),
         dayless: !reference_light() && sampler.as_ref().is_some_and(|s| !s.game.lights_map(map)),
+        body_lift: 0.0,
     };
     // tortoise: a strike of lightning, and the darker night under Lamp Light.
     fork::finish(

@@ -746,9 +746,11 @@ fn resolve_anchor_law(
                     // flip); the diffuse is floor-168(MOCV) × the ramped intensity, plus MOLR.
                     let ref_point = anchor_t.transform_point(center);
                     let word = Vec3::from_array(floor168(mocv));
+                    // tortoise: a dark floor's light is raised under Lamp Light.
+                    let settled = Vec3::from_array(lighting.body_ambient(cap96(mocv)));
                     let (ambient, intensity) = match nodes.get_mut(anchor) {
                         Ok(mut node) => {
-                            let target = Vec3::from_array(cap96(mocv));
+                            let target = settled;
                             // Entry is "no seated slot": a part joining a seated anchor (a gear
                             // swap indoors) must not reseed the ramp.
                             if seated.is_none() {
@@ -759,7 +761,7 @@ fn resolve_anchor_law(
                             (node.ambient, node.intensity())
                         }
                         // No `GroundShade` yet: the settled words.
-                        Err(_) => (Vec3::from_array(cap96(mocv)), 1.0),
+                        Err(_) => (settled, 1.0),
                     };
                     let words = (ambient.to_array(), (word * intensity).to_array());
                     let coeffs = fold_interior_probe(words.0, words.1, ref_point, &lobes);
