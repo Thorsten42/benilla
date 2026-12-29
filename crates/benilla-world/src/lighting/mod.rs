@@ -108,7 +108,28 @@ pub struct WowLighting {
     /// tortoise: the map has no light of its own (most dungeons), so the day's light here is
     /// Azeroth's, borrowed ([`LightCatalog::lights_map`]).
     pub(crate) dayless: bool,
+    /// tortoise: how far a dark floor's light is raised for a body indoors, 0 to 1
+    /// ([`Self::body_ambient`]): the Lamp Light setting, 0 the reference's.
+    pub(crate) body_lift: f32,
 }
+
+impl WowLighting {
+    /// A body's ambient over a baked floor, from the reference's `ambient` (0 to 1 a channel).
+    ///
+    /// Deviation (tortoise, `body_lift`): the darkest floors light a body less darkly, because
+    /// the baked colour falls to a third within four yards where a pillar stands or a wall
+    /// begins, and of a group on one path those at its edge turned into black figures.
+    pub(crate) fn body_ambient(&self, ambient: [f32; 3]) -> [f32; 3] {
+        let top = ambient[0].max(ambient[1]).max(ambient[2]);
+        let add = (BODY_LEAST - (1.0 - BODY_KEEP) * top).max(0.0) * self.body_lift.clamp(0.0, 1.0);
+        ambient.map(|c| c + add)
+    }
+}
+
+/// What a body is lit with over a black floor under Lamp Light, and the share of a floor's own
+/// light that counts on top of it, until the two are the floor's own (at three eighths of full light).
+const BODY_LEAST: f32 = 57.0 / 255.0;
+const BODY_KEEP: f32 = 0.4;
 
 impl WowLighting {
     /// Per-kind water swatch endpoints `(shallow_rgb, deep_rgb, shallow_alpha, deep_alpha)`, the
