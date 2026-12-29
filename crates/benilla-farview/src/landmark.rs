@@ -239,6 +239,8 @@ pub struct FarCopy {
     pub effect: EffectSize,
     /// The gate that decides which of the parts not drawn [`When::Always`] are.
     pub gate: Option<Gate>,
+    /// A tree's card, which stands for the copy far off ([`crate::card`]).
+    pub card: Option<crate::card::Card>,
 }
 
 /// What a far copy needs of a texture beyond its picture.

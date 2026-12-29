@@ -9,6 +9,7 @@
 
 pub mod air;
 pub mod baker;
+pub mod card;
 pub mod colour;
 pub mod draw;
 pub mod drift;
