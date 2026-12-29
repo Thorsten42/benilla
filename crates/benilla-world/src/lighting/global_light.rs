@@ -18,22 +18,24 @@ use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
 
+mod fork; // tortoise: the fork's own lanes of the pack
+
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
 /// `static_gx`) mirrors this row order as a prefix; keep them in sync.
 ///   0 light_ambient (w=Mod2x 1.0) · 1 light_diffuse (w=clamp on) · 2 light_sun (w=dir/SH enable) ·
 ///   3 light_spec (w=terrain shininess 20) · 4 fog_color (w=enable) ·
-///   5 fog_params (x=start y=end z=the far view's distance, 0 for none, for its own shaders
-///      w=farclip) · 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} ·
+///   5 fog_params (x=start y=end w=farclip) · 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} ·
 ///   12 sh_c16 · 13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean (the same) ·
 ///   17 grade: `.x` the SIDN night fraction, `.yzw` the sun's SH DC at intensity 1 ·
-///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end z=the `cliffDetail` switch, terrain's):
-///      the interior fog triple, read by interior-tagged content in place of 4-5 ·
+///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end): the interior fog triple, read by
+///      interior-tagged content in place of 4-5 ·
 ///   20 point_count (x = live entries) · 21+ the point-light table, two rows per light,
 ///      `[pos.xyz, range]` and `[rgb, 0]`, here because Bevy's clusterable buffer is
 ///      fragment-only in the view layout and the point term is per vertex.
 /// The mist's rows (`benilla_farview::air`, tortoise) follow the table, all zero while it is off,
-/// then the wind's in the ground cover (`crate::breeze`), all zero without it.
+/// then the wind's in the ground cover (`crate::breeze`), all zero without it; the lanes of the
+/// header that upstream leaves free and the fork fills are listed in [`fork`].
 ///
 /// The GPU buffer is larger: the interior-prop probes and the skin-palette regions follow this
 /// prefix. They stay out of this struct because the extract clones it by value every frame, and
@@ -82,7 +84,7 @@ pub fn pack_model_core_rows(
     rows[6][3] = ambient[0]; // the DC lanes carry ambient alone
     rows[7][3] = ambient[1];
     rows[8][3] = ambient[2];
-    rows[12][0] = sun[6].x; // 12 sh_c16 xyz; .w is the lamps' waver clock (tortoise)
+    rows[12][0] = sun[6].x; // 12 sh_c16 xyz; .w is free
     rows[12][1] = sun[6].y;
     rows[12][2] = sun[6].z;
     // 17 `.yzw`: the sun's SH DC at intensity 1; `.x` (SIDN) is the scene's.
@@ -130,9 +132,6 @@ pub struct WorldPointLight {
     pub range: f32,
 }
 
-/// The yards round the eye in which a building's own lights are lamps (`lampLight`).
-const HOUSE_REACH: f32 = 160.0;
-
 /// The packed light for this frame, extracted for [`upload_light`].
 #[derive(Resource, Clone, Copy, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
@@ -157,20 +156,12 @@ pub struct SharedLightBuffer(pub Buffer);
 
 /// Registers the light pack, the probe publish, their extracts and the render-world uploads.
 pub(super) fn register(app: &mut App) {
-    // tortoise: `$WOW_LAMP_TABLE` names a lamp table for the session.
-    if let Some(path) = std::env::var_os("WOW_LAMP_TABLE") {
-        app.insert_resource(super::lamps::LampTable::read(std::path::Path::new(&path)));
-    }
+    fork::register(app);
     app.init_resource::<WowLightData>()
         .init_resource::<super::prop_probes::PropProbeExtract>()
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
         .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
-        // tortoise: the lamps round the eye, made anew by the light pack when the eye comes into
-        // another cell.
-        .init_resource::<super::lamps::LampTable>()
-        .init_resource::<super::lamps::LampRows>()
-        .add_plugins(ExtractResourcePlugin::<super::lamps::LampRows>::default())
         // After transform propagation: a carried light (a torch in a hand) is a child of a moving
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
@@ -185,11 +176,7 @@ pub(super) fn register(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             Render,
-            (
-                upload_light,
-                super::lamps::upload_lamps,
-                super::prop_probes::upload_prop_probes,
-            )
+            (upload_light, super::prop_probes::upload_prop_probes)
                 .in_set(RenderSystems::PrepareResources),
         );
     }
@@ -230,19 +217,13 @@ fn build_light_data(
     light: Res<WowLighting>,
     debug: Res<DebugState>,
     view: Res<ViewDistance>,
-    horizon: Res<crate::far_view::Horizon>,
-    // tortoise: the wind is absent in a test app that packs the light alone.
-    (mist, breeze): (Res<crate::mist::Mist>, Option<Res<crate::breeze::Breeze>>),
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     lights_q: Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
     // The per-frame portal PVS, for the rooms term.
     portals: Query<&crate::wmo_portal::WmoPortalInstance>,
     mut data: ResMut<WowLightData>,
-    mut lamps: super::lamps::LampWork,
-    // tortoise: the sunbeams' frame; absent in a test app that packs the light alone.
-    mut shafts: Option<ResMut<crate::sun_shafts::SunShaftsFrame>>,
-    // tortoise: whether the water reads its picture of the scene; absent as the beams' frame.
-    mut water_scene: Option<ResMut<crate::water_scene::WaterSceneFrame>>,
+    // tortoise: what the fork's own features pack ([`fork::OwnPack::pack`]).
+    mut own: fork::OwnPack,
     time: Res<Time>,
     mut last_dump: Local<f64>,
     mut last_rows_dump: Local<f64>,
@@ -260,93 +241,27 @@ fn build_light_data(
     let rows = &mut fresh.rows;
     rows[3] = [l.spec[0], l.spec[1], l.spec[2], 20.0]; // 3 light_spec (w=terrain shininess 20)
     rows[4] = [l.fog_color[0], l.fog_color[1], l.fog_color[2], fog_enable]; // 4 fog_color (w=enable)
-    let far = horizon.distance().unwrap_or(0.0);
-    rows[5] = [l.fog_start, l.fog_end, far, farclip]; // 5 fog_params (w=farclip)
+    rows[5] = [l.fog_start, l.fog_end, 0.0, farclip]; // 5 fog_params (z unused; w=farclip)
     rows[13] = [rs[0], rs[1], rs[2], rsa]; // 13 water river shallow (w=alpha)
     rows[14] = [rd[0], rd[1], rd[2], rda]; // 14 water river deep
     rows[15] = [os[0], os[1], os[2], osa]; // 15 water ocean shallow
     rows[16] = [od[0], od[1], od[2], oda]; // 16 water ocean deep
     rows[17][0] = l.sidn_night;
     // Row 17 `.x` is the SIDN night fraction and `.yzw` the core packer's; 18/19 are the interior
-    // fog triple with the cliff switch on 19.z; 19.w is free, 12.w the lamps' waver clock.
+    // fog triple, and 19.zw and 12.w are free.
     rows[18] = [
         l.wmo_fog_color[0],
         l.wmo_fog_color[1],
         l.wmo_fog_color[2],
         fog_enable,
     ];
-    let cliffs = f32::from(u8::from(view.cliff_detail));
-    // tortoise: 19.w is the `waterDetail` strength, the liquid shader's; 0 is the reference.
-    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, cliffs, view.water_detail];
+    rows[19] = [l.wmo_fog_start, l.wmo_fog_end, 0.0, 0.0];
     // Rows 0-2, 6-12.xyz and 17.yzw: the model-light core.
     pack_model_core_rows(rows, l.ambient, l.diffuse, l.sun_dir);
     // The point table: lights within [`POINT_PACK_RADIUS`], nearest first past capacity. Dividing
     // by 4π undoes the spawn's premultiply, so the colour is the authored `colour × intensity`,
     // committed raw. Entries past the count stay stale; the count row guards every reader.
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
-    // tortoise: with Lamp Light on, a building's own lights are lamps too. All of them in reach,
-    // whether their rooms are drawn or not, or turning the head would make the region anew.
-    let house: Vec<super::lamps::Lamp> = if view.lamp_light > 0.0 {
-        lights_q
-            .iter()
-            .filter(|(_, gt, rooms)| {
-                rooms.is_some()
-                    && gt.translation().distance_squared(cam_pos) < HOUSE_REACH * HOUSE_REACH
-            })
-            .filter_map(|(pl, gt, _)| {
-                let s = pl.intensity / (4.0 * std::f32::consts::PI);
-                let rgb = commit_raw(pl.color.map(|c| c * s));
-                super::lamps::house_lamp(gt.translation(), rgb)
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    lamps.resolve(
-        view.lamp_light,
-        cam.single().ok().map(|t| t.translation()),
-        &house,
-    );
-    // tortoise: the moment a fire's light wavers at, on the free 12.w; 0 without lamps.
-    let waver_clock = lamps.clock(time.elapsed_secs_f64());
-    rows[12][3] = waver_clock;
-    lamps.halo(
-        crate::lamp_halos::LampHalosFrame::of(
-            view.lamp_light,
-            l,
-            crate::lamp_halos::mist_per_yard(mist.air()),
-            waver_clock,
-        ),
-        mist.air(),
-        cam_pos,
-        // A room's own are lamps already, of the region above.
-        lights_q
-            .iter()
-            .filter(|(_, _, rooms)| rooms.is_none())
-            .map(|(pl, gt, _)| {
-                let s = pl.intensity / (4.0 * std::f32::consts::PI);
-                (gt.translation(), commit_raw(pl.color.map(|c| c * s)))
-            }),
-    );
-    if let Some(shafts) = shafts.as_mut() {
-        let frame = crate::sun_shafts::SunShaftsFrame::of(l, view.sun_shafts);
-        if **shafts != frame {
-            **shafts = frame;
-        }
-    }
-    if let Some(scene) = water_scene.as_mut() {
-        let frame = crate::water_scene::WaterSceneFrame {
-            on: view.water_detail > 0.0,
-        };
-        if **scene != frame {
-            **scene = frame;
-        }
-    }
-    fresh.mist = match mist.air() {
-        Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.to_array()),
-        _ => [[0.0; 4]; air::ROWS],
-    };
-    fresh.breeze = breeze.map_or([[0.0; 4]; crate::breeze::ROWS], |b| b.rows(view.grass_wind));
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q
         .iter()
         .filter(|(_, _, rooms)| {
@@ -370,12 +285,15 @@ fn build_light_data(
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
     pts.truncate(MAX_POINT_LIGHTS);
-    // tortoise: 20.yzw is the sky a little under its zenith, which the water mirrors.
-    fresh.rows[20] = [pts.len() as f32, l.sky[1][0], l.sky[1][1], l.sky[1][2]];
+    fresh.rows[20] = [pts.len() as f32, 0.0, 0.0, 0.0];
     for (i, (_, p, range, rgb)) in pts.iter().enumerate() {
         fresh.points[2 * i] = [p.x, p.y, p.z, *range];
         fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], 0.0];
     }
+    // tortoise: the fork's own lanes, on what the reference's pack left free.
+    let eye = cam.single().ok().map(|t| t.translation());
+    let seconds = time.elapsed_secs_f64();
+    own.pack(&mut fresh, (l, &view, &debug), eye, &lights_q, seconds);
     // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame,
     // which a pool that changes frame to frame needs.
     static POINTS_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> =
@@ -560,8 +478,6 @@ mod tests {
         app.init_resource::<WowLighting>()
             .init_resource::<crate::dev_state::DebugState>()
             .init_resource::<crate::view::ViewDistance>()
-            .init_resource::<crate::far_view::Horizon>()
-            .init_resource::<crate::mist::Mist>()
             .init_resource::<WowLightData>()
             .init_resource::<Time>()
             .add_systems(Update, build_light_data);
@@ -587,35 +503,6 @@ mod tests {
             "green commits raw: {rgb:?}"
         );
         assert!((rgb[2] - 0.4).abs() < 1e-4, "blue commits raw: {rgb:?}");
-    }
-
-    /// tortoise: the `cliffDetail` switch rides on row 19 `.z`, and off it leaves the row as the
-    /// interior fog alone had it.
-    #[test]
-    fn the_cliff_switch_packs_on_the_interior_fog_row() {
-        for on in [false, true] {
-            let mut app = App::new();
-            app.init_resource::<WowLighting>()
-                .init_resource::<crate::dev_state::DebugState>()
-                .init_resource::<crate::view::ViewDistance>()
-                .init_resource::<crate::far_view::Horizon>()
-                .init_resource::<crate::mist::Mist>()
-                .init_resource::<WowLightData>()
-                .init_resource::<Time>()
-                .add_systems(Update, build_light_data);
-            app.world_mut()
-                .resource_mut::<crate::view::ViewDistance>()
-                .cliff_detail = on;
-            app.update();
-            let light = app.world().resource::<WowLighting>();
-            let want = [
-                light.wmo_fog_start,
-                light.wmo_fog_end,
-                if on { 1.0 } else { 0.0 },
-                0.0,
-            ];
-            assert_eq!(app.world().resource::<WowLightData>().0.rows[19], want);
-        }
     }
 
     /// The packed SH block gives `Model2.bls`'s light sum `E = A + D·I·(3 + 16μ + 15μ²)/34` at
