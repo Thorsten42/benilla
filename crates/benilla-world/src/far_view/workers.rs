@@ -15,6 +15,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{computed_picture, LockRecover};
+use benilla_farview::card::{self, Card};
 use benilla_farview::gate::{Gate, When};
 use benilla_farview::landmark::{Draw, EffectSize, FarCopy, Heights, Kind, Part};
 use benilla_farview::lattice::{N, STEP};
@@ -65,6 +66,14 @@ pub(super) struct BakedModel {
     pub(super) parts: Vec<ModelPart>,
     pub(super) effect: EffectSize,
     pub(super) gate: Option<Gate>,
+    pub(super) card: Option<CardMade>,
+}
+
+/// A tree's card: its picture ready to upload, and where its quads stand (the levels are in the
+/// picture).
+pub(super) struct CardMade {
+    pub(super) picture: Image,
+    pub(super) shape: Card,
 }
 
 /// One draw of a far copy, in Bevy space about the model's origin.
@@ -240,6 +249,14 @@ fn work(shared: &Shared, baker: &mut Baker) {
                     parts: copy.parts.iter().map(model_part).collect(),
                     effect: copy.effect,
                     gate: copy.gate,
+                    card: copy.card.map(|mut shape| CardMade {
+                        picture: computed_picture(
+                            card::EDGE as u32,
+                            std::mem::take(&mut shape.levels),
+                            false,
+                        ),
+                        shape,
+                    }),
                 };
                 shared.desk.lock_recover().models_done.push(made);
                 continue;
