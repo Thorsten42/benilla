@@ -99,6 +99,7 @@ pub(super) fn finish(
     if let Some(flash) = thunder.map(|t| t.flash).filter(|f| *f > 0.0) {
         crate::weather::lit(resolved, flash);
     }
+    resolved.body_lift = view.lamp_light.clamp(0.0, 1.0);
     // A cave without a day has no night either.
     if view.lamp_light > 0.0 && !resolved.dayless {
         static DIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
@@ -181,6 +182,30 @@ mod tests {
         }
         let (start, end) = scene_fog(417.0, -0.5, &view(777.0, 1.0), Some(6000.0), false);
         assert_eq!(start, -0.5 * end);
+    }
+
+    /// A body over a dark floor is lit more under Lamp Light, one over a light floor as before,
+    /// brighter floors stay the brighter ones, and without it every floor lights as it did.
+    #[test]
+    fn a_dark_floor_lights_a_body_less_darkly_under_lamp_light() {
+        let mut light = WowLighting::default();
+        let (path, pillar) = ([0.23, 0.31, 0.376], [0.086, 0.168, 0.176]);
+        for floor in [path, pillar, [0.0; 3]] {
+            assert_eq!(light.body_ambient(floor), floor);
+        }
+        light.body_lift = 1.0;
+        assert_eq!(light.body_ambient(path), path);
+        let lifted = light.body_ambient(pillar);
+        assert!(
+            lifted[2] > 1.4 * pillar[2] && lifted[2] < path[2],
+            "{lifted:?}"
+        );
+        let mut last = 0.0;
+        for step in 0..=20 {
+            let top = light.body_ambient([step as f32 / 50.0; 3])[0];
+            assert!(top > last, "{step}: {top} after {last}");
+            last = top;
+        }
     }
 
     #[test]
