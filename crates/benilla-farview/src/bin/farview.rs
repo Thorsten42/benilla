@@ -50,6 +50,9 @@ enum Command {
         /// Lists each far copy's draws under its file.
         #[arg(long)]
         parts: bool,
+        /// A folder each tree's card is written to as a picture.
+        #[arg(long)]
+        cards: Option<PathBuf>,
     },
 }
 
@@ -118,12 +121,19 @@ fn main() -> Result<()> {
             at,
             reach,
             parts,
-        } => list_landmarks(&map, at, reach, parts),
+            cards,
+        } => list_landmarks(&map, at, reach, parts, cards.as_deref()),
     }
 }
 
 /// Prints the landmarks of the tiles within `reach` of `at`, by file, largest draw first.
-fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result<()> {
+fn list_landmarks(
+    map: &str,
+    at: (f32, f32),
+    reach: f32,
+    detail: bool,
+    cards: Option<&Path>,
+) -> Result<()> {
     let start = Instant::now();
     let mut baker = Baker::new(archives()?);
     let want = Want {
@@ -155,10 +165,39 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
     let start = Instant::now();
     let mut rows = Vec::new();
     for (&(kind, file), &(count, shaded)) in &files {
-        let FarCopy { parts, effect, .. } = baker.far_copy(kind, file).unwrap_or_else(|e| {
+        let FarCopy {
+            parts,
+            effect,
+            card,
+            ..
+        } = baker.far_copy(kind, file).unwrap_or_else(|e| {
             println!("unreadable: {file}: {e:#}");
             FarCopy::default()
         });
+        let tall = card.as_ref().map(|c| c.height() * largest[file]);
+        if detail && kind == Kind::Model {
+            let crown = benilla_farview::card::crown_share(&parts);
+            println!("crown {crown:.2} card {} {file}", card.is_some());
+        }
+        if let (Some(card), Some(folder)) = (&card, cards) {
+            std::fs::create_dir_all(folder)?;
+            let name = file.rsplit('\\').next().unwrap_or(file);
+            // Over a grey ground, as a level's test shows it: a texel under the key is air.
+            let rgb: Vec<u8> = card.levels[0]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| {
+                    if p[3] >= 128 {
+                        [p[0], p[1], p[2]]
+                    } else {
+                        [96, 96, 104]
+                    }
+                })
+                .collect();
+            let edge = benilla_farview::card::EDGE;
+            write_png(&folder.join(format!("{name}.png")), &rgb, edge, edge)?;
+        }
         let triangles: usize = parts.iter().map(|p| p.indices.len() / 3).sum();
         let draws: Vec<String> = parts
             .iter()
@@ -184,16 +223,20 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
             file,
             draws,
             effect.at(largest[file]),
+            tall,
         ));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.6.cmp(b.6)));
-    println!("placed  shaded  draws  triangles  effect  file");
-    for (_, count, shaded, parts, triangles, kind, file, draws, effect) in &rows {
+    println!("placed  shaded  draws  triangles  effect  card  file");
+    for (_, count, shaded, parts, triangles, kind, file, draws, effect, tall) in &rows {
         let kind = match kind {
             Kind::Model => "model",
             Kind::Building => "building",
         };
-        println!("{count:6}  {shaded:6}  {parts:5}  {triangles:9}  {effect:6.1}  {kind} {file}");
+        let card = tall.map_or("   -".to_string(), |t| format!("{t:4.0}"));
+        println!(
+            "{count:6}  {shaded:6}  {parts:5}  {triangles:9}  {effect:6.1}  {card}  {kind} {file}"
+        );
         for draw in draws.iter().filter(|_| detail) {
             println!("                {draw}");
         }
@@ -204,11 +247,16 @@ fn list_landmarks(map: &str, at: (f32, f32), reach: f32, detail: bool) -> Result
         start.elapsed().as_secs_f32()
     );
     println!(
-        "{} landmarks of {} files: {} draws, {} triangles",
+        "{} landmarks of {} files: {} draws, {} triangles; {} landmarks of {} files have a card",
         placed.len(),
         rows.len(),
         rows.iter().map(|r| r.1 * r.3).sum::<usize>(),
         rows.iter().map(|r| r.0).sum::<usize>(),
+        rows.iter()
+            .filter(|r| r.9.is_some())
+            .map(|r| r.1)
+            .sum::<usize>(),
+        rows.iter().filter(|r| r.9.is_some()).count(),
     );
     Ok(())
 }

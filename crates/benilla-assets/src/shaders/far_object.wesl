@@ -28,7 +28,8 @@ import benilla_assets::shaders::air;
 
 struct FarObject {
     // x = a model's share of the sun, 1 on lit ground and 0.5 on shadowed, or 0 for a building
-    // (lit by the plain light sum); y = unlit; z = a cutout; w = 0 opaque, 1 blended, 2 added.
+    // (lit by the plain light sum); y = unlit; z = a cutout; w = 0 opaque, 1 blended, 2 added,
+    // 3 a tree's card (`benilla_farview::card`), blended.
     kind: vec4<f32>,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> o: FarObject;
@@ -156,12 +157,18 @@ fn shade(in: FarVsOut) -> FarFsOut {
         let leaves = (texel.rgb - (1.0 - texel.a) * cut.rgb) / max(texel.a, 1.0 / 16.0);
         rgb = mix(texel.rgb, clamp(leaves, vec3<f32>(0.0), vec3<f32>(1.0)), out_there);
     }
+    // A card is blended by its cover, as a crown's own leaves are out there: its picture holds
+    // the tree's mean colour where it is air, so a thin twig keeps its colour.
+    let card = o.kind.w > 2.5;
+    if (card && cover < 1.0 / 255.0) {
+        discard;
+    }
     rgb = rgb * in.primary.rgb;
     cover = cover * in.primary.a;
     var alpha = 1.0;
     // Glow fades into the haze by fading out: it is added to a frame already fogged. The blend adds
     // what is written here and keeps the frame under it.
-    let glows = o.kind.w > 1.5;
+    let glows = o.kind.w > 1.5 && !card;
     if (glows) {
         rgb = rgb * cover;
         alpha = 0.0;
