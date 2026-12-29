@@ -109,6 +109,29 @@ impl Breeze {
     }
 }
 
+/// The steps a yard of a vertex's height and of its place over its tuft's foot is kept in, and the
+/// yards to either side that fit; `wow_model.wesl`'s `Stalk` unpacks them.
+const HEIGHT_STEPS: f32 = 256.0;
+const PLACE_STEPS: f32 = 64.0;
+const PLACE_REACH: f32 = 16.0;
+const PLACE_ROW: f32 = 2048.0;
+
+/// A ground cover vertex's second texture coordinate: how high it stands over its tuft's foot with
+/// how much the plant gives (0 to 1) behind the point, and where it stands beside the foot. The
+/// wind and a passing body move a tuft by its foot, so its picture leans and keeps its size.
+pub(crate) fn pack(off: Vec3, give: f32) -> [f32; 2] {
+    let high = (off.y.clamp(0.0, 15.9) * HEIGHT_STEPS).round();
+    let place = |v: f32| {
+        ((v + PLACE_REACH) * PLACE_STEPS)
+            .round()
+            .clamp(0.0, PLACE_ROW - 1.0)
+    };
+    [
+        high + 0.5 * give.clamp(0.0, 1.0),
+        place(off.x) * PLACE_ROW + place(off.z),
+    ]
+}
+
 /// How much a ground cover model gives in the wind, 0 for what is no plant, read off its file's
 /// name: the stock ones end in what they are and a number (`elwgra01`, `barroc02`, `dslbon03`).
 pub(crate) fn give(model: &str) -> f32 {
@@ -192,6 +215,24 @@ mod tests {
         assert!((b.rows(1.0)[3][0] - 1.0).abs() < 1e-3, "closed");
         b.step(0.1, 0.0, Some((Vec3::X * 500.0, 2.0)));
         assert_eq!(b.rows(1.0)[3][0], 500.0);
+    }
+
+    /// As the shader reads it back.
+    #[test]
+    fn a_packed_stalk_comes_back() {
+        for (off, give) in [
+            (Vec3::ZERO, 0.0),
+            (Vec3::new(1.26, 0.73, -2.4), 1.0),
+            (Vec3::new(-15.9, 15.9, 15.9), 0.45),
+        ] {
+            let [a, b] = pack(off, give);
+            assert!((a.floor() / HEIGHT_STEPS - off.y).abs() < 0.003);
+            assert!((a.fract() * 2.0 - give).abs() < 0.002);
+            let row = (b / PLACE_ROW).floor();
+            let (x, z) = (row, b - row * PLACE_ROW);
+            assert!((x / PLACE_STEPS - PLACE_REACH - off.x).abs() < 0.01);
+            assert!((z / PLACE_STEPS - PLACE_REACH - off.z).abs() < 0.01);
+        }
     }
 
     #[test]
