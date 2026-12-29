@@ -277,9 +277,11 @@ fn mirrored(
                 }
             }
             let hit = on_picture(sea.clip_from_world, start + r * far_t).xy;
-            // Toward the picture's sides and its top the image fades: beyond them nothing
-            // is known.
-            let edge = smoothstep(0.0, 0.08, min(hit.x, 1.0 - hit.x)) * smoothstep(0.0, 0.1, hit.y);
+            // Toward the picture's sides and its top the image fades: beyond them nothing is
+            // known. Over a third of the height, so that a tower leaves the water slowly as the
+            // camera tips down and its top leaves the picture, and not all at once.
+            let edge = smoothstep(0.0, 0.12, min(hit.x, 1.0 - hit.x))
+                * smoothstep(0.0, 0.35, hit.y);
             return vec4<f32>(textureSampleLevel(scene, scene_samp, hit, 0.0).rgb, edge);
         }
         before = t;
@@ -385,28 +387,36 @@ fn waved(
         }
     }
     var alpha = mix(base.a, 1.0, mirror);
-    // The shore: where the ground lies close under the sheet along the eye's ray, a line of
-    // foam that the swell moves up and down the sand. Near the eye alone: the frame's
-    // distances are too coarse far out.
+    // The shore: where the ground comes up under the sheet the water thins out over it, so the two
+    // meet without an edge. At sea the swell leaves foam there, torn, here and not there, and gone
+    // again: a band of one breadth was a chalk line round every pond and every rock. Near the eye
+    // alone: the frame's distances are too coarse far out.
     let bed = textureSampleLevel(scene, scene_samp, pixel / sea.viewport, 0.0).a;
     if (bed >= 0.0) {
         // The ground's depth under the sheet, not the ray's way through the water: seen from
         // above a ray's way is the depth itself, and a shoal a yard under the sheet was foam
-        // all over. A hand's breadth at the waterline, a little more as the swell runs up,
-        // and broken by the waves, so it is a ragged line and no flat band.
+        // all over.
         let under = max(bed - dist, 0.0) * clamp(abs(v.y), 0.15, 1.0);
-        let reach = 0.1 + 0.22 * calm * (0.5 + 0.5 * wv.w);
-        let edge = 1.0 - smoothstep(0.0, reach, under);
-        let foam = edge * smoothstep(0.25, 0.7, wv.w + 0.6 * edge)
-            * (1.0 - smoothstep(90.0, 220.0, dist))
-            * min(strength, 1.0);
-        let lit = clamp(
-            sea.ambient + sea.diffuse * 0.6,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        rgb = mix(rgb, lit, foam * 0.45);
-        alpha = max(alpha, foam * 0.55);
+        let near = (1.0 - smoothstep(90.0, 220.0, dist)) * min(strength, 1.0);
+        let thin = smoothstep(0.0, 0.18 + 0.27 * calm, under + 0.02);
+        alpha *= mix(1.0, thin, near);
+        if ocean {
+            // Where the swell runs up just now, by stretches of the shore some ten yards long.
+            let run = wave_noise(world_pos.xz / 9.0 + vec2<f32>(0.21, -0.16) * t).x;
+            let reach = 0.12 + 0.5 * smoothstep(0.35, 0.8, run);
+            let edge = 1.0 - smoothstep(0.25 * reach, reach, under);
+            let foam = edge * lace(world_pos.xz, t, footprint)
+                * smoothstep(0.3, 0.65, run) * near;
+            if (foam > 0.0) {
+                let lit = clamp(
+                    sea.ambient + sea.diffuse * 0.6,
+                    vec3<f32>(0.0),
+                    vec3<f32>(1.0),
+                );
+                rgb = mix(rgb, lit, foam * 0.6);
+                alpha = max(alpha, foam * 0.6);
+            }
+        }
     }
     // Toward the far-clip wall the sheet passes into the look a far view's water has behind it.
     let wall = sea.wall;
