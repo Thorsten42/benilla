@@ -748,19 +748,7 @@ mod tests {
             nearclip: 0.1,
             environment: 1.0,
             fog,
-            cliff_detail: false,
-            light_table: false,
-            thunder: false,
-            cloud_banks: false,
-            horizon: 0.0,
-            mist: 0.0,
-            drift: 1.0,
-            drift_speed: 1.0,
-            patches: 1.0,
-            lamp_light: 0.0,
-            grass_wind: 0.0,
-            sun_shafts: 0.0,
-            water_detail: 0.0,
+            own: crate::view::own::OwnView::classic(),
         }
     }
 

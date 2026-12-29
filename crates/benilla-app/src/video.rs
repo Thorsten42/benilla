@@ -438,31 +438,14 @@ impl VideoKnobs<'_> {
             "environmentdistance" => view.set_environment(v),
             // tortoise: the multiplier on the zone's fog distance, read by the next light resolve.
             "fogdistance" => view.set_fog(v),
-            // tortoise: the far view's distance, taken up by the next frame.
-            "horizondistance" => view.set_horizon(v),
-            // tortoise: the mist's strength, read by the next frame.
-            "mistdensity" => view.set_mist(v),
-            // tortoise: the share of the mist's banks, read by the next frame.
-            "fogdrift" => view.set_drift(v),
-            // tortoise: the mist's pace and its small clouds, read by the next frame.
-            "fogdriftspeed" => view.set_drift_speed(v),
-            "fogpatches" => view.set_patches(v),
-            // tortoise: the wind in the ground cover, read by the next frame.
-            "grasswind" => view.set_grass_wind(v),
-            // tortoise: the lamps' brightness, read by the next frame.
-            "lamplight" => view.set_lamp_light(v),
-            // tortoise: the sunbeams' strength, read by the next frame.
-            "sunshafts" => view.set_sun_shafts(v),
-            // tortoise: the water's waves, read by the next light pack.
-            "waterdetail" => view.set_water_detail(v),
-            // tortoise: the cliff projection of the terrain shader, read by the next light pack.
-            "cliffdetail" => view.cliff_detail = ev.flag(),
-            // tortoise: the player's own light tables or the game's, read by the next resolve.
-            "lighttable" => view.light_table = ev.flag(),
-            // tortoise: lightning and thunder in heavy rain, read by the weather's next tick.
-            "thunder" => view.thunder = ev.flag(),
-            // tortoise: the clouds round the peaks, read by the next frame.
-            "cloudbanks" => view.cloud_banks = ev.flag(),
+            // tortoise: the fork's own settings of the view, by their table (`view::own`); each is
+            // read by the next frame. Their names stand here because the scan for a row's reader
+            // looks for them; `cvars/far_tests.rs` holds the arm to the table.
+            name @ ("cliffdetail" | "lighttable" | "thunder" | "cloudbanks" | "horizondistance"
+            | "mistdensity" | "fogdrift" | "fogdriftspeed" | "fogpatches" | "lamplight"
+            | "grasswind" | "sunshafts" | "waterdetail") => {
+                view.own.write(name, v, ev.flag());
+            }
             // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the
             // change.
             "groundcoverdensity" => clutter.set_boost(v),
