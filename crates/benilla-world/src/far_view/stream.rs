@@ -668,9 +668,15 @@ mod tests {
             "water::from_afar(",
             "water::sun_colour(",
         ] {
-            assert!(near.contains(call) && far.contains(call), "{call}");
+            assert!(far.contains(call), "{call}");
         }
-        assert!(near.contains("far, smoothstep(0.5, 0.96, eye_z / wall));"));
+        // The detailed water's waves are the module's too, and pass into that look there.
+        assert!(near.contains("water::shelving(") && near.contains("water::waved("));
+        let shared = benilla_assets::materials::WATER_WGSL;
+        for call in ["let far = from_afar(", "sun_colour(sea.spec, sea.diffuse"] {
+            assert!(shared.contains(call), "{call}");
+        }
+        assert!(shared.contains("far, smoothstep(0.5, 0.96, eye_z / wall));"));
     }
 
     /// Far cliffs begin at the detailed terrain's slope.
