@@ -798,7 +798,10 @@ mod tests {
         for (table, lamps) in [("", 1), ("map 0\n0 0 0 255 200 100 2 15 1", 1)] {
             let mut app = App::new();
             app.insert_resource(ViewDistance {
-                lamp_light: 1.0,
+                own: crate::view::own::OwnView {
+                    lamp_light: 1.0,
+                    ..crate::view::own::OwnView::classic()
+                },
                 ..default()
             })
             .insert_resource(CurrentMap(0))
@@ -834,7 +837,10 @@ mod tests {
     fn the_region_is_made_anew_only_when_its_cell_moves() {
         let mut app = App::new();
         app.insert_resource(ViewDistance {
-            lamp_light: 1.0,
+            own: crate::view::own::OwnView {
+                lamp_light: 1.0,
+                ..crate::view::own::OwnView::classic()
+            },
             ..default()
         })
         .insert_resource(CurrentMap(0))

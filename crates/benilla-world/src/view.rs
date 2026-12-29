@@ -6,6 +6,8 @@
 
 use bevy::prelude::*;
 
+pub mod own;
+
 /// The viewer's own body, as the world needs it: the eye point for the WMO interior probe, a wading
 /// body for the water foam, the commanded speed for the precipitation tilt. Defaulted, it is no
 /// body at all, which is what the world viewer runs with.
@@ -80,59 +82,10 @@ pub struct ViewDistance {
     /// tortoise: the `fogDistance` CVar, a multiplier in [`FOG_DISTANCE_RANGE`] on the zone's fog
     /// end before the far clip caps it (`crate::lighting`); 1 is the reference.
     pub fog: f32,
-    /// tortoise: the `cliffDetail` CVar: steep terrain takes its textures from the side
-    /// (`terrain.wesl`), where the reference lays them straight down; off is the reference.
-    pub cliff_detail: bool,
-    /// tortoise: the `lightTable` CVar: a player's own light tables light the world
-    /// (`crate::lighting::OwnLightTables`), where there are any; off is the reference.
-    pub light_table: bool,
-    /// tortoise: the `thunder` CVar: heavy rain strikes lightning and thunders
-    /// (`crate::weather::Thunder`); off is the reference, whose rain never does.
-    pub thunder: bool,
-    /// tortoise: the `cloudBanks` CVar: seas of cloud lie round the highest peaks
-    /// (`crate::cloud_banks`); false, the reference, has none.
-    pub cloud_banks: bool,
-    /// tortoise: the `horizonDistance` CVar, how far lit and coloured terrain is drawn past
-    /// `farclip` (`crate::far_view`), yards; 0, the reference, draws the flat `.wdl` hull there.
-    pub horizon: f32,
-    /// tortoise: the `mistDensity` CVar, how thick the mist lies (`crate::mist`), a multiplier in
-    /// [`MIST_RANGE`]; 0, the reference, keeps its fog by distance.
-    pub mist: f32,
-    /// tortoise: the `fogDrift` CVar, how much the mist's banks count (`benilla_farview::drift`),
-    /// 0 to 1; 0 lays the mist evenly and still. Without mist it changes nothing.
-    pub drift: f32,
-    /// tortoise: the `fogDriftSpeed` CVar, how fast the mist's banks and small clouds travel
-    /// against their own pace, a multiplier in [`DRIFT_SPEED_RANGE`]; 1 is their own.
-    pub drift_speed: f32,
-    /// tortoise: the `fogPatches` CVar, how much the mist's small clouds and the windows between
-    /// them count (`benilla_farview::drift::octaves`), [`PATCHES_RANGE`]; 0 leaves the banks alone.
-    pub patches: f32,
-    /// tortoise: the `lampLight` CVar, how bright lamps, torches and lit windows light what is
-    /// round them (`crate::lighting::LampTable`), 0 to 2; 0, the reference, lights nothing.
-    pub lamp_light: f32,
-    /// tortoise: the `grassWind` CVar, how far the wind lays the ground cover over
-    /// (`crate::breeze`), 0 to 2; 0, the reference, moves nothing.
-    pub grass_wind: f32,
-    /// tortoise: the `sunShafts` CVar, how strong the sun's beams fall past what stands before it
-    /// (`crate::sun_shafts`), 0 to 2; 0, the reference, draws none.
-    pub sun_shafts: f32,
-    /// tortoise: the `waterDetail` CVar, how much of the waves, the sky's mirror image and the
-    /// sun's glitter the map's water shows (`liquid.wesl`), 0 to 2; 0, the reference, shows none.
-    pub water_detail: f32,
+    /// tortoise: the fork's own settings ([`own::OwnView`]), read through this as if they were
+    /// its own fields.
+    pub own: own::OwnView,
 }
-
-/// tortoise: the settable range of [`ViewDistance::horizon`] when it is not 0.
-const HORIZON_RANGE: std::ops::RangeInclusive<f32> = 1000.0..=8000.0;
-
-/// tortoise: the settable range of [`ViewDistance::mist`].
-const MIST_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
-
-/// tortoise: the settable range of [`ViewDistance::drift_speed`], from a quarter of the mist's own
-/// pace to four times it.
-const DRIFT_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.25..=4.0;
-
-/// tortoise: the settable range of [`ViewDistance::patches`].
-const PATCHES_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
 
 /// tortoise: the settable range of [`ViewDistance::environment`], from the reference's distances
 /// to four times them.
@@ -339,84 +292,6 @@ impl ViewDistance {
         self.fog = v.clamp(*FOG_DISTANCE_RANGE.start(), *FOG_DISTANCE_RANGE.end());
     }
 
-    /// tortoise: set the horizon from a `horizonDistance` write: 0 or less is the reference's hull,
-    /// anything else is held to [`HORIZON_RANGE`].
-    pub fn set_horizon(&mut self, v: f32) {
-        self.horizon = if v > 0.0 {
-            v.clamp(*HORIZON_RANGE.start(), *HORIZON_RANGE.end())
-        } else {
-            0.0
-        };
-    }
-
-    /// tortoise: set the mist from a `mistDensity` write, clamped to its range.
-    pub fn set_mist(&mut self, v: f32) {
-        self.mist = v.clamp(*MIST_RANGE.start(), *MIST_RANGE.end());
-    }
-
-    /// tortoise: set the banks' share from a `fogDrift` write, clamped to 0 to 1.
-    pub fn set_drift(&mut self, v: f32) {
-        self.drift = if v.is_finite() {
-            v.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-    }
-
-    /// tortoise: set the mist's pace from a `fogDriftSpeed` write, clamped to its range.
-    pub fn set_drift_speed(&mut self, v: f32) {
-        self.drift_speed = if v.is_finite() {
-            v.clamp(*DRIFT_SPEED_RANGE.start(), *DRIFT_SPEED_RANGE.end())
-        } else {
-            1.0
-        };
-    }
-
-    /// tortoise: set the small clouds' share from a `fogPatches` write, clamped to its range.
-    pub fn set_patches(&mut self, v: f32) {
-        self.patches = if v.is_finite() {
-            v.clamp(*PATCHES_RANGE.start(), *PATCHES_RANGE.end())
-        } else {
-            1.0
-        };
-    }
-
-    /// tortoise: set the lamps' brightness from a `lampLight` write, clamped to 0 to 2.
-    pub fn set_lamp_light(&mut self, v: f32) {
-        self.lamp_light = if v.is_finite() {
-            v.clamp(0.0, 2.0)
-        } else {
-            0.0
-        };
-    }
-
-    /// tortoise: set the wind in the ground cover from a `grassWind` write, clamped to 0 to 2.
-    pub fn set_grass_wind(&mut self, v: f32) {
-        self.grass_wind = if v.is_finite() {
-            v.clamp(0.0, 2.0)
-        } else {
-            0.0
-        };
-    }
-
-    /// tortoise: set the water's waves from a `waterDetail` write, clamped to 0 to 2.
-    pub fn set_water_detail(&mut self, v: f32) {
-        self.water_detail = if v.is_finite() {
-            v.clamp(0.0, 2.0)
-        } else {
-            0.0
-        };
-    }
-
-    /// tortoise: set the sunbeams' strength from a `sunShafts` write, clamped to 0 to 2.
-    pub fn set_sun_shafts(&mut self, v: f32) {
-        self.sun_shafts = if v.is_finite() {
-            v.clamp(0.0, 2.0)
-        } else {
-            0.0
-        };
-    }
-
     /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
     pub fn set_nearclip(&mut self, v: f32) {
         self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
@@ -445,7 +320,7 @@ impl Default for ViewDistance {
                     *ENVIRONMENT_DISTANCE_RANGE.end(),
                 )
             });
-        let mut view = Self {
+        Self {
             farclip,
             nearclip: NEARCLIP_DEFAULT,
             environment,
@@ -456,88 +331,8 @@ impl Default for ViewDistance {
                 .map_or(1.0, |v| {
                     v.clamp(*FOG_DISTANCE_RANGE.start(), *FOG_DISTANCE_RANGE.end())
                 }),
-            // `$WOW_CLIFF_DETAIL=1` arms it for the session.
-            cliff_detail: std::env::var("WOW_CLIFF_DETAIL").is_ok_and(|v| v == "1"),
-            // `$WOW_LIGHT_TABLE`, a folder of light tables, chooses them for the session.
-            light_table: std::env::var_os("WOW_LIGHT_TABLE").is_some(),
-            // `$WOW_THUNDER=1` arms it for the session.
-            thunder: std::env::var("WOW_THUNDER").is_ok_and(|v| v == "1"),
-            // `$WOW_CLOUDS=1` draws the banks for the session.
-            cloud_banks: std::env::var("WOW_CLOUDS").is_ok_and(|v| v == "1"),
-            horizon: 0.0,
-            mist: 0.0,
-            drift: 1.0,
-            drift_speed: 1.0,
-            patches: 1.0,
-            lamp_light: 0.0,
-            grass_wind: 0.0,
-            sun_shafts: 0.0,
-            water_detail: 0.0,
-        };
-        // `$WOW_WATER_DETAIL` (0 to 2) lays waves on the water for the session.
-        if let Some(v) = std::env::var("WOW_WATER_DETAIL")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_water_detail(v);
+            own: own::OwnView::of_session(),
         }
-        // `$WOW_SUN_SHAFTS` (0 to 2) draws the sunbeams for the session.
-        if let Some(v) = std::env::var("WOW_SUN_SHAFTS")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_sun_shafts(v);
-        }
-        // `$WOW_GRASS_WIND` (0 to 2) sets the wind in the ground cover for the session.
-        if let Some(v) = std::env::var("WOW_GRASS_WIND")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_grass_wind(v);
-        }
-        // `$WOW_LAMP_LIGHT` (0 to 2) lights the lamps for the session.
-        if let Some(v) = std::env::var("WOW_LAMP_LIGHT")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_lamp_light(v);
-        }
-        // `$WOW_MIST_DRIFT` (0 to 1) sets the banks' share for the session.
-        if let Some(v) = std::env::var("WOW_MIST_DRIFT")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_drift(v);
-        }
-        // `$WOW_MIST_SPEED` (a multiple) sets the mist's pace for the session, and
-        // `$WOW_MIST_PATCHES` (0 to 2) the small clouds' share.
-        if let Some(v) = std::env::var("WOW_MIST_SPEED")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_drift_speed(v);
-        }
-        if let Some(v) = std::env::var("WOW_MIST_PATCHES")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_patches(v);
-        }
-        // `$WOW_HORIZON_DISTANCE` (yd) opens the far view for the session.
-        if let Some(v) = std::env::var("WOW_HORIZON_DISTANCE")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_horizon(v);
-        }
-        // `$WOW_MIST_DENSITY` lays the mist for the session.
-        if let Some(v) = std::env::var("WOW_MIST_DENSITY")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            view.set_mist(v);
-        }
-        view
     }
 }
 
@@ -785,19 +580,7 @@ mod tests {
             nearclip: 0.3,
             environment: 1.0,
             fog: 1.0,
-            cliff_detail: false,
-            light_table: false,
-            thunder: false,
-            cloud_banks: false,
-            horizon: 0.0,
-            mist: 0.0,
-            drift: 1.0,
-            drift_speed: 1.0,
-            patches: 1.0,
-            lamp_light: 0.0,
-            grass_wind: 0.0,
-            sun_shafts: 0.0,
-            water_detail: 0.0,
+            own: own::OwnView::classic(),
         });
         app.update();
         let near = |app: &App| match app.world().get::<Projection>(cam).unwrap() {
