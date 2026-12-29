@@ -86,6 +86,24 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| mix(a[i], b[i], t))
 }
 
+/// How far the strongest pink or violet goes towards grey.
+const GREY_SHARE: f32 = 0.75;
+
+/// A colour of the air whose pink or violet goes towards the grey of its own brightness, by
+/// `share`. Violet is what red and blue have in common over the green, so greens, oranges and
+/// blues stay as they are. Teldrassil's morning, pink in the light tables and violet in a fog
+/// table, stood as one shining wall of colour over the sea, with grey clouds before it.
+pub fn greyed(c: [f32; 3], share: f32) -> [f32; 3] {
+    let top = c[0].max(c[1]).max(c[2]);
+    let violet = c[0].min(c[2]) - c[1];
+    if top <= 0.0 || violet <= 0.0 {
+        return c;
+    }
+    let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let t = GREY_SHARE * share.clamp(0.0, 1.0) * smooth(0.04, 0.3, violet / top);
+    c.map(|v| mix(v, grey, t))
+}
+
 fn smooth(from: f32, to: f32, v: f32) -> f32 {
     let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -141,6 +159,15 @@ impl Layers {
     fn with_banks_of(mut self, rule: &Self) -> Self {
         if self.banks < 0.0 {
             self.banks = rule.banks;
+        }
+        self
+    }
+
+    /// The same mist with its pink and violet turned towards grey ([`greyed`]).
+    pub fn greyed(mut self) -> Self {
+        for layer in &mut self.of {
+            layer.shade = greyed(layer.shade, 1.0);
+            layer.sun = greyed(layer.sun, 1.0);
         }
         self
     }
@@ -1563,6 +1590,23 @@ mod tests {
             .zip(zone.layers().of[FAR].shade.iter().zip(sky))
         {
             assert!((got - (own + (sky - own) * MEET_SKY)).abs() < 1e-6);
+        }
+    }
+
+    /// Pink and violet lose most of their colour and keep their brightness; every other hue is
+    /// handed back as it came.
+    #[test]
+    fn only_pink_and_violet_turn_grey() {
+        let spread = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        for pink in [[0.98, 0.62, 1.0], [0.55, 0.33, 0.88]] {
+            let grey = greyed(pink, 1.0);
+            assert!(spread(grey) < 0.5 * spread(pink), "{pink:?} {grey:?}");
+            let bright = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+            assert!((bright(grey) - bright(pink)).abs() < 1e-5);
+            assert_eq!(greyed(pink, 0.0), pink);
+        }
+        for other in [[0.9, 0.5, 0.2], [0.2, 0.6, 0.3], [0.3, 0.5, 0.9], [0.0; 3]] {
+            assert_eq!(greyed(other, 1.0), other);
         }
     }
 }

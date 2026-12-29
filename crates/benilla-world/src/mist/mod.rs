@@ -462,7 +462,7 @@ fn resolve_mist(
     }) * air::dusk(light.celestial_dir.y)
         * air::calm(light.storm_bcc);
     let over = std::array::from_fn(|i| 0.5 * (light.sky[3][i] + light.sky[2][i]));
-    layers = layers.meet_dusk(over, dusk);
+    layers = layers.meet_dusk(over, dusk).greyed();
     // Rain and snow lay the mist evenly: the banks are fine weather's, as the clear spells are.
     layers.banks *= air::calm(light.storm_bcc);
     if ffx.runs(false) {

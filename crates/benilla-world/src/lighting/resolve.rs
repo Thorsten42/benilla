@@ -440,7 +440,13 @@ pub(super) fn update_time_lighting(
         dayless: !reference_light() && sampler.as_ref().is_some_and(|s| !s.game.lights_map(map)),
     };
     // tortoise: a strike of lightning, and the darker night under Lamp Light.
-    fork::finish(&mut resolved, &view, thunder.as_deref(), celestial_dir.y);
+    fork::finish(
+        &mut resolved,
+        &view,
+        thunder.as_deref(),
+        celestial_dir.y,
+        ghost,
+    );
     // Assigned only on a change: the deref marks the resource changed, and readers gate on that.
     if *lighting != resolved {
         *lighting = resolved;
