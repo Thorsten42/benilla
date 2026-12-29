@@ -10,41 +10,24 @@ use crate::view::WorldCamera;
 use crate::world_map::CurrentMap;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_farview::ring;
 use benilla_formats::{Atmosphere, LightCatalog};
 
-use super::{
-    daynight, quantize_glow, ClockSource, GameClock, LightSampler, OwnLightTables, WowLighting,
-};
+use super::{daynight, quantize_glow, ClockSource, GameClock, LightSampler, WowLighting};
+
+mod fork; // tortoise: the fork's own steps of the resolve
 
 /// The scene-fog stage (`0x6cee30`): the pushed pair `end = min(zone end, farclip)` and
 /// `start = frac × end`, unclamped. The storm's negative fraction (Elwynn −0.5) floors the near
 /// field at `1 − 1/(1−frac)`, about 33% fog at the eye: the constant storm veil.
 ///
 /// Deviation (tortoise, the `fogDistance` CVar): the zone end is first multiplied by
-/// `view.fog`, 1 by default, which is the reference's pair. With a far view open (`horizon`, its
-/// distance) the pair is `benilla_farview`'s haze ramp instead, because the ground goes on past
-/// `farclip` then.
-///
-/// A ghost keeps the reference's pair under both: the death profile's near fog is the look of
-/// being dead, a bright veil between the nearest trees, and pushed away the world of the dead
-/// reads as a grey day. `$WOW_GHOST_FOG=0` stretches it like the living's, for a comparison.
+/// `view.fog`, 1 by default, which is the reference's pair.
 fn scene_fog(
     fog_end_raw: f32,
     fog_start_frac: f32,
     view: &crate::view::ViewDistance,
-    horizon: Option<f32>,
-    ghost: bool,
 ) -> (f32, f32) {
-    static GHOST_OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let own = ghost
-        && *GHOST_OWN.get_or_init(|| std::env::var("WOW_GHOST_FOG").map_or(true, |v| v != "0"));
-    if let (Some(horizon), false) = (horizon, own) {
-        let knee = ring::haze_knee(horizon, view.farclip);
-        return ring::far_fog(fog_end_raw, fog_start_frac, view.fog, knee);
-    }
-    let scale = if own { 1.0 } else { view.fog };
-    let end = (fog_end_raw * scale).min(view.farclip);
+    let end = (fog_end_raw * view.fog).min(view.farclip);
     (fog_start_frac * end, end)
 }
 
@@ -188,27 +171,14 @@ pub(super) fn setup_lighting(
     mut commands: Commands,
     world_assets: Option<ResMut<WorldAssets>>,
     view: Res<crate::view::ViewDistance>,
-    own_tables: Res<OwnLightTables>,
+    own_tables: Res<super::OwnLightTables>,
 ) {
     let Some(world_assets) = world_assets else {
         return;
     };
     let mut chain = world_assets.chain.lock_recover();
-    // tortoise: a player's own tables beside the game's; a folder that does not read is named in
-    // the log and leaves the game's alone.
-    let own = own_tables.0.as_deref().and_then(|folder| {
-        match LightCatalog::load_over(&mut chain, folder) {
-            Ok(Some(cat)) => {
-                info!("light tables: {}", folder.display());
-                Some(cat)
-            }
-            Ok(None) => None,
-            Err(e) => {
-                warn!("light tables {}: {e:#}", folder.display());
-                None
-            }
-        }
-    });
+    // tortoise: a player's own tables beside the game's.
+    let own = fork::light_tables(&mut chain, &own_tables);
     let catalog = match LightCatalog::load(&mut chain) {
         Ok(cat) => Some(cat),
         Err(e) => {
@@ -238,7 +208,7 @@ pub(super) fn setup_lighting(
         "Elwynn noon lighting from Light.dbc: sun diffuse {:?}, ambient {:?}",
         atmo.sun_diffuse, atmo.ambient
     );
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, None, false);
+    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view);
     commands.insert_resource(WowLighting {
         ambient: atmo.ambient,
         diffuse: atmo.sun_diffuse,
@@ -382,18 +352,15 @@ pub(super) fn update_time_lighting(
         zone_fade.step(atmo, wow_pos, cut, viewer.world_covered, dt)
     };
     // tortoise: under the mist the evening's light comes from the sun one sees.
-    let sun_dir = if view.mist > 0.0 {
-        daynight::low_sun_direction(minute_f, view.mist)
-    } else {
-        daynight::sun_direction(minute_f)
-    };
+    let sun_dir = fork::sun_direction(minute_f, &view);
     let celestial_dir = daynight::celestial_sun_direction(minute_f);
 
     // Elwynn commits 125/500 clear and −139/278 at full storm (`0x6cee30`): the negative start is
     // the near veil, and the short storm end whites out the middle distance.
     // The underwater fog is the liquid's own, whatever stands on the horizon.
     let far = horizon.distance().filter(|_| !submerged.any());
-    let (fog_start, fog_end) = scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, far, ghost);
+    let (fog_start, fog_end) =
+        fork::scene_fog(atmo.fog_end, atmo.fog_start_frac, &view, far, ghost);
     // The interior crossfade is its own triple; the scene fog stays untouched. Submerged, the
     // underwater param owns the fog and the ramp is bypassed, as the reference snaps it for magma
     // and slime inside an MFOG interior (`0x6cef6f`); the reference's MFOG underwater block
@@ -460,28 +427,8 @@ pub(super) fn update_time_lighting(
         },
         cloud_glow_track: daynight::cloud_glow_track(minute_f),
     };
-    // tortoise: a strike of lightning lights the frame; without the `thunder` CVar there is none.
-    if let Some(flash) = thunder.as_ref().map(|t| t.flash).filter(|f| *f > 0.0) {
-        crate::weather::lit(&mut resolved, flash);
-    }
-    // tortoise: with Lamp Light on the night's own light comes down, so that the lamps carry the
-    // picture (`$WOW_LAMP_NIGHT=<0..1>`, the share taken off at deep night and full Lamp Light; 0
-    // keeps the night as it is).
-    // Deviation (tortoise, a darker night under Lamp Light): 1.12.1 lights the night by its
-    // ambient and moon colours alone and has no lamps that light the ground, because with lamps
-    // lighting the ground at the reference's night brightness they hardly show.
-    if view.lamp_light > 0.0 {
-        static DIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-        let dim = *DIM.get_or_init(|| {
-            std::env::var("WOW_LAMP_NIGHT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(LAMP_NIGHT_DIM)
-        });
-        let keep = lamp_night_keep(view.lamp_light, celestial_dir.y, dim);
-        resolved.ambient = hsv_value_scale(resolved.ambient, keep);
-        resolved.diffuse = hsv_value_scale(resolved.diffuse, keep);
-    }
+    // tortoise: a strike of lightning, and the darker night under Lamp Light.
+    fork::finish(&mut resolved, &view, thunder.as_deref(), celestial_dir.y);
     // Assigned only on a change: the deref marks the resource changed, and readers gate on that.
     if *lighting != resolved {
         *lighting = resolved;
@@ -694,18 +641,6 @@ mod ocean_ramp_tests {
     }
 }
 
-/// The share of the night's own light that Lamp Light takes off at deep night, at a setting of 1
-/// or more.
-pub const LAMP_NIGHT_DIM: f32 = 0.35;
-
-/// What is left of the night's ambient and moon light under Lamp Light: all of it by day, and
-/// `1 - dim` at deep night with the setting at 1 or more; a lower setting takes less.
-pub fn lamp_night_keep(lamp_light: f32, sun_height: f32, dim: f32) -> f32 {
-    let t = ((0.05 - sun_height) / 0.17).clamp(0.0, 1.0);
-    let night = t * t * (3.0 - 2.0 * t);
-    1.0 - dim.clamp(0.0, 1.0) * lamp_light.clamp(0.0, 1.0) * night
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,59 +677,6 @@ mod tests {
         assert!(ramp.staged.is_none(), "latch releases at t = 0");
     }
 
-    fn view(farclip: f32, fog: f32) -> crate::view::ViewDistance {
-        crate::view::ViewDistance {
-            farclip,
-            nearclip: 0.1,
-            environment: 1.0,
-            fog,
-            own: crate::view::own::OwnView::classic(),
-        }
-    }
-
-    /// `0x6cee30`: the zone's end capped at `farclip`, the start its fraction, sign kept.
-    #[test]
-    fn the_scene_fog_is_the_references_without_a_far_view() {
-        for (end, frac, farclip, want) in [
-            (500.0, 0.25, 777.0, (125.0, 500.0)),
-            (500.0, 0.25, 350.0, (87.5, 350.0)),
-            (278.0, -0.5, 777.0, (-139.0, 278.0)),
-        ] {
-            assert_eq!(scene_fog(end, frac, &view(farclip, 1.0), None, false), want);
-        }
-        assert_eq!(
-            scene_fog(200.0, 0.5, &view(777.0, 2.0), None, false),
-            (200.0, 400.0)
-        );
-    }
-
-    /// tortoise: a ghost's fog is the reference's pair, whatever the fog setting and the far view
-    /// make of the living's.
-    #[test]
-    fn a_ghost_keeps_the_death_profiles_own_fog() {
-        let reference = scene_fog(200.0, 0.5, &view(777.0, 1.0), None, false);
-        for (fog, horizon) in [(1.0, None), (3.75, None), (3.75, Some(8000.0))] {
-            let ghost = scene_fog(200.0, 0.5, &view(777.0, fog), horizon, true);
-            assert_eq!(ghost, reference, "{fog} {horizon:?}");
-        }
-    }
-
-    /// With a far view the ground at the wall is never fogged out, however short the view, and the
-    /// player's multiplier still clears the air.
-    #[test]
-    fn a_far_view_leaves_ground_to_see_at_the_wall() {
-        for farclip in [177.0, 777.0, 1277.0] {
-            let at_wall = |fog| {
-                let (start, end) = scene_fog(417.0, 0.0, &view(farclip, fog), Some(6000.0), false);
-                (end - farclip) / (end - start)
-            };
-            assert!(at_wall(1.0) > 0.49, "{farclip}: {}", at_wall(1.0));
-            assert!(at_wall(4.0) > at_wall(1.0));
-        }
-        let (start, end) = scene_fog(417.0, -0.5, &view(777.0, 1.0), Some(6000.0), false);
-        assert_eq!(start, -0.5 * end);
-    }
-
     /// A record end past the farclip commits the farclip (`0x6cef43` against `[0xce9b94]`), and
     /// the start scales off the clamped end.
     #[test]
@@ -808,14 +690,5 @@ mod tests {
         let (_, start, end) = ramp.blend(Some(target), [0.0; 3], 0.0, 200.0, 300.0, 4.0);
         assert!((end - 300.0).abs() < 1e-4);
         assert!((start - 75.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn lamp_light_darkens_the_night_and_leaves_the_day() {
-        assert_eq!(lamp_night_keep(2.0, 0.6, LAMP_NIGHT_DIM), 1.0);
-        assert_eq!(lamp_night_keep(0.0, -0.6, LAMP_NIGHT_DIM), 1.0);
-        assert!((lamp_night_keep(2.0, -0.6, LAMP_NIGHT_DIM) - (1.0 - LAMP_NIGHT_DIM)).abs() < 1e-6);
-        let half = lamp_night_keep(0.5, -0.6, LAMP_NIGHT_DIM);
-        assert!(half > 1.0 - LAMP_NIGHT_DIM && half < 1.0);
     }
 }
