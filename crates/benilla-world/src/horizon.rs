@@ -776,7 +776,11 @@ fn build_horizon(
         windows: windows.clone(),
         reach: reach.as_deref().map_or_else(Vec::new, |r| r.0.clone()),
         farclip: view_dist.farclip,
-        lod: lod.as_deref().copied().unwrap_or_default(),
+        lod: lod
+            .as_deref()
+            .copied()
+            .unwrap_or_default()
+            .stretched(&view_dist),
         eye: cam.iter().next().map(|(t, p)| {
             let lens = match p {
                 Projection::Perspective(p) => Some([p.fov, p.aspect_ratio, p.near, p.far]),

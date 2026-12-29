@@ -191,6 +191,23 @@ pub struct WaterChunkInfo {
     grid: LiquidGrid,
 }
 
+impl WaterChunkInfo {
+    /// tortoise: the middle of a sheet of lava and half its lesser side, Bevy space and yards, for
+    /// the glow it gives the air over it (`crate::lamp_halos`); `None` for any other liquid.
+    pub(crate) fn lava(&self) -> Option<(Vec3, f32)> {
+        if self.kind != LiquidKind::Magma || !self.grid.drawn.contains(&true) {
+            return None;
+        }
+        let middle = [
+            0.5 * (self.min_x + self.max_x),
+            0.5 * (self.min_y + self.max_y),
+            self.grid.fallback_z,
+        ];
+        let half = 0.5 * (self.max_x - self.min_x).min(self.max_y - self.min_y);
+        Some((benilla_assets::coords::wow_to_bevy(middle), half))
+    }
+}
+
 /// A surface's vertex grid in world WoW space and its lattice basis. A MODF placement is affine, so
 /// the XY positions stay `origin + i·u + j·v` (to 0.0005 yd on Blackrock's rotated 55×82 grid) and
 /// a world XY inverts to a cell with one 2×2 solve.
