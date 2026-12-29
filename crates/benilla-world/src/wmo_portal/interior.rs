@@ -412,6 +412,7 @@ pub fn indoors_at<'a>(
             adt_tiles,
             feet_world,
             LightAttach::DownRay,
+            false,
         )
         .0,
         IndoorVerdict::DayNight | IndoorVerdict::Baked { .. }
@@ -458,6 +459,11 @@ pub enum IndoorVerdict {
 /// `anchor_world` is the attach's anchor ([`LightAttach`]). Also returns the winning room as
 /// `(key, group)`, or `None` outdoors: the per-(instance, group) render record the attach creates
 /// (`0x685f85`, `[P+0x98]`), where the interior-fog gate is asked. Pass `()` as the key to skip it.
+///
+/// Deviation (tortoise, `dayless`, a map with no light of its own): the floor's baked colour lights
+/// a body on a day/night face too, because the reference lights it by Azeroth's sky there: in the
+/// canyon of Wailing Caverns, whose glowing stream carries the bit, everyone turned black at night
+/// between walls that stay as bright as by day. `$WOW_LIGHT_REFERENCE=1` restores the reference.
 pub fn indoor_verdict_at<'a, K: Copy>(
     wmos: &Assets<WmoModel>,
     instances: impl IntoIterator<Item = (K, &'a WmoPortalInstance)>,
@@ -465,6 +471,7 @@ pub fn indoor_verdict_at<'a, K: Copy>(
     adt_tiles: &Assets<AdtTile>,
     anchor_world: Vec3,
     attach: LightAttach,
+    dayless: bool,
 ) -> (IndoorVerdict, Option<(K, usize)>) {
     let probe_world = anchor_world + Vec3::Y * POSITION_PROBE_LIFT;
     let instances: Vec<(K, &WmoPortalInstance)> = instances.into_iter().collect();
@@ -496,7 +503,7 @@ pub fn indoor_verdict_at<'a, K: Copy>(
     let Some((gi, mocv, mopy_daynight)) = sample else {
         return (IndoorVerdict::DayNight, room);
     };
-    if mopy_daynight {
+    if mopy_daynight && !dayless {
         return (IndoorVerdict::DayNight, room);
     }
     let lobes = model

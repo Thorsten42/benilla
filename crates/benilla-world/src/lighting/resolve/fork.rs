@@ -85,7 +85,8 @@ pub(super) fn finish(
     if let Some(flash) = thunder.map(|t| t.flash).filter(|f| *f > 0.0) {
         crate::weather::lit(resolved, flash);
     }
-    if view.lamp_light > 0.0 {
+    // A cave without a day has no night either.
+    if view.lamp_light > 0.0 && !resolved.dayless {
         static DIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
         let dim = *DIM.get_or_init(|| {
             std::env::var("WOW_LAMP_NIGHT")

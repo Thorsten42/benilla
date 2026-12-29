@@ -25,7 +25,7 @@ mod probe;
 mod room_vis;
 mod seed;
 
-use fog::select_wmo_fog;
+use fog::{haze_at, select_wmo_fog};
 pub use fog::{CameraWmoFog, WmoFogTarget};
 pub use interior::{
     indoor_verdict_at, indoors_at, seat_wmo_areas, terrain_z_local, IndoorVerdict, LightAttach,
@@ -477,7 +477,14 @@ pub(crate) fn compute_wmo_pvs(
         {
             if true_interior(n) {
                 let at = bevy_to_wow(local_from_world.transform_point3(at));
-                player_fog = Some(select_wmo_fog(&model.fogs, n.fog_indices, at));
+                let first = usize::from(n.ref_start);
+                let doors = first..first + usize::from(n.ref_count);
+                let next = (model.portal_refs.get(doors).unwrap_or_default().iter())
+                    .filter_map(|r| model.group_nav.get(r.group as usize))
+                    .filter(|n| true_interior(n))
+                    .map(|n| n.fog_indices);
+                let rooms = std::iter::once(n.fog_indices).chain(next);
+                player_fog = Some(haze_at(&model.fogs, rooms, at));
             }
         }
         if inst.bypass_change_detection().visible != fresh.visible {
