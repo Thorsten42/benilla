@@ -105,6 +105,9 @@ pub struct WowLighting {
     pub(crate) cloud_glow_dir: Vec3,
     /// The cloud glow's day envelope (`0xce9ab8`), times `1 − 0.75·bcc` for the glow intensity.
     pub(crate) cloud_glow_track: f32,
+    /// tortoise: the map has no light of its own (most dungeons), so the day's light here is
+    /// Azeroth's, borrowed ([`LightCatalog::lights_map`]).
+    pub(crate) dayless: bool,
 }
 
 impl WowLighting {

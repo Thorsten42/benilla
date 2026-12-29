@@ -721,6 +721,7 @@ fn resolve_anchor_law(
         adt_tiles,
         attach_at,
         attach,
+        lighting.dayless,
     );
     // An outdoor-class WMO surface (street, deck, porch) sets the node's skip-shadow bit: the lit
     // 2.5 target with no MCSH beneath, which `entity_shade` reads.
