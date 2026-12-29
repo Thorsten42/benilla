@@ -228,6 +228,55 @@ fn seen(map: u32, eye: Vec3, reach: f32, clock: f32, storm: f32) -> Vec<Drawn> {
     out
 }
 
+/// The part of the picture the drum a bank is marched in can show on (`cloud_banks.wesl`'s
+/// `march`), as the uv of its two corners: `None` for a drum that lies whole behind the eye or
+/// whole past one side of the picture, and all of the picture for one the eye's plane cuts.
+fn on_picture(clip_from_world: Mat4, bank: &Drawn, storm: f32) -> Option<[Vec2; 2]> {
+    let wide = bank.bank.wide * 1.6 * (1.0 + 0.25 * storm);
+    let top = bank.at.y + 1.5 * bank.bank.high * (1.0 + 0.5 * storm);
+    let foot = bank.at.y - 0.9 * bank.bank.high;
+    let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
+    // How many of its box's corners lie before the eye, and past each of the picture's sides.
+    let (mut before, mut past) = (0, [0; 4]);
+    for corner in 0..8u8 {
+        let side = |bit: u8| if corner & bit == 0 { -wide } else { wide };
+        let y = if corner & 2 == 0 { foot } else { top };
+        let p = Vec3::new(bank.at.x + side(1), y, bank.at.z + side(4));
+        let clip = clip_from_world * p.extend(1.0);
+        for (count, out) in past.iter_mut().zip([
+            clip.x < -clip.w,
+            clip.x > clip.w,
+            clip.y < -clip.w,
+            clip.y > clip.w,
+        ]) {
+            *count += u8::from(out);
+        }
+        // The depth before the eye's plane, in yards.
+        if clip.w > 0.05 {
+            before += 1;
+            let uv = Vec2::new(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            (low, high) = (low.min(uv), high.max(uv));
+        }
+    }
+    if before == 0 || past.contains(&8) {
+        None
+    } else if before == 8 {
+        Some([low.max(Vec2::ZERO), high.min(Vec2::ONE)])
+    } else {
+        Some([Vec2::ZERO, Vec2::ONE])
+    }
+}
+
+/// A scissor's corner and size for the uv box `part` on a picture `size`, `margin` pixels wider:
+/// always a pixel or more, and never past the picture, which the device would refuse.
+fn scissor(part: [Vec2; 2], size: UVec2, margin: u32) -> [u32; 4] {
+    let size_f = size.max(UVec2::ONE).as_vec2();
+    let low = ((part[0] * size_f).floor() - margin as f32).clamp(Vec2::ZERO, size_f - Vec2::ONE);
+    let high = ((part[1] * size_f).ceil() + margin as f32).clamp(low + Vec2::ONE, size_f);
+    let span = (high - low).as_uvec2();
+    [low.x as u32, low.y as u32, span.x, span.y]
+}
+
 /// The size a bank is marched at: a quarter of the picture's, within bounds that keep its edges
 /// on a small picture and its cost on a large one.
 fn part_size(picture: UVec2) -> UVec2 {
@@ -576,7 +625,8 @@ type BankView = (
 );
 
 /// `PostProcess`, before the glow: the march into the small target, then that laid over the frame
-/// the glow reads.
+/// the glow reads. Both only on the part of the picture the banks can show on, and neither with
+/// all of them beside it or behind the eye.
 #[allow(clippy::too_many_arguments)]
 fn cloud_banks_pass(
     view: ViewQuery<BankView>,
@@ -619,9 +669,14 @@ fn cloud_banks_pass(
         frame.clock.unwrap_or(0.0) as f32,
         frame.storm,
     );
-    if banks.is_empty() {
+    let clip_from_world = view.clip_from_view * view.world_from_view.to_matrix().inverse();
+    let shown = banks
+        .iter()
+        .filter_map(|bank| on_picture(clip_from_world, bank, frame.storm))
+        .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+    let Some(shown) = shown else {
         return;
-    }
+    };
     let mut u = [0.0f32; FLOATS];
     u[0..16].copy_from_slice(&ray_from_clip(view.clip_from_view, turn).to_cols_array());
     u[16..20].copy_from_slice(&[eye.x, eye.y, eye.z, view.clip_from_view.w_axis.z]);
@@ -672,17 +727,35 @@ fn cloud_banks_pass(
     );
     let diagnostics = render_context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let onto = target.main_texture_view();
+    let (onto, onto_size) = {
+        let s = target.main_texture().size();
+        (target.main_texture_view(), UVec2::new(s.width, s.height))
+    };
     let part = &textures.part.default_view;
-    for (label, pipeline, bind, dst, load) in [
+    let part_size = {
+        let s = textures.part.texture.size();
+        UVec2::new(s.width, s.height)
+    };
+    // The lay reads the marched pixels round its own: two of them wider on the frame, and the
+    // march one wider than that.
+    let wider = 2 * onto_size.x.div_ceil(part_size.x.max(1));
+    for (label, pipeline, bind, dst, load, [x, y, wide, high]) in [
         (
             "cloud_banks_march",
             march,
             &march_bind,
             part,
             LoadOp::Clear(default()),
+            scissor(shown, part_size, 3),
         ),
-        ("cloud_banks_lay", lay, &lay_bind, onto, LoadOp::Load),
+        (
+            "cloud_banks_lay",
+            lay,
+            &lay_bind,
+            onto,
+            LoadOp::Load,
+            scissor(shown, onto_size, wider),
+        ),
     ] {
         let mut pass = render_context
             .command_encoder()
@@ -705,6 +778,7 @@ fn cloud_banks_pass(
         let span = diagnostics.pass_span(&mut pass, label);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
+        pass.set_scissor_rect(x, y, wide, high);
         pass.draw(0..3, 0..1);
         span.end(&mut pass);
     }
@@ -747,6 +821,40 @@ mod tests {
         let steppes = wow_to_bevy([-8050.0, -2100.0, 145.0]);
         assert!(seen(0, steppes, 777.0, 0.0, 0.0).is_empty());
         assert_eq!(seen(0, steppes, 8000.0, 0.0, 0.0)[0].bank, PEAKS[0]);
+    }
+
+    /// The passes keep to where a bank can show: a part of the picture for one far before the
+    /// eye, none of it for one behind the eye or beside the picture, all of it from within.
+    #[test]
+    fn a_bank_takes_the_part_of_the_picture_it_can_show_on() {
+        let bank = drawn(&PEAKS[0], 0.0, 0.0);
+        let proj = bevy::math::proj::perspective_infinite_reverse(1.0, 1.6, 0.2);
+        let looking = |eye: Vec3, toward: Vec3| {
+            proj * Transform::from_translation(eye)
+                .looking_to(toward, Vec3::Y)
+                .to_matrix()
+                .inverse()
+        };
+        let away = Vec3::new(6000.0, 0.0, 0.0);
+        let eye = bank.at - away;
+        let [low, high] = on_picture(looking(eye, away), &bank, 0.0).expect("before the eye");
+        assert!(low.x > 0.2 && high.x < 0.8, "{low} {high}");
+        assert!((0.5 - (low.x + high.x) / 2.0).abs() < 0.01);
+        // A storm's bank is wider and taller, and so is its part.
+        let [wet_low, wet_high] = on_picture(looking(eye, away), &bank, 1.0).unwrap();
+        assert!(wet_low.x < low.x && wet_high.x > high.x && wet_low.y < low.y);
+        assert_eq!(on_picture(looking(eye, -away), &bank, 0.0), None);
+        assert_eq!(on_picture(looking(eye, Vec3::Z), &bank, 0.0), None);
+        let all = Some([Vec2::ZERO, Vec2::ONE]);
+        assert_eq!(on_picture(looking(bank.at, Vec3::Z), &bank, 0.0), all);
+
+        let size = UVec2::new(1000, 600);
+        let part = [Vec2::new(0.25, 0.5), Vec2::new(0.5, 0.75)];
+        assert_eq!(scissor(part, size, 0), [250, 300, 250, 150]);
+        assert_eq!(scissor(part, size, 8), [242, 292, 266, 166]);
+        assert_eq!(scissor([Vec2::ZERO, Vec2::ONE], size, 8), [0, 0, 1000, 600]);
+        // A box that ends on the picture's last line still names a pixel on it.
+        assert_eq!(scissor([Vec2::ONE, Vec2::ONE], size, 0), [999, 599, 1, 1]);
     }
 
     /// Only the map's own banks, the nearest first, and never more than the shader holds.
