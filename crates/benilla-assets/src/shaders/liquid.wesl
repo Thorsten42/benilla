@@ -287,6 +287,14 @@ fn waves(p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
     var crest = 1.0;
     for (var i = 0; i < 5; i++) {
         let cell = WAVE_CELLS[i] * calm;
+        // An octave too fine for the picture is worked out for nothing: far out most are.
+        let keep = clamp(cell / (3.0 * footprint) - 0.33, 0.0, 1.0);
+        if (keep <= 0.0) {
+            if i < 2 {
+                crest *= 0.6;
+            }
+            continue;
+        }
         let turn = WAVE_TURNS[i];
         // Along the wind in x, along the crest in y, where a cell is 2.4 times as long.
         let along = turn.x * p.x + turn.y * p.y;
@@ -303,7 +311,6 @@ fn waves(p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
         let soft = clamp(0.1 + 0.7 * footprint / cell, 0.1, 1.0);
         let bent = sqrt(fold * fold + soft * soft);
         let r = 1.0 - (bent - soft);
-        let keep = clamp(cell / (3.0 * footprint) - 0.33, 0.0, 1.0);
         let amp = 0.055 * cell * keep;
         let dr = -2.0 * (fold / bent) * vec2<f32>(n.y / cell, n.z / (2.4 * cell));
         let dh = amp * 2.0 * r * dr;
@@ -431,8 +438,13 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
     ));
     var r_image = reflect(-v, n_image);
     r_image.y = abs(r_image.y);
-    let image = mirrored(world_pos, r_image, grain_at(pixel));
-    sky = mix(sky, image.rgb, image.a);
+    // Looked down on, water mirrors a fiftieth of what stands over it: the march is left out
+    // where its image would not show, and comes in softly from there.
+    let shows = smoothstep(0.03, 0.06, mirror);
+    if (shows > 0.0) {
+        let image = mirrored(world_pos, r_image, grain_at(pixel));
+        sky = mix(sky, image.rgb, image.a * shows);
+    }
     let to_light = -normalize(wow_light.light_sun.xyz);
     let rl = max(dot(r, to_light), 0.0);
     // Sparks where a wave's facet mirrors the sun. Where the waves are too fine for the screen
@@ -465,8 +477,12 @@ fn waved(base: vec4<f32>, world_pos: vec3<f32>, ocean: bool, strength: f32, pixe
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
-        rgb = mix(rgb, lit, smoothstep(0.76, 0.94, wv.w)
-            * lace(world_pos.xz, t, footprint) * 0.6 * min(strength, 1.0));
+        // The lace is worked out on the crests alone, the few places that show it.
+        let breaking = smoothstep(0.76, 0.94, wv.w);
+        if (breaking > 0.0) {
+            rgb = mix(rgb, lit, breaking * lace(world_pos.xz, t, footprint)
+                * 0.6 * min(strength, 1.0));
+        }
     }
     var alpha = mix(base.a, 1.0, mirror);
     // The shore: where the ground lies close under the sheet along the eye's ray, a line of
