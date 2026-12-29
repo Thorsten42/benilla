@@ -35,12 +35,19 @@ fn scene_fog(
 /// (`0x6cefcb`–`0x6cf051`).
 const WMO_FOG_RAMP_PER_SEC: f32 = 0.25;
 
+/// tortoise: the time constant of the ease between two rooms' fogs, seconds: 95 % of the way after
+/// three of them, the reference's four seconds in and out.
+const ROOM_FOG_EASE_SECS: f32 = 1.3;
+
 /// The camera-in-WMO interior crossfade, the reference's `[0xce9bdc]`, its fog target staged at
 /// `0x6cef43`–`0x6cef62`: in a WMO interior the scene fog, storm veil included, fades toward the
 /// building's MFOG fog over 4 s, and the same `t` is the WMO skybox's slot alpha (`crate::skybox`
 /// reads [`Self::t`]). The staged fog latches while the camera leaves, so the fade-out starts from
 /// the room's fog. A fog-record switch inside a building snaps the staged target; the reference
 /// re-arms a lerp there (`0x6cef92`) whose semantics are untraced.
+///
+/// tortoise: the staged target eases to a new one ([`ROOM_FOG_EASE_SECS`]), as that lerp must do
+/// in some form: the haze of a whole cave changed its colour within a frame at a doorway.
 #[derive(Resource, Default)]
 pub struct WmoCrossfade {
     t: f32,
@@ -63,8 +70,11 @@ impl WmoCrossfade {
         farclip: f32,
         dt: f32,
     ) -> ([f32; 3], f32, f32) {
-        if target.is_some() {
-            self.staged = target;
+        if let Some(to) = target {
+            self.staged = Some(match self.staged {
+                Some(from) => from.toward(to, 1.0 - (-dt / ROOM_FOG_EASE_SECS).exp()),
+                None => to,
+            });
         }
         let dir = if target.is_some() { 1.0 } else { -1.0 };
         self.t = (self.t + dir * WMO_FOG_RAMP_PER_SEC * dt).clamp(0.0, 1.0);
@@ -244,6 +254,7 @@ pub(super) fn setup_lighting(
         storm_bcc: 0.0,
         cloud_glow_dir: daynight::celestial_sun_direction(720.0), // noon: the sun
         cloud_glow_track: daynight::cloud_glow_track(720.0),
+        dayless: false,
     });
 }
 
@@ -426,6 +437,7 @@ pub(super) fn update_time_lighting(
             daynight::moon_direction(minute_f)
         },
         cloud_glow_track: daynight::cloud_glow_track(minute_f),
+        dayless: !reference_light() && sampler.as_ref().is_some_and(|s| !s.game.lights_map(map)),
     };
     // tortoise: a strike of lightning, and the darker night under Lamp Light.
     fork::finish(&mut resolved, &view, thunder.as_deref(), celestial_dir.y);
@@ -675,6 +687,28 @@ mod tests {
         let (c2, s2, e2) = ramp.blend(None, scene.0, scene.1, scene.2, 1100.0, 2.0);
         assert_eq!((c2, s2, e2), scene);
         assert!(ramp.staged.is_none(), "latch releases at t = 0");
+    }
+
+    /// tortoise: from one room into the next the staged fog eases, and lands.
+    #[test]
+    fn the_next_rooms_fog_eases_in() {
+        let mut ramp = WmoCrossfade::default();
+        let room = |end| WmoFogTarget {
+            color: [end / 400.0; 3],
+            end,
+            start_scalar: 0.0,
+        };
+        let mut step = |end, dt| {
+            ramp.blend(Some(room(end)), [0.0; 3], 0.0, 0.0, 1000.0, dt)
+                .2
+        };
+        assert!(
+            (step(100.0, 4.0) - 100.0).abs() < 1e-3,
+            "the first is taken whole"
+        );
+        assert!(step(300.0, 0.016) < 104.0, "no jump in a frame");
+        assert!((step(300.0, 1.3) - 227.0).abs() < 3.0);
+        assert!((step(300.0, 30.0) - 300.0).abs() < 1e-2);
     }
 
     /// A record end past the farclip commits the farclip (`0x6cef43` against `[0xce9b94]`), and
