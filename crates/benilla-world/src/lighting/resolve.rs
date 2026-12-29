@@ -758,6 +758,7 @@ mod tests {
             drift_speed: 1.0,
             patches: 1.0,
             lamp_light: 0.0,
+            grass_wind: 0.0,
             sun_shafts: 0.0,
             water_detail: 0.0,
         }

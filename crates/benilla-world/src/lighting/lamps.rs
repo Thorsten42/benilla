@@ -432,6 +432,9 @@ pub(crate) fn house_lamp(at: Vec3, colour: [f32; 3]) -> Option<Lamp> {
 /// The yards a building's own light reaches: a torch lights its wall and the floor before it, and
 /// hardly the room next door, for the lamps know no walls.
 const HOUSE_END: f32 = 13.0;
+/// The light lava gives the air over it, and how far over the sheet it sits, yards.
+const LAVA_GLOW: [f32; 3] = [0.9, 0.34, 0.08];
+const LAVA_RISE: f32 = 1.5;
 /// How much of its colour it adds: the reference's own light of it stays, at the corners.
 const HOUSE_STRENGTH: f32 = 0.8;
 /// A building's light this near a lamp of the player's table is that lamp.
@@ -454,15 +457,16 @@ fn mark(lamps: &[Lamp]) -> u64 {
 /// One parameter of `build_light_data` and no system of its own, so the lamps bring no new
 /// order between systems.
 #[derive(SystemParam)]
-pub(crate) struct LampWork<'w> {
+pub(crate) struct LampWork<'w, 's> {
     map: Option<Res<'w, CurrentMap>>,
     // Both optional: a test app that packs the light alone has neither.
     table: Option<Res<'w, LampTable>>,
     out: Option<ResMut<'w, LampRows>>,
     halo: Option<ResMut<'w, crate::lamp_halos::LampHalosFrame>>,
+    lava: Query<'w, 's, &'static crate::liquid::WaterChunkInfo>,
 }
 
-impl LampWork<'_> {
+impl LampWork<'_, '_> {
     /// Makes the region anew when the eye has come into another cell, the map has changed, the
     /// setting has moved or another set of `house` lamps ([`house_lamp`]) stands round the eye;
     /// with the setting at 0 or no lamps at all it stays empty.
@@ -512,7 +516,7 @@ impl LampWork<'_> {
     }
 }
 
-impl LampWork<'_> {
+impl LampWork<'_, '_> {
     /// The moment a fire's waver is read at, for the light buffer's row 12 `.w`: seconds, never
     /// 0, while there are lamps; 0 without, so the row stays the reference's then.
     pub(crate) fn clock(&self, seconds: f64) -> f32 {
@@ -527,8 +531,34 @@ impl LampWork<'_> {
         FLICKER * Dials::session().flicker
     }
 
-    /// The frame's halo strength, from the setting, the hour and the mist.
-    pub(crate) fn halo(&mut self, frame: crate::lamp_halos::LampHalosFrame) {
+    /// The frame's halos: their strength from the setting, the hour and the mist, and beside the
+    /// lamps the models' own `lights` in the open (where, colour) and the lava round `eye`.
+    pub(crate) fn halo(
+        &mut self,
+        frame: crate::lamp_halos::LampHalosFrame,
+        air: Option<&benilla_farview::air::Air>,
+        eye: Vec3,
+        lights: impl Iterator<Item = (Vec3, [f32; 3])>,
+    ) {
+        use crate::lamp_halos::{radius, Other};
+        let known = self.out.as_ref().map_or(&[][..], |out| out.halos());
+        let lights = lights.filter_map(|(at, colour)| {
+            let lamp = house_lamp(at, colour)?;
+            Some(Other {
+                at,
+                colour: lamp.colour.map(|c| c * lamp.strength),
+                radius: radius(lamp.end),
+            })
+        });
+        let lava = self.lava.iter().filter_map(|w| {
+            let (at, half) = w.lava()?;
+            Some(Other {
+                at: at + Vec3::Y * LAVA_RISE,
+                colour: LAVA_GLOW,
+                radius: (half * 0.6).clamp(2.0, 12.0),
+            })
+        });
+        let frame = frame.with(air, eye, known, lights.chain(lava));
         if let Some(halo) = self.halo.as_mut() {
             if **halo != frame {
                 **halo = frame;

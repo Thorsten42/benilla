@@ -1020,6 +1020,10 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("fogPatches", v.map(|s| s.patches.to_string())));
     }
+    if set("WOW_GRASS_WIND") {
+        let v = world.get_resource::<benilla_world::view::ViewDistance>();
+        out.push(("grassWind", v.map(|s| s.grass_wind.to_string())));
+    }
     if set("WOW_LAMP_LIGHT") {
         let v = world.get_resource::<benilla_world::view::ViewDistance>();
         out.push(("lampLight", v.map(|s| s.lamp_light.to_string())));
@@ -1786,6 +1790,7 @@ mod tests {
         assert_eq!(d["fogDrift"], 1.0);
         assert_eq!(d["fogDriftSpeed"], 1.0);
         assert_eq!(d["fogPatches"], 1.0);
+        assert_eq!(d["grassWind"], 0.0);
         assert_eq!(d["lampLight"], 0.0);
         assert_eq!(d["sunShafts"], 0.0);
         assert_eq!(d["waterDetail"], 0.0);
@@ -2206,6 +2211,9 @@ mod tests {
         apply(&mut app, "fogpatches", "5");
         assert_eq!(res::<ViewDistance>(&app).patches, 2.0);
         // tortoise: the lamps' brightness: 0 is off, 2 is its most.
+        assert_eq!(res::<ViewDistance>(&app).grass_wind, 0.0);
+        apply(&mut app, "grassWind", "3");
+        assert_eq!(res::<ViewDistance>(&app).grass_wind, 2.0);
         assert_eq!(res::<ViewDistance>(&app).lamp_light, 0.0);
         apply(&mut app, "lampLight", "1");
         assert_eq!(res::<ViewDistance>(&app).lamp_light, 1.0);
@@ -3224,6 +3232,7 @@ mod tests {
                 drift_speed: 1.0,
                 patches: 1.0,
                 lamp_light: 0.0,
+                grass_wind: 0.0,
                 sun_shafts: 0.0,
                 water_detail: 0.0,
             })
