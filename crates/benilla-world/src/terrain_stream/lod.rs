@@ -24,7 +24,7 @@ use bevy::prelude::*;
 
 use super::furnish::CELL_SPAN;
 use super::{TerrainCell, TerrainStreamer};
-use crate::view::WorldCamera;
+use crate::view::{ViewDistance, WorldCamera};
 
 /// Frames the pass still runs after its inputs last moved: the cells' visibility it reads is the
 /// frame before's.
@@ -65,6 +65,16 @@ impl TerrainLod {
         } else {
             Self::FALLBACK
         };
+    }
+
+    /// Deviation (tortoise, the `environmentDistance` CVar): `lodDist` times the environment
+    /// multiplier, because distant ground at the reference's 100 yd loses its shape well inside a
+    /// view that is drawn several times as far; a multiplier of 1 is the reference.
+    pub(crate) fn stretched(self, view: &ViewDistance) -> Self {
+        Self {
+            dist: self.dist * view.environment,
+            ..self
+        }
     }
 
     /// The level of a chunk whose sphere's nearest view depth is `depth`: the far one strictly past
@@ -188,6 +198,7 @@ type CellPart<'a> = (&'a ChunkMesh, &'a benilla_assets::ChunkShading, Vec<u32>);
 /// touches only the chunks it draws. The mesh is replaced under its own handle.
 pub(super) fn update_terrain_lod(
     lod: Res<TerrainLod>,
+    view: Res<ViewDistance>,
     streamer: Res<TerrainStreamer>,
     tiles: Res<Assets<AdtTile>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -199,11 +210,12 @@ pub(super) fn update_terrain_lod(
         return;
     };
     let (eye, forward) = (cam_t.translation(), Vec3::from(cam_t.forward()));
+    let lod = lod.stretched(&view);
     let state = &mut *state;
     let inputs = (
         eye,
         forward,
-        *lod,
+        lod,
         streamer.rooted_tiles().count(),
         cells.iter().len(),
     );
@@ -293,6 +305,24 @@ mod tests {
         }
         lod.on = false;
         assert_eq!(lod.level(5000.0), CHUNK_LEVEL_NEAR);
+    }
+
+    /// tortoise: the environment multiplier moves the distance, past the range typed values keep,
+    /// and leaves it where the reference has it at 1.
+    #[test]
+    fn the_environment_distance_moves_the_far_level_out() {
+        let mut view = ViewDistance::default();
+        for (times, yards) in [(1.0, 100.0), (2.5, 250.0), (4.0, 400.0)] {
+            view.set_environment(times);
+            let lod = TerrainLod::default().stretched(&view);
+            assert_eq!(lod.level(yards), CHUNK_LEVEL_NEAR, "{times}");
+            assert_eq!(lod.level(yards + 0.1), CHUNK_LEVEL_FAR, "{times}");
+        }
+        let off = TerrainLod {
+            on: false,
+            ..default()
+        };
+        assert_eq!(off.stretched(&view).level(5000.0), CHUNK_LEVEL_NEAR);
     }
 
     #[test]

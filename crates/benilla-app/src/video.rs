@@ -447,6 +447,8 @@ impl VideoKnobs<'_> {
             // tortoise: the mist's pace and its small clouds, read by the next frame.
             "fogdriftspeed" => view.set_drift_speed(v),
             "fogpatches" => view.set_patches(v),
+            // tortoise: the wind in the ground cover, read by the next frame.
+            "grasswind" => view.set_grass_wind(v),
             // tortoise: the lamps' brightness, read by the next frame.
             "lamplight" => view.set_lamp_light(v),
             // tortoise: the sunbeams' strength, read by the next frame.

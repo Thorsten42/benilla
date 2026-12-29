@@ -366,6 +366,10 @@ fn build_chunk_clutter(
             let mut normals = Vec::with_capacity(vcount);
             let mut colors = Vec::with_capacity(vcount);
             let mut indices = Vec::with_capacity(sub.indices.len() * placements.len());
+            // tortoise: how high over its tuft's foot a vertex stands, and how much the plant
+            // gives in the wind (`crate::breeze`), read by the vertex stage alone.
+            let mut sways = Vec::with_capacity(vcount);
+            let give = crate::breeze::give(model_path);
             for sp in placements {
                 let d = &sp.placement;
                 let base = positions.len() as u32;
@@ -379,6 +383,7 @@ fn build_chunk_clutter(
                 for (i, p) in sub.positions.iter().enumerate() {
                     positions.push((rot * (wow_to_bevy(*p) * inst_scale) + origin).to_array());
                     uvs.push(sub.uvs[i]);
+                    sways.push([(wow_to_bevy(*p).y * inst_scale).max(0.0), give]);
                     normals.push(sp.ground_normal);
                     colors.push(tint);
                 }
@@ -393,6 +398,7 @@ fn build_chunk_clutter(
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
             // The MCSH tint, under the `VERTEX_COLORS` def the shader's clutter path reads.
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, sways);
             mesh.insert_indices(Indices::U32(indices));
             let mesh = meshes.add(mesh);
             // The detail-doodad pass owns the render state, never the batch: the reference sets one
