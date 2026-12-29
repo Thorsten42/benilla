@@ -68,7 +68,17 @@ pub(super) fn sun_direction(minute: f32, view: &ViewDistance) -> Vec3 {
     }
 }
 
-/// The last step of the resolve: a strike of lightning lights the frame (without the `thunder`
+/// Under the mist the sky, the clouds and the scene's fog lose their pink and violet as the mist
+/// itself does ([`benilla_farview::air::greyed`]), so that all of the air has one hue. The world
+/// of the dead keeps its own.
+fn grey_air(resolved: &mut WowLighting, share: f32) {
+    let grey = |c: &mut [f32; 3]| *c = benilla_farview::air::greyed(*c, share);
+    grey(&mut resolved.fog_color);
+    resolved.sky.iter_mut().for_each(grey);
+    resolved.cloud_colors.iter_mut().for_each(grey);
+}
+
+/// The last step of the resolve: under the mist the air turns grey ([`grey_air`]), a strike of lightning lights the frame (without the `thunder`
 /// CVar there is none), and with Lamp Light on the night's own light comes down, so that the
 /// lamps carry the picture (`$WOW_LAMP_NIGHT=<0..1>`, the share taken off at deep night and full
 /// Lamp Light; 0 keeps the night as it is). `sun_height` is the celestial sun's.
@@ -81,7 +91,11 @@ pub(super) fn finish(
     view: &ViewDistance,
     thunder: Option<&crate::weather::Thunder>,
     sun_height: f32,
+    ghost: bool,
 ) {
+    if view.mist > 0.0 && !ghost {
+        grey_air(resolved, view.mist);
+    }
     if let Some(flash) = thunder.map(|t| t.flash).filter(|f| *f > 0.0) {
         crate::weather::lit(resolved, flash);
     }
