@@ -555,30 +555,38 @@ fn parted(body: vec4<f32>, foot: vec3<f32>) -> vec2<f32> {
     if (d >= body.w || abs(foot.y - body.y) > 1.5) {
         return vec2<f32>(0.0);
     }
-    return off / max(d, 0.1) * (1.4 * (1.0 - d / body.w));
+    return off / max(d, 0.1) * (0.9 * (1.0 - d / body.w));
 }
 
-// tortoise: the wind in the ground cover (`benilla_world::breeze`), for a vertex at `at`, `high`
-// yards over its tuft's foot, of a plant that gives by `give`: xyz = how far it is moved, w = how
-// much lighter a gust shows it, as grass laid over shows more of itself to the sky. Two patterns
-// travel with the wind, the lesser in the greater, and a quick one flutters the blades; the foot
-// stays where it stands, and what leans also sinks, so a blade keeps its length.
-fn breeze(at: vec3<f32>, high: f32, give: f32) -> vec4<f32> {
+// tortoise: the wind in the ground cover (`benilla_world::breeze`), for a vertex at `at` whose
+// second texture coordinate is `stalk` (`breeze::pack`): xyz = how far it is moved, w = how much
+// lighter a gust shows it, as grass laid over shows more of itself to the sky. Two patterns travel
+// with the wind, the lesser in the greater, and a quick one flutters the blades; the foot stays
+// where it stands, and what leans also sinks, so a blade keeps its length. A tuft leans by what
+// its foot meets: asked at each corner of its picture, a passing body pushed the corners apart and
+// the flowers round it grew.
+fn breeze(at: vec3<f32>, stalk: vec2<f32>) -> vec4<f32> {
+    let high = floor(stalk.x) / 256.0;
+    let give = fract(stalk.x) * 2.0;
+    let row = floor(stalk.y / 2048.0);
+    let beside = vec2<f32>(row, stalk.y - row * 2048.0) / 64.0 - vec2<f32>(16.0);
+    let foot = vec3<f32>(at.x - beside.x, at.y - high, at.z - beside.y);
     let come = wow_light.breeze[0];
     let wind = wow_light.breeze[1];
-    let broad = air::noise(at.xz * (1.0 / 24.0) - come.xy);
-    let fine = air::noise(at.xz * (1.0 / 7.0) - come.zw);
+    let broad = air::noise(foot.xz * (1.0 / 24.0) - come.xy);
+    let fine = air::noise(foot.xz * (1.0 / 7.0) - come.zw);
     let gust = smoothstep(-0.3, 0.4, 1.3 * broad + 0.7 * fine);
-    // Each blade swings on its own while the gust holds it down: once along it, once across.
+    // Each tuft swings on its own while the gust holds it down, once along it, once across, and
+    // the blades in it a little apart.
+    let own = foot.xz + 0.3 * beside;
     let swing = 2.0 * vec2<f32>(
-        air::noise(at.xz * 0.8 - 3.0 * come.zw),
-        air::noise(at.zx * 0.8 - 2.0 * come.wz + 37.0),
+        air::noise(own * 0.8 - 3.0 * come.zw),
+        air::noise(own.yx * 0.8 - 2.0 * come.wz + 37.0),
     );
     let pull = wind.z + wind.w * gust;
     let sway = 0.65 * (wind.z + wind.w * (0.3 + 0.8 * gust));
     var lean = wind.xy * (pull + sway * swing.x)
         + vec2<f32>(-wind.y, wind.x) * (sway * 0.7 * swing.y);
-    let foot = vec3<f32>(at.x, at.y - high, at.z);
     lean += parted(wow_light.breeze[2], foot) + 0.7 * parted(wow_light.breeze[3], foot);
     lean *= min(1.0, 1.1 / max(length(lean), 1e-3));
     let moved = lean * (give * high * high / (high + 0.25));
@@ -628,7 +636,7 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     var sheen = 1.0;
 @if(VERTEX_POSITIONS && VERTEX_UVS_B) {
         if (m.clutter_fade.w > 0.5 && wow_light.breeze[1].z > 0.0) {
-            let sway = breeze(p_cam + view.world_position, vertex.uv_b.x, vertex.uv_b.y);
+            let sway = breeze(p_cam + view.world_position, vertex.uv_b);
             p_cam += sway.xyz;
             sheen = sway.w;
         }
