@@ -152,6 +152,7 @@ impl Default for WowLightData {
             rows: [[0.0; 4]; 21],
             points: [[0.0; 4]; 2 * MAX_POINT_LIGHTS],
             mist: [[0.0; 4]; air::ROWS],
+            breeze: [[0.0; 4]; crate::breeze::ROWS],
         })
     }
 }
@@ -318,12 +319,24 @@ fn build_light_data(
     // tortoise: the moment a fire's light wavers at, on the free 12.w; 0 without lamps.
     let waver_clock = lamps.clock(time.elapsed_secs_f64());
     rows[12][3] = waver_clock;
-    lamps.halo(crate::lamp_halos::LampHalosFrame::of(
-        view.lamp_light,
-        l,
-        crate::lamp_halos::mist_per_yard(mist.air()),
-        waver_clock,
-    ));
+    lamps.halo(
+        crate::lamp_halos::LampHalosFrame::of(
+            view.lamp_light,
+            l,
+            crate::lamp_halos::mist_per_yard(mist.air()),
+            waver_clock,
+        ),
+        mist.air(),
+        cam_pos,
+        // A room's own are lamps already, of the region above.
+        lights_q
+            .iter()
+            .filter(|(_, _, rooms)| rooms.is_none())
+            .map(|(pl, gt, _)| {
+                let s = pl.intensity / (4.0 * std::f32::consts::PI);
+                (gt.translation(), commit_raw(pl.color.map(|c| c * s)))
+            }),
+    );
     if let Some(shafts) = shafts.as_mut() {
         let frame = crate::sun_shafts::SunShaftsFrame::of(l, view.sun_shafts);
         if **shafts != frame {

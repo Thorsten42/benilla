@@ -131,6 +131,7 @@ far as the small clouds in the mist.)
 - tortoise: the near sea lies flat where the far sea takes over
 - tortoise: a storm's mountain clouds take the grey of the air round them
 - tortoise: gusts go through the ground cover, the Wind in the Grass option
+- tortoise: the mist carries a lamp's light, and a campfire's and lava's, to the eye
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

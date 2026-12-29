@@ -28,9 +28,9 @@ pub const LAYERS: usize = 4;
 
 /// The `vec4` rows of `air.wesl`'s `Air`: six of the whole mist, three for each layer, then one
 /// for each wave of the banks.
-pub const ROWS: usize = PUFF_ROWS + drift::CLOUD_ROWS + 4;
+pub const ROWS: usize = CLOUDS_AT + drift::CLOUD_ROWS + 4;
 /// The first of the small clouds' rows; four more follow them, how the clouds count.
-const PUFF_ROWS: usize = BANK_ROWS + drift::WAVES;
+pub const CLOUDS_AT: usize = BANK_ROWS + drift::WAVES;
 /// The first of the banks' rows.
 const BANK_ROWS: usize = 6 + 3 * LAYERS;
 
@@ -529,7 +529,7 @@ impl Air {
             rows[8 + 3 * FAR][3] = -LOG2_E / self.drop;
         }
         let spread = l.banks.max(0.0) * self.drift.clamp(0.0, 1.0);
-        rows[BANK_ROWS..PUFF_ROWS].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
+        rows[BANK_ROWS..CLOUDS_AT].copy_from_slice(&self.banks.rows([eye[0], eye[2]], spread));
         // The small clouds drift wherever there is mist, whether the hour has banks or not, as the
         // clear spells do; the drift's own switch stills them too. In a storm they are what the
         // wind can be seen by: fainter, and with no window in them.
@@ -541,8 +541,8 @@ impl Air {
         // that much less, so the clouds come and go with the weather without a jump; beyond it
         // the field itself is higher.
         let taller = if small > 0.0 { small.max(1.0) } else { 0.0 };
-        let at = PUFF_ROWS + drift::CLOUD_ROWS;
-        rows[PUFF_ROWS..at].copy_from_slice(&self.banks.cloud_rows(eye, taller));
+        let at = CLOUDS_AT + drift::CLOUD_ROWS;
+        rows[CLOUDS_AT..at].copy_from_slice(&self.banks.cloud_rows(eye, taller));
         let mut p = self.puffs;
         p.tone *= 1.0 - (1.0 - STORM_TONE) * foul;
         p.near = p.near.max(STORM_SHUT.0 * foul);
@@ -799,7 +799,7 @@ mod tests {
     /// layer and for the low sheet.
     fn banked(rows: &[[f32; 4]; ROWS], way: [f32; 3]) -> [f32; 2] {
         let [state, _, high, low, exponent, start, ..] = rows;
-        let waves: &[[f32; 4]; drift::WAVES] = rows[BANK_ROWS..PUFF_ROWS].try_into().unwrap();
+        let waves: &[[f32; 4]; drift::WAVES] = rows[BANK_ROWS..CLOUDS_AT].try_into().unwrap();
         if waves[3][0] == 0.0 {
             return [1.0; 2];
         }
@@ -1454,7 +1454,7 @@ mod tests {
     #[test]
     fn small_clouds_need_the_drift_but_no_banks_and_a_storm_shuts_their_windows() {
         let eye = [EYE[0], 45.0, EYE[1]];
-        let height = |air: &Air| air.rows(eye)[PUFF_ROWS + 1][2];
+        let height = |air: &Air| air.rows(eye)[CLOUDS_AT + 1][2];
         let amount = |air: &Air| air.rows(eye)[ROWS - 1][3];
         let puffs = Puffs {
             spread: 1.0,
@@ -1477,7 +1477,7 @@ mod tests {
         assert!(height(&clouded) > 0.0);
         // Every octave's height, the far layers' too.
         let rows = clouded.rows(eye);
-        assert!((0..drift::CLOUDS).all(|i| rows[PUFF_ROWS + 2 * i + 1][2] > 0.0));
+        assert!((0..drift::CLOUDS).all(|i| rows[CLOUDS_AT + 2 * i + 1][2] > 0.0));
         let storm = Air {
             fair: 0.0,
             ..clouded
@@ -1507,7 +1507,7 @@ mod tests {
             puffs: Puffs { spread, ..puffs },
             ..clouded
         };
-        assert_eq!(spread(0.5).rows(eye)[PUFF_ROWS + 1], rows[PUFF_ROWS + 1]);
+        assert_eq!(spread(0.5).rows(eye)[CLOUDS_AT + 1], rows[CLOUDS_AT + 1]);
         assert!((amount(&spread(0.5)) - 0.5).abs() < 1e-6);
         assert!((height(&spread(2.0)) - 2.0 * height(&clouded)).abs() < 1e-6);
         assert!(amount(&spread(2.0)) == 1.0);

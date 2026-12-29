@@ -1,12 +1,13 @@
 //! tortoise: lamp halos. The air round a lamp catches its light: each lamp of the player's own
-//! table ([`crate::lighting::LampTable`]) wears a soft ball of its colour, larger and brighter
-//! the thicker the mist, while the `lampLight` CVar is above 0. One quad a lamp, turned to the
-//! eye and added onto the world view's frame after the upscaler and before the glow
-//! (`shaders/lamp_halos.wesl`); the frame's depth cuts a ball where a wall or the ground stands
-//! before its lamp. At 0, the default, or without a table nothing is drawn and the frame is the
+//! table ([`crate::lighting::LampTable`]) wears a glow of its colour, wider and brighter the
+//! thicker the mist, while the `lampLight` CVar is above 0; so do campfires and other lights of
+//! models, and lava. One quad a lamp, turned to the eye and added onto the world view's frame
+//! after the upscaler and before the glow (`shaders/lamp_halos.wesl`), as bright as all the air
+//! before what the frame shows there sends of the lamp's light; and as the mist's small clouds
+//! drift past a lamp its glow swells and sinks with them. At 0, the default, or without a table nothing is drawn and the frame is the
 //! reference's.
 //!
-//! The balls are faint by day and in clear air, and at their most at night in mist. The pass
+//! The glows are faint by day and in clear air, and at their most at night in mist. The pass
 //! reads a single-sampled depth: with `gxMultisample` above 1 there are none.
 //!
 //! Deviation (tortoise, the `lampLight` CVar): the reference draws a lamp's glow as part of its
@@ -24,14 +25,15 @@ use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarge
 use bevy::render::{RenderApp, RenderStartup};
 
 use benilla_farview::air::{Air, BROAD, LOW};
+use benilla_farview::drift::{self, CLOUD_ROWS};
 
 use crate::ffx_glow::{FfxGlow, FfxState};
 use crate::lighting::{LampRows, WowLighting};
 
 /// The halos one frame draws; `lamp_halos.wesl`'s `MAX_HALOS`.
-pub(crate) const MAX_HALOS: usize = 64;
+pub(crate) const MAX_HALOS: usize = 128;
 /// The yards from the eye at which a lamp's halo is gone; it fades over the last three tenths.
-pub(crate) const REACH: f32 = 140.0;
+pub(crate) const REACH: f32 = 280.0;
 
 /// The uniform's `f32`s: a `mat4x4` and five `vec4`, then two `vec4` a lamp.
 const HEAD: usize = 36;
@@ -39,12 +41,25 @@ const UNIFORM_FLOATS: usize = HEAD + MAX_HALOS * 8;
 const UNIFORM_BYTES: u64 = (UNIFORM_FLOATS * 4) as u64;
 
 /// What a ball's middle adds of its lamp's colour at night in thick mist, at the setting's 1.
-const FULL: f32 = 0.32;
+const FULL: f32 = 0.95;
 /// The share of that in clear air, and by day.
 const CLEAR: f32 = 0.45;
-const DAY: f32 = 0.25;
+const DAY: f32 = 0.15;
 /// The yards of mist that count as thick: the two near layers' depth over them.
 const MIST_YARDS: f32 = 60.0;
+/// How far a glow reaches against its ball's radius, in clear air and in thick mist.
+const WIDE: [f32; 2] = [1.5, 4.8];
+/// The share of the ball's radius that the bright core takes.
+const CORE: f32 = 0.3;
+/// The share of the mist's own depth that dims a glow on its way to the eye: less than all of it,
+/// as the light the mist takes it also hands on.
+const DIMS: f32 = 0.35;
+/// How much a small cloud of the mist that hangs round a lamp swells its glow, and the least and
+/// most that is left of it.
+const SWELL: f32 = 0.9;
+const SWELLS: [f32; 2] = [0.4, 1.9];
+/// The models' lights and the lava beside the table's lamps that a frame takes at most.
+const MAX_OTHERS: usize = 48;
 
 /// The look's dials. The defaults are the look; a session can move them to try another
 /// (`$WOW_LAMP_HALO`, 0 to 2, the strength, 0 is off; `$WOW_LAMP_HALO_SIZE`, 0.25 to 4).
@@ -91,7 +106,7 @@ fn thickness(per_yard: f32) -> f32 {
 }
 
 /// What the pass needs of the frame beside the lamps; at 0 it stands down.
-#[derive(Resource, Clone, Copy, Default, PartialEq, Debug, ExtractResource)]
+#[derive(Resource, Clone, Default, PartialEq, Debug, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
 pub(crate) struct LampHalosFrame {
     /// The setting times what the hour and the air leave, and how much larger the mist makes a
@@ -100,6 +115,12 @@ pub(crate) struct LampHalosFrame {
     size: f32,
     /// The moment a fire's waver is read at ([`crate::lighting::LampWork::clock`]).
     clock: f32,
+    /// How much of a glow a yard of the air takes on its way to the eye.
+    dims: f32,
+    /// The mist's small clouds round the eye ([`benilla_farview::drift::cloud_at`]), if any.
+    clouds: Option<[[f32; 4]; CLOUD_ROWS]>,
+    /// The lights beside the table's lamps, as [`crate::lighting::LampRows::halos`]'s.
+    others: Vec<[f32; 8]>,
 }
 
 impl LampHalosFrame {
@@ -120,9 +141,75 @@ impl LampHalosFrame {
                 * FULL
                 * hour
                 * (CLEAR + (1.0 - CLEAR) * mist),
-            size: dials.size * (0.7 + 0.6 * mist),
+            size: dials.size * (WIDE[0] + (WIDE[1] - WIDE[0]) * mist),
             clock,
+            dims: DIMS * mist_per_yard.max(0.0),
+            clouds: None,
+            others: Vec::new(),
         }
+    }
+
+    /// The mist's small clouds with it, and the lights beside the lamps' table: models' own
+    /// (campfires, a torch in a hand, a spell in flight) and lava, `eye` the nearest first. One
+    /// that hangs where the table has a lamp is that lamp.
+    pub(crate) fn with(
+        mut self,
+        air: Option<&Air>,
+        eye: Vec3,
+        known: &[[f32; 8]],
+        others: impl Iterator<Item = Other>,
+    ) -> Self {
+        if self.strength <= 0.0 {
+            return self;
+        }
+        self.clouds = air
+            .map(|air| air.rows(eye.to_array()))
+            .map(|rows| std::array::from_fn(|i| rows[benilla_farview::air::CLOUDS_AT + i]));
+        let mut near: Vec<(f32, Other)> = others
+            .map(|o| (o.at.distance_squared(eye), o))
+            .filter(|(d2, _)| *d2 < REACH * REACH)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, o) in near {
+            if self.others.len() >= MAX_OTHERS {
+                break;
+            }
+            let same = |h: &[f32; 8]| Vec3::new(h[0], h[1], h[2]).distance(o.at) < SAME;
+            if known.iter().chain(&self.others).any(same) {
+                continue;
+            }
+            self.others.push(o.row());
+        }
+        self
+    }
+
+    /// How much more or less of its glow a lamp at `way` from the eye shows for the small cloud
+    /// that hangs round it.
+    fn swell(&self, way: Vec3) -> f32 {
+        self.clouds.as_ref().map_or(1.0, |rows| {
+            let thick = drift::cloud_at(rows, way.to_array(), 0..drift::CLOUDS_NEAR);
+            (1.0 + SWELL * thick).clamp(SWELLS[0], SWELLS[1])
+        })
+    }
+}
+
+/// Two lights nearer each other than this are one, yards.
+const SAME: f32 = 3.0;
+
+/// A light that is no lamp of the table.
+pub(crate) struct Other {
+    pub(crate) at: Vec3,
+    /// Its colour, 0 to 1 and what is more.
+    pub(crate) colour: [f32; 3],
+    /// Its ball's radius in yards.
+    pub(crate) radius: f32,
+}
+
+impl Other {
+    fn row(&self) -> [f32; 8] {
+        let [r, g, b] = self.colour.map(|c| c.clamp(0.0, 1.5));
+        let Vec3 { x, y, z } = self.at;
+        [x, y, z, self.radius, r, g, b, 0.0]
     }
 }
 
@@ -220,7 +307,7 @@ type HaloView = (
 fn header(
     world_from_view: &GlobalTransform,
     clip_from_view: Mat4,
-    frame: LampHalosFrame,
+    frame: &LampHalosFrame,
     target: UVec2,
 ) -> [f32; HEAD] {
     let clip_from_world = clip_from_view * world_from_view.to_matrix().inverse();
@@ -234,8 +321,9 @@ fn header(
     out[16..20].copy_from_slice(&[eye.x, eye.y, eye.z, near]);
     out[20..24].copy_from_slice(&[right.x, right.y, right.z, frame.strength]);
     out[24..28].copy_from_slice(&[up.x, up.y, up.z, REACH]);
-    out[28..32].copy_from_slice(&[toward.x, toward.y, toward.z, 0.0]);
-    out[32..36].copy_from_slice(&[target.x as f32, target.y as f32, 0.0, 0.0]);
+    out[28..32].copy_from_slice(&[toward.x, toward.y, toward.z, frame.dims]);
+    let half = [clip_from_view.x_axis.x, clip_from_view.y_axis.y].map(|v| 1.0 / v);
+    out[32..36].copy_from_slice(&[target.x as f32, target.y as f32, half[0], half[1]]);
     out
 }
 
@@ -257,7 +345,10 @@ fn lamp_halos_pass(
         return;
     };
     let halos = lamps.halos();
-    if frame.strength <= 0.0 || halos.is_empty() || held.is_some_and(|h| h.0) {
+    if frame.strength <= 0.0
+        || (halos.is_empty() && frame.others.is_empty())
+        || held.is_some_and(|h| h.0)
+    {
         return;
     }
     let (target, depth, view, glow, msaa, fsr) = view.into_inner();
@@ -287,13 +378,16 @@ fn lamp_halos_pass(
     uniform[..HEAD].copy_from_slice(&header(
         &view.world_from_view,
         view.clip_from_view,
-        *frame,
+        &frame,
         size,
     ));
-    let count = halos.len().min(MAX_HALOS);
-    for (i, halo) in halos.iter().take(count).enumerate() {
+    // The lights beside the table's first: they are few, and near.
+    let count = (halos.len() + frame.others.len()).min(MAX_HALOS);
+    let eye = view.world_from_view.translation();
+    for (i, halo) in frame.others.iter().chain(halos).take(count).enumerate() {
         let at = HEAD + i * 8;
         uniform[at..at + 8].copy_from_slice(halo);
+        uniform[at + 7] = uniform[at + 3] * CORE;
         uniform[at + 3] *= frame.size;
         // A fire's ball beats with its light on the ground.
         let beat = crate::lighting::waver(
@@ -303,8 +397,9 @@ fn lamp_halos_pass(
             crate::lighting::LampWork::flicker(),
             frame.clock,
         );
+        let shown = beat * frame.swell(Vec3::new(halo[0], halo[1], halo[2]) - eye);
         for c in &mut uniform[at + 4..at + 7] {
-            *c *= beat;
+            *c *= shown;
         }
     }
     queue.write_buffer(&pipeline.uniform, 0, bytemuck::cast_slice(&uniform));
@@ -417,9 +512,9 @@ mod tests {
         let frame = LampHalosFrame {
             strength: 0.4,
             size: 1.0,
-            clock: 0.0,
+            ..default()
         };
-        let h = header(&world_from_view, proj, frame, UVec2::new(1920, 1200));
+        let h = header(&world_from_view, proj, &frame, UVec2::new(1920, 1200));
         assert_eq!(&h[16..19], &eye.to_array());
         assert!((h[19] - 0.2).abs() < 1e-6, "the near plane: {}", h[19]);
         assert_eq!(h[23], 0.4);
@@ -429,8 +524,29 @@ mod tests {
         assert!((Vec3::from_slice(&h[24..27]) - Vec3::Y).length() < 1e-5);
         assert!((Vec3::from_slice(&h[20..23]) - Vec3::Z).length() < 1e-5);
         assert_eq!(&h[32..34], &[1920.0, 1200.0]);
+        assert!((h[34] / h[35] - 1.6).abs() < 1e-5, "the picture's shape");
         // A point before the eye lands in the picture's middle.
         let clip = Mat4::from_cols_slice(&h[0..16]) * (eye + Vec3::X * 30.0).extend(1.0);
         assert!((clip.truncate() / clip.w).truncate().length() < 1e-4);
+    }
+
+    /// A campfire wears a glow of its own, once: not again where the table has a lamp, and none
+    /// past the reach; the nearest come first.
+    #[test]
+    fn a_models_own_light_glows_where_the_table_has_no_lamp() {
+        let other = |x: f32| Other {
+            at: Vec3::X * x,
+            colour: [1.0, 0.5, 0.2],
+            radius: 4.0,
+        };
+        let known = [[50.0, 0.0, 0.0, 4.0, 1.0, 1.0, 1.0, 0.0]];
+        let lights = || [90.0, 51.0, 20.0, 21.0, 900.0].into_iter().map(other);
+        let frame = LampHalosFrame::of(1.0, &light(-0.3), 0.0, 0.0);
+        let with = frame.with(None, Vec3::ZERO, &known, lights());
+        let at: Vec<f32> = with.others.iter().map(|h| h[0]).collect();
+        assert_eq!(at, [20.0, 90.0]);
+        assert_eq!(with.swell(Vec3::X), 1.0, "no mist, no clouds in it");
+        let off = LampHalosFrame::default().with(None, Vec3::ZERO, &known, lights());
+        assert!(off.others.is_empty());
     }
 }
