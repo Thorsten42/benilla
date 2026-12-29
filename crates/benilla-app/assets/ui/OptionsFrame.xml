@@ -446,8 +446,9 @@
         -- tortoise: 1.12 fixes these distances in code.
         BENILLA_TOOLTIP_ENVIRONMENT_DISTANCE =
             "How far from the camera small things are drawn: grass and other ground cover, "
-            .. "and small objects such as candles, crates and fences. 100% is the original "
-            .. "game's distance; large objects and terrain follow Terrain Distance.\n\n"
+            .. "and small objects such as candles, crates and fences. The ground also keeps its "
+            .. "full shape that much farther out. 100% is the original game's distance; large "
+            .. "objects and the end of the terrain follow Terrain Distance.\n\n"
             .. "A longer distance draws more and costs frame rate. "
             .. "Applies when you click Apply."
         -- tortoise: past 1.12's densest setting.
@@ -504,6 +505,11 @@
             .. "their summits stand above it. It drifts, and grows before rain.\n\n"
             .. "With this off, clouds are in the sky alone, as in the original game. It needs a "
             .. "long Horizon Distance to show, and Multisampling off."
+        -- tortoise: 1.12's ground cover never moves.
+        BENILLA_TOOLTIP_GRASS_WIND =
+            "Grass, flowers and bushes sway in gusts that travel over the land, more in a storm, "
+            .. "and part round your character. 100% is the usual strength.\n\n"
+            .. "At 0% they stand still, as in the original game."
         -- tortoise: 1.12 lights the ground by the three lights nearest a patch of it, at its
         -- corners, and places none at a lamp post in the open.
         BENILLA_TOOLTIP_LAMP_LIGHT =
@@ -579,7 +585,7 @@
                 "RowFogDistance",
                 "RowWorldDetail",
                 "RowEnvironmentDistance",
-                "RowGroundCoverDensity", "RowCliffDetail", "RowLightTable", "RowThunder",
+                "RowGroundCoverDensity", "RowGrassWind", "RowCliffDetail", "RowLightTable", "RowThunder",
                 "RowCloudBanks",
                 "RowLampLight", "RowSunShafts", "RowWaterDetail",
                 "RowSpellDetail", "RowBrightness",
@@ -974,17 +980,17 @@
         BENILLA_GRAPHICS_STYLES = {
             { name = "Classic", values = {
                 farclip = 777, horizonDistance = 0, mistDensity = 0, fogDistance = 1,
-                environmentDistance = 1, groundCoverDensity = 1, cliffDetail = 0,
+                environmentDistance = 1, groundCoverDensity = 1, grassWind = 0, cliffDetail = 0,
                 lightTable = 0, thunder = 0, cloudBanks = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
             } },
             { name = "Enhanced", values = {
                 farclip = 777, horizonDistance = 4000, mistDensity = 1, fogDistance = 1,
-                environmentDistance = 2, groundCoverDensity = 1, cliffDetail = 1,
+                environmentDistance = 2, groundCoverDensity = 1, grassWind = 1, cliffDetail = 1,
                 lightTable = 0, thunder = 1, cloudBanks = 0, lampLight = 1, sunShafts = 0, waterDetail = 1,
             } },
             { name = "Full", values = {
                 farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
-                environmentDistance = 3, groundCoverDensity = 2, cliffDetail = 1,
+                environmentDistance = 3, groundCoverDensity = 2, grassWind = 1, cliffDetail = 1,
                 lightTable = 1, thunder = 1, cloudBanks = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
             } },
         }
@@ -2279,12 +2285,25 @@
                                                 this.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the next frame reads it. -->
+                                        <Frame name="$parentRowGrassWind" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "grassWind", "Wind in the Grass",
+                                                    "BENILLA_TOOLTIP_GRASS_WIND")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- tortoise: our own row; the terrain shader reads it
                                              live. -->
                                         <Frame name="$parentRowCliffDetail" inherits="BenillaOptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGroundCoverDensity" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowGrassWind" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowGrassWind" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "cliffDetail", "Cliff Detail",

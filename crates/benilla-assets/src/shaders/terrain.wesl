@@ -52,6 +52,8 @@ struct WowLight {
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
     mist: air::Air,
+    // tortoise: the wind in the ground cover (`benilla_world::breeze`), unread here.
+    _breeze: array<vec4<f32>, 4>,
     // tortoise: the lamps round the eye (`lamps.wesl`).
     lamps: lamps::Lamps,
 };

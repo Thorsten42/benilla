@@ -41,6 +41,7 @@ impl Plugin for MistPlugin {
             app.insert_resource(MistTable::read(path.as_ref()));
         }
         app.init_resource::<Mist>()
+            .init_resource::<crate::breeze::Breeze>()
             .init_resource::<MistTable>()
             .init_resource::<AreaAir>()
             .add_systems(Startup, find_areas.after(AssetSet::Open))
@@ -360,8 +361,16 @@ fn resolve_mist(
     mut travel: Local<Travel>,
     mut banks: Local<Option<Banks>>,
     mut dumped: Local<u32>,
-    mut mist: ResMut<Mist>,
+    (mut mist, mut breeze): (ResMut<Mist>, ResMut<crate::breeze::Breeze>),
 ) {
+    // The wind in the ground cover blows on with the mist's, whatever the mist does.
+    if view.grass_wind > 0.0 {
+        breeze.step(
+            time.delta_secs(),
+            light.storm_bcc,
+            viewer.at.map(|at| (at, viewer.height)),
+        );
+    }
     // The banks travel on whether there is mist to see them in or not, faster in a storm.
     let lie = Lie::get();
     // A session's banks start where the game's clock stands once it is known, so two logins at

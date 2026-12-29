@@ -32,7 +32,8 @@ use crate::view::WorldCamera;
 ///   20 point_count (x = live entries) · 21+ the point-light table, two rows per light,
 ///      `[pos.xyz, range]` and `[rgb, 0]`, here because Bevy's clusterable buffer is
 ///      fragment-only in the view layout and the point term is per vertex.
-/// The mist's rows (`benilla_farview::air`, tortoise) follow the table, all zero while it is off.
+/// The mist's rows (`benilla_farview::air`, tortoise) follow the table, all zero while it is off,
+/// then the wind's in the ground cover (`crate::breeze`), all zero without it.
 ///
 /// The GPU buffer is larger: the interior-prop probes and the skin-palette regions follow this
 /// prefix. They stay out of this struct because the extract clones it by value every frame, and
@@ -43,6 +44,7 @@ struct LightStd430 {
     rows: [[f32; 4]; LIGHT_HEADER_ROWS],
     points: [[f32; 4]; 2 * MAX_POINT_LIGHTS],
     mist: [[f32; 4]; air::ROWS],
+    breeze: [[f32; 4]; crate::breeze::ROWS],
 }
 
 /// tortoise: the byte a shader's `mist` must start at and how many bytes it has, for the shader
@@ -142,6 +144,7 @@ impl Default for WowLightData {
             rows: [[0.0; 4]; 21],
             points: [[0.0; 4]; 2 * MAX_POINT_LIGHTS],
             mist: [[0.0; 4]; air::ROWS],
+            breeze: [[0.0; 4]; crate::breeze::ROWS],
         })
     }
 }
@@ -228,7 +231,8 @@ fn build_light_data(
     debug: Res<DebugState>,
     view: Res<ViewDistance>,
     horizon: Res<crate::far_view::Horizon>,
-    mist: Res<crate::mist::Mist>,
+    // tortoise: the wind is absent in a test app that packs the light alone.
+    (mist, breeze): (Res<crate::mist::Mist>, Option<Res<crate::breeze::Breeze>>),
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     lights_q: Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
     // The per-frame portal PVS, for the rooms term.
@@ -306,12 +310,24 @@ fn build_light_data(
     // tortoise: the moment a fire's light wavers at, on the free 12.w; 0 without lamps.
     let waver_clock = lamps.clock(time.elapsed_secs_f64());
     rows[12][3] = waver_clock;
-    lamps.halo(crate::lamp_halos::LampHalosFrame::of(
-        view.lamp_light,
-        l,
-        crate::lamp_halos::mist_per_yard(mist.air()),
-        waver_clock,
-    ));
+    lamps.halo(
+        crate::lamp_halos::LampHalosFrame::of(
+            view.lamp_light,
+            l,
+            crate::lamp_halos::mist_per_yard(mist.air()),
+            waver_clock,
+        ),
+        mist.air(),
+        cam_pos,
+        // A room's own are lamps already, of the region above.
+        lights_q
+            .iter()
+            .filter(|(_, _, rooms)| rooms.is_none())
+            .map(|(pl, gt, _)| {
+                let s = pl.intensity / (4.0 * std::f32::consts::PI);
+                (gt.translation(), commit_raw(pl.color.map(|c| c * s)))
+            }),
+    );
     if let Some(shafts) = shafts.as_mut() {
         let frame = crate::sun_shafts::SunShaftsFrame::of(l, view.sun_shafts);
         if **shafts != frame {
@@ -330,6 +346,7 @@ fn build_light_data(
         Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.to_array()),
         _ => [[0.0; 4]; air::ROWS],
     };
+    fresh.breeze = breeze.map_or([[0.0; 4]; crate::breeze::ROWS], |b| b.rows(view.grass_wind));
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q
         .iter()
         .filter(|(_, _, rooms)| {
