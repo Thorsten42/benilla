@@ -35,6 +35,8 @@ struct SkinRegions {
     // tortoise: the mist's rows (`air.wesl`'s `Air`, `benilla_farview::air::ROWS` of them), which lie
     // between the point table and the probes; the test beside the pipelines holds the count.
     _mist: array<vec4<f32>, 44>,
+    // tortoise: the wind in the ground cover (`breeze::ROWS`).
+    _breeze: array<vec4<f32>, 4>,
     // tortoise: the lamps' region (`lamps.wesl`'s `Lamps`, `lighting::lamps::ROWS` rows).
     _lamps: array<vec4<f32>, 2626>,
     _prop_probes: array<vec4<f32>, 57344>,

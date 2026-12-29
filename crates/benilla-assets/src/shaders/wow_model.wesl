@@ -96,6 +96,8 @@ struct WowLight {
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
     mist: air::Air,
+    // tortoise: the wind in the ground cover (`benilla_world::breeze`), read by `breeze`.
+    breeze: array<vec4<f32>, 4>,
     // tortoise: the lamps round the eye (`lamps.wesl`).
     lamps: lamps::Lamps,
     // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
@@ -546,6 +548,45 @@ fn vertex_light(
     return clamp(c * e + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// tortoise: the grass parted round a body at `body` (its feet, and how far round them), as a lean.
+fn parted(body: vec4<f32>, foot: vec3<f32>) -> vec2<f32> {
+    let off = foot.xz - body.xz;
+    let d = length(off);
+    if (d >= body.w || abs(foot.y - body.y) > 1.5) {
+        return vec2<f32>(0.0);
+    }
+    return off / max(d, 0.1) * (1.4 * (1.0 - d / body.w));
+}
+
+// tortoise: the wind in the ground cover (`benilla_world::breeze`), for a vertex at `at`, `high`
+// yards over its tuft's foot, of a plant that gives by `give`: xyz = how far it is moved, w = how
+// much lighter a gust shows it, as grass laid over shows more of itself to the sky. Two patterns
+// travel with the wind, the lesser in the greater, and a quick one flutters the blades; the foot
+// stays where it stands, and what leans also sinks, so a blade keeps its length.
+fn breeze(at: vec3<f32>, high: f32, give: f32) -> vec4<f32> {
+    let come = wow_light.breeze[0];
+    let wind = wow_light.breeze[1];
+    let broad = air::noise(at.xz * (1.0 / 24.0) - come.xy);
+    let fine = air::noise(at.xz * (1.0 / 7.0) - come.zw);
+    let gust = smoothstep(-0.3, 0.4, 1.3 * broad + 0.7 * fine);
+    // Each blade swings on its own while the gust holds it down: once along it, once across.
+    let swing = 2.0 * vec2<f32>(
+        air::noise(at.xz * 0.8 - 3.0 * come.zw),
+        air::noise(at.zx * 0.8 - 2.0 * come.wz + 37.0),
+    );
+    let pull = wind.z + wind.w * gust;
+    let sway = 0.65 * (wind.z + wind.w * (0.3 + 0.8 * gust));
+    var lean = wind.xy * (pull + sway * swing.x)
+        + vec2<f32>(-wind.y, wind.x) * (sway * 0.7 * swing.y);
+    let foot = vec3<f32>(at.x, at.y - high, at.z);
+    lean += parted(wow_light.breeze[2], foot) + 0.7 * parted(wow_light.breeze[3], foot);
+    lean *= min(1.0, 1.1 / max(length(lean), 1e-3));
+    let moved = lean * (give * high * high / (high + 0.25));
+    let sinks = 0.5 * dot(moved, moved) / max(high, 0.05);
+    let sheen = 1.0 + 0.45 * wind.w * give * min(high, 1.0) * (gust - 0.4);
+    return vec4<f32>(moved.x, -sinks, moved.y, sheen);
+}
+
 // Bevy's `render/mesh.wesl` vertex stage plus our skinning and point lights. A `MaterialExtension`
 // replaces the whole stage, so this must track Bevy's on upgrades.
 @vertex
@@ -582,8 +623,16 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     // catastrophically with camera and geometry near 9 k yd. `world_position` is absolute again:
     // lighting and fog need no such precision.
 @if(VERTEX_POSITIONS)
-    let p_cam = (frame_from_local * vec4<f32>(vertex.position, 1.0)).xyz
+    var p_cam = (frame_from_local * vec4<f32>(vertex.position, 1.0)).xyz
         + (frame_origin - view.world_position);
+    var sheen = 1.0;
+@if(VERTEX_POSITIONS && VERTEX_UVS_B) {
+        if (m.clutter_fade.w > 0.5 && wow_light.breeze[1].z > 0.0) {
+            let sway = breeze(p_cam + view.world_position, vertex.uv_b.x, vertex.uv_b.y);
+            p_cam += sway.xyz;
+            sheen = sway.w;
+        }
+    }
 @if(VERTEX_POSITIONS)
     out.world_position = vec4<f32>(p_cam + view.world_position, 1.0);
 @if(VERTEX_POSITIONS)
@@ -662,6 +711,9 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
 @else
     let probe_slot = ((raw_tag & 0x3fffffffu) >> 6u) & 0x1fffu;
     out.primary = vertex_light(out.world_normal, point_lit, vcol, probe_slot, raw_tag);
+    if (sheen != 1.0) {
+        out.primary = clamp(out.primary * sheen, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
     out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
     return out;

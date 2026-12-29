@@ -160,6 +160,7 @@
             BENILLA_OPTION_MIST = "Fog"
             BENILLA_OPTION_ENVIRONMENT_DISTANCE = "Environment Distance"
             BENILLA_OPTION_GROUND_COVER_DENSITY = "Ground Cover Density"
+            BENILLA_OPTION_GRASS_WIND = "Wind in the Grass"
             BENILLA_OPTION_CLIFF_DETAIL = "Cliff Detail"
             BENILLA_OPTION_LIGHT_TABLE = "Custom Sky Light"
             BENILLA_OPTION_GRAPHICS_STYLE = "Graphics Style"
@@ -344,7 +345,9 @@
             Insert(world, "environmentDistance", Slider("BENILLA_OPTION_GROUND_COVER_DENSITY",
                 "groundCoverDensity", BENILLA_TOOLTIP_GROUND_COVER_DENSITY, 1, 4, 0.25, "100%",
                 classicToMore))
-            Insert(world, "groundCoverDensity", {
+            Insert(world, "groundCoverDensity", Slider("BENILLA_OPTION_GRASS_WIND", "grassWind",
+                BENILLA_TOOLTIP_GRASS_WIND, 0, 2, 0.25, "0%", { "Classic", "200%" }))
+            Insert(world, "grassWind", {
                 name = "BENILLA_OPTION_CLIFF_DETAIL",
                 desc = Desc(BENILLA_TOOLTIP_CLIFF_DETAIL, "off"),
                 type = "checkbutton", cvar = "cliffDetail",

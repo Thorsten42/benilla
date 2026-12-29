@@ -106,6 +106,7 @@ pub mod assets;
 pub mod bgwin;
 pub mod billboard;
 pub mod boot;
+mod breeze;
 pub mod build_id;
 mod cloud_banks;
 pub mod clouds;

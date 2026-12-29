@@ -998,6 +998,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
          window opens on the land behind; 0 here leaves the banks alone, 2 doubles the clouds' \
          spread; with `mistDensity` 0, the reference, this changes nothing",
     ),
+    // tortoise: the wind in the ground cover. The knob is
+    // [`benilla_world::view::ViewDistance::grass_wind`], 0 to 2 (`ViewDistance::set_grass_wind`);
+    // `$WOW_GRASS_WIND` overrides it for the session.
+    ours(
+        "grassWind",
+        "0",
+        "tortoise: the reference's ground cover never moves; a strength here lets grass, flowers \
+         and bushes lean with gusts that travel over the land, farther in a storm, and part round \
+         the player's body, and 0 is the reference",
+    ),
     // tortoise: lamp light. The knob is
     // [`benilla_world::view::ViewDistance::lamp_light`], 0 to 2 (`ViewDistance::set_lamp_light`);
     // `$WOW_LAMP_LIGHT` overrides it for the session.

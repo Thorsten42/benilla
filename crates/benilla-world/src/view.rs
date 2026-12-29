@@ -109,6 +109,9 @@ pub struct ViewDistance {
     /// tortoise: the `lampLight` CVar, how bright lamps, torches and lit windows light what is
     /// round them (`crate::lighting::LampTable`), 0 to 2; 0, the reference, lights nothing.
     pub lamp_light: f32,
+    /// tortoise: the `grassWind` CVar, how far the wind lays the ground cover over
+    /// (`crate::breeze`), 0 to 2; 0, the reference, moves nothing.
+    pub grass_wind: f32,
     /// tortoise: the `sunShafts` CVar, how strong the sun's beams fall past what stands before it
     /// (`crate::sun_shafts`), 0 to 2; 0, the reference, draws none.
     pub sun_shafts: f32,
@@ -386,6 +389,15 @@ impl ViewDistance {
         };
     }
 
+    /// tortoise: set the wind in the ground cover from a `grassWind` write, clamped to 0 to 2.
+    pub fn set_grass_wind(&mut self, v: f32) {
+        self.grass_wind = if v.is_finite() {
+            v.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+
     /// tortoise: set the water's waves from a `waterDetail` write, clamped to 0 to 2.
     pub fn set_water_detail(&mut self, v: f32) {
         self.water_detail = if v.is_finite() {
@@ -457,6 +469,7 @@ impl Default for ViewDistance {
             drift_speed: 1.0,
             patches: 1.0,
             lamp_light: 0.0,
+            grass_wind: 0.0,
             sun_shafts: 0.0,
             water_detail: 0.0,
         };
@@ -473,6 +486,13 @@ impl Default for ViewDistance {
             .and_then(|v| v.parse::<f32>().ok())
         {
             view.set_sun_shafts(v);
+        }
+        // `$WOW_GRASS_WIND` (0 to 2) sets the wind in the ground cover for the session.
+        if let Some(v) = std::env::var("WOW_GRASS_WIND")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            view.set_grass_wind(v);
         }
         // `$WOW_LAMP_LIGHT` (0 to 2) lights the lamps for the session.
         if let Some(v) = std::env::var("WOW_LAMP_LIGHT")
@@ -774,6 +794,7 @@ mod tests {
             drift_speed: 1.0,
             patches: 1.0,
             lamp_light: 0.0,
+            grass_wind: 0.0,
             sun_shafts: 0.0,
             water_detail: 0.0,
         });

@@ -70,10 +70,10 @@ git log --oneline --reverse fsr-frame-generation..tortoise-next \
 ## The branch `far-next`
 
 An extra branch on top of `tortoise-next` for a view past the far-clip wall and for the picture:
-mist, lamps, sunbeams, water, thunderstorms, and cloud round the highest mountains. Each has an
-option, all are off by default, and the picture is then unchanged; the Graphics Style row sets
-them together. (`tortoise_far_view` is the older form on Bevy 0.18.1, as far as the small clouds in
-the mist.)
+mist, lamps, sunbeams, water, thunderstorms, wind in the grass, and cloud round the highest
+mountains. Each has an option, all are off by default, and the picture is then unchanged; the
+Graphics Style row sets them together. (`tortoise_far_view` is the older form on Bevy 0.18.1, as
+far as the small clouds in the mist.)
 
 - tortoise: a far-data crate and its picture tool, for a far view from the installed terrain
 - tortoise: a Cliff Detail option lays the ground textures on cliffs from the side
@@ -130,6 +130,7 @@ the mist.)
 - tortoise: a cave's haze goes by the room the player is in, not by the camera
 - tortoise: the near sea lies flat where the far sea takes over
 - tortoise: a storm's mountain clouds take the grey of the air round them
+- tortoise: gusts go through the ground cover, the Wind in the Grass option
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.

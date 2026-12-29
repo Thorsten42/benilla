@@ -227,6 +227,7 @@ pub(super) fn spawn_menagerie(
     // The ground-clutter lane, both sidednesses and all three alpha modes its builder maps to
     // (Opaque, Mask, Blend). The pipeline sees only key bits, so `clutter_fade` is armed on a
     // copy of the plain material, leaving the dedup cache's entry untouched.
+    let mut clutter_mats: Vec<Handle<WowModelMaterial>> = Vec::new();
     for two_sided in [false, true] {
         for blend in [ModelBlend::Opaque, ModelBlend::AlphaTest, ModelBlend::Blend] {
             let plain = model_material(
@@ -265,7 +266,8 @@ pub(super) fn spawn_menagerie(
                 let mut m = m.clone();
                 m.extension.clutter_fade = Vec4::new(52.5, 70.0, 0.0, 1.0);
                 let clutter = materials.add(m);
-                mats.push(clutter);
+                mats.push(clutter.clone());
+                clutter_mats.push(clutter);
             }
         }
     }
@@ -427,6 +429,16 @@ pub(super) fn spawn_menagerie(
                 count += 1;
             }
         }
+    }
+
+    // tortoise: the ground cover's own layout, tinted and with UV set 1 beside, where a vertex
+    // keeps how high it stands and how much its plant gives in the wind (`grassWind`).
+    let sways = benilla_assets::submesh_to_static_mesh(&warm_quad(true, false, true));
+    let sways = (sways.get_aabb(), meshes.add(sways));
+    let far_clutter = far_twins_of(materials, &clutter_mats);
+    for mat in clutter_mats.iter().chain(far_clutter.iter()) {
+        spawn_model_rig(commands, cam, None, &sways.1, &sways.0, false, mat);
+        count += 1;
     }
 
     // The WMO-skybox rows: `skybox::build_skybox` inserts POSITION + NORMAL + UV_0, exactly
