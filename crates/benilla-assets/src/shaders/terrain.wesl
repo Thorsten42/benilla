@@ -76,6 +76,8 @@ struct TerrainVsOut {
     @location(7) world_normal: vec3<f32>,
     // tortoise: how thick the mist's banks are before this corner (`air::banked`).
     @location(8) bank: vec4<f32>,
+    // tortoise: the chunk's nearest lights, counted from 1 (0 ends them), for `fire_light`.
+    @location(9) @interpolate(flat) fires: vec3<u32>,
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
@@ -127,6 +129,65 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
         let atten = 1.0 / (0.7 * d + 0.03 * d * d);
         let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
         sum += wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl);
+    }
+    return sum;
+}
+
+// tortoise: whether Lamp Light is on (the lamps' waver clock runs, whether or not one is in reach).
+// Then the ground takes the models' own lights at the pixel, by `fire_light`, not at its corners:
+// a fire standing on a corner lit the cells round it to a square.
+fn fires_at_pixel() -> bool {
+    return wow_light.sh_c16.w > 0.5;
+}
+
+// tortoise: the lights `point_light_sum` picks for the chunk round `anchor`, nearest first and
+// counted from 1.
+fn nearest_fires(anchor: vec3<f32>) -> vec3<u32> {
+    let count = u32(wow_light.point_count.x);
+    var sel = vec3<u32>(0u);
+    var sd = vec3<f32>(1e30);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let dv = wow_light.points[2u * i].xyz - anchor;
+        let d2 = dot(dv, dv);
+        if (max(abs(dv.x), abs(dv.z)) > TERRAIN_REACH) {
+            continue;
+        }
+        if (d2 < sd.x) {
+            sd = vec3<f32>(d2, sd.xy);
+            sel = vec3<u32>(i + 1u, sel.xy);
+        } else if (d2 < sd.y) {
+            sd = vec3<f32>(sd.x, d2, sd.y);
+            sel = vec3<u32>(sel.x, i + 1u, sel.y);
+        } else if (d2 < sd.z) {
+            sd.z = d2;
+            sel.z = i + 1u;
+        }
+    }
+    return sel;
+}
+
+// tortoise: those lights at a pixel, by `point_light_sum`'s falloff. Near a light the ground takes
+// some even where it is hardly turned to it, as a fire a foot off the snow shines on it; from 16
+// yards on, where the next chunk may not have the light, the law is the corners'. A light past
+// full keeps its hue.
+fn fire_light(fires: vec3<u32>, at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var s = 0u; s < 3u; s = s + 1u) {
+        let i = fires[s];
+        if (i == 0u) {
+            break;
+        }
+        let to = wow_light.points[2u * i - 2u].xyz - at;
+        let d = max(length(to), 0.05);
+        let turned = dot(n / max(length(n), 1e-4), to / d);
+        let facing = mix(
+            max((turned + 0.35) / 1.35, 0.0),
+            max(turned, 0.0),
+            smoothstep(6.0, 16.0, d),
+        );
+        let light = wow_light.points[2u * i - 1u].rgb * (facing / (0.7 * d + 0.03 * d * d));
+        let most = max(max(light.r, light.g), light.b);
+        sum += light / sqrt(1.0 + most * most);
     }
     return sum;
 }
@@ -197,7 +258,14 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     // The whole diffuse sum on the MCNR normal, clamped per vertex: ambient, sun N·L, and the
     // chunk's three nearest point lights with their over-gamut colours raw.
     let ndotl = max(dot(n, l), 0.0);
-    let points = point_light_sum(out.world_position.xyz, n, mcnk_cell_anchor(out.world_position.xyz));
+    let anchor = mcnk_cell_anchor(out.world_position.xyz);
+    var points = vec3<f32>(0.0);
+    out.fires = vec3<u32>(0u);
+    if (fires_at_pixel()) {
+        out.fires = nearest_fires(anchor);
+    } else {
+        points = point_light_sum(out.world_position.xyz, n, anchor);
+    }
     out.primary = clamp(
         wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl + points,
         vec3<f32>(0.0),
@@ -383,9 +451,12 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     specmask = mix(specmask, s2.a * lit.z, a.g);
     specmask = mix(specmask, s3.a * lit.w, a.b);
 
-    // tortoise: the lamps' light, at the pixel.
-    let primary = in.primary
-        + lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.world_normal));
+    // tortoise: the lamps' light and the fires', at the pixel.
+    let primary = in.primary + lamps::rest(
+        in.primary,
+        lamp_light(in.world_position.xyz, in.world_normal)
+            + fire_light(in.fires, in.world_position.xyz, in.world_normal),
+    );
 
     // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through
     // `terrainp_s.bls`, which reads the MCSH bit from the blend texture's alpha (1 lit, 0 shadowed)
