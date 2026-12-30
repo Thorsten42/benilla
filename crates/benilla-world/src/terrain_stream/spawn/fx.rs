@@ -70,6 +70,20 @@ pub(super) fn spawn_lights_for(
     }
 }
 
+/// tortoise: a [`crate::lighting::Flame`] for a placed model that burns without a light of its own.
+pub(super) fn spawn_flame_for(
+    commands: &mut Commands,
+    model: &M2Model,
+    transform: Transform,
+    out: &mut Vec<Entity>,
+) {
+    if let Some((at, flame)) = crate::lighting::flame_of(&model.emitters, &model.lights) {
+        let at =
+            Transform::from_translation(transform.transform_point(at)).with_scale(transform.scale);
+        out.push(commands.spawn((flame, at)).id());
+    }
+}
+
 /// Spawns a light for each omni MOLT light (`type == 0`) under the M2 falloff, which the disk
 /// `attenStart`/`attenEnd` do not shape (`0x695c00`). A light belongs to the rooms whose MOLR
 /// names it; one that no group names is ungated.
