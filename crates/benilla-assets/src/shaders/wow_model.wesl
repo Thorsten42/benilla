@@ -253,6 +253,9 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec4<f32> {
         let atten = 1.0 / (0.7 * d + 0.03 * d * d);
         let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
         sum += vec4<f32>(wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl), 1.0);
+        // tortoise: under Lamp Light a light past full keeps its hue (`lamps::mellowed`).
+        let own = wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl);
+        sum += vec4<f32>(lamps::mellowed(wow_light.sh_c16.w, own), 0.0);
     }
     return sum;
 }
@@ -725,6 +728,15 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     var vcol = vec4<f32>(1.0);
 @if(VERTEX_COLORS)
     vcol = vertex.color;
+@if(VERTEX_COLORS)
+    if (m.model_flags.x > 0.5 && m.model_flags.z > 0.5) {
+        // tortoise: a room's walls lose the deep blue between two lamps (`lamps::unblued`).
+        vcol = vec4<f32>(
+            lamps::unblued(wow_light.sh_c16.w, vcol.rgb, 1.0 + 4.0 * vcol.a),
+            vcol.a,
+        );
+        out.color = vcol;
+    }
     let raw_tag = mesh_functions::get_tag(vertex.instance_index);
     // A merged blob bakes the probe slot per vertex; its tag carries only fog and alpha.
 @if(WOW_MERGED_SLOT)
