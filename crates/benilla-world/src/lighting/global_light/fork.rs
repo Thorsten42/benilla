@@ -52,6 +52,8 @@ pub(super) struct OwnPack<'w, 's> {
     mist: Option<Res<'w, crate::mist::Mist>>,
     breeze: Option<Res<'w, crate::breeze::Breeze>>,
     lamps: lamps::LampWork<'w, 's>,
+    /// The fires whose models carry no light, lamps under `lampLight`.
+    flames: Query<'w, 's, (&'static crate::lighting::Flame, &'static GlobalTransform)>,
     /// The sunbeams' frame.
     shafts: Option<ResMut<'w, crate::sun_shafts::SunShaftsFrame>>,
     /// Whether the water reads its picture of the scene.
@@ -80,19 +82,28 @@ impl OwnPack<'_, '_> {
         fresh.rows[20][1..].copy_from_slice(&l.sky[1][..3]);
         // With Lamp Light on, a building's own lights are lamps too. All of them in reach, whether
         // their rooms are drawn or not, or turning the head would make the region anew.
+        let near = |at: Vec3| at.distance_squared(cam_pos) < HOUSE_REACH * HOUSE_REACH;
         let house: Vec<lamps::Lamp> = if view.lamp_light > 0.0 {
-            lights
+            let mut house: Vec<lamps::Lamp> = lights
                 .iter()
-                .filter(|(_, gt, rooms)| {
-                    rooms.is_some()
-                        && gt.translation().distance_squared(cam_pos) < HOUSE_REACH * HOUSE_REACH
-                })
+                .filter(|(_, gt, rooms)| rooms.is_some() && near(gt.translation()))
                 .filter_map(|(pl, gt, _)| {
                     let s = pl.intensity / (4.0 * std::f32::consts::PI);
                     let rgb = commit_raw(pl.color.map(|c| c * s));
                     lamps::house_lamp(gt.translation(), rgb)
                 })
-                .collect()
+                .collect();
+            let lit: Vec<Vec3> = lights
+                .iter()
+                .map(|(_, gt, _)| gt.translation())
+                .filter(|at| near(*at))
+                .collect();
+            let flames = self.flames.iter().filter_map(|(flame, gt)| {
+                let (scale, _, at) = gt.to_scale_rotation_translation();
+                near(at).then_some((at, scale.max_element(), *flame))
+            });
+            crate::lighting::flames::flame_lamps(flames, &lit, &mut house);
+            house
         } else {
             Vec::new()
         };
