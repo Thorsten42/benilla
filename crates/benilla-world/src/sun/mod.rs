@@ -41,6 +41,18 @@ struct SunSprite {
     part: SunPart,
 }
 
+/// tortoise: the colour Turtle's client gives moon02, 0xFFE7E2D4, written once by the tail its
+/// build adds to the sky's texture loader (`0x7e5b83`: `mov [0xce98a4], 0xffe7e2d4`). Plain 1.12.1
+/// never writes that field, so there the second moon is drawn black at alpha 0.
+pub(super) const MOON02_COLOR: Color = Color::srgb(231.0 / 255.0, 226.0 / 255.0, 212.0 / 255.0);
+
+/// tortoise: whether the second moon shows, as in Turtle's client; `$WOW_MOON_REFERENCE=1` draws
+/// it as plain 1.12.1 does, black and clear.
+pub(super) fn second_moon_shows() -> bool {
+    static SHOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHOWS.get_or_init(|| std::env::var("WOW_MOON_REFERENCE").as_deref() != Ok("1"))
+}
+
 /// Which moon sprite: the white moon's disc, its additive glare ring, or moon02.
 #[derive(Clone, Copy)]
 enum MoonPart {

@@ -476,7 +476,9 @@ pub(super) fn follow_moons(
                 };
                 tf.scale = Vec3::splat(size * dist);
                 let span = quant_span(disc_span(to_moon.y, size));
-                let fade_w = benilla_assets::quantize(seed.unwrap_or(0.0), 255.0);
+                // tortoise: with Turtle's colour its alpha byte starts at 0xFF like the others'.
+                let clear = if super::second_moon_shows() { 1.0 } else { 0.0 };
+                let fade_w = benilla_assets::quantize(seed.unwrap_or(clear), 255.0);
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
