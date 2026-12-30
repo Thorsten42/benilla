@@ -62,6 +62,17 @@ fn waver(place: vec4<f32>, light: vec4<f32>, amount: f32, clock: f32) -> f32 {
     return 1.0 + amount * fire * beat;
 }
 
+/// How bright the ground's gleam is under Lamp Light. The game gives it the colour white at every
+/// hour, and in the darker night it stood out from the land as if the sun were on it, so it goes
+/// down with the light that falls: whole by day, about half of it by the moon. Without Lamp Light
+/// (`clock` 0) it is the game's own.
+fn gleam(clock: f32, diffuse: vec3<f32>) -> f32 {
+    if (clock <= 0.0) {
+        return 1.0;
+    }
+    return sqrt(clamp(max(max(diffuse.r, diffuse.g), diffuse.b), 0.0, 1.0));
+}
+
 /// What a surface lit `primary` already takes of the lamps' light `lamp`. The frame is a byte a
 /// channel, so a lamp fills what the light already there leaves: all of it in a dark night,
 /// nothing in full daylight. With no lamp it is nothing, and adding it changes no bit.
