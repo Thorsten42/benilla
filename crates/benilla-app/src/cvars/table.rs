@@ -985,6 +985,44 @@ pub(crate) const REGISTERED: &[Registered] = &[
          and bushes lean with gusts that travel over the land, farther in a storm, and part round \
          the player's body, and 0 is the reference",
     ),
+    // tortoise: the camera's field of view. The knob is
+    // [`benilla_world::view::ViewDistance::fov`], 0.1 to 3.14 as SuperWoW's CVar of this name;
+    // `$WOW_FOV` overrides it for the session.
+    ours(
+        "FoV",
+        "1.5707964",
+        "tortoise: the reference's camera holds its field-of-view parameter at π/2 (`[cam+0x40]`, \
+         `0x50a76b`), which on a wide screen cuts the picture's top and bottom; a larger value \
+         here shows more on every side, as SuperWoW's `FoV` and vanilla-tweaks' widescreen patch \
+         do in the original client, and the default is the reference",
+    ),
+    // tortoise: the pick passes through an empty corpse
+    // ([`crate::target::ClickConfig::through_empty_corpses`]).
+    ours(
+        "clickThroughCorpses",
+        "0",
+        "tortoise: the reference's pick takes a creature's corpse like any unit, so an empty one \
+         lying on a full one keeps the click; set, the cursor and the click pass through a \
+         creature's corpse that holds nothing to loot and nothing to skin, as SuperWoW's \
+         `Clickthrough` does in the original client, and 0 is the reference",
+    ),
+    // tortoise: the look of the ring under the target ([`crate::target::RingStyle`]).
+    ours(
+        "SelectionCircleStyle",
+        "1",
+        "tortoise: the reference has one ring under the target, its bright arc toward the camera; \
+         2 draws a ring of one brightness all round, 3 a ring with a point where the target \
+         faces, 4 the reference's ring with its bright arc where the target faces, numbered as \
+         SuperWoW's CVar of this name numbers its four, and 1 is the reference",
+    ),
+    // tortoise: healing floats (`crate::combat_text::DamageTextGates::healing`).
+    ours(
+        "HealingText",
+        "0",
+        "tortoise: heals never float in the reference; set, the player's own heals and their \
+         pet's float over whoever they heal, green, a critical one as a critical hit does, as \
+         SuperWoW's CVar of this name does in the original client, and 0 is the reference",
+    ),
     // tortoise: lamp light. The knob is
     // [`benilla_world::view::ViewDistance::lamp_light`], 0 to 2 (`ViewDistance::set_lamp_light`);
     // `$WOW_LAMP_LIGHT` overrides it for the session.

@@ -101,6 +101,7 @@ pub(crate) use by_name::{SelectCommit, SelectDebt};
 // The follow's start gate, for `/follow` and for `FollowUnit` and `FollowByName` in their calls.
 pub(crate) use by_name::{FollowStart, FollowSteps};
 // The selector's colour and the faction catalog it and the model read.
+pub(crate) use ring::{on_ring_style, RingStyle};
 #[cfg(test)]
 pub(crate) use ring::{ring_variant, PlayerPath, SelectorInput};
 pub(crate) use ring::{selection_variant, Factions, RingVariant};
@@ -288,12 +289,17 @@ pub(crate) struct EngineCasts;
 #[derive(Resource)]
 pub(crate) struct ClickConfig {
     pub(crate) deselect_on_click: bool,
+    /// tortoise: `clickThroughCorpses`. The cursor and the click pass through a creature's corpse
+    /// that holds nothing to loot and nothing to skin, to what lies under it, as SuperWoW's
+    /// `Clickthrough` does in the original client; off, the reference, picks it like any unit.
+    pub(crate) through_empty_corpses: bool,
 }
 
 impl Default for ClickConfig {
     fn default() -> Self {
         Self {
             deselect_on_click: true,
+            through_empty_corpses: false,
         }
     }
 }
@@ -334,6 +340,7 @@ pub(crate) fn on_cvar(
 ) {
     match ev.key().as_str() {
         "deselectonclick" => click.deselect_on_click = ev.flag(),
+        "clickthroughcorpses" => click.through_empty_corpses = ev.flag(),
         "assistattack" => assist.0 = ev.flag(),
         _ => {}
     }
@@ -350,6 +357,7 @@ impl Plugin for TargetPlugin {
         release::register(app);
         app.init_resource::<Selection>()
             .init_resource::<ClickConfig>()
+            .init_resource::<ring::RingStyle>()
             .init_resource::<AssistAttack>()
             .init_resource::<Hovered>()
             .init_resource::<HoveredObject>()

@@ -443,7 +443,7 @@ impl VideoKnobs<'_> {
             // looks for them; `cvars/far_tests.rs` holds the arm to the table.
             name @ ("cliffdetail" | "lighttable" | "thunder" | "cloudbanks" | "horizondistance"
             | "mistdensity" | "fogdrift" | "fogdriftspeed" | "fogpatches" | "lamplight"
-            | "grasswind" | "sunshafts" | "waterdetail") => {
+            | "grasswind" | "sunshafts" | "waterdetail" | "fov") => {
                 view.own.write(name, v, ev.flag());
             }
             // tortoise: the ground cover count's multiplier; the loaded tiles re-scatter off the

@@ -8,12 +8,13 @@
 use bevy::prelude::*;
 
 use benilla_protocol::messages::{
-    DamageShield, ExplorationXp, PeriodicAuraLog, PeriodicTick, SpellDamageLog, SpellLogMiss,
-    XpGain,
+    DamageShield, ExplorationXp, PeriodicAuraLog, PeriodicTick, SpellDamageLog, SpellHealLog,
+    SpellLogMiss, XpGain,
 };
 
 use crate::combat_text::{
-    damage_color, miss_word, spell_text, CombatTextSpawn, DamageSource, DamageTextGates, TextBody,
+    damage_color, heal_text, miss_word, spell_text, CombatTextSpawn, DamageSource, DamageTextGates,
+    TextBody, COLOR_HEAL_GREEN,
 };
 use crate::ui_chat::combat::watch::XpAwarded;
 use crate::ui_chat::{combat, ChatLog};
@@ -132,6 +133,24 @@ pub(super) fn periodic_aura_log(
             ),
         );
     }
+    // tortoise: a heal's ticks float under `HealingText`, before the damage law's gates.
+    if gates.healing && classify_source(s.caster, index, self_guid, stores).is_some() {
+        if let Some(anchor) = gated_anchor(s.target, index, self_guid, stores) {
+            for tick in &s.ticks {
+                let PeriodicTick::Heal { amount } = *tick else {
+                    continue;
+                };
+                if let Some((category, body)) = heal_text(gates, amount, false) {
+                    text.write(CombatTextSpawn {
+                        anchor,
+                        text: body,
+                        category,
+                        color: Some(COLOR_HEAL_GREEN),
+                    });
+                }
+            }
+        }
+    }
     let Some(display) = combat::feedback_spell(spells, s.spell_id) else {
         return;
     };
@@ -164,6 +183,33 @@ pub(super) fn periodic_aura_log(
                 color,
             });
         }
+    }
+}
+
+/// tortoise: `SMSG_SPELLHEALLOG` under `HealingText`. The reference floats no heal; with the
+/// setting on, a heal by the player or by a unit they own floats over whoever it heals, green,
+/// and never over the player themself, as no damage does (Gate A).
+pub(super) fn spell_heal_log(
+    s: &SpellHealLog,
+    index: &GuidIndex,
+    self_guid: &SelfGuid,
+    stores: &Query<&mut ObjectStore>,
+    gates: DamageTextGates,
+    text: &mut MessageWriter<CombatTextSpawn>,
+) {
+    if !gates.healing || classify_source(s.healer, index, self_guid, stores).is_none() {
+        return;
+    }
+    if let (Some(anchor), Some((category, body))) = (
+        gated_anchor(s.target, index, self_guid, stores),
+        heal_text(gates, s.amount, s.critical),
+    ) {
+        text.write(CombatTextSpawn {
+            anchor,
+            text: body,
+            category,
+            color: Some(COLOR_HEAL_GREEN),
+        });
     }
 }
 

@@ -146,6 +146,8 @@ pub(super) struct TargetHoverState<'w, 's> {
     self_store: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     /// The unit and player filter while a word stands (`0x480610`).
     units: crate::spell::targeting::PickChecks<'w, 's>,
+    /// tortoise: `clickThroughCorpses` ([`super::ClickConfig::through_empty_corpses`]).
+    click: Res<'w, super::ClickConfig>,
 }
 
 impl TargetHoverState<'_, '_> {
@@ -175,7 +177,9 @@ impl TargetHoverState<'_, '_> {
     ) -> bool {
         match kind {
             EntityKind::Unit | EntityKind::Player => {
-                !self.excludes(is_self, store) && self.units.admits_unit(entity, store)
+                !self.excludes(is_self, store)
+                    && self.units.admits_unit(entity, store)
+                    && !self.passes_through(kind, store)
             }
             EntityKind::Corpse => {
                 let Some(word) = self.corpse_pick.0 else {
@@ -193,6 +197,26 @@ impl TargetHoverState<'_, '_> {
             _ => false,
         }
     }
+}
+
+impl TargetHoverState<'_, '_> {
+    /// tortoise: whether the pick passes through this unit under `clickThroughCorpses`: a
+    /// creature's corpse with nothing to loot and nothing to skin, while no spell asks for a
+    /// target. A player's body and a corpse object are never passed.
+    fn passes_through(&self, kind: EntityKind, store: Option<&ObjectStore>) -> bool {
+        self.click.through_empty_corpses
+            && kind == EntityKind::Unit
+            && !self.units.targeting()
+            && store.is_some_and(|s| {
+                empty_corpse(s.0.unit_is_dead(), s.0.unit_lootable(), s.0.unit_flags())
+            })
+    }
+}
+
+/// tortoise: a dead unit that holds nothing for a click: no loot (dynamic flag 0x1) and no hide
+/// (`UNIT_FLAG_SKINNABLE`).
+fn empty_corpse(dead: bool, lootable: bool, unit_flags: u32) -> bool {
+    dead && !lootable && unit_flags & super::cursor_mode::UNIT_FLAG_SKINNABLE == 0
 }
 
 /// The pick's sticky caches, the hover's and the press's alike: the one `PickAtCursor` (`0x481190`)
@@ -1125,6 +1149,22 @@ mod tests {
     use crate::spell::targeting::corpse_fixture as fx;
     use bevy::ecs::system::RunSystemOnce;
 
+    /// tortoise: `clickThroughCorpses` passes a creature's corpse only when it holds nothing.
+    #[test]
+    fn an_empty_corpse_is_one_with_no_loot_and_no_hide() {
+        const SKINNABLE: u32 = crate::target::cursor_mode::UNIT_FLAG_SKINNABLE;
+        assert!(empty_corpse(true, false, 0));
+        assert!(
+            !empty_corpse(true, true, 0),
+            "loot keeps the corpse under the cursor"
+        );
+        assert!(!empty_corpse(true, false, SKINNABLE), "so does a hide");
+        assert!(
+            !empty_corpse(false, false, 0),
+            "and a living unit is never passed"
+        );
+    }
+
     /// A dead unit that is not lootable (looted, or someone else's tag) ranks 0 on the halo
     /// ladder, below a GameObject's 1, so a herb beside it takes the pick (`0x480c90`).
     #[test]
@@ -1452,6 +1492,7 @@ mod tests {
         world.init_resource::<crate::vplates::PlateHover>();
         world.init_resource::<Hovered>();
         world.init_resource::<StickyPicks>();
+        world.init_resource::<crate::target::ClickConfig>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
         world.insert_resource(crate::net::SelfGuid(Some(1)));
