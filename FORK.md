@@ -110,8 +110,13 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: four settings from other 1.12 client mods: field of view, empty corpses, healing
   numbers, target circle
 - tortoise: the minimap tracks service NPCs, mailboxes, the target, the focus and raid marks
+- hd: ground textures larger than the game's own keep their size
+- tortoise: by night the mountain clouds take the hue of the air
 
-The last three bring over what players know from other 1.12 client mods, written from their
+A ground texture of up to 1024 pixels is drawn at its own size (`WOW_GROUND_TEX=256` draws every
+one at 256 as before); the game's own are 256 or smaller, so nothing changes without an art pack.
+
+The second moon, the four settings and the minimap icons bring over what players know from other 1.12 client mods, written from their
 documented behaviour. The four settings are off by default (`FoV`, `clickThroughCorpses`,
 `HealingText`, `SelectionCircleStyle`). The minimap icons are the functions of brues-code's
 VanillaMinimapTracking, so its add-on `MinimapBlips` runs with the ClassicAPI layer. The second
