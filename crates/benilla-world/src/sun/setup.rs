@@ -147,6 +147,14 @@ pub(super) fn setup_sun(
     // moon02, `moon02.blp`: its colour dword (`[0xce98a4]`) has no writer, so above the horizon
     // band the reference draws it every frame at alpha 0; only the band's ramp and the weather
     // seed ever show it.
+    // tortoise: Turtle's own client writes that colour once as the sky is built, 0xFFE7E2D4
+    // (the tail of its texture loader, `0x7e5b83`), so the second moon shows
+    // ([`super::second_moon_shows`]).
+    let (moon02_color, moon02_alpha) = if super::second_moon_shows() {
+        (super::MOON02_COLOR, 1.0)
+    } else {
+        (Color::BLACK, 0.0) // the unwritten [0xce98a4], BSS zero
+    };
     let moon02_tex = world_assets
         .as_mut()
         .and_then(|a| {
@@ -155,7 +163,7 @@ pub(super) fn setup_sun(
         .unwrap_or_else(|| images.add(radial_sprite(128, 0.7, 0.97)));
     let moon02 = disc_mats.add(clip(
         StandardMaterial {
-            base_color: Color::BLACK, // the unwritten [0xce98a4], BSS zero
+            base_color: moon02_color,
             base_color_texture: Some(moon02_tex),
             unlit: true,
             cull_mode: None,
@@ -163,7 +171,7 @@ pub(super) fn setup_sun(
             depth_bias: sky_order::MOON02_BIAS, // fourth sky draw, the last disc
             ..default()
         },
-        0.0, // its colour's alpha is unwritten too (`0xce98a4`)
+        moon02_alpha, // the reference's is unwritten too (`0xce98a4`)
     ));
     commands.spawn((
         Mesh3d(mesh.clone()),
