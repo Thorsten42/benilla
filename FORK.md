@@ -105,6 +105,17 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: the water thins out over its shore, foam only at sea, and mirror images leave slowly
 - tortoise: under the fog the air's pink and violet turn to grey
 - tortoise: a dark floor lights a body less darkly under Lamp Light
+- tortoise: the second moon shows, as in Turtle's client
+- tortoise: four settings from other 1.12 client mods: field of view, empty corpses, healing
+  numbers, target circle
+- tortoise: the minimap tracks service NPCs, mailboxes, the target, the focus and raid marks
+
+The last three bring over what players know from other 1.12 client mods, written from their
+documented behaviour. The four settings are off by default (`FoV`, `clickThroughCorpses`,
+`HealingText`, `SelectionCircleStyle`). The minimap icons are the functions of brues-code's
+VanillaMinimapTracking, so its add-on `MinimapBlips` runs with the ClassicAPI layer. The second
+moon has the colour Turtle's own client gives it; plain 1.12.1 leaves it black and clear
+(`WOW_MOON_REFERENCE=1`).
 
 Two corrections stand without an option, because the original has the fault too: inside a building
 the haze follows the player and passes softly from room to room (`WOW_CULL_REFERENCE=1` restores
