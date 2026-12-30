@@ -30,6 +30,7 @@ pub fn register_shaders(app: &mut App) {
         bevy::shader::load_shader_library!(app, "shaders/air.wesl");
         bevy::shader::load_shader_library!(app, "shaders/lamps.wesl");
         bevy::shader::load_shader_library!(app, "shaders/water.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/lava.wesl");
     }
     bevy::asset::embedded_asset!(app, "shaders/terrain.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wesl");
@@ -554,7 +555,7 @@ pub struct LiquidExt {
     #[uniform(102)]
     pub kind: Vec4,
     /// `x` = the renderer (`liquid::surface::LiquidPath`): `0` ADT MCLQ, `1` WMO exterior, `2` WMO
-    /// interior.
+    /// interior. `y` = 1 for magma, which `waterDetail` gives a crust (tortoise); slime has 0.
     #[uniform(102)]
     pub path: Vec4,
     /// `y` = frame count, `z` = scroll flag, `w` = clock enable.

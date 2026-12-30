@@ -307,6 +307,8 @@ mod tests {
             .filter(|p| *p != "benilla_assets/shaders/lamps.wesl")
             // tortoise: nor has the one both waters share.
             .filter(|p| *p != "benilla_assets/shaders/water.wesl")
+            // tortoise: nor has the lava's.
+            .filter(|p| *p != "benilla_assets/shaders/lava.wesl")
             .collect();
         ours.sort_unstable();
         let mut named: Vec<&str> = cases.iter().map(|(p, _)| *p).collect();
