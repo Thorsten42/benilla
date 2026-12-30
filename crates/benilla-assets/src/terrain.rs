@@ -4,6 +4,8 @@
 //! below [`LAYER_TEX_SIZE`] fills the top mips by NEAREST upsample. One array has one format and
 //! one mip-0 size, so a tile uploads its layers as S3TC blocks only when all of them can.
 
+mod hd;
+
 use benilla_formats::{BlpMipChain, BlpTexels};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -90,6 +92,8 @@ pub(crate) struct PackedLayers {
     pub(crate) data: Vec<u8>,
     pub(crate) format: TextureFormat,
     pub(crate) mip_count: u32,
+    /// Mip 0's edge.
+    pub(crate) size: u32,
 }
 
 /// The block form the whole tile's layer array can upload in, or `None` to decode. Every layer
@@ -126,6 +130,11 @@ pub(crate) fn pack_layers(fallback: [u8; 4], layers: Vec<RawLayer>) -> PackedLay
 
 /// [`pack_layers`] with device support passed in, so a headless test can reach the block path.
 fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedLayers {
+    if bc_supported {
+        if let Some(packed) = hd::pack(fallback, &layers) {
+            return packed;
+        }
+    }
     if let Some(form) = passthrough_form(&layers, bc_supported) {
         let per_layer: usize = (0..LAYER_MIP_COUNT)
             .map(|i| form_level_bytes(form, i))
@@ -142,6 +151,7 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
             data,
             format: block_color_format(form),
             mip_count: LAYER_MIP_COUNT,
+            size: LAYER_TEX_SIZE,
         };
     }
 
@@ -165,6 +175,7 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
         data,
         format: color_format(),
         mip_count,
+        size: LAYER_TEX_SIZE,
     }
 }
 
@@ -245,11 +256,12 @@ pub(crate) fn extend_nearest(out: &mut Vec<u8>, src: &[u8], sw: u32, sh: u32, dw
 }
 
 /// The tile's packed ground layers as a repeating, mipmapped `2d_array`.
-pub(crate) fn layer_array_image(size: u32, layer_count: u32, packed: PackedLayers) -> Image {
+pub(crate) fn layer_array_image(layer_count: u32, packed: PackedLayers) -> Image {
     let PackedLayers {
         data,
         format,
         mip_count,
+        size,
     } = packed;
     let mut image = array_image(size, layer_count, format);
     image.data = Some(data);
@@ -365,12 +377,12 @@ mod tests {
     fn layer_array_image_has_the_expected_shape() {
         let bytes = vec![0u8; 3 * mip_chain_byte_size(LAYER_TEX_SIZE, LAYER_MIP_COUNT)];
         let img = layer_array_image(
-            LAYER_TEX_SIZE,
             3,
             PackedLayers {
                 data: bytes,
                 format: color_format(),
                 mip_count: LAYER_MIP_COUNT,
+                size: LAYER_TEX_SIZE,
             },
         );
         assert_eq!(img.texture_descriptor.size.width, LAYER_TEX_SIZE);
