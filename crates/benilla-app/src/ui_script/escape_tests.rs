@@ -573,6 +573,7 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
         r#"
         VIDEO, DISPLAY, WORLD_APPEARANCE, MISCELLANEOUS = "Video", "Display", "World", "Misc"
         INTERFACE, CHAT_LABEL, CONTROLS_LABEL = "Interface", "Chat", "Controls"
+        CAMERA_LABEL, COMBAT_TEXT_LABEL = "Camera", "Combat Text"
         OptionsFrameCategoryList = CreateFrame("Frame", "OptionsFrameCategoryList")
         BENILLA_FARCLIP_MAX, BENILLA_FARCLIP_STEP = 1277, 20
         BENILLA_TOOLTIP_FOG_DISTANCE = "Fog. Applies when you click Apply."
@@ -590,6 +591,8 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
             { name = CHAT_LABEL, options = {} },
             { name = CONTROLS_LABEL, options = {} },
             { name = DISPLAY, options = {} },
+            { name = CAMERA_LABEL, options = {} },
+            { name = COMBAT_TEXT_LABEL, options = {} },
         }
         function Names(page)
             local out = {}
@@ -630,8 +633,34 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
     );
     assert_eq!(names(4), "BENILLA_OPTION_HD_PATCHES");
     assert_eq!(names(6), "BENILLA_OPTION_DISABLE_SPAM_FILTER");
-    assert_eq!(names(7), "BENILLA_OPTION_AUTO_LOOT");
-    assert_eq!(names(8), "", "the Interface page's Display keeps its rows");
+    assert_eq!(
+        names(7),
+        "BENILLA_OPTION_AUTO_LOOT,BENILLA_OPTION_CLICK_THROUGH_CORPSES"
+    );
+    assert_eq!(
+        names(8),
+        "BENILLA_OPTION_CIRCLE_STYLE",
+        "the Interface page's Display, not the Video page's"
+    );
+    assert_eq!(names(9), "BENILLA_OPTION_FOV");
+    assert_eq!(names(10), "BENILLA_OPTION_HEALING_TEXT");
+    // The camera's angle is kept in radians and read out in degrees.
+    assert_eq!(
+        s.eval::<String>(
+            "local o = GameOptions[9].options[1] \
+             return BenillaTurtleOption_ValueText(o, o.minval) .. ',' \
+                 .. BenillaTurtleOption_ValueText(o, math.pi / 2) .. ',' \
+                 .. BenillaTurtleOption_ValueText(o, o.maxval)"
+        )
+        .unwrap(),
+        "70 degrees,90 degrees,120 degrees"
+    );
+    assert!(s
+        .eval::<bool>(
+            "return type(getglobal(GameOptions[8].options[1].identifier .. 'Dropdown_Init')) \
+             == 'function'"
+        )
+        .unwrap());
     assert_eq!(
         s.eval::<String>("local o = GameOptions[3].options[2] return o.maxval .. ',' .. o.step")
             .unwrap(),

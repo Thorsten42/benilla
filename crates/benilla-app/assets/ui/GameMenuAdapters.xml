@@ -169,6 +169,10 @@
             BENILLA_OPTION_LAMP_LIGHT = "Lamp Light"
             BENILLA_OPTION_SUN_SHAFTS = "Sunbeams"
             BENILLA_OPTION_WATER_DETAIL = "Water Detail"
+            BENILLA_OPTION_FOV = "Field of View"
+            BENILLA_OPTION_CLICK_THROUGH_CORPSES = "Click Through Empty Corpses"
+            BENILLA_OPTION_HEALING_TEXT = "Healing Done"
+            BENILLA_OPTION_CIRCLE_STYLE = "Target Circle"
             BENILLA_OPTION_RENDER_SCALE = "Render Scale"
             BENILLA_OPTION_UPSCALER = "Upscaler"
             BENILLA_OPTION_RCAS_SHARPNESS = "FSR Sharpening"
@@ -207,6 +211,8 @@
                     return math.floor(value * 100 + 0.5) .. "%"
                 elseif ( option.benillaValue == "yards" ) then
                     return math.floor(value + 0.5) .. " yards"
+                elseif ( option.benillaValue == "degrees" ) then
+                    return math.floor(value * 180 / math.pi + 0.5) .. " degrees"
                 end
                 -- The window's own sliders: a number where it labels the ends with numbers, a
                 -- share where the slider runs from 0 to 1, else the stop by name or by count.
@@ -424,6 +430,49 @@
                 desc = "Takes everything when you loot, without opening the loot window. "
                     .. "Hold Shift while looting for the opposite.",
                 type = "checkbutton", cvar = "autoLootDefault",
+            })
+            -- tortoise: four settings other 1.12 client mods made familiar, each off as the
+            -- original game has it. The camera's angle is kept in radians, as the `FoV` CVar
+            -- is: 70 to 120 degrees by 5.
+            local fov = Slider("BENILLA_OPTION_FOV", "FoV",
+                "How wide the camera opens. A wider angle shows more of the world at the sides "
+                    .. "and makes what is in the middle smaller.",
+                math.pi * 70 / 180, math.pi * 120 / 180, math.pi * 5 / 180, "90 degrees",
+                { "70", "120" })
+            fov.benillaValue = "degrees"
+            Insert(Page(CAMERA_LABEL), nil, fov)
+            Insert(Page(CONTROLS_LABEL), nil, {
+                name = "BENILLA_OPTION_CLICK_THROUGH_CORPSES",
+                desc = Desc("The mouse passes through a corpse that holds no loot and cannot be "
+                    .. "skinned, so what lies under it can be clicked.", "off"),
+                type = "checkbutton", cvar = "clickThroughCorpses",
+            })
+            Insert(Page(COMBAT_TEXT_LABEL), nil, {
+                name = "BENILLA_OPTION_HEALING_TEXT",
+                desc = Desc("Shows the healing you and your pet do as green numbers over the "
+                    .. "one healed, as damage is shown.", "off"),
+                type = "checkbutton", cvar = "HealingText",
+            })
+            BENILLA_CIRCLE_STYLES = {
+                { "Classic", "1" }, { "Full Circle", "2" }, { "Pointed", "3" }, { "Facing", "4" },
+            }
+            function BenillaCircleStyleDropdown_Init()
+                for _, choice in ipairs(BENILLA_CIRCLE_STYLES) do
+                    local info = UIDropDownMenu_CreateInfo()
+                    info.text, info.value = choice[1], choice[2]
+                    info.func = OptionsFrameDropdown_OnValueChanged
+                    UIDropDownMenu_AddButton(info)
+                end
+                UIDropDownMenu_SetSelectedValue(getglobal(UIDROPDOWNMENU_INIT_MENU),
+                    GetCVar("SelectionCircleStyle"))
+            end
+            Insert(Page(DISPLAY, INTERFACE), nil, {
+                name = "BENILLA_OPTION_CIRCLE_STYLE",
+                desc = Desc("The circle under your target.\n\n"
+                    .. "Full Circle: an even ring.\n"
+                    .. "Pointed: a ring with a point where the target faces.\n"
+                    .. "Facing: the original circle, turned with the target.", "Classic"),
+                type = "dropdown", cvar = "SelectionCircleStyle", identifier = "BenillaCircleStyle",
             })
             Insert(Page(CHAT_LABEL), nil, {
                 name = "BENILLA_OPTION_DISABLE_SPAM_FILTER",
