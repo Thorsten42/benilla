@@ -40,6 +40,115 @@ struct RingKey {
 #[derive(Resource)]
 pub(super) struct RingAssets {
     texture: Handle<Image>,
+    /// tortoise: the drawn rings of [`RingStyle::Full`] and [`RingStyle::Pointed`].
+    full: Handle<Image>,
+    pointed: Handle<Image>,
+}
+
+/// tortoise: the `SelectionCircleStyle` CVar, the look of the ring under the target, numbered as
+/// SuperWoW's CVar of this name numbers its four: 1 is the reference's.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum RingStyle {
+    /// 1: the reference's ring, its bright arc toward the camera.
+    #[default]
+    Classic,
+    /// 2: a ring of one brightness all round.
+    Full,
+    /// 3: a ring with a point where the target faces.
+    Pointed,
+    /// 4: the reference's ring, its bright arc where the target faces.
+    Facing,
+}
+
+impl RingStyle {
+    /// The style a written value names; anything but 2, 3 and 4 is the reference's.
+    pub(crate) fn of(value: i32) -> Self {
+        match value {
+            2 => Self::Full,
+            3 => Self::Pointed,
+            4 => Self::Facing,
+            _ => Self::Classic,
+        }
+    }
+
+    /// Whether the ring turns with its target and not with the camera.
+    fn faces_with_target(self) -> bool {
+        matches!(self, Self::Pointed | Self::Facing)
+    }
+}
+
+/// The `SelectionCircleStyle` row's change callback.
+pub(crate) fn on_ring_style(
+    ev: &crate::cvars::CvarChanged,
+    mut style: bevy::prelude::Mut<'_, RingStyle>,
+) {
+    if ev.key().as_str() == "selectioncirclestyle" {
+        *style = RingStyle::of(benilla_ui::script::s_str_to_int(&ev.new));
+    }
+}
+
+/// tortoise: a drawn ring's side in texels, the reference texture's.
+const DRAWN_RING_PX: usize = 256;
+/// The reference ring's radius and half-width in texels of that side, measured on
+/// `UnitSelectTexture.blp`'s bright arc.
+const DRAWN_RING_RADIUS: f32 = 113.0;
+const DRAWN_RING_HALF_WIDTH: f32 = 4.5;
+
+/// tortoise: the coverage of a drawn ring at a texel, 0 to 1: a band round [`DRAWN_RING_RADIUS`]
+/// with a faint glow inside it, and for the pointed one a wedge that leaves the ring toward +v,
+/// the side the reference texture's bright arc lies on.
+fn drawn_ring_texel(x: usize, y: usize, pointed: bool) -> f32 {
+    let half = (DRAWN_RING_PX as f32 - 1.0) * 0.5;
+    let (dx, dy) = (x as f32 - half, y as f32 - half);
+    let r = dx.hypot(dy);
+    let band =
+        (1.0 - ((r - DRAWN_RING_RADIUS).abs() - DRAWN_RING_HALF_WIDTH * 0.5) / 2.5).clamp(0.0, 1.0);
+    // The glow inside the band, as the reference's arc has it, a seventh as bright at most.
+    let glow = if r < DRAWN_RING_RADIUS {
+        0.15 * ((r - 60.0) / (DRAWN_RING_RADIUS - 60.0))
+            .clamp(0.0, 1.0)
+            .powi(2)
+    } else {
+        0.0
+    };
+    let mut cover = band.max(glow);
+    if pointed && dy > 0.0 {
+        // A wedge from the ring to the texture's edge, 26 texels wide at its foot.
+        let tip = half;
+        let along = ((r - DRAWN_RING_RADIUS) / (tip - DRAWN_RING_RADIUS)).clamp(0.0, 1.0);
+        let half_width = 13.0 * (1.0 - along);
+        let wedge = if r >= DRAWN_RING_RADIUS - 2.0 && dy <= tip {
+            ((half_width - dx.abs()) / 1.5).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        cover = cover.max(wedge);
+    }
+    cover
+}
+
+/// tortoise: a drawn ring as the reference's texture is laid out: white, its shape in the alpha.
+fn drawn_ring(pointed: bool) -> Image {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let mut data = Vec::with_capacity(DRAWN_RING_PX * DRAWN_RING_PX * 4);
+    for y in 0..DRAWN_RING_PX {
+        for x in 0..DRAWN_RING_PX {
+            let alpha = (drawn_ring_texel(x, y, pointed) * 255.0).round() as u8;
+            data.extend_from_slice(&[255, 255, 255, alpha]);
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: DRAWN_RING_PX as u32,
+            height: DRAWN_RING_PX as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
 
 /// The reference's selection-circle texture, loaded at `0x6146d0`: a white ring, tinted per vertex.
@@ -210,9 +319,17 @@ pub(crate) fn selection_variant(
 }
 
 /// Load the ring texture and seed the ring record.
-pub(super) fn setup_ring(mut commands: Commands, asset_server: Res<AssetServer>) {
+pub(super) fn setup_ring(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let texture = asset_server.load::<Image>(RING_TEXTURE);
-    commands.insert_resource(RingAssets { texture });
+    commands.insert_resource(RingAssets {
+        texture,
+        full: images.add(drawn_ring(false)),
+        pointed: images.add(drawn_ring(true)),
+    });
     commands.init_resource::<RingState>();
 }
 
@@ -239,6 +356,7 @@ pub(super) fn update_ring(
     selection: Res<Selection>,
     world: RelationWorld,
     flash: Res<CombatFlash>,
+    style: Res<RingStyle>,
     mut state: ResMut<RingState>,
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     decals: WorldDecal,
@@ -281,7 +399,11 @@ pub(super) fn update_ring(
                     None => (sel_radius.map_or(RING_FALLBACK_RADIUS, |r| r.0), 1.0),
                 };
                 let radius = local * (unit.scale.x * mount_scale).max(0.01);
-                *fade_angle = ring_fade_angle(&camera).unwrap_or(*fade_angle);
+                *fade_angle = if style.faces_with_target() {
+                    facing_fade_angle(unit.rotation)
+                } else {
+                    ring_fade_angle(&camera).unwrap_or(*fade_angle)
+                };
                 let key = RingKey {
                     feet: unit.translation,
                     radius,
@@ -363,6 +485,16 @@ pub(crate) fn ring_fade_angle(camera: &Query<&GlobalTransform, With<WorldCamera>
     Some(-std::f32::consts::FRAC_PI_2 - flat.z.atan2(flat.x))
 }
 
+/// tortoise: [`ring_fade_angle`] for a ring that turns with its target: the texture's bright side
+/// lies where the unit faces. A unit's rotation is a pure yaw, the WoW orientation, and the
+/// camera's law puts the bright side against its forward, so this is that law for a camera
+/// looking back along the unit's facing.
+fn facing_fade_angle(rotation: Quat) -> f32 {
+    let yaw = rotation.to_euler(EulerRot::YXZ).0;
+    let ahead = benilla_assets::coords::wow_to_bevy([yaw.cos(), yaw.sin(), 0.0]);
+    -std::f32::consts::FRAC_PI_2 - (-ahead.z).atan2(-ahead.x)
+}
+
 /// Project the ring through the reference's decal projector (`0x6d7330` → `0x6d6fa0` →
 /// `0x6d7480`): the box is the texture square, yawed by the fade angle, reaching two radii up and
 /// down (`0x608e00`). Vertex alpha is full within half a radius of the feet and falls to 0 at the
@@ -400,6 +532,7 @@ pub(super) fn push_ring(
     assets: Option<Res<RingAssets>>,
     state: Option<Res<RingState>>,
     shadows: Option<Res<crate::blob_shadow::ShadowSettings>>,
+    style: Option<Res<RingStyle>>,
     cam: Query<Entity, With<WorldCamera>>,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
     // ClassicAPI draws a loose target's circle as a soft one (`SoftTargetCircle.cpp`).
@@ -417,8 +550,14 @@ pub(super) fn push_ring(
         return;
     }
     let tint = state.color.to_linear();
+    // tortoise: the drawn rings in the reference texture's place (`SelectionCircleStyle`).
+    let texture = match style.as_deref() {
+        Some(RingStyle::Full) => &assets.full,
+        Some(RingStyle::Pointed) => &assets.pointed,
+        _ => &assets.texture,
+    };
     let mut batch = draw
-        .batch(cam, assets.texture.id())
+        .batch(cam, texture.id())
         .additive()
         .anchored(state.key.feet)
         // The ring goes through the same decal draw as the blob shadow (`0x608f28` → `0x6d7480`),
