@@ -253,7 +253,8 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     let v = normalize(view.world_position.xyz - out.world_position.xyz); // to-eye (local viewer)
     let h = normalize(l + v);
     let ndoth = max(dot(n, h), 0.0);
-    out.specular = clamp(wow_light.light_spec.rgb * pow(ndoth, wow_light.light_spec.w), vec3<f32>(0.0), vec3<f32>(1.0));
+    out.specular = clamp(wow_light.light_spec.rgb * pow(ndoth, wow_light.light_spec.w), vec3<f32>(0.0), vec3<f32>(1.0))
+        * lamps::gleam(wow_light.sh_c16.w, wow_light.light_diffuse.rgb);
 
     // The whole diffuse sum on the MCNR normal, clamped per vertex: ambient, sun N·L, and the
     // chunk's three nearest point lights with their over-gamut colours raw.
