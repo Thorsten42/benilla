@@ -210,8 +210,16 @@ fn on_periodic_aura_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     }
 }
 
-fn on_spell_heal_log(In(ev): In<SessionEvent>, c: Ctx, l: Sinks) {
+fn on_spell_heal_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellHealLog(s) = ev {
+        text::spell_heal_log(
+            &s,
+            &c.index,
+            &c.self_guid,
+            &l.stores,
+            *l.damage_text,
+            &mut l.text,
+        );
         let ctx = c.ctx();
         chat::spell_heal_log(s, &ctx, &l.stores, &l.poses, &l.log);
     }
@@ -714,6 +722,76 @@ mod tests {
             .run_system_once_with(on_periodic_aura_log, packet)
             .unwrap();
         assert_eq!(left(&mut app), (0, 0), "a game object");
+    }
+
+    /// tortoise: the numbers `packet` floats with `HealingText` at `on`, as (text, category, colour).
+    fn heals(on: bool, packet: SessionEvent) -> Vec<(String, u8, Option<u32>)> {
+        let mut app = world(&[ME, MOB]);
+        app.world_mut().resource_mut::<DamageTextGates>().healing = on;
+        if matches!(packet, SessionEvent::PeriodicAuraLog(_)) {
+            app.world_mut()
+                .run_system_once_with(on_periodic_aura_log, packet)
+                .unwrap();
+        } else {
+            app.world_mut()
+                .run_system_once_with(on_spell_heal_log, packet)
+                .unwrap();
+        }
+        app.world_mut()
+            .resource_mut::<Messages<CombatTextSpawn>>()
+            .drain()
+            .map(|t| match t.text {
+                crate::combat_text::TextBody::Literal(n) => (n, t.category, t.color),
+                crate::combat_text::TextBody::Word(w) => (w.into(), t.category, t.color),
+            })
+            .collect()
+    }
+
+    /// tortoise: a heal floats under `HealingText` alone, for my own heals on another unit: never
+    /// over me, never someone else's, and never a heal of nothing.
+    #[test]
+    fn my_heals_float_only_with_the_setting_on() {
+        let heal = |healer, target, amount, critical| {
+            SessionEvent::SpellHealLog(benilla_protocol::messages::SpellHealLog {
+                target,
+                healer,
+                spell_id: STRIKE,
+                amount,
+                critical,
+            })
+        };
+        let green = Some(crate::combat_text::COLOR_HEAL_GREEN);
+        assert!(heals(false, heal(ME, MOB, 120, false)).is_empty());
+        assert_eq!(
+            heals(true, heal(ME, MOB, 120, false)),
+            [("120".to_string(), 0, green)]
+        );
+        assert_eq!(
+            heals(true, heal(ME, MOB, 240, true)),
+            [("240".to_string(), 2, green)],
+            "a critical heal floats as a critical hit"
+        );
+        assert!(heals(true, heal(ME, ME, 120, false)).is_empty(), "over me");
+        assert!(heals(true, heal(MOB, ME, 120, false)).is_empty());
+        assert!(
+            heals(true, heal(MOB, MOB, 120, false)).is_empty(),
+            "not mine"
+        );
+        assert!(
+            heals(true, heal(ME, MOB, 0, false)).is_empty(),
+            "of nothing"
+        );
+
+        let tick = || {
+            SessionEvent::PeriodicAuraLog(PeriodicAuraLog {
+                target: MOB,
+                caster: ME,
+                spell_id: CORRUPTION,
+                ticks: vec![PeriodicTick::Heal { amount: 30 }],
+            })
+        };
+        assert!(heals(false, tick()).is_empty());
+        assert_eq!(heals(true, tick()), [("30".to_string(), 0, green)]);
     }
 
     /// What a world left after one packet: the parked lines and the flashes.

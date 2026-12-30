@@ -51,7 +51,8 @@ use law::{
     CATEGORIES,
 };
 pub(crate) use law::{
-    damage_color, melee_styled, miss_word, spell_text, DamageSource, DamageTextGates,
+    damage_color, heal_text, melee_styled, miss_word, spell_text, DamageSource, DamageTextGates,
+    COLOR_HEAL_GREEN,
 };
 
 use bevy::prelude::*;
@@ -476,6 +477,7 @@ pub(crate) fn on_cvar(
         "combatdamage" => gates.combat_damage = ev.flag(),
         "petmeleedamage" => gates.pet_melee = ev.flag(),
         "petspelldamage" => gates.pet_spell = ev.flag(),
+        "healingtext" => gates.healing = ev.flag(),
         _ => {}
     }
 }

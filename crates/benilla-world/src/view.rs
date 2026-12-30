@@ -415,7 +415,13 @@ pub const CAM_FOV: f32 = std::f32::consts::FRAC_PI_2;
 /// vertical half-angle is `fov / (2·√(aspect² + 1))` (`0x5c3d0b`-`0x5c3d4c`). 54.0° at 4:3, 44.1°
 /// at 16:9.
 pub fn world_fovy(aspect: f32) -> f32 {
-    CAM_FOV / (aspect * aspect + 1.0).sqrt()
+    fovy_of(CAM_FOV, aspect)
+}
+
+/// [`world_fovy`] for a field-of-view parameter other than the reference's (tortoise: the `FoV`
+/// setting, [`own::OwnView::fov`]).
+pub fn fovy_of(fov: f32, aspect: f32) -> f32 {
+    fov / (aspect * aspect + 1.0).sqrt()
 }
 
 /// The held fraction of `[cam+0x40]`: 1 normally; the spyglass (aura 76, `0x50d320`) writes
@@ -433,6 +439,7 @@ impl Default for FovZoom {
 /// window resize re-derives it as `0x50ab79`-`0x50ab93` re-reads the frame's aspect.
 pub fn stamp_world_fov(
     zoom: Res<FovZoom>,
+    view: Res<ViewDistance>,
     mut cam: Query<(&Camera, &mut Projection), With<WorldCamera>>,
 ) {
     for (camera, mut proj) in &mut cam {
@@ -442,7 +449,8 @@ pub fn stamp_world_fov(
         else {
             continue;
         };
-        let want = world_fovy(size.x as f32 / size.y as f32) * zoom.0;
+        // tortoise: the `FoV` setting in the parameter's place; at its default it is the parameter.
+        let want = fovy_of(view.fov, size.x as f32 / size.y as f32) * zoom.0;
         // `&mut` marks the component changed even when the value is equal, so compare first.
         let Projection::Perspective(p) = proj.as_ref() else {
             continue;
@@ -490,11 +498,13 @@ pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<ViewDistance>()
         .init_resource::<FovZoom>()
         .init_resource::<crate::far_view::Horizon>()
-        .add_systems(Update, stamp_world_fov)
-        // After the frame's script calls, whose `nearclip` callback writes it.
+        // After the frame's script calls, whose `nearclip` callback writes it, and `FoV`'s
+        // (tortoise).
         .add_systems(
             Update,
-            stamp_near_clip.after(crate::schedule::WorldStage::Present),
+            (stamp_world_fov, stamp_near_clip)
+                .chain()
+                .after(crate::schedule::WorldStage::Present),
         );
     app.add_systems(
         Update,
@@ -529,6 +539,7 @@ mod tests {
     fn the_stamp_rederives_on_a_resize_and_scales_by_the_zoom() {
         let mut app = App::new();
         app.init_resource::<FovZoom>();
+        app.init_resource::<ViewDistance>();
         app.add_systems(Update, stamp_world_fov);
         let cam = app
             .world_mut()
@@ -562,6 +573,10 @@ mod tests {
         app.insert_resource(FovZoom(1.0 / 6.0));
         app.update();
         assert!((fov(&app) - world_fovy(16.0 / 9.0) / 6.0).abs() < 1e-6);
+        // tortoise: the `FoV` setting takes the parameter's place, under the same zoom.
+        app.world_mut().resource_mut::<ViewDistance>().own.fov = 2.0;
+        app.update();
+        assert!((fov(&app) - fovy_of(2.0, 16.0 / 9.0) / 6.0).abs() < 1e-6);
     }
 
     /// `0x511bc0`'s near stamp reaches the projection, and an unchanged one stays unmarked.

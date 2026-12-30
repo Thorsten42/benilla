@@ -50,6 +50,10 @@ pub struct OwnView {
     /// The `waterDetail` CVar, how much of the waves, the sky's mirror image and the sun's glitter
     /// the map's water shows (`liquid.wesl`); 0, the reference, shows none.
     pub water_detail: f32,
+    /// The `FoV` CVar, the camera's field-of-view parameter `[cam+0x40]` in radians
+    /// ([`super::CAM_FOV`], π/2, is the reference's); a wider one shows more at the picture's
+    /// sides and top, as SuperWoW's CVar of the same name and vanilla-tweaks' widescreen patch do.
+    pub fov: f32,
 }
 
 /// What a setting may hold.
@@ -174,6 +178,13 @@ pub const SETTINGS: &[Setting] = &[
         Holds::Within(0.0, 2.0),
         water_detail
     ),
+    amount!(
+        "FoV",
+        "WOW_FOV",
+        1.5707964,
+        Holds::Within(0.1, std::f32::consts::PI),
+        fov
+    ),
 ];
 
 impl Setting {
@@ -238,6 +249,7 @@ impl OwnView {
             grass_wind: 0.0,
             sun_shafts: 0.0,
             water_detail: 0.0,
+            fov: 0.0,
         };
         for setting in SETTINGS {
             (setting.put)(&mut own, setting.classic);
@@ -296,6 +308,7 @@ mod tests {
             (0.0, 0.0, 0.0, 0.0)
         );
         assert_eq!((own.sun_shafts, own.water_detail), (0.0, 0.0));
+        assert_eq!(own.fov, super::super::CAM_FOV);
         assert_eq!((own.drift, own.drift_speed, own.patches), (1.0, 1.0, 1.0));
         // No two rows share a CVar or a variable, and each is at its own classic.
         for (i, a) in SETTINGS.iter().enumerate() {

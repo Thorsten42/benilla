@@ -26,6 +26,7 @@ pub(crate) struct CvarCallbacks<'w> {
     follow: Option<ResMut<'w, crate::player::camera::FollowConfig>>,
     camera_options: Option<ResMut<'w, crate::player::camera_dynamics::CameraOptions>>,
     click: Option<ResMut<'w, crate::target::ClickConfig>>,
+    ring_style: Option<ResMut<'w, crate::target::RingStyle>>,
     assist: Option<ResMut<'w, crate::target::AssistAttack>>,
     tab_range: Option<ResMut<'w, crate::target::TabRange>>,
     self_cast: Option<ResMut<'w, crate::spell::AutoSelfCast>>,
@@ -78,6 +79,9 @@ impl CvarCallbacks<'_> {
         }
         if let Some(k) = self.tab_range.as_mut() {
             crate::target::on_tab_range(ev, k.reborrow());
+        }
+        if let Some(k) = self.ring_style.as_mut() {
+            crate::target::on_ring_style(ev, k.reborrow());
         }
         if let Some(k) = self.self_cast.as_mut() {
             crate::spell::cast_target::on_cvar(ev, k.reborrow());
