@@ -100,6 +100,16 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: the fork's settings of the view stand in one table
 - tortoise: the fork's steps of the light pack and resolve are in files of their own
 - tortoise: the waves are the shared water module's, not the liquid shader's
+- tortoise: a cave's haze has no borders, and its bodies no night
+- tortoise: a tuft leans by its foot, so flowers keep their size round a body
+- tortoise: the water thins out over its shore, foam only at sea, and mirror images leave slowly
+- tortoise: under the fog the air's pink and violet turn to grey
+- tortoise: a dark floor lights a body less darkly under Lamp Light
+
+Two corrections stand without an option, because the original has the fault too: inside a building
+the haze follows the player and passes softly from room to room (`WOW_CULL_REFERENCE=1` restores
+the original's), and in a dungeon without a light of its own the floor lights a body, not the night
+outside (`WOW_LIGHT_REFERENCE=1`).
 
 The new crate `benilla-farview` reads the installed map tiles and model files alone; nothing is added
 to the install.
