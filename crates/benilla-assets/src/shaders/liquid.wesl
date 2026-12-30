@@ -30,6 +30,7 @@ import bevy_pbr::render::{
 };
 import benilla_assets::shaders::air;
 import benilla_assets::shaders::water;
+import benilla_assets::shaders::lava;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var frames: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var frames_samp: sampler;
@@ -37,7 +38,8 @@ import benilla_assets::shaders::water;
 struct LiquidParams {
     // x = fullbright (magma/slime); y = ocean swatch; z = interior fog; w = sun-sheen shininess.
     kind: vec4<f32>,
-    // x = renderer (`LiquidPath`): 0 = ADT MCLQ, 1 = WMO exterior, 2 = WMO interior; yzw reserved.
+    // x = renderer (`LiquidPath`): 0 = ADT MCLQ, 1 = WMO exterior, 2 = WMO interior;
+    // y = 1 for magma (tortoise: `waterDetail` gives it a crust); zw reserved.
     path: vec4<f32>,
     // y = frame count; z = scroll flag (WMO magma/slime only, liquid nibbles 6/7); w = clock
     // enable (0 on a deterministic run).
@@ -237,8 +239,17 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
 
     // Magma/slime: the sheet is the opaque body, unmodulated (the ADT vertex has no colour, the WMO
     // one is `0xffffffff`) and unlit (lighting off on both paths), but fogged.
+    // The yards one pixel covers on the sheet, the longer of its two sides: farther, flatter and at
+    // a smaller Render Scale, more. Taken outside every branch, as slopes must be.
+    let across = in.world_position.xz;
+    let footprint = max(length(dpdx(across)), length(dpdy(across)));
     if (w.kind.x > 0.5) {
-        return vec4<f32>(apply_fog(detail.rgb, in.world_position.xyz, in.room_fog, in.bank), 1.0);
+        var sheet = detail.rgb;
+        // tortoise: lava's crust and its cracks.
+        if (w.path.y > 0.5 && wow_light.wmo_fog_params.w > 0.0) {
+            sheet = lava::body(sheet, across, anim_time(), footprint, wow_light.wmo_fog_params.w);
+        }
+        return vec4<f32>(apply_fog(sheet, in.world_position.xyz, in.room_fog, in.bank), 1.0);
     }
 
     // V, from the authored depth byte CPU-side: clamp(byte/42) on river/lake (LUT `0xc81768`,
@@ -315,10 +326,6 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     var alpha = swatch.w;
 
     // tortoise: the waves, the sky's mirror image and the glitter (`waterDetail`), before the fog.
-    // The yards one pixel covers on the sheet, the longer of its two sides: farther, flatter
-    // and at a smaller Render Scale, more. Taken here, outside the branch, as slopes must be.
-    let across = in.world_position.xz;
-    let footprint = max(length(dpdx(across)), length(dpdy(across)));
     if (wow_light.wmo_fog_params.w > 0.0) {
         let sea = water::Sea(
             wow_light.light_ambient.rgb,
