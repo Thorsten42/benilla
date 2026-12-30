@@ -13,6 +13,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import benilla_assets::shaders::air;
+import benilla_assets::shaders::lamps;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var ground: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var ground_samp: sampler;
@@ -29,7 +30,7 @@ struct WowLight {
     light_spec: vec4<f32>,    // 3 rgb = the sheen's colour; w = its shininess
     fog_color: vec4<f32>,     // 4 w = enable (>0.5 ⇒ blend)
     fog_params: vec4<f32>,    // 5 x = start yd; y = end yd; z = horizon yd; w = farclip wall
-    _rows: array<vec4<f32>, 13>, // 6-18
+    _rows: array<vec4<f32>, 13>, // 6-18, of which 12 .w = the lamps' clock
     cliff: vec4<f32>,         // 19 z = the `cliffDetail` switch
     _point_count: vec4<f32>,  // 20
     _points: array<vec4<f32>, 512>,
@@ -143,7 +144,8 @@ fn shade(in: FarVsOut) -> FarFsOut {
     let h = normalize(l + normalize(view.world_position.xyz - in.world_position.xyz));
     let sheen = w.light_spec.rgb * pow(max(dot(up, h), 0.0), w.light_spec.w);
     let spec_term = clamp(sheen, vec3<f32>(0.0), vec3<f32>(1.0)) * picture.a * s.a;
-    var rgb = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
+    let gleam = lamps::gleam(w._rows[6].w, w.light_diffuse.rgb);
+    var rgb = clamp(diffuse_term + spec_term * gleam, vec3<f32>(0.0), vec3<f32>(1.0));
 
     if (w.fog_color.w > 0.5) {
         if (w.mist.state.x > 0.5) {
