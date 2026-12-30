@@ -1677,6 +1677,8 @@ mod line_mask_tests;
 #[cfg(test)]
 mod mail_tests;
 #[cfg(test)]
+mod minimap_tracking_tests;
+#[cfg(test)]
 mod model_scene_tests;
 #[cfg(test)]
 mod model_scripts_tests;

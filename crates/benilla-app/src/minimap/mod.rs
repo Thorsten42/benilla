@@ -13,6 +13,8 @@
 pub(crate) mod blips;
 mod composite;
 mod interior;
+#[cfg(feature = "pfui")]
+mod pfui;
 /// The minimap ping, engine-owned and pinned to a world point.
 mod ping;
 pub(crate) use ping::{MemberPing, MinimapPing, MinimapSteps};
@@ -373,7 +375,7 @@ fn emit_minimap(
         quest,
         guids,
         unit_pos,
-        (window, widescreen),
+        (window, widescreen, tracked_icons),
         mut blip_hover,
         group,
         tracked,
@@ -732,6 +734,22 @@ fn emit_minimap(
             );
         }
     }
+    // tortoise: the layer's tracked icons, over the reference's own dots.
+    #[cfg(feature = "pfui")]
+    if let (Some(ctx), Some(icons)) = (&blip_ctx, tracked_icons.as_deref()) {
+        pfui::emit(
+            ctx,
+            icons,
+            &tracked,
+            &group,
+            &names,
+            &go_templates,
+            &mut quads,
+            &mut hover,
+        );
+    }
+    #[cfg(not(feature = "pfui"))]
+    let () = tracked_icons;
     *blip_hover = hover;
 }
 
@@ -991,6 +1009,8 @@ pub(crate) struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         ping::register(app);
+        #[cfg(feature = "pfui")]
+        pfui::register(app);
         {
             use crate::net::NetHandlerApp;
             use benilla_protocol::SessionEventKind as K;
