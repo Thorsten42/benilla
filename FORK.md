@@ -113,6 +113,7 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - hd: ground textures larger than the game's own keep their size
 - tortoise: by night the mountain clouds take the hue of the air
 - tortoise: under Lamp Light a fire lights the ground round it, not a square
+- tortoise: under Lamp Light the ground's gleam goes down with the night
 
 A ground texture of up to 1024 pixels is drawn at its own size (`WOW_GROUND_TEX=256` draws every
 one at 256 as before); the game's own are 256 or smaller, so nothing changes without an art pack.
