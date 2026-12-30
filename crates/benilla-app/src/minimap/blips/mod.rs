@@ -174,6 +174,13 @@ impl MinimapBlipHover {
         self.0.push(BlipLine { block, name, grey });
     }
 
+    /// Whether a unit under the cursor is already named, so a tracked icon over its dot adds no
+    /// second line.
+    #[cfg(feature = "pfui")]
+    pub(super) fn names_unit(&self, guid: u64) -> bool {
+        self.0.iter().any(|l| l.name == BlipName::Unit(guid))
+    }
+
     /// The elements in the order the text joins them: block by block, each in list order.
     pub(crate) fn lines(&self) -> Vec<&BlipLine> {
         let mut lines: Vec<&BlipLine> = self.0.iter().collect();
@@ -187,10 +194,12 @@ pub(super) type BlipInputs<'w, 's> = (
     Res<'w, crate::ui_quest::QuestGiver>,
     Res<'w, GuidIndex>,
     Query<'w, 's, &'static GlobalTransform, With<NetEntity>>,
-    // The window and `widescreen`, for the cursor on the interface's screen.
+    // The window and `widescreen`, for the cursor on the interface's screen; and the layer's
+    // tracked icons.
     (
         Query<'w, 's, &'static Window, With<PrimaryWindow>>,
         Option<Res<'w, crate::video::Widescreen>>,
+        TrackedIcons<'w>,
     ),
     ResMut<'w, MinimapBlipHover>,
     Res<'w, crate::ui_party::GroupState>,
@@ -202,6 +211,13 @@ pub(super) type BlipInputs<'w, 's> = (
     Res<'w, crate::poi_marker::PoiMarker>,
     Option<Res<'w, crate::area_poi::AreaPoiRes>>,
 );
+
+/// tortoise: the icons the layer's `C_Minimap` tracking switches on ([`super::tracking`]); nothing
+/// without the layer.
+#[cfg(feature = "pfui")]
+pub(super) type TrackedIcons<'w> = Option<Res<'w, super::pfui::TrackedBlips>>;
+#[cfg(not(feature = "pfui"))]
+pub(super) type TrackedIcons<'w> = ();
 
 /// Every streamed object the classifier considers; our own avatar is the arrow, never a dot.
 pub(super) type TrackedCandidates<'w, 's> = Query<
