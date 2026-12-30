@@ -395,7 +395,12 @@ pub(super) fn setup_liquid(
                         WATER_SHININESS,
                     ),
                     // Which of the reference's three liquid renderers `liquid.wesl` runs.
-                    path: Vec4::new(path.shader_id(), 0.0, 0.0, 0.0),
+                    path: Vec4::new(
+                        path.shader_id(),
+                        if kind == LiquidKind::Magma { 1.0 } else { 0.0 },
+                        0.0,
+                        0.0,
+                    ),
                     // x reserved; y = frame count; z = scroll; w = clock enable (0 on a
                     // deterministic run: frame 0, scroll 0).
                     anim: Vec4::new(
