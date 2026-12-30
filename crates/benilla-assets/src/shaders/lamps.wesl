@@ -73,6 +73,34 @@ fn gleam(clock: f32, diffuse: vec3<f32>) -> f32 {
     return sqrt(clamp(max(max(diffuse.r, diffuse.g), diffuse.b), 0.0, 1.0));
 }
 
+/// What a model's point light `own` changes by so that, past full, it keeps its hue as it does on
+/// the ground (terrain.wesl's `fire_light`): a campfire's stones are orange like the snow round
+/// them. Nothing without Lamp Light (`clock` 0).
+fn mellowed(clock: f32, own: vec3<f32>) -> vec3<f32> {
+    if (clock <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let most = max(max(own.r, own.g), own.b);
+    return own * (1.0 / sqrt(1.0 + most * most) - 1.0);
+}
+
+/// A room's baked colour (a building's MOCV) under Lamp Light. The game paints a hall's dark
+/// stretches between its torches a deep blue (Ironforge: 10/10/23 beside 136/77/51), which lamps
+/// that light every pixel turn into patches like blue mist. A dark blue goes toward the grey of
+/// its own brightness; a bright one, a light that is meant blue, stays, and so does every other
+/// hue. `strength` is how much of the colour the draw takes. Without Lamp Light (`clock` 0) it is
+/// the game's own.
+fn unblued(clock: f32, baked: vec3<f32>, strength: f32) -> vec3<f32> {
+    let most = max(max(baked.r, baked.g), baked.b);
+    if (clock <= 0.0 || most <= 0.0) {
+        return baked;
+    }
+    let blue = smoothstep(0.08, 0.32, (baked.b - max(baked.r, baked.g)) / most);
+    let dark = 1.0 - smoothstep(0.24, 0.5, most * strength);
+    let grey = vec3<f32>(dot(baked, vec3<f32>(0.3, 0.59, 0.11)));
+    return mix(baked, grey, 0.8 * blue * dark);
+}
+
 /// What a surface lit `primary` already takes of the lamps' light `lamp`. The frame is a byte a
 /// channel, so a lamp fills what the light already there leaves: all of it in a dark night,
 /// nothing in full daylight. With no lamp it is nothing, and adding it changes no bit.

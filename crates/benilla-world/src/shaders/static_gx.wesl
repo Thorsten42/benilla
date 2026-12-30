@@ -116,6 +116,9 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec4<f32> {
         let atten = 1.0 / (0.7 * d + 0.03 * d * d);
         let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
         sum += vec4<f32>(wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl), 1.0);
+        // tortoise: under Lamp Light a light past full keeps its hue (`lamps::mellowed`).
+        let own = wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl);
+        sum += vec4<f32>(lamps::mellowed(wow_light.sh_c16.w, own), 0.0);
     }
     return sum;
 }
@@ -304,6 +307,13 @@ fn vertex(v: GxVertex) -> GxVsOut {
     out.uv = v.uv;
     out.word = v.word;
     out.color = v.color;
+    if ((v.word & WORD_WMO) != 0u && (v.word & WORD_INTERIOR) != 0u) {
+        // tortoise: a room's walls lose the deep blue between two lamps (`lamps::unblued`).
+        out.color = vec4<f32>(
+            lamps::unblued(wow_light.sh_c16.w, v.color.rgb, 1.0 + 4.0 * v.color.a),
+            v.color.a,
+        );
+    }
     out.normal = v.normal;
     // Up to 3 nearest point lights, chosen from the placement origin. WMO surfaces take none,
     // as in the reference; interior props neither: the probe holds their group's MOLR lights.
@@ -312,7 +322,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
         point_lit = point_light_sum(world, v.normal, v.anchor);
     }
     // A colour-less batch takes a constant 1.0 (WORD_HAS_VC).
-    let vc = select(vec4<f32>(1.0), v.color, (v.word & WORD_HAS_VC) != 0u);
+    let vc = select(vec4<f32>(1.0), out.color, (v.word & WORD_HAS_VC) != 0u);
     out.primary = vertex_light(v.normal, point_lit, vc, v.word);
     out.haze = vec4<f32>(0.0);
     if (wow_light.mist.state.x > 0.5) {
