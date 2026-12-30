@@ -108,6 +108,19 @@ pub(crate) fn miss_word(code: u8) -> Option<(&'static str, u8)> {
 /// orange `[0xc4d8cc]`. No override means the row's default, white for rows 0-3.
 pub(crate) const COLOR_SPELL_GOLD: u32 = 0xFFFF_DE00;
 pub(crate) const COLOR_PET_MELEE_ORANGE: u32 = 0xFFFF_8400;
+/// tortoise: a floating heal's green (`HealingText`); the reference floats none.
+pub(crate) const COLOR_HEAL_GREEN: u32 = 0xFF33_FF33;
+
+/// tortoise: a heal's floating number under `HealingText`: the amount, as a critical hit's when
+/// it is one; nothing for a heal of nothing, or with the setting off.
+pub(crate) fn heal_text(gates: DamageTextGates, amount: u32, crit: bool) -> Option<(u8, TextBody)> {
+    (gates.healing && amount != 0).then(|| {
+        (
+            if crit { 2 } else { 0 },
+            TextBody::Literal(amount.to_string()),
+        )
+    })
+}
 
 /// The three combat-text CVar gates: `CombatDamage` (`[0xc4d944]`), `PetMeleeDamage`
 /// (`[0xc4d9cc]`) and `PetSpellDamage` (`[0xc4d99c]`), each read as the record's int `+0x28`.
@@ -123,6 +136,8 @@ pub(crate) struct DamageTextGates {
     pub(crate) combat_damage: bool,
     pub(crate) pet_melee: bool,
     pub(crate) pet_spell: bool,
+    /// tortoise: `HealingText`, off in the reference, where a heal never floats.
+    pub(crate) healing: bool,
 }
 
 impl Default for DamageTextGates {
@@ -132,6 +147,7 @@ impl Default for DamageTextGates {
             combat_damage: true,
             pet_melee: true,
             pet_spell: true,
+            healing: false,
         }
     }
 }

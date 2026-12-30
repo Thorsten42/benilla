@@ -536,6 +536,11 @@
             .. "the swell, mirrors the sky at a flat angle and glitters under the sun. 100% is "
             .. "the usual strength.\n\n"
             .. "At 0% water is drawn as in the original game."
+        -- tortoise: 1.12's camera opens to one fixed angle.
+        BENILLA_TOOLTIP_FOV =
+            "How wide the camera opens. A wider angle shows more of the world at the sides and "
+            .. "makes what is in the middle smaller.\n\n"
+            .. "90 degrees is the original game's angle."
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -587,7 +592,7 @@
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowGrassWind", "RowCliffDetail", "RowLightTable", "RowThunder",
                 "RowCloudBanks",
-                "RowLampLight", "RowSunShafts", "RowWaterDetail",
+                "RowLampLight", "RowSunShafts", "RowWaterDetail", "RowFov",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -874,6 +879,10 @@
             if row.fmt == "travel" and row.minv and row.maxv and row.maxv > row.minv then
                 return string.format("%d%%",
                     math.floor((value - row.minv) / (row.maxv - row.minv) * 100 + 0.5))
+            end
+            -- tortoise: "degrees": an angle kept in radians, as the `FoV` CVar is.
+            if row.fmt == "degrees" then
+                return string.format("%d degrees", math.floor(value * 180 / math.pi + 0.5))
             end
             -- "yards": cameraDistanceMaxFactor over the 15 yd base.
             if row.fmt == "yards" then
@@ -2385,12 +2394,27 @@
                                                 BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the camera reads it. From 70
+                                             to 120 degrees in steps of 5, kept in radians. -->
+                                        <Frame name="$parentRowFov" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "FoV", "Field of View",
+                                                    "BENILLA_TOOLTIP_FOV")
+                                                this.classic = math.pi / 2
+                                                BenillaOptionsSliderRow_Setup(this, math.pi * 70 / 180,
+                                                    math.pi * 120 / 180, math.pi * 5 / 180, "degrees")
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's slider 8 lands: there is no
                                              SetspellEffectLevel global. -->
                                         <Frame name="$parentRowSpellDetail" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFov" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFov" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "spellEffectLevel", SPELL_DETAIL,
