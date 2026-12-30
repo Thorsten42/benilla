@@ -868,6 +868,22 @@ pub(super) fn attach_entity_visuals(
             super::spawn_carried_lights(&mut commands, model_lights, entity, |bone| {
                 light_anchors.get(&bone).copied()
             });
+            // tortoise: a burning object without a light of its own is a lamp under `lampLight`.
+            // Objects alone: a creature's or a player's flames move, and the lamps' grid is made
+            // anew with every change.
+            if matches!(net.kind, EntityKind::GameObject) {
+                if let Some((at, flame)) = benilla_world::lighting::flame_of(emitters, model_lights)
+                {
+                    let glow = commands
+                        .spawn((
+                            flame,
+                            Transform::from_translation(at),
+                            Visibility::default(),
+                        ))
+                        .id();
+                    commands.entity(entity).add_child(glow);
+                }
+            }
             // Ribbon trails, on the same host-bone ride; each despawns with its owner.
             {
                 for rb in dm.map(|d| d.ribbons.as_slice()).unwrap_or_default() {

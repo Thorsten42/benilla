@@ -8,7 +8,8 @@ pub use assemble::{spawn_model_entities, SpawnedModel};
 pub use fx::point_light;
 pub(crate) use fx::spawn_far_effects;
 use fx::{
-    emitter_fade, spawn_emitters_for, spawn_lights_for, spawn_ribbons_for, spawn_wmo_lights_for,
+    emitter_fade, spawn_emitters_for, spawn_flame_for, spawn_lights_for, spawn_ribbons_for,
+    spawn_wmo_lights_for,
 };
 
 use std::sync::Arc;
@@ -284,6 +285,7 @@ pub(super) fn spawn_loaded_placements(
                         &fade,
                     );
                     spawn_lights_for(&mut commands, &m.lights, p.transform, None, &mut ents);
+                    spawn_flame_for(&mut commands, m, p.transform, &mut ents);
                     tag_world_object(&mut commands, &ents, &object);
                     if let Some((target, r)) = fade_near_target() {
                         let pos = p.transform.translation;
@@ -792,6 +794,7 @@ pub(super) fn spawn_loaded_placements(
                 fade.room.as_ref(), // the prop's glow rides its rooms like its mesh
                 &mut ents,
             );
+            spawn_flame_for(&mut commands, m, d.transform, &mut ents);
             tag_world_object(&mut commands, &ents, &object);
             p.entities.extend(ents);
             d.spawned = true;

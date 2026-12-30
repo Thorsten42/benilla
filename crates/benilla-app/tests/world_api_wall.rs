@@ -135,6 +135,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("mat_anim_table::MatAnimMirrors", "record"),
     ("mat_anim_table::MatAnimTable", "record"),
     ("lighting::LampTable", "record"),
+    ("lighting::flame_of", "record"),
     ("mat_anim_table::affine_row", "record"),
     ("mesh_tag::HIGHLIGHT_BIT", "record"),
     ("mist::MistTable", "record"),
