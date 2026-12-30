@@ -19,7 +19,7 @@ use bevy::reflect::TypePath;
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
-    alpha_array_image, layer_array_image, pack_layers, shadow_array_image, RawLayer, LAYER_TEX_SIZE,
+    alpha_array_image, layer_array_image, pack_layers, shadow_array_image, RawLayer,
 };
 
 /// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
@@ -254,12 +254,13 @@ impl AssetLoader for AdtLoader {
         let packed = pack_layers([107, 133, 82, 0], layers);
         // Per tile, so a log shows which tiles fell back to the decoded format.
         debug!(
-            "adt {}: layer array {layer_count} x {:?}, {} KiB",
+            "adt {}: layer array {layer_count} x {:?} at {}, {} KiB",
             ctx.path(),
             packed.format,
+            packed.size,
             packed.data.len() >> 10
         );
-        let layer_array = layer_array_image(LAYER_TEX_SIZE, layer_count, packed);
+        let layer_array = layer_array_image(layer_count, packed);
         let alpha_array = alpha_array_image(ALPHA_MAP_SIZE, alpha_count, alpha_buf);
         let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
 
