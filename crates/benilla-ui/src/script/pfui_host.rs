@@ -102,6 +102,7 @@ pub(crate) mod mask;
 mod merchant;
 pub(crate) mod message_history;
 pub(crate) mod min_max;
+pub mod minimap_tracking;
 pub mod mirror_timers;
 mod model_animation;
 mod model_camera;
@@ -1130,6 +1131,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     slider_pages::install(lua)?;
     tooltip_layout::install(lua)?;
     attention::install(lua)?;
+    minimap_tracking::install(lua)?;
     guid_events::install(lua)?;
     super::nameplate::pfui::install(lua)?;
     attributes::install(lua)?;

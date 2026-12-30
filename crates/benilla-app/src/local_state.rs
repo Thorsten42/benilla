@@ -329,6 +329,14 @@ pub(crate) fn pet_action_slots_path(realm: &str, character: &str) -> Option<Path
     character_path(CharacterFile::PetActionSlots, realm, character)
 }
 
+/// `benilla-config/minimap-tracking/<realm>-<character>.txt`: the minimap icons the character
+/// tracks through the layer's `C_Minimap` functions, one type a line
+/// ([`crate::minimap`]'s tracking), as VanillaMinimapTracking keeps its own file per character.
+#[cfg(feature = "pfui")]
+pub(crate) fn minimap_tracking_path(realm: &str, character: &str) -> Option<PathBuf> {
+    character_path(CharacterFile::MinimapTracking, realm, character)
+}
+
 /// The state benilla keeps per character, the analog of the reference's per-character folder
 /// `WTF\Account\<account>\<realm>\<character>\`, each a file or folder named
 /// `<realm>-<character>` in a folder of its kind. Every per-character path goes through
@@ -359,10 +367,13 @@ pub(crate) enum CharacterFile {
     /// [`pet_action_slots_path`].
     #[cfg(feature = "pfui")]
     PetActionSlots,
+    /// [`minimap_tracking_path`].
+    #[cfg(feature = "pfui")]
+    MinimapTracking,
 }
 
 impl CharacterFile {
-    pub(crate) const ALL: [CharacterFile; 9 + 2 * cfg!(feature = "pfui") as usize] = [
+    pub(crate) const ALL: [CharacterFile; 9 + 3 * cfg!(feature = "pfui") as usize] = [
         CharacterFile::AddonState,
         CharacterFile::Macros,
         CharacterFile::Bindings,
@@ -376,6 +387,8 @@ impl CharacterFile {
         CharacterFile::ActionSlots,
         #[cfg(feature = "pfui")]
         CharacterFile::PetActionSlots,
+        #[cfg(feature = "pfui")]
+        CharacterFile::MinimapTracking,
     ];
 
     /// The folder under the home, and the suffix of the key (none for a folder).
@@ -394,6 +407,8 @@ impl CharacterFile {
             CharacterFile::ActionSlots => ("action-slots", ".txt"),
             #[cfg(feature = "pfui")]
             CharacterFile::PetActionSlots => ("pet-action-slots", ".txt"),
+            #[cfg(feature = "pfui")]
+            CharacterFile::MinimapTracking => ("minimap-tracking", ".txt"),
         }
     }
 }
@@ -610,6 +625,8 @@ mod tests {
                 action_slots_path(realm, character),
                 #[cfg(feature = "pfui")]
                 pet_action_slots_path(realm, character),
+                #[cfg(feature = "pfui")]
+                minimap_tracking_path(realm, character),
             ]
             .map(Option::unwrap)
         };
