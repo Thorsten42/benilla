@@ -124,13 +124,23 @@ fn march(b: Bank, ray: vec3<f32>, stop: f32, jitter: f32) -> Lit {
     let wet = 1.0 - 0.38 * u.sun.w;
     // Never far brighter than the sky it stands in: a dark evening has a dark cloud.
     let sky = dot(0.5 * (u.low_sky.rgb + u.high_sky.rgb), vec3<f32>(0.3, 0.59, 0.11));
+    // As the light goes a cloud turns to the hue of the air, as the far mountains do, and its share
+    // of the sky with it: a grey one stands out from a blue night, and so does one that keeps the
+    // last red of the sky.
+    let night = 1.0 - smoothstep(0.68, 0.96, most);
+    let air_hue = max(u.fog.rgb, vec3<f32>(0.02));
+    let hue = air_hue / max(max(air_hue.r, air_hue.g), air_hue.b);
+    let tint = mix(vec3<f32>(1.0), hue, 0.65 * night) * mix(1.0, 0.88, night);
+    let dusk = 0.88 * sky * mix(vec3<f32>(1.0), hue / max(dot(hue, vec3<f32>(0.3, 0.59, 0.11)), 0.2), 0.9);
+    let low_sky = mix(u.low_sky.rgb, dusk, 0.85 * night);
+    let high_sky = mix(u.high_sky.rgb, dusk, 0.85 * night);
     let dim = mix(clamp(2.2 * sky, 0.6, 1.0), 1.0, 0.3 * smoke);
-    let white = dim * mix(mix(hour, vec3<f32>(most), 0.5), mix(u.low_sky.rgb, u.high_sky.rgb, 0.3), 0.3) * wet;
+    let white = dim * mix(mix(hour, vec3<f32>(most), 0.5) * tint, mix(low_sky, high_sky, 0.3), 0.3) * wet;
     // Lit by the sun it stands out bright from the sky behind it, except as smoke or in rain.
     let shine = dot(white, vec3<f32>(0.3, 0.59, 0.11));
     let lift = clamp(1.25 * sky / max(shine, 0.05), 1.0, 1.6);
     let bright = min(white * mix(lift, 1.0, max(smoke, u.sun.w)), vec3<f32>(1.0));
-    let dark = dim * mix(most * mix(vec3<f32>(0.6, 0.65, 0.73), vec3<f32>(0.5, 0.56, 0.66), smoke), u.high_sky.rgb, 0.35) * 0.92 * wet
+    let dark = dim * mix(most * tint * mix(vec3<f32>(0.6, 0.65, 0.73), vec3<f32>(0.5, 0.56, 0.66), smoke), high_sky, 0.35) * 0.92 * wet
         * mix(1.0, lift, 0.7 * (1.0 - max(smoke, u.sun.w)));
     for (var i = 0; i < STEPS; i = i + 1) {
         let t = t0 + (f32(i) + jitter) * pace;
@@ -165,7 +175,7 @@ fn march(b: Bank, ray: vec3<f32>, stop: f32, jitter: f32) -> Lit {
     // The air before the bank.
     let haze = (1.0 - exp(-t0 / mix(9000.0, 2600.0, u.sun.w))) * mix(0.6, 0.85, u.sun.w);
     // In rain the grey it goes into is the sky's behind it.
-    let air = mix(u.low_sky.rgb, 0.5 * (u.high_sky.rgb + u.base.rgb), 0.85 * u.sun.w);
+    let air = mix(low_sky, 0.5 * (u.high_sky.rgb + u.base.rgb), 0.85 * u.sun.w);
     return Lit(mix(rgb, air * a, haze), a);
 }
 
