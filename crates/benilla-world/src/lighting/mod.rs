@@ -22,7 +22,7 @@ pub use global_light::{new_shared_light_buffer, LightRooms, SharedLightBuffer, W
 #[cfg(test)]
 pub(crate) use lamps::lamp_region;
 pub use lamps::LampTable;
-pub(crate) use lamps::{waver, LampRows, LampWork};
+pub(crate) use lamps::{heave, waver, Lamp, LampRows, LampWork};
 pub use prop_probes::{PropProbeSlot, PropProbes, MAX_PROP_PROBES};
 // The std430 layout stays in the crate: off-world producers state values through `LightBlob`,
 // never a row index.

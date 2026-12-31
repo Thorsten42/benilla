@@ -67,7 +67,8 @@ pub struct Lamp {
     pub at: Vec3,
     /// Its colour as the frame's bytes are, 0 to 1.
     pub colour: [f32; 3],
-    /// The yards its light is full to, and the yards it ends at.
+    /// The yards its light is full to, and the yards it ends at. Below 0 it is lava's, which
+    /// swells slowly where a flame flickers ([`heave`]).
     pub start: f32,
     pub end: f32,
     /// How bright it is against its colour.
@@ -234,6 +235,17 @@ pub(crate) fn waver(x: f32, z: f32, colour: [f32; 3], amount: f32, clock: f32) -
     1.0 + amount * fire * beat
 }
 
+/// [`waver`] for lava: a slow swell, seconds long, each square of it on its own. `lamps.wesl`'s
+/// `waver` has the same sum for a lamp whose light starts below 0.
+pub(crate) fn heave(x: f32, z: f32, amount: f32, clock: f32) -> f32 {
+    if amount <= 0.0 || clock <= 0.0 {
+        return 1.0;
+    }
+    let turn = x * 0.137 + z * 0.291;
+    let seed = (turn - turn.floor()) * std::f32::consts::TAU;
+    1.0 + amount * (0.6 * (clock * 0.9 + seed).sin() + 0.4 * (clock * 0.53 + seed * 2.3).sin())
+}
+
 impl Default for Dials {
     fn default() -> Self {
         Self {
@@ -279,7 +291,12 @@ fn pack_with(lamps: &[Lamp], cell: IVec2, gain: f32, dials: Dials) -> Vec<[f32; 
         .map(|l| (Vec2::new(l.at.x, l.at.z).distance(middle), l))
         .filter(|(d, _)| *d < REACH)
         .collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Lava last: a lake of it is hundreds of lamps, and a torch counts more than one of them.
+    near.sort_by(|a, b| {
+        (a.1.start < 0.0, a.0)
+            .partial_cmp(&(b.1.start < 0.0, b.0))
+            .unwrap()
+    });
     near.truncate(MAX_LAMPS);
     if near.is_empty() || gain <= 0.0 {
         return rows;
@@ -300,7 +317,10 @@ fn pack_with(lamps: &[Lamp], cell: IVec2, gain: f32, dials: Dials) -> Vec<[f32; 
         let start = (l.start * dials.reach).min(end - 0.5);
         rows[2 + 2 * i] = [l.at.x, l.at.y, l.at.z, end];
         rows[3 + 2 * i] = [l.colour[0] * k, l.colour[1] * k, l.colour[2] * k, start];
-        let weight = k * l.colour.iter().fold(0.0f32, |m, c| m.max(*c)) * end;
+        let mut weight = k * l.colour.iter().fold(0.0f32, |m, c| m.max(*c)) * end;
+        if l.start < 0.0 {
+            weight *= 0.05;
+        }
         if weight <= 0.0 {
             continue;
         }
@@ -517,6 +537,12 @@ impl LampWork<'_, '_> {
 }
 
 impl LampWork<'_, '_> {
+    /// The lamps of the lava within `reach` yards of `eye` ([`crate::liquid::lava`]).
+    pub(crate) fn lava(&self, eye: Vec3, reach: f32) -> Vec<Lamp> {
+        let patches = self.lava.iter().flat_map(|w| w.lava_patches());
+        crate::liquid::lava::lamps(patches, eye, reach)
+    }
+
     /// The moment a fire's waver is read at, for the light buffer's row 12 `.w`: seconds, never
     /// 0, while there are lamps; 0 without, so the row stays the reference's then.
     pub(crate) fn clock(&self, seconds: f64) -> f32 {
@@ -548,6 +574,7 @@ impl LampWork<'_, '_> {
                 at,
                 colour: lamp.colour.map(|c| c * lamp.strength),
                 radius: radius(lamp.end),
+                slow: false,
             })
         });
         let lava = self.lava.iter().filter_map(|w| {
@@ -556,9 +583,13 @@ impl LampWork<'_, '_> {
                 at: at + Vec3::Y * LAVA_RISE,
                 colour: LAVA_GLOW,
                 radius: (half * 0.6).clamp(2.0, 12.0),
+                slow: true,
             })
         });
-        let frame = frame.with(air, eye, known, lights.chain(lava));
+        let patches = self.lava.iter().flat_map(|w| w.lava_patches());
+        let frame = frame
+            .with(air, eye, known, lights.chain(lava))
+            .sparks(patches, eye);
         if let Some(halo) = self.halo.as_mut() {
             if **halo != frame {
                 **halo = frame;
@@ -830,6 +861,35 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<LampRows>().generation, before + 1);
         }
+    }
+
+    /// A lake of lava round a torch does not put the torch out, in a cell or in the region.
+    #[test]
+    fn a_torch_outlasts_the_lava_round_it() {
+        let lava = Lamp {
+            start: -4.0,
+            ..lamp(0.0, 0.0, 15.0)
+        };
+        let mut lamps: Vec<Lamp> = (0..900)
+            .map(|i| Lamp {
+                at: Vec3::new(
+                    (i % 30) as f32 * 4.0 - 60.0,
+                    0.0,
+                    (i / 30) as f32 * 4.0 - 60.0,
+                ),
+                ..lava
+            })
+            .collect();
+        let torch = Vec3::new(70.0, 5.0, 70.0);
+        lamps.push(Lamp {
+            strength: 0.3,
+            ..lamp(torch.x, torch.z, 13.0)
+        });
+        let rows = pack(&lamps, IVec2::new(0, 0), 1.0);
+        assert_eq!(rows[2][..3], torch.to_array(), "the torch comes first");
+        let cell = |v: f32| (v / CELL).floor() as usize + CELLS / 2;
+        let held = rows[2 + 2 * MAX_LAMPS + cell(torch.z) * CELLS + cell(torch.x)];
+        assert_eq!(held[0] as u32 & 1023, 1, "{held:?}");
     }
 
     /// The region is made anew only when the eye's cell, the map or the setting moves.
