@@ -189,9 +189,16 @@ pub struct WaterChunkInfo {
     source: LiquidSource,
     kind: LiquidKind,
     grid: LiquidGrid,
+    /// tortoise: the squares of a sheet of lava ([`super::lava`]); empty for any other liquid.
+    lava: Vec<super::lava::Patch>,
 }
 
 impl WaterChunkInfo {
+    /// tortoise: the squares of lava this sheet lies in, for the light and the sparks it gives.
+    pub(crate) fn lava_patches(&self) -> &[super::lava::Patch] {
+        &self.lava
+    }
+
     /// tortoise: the middle of a sheet of lava and half its lesser side, Bevy space and yards, for
     /// the glow it gives the air over it (`crate::lamp_halos`); `None` for any other liquid.
     pub(crate) fn lava(&self) -> Option<(Vec3, f32)> {
@@ -332,6 +339,7 @@ impl WaterChunkInfo {
                     inv_det: None,
                     fallback_z: f32::MIN,
                 },
+                lava: Vec::new(),
             };
         }
         let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
@@ -359,6 +367,10 @@ impl WaterChunkInfo {
         let u = step(positions[cols - 1], cols - 1);
         let v = step(positions[(rows - 1) * cols], rows - 1);
         let det = u[0] * v[1] - u[1] * v[0];
+        let lava = match kind {
+            LiquidKind::Magma => super::lava::patches(cols, &positions, &wet),
+            _ => Vec::new(),
+        };
         WaterChunkInfo {
             min_x,
             max_x,
@@ -378,6 +390,7 @@ impl WaterChunkInfo {
                 inv_det: (det.abs() > 1e-9).then_some(1.0 / det),
                 fallback_z,
             },
+            lava,
         }
     }
 
@@ -514,6 +527,10 @@ pub(super) fn wet_footprint(
         lq.wet.clone(),
     );
     info.grid.drawn.clone_from(&lq.drawn);
+    // tortoise: a cell two rooms share gives its light once, from the sheet that draws it.
+    if !info.lava.is_empty() && lq.drawn != lq.wet {
+        info.lava = super::lava::patches(info.grid.cols, &info.grid.positions, &lq.drawn);
+    }
     info
 }
 
