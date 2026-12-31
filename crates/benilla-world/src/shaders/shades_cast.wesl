@@ -2,6 +2,8 @@
 // `still` is `static_gx`'s vertex, trees and buildings; `body` a model part, posed by the skin
 // palette as `wow_model.wesl` poses it.
 
+import benilla_assets::shaders::water;
+
 struct Frame {
     right: vec4<f32>,
     up: vec4<f32>,
@@ -9,6 +11,9 @@ struct Frame {
     centre: vec4<f32>,
     // Where the light buffer's rig tables and palettes begin, in rows.
     regions: vec4<u32>, // x = slot -> first bone, y = slot -> origin, z = the palettes
+    // xy = what a yard of height moves a ray of light by, x and z; z = the share of the crowns that
+    // lets the sun through, 0 for none
+    gaps: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> light: array<vec4<f32>>;
@@ -78,6 +83,8 @@ struct StillOut {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) word: u32,
+    // Where the ray of light through this place meets the height 0, world x and z.
+    @location(2) ground: vec2<f32>,
 }
 
 @if(!SHADE_BODY)
@@ -88,10 +95,26 @@ fn still(in: StillIn) -> StillOut {
     out.word = in.word;
     if ((recs[in.word & 0xffffu].w & 1u) != 0u) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        out.ground = vec2<f32>(0.0);
         return out;
     }
     out.position = seen(in.position + (cell.origin.xyz - frame.centre.xyz));
+    let place = in.position + cell.origin.xyz;
+    out.ground = place.xz - frame.gaps.xy * place.y;
     return out;
+}
+
+// Whether the sun comes through the crowns along the ray that meets the ground at `at`. The game's
+// crowns are shells of leaves in layers, closed to the sun from every side, and a wood under them
+// had one even shade; every layer along a ray is open here or none is, so light falls in patches of
+// some yards with ragged rims, and in flecks beside them.
+@if(!SHADE_BODY)
+fn open(at: vec2<f32>) -> bool {
+    let broad = water::wave_noise(at / 11.0).x;
+    let mid = water::wave_noise(at / 3.4 + vec2<f32>(17.3, 5.1)).x;
+    let fine = water::wave_noise(at / 0.8 + vec2<f32>(3.7, 9.1)).x;
+    let fleck = water::wave_noise(at / 1.5 + vec2<f32>(41.9, 23.7)).x + 0.12 * fine;
+    return 0.62 * broad + 0.25 * mid + 0.13 * fine > 1.0 - frame.gaps.z || fleck > 0.93;
 }
 
 // Leaves and railings: the texture's holes let the light through.
@@ -100,7 +123,12 @@ fn still(in: StillIn) -> StillOut {
 fn holes(in: StillOut) {
     let layer = i32(recs[in.word & 0xffffu].x);
     let a = textureSample(tex_array, samp_repeat, in.uv, layer).a;
-    if ((in.word & 2097152u) != 0u && a < 0.5) {
+    if ((in.word & 2097152u) == 0u) {
+        return;
+    }
+    // A building's railings have no gaps but their own.
+    let crown = (in.word & 4194304u) == 0u && frame.gaps.z > 0.0;
+    if (a < 0.5 || (crown && open(in.ground))) {
         discard;
     }
 }

@@ -8,8 +8,10 @@
 //!
 //! The ground, the ground cover, walls and standing models read it (`shade.wesl`) by the law the
 //! reference has for a map's baked shadow: a flat three tenths darker, no sheen. The ground's baked
-//! shadows are finer than any drawn here and hold for a sun of [`BAKED`] degrees, so they stand at
-//! noon and midnight, when the light is highest, and step aside for the drawn ones as it sinks. A
+//! shadows hold for a sun of [`BAKED`] degrees; by day in fair weather they step aside for the drawn
+//! ones, which let the sun through where the crowns do, and the sunlight on what is lit is warm and
+//! strong and the shade deep and cool ([`sun`], `shade.wesl`'s `sunlight`). In rain at noon and at
+//! midnight, when the light is highest, the baked ones stand, and step aside as it sinks. A
 //! body casts and does not receive: its light already follows the ground's baked shadow
 //! ([`crate::entity_shade`]).
 //!
@@ -41,6 +43,10 @@ const TOWARD: f32 = 160.0;
 /// Bodies cast within this, yards, however far the rest reaches.
 const BODIES: f32 = 60.0;
 
+/// How open the trees' crowns are to the sun, 0 closed to 1: at a noise above the rest of it, so
+/// this lets the sun through about a quarter of a crown.
+const GAPS: f32 = 0.42;
+
 /// How high the shadows' light stands, degrees, for a world light `high` degrees up. That goes from
 /// 20 (06:00, 18:00) to 37 (noon, midnight), lower in the evening under the Fog; the shadows go as
 /// high as the baked ones.
@@ -53,6 +59,25 @@ fn height(high: f32) -> f32 {
 fn aside(height: f32) -> f32 {
     let t = ((BAKED - 3.0 - height) / 7.0).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// How strongly the sun shines, 0 to 1, for the visible one at `height` (the sine of it) and a storm
+/// of `storm`: `shade.wesl`'s `sunlight` law and the ground's drawn shadows at every hour of the
+/// day go by it. In steps, as the first layer is drawn anew when the frame changes.
+///
+/// `$WOW_SHADE_SUN` (0 to 2) scales it for a session; at 0 the baked shadows and their flat law
+/// stay the ground's at noon.
+pub(crate) fn sun(height: f32, storm: f32) -> f32 {
+    static DIAL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let dial = *DIAL.get_or_init(|| {
+        std::env::var("WOW_SHADE_SUN")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map_or(1.0, |v| v.clamp(0.0, 2.0))
+    });
+    let up = (height / 0.25).clamp(0.0, 1.0);
+    let sun = dial * up * up * (3.0 - 2.0 * up) * (1.0 - storm.clamp(0.0, 1.0));
+    (sun * 32.0).round() / 32.0
 }
 
 /// What one step of the slider means.
@@ -94,11 +119,14 @@ pub struct ShadesFrame {
     pub(crate) centre: Vec3,
     /// The picture's right and up, and the way to the light.
     pub(crate) axes: [Vec3; 3],
+    /// How strongly the sun shines ([`sun`]); 0 where only bodies cast.
+    sun: f32,
 }
 
 impl ShadesFrame {
-    /// The frame for the setting's `shadows`, round the `eye`, in light that travels `travel`.
-    pub(crate) fn of(shadows: f32, eye: Vec3, travel: Vec3) -> Self {
+    /// The frame for the setting's `shadows`, round the `eye`, in light that travels `travel` and
+    /// a sun as strong as `sun`.
+    pub(crate) fn of(shadows: f32, eye: Vec3, travel: Vec3, sun: f32) -> Self {
         let Some(step) = step(shadows) else {
             return Self::default();
         };
@@ -121,6 +149,7 @@ impl ShadesFrame {
             step: Some(step),
             centre: centre.as_vec3(),
             axes: [right, up, to],
+            sun: if step.still { sun } else { 0.0 },
         }
     }
 
@@ -146,14 +175,31 @@ impl ShadesFrame {
                 self.axes[2] / (2.0 * half),
                 (0.05 + 1.2 * texel) / (2.0 * half),
             ),
-            row(self.centre, 1.0),
+            row(self.centre, 1.0 + self.sun),
             [
                 f32::from(u8::from(step.still)),
                 f32::from(u8::from(step.soft)),
                 BODIES.min(step.reach) / step.reach,
-                aside(self.axes[2].y.asin().to_degrees()),
+                aside(self.axes[2].y.asin().to_degrees()).max(self.sun.min(1.0)),
             ],
         ]
+    }
+
+    /// `shades_cast.wesl`'s `gaps`: how far a ray of light moves in x and z over a yard of height, and
+    /// how open the crowns are to the sun ([`GAPS`]; `$WOW_SHADE_GAPS` for a session).
+    pub(crate) fn gaps(&self) -> [f32; 4] {
+        static DIAL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        let open = *DIAL.get_or_init(|| {
+            std::env::var("WOW_SHADE_GAPS")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(GAPS, |v| v.clamp(0.0, 1.0))
+        });
+        let to = self.axes[2];
+        if self.step.is_none() || self.sun <= 0.0 {
+            return [0.0; 4];
+        }
+        [to.x / to.y, to.z / to.y, open, 0.0]
     }
 
     /// Whether a body standing at `feet` has a drawn shadow in place of its oval.
@@ -191,7 +237,7 @@ mod tests {
 
     #[test]
     fn off_there_is_no_frame_and_no_row() {
-        let off = ShadesFrame::of(0.0, Vec3::splat(9000.0), LIGHT);
+        let off = ShadesFrame::of(0.0, Vec3::splat(9000.0), LIGHT, 0.0);
         assert_eq!(off, ShadesFrame::default());
         assert_eq!(off.rows(), [[0.0; 4]; ROWS]);
         assert!(!off.covers(Vec3::ZERO));
@@ -203,7 +249,7 @@ mod tests {
     fn a_ray_of_light_falls_on_one_texel() {
         let eye = Vec3::new(-9407.0, 60.0, 92.0);
         for shadows in [1.0, 2.0, 3.0, 4.0] {
-            let frame = ShadesFrame::of(shadows, eye, LIGHT);
+            let frame = ShadesFrame::of(shadows, eye, LIGHT, 0.0);
             let step = frame.step.unwrap();
             let at = seen(&frame, eye);
             assert!(
@@ -222,12 +268,12 @@ mod tests {
     #[test]
     fn the_frame_moves_by_whole_texels() {
         let eye = Vec3::new(-9407.0, 60.0, 92.0);
-        let first = ShadesFrame::of(3.0, eye, LIGHT);
+        let first = ShadesFrame::of(3.0, eye, LIGHT, 0.0);
         let texel = 2.0 / first.step.unwrap().size as f32;
         let mut moved = 0;
         for i in 1..60 {
             let eye = eye + Vec3::new(i as f32, 0.3 * i as f32, -0.7 * i as f32);
-            let then = ShadesFrame::of(3.0, eye, LIGHT);
+            let then = ShadesFrame::of(3.0, eye, LIGHT, 0.0);
             if then == first {
                 continue;
             }
@@ -244,21 +290,42 @@ mod tests {
     /// At noon the drawn shadows fall as the baked ones and those stand; at 18:00 they have gone.
     #[test]
     fn the_baked_shadows_stand_while_the_sun_is_as_high_as_theirs() {
-        let at = |high: f32| {
+        let at = |high: f32, sun: f32| {
             let (y, x) = high.to_radians().sin_cos();
-            ShadesFrame::of(3.0, Vec3::ZERO, Vec3::new(x, -y, 0.0)).rows()
+            ShadesFrame::of(3.0, Vec3::ZERO, Vec3::new(x, -y, 0.0), sun).rows()
         };
-        let noon = at(37.0);
+        let noon = at(37.0, 0.0);
         assert!((noon[2][1].atan2(noon[2][0].abs()).to_degrees() - BAKED).abs() < 0.2);
         assert_eq!(noon[4][3], 0.0);
-        assert_eq!(at(20.0)[4][3], 1.0);
-        assert_eq!(at(4.0)[4][3], 1.0);
+        assert_eq!(at(20.0, 0.0)[4][3], 1.0);
+        assert_eq!(at(4.0, 0.0)[4][3], 1.0);
+        // With a sun the drawn ones have the ground at noon too, and it has its own law.
+        assert_eq!(at(37.0, 1.0)[4][3], 1.0);
+        assert_eq!(at(37.0, 1.0)[3][3], 2.0);
+        assert_eq!(at(37.0, 0.0)[3][3], 1.0);
+    }
+
+    /// The sun is up by day and gone at night and in a storm, and bodies alone bring none.
+    #[test]
+    fn the_sun_shines_by_day_in_fair_weather() {
+        assert_eq!(sun(0.9, 0.0), 1.0);
+        assert_eq!(sun(-0.1, 0.0), 0.0);
+        assert_eq!(sun(0.9, 1.0), 0.0);
+        let low = sun(0.12, 0.0);
+        assert!(
+            low > 0.0 && low < 1.0 && (low * 32.0).fract() == 0.0,
+            "{low}"
+        );
+        assert_eq!(
+            ShadesFrame::of(1.0, Vec3::ZERO, LIGHT, 1.0).rows()[3][3],
+            1.0
+        );
     }
 
     /// The low sun of the evening throws no shadow longer than a light at [`LOWEST`] does.
     #[test]
     fn the_light_is_never_flatter_than_the_lowest() {
-        let flat = ShadesFrame::of(2.0, Vec3::ZERO, Vec3::new(1.0, -0.02, 1.0));
+        let flat = ShadesFrame::of(2.0, Vec3::ZERO, Vec3::new(1.0, -0.02, 1.0), 0.0);
         let high = flat.axes[2].y.asin().to_degrees();
         assert!((high - LOWEST).abs() < 0.2, "{high}");
     }

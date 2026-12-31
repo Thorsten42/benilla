@@ -699,7 +699,10 @@ mod tests {
         let near = benilla_assets::materials::TERRAIN_WGSL;
         assert!(near.contains("wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl"));
         assert!(far.contains("w.light_ambient.rgb + w.light_diffuse.rgb * max(dot(n, l), 0.0)"));
-        assert!(near.contains("(color * primary + bright) * (0.3 * shadow_lit + 0.7)"));
+        // The near ground's shade goes by one law, which far off is the far tiles' own.
+        assert!(near.contains("shade::sunlight(wow_light.shade"));
+        let shade = include_str!("../../../benilla-assets/src/shaders/shade.wesl");
+        assert!(shade.contains("let flat_law = vec3<f32>(0.3 * rest + 0.7);"));
         assert!(far.contains("(color * primary + bright) * (0.3 * s.a + 0.7)"));
         assert!(near.contains("wow_light.light_spec.rgb * pow(ndoth, wow_light.light_spec.w)"));
         assert!(near.contains("in.specular * specmask * shadow_lit"));
