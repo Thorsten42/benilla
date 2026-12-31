@@ -27,7 +27,7 @@ use crate::rig_palette::{RigPalettes, RigPart};
 use crate::static_gx::{self, GxCasters, StaticGxView};
 
 /// The frame's rows and where the light buffer's rig regions begin.
-const UNIFORM_BYTES: u64 = (ROWS as u64) * 16;
+const UNIFORM_BYTES: u64 = (ROWS as u64 + 1) * 16;
 
 /// This frame's casting parts, each a mesh and the rig slot that poses it, sorted by mesh so that
 /// equal ones are one draw.
@@ -165,7 +165,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
         frame_layout: BindGroupLayoutDescriptor::new(
             "shades_frame_layout",
             &BindGroupLayoutEntries::sequential(
-                ShaderStages::VERTEX,
+                ShaderStages::VERTEX_FRAGMENT,
                 (
                     uniform_buffer_sized(false, std::num::NonZero::new(UNIFORM_BYTES)),
                     storage_buffer_read_only_sized(false, None),
@@ -261,7 +261,9 @@ fn prepare(
         out.bind = None;
         return;
     };
-    let mut rows = frame.rows();
+    let mut rows = [[0.0; 4]; ROWS + 1];
+    rows[..ROWS].copy_from_slice(&frame.rows());
+    rows[ROWS] = frame.gaps();
     rows[ROWS - 1] = [
         crate::rig_palette::rig_table_region_offset(),
         crate::rig_palette::rig_origin_region_offset(),

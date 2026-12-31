@@ -485,7 +485,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint; an unlit
     //                                                     layer's primary is white)
     //   specular = sheen · mask · shadow                 (none in shadow)
-    let diffuse_term = (color * primary + bright) * (0.3 * shadow_lit + 0.7);
+    // tortoise: with drawn shadows by day, the sun's own law (`shade::sunlight`).
+    let sun = shade::sunlight(wow_light.shade, in.world_position.xyz, shadow_lit);
+    let diffuse_term = shade::shone(color * primary + bright, sun);
     let spec_term = in.specular * specmask * shadow_lit;
     var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 

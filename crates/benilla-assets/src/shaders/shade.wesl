@@ -8,7 +8,8 @@ struct Shade {
     up: vec4<f32>,    // w = a texel, of the picture's side
     // xyz: the same = the depth less a half, more toward the light; w = the bias
     toward: vec4<f32>,
-    centre: vec4<f32>, // w = whether there is a picture
+    // w = 0 without a picture, else 1 and how strong the sun is (`sunlight`), 0 to 1
+    centre: vec4<f32>,
     // x = trees and buildings are in it; y = soft edges; z = the bodies' share of the reach; w = how
     // far the map's baked shadows step aside, by the sun's height
     kind: vec4<f32>,
@@ -97,23 +98,45 @@ fn on_ground(
     return under_body(mix(abs(baked), drawn.y, drawn.z * aside), drawn.x);
 }
 
+// What the light `rest` ([`on_ground`]) leaves of the colour at `p`. By the reference's law shade is
+// a flat three tenths darker. With a sun in the picture its light is warm and strong and the shade
+// deeper and cool, as under Forever's trees; far off the reference's law comes back, so the ground
+// meets the far view as it always did.
+fn sunlight(s: Shade, p: vec3<f32>, rest: f32) -> vec3<f32> {
+    let flat_law = vec3<f32>(0.3 * rest + 0.7);
+    let sun = (s.centre.w - 1.0) * (1.0 - smoothstep(250.0, 700.0, distance(p, s.centre.xyz)));
+    if (sun <= 0.0) {
+        return flat_law;
+    }
+    let law = mix(vec3<f32>(0.5, 0.54, 0.6), vec3<f32>(1.38, 1.22, 0.98), rest);
+    return mix(flat_law, max(law, vec3<f32>(0.34)), sun);
+}
+
+// The colour `lit` in the light `sun` ([`sunlight`]). What shade takes it takes; what a strong sun
+// adds eases out toward white, so it lifts dark stone and leaves bright sand as it was.
+fn shone(lit: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let more = max(sun - 1.0, vec3<f32>(0.0));
+    return lit * sun / (1.0 + more * clamp(lit * 1.6, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
 // The same for a wall or a model with a lit side of its own: what is turned from the light has none
-// to lose.
+// to lose, and what faces it takes half the sun's gain, for its own light already tells its sides.
 fn on_model(
     s: Shade,
     pic: texture_depth_2d_array,
     samp: sampler_comparison,
     p: vec3<f32>,
     n: vec3<f32>,
-) -> f32 {
+) -> vec3<f32> {
     if (s.centre.w < 0.5) {
-        return 1.0;
+        return vec3<f32>(1.0);
     }
     let to = normalize(s.toward.xyz);
     let faces = smoothstep(0.02, 0.3, dot(n, to));
     if (faces <= 0.0) {
-        return 1.0;
+        return vec3<f32>(1.0);
     }
     let drawn = lit(s, pic, samp, p, n);
-    return mix(1.0, under_body(mix(1.0, drawn.y, drawn.z), drawn.x), faces);
+    let light = sunlight(s, p, under_body(mix(1.0, drawn.y, drawn.z), drawn.x));
+    return mix(vec3<f32>(1.0), select(light, 0.5 + 0.5 * light, light > vec3<f32>(1.0)), faces);
 }
