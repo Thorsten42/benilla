@@ -19,11 +19,12 @@ import bevy_pbr::render::{
     pbr_functions::alpha_discard,
     pbr_bindings,
     forward_io::VertexOutput,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, directional_shadow_textures, shadow_textures_comparison_sampler},
     mesh_functions,
 };
 import benilla_assets::shaders::air;
 import benilla_assets::shaders::lamps;
+import benilla_assets::shaders::shade;
 
 // bevy_pbr's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -98,6 +99,8 @@ struct WowLight {
     mist: air::Air,
     // tortoise: the wind in the ground cover (`benilla_world::breeze`), read by `breeze`.
     breeze: array<vec4<f32>, 4>,
+    // tortoise: the drawn shadows' frame (`shade.wesl`).
+    shade: shade::Shade,
     // tortoise: the lamps round the eye (`lamps.wesl`).
     lamps: lamps::Lamps,
     // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
@@ -926,6 +929,30 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
                 vec3<f32>(1.0),
             );
         }
+    }
+    // tortoise: the drawn shadows, on what stands: the ground cover as the ground under it, whose
+    // baked shade it already has; a wall or a doodad (`sun_scale.x` under 0.85, no body) on its lit
+    // side.
+    if (wow_light.shade.centre.w > 0.5 && !is_interior && (is_wmo || m.sun_scale.x < 0.85)) {
+        var passes = 1.0;
+        if (m.clutter_fade.w > 0.5) {
+            passes = shade::on_ground(
+                wow_light.shade,
+                directional_shadow_textures,
+                shadow_textures_comparison_sampler,
+                in.world_position.xyz,
+                1.0,
+            );
+        } else {
+            passes = shade::on_model(
+                wow_light.shade,
+                directional_shadow_textures,
+                shadow_textures_comparison_sampler,
+                in.world_position.xyz,
+                normalize(in.world_normal),
+            );
+        }
+        lit_rgb *= 0.7 + 0.3 * passes;
     }
     // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
     lit_rgb += base.rgb

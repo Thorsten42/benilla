@@ -107,4 +107,6 @@ fn the_fork_s_settings_take_their_writes() {
     assert!(!res::<ViewDistance>(&app).thunder);
     apply(&mut app, "waterDetail", "1.5");
     assert_eq!(res::<ViewDistance>(&app).water_detail, 1.5);
+    apply(&mut app, "drawnShadows", "9");
+    assert_eq!(res::<ViewDistance>(&app).shadows, 4.0);
 }

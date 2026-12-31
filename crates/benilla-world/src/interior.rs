@@ -175,6 +175,11 @@ pub struct InteriorAnchor {
 }
 
 impl InteriorAnchor {
+    /// tortoise: whether it stands in a room, out of the sun.
+    pub fn indoors(&self) -> bool {
+        !matches!(self.law, AppliedLaw::Exterior)
+    }
+
     /// This anchor's law, for the inspect card's light readout (`crate::interact`).
     pub fn law_label(&self) -> String {
         match self.law {

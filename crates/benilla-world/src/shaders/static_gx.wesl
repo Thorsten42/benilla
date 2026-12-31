@@ -7,6 +7,7 @@
 import bevy_render::view::View;
 import benilla_assets::shaders::air;
 import benilla_assets::shaders::lamps;
+import benilla_assets::shaders::shade;
 
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -34,12 +35,17 @@ struct WowLight {
     mist: air::Air,
     // tortoise: the wind in the ground cover (`benilla_world::breeze`), unread here.
     _breeze: array<vec4<f32>, 4>,
+    // tortoise: the drawn shadows' frame (`shade.wesl`).
+    shade: shade::Shade,
     // tortoise: the lamps round the eye (`lamps.wesl`).
     lamps: lamps::Lamps,
     // lighting::prop_probes: 8192 slots of 7 rows; the buffer's later regions are not mirrored.
     prop_probes: array<vec4<f32>, 57344>,
 }
 @group(0) @binding(1) var<storage, read> wow_light: WowLight;
+// tortoise: the drawn shadows' picture (`shade.wesl`).
+@group(0) @binding(2) var shades: texture_depth_2d_array;
+@group(0) @binding(3) var shades_samp: sampler_comparison;
 
 // Per-cell state (static_gx/render.rs `cell_layout`).
 struct GxCell {
@@ -409,6 +415,16 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         }
     }
     // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
+    // tortoise: the drawn shadows, on a wall's or a tree's lit side.
+    if ((in.word & WORD_INTERIOR) == 0u) {
+        rgb *= 0.7 + 0.3 * shade::on_model(
+            wow_light.shade,
+            shades,
+            shades_samp,
+            in.world_position.xyz,
+            in.normal,
+        );
+    }
     rgb += base.rgb * lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.normal));
     // Unlit (M2 UNLIT 0x01, WMO UNLIT on an exterior group): texture × vertex colour, no light.
     if ((in.word & WORD_UNLIT) != 0u) {

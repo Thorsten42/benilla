@@ -14,10 +14,13 @@ import bevy_pbr::render::{
     mesh_functions,
     forward_io::Vertex,
     view_transformations::position_world_to_clip,
-    mesh_view_bindings::{view, globals},
+    mesh_view_bindings::{
+        view, globals, directional_shadow_textures, shadow_textures_comparison_sampler,
+    },
 };
 import benilla_assets::shaders::air;
 import benilla_assets::shaders::lamps;
+import benilla_assets::shaders::shade;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -54,6 +57,8 @@ struct WowLight {
     mist: air::Air,
     // tortoise: the wind in the ground cover (`benilla_world::breeze`), unread here.
     _breeze: array<vec4<f32>, 4>,
+    // tortoise: the drawn shadows' frame (`shade.wesl`).
+    shade: shade::Shade,
     // tortoise: the lamps round the eye (`lamps.wesl`).
     lamps: lamps::Lamps,
 };
@@ -467,7 +472,14 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // implicit derivatives need uniform control flow, and `si` is a varying.
     let si = in.uv_b.y;
     let mcsh = textureSample(shadow_array, splat_samp, auv, max(i32(round(si)), 0)).r;
-    let shadow_lit = select(1.0, 1.0 - mcsh, si >= 0.0);
+    // tortoise: the drawn shadows, by the same law (a chunk without a baked map is -1, lit).
+    let shadow_lit = shade::on_ground(
+        wow_light.shade,
+        directional_shadow_textures,
+        shadow_textures_comparison_sampler,
+        in.world_position.xyz,
+        select(-1.0, 1.0 - mcsh, si >= 0.0),
+    );
 
     // The `terrainp_s.bls` combine, then an LDR clamp:
     //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint; an unlit

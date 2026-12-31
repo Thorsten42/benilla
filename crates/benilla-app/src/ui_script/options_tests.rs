@@ -2556,6 +2556,7 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             ("BENILLA_TOOLTIP_LAMP_LIGHT", "GraphicsRowLampLight"),
             ("BENILLA_TOOLTIP_SUN_SHAFTS", "GraphicsRowSunShafts"),
             ("BENILLA_TOOLTIP_WATER_DETAIL", "GraphicsRowWaterDetail"),
+            ("BENILLA_TOOLTIP_SHADOWS", "GraphicsRowShadows"),
             ("BENILLA_TOOLTIP_FOV", "GraphicsRowFov"),
             ("BENILLA_TOOLTIP_GRAPHICS_STYLE", "GraphicsRowGraphicsStyle"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
@@ -2587,12 +2588,12 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 100 rows less the three untipped below; 20 of the 97 carry a `BENILLA_` key (fifteen
+    // 101 rows less the three untipped below; 21 of the 98 carry a `BENILLA_` key (sixteen
     // of them tortoise's: Graphics Style, HD Patches, Horizon Distance, Fog, Classic Fog Distance,
     // Environment Distance, Ground Cover Density, Wind in the Grass, Cliff Detail, Custom Sky Light, Thunderstorms,
-    // Mountain Clouds, Lamp Light, Sunbeams, Water Detail), and a dropdown row is checked on the key it wears at
+    // Mountain Clouds, Lamp Light, Sunbeams, Water Detail, Shadows), and a dropdown row is checked on the key it wears at
     // rest.
-    assert_eq!(checked, 97, "every tipped row carries a live key");
+    assert_eq!(checked, 98, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2688,8 +2689,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 97 the key census counts.
-    assert_eq!(raised, 97, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 98 the key census counts.
+    assert_eq!(raised, 98, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

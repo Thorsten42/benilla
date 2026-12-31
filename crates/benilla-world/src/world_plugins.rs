@@ -123,6 +123,7 @@ impl PluginGroup for WorldPlugins {
             .add(crate::sun_shafts::SunShaftsPlugin)
             .add(crate::cloud_banks::CloudBanksPlugin)
             .add(crate::water_scene::WaterScenePlugin)
+            .add(crate::shades::ShadesPlugin)
             // tortoise: a halo round each lamp, in the mist at night (`lampLight`).
             .add(crate::lamp_halos::LampHalosPlugin)
             .add(crate::ribbons::RibbonPlugin)
