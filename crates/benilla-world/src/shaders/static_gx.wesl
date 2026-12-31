@@ -417,13 +417,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
     // tortoise: the drawn shadows, on a wall's or a tree's lit side.
     if ((in.word & WORD_INTERIOR) == 0u) {
-        rgb *= 0.7 + 0.3 * shade::on_model(
+        rgb = shade::shone(rgb, shade::on_model(
             wow_light.shade,
             shades,
             shades_samp,
             in.world_position.xyz,
             in.normal,
-        );
+        ));
     }
     rgb += base.rgb * lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.normal));
     // Unlit (M2 UNLIT 0x01, WMO UNLIT on an exterior group): texture × vertex colour, no light.

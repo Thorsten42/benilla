@@ -934,15 +934,16 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // baked shade it already has; a wall or a doodad (`sun_scale.x` under 0.85, no body) on its lit
     // side.
     if (wow_light.shade.centre.w > 0.5 && !is_interior && (is_wmo || m.sun_scale.x < 0.85)) {
-        var passes = 1.0;
+        var passes = vec3<f32>(1.0);
         if (m.clutter_fade.w > 0.5) {
-            passes = shade::on_ground(
+            let rest = shade::on_ground(
                 wow_light.shade,
                 directional_shadow_textures,
                 shadow_textures_comparison_sampler,
                 in.world_position.xyz,
                 1.0,
             );
+            passes = shade::sunlight(wow_light.shade, in.world_position.xyz, rest);
         } else {
             passes = shade::on_model(
                 wow_light.shade,
@@ -952,7 +953,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
                 normalize(in.world_normal),
             );
         }
-        lit_rgb *= 0.7 + 0.3 * passes;
+        lit_rgb = shade::shone(lit_rgb, passes);
     }
     // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
     lit_rgb += base.rgb

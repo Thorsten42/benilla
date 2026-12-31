@@ -117,12 +117,15 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: under Lamp Light a room loses its dark blue, a fire keeps its hue
 - tortoise: with Water Detail lava has a crust, with the glow in its cracks
 - tortoise: the Shadows option: bodies, trees and buildings throw their own shapes
+- tortoise: under Lamp Light lava lights what is round it and throws sparks
+- tortoise: with drawn shadows the day has sunlight, and it falls through the crowns
 
 Shadows (`drawnShadows`, 0 to 4, 0 the default) draws depths from the light into one picture and lets
 the ground, walls and models read it: 1 people and creatures in place of the oval, 2 trees and
 buildings near the eye too, 3 farther, 4 the full reach with soft edges, for a strong graphics card.
-The ground keeps the map's own baked shadows while the sun stands about as high as they were baked
-for, and goes over to the drawn ones toward morning and evening.
+From step 2 on the drawn shadows have the ground all day in fair weather, the sun falls through the
+trees' crowns in patches, and what it lights is warm and bright beside a deeper, cool shade; in rain
+at noon and at night the map's own baked shadows stand.
 
 A ground texture of up to 1024 pixels is drawn at its own size (`WOW_GROUND_TEX=256` draws every
 one at 256 as before); the game's own are 256 or smaller, so nothing changes without an art pack.
