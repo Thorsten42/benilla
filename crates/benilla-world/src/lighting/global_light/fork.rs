@@ -144,6 +144,7 @@ impl OwnPack<'_, '_> {
                     view.shadows,
                     eye,
                     Vec3::from_slice(&fresh.rows[2][..3]),
+                    crate::shades::sun(l.celestial_dir.normalize_or_zero().y, l.storm_bcc),
                 ),
                 None => crate::shades::ShadesFrame::default(),
             };
