@@ -72,16 +72,15 @@ pub(crate) struct GxCast<'w> {
 
 impl GxCast<'_> {
     /// Draws every caster, solid batches and those with holes each through their own of the two
-    /// `pipelines`. `false` when a region is not on the chip yet.
+    /// `pipelines`, as far as it lies within `reach` of the frame's centre. `false` when a region is not on the chip yet.
     pub(crate) fn draw<'a>(
         &'a self,
         pass: &mut bevy::render::render_phase::TrackedRenderPass<'a>,
-        frame: &ShadesFrame,
+        (frame, reach): (&ShadesFrame, f32),
         pipelines: [&'a RenderPipeline; 2],
         meshes: &RenderAssets<RenderMesh>,
         allocator: &'a MeshAllocator,
     ) -> bool {
-        let reach = frame.step.map_or(0.0, |s| s.reach);
         let mut whole = true;
         let cells = self
             .casters

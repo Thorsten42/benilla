@@ -417,7 +417,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // tortoise: the lamps' light, at the pixel, on what the batch's own light leaves.
     // tortoise: the drawn shadows, on a wall's or a tree's lit side.
     if ((in.word & WORD_INTERIOR) == 0u) {
-        rgb = shade::shone(rgb, shade::on_model(
+        rgb = shade::shone(rgb, shade::on_still(
             wow_light.shade,
             shades,
             shades_samp,
