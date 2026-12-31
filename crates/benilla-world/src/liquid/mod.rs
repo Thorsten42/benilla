@@ -31,6 +31,7 @@ use benilla_assets::materials::LiquidMaterial;
 use benilla_assets::AssetSet;
 
 mod drift;
+pub(crate) mod lava; // tortoise: the light and the sparks of lava
 mod query;
 #[cfg(test)]
 mod real_data;

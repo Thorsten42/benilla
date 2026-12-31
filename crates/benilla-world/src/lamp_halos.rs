@@ -4,7 +4,8 @@
 //! models, and lava. One quad a lamp, turned to the eye and added onto the world view's frame
 //! before the glow (`shaders/lamp_halos.wesl`), as bright as all the air
 //! before what the frame shows there sends of the lamp's light; and as the mist's small clouds
-//! drift past a lamp its glow swells and sinks with them. At 0, the default, or without a table nothing is drawn and the frame is the
+//! drift past a lamp its glow swells and sinks with them. The same pass draws the sparks that rise
+//! from lava near the eye ([`crate::liquid::lava::embers`]), a small bright point a spark. At 0, the default, or without a table nothing is drawn and the frame is the
 //! reference's.
 //!
 //! The glows are faint by day and in clear air, and at their most at night in mist. The pass
@@ -35,9 +36,17 @@ pub(crate) const MAX_HALOS: usize = 128;
 /// The yards from the eye at which a lamp's halo is gone; it fades over the last three tenths.
 pub(crate) const REACH: f32 = 280.0;
 
-/// The uniform's `f32`s: a `mat4x4` and five `vec4`, then two `vec4` a lamp.
-const HEAD: usize = 36;
-const UNIFORM_FLOATS: usize = HEAD + MAX_HALOS * 8;
+/// The places sparks rise from that one frame draws, and the sparks of each; `lamp_halos.wesl`'s
+/// `MAX_EMBERS` and `SPARKS`.
+const MAX_EMBERS: usize = 64;
+const SPARKS: usize = 4;
+/// The yards from the eye at which a spark is gone.
+const EMBER_REACH: f32 = 70.0;
+
+/// The uniform's `f32`s: a `mat4x4` and six `vec4`, two `vec4` a lamp, then one a place of sparks.
+const HEAD: usize = 40;
+const EMBERS_AT: usize = HEAD + MAX_HALOS * 8;
+const UNIFORM_FLOATS: usize = EMBERS_AT + MAX_EMBERS * 4;
 const UNIFORM_BYTES: u64 = (UNIFORM_FLOATS * 4) as u64;
 
 /// What a ball's middle adds of its lamp's colour at night in thick mist, at the setting's 1.
@@ -62,11 +71,13 @@ const SWELLS: [f32; 2] = [0.4, 1.9];
 const MAX_OTHERS: usize = 48;
 
 /// The look's dials. The defaults are the look; a session can move them to try another
-/// (`$WOW_LAMP_HALO`, 0 to 2, the strength, 0 is off; `$WOW_LAMP_HALO_SIZE`, 0.25 to 4).
+/// (`$WOW_LAMP_HALO`, 0 to 2, the strength, 0 is off; `$WOW_LAMP_HALO_SIZE`, 0.25 to 4;
+/// `$WOW_LAVA_SPARKS`, 0 to 2, how bright lava's sparks are).
 #[derive(Clone, Copy)]
 struct Dials {
     strength: f32,
     size: f32,
+    sparks: f32,
 }
 
 impl Dials {
@@ -83,6 +94,7 @@ impl Dials {
             Dials {
                 strength: dial("WOW_LAMP_HALO", 0.0, 2.0),
                 size: dial("WOW_LAMP_HALO_SIZE", 0.25, 4.0),
+                sparks: dial("WOW_LAVA_SPARKS", 0.0, 2.0),
             }
         })
     }
@@ -121,6 +133,9 @@ pub(crate) struct LampHalosFrame {
     clouds: Option<[[f32; 4]; CLOUD_ROWS]>,
     /// The lights beside the table's lamps, as [`crate::lighting::LampRows::halos`]'s.
     others: Vec<[f32; 8]>,
+    /// Where lava's sparks rise from, and how bright they are.
+    embers: Vec<[f32; 4]>,
+    sparks: f32,
 }
 
 impl LampHalosFrame {
@@ -146,7 +161,23 @@ impl LampHalosFrame {
             dims: DIMS * mist_per_yard.max(0.0),
             clouds: None,
             others: Vec::new(),
+            embers: Vec::new(),
+            sparks: 0.0,
         }
+    }
+
+    /// The sparks of the lava round `eye` with it.
+    pub(crate) fn sparks<'a>(
+        mut self,
+        lava: impl Iterator<Item = &'a crate::liquid::lava::Patch>,
+        eye: Vec3,
+    ) -> Self {
+        let dial = Dials::session().sparks;
+        if self.strength > 0.0 && dial > 0.0 && self.clock > 0.0 {
+            self.embers = crate::liquid::lava::embers(lava, eye, EMBER_REACH, MAX_EMBERS);
+            self.sparks = dial;
+        }
+        self
     }
 
     /// The mist's small clouds with it, and the lights beside the lamps' table: models' own
@@ -203,13 +234,24 @@ pub(crate) struct Other {
     pub(crate) colour: [f32; 3],
     /// Its ball's radius in yards.
     pub(crate) radius: f32,
+    /// Lava: it swells slowly, no flame's flicker.
+    pub(crate) slow: bool,
 }
 
 impl Other {
     fn row(&self) -> [f32; 8] {
         let [r, g, b] = self.colour.map(|c| c.clamp(0.0, 1.5));
         let Vec3 { x, y, z } = self.at;
-        [x, y, z, self.radius, r, g, b, 0.0]
+        [
+            x,
+            y,
+            z,
+            self.radius,
+            r,
+            g,
+            b,
+            f32::from(u8::from(self.slow)),
+        ]
     }
 }
 
@@ -302,12 +344,14 @@ type HaloView = (
     &'static Msaa,
 );
 
-/// The uniform's header for a view: its matrices and axes, the frame's strength and size.
+/// The uniform's header for a view: its matrices and axes, the frame's strength and size, and
+/// what the sparks need: the moment, their brightness and the lamps drawn before them.
 fn header(
     world_from_view: &GlobalTransform,
     clip_from_view: Mat4,
     frame: &LampHalosFrame,
     target: UVec2,
+    lamps: usize,
 ) -> [f32; HEAD] {
     let clip_from_world = clip_from_view * world_from_view.to_matrix().inverse();
     let eye = world_from_view.translation();
@@ -323,6 +367,7 @@ fn header(
     out[28..32].copy_from_slice(&[toward.x, toward.y, toward.z, frame.dims]);
     let half = [clip_from_view.x_axis.x, clip_from_view.y_axis.y].map(|v| 1.0 / v);
     out[32..36].copy_from_slice(&[target.x as f32, target.y as f32, half[0], half[1]]);
+    out[36..40].copy_from_slice(&[frame.clock, frame.sparks, lamps as f32, EMBER_REACH]);
     out
 }
 
@@ -341,7 +386,9 @@ fn lamp_halos_pass(
         return;
     };
     let halos = lamps.halos();
-    if frame.strength <= 0.0 || (halos.is_empty() && frame.others.is_empty()) {
+    if frame.strength <= 0.0
+        || (halos.is_empty() && frame.others.is_empty() && frame.embers.is_empty())
+    {
         return;
     }
     let (target, depth, view, glow, msaa) = view.into_inner();
@@ -362,14 +409,15 @@ fn lamp_halos_pass(
     let s = target.main_texture().size();
     let (onto, size) = (target.main_texture_view(), UVec2::new(s.width, s.height));
     let mut uniform = [0.0f32; UNIFORM_FLOATS];
+    // The lights beside the table's first: they are few, and near.
+    let count = (halos.len() + frame.others.len()).min(MAX_HALOS);
     uniform[..HEAD].copy_from_slice(&header(
         &view.world_from_view,
         view.clip_from_view,
         &frame,
         size,
+        count,
     ));
-    // The lights beside the table's first: they are few, and near.
-    let count = (halos.len() + frame.others.len()).min(MAX_HALOS);
     let eye = view.world_from_view.translation();
     for (i, halo) in frame.others.iter().chain(halos).take(count).enumerate() {
         let at = HEAD + i * 8;
@@ -377,18 +425,22 @@ fn lamp_halos_pass(
         uniform[at + 7] = uniform[at + 3] * CORE;
         uniform[at + 3] *= frame.size;
         // A fire's ball beats with its light on the ground.
-        let beat = crate::lighting::waver(
-            halo[0],
-            halo[2],
-            [halo[4], halo[5], halo[6]],
-            crate::lighting::LampWork::flicker(),
-            frame.clock,
-        );
+        let flicker = crate::lighting::LampWork::flicker();
+        let beat = if halo[7] > 0.0 {
+            crate::lighting::heave(halo[0], halo[2], flicker, frame.clock)
+        } else {
+            let colour = [halo[4], halo[5], halo[6]];
+            crate::lighting::waver(halo[0], halo[2], colour, flicker, frame.clock)
+        };
         let shown = beat * frame.swell(Vec3::new(halo[0], halo[1], halo[2]) - eye);
         for c in &mut uniform[at + 4..at + 7] {
             *c *= shown;
         }
     }
+    for (i, ember) in frame.embers.iter().take(MAX_EMBERS).enumerate() {
+        uniform[EMBERS_AT + i * 4..][..4].copy_from_slice(ember);
+    }
+    let sparks = frame.embers.len().min(MAX_EMBERS) * SPARKS;
     queue.write_buffer(&pipeline.uniform, 0, bytemuck::cast_slice(&uniform));
 
     let bind = render_context.render_device().create_bind_group(
@@ -422,7 +474,7 @@ fn lamp_halos_pass(
     let span = diagnostics.pass_span(&mut pass, "lamp_halos");
     pass.set_pipeline(draw);
     pass.set_bind_group(0, &bind, &[]);
-    pass.draw(0..6, 0..count as u32);
+    pass.draw(0..6, 0..(count + sparks) as u32);
     span.end(&mut pass);
 }
 
@@ -501,7 +553,7 @@ mod tests {
             size: 1.0,
             ..default()
         };
-        let h = header(&world_from_view, proj, &frame, UVec2::new(1920, 1200));
+        let h = header(&world_from_view, proj, &frame, UVec2::new(1920, 1200), 7);
         assert_eq!(&h[16..19], &eye.to_array());
         assert!((h[19] - 0.2).abs() < 1e-6, "the near plane: {}", h[19]);
         assert_eq!(h[23], 0.4);
@@ -511,6 +563,7 @@ mod tests {
         assert!((Vec3::from_slice(&h[24..27]) - Vec3::Y).length() < 1e-5);
         assert!((Vec3::from_slice(&h[20..23]) - Vec3::Z).length() < 1e-5);
         assert_eq!(&h[32..34], &[1920.0, 1200.0]);
+        assert_eq!(h[38], 7.0, "the sparks follow the lamps");
         assert!((h[34] / h[35] - 1.6).abs() < 1e-5, "the picture's shape");
         // A point before the eye lands in the picture's middle.
         let clip = Mat4::from_cols_slice(&h[0..16]) * (eye + Vec3::X * 30.0).extend(1.0);
@@ -525,6 +578,7 @@ mod tests {
             at: Vec3::X * x,
             colour: [1.0, 0.5, 0.2],
             radius: 4.0,
+            slow: false,
         };
         let known = [[50.0, 0.0, 0.0, 4.0, 1.0, 1.0, 1.0, 0.0]];
         let lights = || [90.0, 51.0, 20.0, 21.0, 900.0].into_iter().map(other);

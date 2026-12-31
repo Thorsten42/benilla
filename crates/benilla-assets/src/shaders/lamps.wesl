@@ -45,17 +45,20 @@ fn glow(grid: vec4<f32>, place: vec4<f32>, light: vec4<f32>, at: vec3<f32>, n: v
 
 /// How much of a lamp's light counts at the moment `clock` (seconds; 0, every lamp is steady): 1
 /// for a lantern, and wavering round 1 by up to `amount` for a lamp whose colour is a fire's,
-/// orange or red, each fire on a beat of its own. `benilla_world::lighting::lamps::waver` is the
-/// same sum for the halos.
+/// orange or red, each fire on a beat of its own. A light that starts below 0 is lava's and swells
+/// slowly. `benilla_world::lighting::lamps`' `waver` and `heave` are the same sums for the halos.
 fn waver(place: vec4<f32>, light: vec4<f32>, amount: f32, clock: f32) -> f32 {
     if (amount <= 0.0 || clock <= 0.0) {
         return 1.0;
+    }
+    let seed = fract(place.x * 0.137 + place.z * 0.291) * 6.2831853;
+    if (light.w < 0.0) {
+        return 1.0 + amount * (0.6 * sin(clock * 0.9 + seed) + 0.4 * sin(clock * 0.53 + seed * 2.3));
     }
     let fire = smoothstep(0.2, 0.45, (light.r - light.g) / max(light.r, 1e-4));
     if (fire <= 0.0) {
         return 1.0;
     }
-    let seed = fract(place.x * 0.137 + place.z * 0.291) * 6.2831853;
     let beat = 0.5 * sin(clock * 9.1 + seed)
         + 0.3 * sin(clock * 14.7 + seed * 2.3)
         + 0.2 * sin(clock * 23.3 + seed * 3.7);
@@ -103,7 +106,11 @@ fn unblued(clock: f32, baked: vec3<f32>, strength: f32) -> vec3<f32> {
 
 /// What a surface lit `primary` already takes of the lamps' light `lamp`. The frame is a byte a
 /// channel, so a lamp fills what the light already there leaves: all of it in a dark night,
-/// nothing in full daylight. With no lamp it is nothing, and adding it changes no bit.
+/// nothing in full daylight. Lava's deep orange stops with its red: on a wall that is red to the
+/// full already its green alone would be left, as a green patch. With no lamp it is nothing, and
+/// adding it changes no bit.
 fn rest(primary: vec3<f32>, lamp: vec3<f32>) -> vec3<f32> {
-    return lamp * clamp(vec3<f32>(1.0) - primary, vec3<f32>(0.0), vec3<f32>(1.0));
+    let room = clamp(vec3<f32>(1.0) - primary, vec3<f32>(0.0), vec3<f32>(1.0));
+    let deep = smoothstep(0.4, 0.58, (lamp.r - lamp.g) / max(lamp.r, 1e-4));
+    return lamp * mix(room, min(room, vec3<f32>(room.r)), deep);
 }
