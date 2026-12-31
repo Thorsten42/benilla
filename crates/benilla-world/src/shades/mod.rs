@@ -43,6 +43,11 @@ const TOWARD: f32 = 160.0;
 /// Bodies cast within this, yards, however far the rest reaches.
 const BODIES: f32 = 60.0;
 
+/// Half the side of the second, finer picture of what stands round the eye, yards, at the steps
+/// whose own reaches far enough to be coarse: single leaves and twigs show in it. The frame moves
+/// in steps of an eighth of its reach, so at the farthest one the eye has 37 yards of it left.
+const NEAR: f32 = 50.0;
+
 /// How open the trees' crowns are to the sun, 0 closed to 1: at a noise above the rest of it, so
 /// this lets the sun through about a quarter of a crown.
 const GAPS: f32 = 0.42;
@@ -78,6 +83,13 @@ pub(crate) fn sun(height: f32, storm: f32) -> f32 {
     let up = (height / 0.25).clamp(0.0, 1.0);
     let sun = dial * up * up * (3.0 - 2.0 * up) * (1.0 - storm.clamp(0.0, 1.0));
     (sun * 32.0).round() / 32.0
+}
+
+impl Step {
+    /// How many times finer the picture round the eye is ([`NEAR`]); `None` where there is none.
+    pub(crate) fn near(&self) -> Option<f32> {
+        (self.still && self.reach > 2.0 * NEAR).then_some(self.reach / NEAR)
+    }
 }
 
 /// What one step of the slider means.
@@ -177,7 +189,7 @@ impl ShadesFrame {
             ),
             row(self.centre, 1.0 + self.sun),
             [
-                f32::from(u8::from(step.still)),
+                step.near().unwrap_or(f32::from(u8::from(step.still))),
                 f32::from(u8::from(step.soft)),
                 BODIES.min(step.reach) / step.reach,
                 aside(self.axes[2].y.asin().to_degrees()).max(self.sun.min(1.0)),
