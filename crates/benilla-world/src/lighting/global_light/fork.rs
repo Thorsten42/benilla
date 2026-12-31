@@ -105,6 +105,7 @@ impl OwnPack<'_, '_> {
                 near(at).then_some((at, scale.max_element(), *flame))
             });
             crate::lighting::flames::flame_lamps(flames, &lit, &mut house);
+            house.extend(self.lamps.lava(cam_pos, HOUSE_REACH));
             house
         } else {
             Vec::new()
