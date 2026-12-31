@@ -241,6 +241,7 @@ fn update_shadows(
             Option<&crate::entities::mount::MountChild>,
             // The exterior-scene election's verdict on the root, after propagation.
             Option<&InheritedVisibility>,
+            Option<&benilla_world::interior::InteriorAnchor>,
         ),
         Without<BlobShadow>,
     >,
@@ -251,6 +252,7 @@ fn update_shadows(
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
     mut census_at: Local<f32>,
+    shades: Option<Res<benilla_world::shades::ShadesFrame>>,
 ) {
     let now = time.elapsed_secs();
     let census = now >= *census_at;
@@ -264,7 +266,7 @@ fn update_shadows(
     let surface_count = decals.receiver_count();
     for (shadow, mut key, mut verts) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, is_self, mount_child, drawn)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, is_self, mount_child, drawn, room)) = owners.get(shadow.owner) else {
             // `sync_shadows` despawns it next frame.
             hide(&mut key, &mut verts);
             n_no_owner += 1;
@@ -274,6 +276,13 @@ fn update_shadows(
         if !drawn.is_none_or(|v| v.get()) {
             hide(&mut key, &mut verts);
             n_undrawn += 1;
+            continue;
+        }
+        // tortoise: outdoors, where drawn shadows reach, its own shape is on the ground already.
+        if shades.as_ref().is_some_and(|s| s.covers(unit.translation))
+            && !room.is_some_and(|r| r.indoors())
+        {
+            hide(&mut key, &mut verts);
             continue;
         }
         // Until the mount's model lands, the rider's own box stands in.

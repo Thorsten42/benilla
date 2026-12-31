@@ -56,6 +56,8 @@ pub(super) struct OwnPack<'w, 's> {
     flames: Query<'w, 's, (&'static crate::lighting::Flame, &'static GlobalTransform)>,
     /// The sunbeams' frame.
     shafts: Option<ResMut<'w, crate::sun_shafts::SunShaftsFrame>>,
+    /// The drawn shadows' frame.
+    shades: Option<ResMut<'w, crate::shades::ShadesFrame>>,
     /// Whether the water reads its picture of the scene.
     water_scene: Option<ResMut<'w, crate::water_scene::WaterSceneFrame>>,
 }
@@ -134,6 +136,20 @@ impl OwnPack<'_, '_> {
             if **shafts != frame {
                 **shafts = frame;
             }
+        }
+        if let Some(shades) = self.shades.as_mut() {
+            let frame = match eye {
+                Some(eye) => crate::shades::ShadesFrame::of(
+                    view.shadows,
+                    eye,
+                    Vec3::from_slice(&fresh.rows[2][..3]),
+                ),
+                None => crate::shades::ShadesFrame::default(),
+            };
+            if **shades != frame {
+                **shades = frame;
+            }
+            fresh.shade = frame.rows();
         }
         if let Some(scene) = self.water_scene.as_mut() {
             let frame = crate::water_scene::WaterSceneFrame {

@@ -436,6 +436,12 @@ impl RigPalettes {
         self.origin_mirror_generation += 1;
     }
 
+    /// tortoise: where the slot's rig stands; `None` for slot 0, no rig.
+    pub(crate) fn origin(&self, slot: u16) -> Option<Vec3> {
+        let o = self.origins.get(slot as usize).filter(|_| slot != 0)?;
+        Some(Vec3::new(o[0], o[1], o[2]))
+    }
+
     /// The mouseover picker's read: the slot's world-space palette, origin added back.
     pub fn world_palette(&self, slot: u16, bones: usize) -> Option<Vec<Mat4>> {
         let o = *self.origins.get(slot as usize)?;
