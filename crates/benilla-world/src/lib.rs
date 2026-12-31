@@ -152,6 +152,7 @@ pub mod rig_release;
 pub mod rig_rider;
 pub mod schedule;
 mod shaders;
+pub mod shades;
 pub mod sky;
 pub mod sky_order;
 pub mod skybox;

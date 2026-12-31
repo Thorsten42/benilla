@@ -269,6 +269,11 @@ mod tests {
                 "benilla_world/shaders/static_gx.wesl",
                 vec![plain(&[]), plain(&["GX_CUTOUT"])],
             ),
+            // tortoise: the drawn shadows' picture, of bodies and of what stands still.
+            (
+                "benilla_world/shaders/shades_cast.wesl",
+                vec![plain(&[]), plain(&["SHADE_BODY"])],
+            ),
             // tortoise: the sunbeams' march and add.
             ("benilla_world/shaders/sun_shafts.wesl", vec![plain(&[])]),
             ("benilla_world/shaders/water_scene.wesl", vec![plain(&[])]),
@@ -307,6 +312,8 @@ mod tests {
             .filter(|p| *p != "benilla_assets/shaders/lamps.wesl")
             // tortoise: nor has the one both waters share.
             .filter(|p| *p != "benilla_assets/shaders/water.wesl")
+            // tortoise: nor has the drawn shadows' reading.
+            .filter(|p| *p != "benilla_assets/shaders/shade.wesl")
             // tortoise: nor has the lava's.
             .filter(|p| *p != "benilla_assets/shaders/lava.wesl")
             .collect();

@@ -31,6 +31,7 @@ pub fn register_shaders(app: &mut App) {
         bevy::shader::load_shader_library!(app, "shaders/lamps.wesl");
         bevy::shader::load_shader_library!(app, "shaders/water.wesl");
         bevy::shader::load_shader_library!(app, "shaders/lava.wesl");
+        bevy::shader::load_shader_library!(app, "shaders/shade.wesl");
     }
     bevy::asset::embedded_asset!(app, "shaders/terrain.wesl");
     bevy::asset::embedded_asset!(app, "shaders/wow_model.wesl");

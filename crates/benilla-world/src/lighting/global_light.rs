@@ -47,6 +47,8 @@ struct LightStd430 {
     points: [[f32; 4]; 2 * MAX_POINT_LIGHTS],
     mist: [[f32; 4]; air::ROWS],
     breeze: [[f32; 4]; crate::breeze::ROWS],
+    /// tortoise: the drawn shadows' frame ([`crate::shades`]).
+    shade: [[f32; 4]; crate::shades::ROWS],
 }
 
 /// tortoise: the byte a shader's `mist` must start at and how many bytes it has, for the shader
@@ -144,6 +146,7 @@ impl Default for WowLightData {
             points: [[0.0; 4]; 2 * MAX_POINT_LIGHTS],
             mist: [[0.0; 4]; air::ROWS],
             breeze: [[0.0; 4]; crate::breeze::ROWS],
+            shade: [[0.0; 4]; crate::shades::ROWS],
         })
     }
 }

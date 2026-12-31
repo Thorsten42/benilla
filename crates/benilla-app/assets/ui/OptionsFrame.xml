@@ -536,6 +536,12 @@
             .. "the swell, mirrors the sky at a flat angle and glitters under the sun. 100% is "
             .. "the usual strength.\n\n"
             .. "At 0% water is drawn as in the original game."
+        BENILLA_TOOLTIP_SHADOWS =
+            "Shadows as the sun throws them. 1: people and creatures. 2: trees and buildings near "
+            .. "you too. 3 and 4: farther, and 4 with soft edges; these want a strong graphics "
+            .. "card.\n\n"
+            .. "At Classic there are the map's own shadows and the oval under a body, as in the "
+            .. "original game."
         -- tortoise: 1.12's camera opens to one fixed angle.
         BENILLA_TOOLTIP_FOV =
             "How wide the camera opens. A wider angle shows more of the world at the sides and "
@@ -592,7 +598,8 @@
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowGrassWind", "RowCliffDetail", "RowLightTable", "RowThunder",
                 "RowCloudBanks",
-                "RowLampLight", "RowSunShafts", "RowWaterDetail", "RowFov",
+                "RowLampLight", "RowSunShafts", "RowWaterDetail", "RowShadows",
+                "RowFov",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
                 "RowDisplayMode", "RowVerticalSync", "RowRenderScale",
@@ -991,16 +998,19 @@
                 farclip = 777, horizonDistance = 0, mistDensity = 0, fogDistance = 1,
                 environmentDistance = 1, groundCoverDensity = 1, grassWind = 0, cliffDetail = 0,
                 lightTable = 0, thunder = 0, cloudBanks = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
+                drawnShadows = 0,
             } },
             { name = "Enhanced", values = {
                 farclip = 777, horizonDistance = 4000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 2, groundCoverDensity = 1, grassWind = 1, cliffDetail = 1,
                 lightTable = 0, thunder = 1, cloudBanks = 0, lampLight = 1, sunShafts = 0, waterDetail = 1,
+                drawnShadows = 1,
             } },
             { name = "Full", values = {
                 farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 3, groundCoverDensity = 2, grassWind = 1, cliffDetail = 1,
                 lightTable = 1, thunder = 1, cloudBanks = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
+                drawnShadows = 2,
             } },
         }
 
@@ -2394,12 +2404,25 @@
                                                 BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- tortoise: our own row; the next light pack reads it. -->
+                                        <Frame name="$parentRowShadows" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "drawnShadows", "Shadows",
+                                                    "BENILLA_TOOLTIP_SHADOWS")
+                                                this.classic = 0
+                                                BenillaOptionsSliderRow_Setup(this, 0, 4, 1)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- tortoise: our own row; the camera reads it. From 70
                                              to 120 degrees in steps of 5, kept in radians. -->
                                         <Frame name="$parentRowFov" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "FoV", "Field of View",

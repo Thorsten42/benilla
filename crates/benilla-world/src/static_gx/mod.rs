@@ -23,6 +23,9 @@ mod cull;
 mod pick;
 mod pool;
 mod render;
+pub(crate) use render::{
+    static_gx_pass, vertex_layout, GxCast, GxCastLayout, GxCasters, StaticGxView,
+};
 
 /// The doodad spatial cell, a quarter ADT tile (133⅓ yd), as `terrain_stream::merge::CELL`.
 const CELL: f32 = 533.333_3 / 4.0;

@@ -31,6 +31,9 @@ use std::ops::Range;
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, CORE_3D_DEPTH_FORMAT};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 
+mod cast;
+pub(crate) use cast::{GxCast, GxCastLayout, GxCasters};
+
 /// One baked item's draw facts, in bake order: the vertex word's low bits index its record.
 #[derive(Clone)]
 pub(crate) struct GxItemDraw {
@@ -185,6 +188,9 @@ fn init_pipelines(mut commands: Commands, render_device: Res<RenderDevice>) {
             (
                 uniform_buffer::<ViewUniform>(true),
                 storage_buffer_read_only_sized(false, None),
+                // tortoise: the drawn shadows' picture.
+                texture_2d_array(TextureSampleType::Depth),
+                sampler(SamplerBindingType::Comparison),
             ),
         ),
     );
@@ -242,7 +248,7 @@ type GxViewKey = (
 /// The bake's interleaved vertex layout, in the attribute-id order Bevy interleaves by: position,
 /// normal, uv, colour, then the word and anchor (988_101, 988_102). Keep in sync with `bake_cell`
 /// and `static_gx.wesl`.
-fn vertex_layout() -> VertexBufferLayout {
+pub(crate) fn vertex_layout() -> VertexBufferLayout {
     VertexBufferLayout {
         array_stride: 64,
         step_mode: VertexStepMode::Vertex,
@@ -293,6 +299,8 @@ fn prepare_static_gx(
     asset_server: Res<AssetServer>,
     images: Res<RenderAssets<GpuImage>>,
     views: Query<GxViewKey>,
+    // tortoise: the regions that cast into the drawn shadows.
+    (shades, mut casters): (Option<Res<crate::shades::ShadesFrame>>, ResMut<GxCasters>),
 ) {
     let _t = super::gx_perf_guard(3);
     let Some((view, msaa, _, _)) = views.iter().next() else {
@@ -355,6 +363,8 @@ fn prepare_static_gx(
         }
         pipes.specialized_for = Some(key);
     }
+
+    casters.find(&gx, shades.as_deref());
 
     // Every published map empty is a map change (`StaticGx::clear`): reset the pool and cache.
     if gx.cells.is_empty() && gx.wmos.is_empty() && gx.props.is_empty() {
@@ -451,6 +461,39 @@ fn prepare_static_gx(
             cache.wmos.insert(*entity, gpu);
         }
     }
+    // tortoise: and those that only cast into the drawn shadows.
+    let mut assemble = |draw: &GxCellDraw| {
+        assemble_region(
+            draw,
+            &mut pool,
+            &pipes,
+            &pipeline_cache,
+            &render_device,
+            &render_queue,
+            &images,
+        )
+    };
+    for (cell, ..) in &casters.cells {
+        if let (false, Some(draw)) = (cache.cells.contains_key(cell), gx.cells.get(cell)) {
+            if let Some(gpu) = assemble(draw) {
+                cache.cells.insert(*cell, gpu);
+            }
+        }
+    }
+    for (entity, ..) in &casters.wmos {
+        if let (false, Some(draw)) = (cache.wmos.contains_key(entity), gx.wmos.get(entity)) {
+            if let Some(gpu) = assemble(draw) {
+                cache.wmos.insert(*entity, gpu);
+            }
+        }
+    }
+    for (entity, ..) in &casters.props {
+        if let (false, Some(draw)) = (cache.props.contains_key(entity), gx.props.get(entity)) {
+            if let Some(gpu) = assemble(draw) {
+                cache.props.insert(*entity, gpu);
+            }
+        }
+    }
     pool.drain_pending(&render_device, &render_queue);
     if super::gx_perf_enabled() {
         let (used, free) = pool.layer_census();
@@ -460,10 +503,12 @@ fn prepare_static_gx(
 
     // The kill-bit sync: on a new bitmap revision, rewrite the kill column, re-upload and rebuild
     // the runs. A cell that changed out of view syncs on re-entry.
-    for vis in &gx.visible {
-        let GxDoodadVis::Cell(cell) = vis else {
-            continue; // prop regions carry no faders
-        };
+    // Prop regions carry no faders. A cell that only casts syncs too.
+    let seen = gx.visible.iter().filter_map(|vis| match vis {
+        GxDoodadVis::Cell(cell) => Some(cell),
+        GxDoodadVis::Prop(..) => None,
+    });
+    for cell in seen.chain(casters.cells.iter().map(|(cell, ..)| cell)) {
         let (Some(gpu), Some(draw)) = (cache.cells.get_mut(cell), gx.cells.get(cell)) else {
             continue;
         };
@@ -663,20 +708,28 @@ fn prepare_view_bind(
     render_device: Res<RenderDevice>,
     view_uniforms: Res<ViewUniforms>,
     light: Option<Res<crate::lighting::SharedLightBuffer>>,
+    shades: Option<Res<crate::shades::ShadesPicture>>,
 ) {
-    let (Some(view_binding), Some(light)) = (view_uniforms.uniforms.binding(), light) else {
+    let (Some(view_binding), Some(light), Some(shades)) =
+        (view_uniforms.uniforms.binding(), light, shades)
+    else {
         return;
     };
     let layout = pipeline_cache.get_bind_group_layout(&pipes.view_layout);
     commands.insert_resource(GxViewBind(render_device.create_bind_group(
         "static_gx_view",
         &layout,
-        &BindGroupEntries::sequential((view_binding, light.0.as_entire_binding())),
+        &BindGroupEntries::sequential((
+            view_binding,
+            light.0.as_entire_binding(),
+            &shades.view,
+            &shades.sampler,
+        )),
     )));
 }
 
 /// The retained draw, before Bevy's opaque pass.
-fn static_gx_pass(
+pub(crate) fn static_gx_pass(
     world: &World,
     view: ViewQuery<(
         &ViewTarget,
