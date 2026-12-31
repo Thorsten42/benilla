@@ -176,6 +176,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("rig_rider::RigRider", "record"),
     ("schedule::WorldLive", "record"),
     ("schedule::WorldStage", "record"),
+    ("shades::ShadesFrame", "record"),
     ("sky_order::Rung", "wall"),
     ("sun::SunGlare", "record"),
     ("terrain_stream::SPAWN_XY", "wall"),
