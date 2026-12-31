@@ -7,12 +7,13 @@ Nampower client mods (pfUI above all).
 
 Everything of ours is on two branches, and `main` mirrors upstream. `tortoise_version` is rebased
 onto upstream `main` at every sync. `tortoise-next`, this one, carries the same commits on a newer
-base: benilla on Bevy's main branch (`bevy-next`), then AMD FSR 3 upscaling (`fsr-upscaling`) and
-frame generation (`fsr-frame-generation`). Commit hashes change with each rebase; the commit
-subjects below stay.
+base: benilla on Bevy's main branch (`bevy-next`). Commit hashes change with each rebase; the commit
+subjects below stay. (Until 2026-12-30 AMD FSR 3 upscaling and frame generation stood between the
+two. They are the branches `fsr-upscaling` and `fsr-frame-generation` still, on the base of
+2026-12-29; on the maintainer's laptop neither made the game faster.)
 
-This file lists what the fork adds, by commit prefix. State: 2026-12-29, 82 commits on top of
-`fsr-frame-generation`.
+This file lists what the fork adds, by commit prefix. State: 2026-12-31, 80 commits on top of
+`bevy-next`.
 
 ## The prefixes
 
@@ -20,8 +21,8 @@ This file lists what the fork adds, by commit prefix. State: 2026-12-29, 82 comm
 | --- | --- | --- | --- |
 | `[benilla issue #N]` | benilla differs from the real 1.12.1 client; reported upstream as that issue | 14 | Yes, dropped here once upstream fixes it |
 | `[benilla PR #N]` | The same, open upstream as that pull request | 0 | Yes, dropped here once it is merged |
-| `[benilla fix]` | The same, not reported upstream yet | 4 | Yes, once reported |
-| `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 49 | No |
+| `[benilla fix]` | The same, not reported upstream yet | 3 | Yes, once reported |
+| `tortoise:` | Turtle-only behaviour (protocol, races, Turtle's FrameXML and data, server quirks) and options the original client does not have | 48 | No |
 | `hd:` | Fixes for HD art packs (larger textures, HD skins) | 4 | No |
 | `[1.12.1 bug]` | A bug the original 1.12.1 client has too, fixed here | 0 | Yes, as a written deviation from the original |
 | `tests:`, `probe:` | Test and probe helpers, and the fork's workflow on GitHub | 7 | No |
@@ -61,7 +62,7 @@ GitHub: the end of the base alone (fmt, clippy, tests), the `classicapi:` commit
 To list one group yourself:
 
 ```bash
-git log --oneline --reverse fsr-frame-generation..tortoise-next \
+git log --oneline --reverse bevy-next..tortoise-next \
   --fixed-strings --grep='[1.12.1 bug]'
 ```
 
@@ -76,7 +77,7 @@ git log --oneline --reverse fsr-frame-generation..tortoise-next \
 All `classicapi:` and `nampower:` code sits behind those two features. The plain build contains
 only the base.
 
-## `tortoise:` (49)
+## `tortoise:` (48)
 
 - tortoise: log in to Turtle-derived realms by negotiating the realmd build
 - tortoise: options window: seat OptionsFrameSliders when the chain has none
@@ -125,7 +126,6 @@ only the base.
 - tortoise: an indoor map tile padded to a square is cut back to its room's size
 - tortoise: overhead names stay sharp near the camera
 - tortoise: a damage shield's number floats in spell gold
-- tortoise: Turtle's options window has the upscaler's rows
 - tortoise: a macro's body holds 512 characters
 
 ## `hd:` (4)
@@ -158,12 +158,11 @@ only the base.
 The reference mover (#3087, the port of 1.12.1's own collision body) is in
 upstream since 2026-12-22, landed in four stages: #3152, #3169, #3176 and #3182.
 
-## `[benilla fix]` (4)
+## `[benilla fix]` (3)
 
 - [benilla fix] Lava ground glows and flows
 - [benilla fix] CreateTexture and CreateFontString load the template they are given
 - [benilla fix] The XML loader makes its frames itself, not through the global CreateFrame
-- [benilla fix] A key bound to a command with a space in its name keeps it
 
 ## `[1.12.1 bug]` (0)
 
