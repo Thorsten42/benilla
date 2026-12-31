@@ -200,6 +200,26 @@ impl Layers {
         self
     }
 
+    /// The same mist with haze at the feet of far mountains, by `share`: the far layer begins at
+    /// [`FOOT_START`] at the latest and is [`FOOT_DENSITY`] times as thick, and by `day` its colour
+    /// goes two thirds of the way to a pale grey-blue. With [`FOOT_FADE`] a cliff two miles off pales from its
+    /// foot up while the peaks behind stand clear over it; a table's far layer that began at three
+    /// thousand yards and paled whole mountains alike left such cliffs bare.
+    pub fn footed(mut self, share: f32, day: f32) -> Self {
+        let share = share.clamp(0.0, 1.0);
+        let far = &mut self.of[FAR];
+        far.start = mix(far.start, far.start.min(FOOT_START), share);
+        far.density *= mix(1.0, FOOT_DENSITY, share);
+        let t = 0.66 * share * day.clamp(0.0, 1.0);
+        let pale = |c: [f32; 3]| {
+            let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+            mix3(c, [0.92 * grey, 1.0 * grey, 1.06 * grey], t).map(|v| v.min(1.0))
+        };
+        far.shade = pale(far.shade);
+        far.sun = pale(far.sun);
+        self
+    }
+
     /// The same mist for a frame that 1.12's full-screen glow of this `weight` goes over: it adds
     /// the square of the blurred picture, so a land full of mist would shine by itself. The light
     /// round the sun keeps it.
@@ -213,6 +233,13 @@ impl Layers {
         self
     }
 }
+
+/// Where the far haze begins at the latest, yards, and how much thicker than its own it is
+/// ([`Layers::footed`]).
+pub const FOOT_START: f32 = 900.0;
+pub const FOOT_DENSITY: f32 = 2.4;
+/// The height over which that haze thins out to a third, yards, in [`FAR_FADE`]'s place.
+pub const FOOT_FADE: f32 = 650.0;
 
 /// How far the mist's colour goes to the sky's by night ([`Layers::meet_sky`]).
 pub const MEET_SKY: f32 = 0.85;
@@ -417,6 +444,8 @@ pub struct Air {
     /// The height the eye stands over what it looks at in which the far layer thins out to a
     /// third; 0 leaves it alone.
     pub drop: f32,
+    /// How much of the haze lies at the feet of far mountains ([`Layers::footed`]), 0 to 1.
+    pub foot: f32,
     /// The yards over which the broad layer and the low sheet set in: the first yards of a way
     /// count for little, so what stands close keeps its colours and the mist is a wall farther
     /// out, where 0 has it begin at full thickness before the eye ([`eased`]).
@@ -550,7 +579,7 @@ impl Air {
             rows[at + 1][..3].copy_from_slice(&l.shade);
             rows[at + 2][..3].copy_from_slice(&light);
         }
-        rows[7 + 3 * FAR][3] = -LOG2_E / FAR_FADE;
+        rows[7 + 3 * FAR][3] = -LOG2_E / mix(FAR_FADE, FOOT_FADE, self.foot.clamp(0.0, 1.0));
         rows[7 + 3 * BROAD][3] = self.near.max(0.0);
         if self.drop > 0.0 {
             rows[8 + 3 * FAR][3] = -LOG2_E / self.drop;
@@ -785,6 +814,47 @@ mod tests {
         low: 0.0,
     };
 
+    /// Haze at a far mountain's foot: none at a share of 0; at 1 a cliff two miles off is hidden
+    /// at its foot, clearer at its top, and what stands near is as clear as it was.
+    #[test]
+    fn a_far_cliff_stands_in_haze_from_its_foot_up() {
+        let mut far = Layer {
+            density: 0.0006,
+            start: 3000.0,
+            limit: 1.0,
+            shade: [0.87, 0.67, 0.55],
+            ..Layer::default()
+        };
+        let layers = |far: Layer| Layers {
+            high: Height {
+                base: 0.0,
+                fade: 100.0,
+            },
+            low: Height {
+                base: 0.0,
+                fade: 50.0,
+            },
+            of: [Layer::default(), Layer::default(), far, Layer::default()],
+            banks: 0.0,
+        };
+        assert_eq!(layers(far).footed(0.0, 1.0), layers(far));
+        let footed = layers(far).footed(1.0, 1.0).of[FAR];
+        let hidden = |yards: f32, high: f32| {
+            let depth = footed.density * (yards - footed.start).max(0.0);
+            1.0 - (-depth * (-0.5 * high / FOOT_FADE).exp()).exp()
+        };
+        assert!(hidden(3500.0, 0.0) > 0.95);
+        assert!(hidden(3500.0, 1200.0) < 0.8);
+        assert_eq!(hidden(800.0, 0.0), 0.0);
+        let red = |c: [f32; 3]| c[0] - c[2];
+        assert!(red(footed.shade) < 0.6 * red(far.shade));
+        // By night and at dusk the colour is the sky's, met before.
+        assert_eq!(layers(far).footed(1.0, 0.0).of[FAR].shade, far.shade);
+        // A layer that begins nearer keeps its place.
+        far.start = 200.0;
+        assert_eq!(layers(far).footed(1.0, 1.0).of[FAR].start, 200.0);
+    }
+
     fn air(zone: Zone) -> Air {
         Air {
             layers: zone.layers(),
@@ -793,6 +863,7 @@ mod tests {
             haze: 1.0,
             sink: 0.0,
             drop: 0.0,
+            foot: 0.0,
             near: 0.0,
             // A moment between two clear spells.
             banks: (3..)
