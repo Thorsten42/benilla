@@ -463,6 +463,18 @@ fn resolve_mist(
         * air::calm(light.storm_bcc);
     let over = std::array::from_fn(|i| 0.5 * (light.sky[3][i] + light.sky[2][i]));
     layers = layers.meet_dusk(over, dusk).greyed();
+    // The feet of far mountains lie in haze (`$WOW_MIST_FOOT=<0..1>`, 0 leaves the zone's own).
+    static FOOT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let foot = *FOOT.get_or_init(|| {
+        std::env::var("WOW_MIST_FOOT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0)
+    });
+    // At dusk a third of it: the sky's own colour in the haze is bright then, and the whole of it
+    // took far peaks that stand dark before the evening sky.
+    let foot = foot * (1.0 - 0.67 * dusk.clamp(0.0, 1.0));
+    layers = layers.footed(foot, (1.0 - night) * (1.0 - dusk));
     // Rain and snow lay the mist evenly: the banks are fine weather's, as the clear spells are.
     layers.banks *= air::calm(light.storm_bcc);
     if ffx.runs(false) {
@@ -485,6 +497,7 @@ fn resolve_mist(
         haze: view.mist.min(lie.haze),
         sink: lie.sink,
         drop: lie.drop,
+        foot,
         near: lie.near,
         banks,
         drift: view.drift,
