@@ -10,7 +10,8 @@ struct Shade {
     toward: vec4<f32>,
     // w = 0 without a picture, else 1 and how strong the sun is (`sunlight`), 0 to 1
     centre: vec4<f32>,
-    // x = trees and buildings are in it; y = soft edges; z = the bodies' share of the reach; w = how
+    // x = trees and buildings are in it, from 1 up; above 1 a second picture of them, that many
+    // times finer, lies round the centre; y = soft edges; z = the bodies' share of the reach; w = how
     // far the map's baked shadows step aside, by the sun's height
     kind: vec4<f32>,
 }
@@ -68,9 +69,19 @@ fn lit(
         let body = reading(pic, samp, uv, 1, depth, s.up.w, soft);
         light.x = mix(1.0, body, 1.0 - smoothstep(0.8, 1.0, side / s.kind.z));
     }
-    let near = (1.0 - smoothstep(0.75, 0.98, side)) * s.kind.x;
+    let near = (1.0 - smoothstep(0.75, 0.98, side)) * min(s.kind.x, 1.0);
     if (near > 0.0) {
-        light.y = reading(pic, samp, uv, 0, depth, s.up.w, soft);
+        // Round the eye the finer picture alone, farther out the wide one, and over a few yards
+        // between them both.
+        let fine = select(0.0, 1.0 - smoothstep(0.8, 0.97, side * s.kind.x), s.kind.x > 1.0);
+        light.y = 0.0;
+        if (fine > 0.0) {
+            let close = vec2<f32>(0.5 + 0.5 * s.kind.x * at.x, 0.5 - 0.5 * s.kind.x * at.y);
+            light.y = fine * reading(pic, samp, close, 2, depth, s.up.w, soft);
+        }
+        if (fine < 1.0) {
+            light.y += (1.0 - fine) * reading(pic, samp, uv, 0, depth, s.up.w, soft);
+        }
         light.z = near;
     }
     return light;
@@ -139,4 +150,27 @@ fn on_model(
     let drawn = lit(s, pic, samp, p, n);
     let light = sunlight(s, p, under_body(mix(1.0, drawn.y, drawn.z), drawn.x));
     return mix(vec3<f32>(1.0), select(light, 0.5 + 0.5 * light, light > vec3<f32>(1.0)), faces);
+}
+
+// What the sun's own light leaves of a tree's or a building's side turned from it: by the
+// reference's law such a side has the full ambient light, so a wood at noon stood as bright on its
+// shady side as in the open.
+const TURNED: vec3<f32> = vec3<f32>(0.52, 0.58, 0.74);
+
+// [`on_model`] for what stands, trees and buildings: with a sun in the picture the side turned from
+// it lies in shade of its own.
+fn on_still(
+    s: Shade,
+    pic: texture_depth_2d_array,
+    samp: sampler_comparison,
+    p: vec3<f32>,
+    n: vec3<f32>,
+) -> vec3<f32> {
+    let light = on_model(s, pic, samp, p, n);
+    let sun = (s.centre.w - 1.0) * (1.0 - smoothstep(250.0, 700.0, distance(p, s.centre.xyz)));
+    if (sun <= 0.0) {
+        return light;
+    }
+    let away = 1.0 - smoothstep(-0.1, 0.3, dot(n, normalize(s.toward.xyz)));
+    return light * mix(vec3<f32>(1.0), TURNED, sun * away);
 }

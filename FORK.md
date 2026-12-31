@@ -120,6 +120,7 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: under Lamp Light lava lights what is round it and throws sparks
 - tortoise: with drawn shadows the day has sunlight, and it falls through the crowns
 - tortoise: under the Fog a far mountain's foot lies in haze
+- tortoise: drawn shadows are finer near the eye, and trees have a shady side
 
 Shadows (`drawnShadows`, 0 to 4, 0 the default) draws depths from the light into one picture and lets
 the ground, walls and models read it: 1 people and creatures in place of the oval, 2 trees and

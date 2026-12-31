@@ -87,26 +87,27 @@ fn extract_bodies(
     out.0.sort_unstable();
 }
 
-/// The picture: layer 0 what stands, layer 1 bodies.
+/// The picture: layer 0 what stands, layer 1 bodies, and at the steps that have one layer 2, what
+/// stands round the eye, finer ([`super::Step::near`]).
 #[derive(Resource)]
 pub(crate) struct ShadesPicture {
     size: u32,
     texture: Texture,
     pub(crate) view: TextureView,
-    layers: [TextureView; 2],
+    layers: Vec<TextureView>,
     pub(crate) sampler: Sampler,
-    /// What the first layer was last drawn for; `None` = not yet.
+    /// What the layers of what stands were last drawn for; `None` = not yet.
     drawn: std::sync::Mutex<Option<(ShadesFrame, GxCasters)>>,
 }
 
 impl ShadesPicture {
-    fn new(device: &RenderDevice, size: u32) -> Self {
+    fn new(device: &RenderDevice, size: u32, layers: u32) -> Self {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("shades"),
             size: Extent3d {
                 width: size,
                 height: size,
-                depth_or_array_layers: 2,
+                depth_or_array_layers: layers,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -133,7 +134,7 @@ impl ShadesPicture {
         });
         Self {
             size,
-            layers: [layer(0), layer(1)],
+            layers: (0..layers).map(layer).collect(),
             view,
             sampler: device.create_sampler(&SamplerDescriptor {
                 label: Some("shades_compare"),
@@ -153,14 +154,15 @@ struct ShadesPipelines {
     frame_layout: BindGroupLayoutDescriptor,
     bodies_layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
-    uniform: Buffer,
+    /// The frame's rows, and those of the finer picture round the eye.
+    uniform: [Buffer; 2],
     /// By whether the texture's holes are cut out; queued with the static pass's layout.
     still: Option<[CachedRenderPipelineId; 2]>,
     bodies: HashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>,
 }
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>) {
-    commands.insert_resource(ShadesPicture::new(&device, 1));
+    commands.insert_resource(ShadesPicture::new(&device, 1, 2));
     commands.insert_resource(ShadesPipelines {
         frame_layout: BindGroupLayoutDescriptor::new(
             "shades_frame_layout",
@@ -180,11 +182,13 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
             ),
         ),
         shader: assets.load("embedded://benilla_world/shaders/shades_cast.wesl"),
-        uniform: device.create_buffer(&BufferDescriptor {
-            label: Some("shades_frame"),
-            size: UNIFORM_BYTES,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        uniform: ["shades_frame", "shades_frame_near"].map(|label| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size: UNIFORM_BYTES,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         }),
         still: None,
         bodies: HashMap::default(),
@@ -254,8 +258,10 @@ fn prepare(
     out.draws.clear();
     let step = frame.as_ref().and_then(|f| f.step);
     let size = step.map_or(1, |s| s.size);
-    if picture.size != size {
-        *picture = ShadesPicture::new(&device, size);
+    let near = step.and_then(|s| s.near());
+    let layers = 2 + u32::from(near.is_some());
+    if picture.size != size || picture.layers.len() != layers as usize {
+        *picture = ShadesPicture::new(&device, size, layers);
     }
     let (Some(frame), Some(_)) = (frame, step) else {
         out.bind = None;
@@ -271,7 +277,16 @@ fn prepare(
         0,
     ]
     .map(|bytes| f32::from_bits(u32::try_from(bytes / 16).expect("a row of the light buffer")));
-    queue.write_buffer(&pipes.uniform, 0, bytemuck::cast_slice(&rows));
+    queue.write_buffer(&pipes.uniform[0], 0, bytemuck::cast_slice(&rows));
+    if let Some(finer) = near {
+        // The same centre and depth, the two sides wider: what lies outside is cut away.
+        for row in &mut rows[..2] {
+            for v in &mut row[..3] {
+                *v *= finer;
+            }
+        }
+        queue.write_buffer(&pipes.uniform[1], 0, bytemuck::cast_slice(&rows));
+    }
 
     let mut table: Vec<u32> = Vec::with_capacity(bodies.0.len());
     let mut at = 0;
@@ -371,14 +386,16 @@ fn shades_pass(
     let Some(step) = frame.step else {
         return;
     };
-    let bind = context.render_device().create_bind_group(
-        "shades_frame",
-        &cache.get_bind_group_layout(&pipes.frame_layout),
-        &BindGroupEntries::sequential((
-            pipes.uniform.as_entire_binding(),
-            light.0.as_entire_binding(),
-        )),
-    );
+    let [bind, near_bind] = [0, 1].map(|i| {
+        context.render_device().create_bind_group(
+            "shades_frame",
+            &cache.get_bind_group_layout(&pipes.frame_layout),
+            &BindGroupEntries::sequential((
+                pipes.uniform[i].as_entire_binding(),
+                light.0.as_entire_binding(),
+            )),
+        )
+    });
     let diagnostics = context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let attachment = |view| RenderPassDepthStencilAttachment {
@@ -399,18 +416,32 @@ fn shades_pass(
             .as_ref()
             .is_some_and(|(f, casters)| *f == *frame && *casters == *still.casters);
         if let (false, Some([Some(solid), Some(holes)])) = (same, pipelines) {
-            let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
-                label: Some("shades_still"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(attachment(&picture.layers[0])),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let span = diagnostics.pass_span(&mut pass, "shades_still");
-            pass.set_bind_group(0, &bind, &[]);
-            let whole = still.draw(&mut pass, &frame, [solid, holes], &meshes, &allocator);
-            span.end(&mut pass);
+            let finer = step.near();
+            let near = finer.map(|f| ("shades_near", 2, &near_bind, step.reach / f));
+            let mut whole = true;
+            for (label, layer, bind, reach) in [("shades_still", 0, &bind, step.reach)]
+                .into_iter()
+                .chain(near)
+            {
+                let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(attachment(&picture.layers[layer])),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let span = diagnostics.pass_span(&mut pass, label);
+                pass.set_bind_group(0, bind, &[]);
+                whole &= still.draw(
+                    &mut pass,
+                    (&frame, reach),
+                    [solid, holes],
+                    &meshes,
+                    &allocator,
+                );
+                span.end(&mut pass);
+            }
             // A region whose textures are still on their way is drawn as soon as they are here.
             *drawn = whole.then(|| (*frame, still.casters.clone()));
         }
