@@ -1021,7 +1021,7 @@ mod tests {
         let tile = benilla_assets::materials::FAR_TILE_WGSL;
         for line in [
             "const FAR_OVERLAP: f32 = 33.0;",
-            "depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);",
+            "depth, air::at_the_wall(w.mist, eye, depth, eye_z, near, wall, FAR_DEPTH_PUSH));",
             "air::far_visibility(w.fog_params, eye_z, along)",
         ] {
             assert!(far.contains(line) && tile.contains(line), "{line}");

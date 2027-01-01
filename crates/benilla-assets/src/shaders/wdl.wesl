@@ -60,7 +60,8 @@ fn vertex(in: Vertex) -> WdlVsOut {
     out.world_position =
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     out.clip_position = position_world_to_clip(out.world_position.xyz);
-    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        w.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 

@@ -462,6 +462,10 @@ pub struct FarWaterExt {
     /// The shared global light: the zone's water colours, its light and its fog.
     #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
+    /// The world as an eye under the water sees it, as [`LiquidExt::mirror`].
+    #[texture(105, visibility(fragment))]
+    #[sampler(106, visibility(fragment))]
+    pub mirror: Handle<Image>,
 }
 
 impl MaterialExtension for FarWaterExt {
@@ -571,6 +575,11 @@ pub struct LiquidExt {
     #[texture(103, visibility(fragment))]
     #[sampler(104, visibility(fragment))]
     pub scene: Handle<Image>,
+    /// tortoise: the world as an eye under the water sees it (`benilla_world::water_mirror`), left
+    /// and right changed over, read through `scene`'s sampler; a texel while `waterReflections`
+    /// is off.
+    #[texture(105, visibility(fragment))]
+    pub mirror: Handle<Image>,
 }
 
 impl MaterialExtension for LiquidExt {

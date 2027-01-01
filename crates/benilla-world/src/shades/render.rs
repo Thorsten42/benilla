@@ -4,6 +4,7 @@
 use benilla_formats::ModelBlend;
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::diagnostic::FrameCount;
 use bevy::mesh::{MeshVertexBufferLayoutRef, VertexAttributeDescriptor, VertexBufferLayout};
 use bevy::pbr::{ViewShadowBindings, CORE_3D_SHADOW_MAP_FORMAT};
 use bevy::platform::collections::HashMap;
@@ -366,9 +367,12 @@ fn seat_picture(
     }
 }
 
+/// Draws the picture, once a frame and for every view of the world: the first of them, which is
+/// the one the water mirrors while there is one.
 #[allow(clippy::too_many_arguments)]
 fn shades_pass(
     _view: ViewQuery<&StaticGxView>,
+    (count, mut done): (Res<FrameCount>, Local<Option<u32>>),
     frame: Option<Res<ShadesFrame>>,
     picture: Res<ShadesPicture>,
     pipes: Res<ShadesPipelines>,
@@ -386,6 +390,9 @@ fn shades_pass(
     let Some(step) = frame.step else {
         return;
     };
+    if done.replace(count.0) == Some(count.0) {
+        return;
+    }
     let [bind, near_bind] = [0, 1].map(|i| {
         context.render_device().create_bind_group(
             "shades_frame",

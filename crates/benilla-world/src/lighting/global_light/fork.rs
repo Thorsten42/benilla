@@ -6,7 +6,8 @@
 //!   12.w the moment a fire's light wavers at (`lampLight`) ·
 //!   19.z the `cliffDetail` switch, the terrain shader's · 19.w the `waterDetail` strength ·
 //!   20.yzw the sky a little under its zenith, which the water mirrors ·
-//!   the mist's rows and the wind's in the ground cover, behind the point table.
+//!   the mist's rows, the mirrored view's behind them, and the wind's in the ground cover, behind
+//!   the point table.
 //! The lamps' region, the halos, the sunbeams' frame and the water's picture of the scene are made
 //! in the same call: they read what the pack reads, and a system of their own would bring new
 //! orders between systems.
@@ -60,6 +61,8 @@ pub(super) struct OwnPack<'w, 's> {
     shades: Option<ResMut<'w, crate::shades::ShadesFrame>>,
     /// Whether the water reads its picture of the scene.
     water_scene: Option<ResMut<'w, crate::water_scene::WaterSceneFrame>>,
+    /// The view the water mirrors.
+    mirror: Option<Res<'w, crate::water_mirror::WaterMirror>>,
 }
 
 impl OwnPack<'_, '_> {
@@ -165,6 +168,8 @@ impl OwnPack<'_, '_> {
             Some(air) if !debug.lighting.disable_fog => air.rows(cam_pos.to_array()),
             _ => [[0.0; 4]; air::ROWS],
         };
+        // Whether there is mist or not: the water reads it too.
+        fresh.mist[air::MIRROR_ROW] = self.mirror.as_ref().map_or([0.0; 4], |m| m.row());
         fresh.breeze = self
             .breeze
             .as_ref()

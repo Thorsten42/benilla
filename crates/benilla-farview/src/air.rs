@@ -27,8 +27,11 @@ pub const LOW: usize = 3;
 pub const LAYERS: usize = 4;
 
 /// The `vec4` rows of `air.wesl`'s `Air`: six of the whole mist, three for each layer, then one
-/// for each wave of the banks.
-pub const ROWS: usize = CLOUDS_AT + drift::CLOUD_ROWS + 4;
+/// for each wave of the banks. The last is none of the mist's: the view the water mirrors, which
+/// the packer fills in ([`MIRROR_ROW`]).
+pub const ROWS: usize = MIRROR_ROW + 1;
+/// The mirrored view's row, `air.wesl`'s `Air::mirror`.
+pub const MIRROR_ROW: usize = CLOUDS_AT + drift::CLOUD_ROWS + 4;
 /// The first of the small clouds' rows; four more follow them, how the clouds count.
 pub const CLOUDS_AT: usize = BANK_ROWS + drift::WAVES;
 /// The first of the banks' rows.
@@ -1553,7 +1556,7 @@ mod tests {
     fn small_clouds_need_the_drift_but_no_banks_and_a_storm_shuts_their_windows() {
         let eye = [EYE[0], 45.0, EYE[1]];
         let height = |air: &Air| air.rows(eye)[CLOUDS_AT + 1][2];
-        let amount = |air: &Air| air.rows(eye)[ROWS - 1][3];
+        let amount = |air: &Air| air.rows(eye)[MIRROR_ROW - 1][3];
         let puffs = Puffs {
             spread: 1.0,
             tone: 0.2,
@@ -1581,7 +1584,7 @@ mod tests {
             ..clouded
         };
         assert!((amount(&storm) - STORM_PUFFS).abs() < 1e-6 && height(&storm) > 0.0);
-        let least = |air: &Air| air.rows(eye)[ROWS - 4][2..4].to_vec();
+        let least = |air: &Air| air.rows(eye)[MIRROR_ROW - 4][2..4].to_vec();
         assert_eq!(least(&storm), [STORM_SHUT.0, STORM_SHUT.1]);
         assert_eq!(least(&clouded), [0.1, 0.5]);
         assert!(
@@ -1611,16 +1614,16 @@ mod tests {
         assert!(amount(&spread(2.0)) == 1.0);
         // Left to itself the mist between the windows is as much thicker as they take away:
         // the near layers' mean thickness with clouds is their own.
-        let (least, mean, thick) = (0.1, rows[ROWS - 2][2], rows[ROWS - 3][3]);
+        let (least, mean, thick) = (0.1, rows[MIRROR_ROW - 2][2], rows[MIRROR_ROW - 3][3]);
         assert!((least + (thick - least) * mean - 1.0).abs() < 1e-5 && thick > 1.0);
-        assert!(spread(2.0).rows(eye)[ROWS - 2][2] < mean);
-        assert_eq!(rows[ROWS - 1][2], 1200.0);
+        assert!(spread(2.0).rows(eye)[MIRROR_ROW - 2][2] < mean);
+        assert_eq!(rows[MIRROR_ROW - 1][2], 1200.0);
         // A window open under the mean is shut half the time, one open far under it nearly always.
         assert!((mean_shut((-0.4, 0.4)) - 0.5).abs() < 0.01);
         assert!(mean_shut((-3.0, -2.5)) > 0.98);
-        let counts = rows[ROWS - 2];
+        let counts = rows[MIRROR_ROW - 2];
         assert!((counts[2] - mean_shut((-1.0, -0.2))).abs() < 1e-6 && counts[2] > 0.7);
-        assert_eq!(rows[ROWS - 1][..2], [240.0, 1100.0]);
+        assert_eq!(rows[MIRROR_ROW - 1][..2], [240.0, 1100.0]);
     }
 
     /// The small clouds are whole for all that goes on land, nearly so on the fastest mount, and

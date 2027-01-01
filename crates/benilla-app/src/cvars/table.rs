@@ -1133,6 +1133,18 @@ pub(crate) const REGISTERED: &[Registered] = &[
          pixel, lets the sheet rise and fall with a swell, mirrors the sky by the angle of view \
          and glitters under the sun, and 0 is the reference",
     ),
+    // tortoise: where the water's mirror image comes from. The knob is
+    // [`benilla_world::view::ViewDistance::reflections`], 0 to 2 (`benilla_world::water_mirror`);
+    // `$WOW_WATER_REFLECTIONS` overrides it for the session.
+    ours(
+        "waterReflections",
+        "0",
+        "tortoise: the reference's water mirrors nothing; while `waterDetail` has it mirror, 0 \
+         takes the image from what the picture shows already, 1 and 2 draw the world a second \
+         time from under the water, at half the picture's size each way and at its full size, so \
+         what stands outside the picture is mirrored too; with `waterDetail` 0, the reference, \
+         this changes nothing",
+    ),
     // tortoise: the drawn shadows. The knob is [`benilla_world::view::ViewDistance::shadows`], 0
     // to 4 (`benilla_world::shades`); `$WOW_SHADOWS` overrides it for the session.
     ours(
