@@ -537,9 +537,12 @@
             .. "the usual strength.\n\n"
             .. "At 0% water is drawn as in the original game."
         BENILLA_TOOLTIP_SHADOWS =
-            "Shadows as the sun throws them. 1: people and creatures. 2: trees and buildings near "
-            .. "you too. 3 and 4: farther, and 4 with soft edges; these want a strong graphics "
-            .. "card.\n\n"
+            "Shadows as the sun throws them.\n\n"
+            .. "Low: people and creatures.\n"
+            .. "Medium: trees and buildings near you too.\n"
+            .. "High: the same, twice as far.\n"
+            .. "Very High: farther still, and with soft edges.\n\n"
+            .. "The last two want a strong graphics card.\n\n"
             .. "At Classic there are the map's own shadows and the oval under a body, as in the "
             .. "original game."
         -- tortoise: 1.12's camera opens to one fixed angle.
@@ -1013,6 +1016,9 @@
                 drawnShadows = 2,
             } },
         }
+
+        -- The steps of Shadows by name, here and in Turtle's window.
+        BENILLA_SHADOW_STEPS = { "Classic", "Low", "Medium", "High", "Very High" }
 
         -- The style the values `read(cvar)` gives stand at, or one past the last for Custom.
         function BenillaGraphicsStyle_Of(read)
@@ -2413,8 +2419,8 @@
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "drawnShadows", "Shadows",
                                                     "BENILLA_TOOLTIP_SHADOWS")
-                                                this.classic = 0
-                                                BenillaOptionsSliderRow_Setup(this, 0, 4, 1)
+                                                BenillaOptionsSliderRow_Setup(this, 0, 4, 1, nil,
+                                                    BENILLA_SHADOW_STEPS)
                                             </OnLoad></Scripts>
                                         </Frame>
                                         <!-- tortoise: our own row; the camera reads it. From 70
