@@ -89,9 +89,10 @@ fn reading(
     return 0.25 * sum;
 }
 
-// What the pictures say of the light past trees and buildings round the place `p`, for the rays to go
-// by (`rays_shade.wesl`): x = 1 where all of it comes through, 0 where none does, between them where
-// the rim of a shadow or something as fine lies within two texels; y = 1 where the pictures reach.
+// What the pictures say of the light past trees and buildings round the place `p`, for the rays to
+// go by (`rays_shade.wesl`): x = 1 where all of it comes through, 0 where none does, between them
+// where the rim of a shadow or something as fine lies within two texels; y = 1 where the pictures
+// reach.
 fn told(
     s: Shade,
     pic: texture_depth_2d_array,
@@ -106,7 +107,8 @@ fn told(
         return vec2<f32>(0.5, 0.0);
     }
     let depth = 0.5 + dot(s.toward.xyz, q) + s.toward.w;
-    var light = block(pic, samp, vec2<f32>(0.5 + 0.5 * across.x, 0.5 - 0.5 * across.y), 0, depth, s.up.w);
+    let wide = vec2<f32>(0.5 + 0.5 * across.x, 0.5 - 0.5 * across.y);
+    var light = block(pic, samp, wide, 0, depth, s.up.w);
     if (s.kind.x > 1.0 && side * s.kind.x < 0.97) {
         // The finer picture has flecks of light and twigs that the wide one is too coarse for.
         let close = vec2<f32>(0.5 + 0.5 * s.kind.x * across.x, 0.5 - 0.5 * s.kind.x * across.y);

@@ -533,7 +533,7 @@
             .. "Any row can still be moved by hand; the style then reads Custom."
         -- tortoise: 1.12's water is a flat sheet with a scrolling ripple.
         BENILLA_TOOLTIP_WATER_DETAIL =
-            "Waves run over the sea, the lakes and the rivers, the water rises and falls with "
+            "Waves run over the sea and the lakes, rivers flow, the water rises and falls with "
             .. "the swell, mirrors the sky at a flat angle and glitters under the sun. 100% is "
             .. "the usual strength.\n\n"
             .. "At 0% water is drawn as in the original game."

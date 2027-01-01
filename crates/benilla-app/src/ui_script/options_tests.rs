@@ -2594,9 +2594,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     }
     // 102 rows less the three untipped below; 22 of the 99 carry a `BENILLA_` key (seventeen
     // of them tortoise's: Graphics Style, HD Patches, Horizon Distance, Fog, Classic Fog Distance,
-    // Environment Distance, Ground Cover Density, Wind in the Grass, Cliff Detail, Custom Sky Light, Thunderstorms,
-    // Mountain Clouds, Lamp Light, Sunbeams, Water Detail, Water Reflections, Shadows), and a dropdown row is checked on
-    // the key it wears at rest.
+    // Environment Distance, Ground Cover Density, Wind in the Grass, Cliff Detail, Custom Sky
+    // Light, Thunderstorms, Mountain Clouds, Lamp Light, Sunbeams, Water Detail, Water Reflections,
+    // Shadows), and a dropdown row is checked on the key it wears at rest.
     assert_eq!(checked, 99, "every tipped row carries a live key");
     assert_eq!(
         untipped,

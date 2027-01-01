@@ -2,10 +2,10 @@
 //! buildings and props that [`crate::static_gx`] holds round the eye, one structure on the graphics
 //! chip for each of its regions and one over them all that says where each stands.
 //!
-//! A region's corners and triangles already lie on the chip, in Bevy's mesh buffers. Those cannot be
-//! built from as they are, and asking for it would change every mesh buffer of the client, with the
-//! setting on or off; so a region is copied aside on the chip, built from the copy, and the copy
-//! dropped. Solid triangles are one part of a structure and those whose texture has holes another:
+//! A region's corners and triangles already lie on the chip, in Bevy's mesh buffers. Those cannot
+//! be built from as they are, and asking for it would change every mesh buffer of the client, with
+//! the setting on or off; so a region is copied aside on the chip, built from the copy, and the
+//! copy dropped. Solid triangles are one part of a structure and those whose texture has holes another:
 //! a ray asks the shader about the second alone, which reads the texture's alpha from a layer of
 //! [`Masks`]. A region stands as it was until its new bake is built, so nothing flickers.
 
