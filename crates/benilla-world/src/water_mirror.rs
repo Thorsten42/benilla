@@ -560,8 +560,8 @@ mod tests {
         }
     }
 
-    /// A far surface is pushed back to the wall where the detailed land ends. With the cut a depth is
-    /// the projection's share over the distance and a part of its ray's own, so the depth of a
+    /// A far surface is pushed back to the wall where the detailed land ends. With the cut a depth
+    /// is the projection's share over the distance and a part of its ray's own, so the depth of a
     /// ray's place at the wall follows from any other place on it, as `air::at_the_wall` has it.
     #[test]
     fn a_rays_depth_at_the_wall_follows_from_any_place_on_it() {

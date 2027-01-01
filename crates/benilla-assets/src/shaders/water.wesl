@@ -115,6 +115,8 @@ struct Sea {
     // The view from under the water (`air::Air::mirror`): x = the height it is mirrored in, y =
     // how much of its picture shows, 0 without one.
     mirror: vec4<f32>,
+    // How the sheet runs here ([`stream`]).
+    run: Stream,
 };
 
 fn wave_hash(i: vec2<i32>) -> f32 {
@@ -223,6 +225,71 @@ fn lace(p: vec2<f32>, t: f32, footprint: f32) -> f32 {
         + vec2<f32>(0.3 * t, 0.4 * t));
     let threads = (1.0 - abs(2.0 * a.x - 1.0)) * (0.55 + 0.45 * b.x);
     return mix(smoothstep(0.42, 0.85, threads), 0.3, clamp(3.0 * footprint, 0.0, 1.0));
+}
+
+// ── Rivers that flow ─────────────────────────────────────────────────────────────────────────
+//
+// A stream takes the waves along with it. A pattern carried on for good would be drawn out of all
+// shape by the river's bends and its slower banks, so there are two copies: each is carried for
+// CARRY seconds and set back while the other alone shows.
+const CARRY: f32 = 2.0;
+
+// The water's speed from which it counts as a stream, and from which the wind has no part in its
+// waves any more, in yards a second. The first is `benilla_world::liquid::flow`'s `STILL`.
+const STREAM: vec2<f32> = vec2<f32>(0.2, 1.5);
+
+struct Stream {
+    // Yards a second, east and south.
+    flow: vec2<f32>,
+    // The seconds each copy has been carried, counted from the middle of its way, and how much of
+    // the second one shows.
+    first: f32,
+    second: f32,
+    share: f32,
+    // 0 on still water, where the wind alone moves the waves, 1 where the stream alone does.
+    own: f32,
+};
+
+// How the sheet runs at `p` just now, by the way `flow` its corners carry.
+fn stream(p: vec2<f32>, t: f32, flow: vec2<f32>) -> Stream {
+    // The copies change at another moment a few yards on, or the whole river would seem to breathe.
+    let turn = t / CARRY + 0.25 * sin(0.05 * p.x + 1.3 * sin(0.06 * p.y));
+    let first = fract(turn) - 0.5;
+    let second = fract(turn + 0.5) - 0.5;
+    return Stream(
+        flow,
+        first * CARRY,
+        second * CARRY,
+        abs(2.0 * first),
+        smoothstep(STREAM.x, STREAM.y, length(flow)),
+    );
+}
+
+// The waves ([`waves`]) on a sheet that may run.
+fn waves_on(run: Stream, p: vec2<f32>, t: f32, calm: f32, footprint: f32) -> vec4<f32> {
+    if (run.own <= 0.0) {
+        return waves(p, t, calm, footprint);
+    }
+    let a = waves(p - run.flow * run.first, t - run.own * run.first, calm, footprint);
+    let b = waves(p - run.flow * run.second, t - run.own * run.second, calm, footprint);
+    // Two patterns laid over each other are flatter than either: made up for, or the waves would
+    // sink and rise with every change.
+    let k = run.share;
+    let even = mix(1.0, inverseSqrt(k * k + (1.0 - k) * (1.0 - k)), run.own);
+    let both = mix(a, b, k);
+    return vec4<f32>(both.xyz * even, both.w);
+}
+
+// The foam's threads ([`lace`]) on a sheet that may run.
+fn lace_on(run: Stream, p: vec2<f32>, t: f32, footprint: f32) -> f32 {
+    if (run.own <= 0.0) {
+        return lace(p, t, footprint);
+    }
+    return mix(
+        lace(p - run.flow * run.first, t - run.own * run.first, footprint),
+        lace(p - run.flow * run.second, t - run.own * run.second, footprint),
+        run.share,
+    );
 }
 
 // Where a point of the world lies on the picture (uv, y down); z under 0 behind the eye.
@@ -360,7 +427,11 @@ fn waved(
         shine = 1.0;
     }
     let t = sea.t;
-    let wv = waves(world_pos.xz, t, calm, footprint);
+    // The faster a river runs, the rougher it is; from a run on it shows white.
+    let speed = length(sea.run.flow);
+    rough = mix(rough, 1.0, smoothstep(0.5, 9.0, speed));
+    let rapid = smoothstep(4.5, 12.0, speed);
+    let wv = waves_on(sea.run, world_pos.xz, t, calm, footprint);
     let sw = swell(world_pos.xz, t, calm);
     let n = normalize(vec3<f32>(
         -(wv.x * rough + sw.y),
@@ -416,17 +487,19 @@ fn waved(
     // Crests a little lighter, troughs a little darker, as light gathers and thins in them.
     let body = base.rgb * (1.0 + 0.22 * wv.z * strength);
     var rgb = mix(body, sky, mirror * (0.6 + 0.3 * shine)) + glitter * strength;
-    // At sea the highest crests break into flecks of foam, lit like the land.
-    if ocean {
+    // At sea the highest crests break into flecks of foam, lit like the land, and where a river
+    // runs fast lower ones too.
+    if (ocean || rapid > 0.0) {
         let lit = clamp(
             sea.ambient + sea.diffuse * 0.6,
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
         // The lace is worked out on the crests alone, the few places that show it.
-        let breaking = smoothstep(0.76, 0.94, wv.w);
+        let breaking = smoothstep(0.76 - 0.3 * rapid, 0.94 - 0.2 * rapid, wv.w)
+            * select(rapid, 1.0, ocean);
         if (breaking > 0.0) {
-            rgb = mix(rgb, lit, breaking * lace(world_pos.xz, t, footprint)
+            rgb = mix(rgb, lit, breaking * lace_on(sea.run, world_pos.xz, t, footprint)
                 * 0.6 * min(strength, 1.0));
         }
     }

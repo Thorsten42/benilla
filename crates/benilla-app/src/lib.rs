@@ -460,6 +460,12 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             .map(|path| benilla_world::lighting::LampTable::read(&path))
             .unwrap_or_default(),
     )
+    // tortoise: the way the player's rivers run, before the engine that moves them.
+    .insert_resource(
+        local_state::flow_table_path()
+            .map(|path| benilla_world::liquid::FlowTable::read(&path))
+            .unwrap_or_default(),
+    )
     // tortoise: the player's own light tables, before the engine that reads them.
     .insert_resource(benilla_world::lighting::OwnLightTables(
         local_state::light_tables_dir(),

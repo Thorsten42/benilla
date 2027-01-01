@@ -1356,6 +1356,7 @@ fn spawn_streamed_tiles(
             &mut commands,
             adt.chunks.iter().flat_map(|c| c.liquids.iter()),
             liquid_assets.as_deref(),
+            state.map_dir.as_deref().map(|dir| (dir, tx, ty)),
             &mut meshes,
             &mut liquid_ents,
         );
