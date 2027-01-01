@@ -15,6 +15,9 @@
 //! body casts and does not receive: its light already follows the ground's baked shadow
 //! ([`crate::entity_shade`]).
 //!
+//! The highest step asks the trees and buildings themselves, with rays ([`rays`]), where the
+//! graphics chip can.
+//!
 //! Deviation (tortoise, the `shadows` CVar): the reference has a map's baked shadows and the oval
 //! under a body alone, because its renderer has no depth picture to ask. 0, the default, is that.
 
@@ -22,6 +25,8 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
+mod ray_scene;
+mod rays;
 mod render;
 pub(crate) use render::ShadesPicture;
 
@@ -103,11 +108,15 @@ pub(crate) struct Step {
     pub(crate) still: bool,
     /// Softer edges: nine readings instead of four.
     pub(crate) soft: bool,
+    /// What stands is asked of it with rays ([`rays`]), where the chip can; the pictures stay for
+    /// what the rays do not see.
+    pub(crate) rays: bool,
 }
 
 /// The slider's steps: 0 has none.
 pub(crate) fn step(shadows: f32) -> Option<Step> {
-    let (reach, size, still, soft) = match shadows.round() as i32 {
+    let at = shadows.round() as i32;
+    let (reach, size, still, soft) = match at {
         ..=0 => return None,
         1 => (45.0, 1024, false, false),
         2 => (60.0, 2048, true, false),
@@ -119,6 +128,7 @@ pub(crate) fn step(shadows: f32) -> Option<Step> {
         size,
         still,
         soft,
+        rays: at >= 5,
     })
 }
 
@@ -190,7 +200,11 @@ impl ShadesFrame {
             row(self.centre, 1.0 + self.sun),
             [
                 step.near().unwrap_or(f32::from(u8::from(step.still))),
-                f32::from(u8::from(step.soft)),
+                if step.rays {
+                    2.0
+                } else {
+                    f32::from(u8::from(step.soft))
+                },
                 BODIES.min(step.reach) / step.reach,
                 aside(self.axes[2].y.asin().to_degrees()).max(self.sun.min(1.0)),
             ],
@@ -260,7 +274,7 @@ mod tests {
     #[test]
     fn a_ray_of_light_falls_on_one_texel() {
         let eye = Vec3::new(-9407.0, 60.0, 92.0);
-        for shadows in [1.0, 2.0, 3.0, 4.0] {
+        for shadows in [1.0, 2.0, 3.0, 4.0, 5.0] {
             let frame = ShadesFrame::of(shadows, eye, LIGHT, 0.0);
             let step = frame.step.unwrap();
             let at = seen(&frame, eye);
@@ -273,6 +287,23 @@ mod tests {
             let texel = 2.0 / step.size as f32;
             assert!((nearer.x - at.x).abs() < texel && (nearer.y - at.y).abs() < texel);
         }
+    }
+
+    /// The rays' step has the pictures of the one below it, for what the rays do not see and for a
+    /// chip without them, and says so in the row the shader goes by.
+    #[test]
+    fn the_rays_stand_on_the_highest_pictures() {
+        let (below, rays) = (step(4.0).unwrap(), step(5.0).unwrap());
+        assert!(rays.rays && !below.rays);
+        assert_eq!(
+            Step {
+                rays: false,
+                ..rays
+            },
+            below
+        );
+        let kind = |shadows| ShadesFrame::of(shadows, Vec3::ZERO, LIGHT, 1.0).rows()[4][1];
+        assert_eq!([2.0, 3.0, 4.0, 5.0].map(kind), [0.0, 0.0, 1.0, 2.0]);
     }
 
     /// A step of the eye moves the frame by whole texels or not at all, so nothing that stands

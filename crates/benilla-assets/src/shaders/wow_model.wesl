@@ -957,6 +957,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
                 shadow_textures_comparison_sampler,
                 in.world_position.xyz,
                 1.0,
+                in.position,
             );
             passes = shade::sunlight(wow_light.shade, in.world_position.xyz, rest);
         } else {
@@ -966,6 +967,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
                 shadow_textures_comparison_sampler,
                 in.world_position.xyz,
                 normalize(in.world_normal),
+                in.position,
             );
         }
         lit_rgb = shade::shone(lit_rgb, passes);

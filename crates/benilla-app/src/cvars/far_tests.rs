@@ -110,5 +110,5 @@ fn the_fork_s_settings_take_their_writes() {
     apply(&mut app, "waterReflections", "2");
     assert_eq!(res::<ViewDistance>(&app).reflections, 2.0);
     apply(&mut app, "drawnShadows", "9");
-    assert_eq!(res::<ViewDistance>(&app).shadows, 4.0);
+    assert_eq!(res::<ViewDistance>(&app).shadows, 5.0);
 }

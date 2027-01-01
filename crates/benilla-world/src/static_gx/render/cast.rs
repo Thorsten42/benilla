@@ -141,6 +141,98 @@ impl GxCast<'_> {
     }
 }
 
+/// Which of the retained regions: a cell of the map's doodads, a building, or a building's props.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum GxKey {
+    Cell((i32, i32)),
+    Wmo(Entity),
+    Prop(Entity),
+}
+
+/// The retained world itself, for the scene the rays meet ([`crate::shades`]).
+#[derive(SystemParam)]
+pub(crate) struct GxRegions<'w>(Res<'w, GxWorld>);
+
+impl GxRegions<'_> {
+    /// Every published region, wherever it stands.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (GxKey, &GxCellDraw)> {
+        let cells = self.0.cells.iter();
+        let wmos = self.0.wmos.iter();
+        let props = self.0.props.iter();
+        cells
+            .map(|(k, d)| (GxKey::Cell(*k), &**d))
+            .chain(wmos.map(|(k, d)| (GxKey::Wmo(*k), &**d)))
+            .chain(props.map(|(k, d)| (GxKey::Prop(*k), &**d)))
+    }
+
+    pub(crate) fn get(&self, key: &GxKey) -> Option<&GxCellDraw> {
+        match key {
+            GxKey::Cell(k) => self.0.cells.get(k),
+            GxKey::Wmo(k) => self.0.wmos.get(k),
+            GxKey::Prop(k) => self.0.props.get(k),
+        }
+        .map(|d| &**d)
+    }
+}
+
+impl GxCast<'_> {
+    /// Draws what the eye sees, the list [`static_gx_pass`] draws, through `pipelines`, by whether
+    /// a texture's holes are cut out and whether both sides show.
+    pub(crate) fn draw_seen<'a>(
+        &'a self,
+        pass: &mut bevy::render::render_phase::TrackedRenderPass<'a>,
+        pipelines: [[&'a RenderPipeline; 2]; 2],
+        meshes: &RenderAssets<RenderMesh>,
+        allocator: &'a MeshAllocator,
+    ) {
+        let (gx, cache) = (&self.gx, &self.cache);
+        let wmos = gx
+            .visible_wmos
+            .iter()
+            .map(|(e, sel)| (cache.wmos.get(e), gx.wmos.get(e), Some(sel)));
+        let doodads = gx.visible.iter().map(|vis| match vis {
+            GxDoodadVis::Cell(c) => (cache.cells.get(c), gx.cells.get(c), None),
+            GxDoodadVis::Prop(e, sel) => (cache.props.get(e), gx.props.get(e), Some(sel)),
+        });
+        for region in wmos.chain(doodads) {
+            let (Some(gpu), Some(draw), sel) = region else {
+                continue;
+            };
+            let id = draw.mesh.id();
+            let (Some(mesh), Some(vertices), Some(indices)) = (
+                meshes.get(id),
+                allocator.mesh_vertex_slice(&id),
+                allocator.mesh_index_slice(&id),
+            ) else {
+                continue;
+            };
+            let bevy::render::mesh::RenderMeshBufferInfo::Indexed { index_format, .. } =
+                &mesh.buffer_info
+            else {
+                continue;
+            };
+            pass.set_vertex_buffer(0, vertices.buffer.slice(..));
+            pass.set_index_buffer(indices.buffer.slice(..), *index_format);
+            for run in &gpu.runs {
+                if let (Some(sel), Some(group)) = (sel, run.group) {
+                    if !sel.drawn.get(usize::from(group)).copied().unwrap_or(false) {
+                        continue;
+                    }
+                }
+                let pipeline = pipelines[usize::from(run.cutout)][usize::from(run.two_sided)];
+                pass.set_render_pipeline(pipeline);
+                pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
+                pass.draw_indexed(
+                    (indices.range.start + run.index_range.start)
+                        ..(indices.range.start + run.index_range.end),
+                    i32::try_from(vertices.range.start).unwrap_or(0),
+                    0..1,
+                );
+            }
+        }
+    }
+}
+
 /// The layout of a region's bind group, once the static pass has made it.
 #[derive(SystemParam)]
 pub(crate) struct GxCastLayout<'w>(Option<Res<'w, GxPipelines>>);

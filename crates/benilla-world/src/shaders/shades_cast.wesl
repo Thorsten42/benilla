@@ -2,7 +2,7 @@
 // `still` is `static_gx`'s vertex, trees and buildings; `body` a model part, posed by the skin
 // palette as `wow_model.wesl` poses it.
 
-import benilla_assets::shaders::water;
+import benilla_assets::shaders::shade;
 
 struct Frame {
     right: vec4<f32>,
@@ -104,20 +104,6 @@ fn still(in: StillIn) -> StillOut {
     return out;
 }
 
-// Whether the sun comes through the crowns along the ray that meets the ground at `at`. The game's
-// crowns are shells of leaves in layers, closed to the sun from every side, and a wood under them
-// had one even shade; every layer along a ray is open here or none is, so light falls in patches of
-// some yards with rims as ragged as leaves are, and in flecks beside them.
-@if(!SHADE_BODY)
-fn open(at: vec2<f32>) -> bool {
-    let broad = water::wave_noise(at / 11.0).x;
-    let mid = water::wave_noise(at / 3.4 + vec2<f32>(17.3, 5.1)).x;
-    let fine = water::wave_noise(at / 0.8 + vec2<f32>(3.7, 9.1)).x;
-    let leaf = water::wave_noise(at / 0.27 + vec2<f32>(23.1, 11.9)).x;
-    let fleck = water::wave_noise(at / 1.5 + vec2<f32>(41.9, 23.7)).x + 0.1 * fine + 0.1 * leaf;
-    return 0.58 * broad + 0.22 * mid + 0.12 * fine + 0.08 * leaf > 1.0 - frame.gaps.z || fleck > 0.93;
-}
-
 // Leaves and railings: the texture's holes let the light through.
 @if(!SHADE_BODY)
 @fragment
@@ -129,7 +115,7 @@ fn holes(in: StillOut) {
     }
     // A building's railings have no gaps but their own.
     let crown = (in.word & 4194304u) == 0u && frame.gaps.z > 0.0;
-    if (a < 0.5 || (crown && open(in.ground))) {
+    if (a < 0.5 || (crown && shade::crown_open(in.ground, frame.gaps.z))) {
         discard;
     }
 }

@@ -56,7 +56,8 @@ pub struct OwnView {
     /// `waterDetail` it changes nothing.
     pub reflections: f32,
     /// The `drawnShadows` CVar, how much throws a drawn shadow and how far from the eye, in steps
-    /// (`crate::shades`); 0, the reference, draws none.
+    /// (`crate::shades`), the last of them asked of the world with rays; 0, the reference, draws
+    /// none.
     pub shadows: f32,
     /// The `FoV` CVar, the camera's field-of-view parameter `[cam+0x40]` in radians
     /// ([`super::CAM_FOV`], π/2, is the reference's); a wider one shows more at the picture's
@@ -197,7 +198,7 @@ pub const SETTINGS: &[Setting] = &[
         "drawnShadows",
         "WOW_SHADOWS",
         0.0,
-        Holds::Within(0.0, 4.0),
+        Holds::Within(0.0, 5.0),
         shadows
     ),
     amount!(
