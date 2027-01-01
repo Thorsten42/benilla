@@ -106,6 +106,10 @@ fn sun_sheen(world_normal: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     return wow_light.light_spec.rgb * pow(ndoth, max(w.kind.w, 1.0));
 }
 
+// tortoise: how much of the ripple texture lies in a yard of the map's water: a quarter of it in
+// each cell, 128 cells in a tile.
+const RIPPLE: f32 = 0.25 * 128.0 / 533.33333;
+
 fn anim_time() -> f32 {
     return w.anim.w * globals.time;
 }
@@ -224,7 +228,13 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
 
 // tortoise: the waves, the sky's mirror image and the glitter (`waterDetail`) on a sheet of the
 // colour `base`, before the fog. A pool in a room has the room's haze for a sky, and no sun.
-fn waved_here(in: LiquidVsOut, base: vec4<f32>, footprint: f32, in_room: bool) -> vec4<f32> {
+fn waved_here(
+    in: LiquidVsOut,
+    base: vec4<f32>,
+    footprint: f32,
+    in_room: bool,
+    run: water::Stream,
+) -> vec4<f32> {
     var diffuse = wow_light.light_diffuse.rgb;
     var spec = wow_light.light_spec.rgb;
     var low = wow_light.fog_color.rgb;
@@ -250,6 +260,7 @@ fn waved_here(in: LiquidVsOut, base: vec4<f32>, footprint: f32, in_room: bool) -
         view.viewport.zw,
         anim_time(),
         wow_light.mist.mirror,
+        run,
     );
     return water::waved(
         scene,
@@ -276,13 +287,31 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     }
 
     // The animated frame; `view.mip_bias` is the render-scale LOD compensation, 0 at native.
-    let detail = textureSampleBias(
+    let ripple = apply_scroll(in.uv);
+    var detail = textureSampleBias(
         frames,
         frames_samp,
-        apply_scroll(in.uv),
+        ripple,
         frame_layer(),
         view.mip_bias,
     );
+    // tortoise: which way the sheet runs here, which its corners carry (`liquid/flow.rs`); on a
+    // stream the ripples are carried along as the waves are.
+    var flow = vec2<f32>(0.0);
+    @if(VERTEX_COLORS)
+    flow = select(flow, in.vcolor.xy, w.path.x < 0.5 && wow_light.wmo_fog_params.w > 0.0);
+    let run = water::stream(in.world_position.xz, anim_time(), flow);
+    let ripple_x = dpdx(ripple) * exp2(view.mip_bias);
+    let ripple_y = dpdy(ripple) * exp2(view.mip_bias);
+    if (run.own > 0.0) {
+        detail = mix(
+            textureSampleGrad(frames, frames_samp, ripple - RIPPLE * run.first * flow,
+                frame_layer(), ripple_x, ripple_y),
+            textureSampleGrad(frames, frames_samp, ripple - RIPPLE * run.second * flow,
+                frame_layer(), ripple_x, ripple_y),
+            run.share,
+        );
+    }
 
     // Magma/slime: the sheet is the opaque body, unmodulated (the ADT vertex has no colour, the WMO
     // one is `0xffffffff`) and unlit (lighting off on both paths), but fogged.
@@ -324,7 +353,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
             clamp(vtx_alpha + detail.a, 0.0, 1.0),
         );
         if (wow_light.wmo_fog_params.w > 0.0) {
-            pool = waved_here(in, pool, footprint, true);
+            pool = waved_here(in, pool, footprint, true, run);
         }
         return vec4<f32>(
             apply_fog(pool.rgb, in.world_position.xyz, in.room_fog, in.bank),
@@ -353,7 +382,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // environment, so the interior arm's `+ At` does not apply.
         var canal = vec4<f32>(rgb_ext, vtx_alpha);
         if (wow_light.wmo_fog_params.w > 0.0) {
-            canal = waved_here(in, canal, footprint, false);
+            canal = waved_here(in, canal, footprint, false, run);
         }
         return vec4<f32>(
             apply_fog(canal.rgb, in.world_position.xyz, in.room_fog, in.bank),
@@ -386,7 +415,7 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     var alpha = swatch.w;
 
     if (wow_light.wmo_fog_params.w > 0.0) {
-        let wet = waved_here(in, vec4<f32>(rgb, alpha), footprint, false);
+        let wet = waved_here(in, vec4<f32>(rgb, alpha), footprint, false, run);
         rgb = wet.rgb;
         alpha = wet.a;
     }

@@ -288,6 +288,14 @@ pub(crate) fn lamp_table_path() -> Option<PathBuf> {
     home().map(|h| h.join("lamps.txt"))
 }
 
+/// tortoise: `benilla-config/flow.bin`, which way the rivers run, read once at the start and never
+/// written ([`benilla_world::liquid::FlowTable`]); `$WOW_FLOW_TABLE` names another for the session.
+pub(crate) fn flow_table_path() -> Option<PathBuf> {
+    std::env::var_os("WOW_FLOW_TABLE")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join("flow.bin")))
+}
+
 /// tortoise: `benilla-config/light`, a player's own light tables, read once at the start and
 /// never written ([`benilla_world::lighting::OwnLightTables`]).
 pub(crate) fn light_tables_dir() -> Option<PathBuf> {
