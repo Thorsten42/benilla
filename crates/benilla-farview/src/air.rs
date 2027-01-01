@@ -632,6 +632,58 @@ impl Air {
     }
 }
 
+/// What the mist leaves of a thing `way` (east, up, south) from the eye, 0 to 1: `rows` read as
+/// `air.wesl`'s `layers` reads them, the banks and the small clouds at their mean. For what the
+/// CPU dims by the mist, as a lamp's glow.
+pub fn left(rows: &[[f32; 4]; ROWS], way: [f32; 3]) -> f32 {
+    const LEAST_RISE: f32 = 0.25;
+    let [state, _, high, low, exponent, start, of @ ..] = rows;
+    if state[0] < 0.5 {
+        return 1.0;
+    }
+    let limit = |i: usize| of[3 * i][3];
+    let stacked =
+        |lie: &[f32; 4], y: f32| y.min(0.0) + lie[1] * (1.0 - (y.max(0.0) * lie[3]).exp2());
+    let sunk = |lie: &[f32; 4], rise: f32| (-(lie[0] + rise)).max(0.0) * state[3];
+    let share = |lie: &[f32; 4], rise: f32, down: f32| {
+        let under = if down > 0.0 {
+            stacked(lie, lie[0] + down)
+        } else {
+            lie[2]
+        };
+        (stacked(lie, lie[0] + rise + down) - under) / rise
+    };
+    let len = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2])
+        .sqrt()
+        .max(0.001);
+    let rise = if way[1].abs() < LEAST_RISE {
+        LEAST_RISE
+    } else {
+        way[1]
+    };
+    let down = sunk(high, rise);
+    let tall = share(high, rise, down);
+    let beyond = (len - start[FAR]).max(0.0);
+    let middle = (high[0] + down + way[1] * (1.0 - 0.5 * beyond / len)).max(0.0);
+    let over = (-way[1]).max(0.0) * of[3 * FAR + 2][3];
+    let far = exponent[FAR] * beyond * (middle * of[3 * FAR + 1][3] + over).exp2();
+    let glow = exponent[GLOW] * (len - start[GLOW]).max(0.0) * tall;
+    let soft = of[3 * BROAD + 1][3];
+    let broad = exponent[BROAD] * eased((len - start[BROAD]).max(0.0), soft) * tall;
+    let (mut near, mut most) = (broad, limit(BROAD));
+    if exponent[LOW] < 0.0 {
+        let sheet = exponent[LOW]
+            * eased((len - start[LOW]).max(0.0), soft)
+            * share(low, rise, sunk(low, rise));
+        near += sheet;
+        most = mix(most, limit(LOW), sheet / near.min(-0.000_001));
+    }
+    [(limit(FAR), far), (limit(GLOW), glow), (most, near)]
+        .into_iter()
+        .map(|(limit, depth)| 1.0 - limit * (1.0 - depth.exp2()))
+        .product()
+}
+
 /// A place on a map with its own mist through the day: a sphere of a player's table, as
 /// `Light.dbc`'s are.
 #[derive(Debug, Clone, PartialEq)]
@@ -1161,6 +1213,9 @@ mod tests {
                         let way = [flat * turn[0], rise, flat * turn[1]];
                         let got = air.through(eye, way, NOTHING);
                         let want = air.stepped(eye, way, NOTHING);
+                        // And what the CPU takes for the share left is the shader's.
+                        let kept = left(&air.rows([EYE[0], eye, EYE[1]]), way);
+                        assert!((kept - got.1).abs() < 1e-4, "{way:?}: {kept} {got:?}");
                         for c in 0..3 {
                             let black = (got.0[c] - want.0[c]).abs();
                             let white = (got.0[c] + got.1 - want.0[c] - want.1).abs();
@@ -1175,6 +1230,7 @@ mod tests {
             }
         }
         assert!(worst > 0.0, "nothing was compared");
+        assert_eq!(left(&[[0.0; 4]; ROWS], [500.0, 0.0, 0.0]), 1.0, "no mist");
     }
 
     /// A way as good as level is no special case one could see: from just under the least rise to

@@ -145,16 +145,18 @@ fn fires_at_pixel() -> bool {
     return wow_light.sh_c16.w > 0.5;
 }
 
-// tortoise: the lights `point_light_sum` picks for the chunk round `anchor`, nearest first and
-// counted from 1.
+// tortoise: the lights that move, those `point_light_sum` picks for the chunk round `anchor`,
+// nearest first and counted from 1. One that stands is a lamp of the grid, which knows no chunks
+// (`benilla_world::lighting::brought`): its range is packed as 0 or less, and it is left out here.
 fn nearest_fires(anchor: vec3<f32>) -> vec3<u32> {
     let count = u32(wow_light.point_count.x);
     var sel = vec3<u32>(0u);
     var sd = vec3<f32>(1e30);
     for (var i = 0u; i < count; i = i + 1u) {
-        let dv = wow_light.points[2u * i].xyz - anchor;
+        let pos_range = wow_light.points[2u * i];
+        let dv = pos_range.xyz - anchor;
         let d2 = dot(dv, dv);
-        if (max(abs(dv.x), abs(dv.z)) > TERRAIN_REACH) {
+        if (pos_range.w <= 0.0 || max(abs(dv.x), abs(dv.z)) > TERRAIN_REACH) {
             continue;
         }
         if (d2 < sd.x) {
@@ -171,10 +173,8 @@ fn nearest_fires(anchor: vec3<f32>) -> vec3<u32> {
     return sel;
 }
 
-// tortoise: those lights at a pixel, by `point_light_sum`'s falloff. Near a light the ground takes
-// some even where it is hardly turned to it, as a fire a foot off the snow shines on it; from 16
-// yards on, where the next chunk may not have the light, the law is the corners'. A light past
-// full keeps its hue.
+// tortoise: those lights at a pixel, by a lamp's law (`lamps::carried`), which ends before the
+// next chunk begins not to know the light.
 fn fire_light(fires: vec3<u32>, at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     for (var s = 0u; s < 3u; s = s + 1u) {
@@ -182,17 +182,8 @@ fn fire_light(fires: vec3<u32>, at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         if (i == 0u) {
             break;
         }
-        let to = wow_light.points[2u * i - 2u].xyz - at;
-        let d = max(length(to), 0.05);
-        let turned = dot(n / max(length(n), 1e-4), to / d);
-        let facing = mix(
-            max((turned + 0.35) / 1.35, 0.0),
-            max(turned, 0.0),
-            smoothstep(6.0, 16.0, d),
-        );
-        let light = wow_light.points[2u * i - 1u].rgb * (facing / (0.7 * d + 0.03 * d * d));
-        let most = max(max(light.r, light.g), light.b);
-        sum += light / sqrt(1.0 + most * most);
+        sum += lamps::carried(
+            wow_light.points[2u * i - 2u].xyz, wow_light.points[2u * i - 1u].rgb, at, n);
     }
     return sum;
 }
