@@ -637,6 +637,7 @@ mod tests {
         app.init_resource::<CameraInteriorClaim>();
         app.init_resource::<CloudCoverage>();
         app.init_resource::<DebugState>();
+        app.init_resource::<crate::view::ViewDistance>();
         // Dry (depth 0), where the submersion fade is the exact identity.
         app.init_resource::<crate::liquid::SubmergedEye>();
         app.insert_resource(WowLighting {
