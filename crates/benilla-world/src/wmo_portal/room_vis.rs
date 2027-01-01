@@ -32,7 +32,12 @@ pub fn room_pvs_visible(
 /// Is the claimed group, or any group one portal hop from it, in the PVS? The hop is the
 /// doorway-straddle guard: a body extends past its room only through a portal opening. An index
 /// out of range reads visible, as in [`super::WmoGroupVis::drawn_by`].
-fn room_visible(visible: &[bool], nav: &[WmoGroupNav], refs: &[WmoPortalRef], group: u16) -> bool {
+pub(crate) fn room_visible(
+    visible: &[bool],
+    nav: &[WmoGroupNav],
+    refs: &[WmoPortalRef],
+    group: u16,
+) -> bool {
     let vis = |g: usize| visible.get(g).copied().unwrap_or(true);
     if vis(group as usize) {
         return true;

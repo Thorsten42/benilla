@@ -222,6 +222,49 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
     );
 }
 
+// tortoise: the waves, the sky's mirror image and the glitter (`waterDetail`) on a sheet of the
+// colour `base`, before the fog. A pool in a room has the room's haze for a sky, and no sun.
+fn waved_here(in: LiquidVsOut, base: vec4<f32>, footprint: f32, in_room: bool) -> vec4<f32> {
+    var diffuse = wow_light.light_diffuse.rgb;
+    var spec = wow_light.light_spec.rgb;
+    var low = wow_light.fog_color.rgb;
+    var high = wow_light.sky_high.yzw;
+    if (in_room) {
+        diffuse = vec3<f32>(0.0);
+        spec = vec3<f32>(0.0);
+        low = select(0.5 * base.rgb, wow_light.wmo_fog_color.rgb, wow_light.wmo_fog_color.w > 0.5);
+        high = low;
+    }
+    let sea = water::Sea(
+        wow_light.light_ambient.rgb,
+        diffuse,
+        spec,
+        wow_light.light_sun.xyz,
+        low,
+        high,
+        wow_light.grade.x,
+        wow_light.fog_params.w,
+        view.world_position.xyz,
+        view.clip_from_world,
+        -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z,
+        view.viewport.zw,
+        anim_time(),
+        wow_light.mist.mirror,
+    );
+    return water::waved(
+        scene,
+        mirror,
+        scene_samp,
+        sea,
+        base,
+        in.world_position.xyz,
+        w.kind.y > 0.5,
+        wow_light.wmo_fog_params.w,
+        in.clip_position.xy,
+        footprint,
+    );
+}
+
 @fragment
 fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // The far-clip wall, as terrain and models: discard beyond `fog_params.w` (0 disables it).
@@ -276,10 +319,16 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // Cf is the pool's raw `MOMT.diffColor`; the vertex has no normal, so no sun and no sheen.
         // Preset 3 is `GL_ADD` through `GL_COMBINE` on both channels (`COMBINE_ALPHA` at
         // `0x85c2fc`), so the ripple adds to the pool's opacity rather than multiplying it.
-        let body = clamp(in.vcolor.rgb + detail.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(
-            apply_fog(body, in.world_position.xyz, in.room_fog, in.bank),
+        var pool = vec4<f32>(
+            clamp(in.vcolor.rgb + detail.rgb, vec3<f32>(0.0), vec3<f32>(1.0)),
             clamp(vtx_alpha + detail.a, 0.0, 1.0),
+        );
+        if (wow_light.wmo_fog_params.w > 0.0) {
+            pool = waved_here(in, pool, footprint, true);
+        }
+        return vec4<f32>(
+            apply_fog(pool.rgb, in.world_position.xyz, in.room_fog, in.bank),
+            pool.a,
         );
     }
     if (w.path.x > 0.5) {
@@ -302,7 +351,14 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         let rgb_ext = primary_ext + detail.rgb + in.secondary_vtx * detail.a;
         // Alpha is `fragment.color.primary` alone: the bound program bypasses the texture
         // environment, so the interior arm's `+ At` does not apply.
-        return vec4<f32>(apply_fog(rgb_ext, in.world_position.xyz, in.room_fog, in.bank), vtx_alpha);
+        var canal = vec4<f32>(rgb_ext, vtx_alpha);
+        if (wow_light.wmo_fog_params.w > 0.0) {
+            canal = waved_here(in, canal, footprint, false);
+        }
+        return vec4<f32>(
+            apply_fog(canal.rgb, in.world_position.xyz, in.room_fog, in.bank),
+            canal.a,
+        );
     }
 
     // The ADT arm. `primary`: the lit white vertex.
@@ -329,36 +385,8 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // `colorTex.a`, over the same V as the colour: deeper water is more opaque.
     var alpha = swatch.w;
 
-    // tortoise: the waves, the sky's mirror image and the glitter (`waterDetail`), before the fog.
     if (wow_light.wmo_fog_params.w > 0.0) {
-        let sea = water::Sea(
-            wow_light.light_ambient.rgb,
-            wow_light.light_diffuse.rgb,
-            wow_light.light_spec.rgb,
-            wow_light.light_sun.xyz,
-            wow_light.fog_color.rgb,
-            wow_light.sky_high.yzw,
-            wow_light.grade.x,
-            wow_light.fog_params.w,
-            view.world_position.xyz,
-            view.clip_from_world,
-            -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z,
-            view.viewport.zw,
-            anim_time(),
-            wow_light.mist.mirror,
-        );
-        let wet = water::waved(
-            scene,
-            mirror,
-            scene_samp,
-            sea,
-            vec4<f32>(rgb, alpha),
-            in.world_position.xyz,
-            w.kind.y > 0.5,
-            wow_light.wmo_fog_params.w,
-            in.clip_position.xy,
-            footprint,
-        );
+        let wet = waved_here(in, vec4<f32>(rgb, alpha), footprint, false);
         rgb = wet.rgb;
         alpha = wet.a;
     }

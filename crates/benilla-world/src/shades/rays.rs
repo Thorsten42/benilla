@@ -42,9 +42,10 @@ use crate::terrain_stream::TerrainCell;
 /// How far from the eye shadows are asked of the rays, yards; they fade over the last fifth of it.
 /// `shade.wesl`'s `RAYS_REACH` is the same.
 pub(super) const REACH: f32 = 500.0;
-/// How wide the sun's disc is, the radius for a yard of distance: a little wider than the real one
-/// (0.0047), which the game's own sun is many times over.
-const DISC: f32 = 0.006;
+/// How wide the sun's disc is, the radius for a yard of distance: two thirds of the real one
+/// (0.0047). By that one the leaves of a tall crown leave no shape on the ground, and a wood's
+/// shade is one even patch.
+const DISC: f32 = 0.003;
 /// The uniform: nine rows.
 const ROWS: usize = 9;
 const BYTES: u64 = ROWS as u64 * 16;
