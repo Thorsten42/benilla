@@ -16,7 +16,7 @@ mod prop_probes; // the interior-prop SH probe table
 mod resolve; // the per-frame time-of-day resolve and the interior-fog crossfade
 mod sh; // the model SH probe fold
 pub use blob::LightBlob;
-pub use flames::{flame_of, Flame};
+pub use flames::{flame_of, Flame, FlameGate};
 #[cfg(test)]
 pub(crate) use global_light::MIST_ROWS;
 pub use global_light::{new_shared_light_buffer, LightRooms, SharedLightBuffer, WorldPointLight};
