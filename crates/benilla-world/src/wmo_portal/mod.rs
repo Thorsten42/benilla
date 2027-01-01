@@ -42,6 +42,7 @@ pub use interior::{
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
 pub use room_vis::room_pvs_visible;
+pub(crate) use room_vis::room_visible;
 use seed::dominant_axes;
 pub use seed::{down_ray_seeds, floor_z_at, DownRaySeeds};
 
