@@ -77,7 +77,12 @@ pub(super) fn spawn_flame_for(
     transform: Transform,
     out: &mut Vec<Entity>,
 ) {
-    if let Some((at, flame)) = crate::lighting::flame_of(&model.emitters, &model.lights) {
+    use crate::lighting::{flame_of, FlameGate};
+    // A placed model keeps the state it stands in.
+    if FlameGate::of(&model.emitters, Entity::PLACEHOLDER).is_some_and(|g| !g.lit_idle()) {
+        return;
+    }
+    if let Some((at, flame)) = flame_of(&model.emitters, &model.lights) {
         let at =
             Transform::from_translation(transform.transform_point(at)).with_scale(transform.scale);
         out.push(commands.spawn((flame, at)).id());
