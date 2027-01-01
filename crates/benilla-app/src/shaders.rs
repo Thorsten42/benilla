@@ -278,11 +278,7 @@ mod tests {
             // and the light.
             (
                 "benilla_world/shaders/rays_seen.wesl",
-                vec![
-                    plain(&[]),
-                    plain(&["GX_CUTOUT"]),
-                    plain(&["RAYS_GROUND"]),
-                ],
+                vec![plain(&[]), plain(&["GX_CUTOUT"]), plain(&["RAYS_GROUND"])],
             ),
             ("benilla_world/shaders/rays_scene.wesl", vec![plain(&[])]),
             ("benilla_world/shaders/rays_shade.wesl", vec![plain(&[])]),

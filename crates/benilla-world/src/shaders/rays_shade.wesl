@@ -70,10 +70,10 @@ fn closed(c: RayIntersection) -> vec2<bool> {
     return vec2<bool>(a >= 0.5, (hole.w & 262144u) != 0u);
 }
 
-// How far along the ray from `from` something stands that blocks the sun; 0 when nothing does.
-fn blocked(from: vec3<f32>, dir: vec3<f32>, skip: f32) -> f32 {
+// How far along the ray from `foot` something stands that blocks the sun; 0 when nothing does.
+fn blocked(foot: vec3<f32>, dir: vec3<f32>, skip: f32) -> f32 {
     var rq: ray_query;
-    rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, skip, 600.0, from, dir));
+    rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, skip, 600.0, foot, dir));
     // Whether the crowns are open along this ray: asked once, at the first leaf that would close
     // it, as every layer of a crown opens together.
     var asked = false;
@@ -87,7 +87,7 @@ fn blocked(from: vec3<f32>, dir: vec3<f32>, skip: f32) -> f32 {
         if (shut.y && rays.gaps.z > 0.0) {
             if (!asked) {
                 asked = true;
-                let place = from + dir * c.t + rays.origin.xyz;
+                let place = foot + dir * c.t + rays.origin.xyz;
                 open = shade::crown_open(place.xz - rays.gaps.xy * place.y, rays.gaps.z);
             }
             if (open) {
@@ -122,7 +122,7 @@ fn fs_trace(in: FullscreenVertexOutput) -> @location(0) vec2<f32> {
         return vec2<f32>(1.0, 0.0);
     }
     // Off the surface, and past what it is made of itself.
-    let from = rays.eye.xyz + way(px) * away + n * (0.03 + 0.0008 * away);
+    let foot = rays.eye.xyz + way(px) * away + n * (0.03 + 0.0008 * away);
     let skip = 0.05 + 0.001 * away;
     let place = SPREAD[u32(px.x & 3) + 4u * u32(px.y & 3)];
     var light = 0.0;
@@ -134,7 +134,7 @@ fn fs_trace(in: FullscreenVertexOutput) -> @location(0) vec2<f32> {
         let dir = normalize(
             rays.to.xyz + r * (cos(turn) * rays.side.xyz + sin(turn) * rays.over.xyz),
         );
-        let t = blocked(from, dir, skip);
+        let t = blocked(foot, dir, skip);
         light += select(0.0, 0.5, t <= 0.0);
         far += t;
     }

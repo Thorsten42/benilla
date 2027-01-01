@@ -122,9 +122,12 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: under the Fog a far mountain's foot lies in haze
 - tortoise: drawn shadows are finer near the eye, and trees have a shady side
 
-Shadows (`drawnShadows`, 0 to 4, 0 the default) draws depths from the light into one picture and lets
+Shadows (`drawnShadows`, 0 to 5, 0 the default) draws depths from the light into one picture and lets
 the ground, walls and models read it: 1 people and creatures in place of the oval, 2 trees and
 buildings near the eye too, 3 farther, 4 the full reach with soft edges, for a strong graphics card.
+Step 5, Ultra, asks the trees and buildings themselves by ray whether they stand before the sun, to
+500 yards: each leaf throws its own shadow, sharp at a trunk's foot and soft under its top. It takes
+a graphics card with ray queries; any other draws step 4.
 From step 2 on the drawn shadows have the ground all day in fair weather, the sun falls through the
 trees' crowns in patches, and what it lights is warm and bright beside a deeper, cool shade; in rain
 at noon and at night the map's own baked shadows stand.

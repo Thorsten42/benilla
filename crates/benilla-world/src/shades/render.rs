@@ -177,7 +177,7 @@ impl ShadesPicture {
 }
 
 #[derive(Resource)]
-struct ShadesPipelines {
+pub(super) struct ShadesPipelines {
     frame_layout: BindGroupLayoutDescriptor,
     bodies_layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
@@ -265,7 +265,7 @@ fn pipeline(
 
 /// The frame's bodies on the chip: the rows, and one draw a mesh.
 #[derive(Resource, Default)]
-struct BodyDraws {
+pub(super) struct BodyDraws {
     bind: Option<BindGroup>,
     draws: Vec<(AssetId<Mesh>, CachedRenderPipelineId, std::ops::Range<u32>)>,
 }

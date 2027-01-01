@@ -260,7 +260,8 @@ impl RayScene {
                 built.holes.start,
                 0xff,
                 0,
-                default(),
+                // No flags. Bevy does not pass their type on, so it has no name to call it by here.
+                std::iter::empty().collect(),
             ));
         }
     }
@@ -437,17 +438,36 @@ pub(super) fn gather(
         return;
     };
 
+    changed |= pack(&mut scene.built, &queue) || !jobs.is_empty();
+    let whole = |built: &HashMap<GxKey, Built>| {
+        !built.is_empty()
+            && due
+                .iter()
+                .all(|(away, key, _)| *away > WHOLE_WITHIN || built.contains_key(key))
+    };
+    if !changed {
+        scene.whole = whole(&scene.built);
+        return;
+    }
+
     let wgpu = device.wgpu_device();
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("rays_scene"),
     });
-    scene.masks.reserve(
-        scene.masks.layers.len() as u32,
-        &device,
-        &mut encoder,
-    );
+    scene
+        .masks
+        .reserve(scene.masks.layers.len() as u32, &device, &mut encoder);
     for (layer, image) in &masks {
-        draw_mask(&mut encoder, &device, &cache, &pipes, mask_pipe, &scene.masks, *layer, image);
+        draw_mask(
+            &mut encoder,
+            &device,
+            &cache,
+            &pipes,
+            mask_pipe,
+            &scene.masks,
+            *layer,
+            image,
+        );
     }
 
     // The copies, and a structure each.
@@ -494,7 +514,14 @@ pub(super) fn gather(
     for (job, span) in jobs.iter().zip(&spans) {
         if !span.is_empty() {
             pack_holes(
-                &mut encoder, &device, &cache, &pipes, holes_pipe, scene, job, span,
+                &mut encoder,
+                &device,
+                &cache,
+                &pipes,
+                holes_pipe,
+                scene,
+                job,
+                span,
                 [&corners_copy, &indices_copy],
             );
         }
@@ -559,7 +586,6 @@ pub(super) fn gather(
             }
         })
         .collect();
-    changed |= !jobs.is_empty();
     for ((job, (blas, _)), holes) in jobs.iter().zip(&made).zip(spans) {
         let new = Built {
             mesh: job.region.mesh.id(),
@@ -572,28 +598,20 @@ pub(super) fn gather(
             scene.spans.give(old.holes);
         }
     }
-    changed |= pack(&mut scene.built, &queue);
-    if changed {
-        scene.place(&device, centre);
+    scene.place(&device, centre);
+    scene.whole = whole(&scene.built);
+    encoder.build_acceleration_structures(&entries, scene.tlas.as_ref());
+    queue.submit([encoder.finish()]);
+    for (blas, _) in &made {
+        blas.prepare_compaction_async(|_| {});
     }
-    scene.whole = !scene.built.is_empty()
-        && due
-            .iter()
-            .all(|(away, key, _)| *away > WHOLE_WITHIN || scene.built.contains_key(key));
-    if changed {
-        encoder.build_acceleration_structures(&entries, scene.tlas.as_ref());
-        queue.submit([encoder.finish()]);
-        for (blas, _) in &made {
-            blas.prepare_compaction_async(|_| {});
-        }
-        debug!(
-            "rays: {} regions in the scene, {} built, {} triangles with holes, {} masks",
-            scene.built.len(),
-            jobs.len(),
-            scene.spans.end,
-            scene.masks.layers.len(),
-        );
-    }
+    debug!(
+        "rays: {} regions in the scene, {} built, {} triangles with holes, {} masks",
+        scene.built.len(),
+        jobs.len(),
+        scene.spans.end,
+        scene.masks.layers.len(),
+    );
 }
 
 /// Packs some structures to their true size, about half of what they are built at; whether any.

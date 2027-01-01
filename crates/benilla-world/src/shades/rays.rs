@@ -31,7 +31,7 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
-use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderStartup, RenderSystems};
 
 use super::ray_scene::{self, RayScene};
 use super::render::shades_pass;
@@ -104,7 +104,10 @@ fn init(
     let plain = || texture_2d(TextureSampleType::Float { filterable: false });
     let view_layout = BindGroupLayoutDescriptor::new(
         "rays_view_layout",
-        &BindGroupLayoutEntries::single(ShaderStages::VERTEX_FRAGMENT, uniform_buffer::<ViewUniform>(true)),
+        &BindGroupLayoutEntries::single(
+            ShaderStages::VERTEX_FRAGMENT,
+            uniform_buffer::<ViewUniform>(true),
+        ),
     );
     let trace_layout = BindGroupLayoutDescriptor::new(
         "rays_trace_layout",
@@ -160,21 +163,22 @@ fn init(
             ),
         ),
     );
-    let whole = |label: &'static str, layout: &BindGroupLayoutDescriptor, shader: &Handle<Shader>| {
-        RenderPipelineDescriptor {
-            label: Some(label.into()),
-            layout: vec![layout.clone()],
-            vertex: fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: shader.clone(),
-                shader_defs: vec![],
-                entry_point: Some(label.into()),
-                targets: vec![],
-                constants: Vec::new(),
-            }),
-            ..default()
-        }
-    };
+    let whole =
+        |label: &'static str, layout: &BindGroupLayoutDescriptor, shader: &Handle<Shader>| {
+            RenderPipelineDescriptor {
+                label: Some(label.into()),
+                layout: vec![layout.clone()],
+                vertex: fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: shader.clone(),
+                    shader_defs: vec![],
+                    entry_point: Some(label.into()),
+                    targets: vec![],
+                    constants: Vec::new(),
+                }),
+                ..default()
+            }
+        };
     let onto = |mut pipeline: RenderPipelineDescriptor, format| {
         pipeline.fragment.as_mut().expect("it has one").targets = vec![Some(ColorTargetState {
             format,
@@ -293,11 +297,18 @@ fn extract_ground(
     cells: Extract<Query<(&Mesh3d, &ViewVisibility), With<TerrainCell>>>,
 ) {
     out.0.clear();
-    if !frame.as_ref().is_some_and(|f| f.step.is_some_and(|s| s.rays)) {
+    if !frame
+        .as_ref()
+        .is_some_and(|f| f.step.is_some_and(|s| s.rays))
+    {
         return;
     }
-    out.0
-        .extend(cells.iter().filter(|(_, seen)| seen.get()).map(|(m, _)| m.id()));
+    out.0.extend(
+        cells
+            .iter()
+            .filter(|(_, seen)| seen.get())
+            .map(|(m, _)| m.id()),
+    );
 }
 
 /// What the eye sees and what the rays found there, as large as the eye's own picture.
