@@ -28,13 +28,13 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, R
 use benilla_assets::coords::wow_to_bevy;
 
 use crate::ffx_glow::{FfxGlow, FfxState};
-use crate::lighting::WowLighting;
+use crate::lighting::{Evening, WowLighting};
 use crate::view::ViewDistance;
 
 /// The most banks one frame marches, the nearest of them.
 const MAX_BANKS: usize = 6;
-/// The uniform's `f32`s before the banks: a `mat4x4` and ten `vec4`.
-const HEAD: usize = 56;
+/// The uniform's `f32`s before the banks: a `mat4x4` and twelve `vec4`.
+const HEAD: usize = 64;
 const FLOATS: usize = HEAD + MAX_BANKS * EACH;
 /// The `f32`s of one bank: three `vec4`.
 const EACH: usize = 12;
@@ -97,10 +97,11 @@ const fn roaming(b: Bank, to: [f32; 3], start: f32) -> Bank {
 /// The peaks that stand highest over the land round them, read off the map's own heights, each
 /// with its foot under the summit so that the top stands clear.
 const PEAKS: [Bank; 12] = [
-    // Blackrock Mountain, 897 yards.
+    // Blackrock Mountain, 897 yards, over the land round it at 130 to 300: the smoke hangs at its
+    // shoulders, well over an eye in the Searing Gorge.
     Bank {
         smoke: true,
-        ..bank(0, [-7500.0, -1130.0, 330.0], 560.0, 150.0)
+        ..bank(0, [-7500.0, -1130.0, 620.0], 470.0, 130.0)
     },
     // Ironforge's mountain, 896.
     bank(0, [-4767.0, -1033.0, 690.0], 520.0, 120.0),
@@ -309,6 +310,8 @@ struct BanksFrame {
     fog: [f32; 3],
     low_sky: [f32; 3],
     high_sky: [f32; 3],
+    /// The colours of a low sun, the sky's own clouds' too.
+    evening: Evening,
 }
 
 /// Takes the frame's light and settings over as it is extracted. None under water and none for a
@@ -356,6 +359,7 @@ fn extract(
         fog: l.fog_color,
         low_sky: l.sky[4],
         high_sky: l.sky[2],
+        evening: Evening::of(l),
     };
 }
 
@@ -700,6 +704,9 @@ fn cloud_banks_pass(
     {
         u[28 + 4 * i..31 + 4 * i].copy_from_slice(c);
     }
+    u[56..59].copy_from_slice(&frame.evening.lit);
+    u[59] = frame.evening.much;
+    u[60..63].copy_from_slice(&frame.evening.shade);
     for (i, d) in banks.iter().enumerate() {
         let (b, p, w) = (&d.bank, d.at, d.carried);
         let smoke = f32::from(u8::from(b.smoke));
