@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use crate::lighting::WowLighting;
 use benilla_assets::AssetSet;
 
+mod fine;
 mod kernel;
 mod layer;
 
@@ -63,6 +64,9 @@ impl Plugin for CloudsPlugin {
                     // air's density and palette rather than the water's.
                     tick_clouds
                         .after(crate::liquid::SubmersionVerdict)
+                        .in_set(crate::lighting::LightingConsumeSet),
+                    fine::set_fine
+                        .after(tick_clouds)
                         .in_set(crate::lighting::LightingConsumeSet),
                     // After the skybox resolve and the submersion verdict, so the dome hides in
                     // the same frame as the rest of the sky.

@@ -34,6 +34,9 @@ pub struct CloudExt {
     #[texture(100)]
     #[sampler(101)]
     pub(crate) texels: Handle<Image>,
+    /// tortoise: finer shapes and the evening's colours ([`super::fine`]); nought is the reference.
+    #[uniform(102)]
+    pub(crate) fine: super::fine::Fine,
 }
 
 impl MaterialExtension for CloudExt {
@@ -156,6 +159,7 @@ pub(super) fn setup_cloud_layer(
         },
         extension: CloudExt {
             texels: image.clone(),
+            fine: default(),
         },
     });
     commands.spawn((

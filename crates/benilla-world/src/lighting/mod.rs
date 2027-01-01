@@ -9,6 +9,7 @@ use benilla_formats::{LightCatalog, LiquidKind};
 mod blob; // off-world light blobs (portrait booths, body panes, glue scene)
 mod brought; // tortoise: the lamps that models, buildings and lava bring by themselves
 mod daynight; // the sun, moon and day/night curves
+mod evening; // tortoise: the colours a low sun gives a cloud
 mod flames; // tortoise: the light of a fire whose model carries none
 mod global_light; // the shared global-light storage buffer
 mod lamps; // tortoise: lamp light, the lamps round the eye in a grid
@@ -16,6 +17,7 @@ mod prop_probes; // the interior-prop SH probe table
 mod resolve; // the per-frame time-of-day resolve and the interior-fog crossfade
 mod sh; // the model SH probe fold
 pub use blob::LightBlob;
+pub(crate) use evening::Evening;
 pub use flames::{flame_of, Flame, FlameGate};
 #[cfg(test)]
 pub(crate) use global_light::MIST_ROWS;
@@ -370,6 +372,10 @@ mod ordering_tests {
             ),
             ("weather/precip/mod.rs", "push_precip: PostUpdate"),
             ("cloud_banks.rs", "extract: ExtractSchedule"),
+            (
+                "clouds/fine.rs",
+                "set_fine: clouds/mod.rs puts it in LightingConsumeSet",
+            ),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
