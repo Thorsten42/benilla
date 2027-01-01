@@ -61,7 +61,11 @@ pub(super) fn cull_mirror(
     mut gx: ResMut<StaticGx>,
     debug: Res<crate::dev_state::DebugState>,
     view: Res<crate::view::ViewDistance>,
-    cam: Query<(&Camera, &GlobalTransform, &Frustum), With<crate::water_mirror::MirrorCamera>>,
+    cam: Query<
+        (&Camera, &GlobalTransform, &Frustum),
+        // No light is a camera: Bevy fits the spot lights' frusta in no order with this.
+        (With<crate::water_mirror::MirrorCamera>, Without<SpotLight>),
+    >,
     instances: Query<&WmoPortalInstance>,
     models: Option<Res<Assets<WmoModel>>>,
     horizon: Option<Res<crate::horizon::Horizon>>,

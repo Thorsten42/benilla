@@ -22,6 +22,7 @@ use bevy::camera::visibility::{VisibilitySystems, VisibleEntities};
 use bevy::camera::{CameraUpdateSystems, Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::ImageSampler;
+use bevy::light::SimulationLightSystems;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::transform::TransformSystems;
@@ -466,10 +467,14 @@ impl Plugin for WaterMirrorPlugin {
         app.add_systems(Last, (raise, fit).chain()).add_systems(
             PostUpdate,
             (
+                // Ahead of what poses the bodies as well, which shares `Transform` with it alone.
                 drive
+                    .before(crate::rig_anim::AnimationSystems)
                     .before(CameraUpdateSystems)
                     .before(TransformSystems::Propagate),
-                prune.after(VisibilitySystems::CheckVisibility),
+                prune
+                    .after(VisibilitySystems::CheckVisibility)
+                    .before(SimulationLightSystems::CheckLightVisibility),
             ),
         );
     }
