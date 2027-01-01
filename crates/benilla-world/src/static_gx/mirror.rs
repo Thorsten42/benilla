@@ -56,16 +56,16 @@ fn may_show(visible: &[bool], model: Option<&WmoModel>, group: u16) -> bool {
             .is_some_and(|nav| in_the_open(nav.flags))
 }
 
+/// The camera under the water. No light is a camera: Bevy fits the spot lights' frusta in no order
+/// with this.
+type UnderWater = (With<crate::water_mirror::MirrorCamera>, Without<SpotLight>);
+
 /// The walk into [`GxWorld::mirror`]; empty while nothing is mirrored.
 pub(super) fn cull_mirror(
     mut gx: ResMut<StaticGx>,
     debug: Res<crate::dev_state::DebugState>,
     view: Res<crate::view::ViewDistance>,
-    cam: Query<
-        (&Camera, &GlobalTransform, &Frustum),
-        // No light is a camera: Bevy fits the spot lights' frusta in no order with this.
-        (With<crate::water_mirror::MirrorCamera>, Without<SpotLight>),
-    >,
+    cam: Query<(&Camera, &GlobalTransform, &Frustum), UnderWater>,
     instances: Query<&WmoPortalInstance>,
     models: Option<Res<Assets<WmoModel>>>,
     horizon: Option<Res<crate::horizon::Horizon>>,

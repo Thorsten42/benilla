@@ -42,12 +42,14 @@ const RAMP: (f32, f32) = (0.006, 0.03);
 /// How many corners before and behind a ramp the water is drawn along.
 const RUN_OUT: usize = 8;
 
+/// A tile by its map's directory in lower case and its column and row.
+type TileKey = (String, u8, u8);
+
 /// Which way the rivers run, tile by tile: a player's own table, read once at the start.
 #[derive(Resource, Default)]
 pub struct FlowTable {
-    /// By the map's directory in lower case and the tile's column and row: [`SIDE`] rows of
-    /// corners, each the bytes east and south.
-    tiles: HashMap<(String, u8, u8), Box<[[i8; 2]]>>,
+    /// [`SIDE`] rows of corners a tile, each the bytes east and south.
+    tiles: HashMap<TileKey, Box<[[i8; 2]]>>,
 }
 
 impl FlowTable {
