@@ -113,6 +113,7 @@ mod opaque2d;
 mod shutdown;
 mod smart_rect;
 mod sound;
+mod spot;
 /// The two talent spell-modifier tables (`SMSG_SET_FLAT_/PCT_SPELL_MODIFIER`) and the read that
 /// puts them on a number.
 mod spell;
