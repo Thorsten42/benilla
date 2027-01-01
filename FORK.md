@@ -121,6 +121,18 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: with drawn shadows the day has sunlight, and it falls through the crowns
 - tortoise: under the Fog a far mountain's foot lies in haze
 - tortoise: drawn shadows are finer near the eye, and trees have a shady side
+- tortoise: the Shadows row names its steps
+- tortoise: Water Reflections draws the world a second time under the water
+- tortoise: water in buildings has Water Detail's waves and the mirror image
+- tortoise: the Shadows' last step asks the trees themselves, by ray
+- tortoise: rivers flow
+- tortoise: under Lamp Light a standing light is one lamp, whoever brings it
+- tortoise: a flame's lamp follows its object's state
+- tortoise: with Mountain Clouds the sky's own clouds are finer, in the same light
+- tortoise: with the fog on, red air reddens and pales the second moon
+- tortoise: with the far view a city's streets show from over its walls
+- tortoise: a screenshot tells where it was taken
+- tortoise: close to the eye the sun on the water is sparks, not a white blob
 
 With Water Detail a river runs: its waves, its ripples and, where it is fast, its white water go the
 way its corners say. That way is a player's own table, `benilla-config/flow.bin` (the form stands in
@@ -149,6 +161,9 @@ at noon and at night the map's own baked shadows stand.
 
 A ground texture of up to 1024 pixels is drawn at its own size (`WOW_GROUND_TEX=256` draws every
 one at 256 as before); the game's own are 256 or smaller, so nothing changes without an art pack.
+
+A screenshot carries the line `/spot` prints (map, place, height, bearing, time) as a text of the
+picture file, so the same view can be taken again.
 
 The second moon, the four settings and the minimap icons bring over what players know from other
 1.12 client mods, written from their documented behaviour. The four settings are off by default (`FoV`, `clickThroughCorpses`,
