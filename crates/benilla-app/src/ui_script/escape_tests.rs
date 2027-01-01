@@ -577,6 +577,9 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
         OptionsFrameCategoryList = CreateFrame("Frame", "OptionsFrameCategoryList")
         BENILLA_FARCLIP_MAX, BENILLA_FARCLIP_STEP = 1277, 20
         BENILLA_TOOLTIP_FOG_DISTANCE = "Fog. Applies when you click Apply."
+        -- `OptionsFrame.xml` has the names, as the tooltips.
+        BENILLA_SHADOW_STEPS = { "Classic", "Low", "Medium", "High", "Very High", "Ultra" }
+        BENILLA_WATER_REFLECTIONS = { "Normal", "Very High", "Ultra" }
         GameOptions = {
             { name = VIDEO },
             { name = DISPLAY, options = { { name = "RESOLUTION", type = "dropdown" } } },

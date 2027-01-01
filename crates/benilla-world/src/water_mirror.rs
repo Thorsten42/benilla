@@ -459,7 +459,9 @@ pub(crate) struct WaterMirrorPlugin;
 
 impl Plugin for WaterMirrorPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (raise, fit)).add_systems(
+        // The camera and its picture are made ready at a frame's end for the next one: in `Update`
+        // they would have to be ordered against all that touches a camera or a picture.
+        app.add_systems(Last, (raise, fit).chain()).add_systems(
             PostUpdate,
             (
                 drive
@@ -527,13 +529,23 @@ mod tests {
             ..optic()
         };
         let depth = |at: Vec3| on_picture(&under, &cut, at).z;
-        let drawn = |z: f32| (0.0..=1.0).contains(&z);
-        assert!(drawn(depth(Vec3::new(50.0, 1.6, 30.0))));
-        assert!(drawn(depth(Vec3::new(50.0, 40.0, 30.0))));
-        assert!(!drawn(depth(Vec3::new(50.0, 1.4, 30.0))));
-        assert!(!drawn(depth(Vec3::new(30.0, 0.5, 14.0))));
-        // Nearer is more, as the depth test has it.
-        assert!(depth(Vec3::new(40.0, 6.0, 22.0)) > depth(Vec3::new(160.0, 6.0, 124.0)));
+        // Everywhere on the picture, near and far; beside it a depth means nothing.
+        let half = (cut.fov * 0.5).tan();
+        for (x, y) in (0..81).map(|i| ((i % 9) as f32 / 4.0 - 1.0, (i / 9) as f32 / 4.0 - 1.0)) {
+            let way = under.rotation * Vec3::new(x * half * cut.aspect_ratio, y * half, -1.0);
+            let mut last = f32::INFINITY;
+            for far in [2.0, 9.0, 30.0, 80.0, 250.0, 900.0, 4000.0] {
+                let at = under.translation + way * far;
+                if (at.y - plane).abs() < 0.05 {
+                    continue;
+                }
+                let z = depth(at);
+                assert_eq!((0.0..=1.0).contains(&z), at.y > plane, "{at}: {z}");
+                // Nearer is more, as the depth test has it.
+                assert!(z < last);
+                last = z;
+            }
+        }
     }
 
     fn look() -> Look {
