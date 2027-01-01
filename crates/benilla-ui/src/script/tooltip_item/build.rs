@@ -168,21 +168,25 @@ pub(super) struct HeldObject {
     pub(super) inst: ItemInstance,
 }
 
-/// The item object `guid` (`0x52b777` finds it by guid) wherever it is held, a bag slot or a worn
-/// one; none for guid 0.
+/// The item object `guid` (`0x52b777` finds it by guid) wherever it is held: a bag slot, a worn
+/// one or a buy-back one; none for guid 0.
 pub(super) fn live_object(lua: &Lua, model: &Model, guid: u64) -> Option<HeldObject> {
+    let of_slot = |s: crate::script::ContainerSlot| HeldObject {
+        item_id: s.item_id,
+        quality: s.quality,
+        count: s.count.max(1),
+        inst: super::slot_instance(&s, true),
+    };
     if let Some(s) = container_object(lua, model, guid) {
-        return Some(HeldObject {
-            item_id: s.item_id,
-            quality: s.quality,
-            count: s.count.max(1),
-            inst: super::slot_instance(&s, true),
-        });
+        return Some(of_slot(s));
     }
     // The worn slot that holds it now (`0x6228a0`), found by the doll's keys and read alone.
-    let slot = crate::script::worn::worn_keys(lua, model)
+    let Some(slot) = crate::script::worn::worn_keys(lua, model)
         .iter()
-        .position(|k| guid != 0 && k.is_some_and(|(g, _)| g == guid))?;
+        .position(|k| guid != 0 && k.is_some_and(|(g, _)| g == guid))
+    else {
+        return crate::script::held::item_object(lua, guid).map(of_slot);
+    };
     crate::script::worn::worn_slot(lua, model, slot).map(|s| HeldObject {
         item_id: s.item_id,
         quality: u32::try_from(s.quality).ok(),
