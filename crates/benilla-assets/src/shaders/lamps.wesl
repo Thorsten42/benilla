@@ -43,6 +43,29 @@ fn glow(grid: vec4<f32>, place: vec4<f32>, light: vec4<f32>, at: vec3<f32>, n: v
     return light.rgb * (fall * facing);
 }
 
+/// The reach and the strength of a light of a model in the open, and how far round a surface turned
+/// away its light still comes: `benilla_world::lighting::lamps::open_lamp`'s.
+const OPEN_END: f32 = 16.0;
+const OPEN_STRENGTH: f32 = 0.8;
+const OPEN_WRAP: f32 = 0.35;
+
+/// One of the models' own lights that moves, a torch in a walking hand or a spell in flight: no
+/// lamp of the grid, and lit by the law of one that stands. `own` is its light as the game has it.
+fn carried(place: vec3<f32>, own: vec3<f32>, at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let most = max(max(own.r, own.g), own.b);
+    if (most <= 0.02) {
+        return vec3<f32>(0.0);
+    }
+    let hue = vec3<f32>(own.r, select(own.g, min(own.g, 0.78 * own.r), own.b < 0.6 * own.r), own.b);
+    return glow(
+        vec4<f32>(0.0, 1.0, OPEN_WRAP, 0.0),
+        vec4<f32>(place, OPEN_END),
+        vec4<f32>(hue * (OPEN_STRENGTH * min(most, 1.0) / most), 0.0),
+        at,
+        n,
+    );
+}
+
 /// How much of a lamp's light counts at the moment `clock` (seconds; 0, every lamp is steady): 1
 /// for a lantern, and wavering round 1 by up to `amount` for a lamp whose colour is a fire's,
 /// orange or red, each fire on a beat of its own. A light that starts below 0 is lava's and swells
@@ -104,12 +127,21 @@ fn unblued(clock: f32, baked: vec3<f32>, strength: f32) -> vec3<f32> {
     return mix(baked, grey, 0.8 * blue * dark);
 }
 
-/// What a surface lit `primary` already takes of the lamps' light `lamp`. The frame is a byte a
+/// The light of several lamps together: as it adds up to half of full, and slower and slower from
+/// there on, each hue as it is. Added up plainly the ten torches of a camp made its floor one
+/// yellow sheet, red and green both past full.
+fn gathered(sum: vec3<f32>) -> vec3<f32> {
+    let most = max(max(sum.r, sum.g), max(sum.b, 1e-4));
+    return sum * ((min(most, 0.5) + 0.45 * (1.0 - exp(-max(most - 0.5, 0.0) / 0.45))) / most);
+}
+
+/// What a surface lit `primary` already takes of the lamps' light `sum`. The frame is a byte a
 /// channel, so a lamp fills what the light already there leaves: all of it in a dark night,
 /// nothing in full daylight. Lava's deep orange stops with its red: on a wall that is red to the
 /// full already its green alone would be left, as a green patch. With no lamp it is nothing, and
 /// adding it changes no bit.
-fn rest(primary: vec3<f32>, lamp: vec3<f32>) -> vec3<f32> {
+fn rest(primary: vec3<f32>, sum: vec3<f32>) -> vec3<f32> {
+    let lamp = gathered(sum);
     let room = clamp(vec3<f32>(1.0) - primary, vec3<f32>(0.0), vec3<f32>(1.0));
     let deep = smoothstep(0.4, 0.58, (lamp.r - lamp.g) / max(lamp.r, 1e-4));
     return lamp * mix(room, min(room, vec3<f32>(room.r)), deep);

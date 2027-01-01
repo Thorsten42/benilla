@@ -32,7 +32,7 @@ use crate::world_map::CurrentMap;
 pub(crate) const MAX_LAMPS: usize = 512;
 /// The grid's cells a side, and a cell's side in yards; `lamps.wesl`'s `cells` has a row a cell.
 pub(crate) const CELLS: usize = 40;
-const CELL: f32 = 16.0;
+pub(super) const CELL: f32 = 16.0;
 /// The lamps one cell holds: two to each of a row's four numbers.
 pub(crate) const SLOTS: usize = 8;
 /// The region's `vec4` rows: two of the grid, the lamps, the cells.
@@ -41,8 +41,14 @@ pub(crate) const ROWS: usize = 2 + 2 * MAX_LAMPS + CELLS * CELLS;
 /// fades, so that none comes on at once as the eye travels. A cell less than half the grid.
 const REACH: f32 = (CELLS / 2 - 1) as f32 * CELL;
 const EDGE: f32 = 60.0;
+/// How far round the eye on the map lights are gathered to be lamps ([`super::brought`]): wherever
+/// it stands in its cell, all the grid can hold.
+pub(super) const GATHERED: f32 = REACH + CELL;
 /// The widest a lamp's light is taken: it bounds the cells one lamp is entered in.
 const WIDEST: f32 = 48.0;
+/// The share of its reach a lamp's light can be full to at most: the rest is its way down to
+/// nothing, and no light has a hard rim.
+const FULLEST: f32 = 0.6;
 /// The side of the squares a map's lamps are sorted into, for the search round the eye.
 const SQUARE: f32 = 128.0;
 
@@ -175,13 +181,13 @@ impl LampTable {
                 return Err(bad("a lamp is nine numbers"));
             };
             let map = map.ok_or_else(|| bad("a lamp before any `map` line"))?;
-            let end = end.clamp(1.0, WIDEST);
+            let (start, end, kept) = ranges(start.max(0.0), end);
             table.maps.entry(map).or_default().push(Lamp {
                 at: wow_to_bevy([x, y, z]),
                 colour: [r, g, b].map(|c| (c / 255.0).clamp(0.0, 1.0)),
-                start: start.clamp(0.0, end - 0.5),
+                start,
                 end,
-                strength: strength.clamp(0.0, 4.0),
+                strength: strength.clamp(0.0, 4.0) * kept.sqrt(),
             });
         }
         Ok(table)
@@ -190,6 +196,16 @@ impl LampTable {
     fn is_empty(&self) -> bool {
         self.maps.is_empty()
     }
+}
+
+/// A lamp's two ranges as the grid takes them, and the share of its reach that is left. A light
+/// wider than [`WIDEST`] shrinks as a whole: cut off at its end alone, the glow of a lava lake,
+/// full to 120 yards and gone at 225, was a red disc with a hard rim on the ground.
+fn ranges(start: f32, end: f32) -> (f32, f32, f32) {
+    let end = end.max(1.0);
+    let kept = (WIDEST / end).min(1.0);
+    let end = end * kept;
+    ((start * kept).min(end * FULLEST), end, kept)
 }
 
 /// `x` eased from 0 at `a` to 1 at `b`, WGSL's `smoothstep`.
@@ -313,8 +329,7 @@ fn pack_with(lamps: &[Lamp], cell: IVec2, gain: f32, dials: Dials) -> Vec<[f32; 
     let mut held = vec![[(0.0f32, 0u32); SLOTS]; CELLS * CELLS];
     for (i, (d, l)) in near.iter().enumerate() {
         let k = gain * l.strength * (1.0 - smooth(REACH - EDGE, REACH, *d));
-        let end = (l.end * dials.reach).min(WIDEST);
-        let start = (l.start * dials.reach).min(end - 0.5);
+        let (start, end, _) = ranges(l.start * dials.reach, l.end * dials.reach);
         rows[2 + 2 * i] = [l.at.x, l.at.y, l.at.z, end];
         rows[3 + 2 * i] = [l.colour[0] * k, l.colour[1] * k, l.colour[2] * k, start];
         let mut weight = k * l.colour.iter().fold(0.0f32, |m, c| m.max(*c)) * end;
@@ -449,9 +464,24 @@ pub(crate) fn house_lamp(at: Vec3, colour: [f32; 3]) -> Option<Lamp> {
     })
 }
 
+/// A light of a model in the open as a lamp: a torch in the ground, a campfire, a brazier the
+/// server set. What [`house_lamp`] is to a room's light, and it reaches farther, as no wall
+/// stands near it.
+pub(super) fn open_lamp(at: Vec3, colour: [f32; 3]) -> Option<Lamp> {
+    house_lamp(at, colour).map(|lamp| Lamp {
+        end: OPEN_END,
+        ..lamp
+    })
+}
+
 /// The yards a building's own light reaches: a torch lights its wall and the floor before it, and
 /// hardly the room next door, for the lamps know no walls.
 const HOUSE_END: f32 = 13.0;
+/// The yards a light in the open reaches. `lamps.wesl`'s `carried` has it too, for one that moves:
+/// there the ground asks only the lights within 33.6 yards of a chunk's middle
+/// (`terrain.wesl`'s `TERRAIN_REACH`), 16.9 of its rim, so a light ends before the next chunk no
+/// longer knows it.
+const OPEN_END: f32 = 16.0;
 /// The light lava gives the air over it, and how far over the sheet it sits, yards.
 const LAVA_GLOW: [f32; 3] = [0.9, 0.34, 0.08];
 const LAVA_RISE: f32 = 1.5;
@@ -537,6 +567,11 @@ impl LampWork<'_, '_> {
 }
 
 impl LampWork<'_, '_> {
+    /// How many squares of lava the loaded land has: a cheap sign that some came or went.
+    pub(crate) fn lava_sheets(&self) -> usize {
+        self.lava.iter().map(|w| w.lava_patches().len()).sum()
+    }
+
     /// The lamps of the lava within `reach` yards of `eye` ([`crate::liquid::lava`]).
     pub(crate) fn lava(&self, eye: Vec3, reach: f32) -> Vec<Lamp> {
         let patches = self.lava.iter().flat_map(|w| w.lava_patches());
@@ -810,7 +845,9 @@ mod tests {
         assert_eq!((l.start, l.end, l.strength), (2.0, 15.0, 0.8));
         assert!((l.colour[1] - 193.0 / 255.0).abs() < 1e-6);
         let wide = table.maps[&1].lamps[0];
-        assert_eq!((wide.end, wide.strength), (WIDEST, 4.0));
+        // A light wider than the grid takes: smaller as a whole, and dimmer.
+        assert_eq!((wide.end, wide.start), (WIDEST, 48.0 / 400.0));
+        assert!((wide.strength - 4.0 * (48.0f32 / 400.0).sqrt()).abs() < 1e-5);
         assert_eq!(table.maps[&0].near(Vec2::new(l.at.x, l.at.z), 5.0).len(), 1);
         assert!(table.maps[&0]
             .near(Vec2::new(l.at.x + 300.0, l.at.z), 5.0)
@@ -821,6 +858,50 @@ mod tests {
         assert!(LampTable::parse("map 0\n1 2 3")
             .unwrap_err()
             .contains("line 2"));
+    }
+
+    /// However wide a table has a lamp, its light eases out over two fifths of its reach at least.
+    #[test]
+    fn no_lamp_has_a_hard_rim() {
+        for (start, end) in [
+            (120.0, 225.0),
+            (45.0, 75.0),
+            (9.0, 33.0),
+            (20.0, 20.0),
+            (0.0, 0.0),
+        ] {
+            let (from, to, kept) = ranges(start, end);
+            assert!(
+                from <= FULLEST * to + 1e-4 && to <= WIDEST,
+                "{start} {end}: {from} {to}"
+            );
+            assert!((to - end.max(1.0) * kept).abs() < 1e-3);
+        }
+        assert_eq!(
+            ranges(2.0, 15.0),
+            (2.0, 15.0, 1.0),
+            "a street lamp stays as it is"
+        );
+        assert_eq!(ranges(-4.0, 16.0).0, -4.0, "lava keeps its mark");
+    }
+
+    /// A light that moves is lit by the same law as one that stands: `lamps.wesl`'s `carried` has
+    /// the numbers of [`open_lamp`].
+    #[test]
+    fn a_carried_light_has_a_standing_ones_numbers() {
+        let src = include_str!("../../../benilla-assets/src/shaders/lamps.wesl");
+        let number = |name: &str| -> f32 {
+            let (_, rest) = src.split_once(&format!("const {name}: f32 = ")).unwrap();
+            rest.split(';').next().unwrap().parse().unwrap()
+        };
+        assert_eq!(number("OPEN_END"), OPEN_END);
+        assert_eq!(number("OPEN_STRENGTH"), HOUSE_STRENGTH);
+        assert_eq!(number("OPEN_WRAP"), Dials::default().wrap);
+        assert!(src.contains("min(own.g, 0.78 * own.r), own.b < 0.6 * own.r)"));
+        let ground = include_str!("../../../benilla-assets/src/shaders/terrain.wesl");
+        let reach = ground.split_once("const TERRAIN_REACH: f32 = ").unwrap().1;
+        let reach: f32 = reach.split(';').next().unwrap().parse().unwrap();
+        assert!(OPEN_END < reach - 533.333_3 / 32.0);
     }
 
     /// A torch in a hall is a lamp with no table at all, and one the table has too counts once.

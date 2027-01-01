@@ -25,7 +25,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{RenderApp, RenderStartup};
 
-use benilla_farview::air::{Air, BROAD, LOW};
+use benilla_farview::air::{self, Air, BROAD, LOW};
 use benilla_farview::drift::{self, CLOUD_ROWS};
 
 use crate::ffx_glow::{FfxGlow, FfxState};
@@ -63,6 +63,10 @@ const CORE: f32 = 0.3;
 /// The share of the mist's own depth that dims a glow on its way to the eye: less than all of it,
 /// as the light the mist takes it also hands on.
 const DIMS: f32 = 0.35;
+/// And how much of what the fog leaves of the lamp itself its glow keeps, as a power: a lamp's
+/// light is seen a little farther than the lamp, and not through a haze that hides the mountain
+/// it hangs on.
+const FOGGED: f32 = 0.8;
 /// How much a small cloud of the mist that hangs round a lamp swells its glow, and the least and
 /// most that is left of it.
 const SWELL: f32 = 0.9;
@@ -129,8 +133,10 @@ pub(crate) struct LampHalosFrame {
     clock: f32,
     /// How much of a glow a yard of the air takes on its way to the eye.
     dims: f32,
-    /// The mist's small clouds round the eye ([`benilla_farview::drift::cloud_at`]), if any.
-    clouds: Option<[[f32; 4]; CLOUD_ROWS]>,
+    /// The game's own fog: the yards it starts and ends at.
+    fog: (f32, f32),
+    /// The mist's rows round the eye ([`Air::rows`]), if there is any.
+    air: Option<Box<[[f32; 4]; air::ROWS]>>,
     /// The lights beside the table's lamps, as [`crate::lighting::LampRows::halos`]'s.
     others: Vec<[f32; 8]>,
     /// Where lava's sparks rise from, and how bright they are.
@@ -159,7 +165,8 @@ impl LampHalosFrame {
             size: dials.size * (WIDE[0] + (WIDE[1] - WIDE[0]) * mist),
             clock,
             dims: DIMS * mist_per_yard.max(0.0),
-            clouds: None,
+            fog: (light.fog_start, light.fog_end),
+            air: None,
             others: Vec::new(),
             embers: Vec::new(),
             sparks: 0.0,
@@ -193,9 +200,7 @@ impl LampHalosFrame {
         if self.strength <= 0.0 {
             return self;
         }
-        self.clouds = air
-            .map(|air| air.rows(eye.to_array()))
-            .map(|rows| std::array::from_fn(|i| rows[benilla_farview::air::CLOUDS_AT + i]));
+        self.air = air.map(|air| Box::new(air.rows(eye.to_array())));
         let mut near: Vec<(f32, Other)> = others
             .map(|o| (o.at.distance_squared(eye), o))
             .filter(|(d2, _)| *d2 < REACH * REACH)
@@ -217,10 +222,22 @@ impl LampHalosFrame {
     /// How much more or less of its glow a lamp at `way` from the eye shows for the small cloud
     /// that hangs round it.
     fn swell(&self, way: Vec3) -> f32 {
-        self.clouds.as_ref().map_or(1.0, |rows| {
-            let thick = drift::cloud_at(rows, way.to_array(), 0..drift::CLOUDS_NEAR);
+        self.air.as_ref().map_or(1.0, |rows| {
+            let clouds: [_; CLOUD_ROWS] = std::array::from_fn(|i| rows[air::CLOUDS_AT + i]);
+            let thick = drift::cloud_at(&clouds, way.to_array(), 0..drift::CLOUDS_NEAR);
             (1.0 + SWELL * thick).clamp(SWELLS[0], SWELLS[1])
         })
+    }
+
+    /// How much of its glow the fog leaves a lamp at `way` from the eye.
+    fn clear(&self, way: Vec3) -> f32 {
+        let (start, end) = self.fog;
+        let ramp = ((end - way.length()) / (end - start).max(0.001)).clamp(0.0, 1.0);
+        let mist = self
+            .air
+            .as_ref()
+            .map_or(1.0, |rows| air::left(rows, way.to_array()));
+        (ramp * mist).powf(FOGGED)
     }
 }
 
@@ -432,7 +449,8 @@ fn lamp_halos_pass(
             let colour = [halo[4], halo[5], halo[6]];
             crate::lighting::waver(halo[0], halo[2], colour, flicker, frame.clock)
         };
-        let shown = beat * frame.swell(Vec3::new(halo[0], halo[1], halo[2]) - eye);
+        let way = Vec3::new(halo[0], halo[1], halo[2]) - eye;
+        let shown = beat * frame.swell(way) * frame.clear(way);
         for c in &mut uniform[at + 4..at + 7] {
             *c *= shown;
         }
@@ -493,6 +511,8 @@ impl Plugin for LampHalosPlugin {
                 Core3d,
                 lamp_halos_pass
                     .in_set(Core3dSystems::PostProcess)
+                    // A cloud bank hides the lamps behind it with the land.
+                    .before(crate::cloud_banks::CloudBanksPass)
                     .before(crate::ffx_glow::ffx_glow_pass),
             );
     }
