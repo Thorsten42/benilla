@@ -62,6 +62,11 @@ const EXTERIOR: u32 = 0x8;
 /// (115 of 306 groups) and Orgrimmar's valleys are `0x40` without `0x8`.
 const EXTERIOR_LIT: u32 = 0x40;
 
+/// tortoise: a group of these MOGI flags stands in the open: a street, a roof, an outer wall.
+pub(crate) fn in_the_open(flags: u32) -> bool {
+    flags & (EXTERIOR | EXTERIOR_LIT) != 0
+}
+
 /// Eye-on-portal-plane band (yd): an eye this close to a portal's plane and inside its polygon gets
 /// the full-screen rect (`0x6b46f0`, `|d| <= 0.01` at `0x8029d0`). The side test still runs: the
 /// recorded skip flag is dead code (`0x6b43c9`).

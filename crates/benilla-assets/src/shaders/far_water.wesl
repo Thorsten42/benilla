@@ -74,7 +74,8 @@ fn vertex(in: Vertex) -> FarVsOut {
     out.depth = in.uv.y;
 @if(VERTEX_COLORS)
     out.sheet = in.color;
-    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        w.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 

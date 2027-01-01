@@ -205,13 +205,28 @@ impl WaterChunkInfo {
         if self.kind != LiquidKind::Magma || !self.grid.drawn.contains(&true) {
             return None;
         }
-        let middle = [
+        let half = 0.5 * (self.max_x - self.min_x).min(self.max_y - self.min_y);
+        Some((self.middle(), half))
+    }
+
+    /// tortoise: the middle of a sheet of water and half its greater side, Bevy space and yards,
+    /// for the view it mirrors (`crate::water_mirror`); `None` for lava and slime, and for a sheet
+    /// of which nothing is drawn.
+    pub(crate) fn sheet(&self) -> Option<(Vec3, f32)> {
+        if self.kind.is_fullbright() || !self.grid.drawn.contains(&true) {
+            return None;
+        }
+        let half = 0.5 * (self.max_x - self.min_x).max(self.max_y - self.min_y);
+        Some((self.middle(), half))
+    }
+
+    /// tortoise: the middle of the surface, Bevy space.
+    fn middle(&self) -> Vec3 {
+        benilla_assets::coords::wow_to_bevy([
             0.5 * (self.min_x + self.max_x),
             0.5 * (self.min_y + self.max_y),
             self.grid.fallback_z,
-        ];
-        let half = 0.5 * (self.max_x - self.min_x).min(self.max_y - self.min_y);
-        Some((benilla_assets::coords::wow_to_bevy(middle), half))
+        ])
     }
 }
 

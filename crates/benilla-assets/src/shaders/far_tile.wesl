@@ -80,7 +80,8 @@ fn vertex(in: Vertex) -> FarVsOut {
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.uv = in.uv;
     out.bare = mesh_functions::get_tag(in.instance_index);
-    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        w.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 

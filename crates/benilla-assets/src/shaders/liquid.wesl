@@ -71,6 +71,9 @@ struct WowLight {
 // distance from the eye in yards, 60000 for open sky and under 0 while there is no copy.
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var scene: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var scene_samp: sampler;
+// tortoise: the world as an eye under the water sees it (`benilla_world::water_mirror`), for
+// `waterReflections`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var mirror: texture_2d<f32>;
 
 struct LiquidVsOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -181,7 +184,8 @@ fn vertex(in: Vertex) -> LiquidVsOut {
     // ADT surfaces carry no `MeshTag`, so they take the scene fog.
     out.room_fog = mesh_functions::get_tag(in.instance_index) & 0x40000000u;
     // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
-    out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        wow_light.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -341,9 +345,11 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
             -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z,
             view.viewport.zw,
             anim_time(),
+            wow_light.mist.mirror,
         );
         let wet = water::waved(
             scene,
+            mirror,
             scene_samp,
             sea,
             vec4<f32>(rgb, alpha),

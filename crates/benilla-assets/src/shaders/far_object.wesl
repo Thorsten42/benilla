@@ -130,7 +130,8 @@ fn vertex(in: Vertex) -> FarVsOut {
     n = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
     let lit = select(light_at(n), vec3<f32>(1.0), o.kind.y > 0.5);
     out.primary = vec4<f32>(clamp(vcol.rgb * lit, vec3<f32>(0.0), vec3<f32>(1.0)), vcol.a);
-    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        w.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 

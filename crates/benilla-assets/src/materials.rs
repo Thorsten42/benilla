@@ -571,6 +571,11 @@ pub struct LiquidExt {
     #[texture(103, visibility(fragment))]
     #[sampler(104, visibility(fragment))]
     pub scene: Handle<Image>,
+    /// tortoise: the world as an eye under the water sees it (`benilla_world::water_mirror`), left
+    /// and right changed over, read through `scene`'s sampler; a texel while `waterReflections`
+    /// is off.
+    #[texture(105, visibility(fragment))]
+    pub mirror: Handle<Image>,
 }
 
 impl MaterialExtension for LiquidExt {
