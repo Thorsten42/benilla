@@ -89,6 +89,49 @@ fn reading(
     return 0.25 * sum;
 }
 
+// What the pictures say of the light past trees and buildings round the place `p`, for the rays to go
+// by (`rays_shade.wesl`): x = 1 where all of it comes through, 0 where none does, between them where
+// the rim of a shadow or something as fine lies within two texels; y = 1 where the pictures reach.
+fn told(
+    s: Shade,
+    pic: texture_depth_2d_array,
+    samp: sampler_comparison,
+    p: vec3<f32>,
+    n: vec3<f32>,
+) -> vec2<f32> {
+    let q = p + n * (1.7 * s.right.w) - s.centre.xyz;
+    let across = vec2<f32>(dot(s.right.xyz, q), dot(s.up.xyz, q));
+    let side = max(abs(across.x), abs(across.y));
+    if (side >= 0.75) {
+        return vec2<f32>(0.5, 0.0);
+    }
+    let depth = 0.5 + dot(s.toward.xyz, q) + s.toward.w;
+    var light = block(pic, samp, vec2<f32>(0.5 + 0.5 * across.x, 0.5 - 0.5 * across.y), 0, depth, s.up.w);
+    if (s.kind.x > 1.0 && side * s.kind.x < 0.97) {
+        // The finer picture has flecks of light and twigs that the wide one is too coarse for.
+        let close = vec2<f32>(0.5 + 0.5 * s.kind.x * across.x, 0.5 - 0.5 * s.kind.x * across.y);
+        light = 0.5 * (light + block(pic, samp, close, 2, depth, s.up.w));
+    }
+    return vec2<f32>(light, 1.0);
+}
+
+// The mean of the sixteen texels round a place.
+fn block(
+    pic: texture_depth_2d_array,
+    samp: sampler_comparison,
+    uv: vec2<f32>,
+    layer: i32,
+    depth: f32,
+    texel: f32,
+) -> f32 {
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let off = vec2<f32>(f32(i & 1), f32(i >> 1u)) * 2.0 - 1.0;
+        sum += dot(textureGatherCompare(pic, samp, uv + texel * off, layer, depth), vec4<f32>(1.0));
+    }
+    return sum / 16.0;
+}
+
 // How much of the light reaches the place `p` (1 all of it): x past bodies, y past trees and
 // buildings, z = how far the picture stands for those here. `n` is the surface's own direction, and
 // `at` the fragment's position, by which the rays' picture is found.

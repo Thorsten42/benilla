@@ -46,8 +46,8 @@ pub(super) const REACH: f32 = 500.0;
 /// (0.0047). By that one the leaves of a tall crown leave no shape on the ground, and a wood's
 /// shade is one even patch.
 const DISC: f32 = 0.003;
-/// The uniform: nine rows.
-const ROWS: usize = 9;
+/// The uniform: nine rows of its own and the light's pictures' ([`super::ROWS`]).
+const ROWS: usize = 9 + super::ROWS;
 const BYTES: u64 = ROWS as u64 * 16;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const TRACED: TextureFormat = TextureFormat::Rg16Float;
@@ -83,6 +83,7 @@ pub(super) struct RayPipelines {
     uniform: Buffer,
     /// [`DISC`], or `$WOW_RAYS_DISC` for the session.
     disc: f32,
+    test: f32,
 }
 
 fn init(
@@ -125,6 +126,8 @@ fn init(
                     texture_2d_array(TextureSampleType::Float { filterable: true }),
                 ),
                 (6, sampler(SamplerBindingType::Filtering)),
+                (8, texture_2d_array(TextureSampleType::Depth)),
+                (9, sampler(SamplerBindingType::Comparison)),
             ),
         ),
     );
@@ -240,6 +243,7 @@ fn init(
             mapped_at_creation: false,
         }),
         disc: dial("WOW_RAYS_DISC", DISC, 0.0..=0.1),
+        test: dial("WOW_RAYS_TEST", 0.0, 0.0..=7.0),
     });
 }
 
@@ -455,7 +459,7 @@ fn rows(
     let down = Vec3::NEG_Y * (2.0 / (size.y * p.y_axis.y));
     let row = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
     let [side, over, to] = frame.axes;
-    [
+    let own = [
         row(turn * corner, 0.0),
         row(turn * across, p.z_axis.z),
         row(turn * down, p.w_axis.z),
@@ -465,7 +469,11 @@ fn rows(
         row(over, 0.0),
         frame.gaps(),
         row(origin, 0.0),
-    ]
+    ];
+    let mut rows = [[0.0; 4]; ROWS];
+    rows[..own.len()].copy_from_slice(&own);
+    rows[own.len()..].copy_from_slice(&frame.rows());
+    rows
 }
 
 /// What the passes read of the world.
@@ -576,7 +584,7 @@ fn rays_pass(
         });
         return;
     };
-    let rows = rows(
+    let mut rows = rows(
         view.clip_from_view,
         view.world_from_view.rotation(),
         view.world_from_view.translation(),
@@ -585,6 +593,7 @@ fn rays_pass(
         &frame,
         pipes.disc,
     );
+    rows[0][3] = pipes.test;
     queue.write_buffer(&pipes.uniform, 0, bytemuck::cast_slice(&rows));
 
     let device = context.render_device().clone();
@@ -605,6 +614,8 @@ fn rays_pass(
             (4, scene.holes.as_entire_binding()),
             (5, scene.masks),
             (6, &pipes.sampler),
+            (8, picture.seen_by(true)),
+            (9, &picture.sampler),
         )),
     );
     let smooth_bind = device.create_bind_group(

@@ -1,8 +1,8 @@
 // tortoise: the drawn shadows asked of the world itself with rays (`benilla_world::shades::rays`).
 // `fs_trace` sends two from each pixel of what the eye sees toward the sun's disc, sixteen pixels
-// together spread over the whole of it; `fs_smooth` takes those sixteen together where the rim of a
-// shadow is that wide, and packs the light with the surface's distance into the layer that
-// `shade.wesl`'s `traced` reads.
+// together spread over the whole of it, where the light's pictures leave a doubt; `fs_smooth` takes
+// those sixteen together where the rim of a shadow is that wide, and packs the light with the
+// surface's distance into the layer that `shade.wesl`'s `traced` reads.
 
 import benilla_assets::shaders::shade;
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
@@ -27,6 +27,8 @@ struct Rays {
     gaps: vec4<f32>,
     // xyz = where the scene's own space begins in the world
     origin: vec4<f32>,
+    // The light's pictures, as the materials have them.
+    shade: shade::Shade,
 }
 
 @group(0) @binding(0) var<uniform> rays: Rays;
@@ -38,6 +40,8 @@ struct Rays {
 @group(0) @binding(5) var masks: texture_2d_array<f32>;
 @group(0) @binding(6) var masks_samp: sampler;
 @group(0) @binding(7) var traced: texture_2d<f32>;
+@group(0) @binding(8) var pictures: texture_depth_2d_array;
+@group(0) @binding(9) var pictures_samp: sampler_comparison;
 
 // Between the kinds of surface `rays_seen.wesl` tells: a room's, leaves, what stands, the land.
 const UNDER_LEAVES: f32 = 0.2;
@@ -106,7 +110,8 @@ const SPREAD: array<u32, 16> = array<u32, 16>(
     0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u,
 );
 
-// x = how much of the light comes through, y = how far off what blocks it stands, 0 for nothing.
+// x = how much of the light comes through, under 0 where the pictures have the say; y = how far off
+// what blocks it stands, 0 for nothing and where no ray was sent.
 @fragment
 fn fs_trace(in: FullscreenVertexOutput) -> @location(0) vec2<f32> {
     let px = vec2<i32>(in.position.xy);
@@ -123,6 +128,21 @@ fn fs_trace(in: FullscreenVertexOutput) -> @location(0) vec2<f32> {
     }
     // Off the surface, and past what it is made of itself.
     let foot = rays.eye.xyz + way(px) * away + n * (0.03 + 0.0008 * away);
+    // Nothing can differ from the pictures where all their texels round a place agree. A crown's
+    // leaves share their light, which takes no ray at all.
+    let test = u32(rays.corner.w);
+    if ((test & 4u) != 0u) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let told = shade::told(rays.shade, pictures, pictures_samp, foot + rays.origin.xyz, n);
+    if (told.y > 0.5) {
+        if (facing.w < UNDER_STANDS && (test & 1u) == 0u) {
+            return vec2<f32>(-1.0, 0.0);
+        }
+        if ((told.x <= 0.0 || told.x >= 1.0) && (test & 2u) == 0u) {
+            return vec2<f32>(told.x, 0.0);
+        }
+    }
     let skip = 0.05 + 0.001 * away;
     let place = SPREAD[u32(px.x & 3) + 4u * u32(px.y & 3)];
     var light = 0.0;
@@ -159,6 +179,9 @@ fn fs_smooth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f32 {
     let wide = away * length(rays.across.xyz);
     let slack = select(0.03 + 1.5 * wide, 1.5, leaves);
     let own = textureLoad(traced, px, 0).xy;
+    if (own.x < 0.0) {
+        return 0.0;
+    }
     var all = vec2<f32>(0.0);
     var nine = vec2<f32>(0.0);
     var far = vec2<f32>(0.0);
@@ -173,11 +196,16 @@ fn fs_smooth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f32 {
                 continue;
             }
             let t = textureLoad(traced, at, 0).xy;
+            if (t.x < 0.0) {
+                continue;
+            }
             all += vec2<f32>(t.x, 1.0);
             if (x < 2 && y < 2) {
                 nine += vec2<f32>(t.x, 1.0);
             }
-            far += (1.0 - t.x) * vec2<f32>(t.y, 1.0);
+            if (t.y > 0.0) {
+                far += (1.0 - t.x) * vec2<f32>(t.y, 1.0);
+            }
         }
     }
     var light = own.x;
