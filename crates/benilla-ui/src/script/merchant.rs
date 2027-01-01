@@ -131,6 +131,14 @@ impl LiveQuery for BuybackRowQuery {
     type Answer = Option<MerchantItem>;
 }
 
+/// The item object the 0-based row of [`BuybackRowQuery`]'s list sells back, by guid: the list
+/// keeps the player's slot (`0xbddf24`), which names it (`0x6228a0`); `None` past the count.
+pub struct BuybackGuidQuery(pub usize);
+
+impl LiveQuery for BuybackGuidQuery {
+    type Answer = Option<u64>;
+}
+
 /// `GetRepairAllCost`'s sum and its damaged flag (`0x4fbd60`), `None` with no repairer open or
 /// no player (`0x4fbd76`).
 pub struct RepairAllCostQuery;
@@ -208,6 +216,12 @@ pub(crate) fn buyback_row(lua: &Lua, model: &Model, index: usize) -> Option<Merc
         Some(row) => row,
         None => model.merchant.as_ref()?.buyback.get(index).cloned(),
     }
+}
+
+/// The item object of the 0-based buy-back row now ([`BuybackGuidQuery`]), none with no host to
+/// ask: the VM's copy holds no object.
+pub(crate) fn buyback_guid(lua: &Lua, index: usize) -> Option<u64> {
+    ask(lua, &BuybackGuidQuery(index)).flatten()
 }
 
 /// What a verb's model-side half reads of the vendor, read at its call before the model is
