@@ -50,6 +50,11 @@ pub struct OwnView {
     /// The `waterDetail` CVar, how much of the waves, the sky's mirror image and the sun's glitter
     /// the map's water shows (`liquid.wesl`); 0, the reference, shows none.
     pub water_detail: f32,
+    /// The `waterReflections` CVar, where the water's mirror image comes from
+    /// (`crate::water_mirror`): 0 what the picture shows already, 1 the world drawn a second time
+    /// from under the water at half the picture's size each way, 2 at its full size. Without
+    /// `waterDetail` it changes nothing.
+    pub reflections: f32,
     /// The `drawnShadows` CVar, how much throws a drawn shadow and how far from the eye, in steps
     /// (`crate::shades`); 0, the reference, draws none.
     pub shadows: f32,
@@ -182,6 +187,13 @@ pub const SETTINGS: &[Setting] = &[
         water_detail
     ),
     amount!(
+        "waterReflections",
+        "WOW_WATER_REFLECTIONS",
+        0.0,
+        Holds::Within(0.0, 2.0),
+        reflections
+    ),
+    amount!(
         "drawnShadows",
         "WOW_SHADOWS",
         0.0,
@@ -259,6 +271,7 @@ impl OwnView {
             grass_wind: 0.0,
             sun_shafts: 0.0,
             water_detail: 0.0,
+            reflections: 0.0,
             shadows: 0.0,
             fov: 0.0,
         };
@@ -318,7 +331,10 @@ mod tests {
             (own.horizon, own.mist, own.lamp_light, own.grass_wind),
             (0.0, 0.0, 0.0, 0.0)
         );
-        assert_eq!((own.sun_shafts, own.water_detail), (0.0, 0.0));
+        assert_eq!(
+            (own.sun_shafts, own.water_detail, own.reflections),
+            (0.0, 0.0, 0.0)
+        );
         assert_eq!(own.shadows, 0.0);
         assert_eq!(own.fov, super::super::CAM_FOV);
         assert_eq!((own.drift, own.drift_speed, own.patches), (1.0, 1.0, 1.0));
