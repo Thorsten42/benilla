@@ -644,6 +644,20 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
         .unwrap(),
         "70 degrees,90 degrees,120 degrees"
     );
+    // A slider of few steps reads them out by name.
+    assert_eq!(
+        s.eval::<String>(
+            "for _, o in GameOptions[3].options do \
+                 if o.cvar == 'drawnShadows' then \
+                     return BenillaTurtleOption_ValueText(o, o.minval) .. ',' \
+                         .. BenillaTurtleOption_ValueText(o, 2) .. ',' \
+                         .. BenillaTurtleOption_ValueText(o, o.maxval) \
+                 end \
+             end"
+        )
+        .unwrap(),
+        "Classic,Medium,Very High"
+    );
     assert!(s
         .eval::<bool>(
             "return type(getglobal(GameOptions[8].options[1].identifier .. 'Dropdown_Init')) \

@@ -190,11 +190,13 @@
             end
 
             -- Its sliders write on release (`OnMouseUp`), as our window writes these.
-            local function Slider(name, cvar, desc, minval, maxval, step, classic, labels)
+            local function Slider(name, cvar, desc, minval, maxval, step, classic, labels, stops)
                 return {
                     name = name, desc = Desc(desc, classic), type = "slider", cvar = cvar,
                     minval = minval, maxval = maxval, step = step, benillaLabels = labels,
-                    -- Our sliders count in yards past 100, in percent below.
+                    -- A slider of few steps names them; the others count in yards past 100, in
+                    -- percent below.
+                    benillaStops = stops,
                     benillaValue = maxval > 100 and "yards" or "percent",
                 }
             end
@@ -205,7 +207,9 @@
                 if ( not value ) then
                     return nil
                 end
-                if ( option.benillaValue == "percent" ) then
+                if ( option.benillaStops ) then
+                    return option.benillaStops[math.floor(value - option.minval + 0.5) + 1]
+                elseif ( option.benillaValue == "percent" ) then
                     return math.floor(value * 100 + 0.5) .. "%"
                 elseif ( option.benillaValue == "yards" ) then
                     return math.floor(value + 0.5) .. " yards"
@@ -378,7 +382,8 @@
             Insert(world, "sunShafts", Slider("BENILLA_OPTION_WATER_DETAIL", "waterDetail",
                 BENILLA_TOOLTIP_WATER_DETAIL, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "waterDetail", Slider("BENILLA_OPTION_SHADOWS", "drawnShadows",
-                BENILLA_TOOLTIP_SHADOWS, 0, 4, 1, "0", { "Classic", "4" }))
+                BENILLA_TOOLTIP_SHADOWS, 0, 4, 1, nil, { "Classic", "Very High" },
+                BENILLA_SHADOW_STEPS))
 
             Insert(Page(DISPLAY, VIDEO), nil, Slider("BENILLA_OPTION_RENDER_SCALE",
                 "renderScale", BENILLA_TOOLTIP_RENDER_SCALE, 0.5, 2, 0.05, "100%",
