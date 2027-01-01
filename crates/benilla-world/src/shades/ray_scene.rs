@@ -5,9 +5,9 @@
 //! A region's corners and triangles already lie on the chip, in Bevy's mesh buffers. Those cannot
 //! be built from as they are, and asking for it would change every mesh buffer of the client, with
 //! the setting on or off; so a region is copied aside on the chip, built from the copy, and the
-//! copy dropped. Solid triangles are one part of a structure and those whose texture has holes another:
-//! a ray asks the shader about the second alone, which reads the texture's alpha from a layer of
-//! [`Masks`]. A region stands as it was until its new bake is built, so nothing flickers.
+//! copy dropped. Solid triangles are one part of a structure and those whose texture has holes
+//! another: a ray asks the shader about the second alone, which reads the texture's alpha from a
+//! layer of [`Masks`]. A region stands as it was until its new bake is built, so nothing flickers.
 
 use std::ops::Range;
 
