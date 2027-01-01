@@ -4,8 +4,9 @@
 //!
 //! The reference's clouds are one dark orange at sundown, which turns to khaki over a sky that is
 //! still blue. Where the sky's low rings are warm and the ring over them is not, a cloud takes the
-//! low rings' colour on the side of the light and the blue one's in the shade. A zone whose whole
-//! sky is red or dusty keeps its own.
+//! low rings' colour on the side of the light and the blue one's in the shade. Under a sky that is
+//! red to the top, Searing Gorge's at every hour, the reference's clouds burn yellow, which broken
+//! up into shapes looks like flames: most of that gives way to the sky's own reds.
 
 use super::WowLighting;
 
@@ -15,9 +16,12 @@ pub(crate) struct Evening {
     /// The colour of the side to the light, and of the shade.
     pub(crate) lit: [f32; 3],
     pub(crate) shade: [f32; 3],
-    /// How far the hour has come to them, 0 (day, night, rain) to 1.
+    /// How far the hour has come to them, 0 (day, night, rain) to 1; [`RED_SKY`] under a red sky.
     pub(crate) much: f32,
 }
+
+/// [`Evening::much`] under a sky that is red to the top.
+const RED_SKY: f32 = 0.7;
 
 impl Evening {
     pub(crate) fn of(light: &WowLighting) -> Self {
@@ -27,10 +31,11 @@ impl Evening {
     /// From the sky's rings at 17, 10 and 4 degrees in a `storm` of 0 to 1.
     fn from_sky([high, low, rim]: [[f32; 3]; 3], storm: f32) -> Self {
         let warm = (2.0 * (low[0] - low[2])).clamp(0.0, 1.0);
-        let blue = (4.0 * (high[2] - high[0])).clamp(0.0, 1.0);
+        let over = 4.0 * (high[2] - high[0]);
+        let over = over.clamp(0.0, 1.0).max(RED_SKY * (-over).clamp(0.0, 1.0));
         let white = low[0].max(low[1]).max(low[2]);
         let mut out = Self {
-            much: warm * blue * (1.0 - 2.0 * storm).clamp(0.0, 1.0),
+            much: warm * over * (1.0 - 2.0 * storm).clamp(0.0, 1.0),
             ..Self::default()
         };
         for i in 0..3 {
@@ -62,11 +67,10 @@ mod tests {
             0.0
         );
         assert!(sky([[18, 52, 66], [51, 87, 112], [51, 159, 175]], 0.0).much < 0.01);
-        // Searing Gorge, whose sky is red at every hour, keeps its clouds.
-        assert_eq!(
-            sky([[165, 74, 45], [203, 77, 15], [252, 96, 10]], 0.0).much,
-            0.0
-        );
+        // Searing Gorge's sky is red at every hour, and its clouds are of its reds.
+        let red = sky([[165, 74, 45], [203, 77, 15], [252, 96, 10]], 0.0);
+        assert!((red.much - RED_SKY).abs() < 1.0e-5, "{red:?}");
+        assert!(red.lit[0] > red.lit[1] && red.lit[1] > red.lit[2] && red.lit[0] > red.shade[0]);
         // Rain is grey.
         assert_eq!(sky(dusk, 0.6).much, 0.0);
     }

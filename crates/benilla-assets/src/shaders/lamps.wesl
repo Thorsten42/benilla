@@ -127,12 +127,12 @@ fn unblued(clock: f32, baked: vec3<f32>, strength: f32) -> vec3<f32> {
     return mix(baked, grey, 0.8 * blue * dark);
 }
 
-/// The light of several lamps together: as it adds up to half of full, and slower and slower from
-/// there on, each hue as it is. Added up plainly the ten torches of a camp made its floor one
-/// yellow sheet, red and green both past full.
+/// The light of several lamps together: as it adds up to two fifths of full, and slower and slower
+/// from there on, never past three quarters, each hue as it is. Added up plainly the ten torches of
+/// a camp made its floor one yellow sheet, red and green both past full.
 fn gathered(sum: vec3<f32>) -> vec3<f32> {
     let most = max(max(sum.r, sum.g), max(sum.b, 1e-4));
-    return sum * ((min(most, 0.5) + 0.45 * (1.0 - exp(-max(most - 0.5, 0.0) / 0.45))) / most);
+    return sum * ((min(most, 0.4) + 0.35 * (1.0 - exp(-max(most - 0.4, 0.0) / 0.35))) / most);
 }
 
 /// What a surface lit `primary` already takes of the lamps' light `sum`. The frame is a byte a

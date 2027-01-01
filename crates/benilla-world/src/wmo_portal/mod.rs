@@ -24,6 +24,7 @@ mod interior;
 mod probe;
 mod room_vis;
 mod seed;
+mod streets;
 
 use fog::{haze_at, select_wmo_fog};
 pub use fog::{CameraWmoFog, WmoFogTarget};
@@ -321,6 +322,8 @@ pub(crate) struct SeedFixes {
     /// The camera orbits the player: the interior fog goes by the player's room, over the flood's
     /// own answer ([`player_haze`]).
     pub(crate) haze_by_player: bool,
+    /// tortoise: an eye over a city's walls sees its open streets ([`streets`]).
+    pub(crate) streets: bool,
 }
 
 /// How far (yd) from the body an eye still orbits it: the longest camera boom is 50. Past it the
@@ -371,6 +374,7 @@ pub(crate) fn compute_wmo_pvs(
     mut instances: Query<(Entity, &mut WmoPortalInstance)>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
+    view: Option<Res<crate::view::ViewDistance>>,
     // Optional: a bare world that runs the flood alone has no tracker to publish it.
     player_room: Option<Res<PlayerWmoRoom>>,
     player_probe: Option<Res<PlayerRoomProbe>>,
@@ -469,6 +473,7 @@ pub(crate) fn compute_wmo_pvs(
                 .map(|room| usize::from(room.group)),
             eye_must_be_inside: !reference_seed,
             haze_by_player: player_at.is_some(),
+            streets: !reference_seed && view.as_ref().is_some_and(|v| v.horizon > 0.0),
         };
         let mut fresh = compute_pvs_fixed(
             model,
@@ -821,6 +826,9 @@ struct Flood<'a> {
     portal_pushed: Vec<bool>,
     /// Runaway backstop, counted across every run of the walk this frame ([`MAX_ITERS`]).
     iters: u32,
+    /// tortoise: each open street in view is a root of its own, so no walk enters one
+    /// ([`SeedFixes::streets`]).
+    streets: bool,
 }
 
 /// A group the walk is in: its [`Step`], with the interior chain as it goes on past it, and the
@@ -878,6 +886,9 @@ impl Flood<'_> {
                 let neighbour = r.group as usize;
                 // Never re-cross the entry portal, and skip the "no group" sentinel.
                 if r.group == u16::MAX || neighbour == came {
+                    continue;
+                }
+                if self.streets && nav.get(neighbour).is_some_and(streets::is_street) {
                     continue;
                 }
                 let Some(info) = model.portal_infos.get(r.portal as usize) else {
@@ -1013,6 +1024,7 @@ fn compute_pvs_fixed<T: FloodTrace>(
         reaches: Vec::new(),
         portal_pushed: vec![false; model.portal_infos.len()],
         iters: 0,
+        streets: false,
     };
 
     // Seed: the down-ray's set, each an independent full-screen root (the client appends both to
@@ -1062,6 +1074,11 @@ fn compute_pvs_fixed<T: FloodTrace>(
                 for g in [found.in_group, found.across].into_iter().flatten() {
                     roots.push((g, usize::MAX, FULL_SCREEN, 0, false));
                 }
+            }
+            if fixes.streets && streets::over_the_walls(model, eye_local[2]) {
+                flood.streets = true;
+                let in_view = streets::in_view(model, clip_from_world, world_from_local);
+                roots.extend(in_view.map(|g| (g, usize::MAX, FULL_SCREEN, 0, false)));
             }
         }
     }
@@ -1714,6 +1731,7 @@ mod tests {
             player: None,
             eye_must_be_inside: true,
             haze_by_player: false,
+            streets: false,
         };
         let run = |flags: u32| {
             let mut model = doorway_model();
@@ -1760,6 +1778,7 @@ mod tests {
             player: Some(1),
             eye_must_be_inside: true,
             haze_by_player: false,
+            streets: false,
         };
         let pvs = compute_pvs_fixed(
             &model,
@@ -1773,6 +1792,31 @@ mod tests {
         assert_eq!(tap.player_roots, vec![1]);
         assert_eq!(tap.near, vec![0], "g0 fails the side test and is in view");
         assert!(pvs.visible[0] && pvs.visible[1]);
+    }
+
+    /// tortoise: an eye over the walls of most of a city's streets draws those in view and the
+    /// rooms their doors show; one below the walls keeps the reference's answer, as does one
+    /// without the long view.
+    #[test]
+    fn the_streets_are_drawn_from_over_the_walls() {
+        // g0 is a room with a door onto the street g1; a far street g3 lies out of the picture.
+        let mut model = doorway_model();
+        model.group_nav[1].flags = EXTERIOR_LIT;
+        model.group_nav[3].flags = EXTERIOR_LIT;
+        model.group_nav[3].bbox_min[1] = 3000.0;
+        model.group_nav[3].bbox_max[1] = 3004.0;
+        let seen = |z: f32, streets: bool| {
+            let fixes = SeedFixes {
+                eye_must_be_inside: true,
+                streets,
+                ..SeedFixes::default()
+            };
+            let (clip, at) = (clip_from_above(20.0, z), Affine3A::IDENTITY);
+            compute_pvs_fixed(&model, [20.0, 0.0, z], None, fixes, &clip, &at, &mut ()).visible
+        };
+        assert_eq!(seen(30.0, false), vec![false, false, true, false, false]);
+        assert_eq!(seen(30.0, true), vec![true, true, true, false, false]);
+        assert_eq!(seen(1.5, true), seen(1.5, false));
     }
 
     /// A camera straight above the doorway model's room, looking down from `z`.
@@ -1796,6 +1840,7 @@ mod tests {
             player: None,
             eye_must_be_inside: true,
             haze_by_player: false,
+            streets: false,
         };
         let run = |z: f32, fixes: SeedFixes| {
             let mut tap = FixTap::default();
@@ -1858,6 +1903,7 @@ mod tests {
                 player,
                 eye_must_be_inside: true,
                 haze_by_player: false,
+                streets: false,
             };
             let pvs = compute_pvs_fixed(
                 &model,
@@ -1896,6 +1942,7 @@ mod tests {
             player: Some(0),
             eye_must_be_inside: true,
             haze_by_player: false,
+            streets: false,
         };
         compute_pvs_fixed(
             &model,
@@ -1936,6 +1983,7 @@ mod tests {
                     player,
                     eye_must_be_inside: true,
                     haze_by_player,
+                    streets: false,
                 },
                 &clip,
                 &Affine3A::IDENTITY,
