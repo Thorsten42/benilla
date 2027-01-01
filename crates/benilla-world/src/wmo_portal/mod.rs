@@ -1811,8 +1811,8 @@ mod tests {
                 streets,
                 ..SeedFixes::default()
             };
-            let (clip, at) = (clip_from_above(20.0, z), Affine3A::IDENTITY);
-            compute_pvs_fixed(&model, [20.0, 0.0, z], None, fixes, &clip, &at, &mut ()).visible
+            let (clip, at) = (clip_from_above(10.0, z), Affine3A::IDENTITY);
+            compute_pvs_fixed(&model, [10.0, 0.0, z], None, fixes, &clip, &at, &mut ()).visible
         };
         assert_eq!(seen(30.0, false), vec![false, false, true, false, false]);
         assert_eq!(seen(30.0, true), vec![true, true, true, false, false]);
