@@ -344,6 +344,26 @@ fn fit(
     }
 }
 
+/// The world's own camera, beside the one under the water.
+type WorldEye<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, &'static Transform, &'static Projection),
+    (With<WorldCamera>, Without<MirrorCamera>),
+>;
+
+/// The camera under the water.
+type WaterEye<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Camera,
+        &'static mut Transform,
+        &'static mut Projection,
+    ),
+    (With<MirrorCamera>, Without<WorldCamera>),
+>;
+
 /// Looks for the water before the eye and puts the camera under it. After every system that moves
 /// the world camera, before the frame's transforms and cameras are worked out.
 fn drive(
@@ -351,12 +371,9 @@ fn drive(
     view: Res<ViewDistance>,
     under: Option<Res<Underwater>>,
     mirror: Option<ResMut<WaterMirror>>,
-    world: Query<(&Camera, &Transform, &Projection), (With<WorldCamera>, Without<MirrorCamera>)>,
+    world: WorldEye,
     sheets: Query<(&WaterChunkInfo, &InheritedVisibility), With<LiquidSurface>>,
-    mut own: Query<
-        (&mut Camera, &mut Transform, &mut Projection),
-        (With<MirrorCamera>, Without<WorldCamera>),
-    >,
+    mut own: WaterEye,
 ) {
     let Some(mut mirror) = mirror else {
         return;
