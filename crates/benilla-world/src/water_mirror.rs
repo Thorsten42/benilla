@@ -17,7 +17,7 @@
 //! buildings have a walk of their own ([`crate::static_gx`]). Off, there is no camera at all and
 //! the picture is one texel.
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{AssetMut, RenderAssetUsages};
 use bevy::camera::visibility::{VisibilitySystems, VisibleEntities};
 use bevy::camera::{CameraUpdateSystems, Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
@@ -339,12 +339,17 @@ fn fit(
     }
     if *stale > 0 {
         *stale -= 1;
-        // The change is the point: it has the materials' bindings made again.
         for water in liquid.iter().flat_map(|l| l.handles()) {
-            let _ = waters.get_mut(water);
+            touch(&mut waters, water);
         }
         let _ = far.iter_mut().count();
     }
+}
+
+/// Marks an asset as changed without changing it, which has its bindings made again. Borrowing it
+/// mutably alone does not: the mark comes with the first write through the borrow.
+fn touch<A: Asset>(assets: &mut Assets<A>, id: impl Into<AssetId<A>>) {
+    let _ = assets.get_mut(id).map(AssetMut::into_inner);
 }
 
 /// The world's own camera, beside the one under the water.
@@ -680,6 +685,31 @@ mod tests {
         assert!(m.on);
         m.step(Some(2.0), 2.3, 0.1);
         assert!(!m.on, "the eye is at the water");
+    }
+
+    /// A water material that is not marked as changed goes on showing the picture from before the
+    /// window had its size.
+    #[test]
+    fn a_touched_material_counts_as_changed() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let (one, _other) = (
+            images.add(picture(UVec2::ONE)),
+            images.add(picture(UVec2::ONE)),
+        );
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<Image>>>()
+            .clear();
+        touch(&mut app.world_mut().resource_mut::<Assets<Image>>(), &one);
+        app.update();
+        let mut events = app
+            .world_mut()
+            .resource_mut::<Messages<AssetEvent<Image>>>();
+        let seen: Vec<_> = events.drain().collect();
+        assert_eq!(seen, [AssetEvent::Modified { id: one.id() }]);
     }
 
     /// Half the size each way at the first step, the view's own at the second, a texel without.
