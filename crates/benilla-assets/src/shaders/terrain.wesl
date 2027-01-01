@@ -480,6 +480,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         shadow_textures_comparison_sampler,
         in.world_position.xyz,
         select(-1.0, 1.0 - mcsh, si >= 0.0),
+        in.clip_position,
     );
 
     // The `terrainp_s.bls` combine, then an LDR clamp:
