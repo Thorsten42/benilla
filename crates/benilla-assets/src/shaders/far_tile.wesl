@@ -9,7 +9,7 @@
 import bevy_pbr::render::{
     mesh_functions,
     forward_io::Vertex,
-    view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
+    view_transformations::position_world_to_clip,
     mesh_view_bindings::view,
 };
 import benilla_assets::shaders::air;
@@ -80,7 +80,8 @@ fn vertex(in: Vertex) -> FarVsOut {
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.uv = in.uv;
     out.bare = mesh_functions::get_tag(in.instance_index);
-    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        w.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -169,7 +170,10 @@ fn shade(in: FarVsOut) -> FarFsOut {
     out.color = vec4<f32>(rgb, 1.0);
     var depth = in.clip_position.z;
     if (wall > 0.0 && in.bare == 0u) {
-        depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);
+        let eye = view.world_position.xyz;
+        let near = view.clip_from_view[3][2];
+        depth = min(
+            depth, air::at_the_wall(w.mist, eye, depth, eye_z, near, wall, FAR_DEPTH_PUSH));
     }
     out.depth = depth;
     return out;

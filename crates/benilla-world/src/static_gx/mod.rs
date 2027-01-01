@@ -20,6 +20,7 @@ use benilla_formats::{ModelBlend, RenderSubmesh, WmoBatchClass};
 
 mod bake;
 mod cull;
+mod mirror; // tortoise: the lists of the view the water mirrors
 mod pick;
 mod pool;
 mod render;
@@ -709,6 +710,7 @@ impl Plugin for StaticGxPlugin {
             (
                 bake::flush_static_gx,
                 cull::cull_cells,
+                mirror::cull_mirror,
                 render::publish_gx_world,
             )
                 .chain_ignore_deferred()

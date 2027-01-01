@@ -98,7 +98,37 @@ struct Air {
     // z = the yards of a way in the near layers, on the map, over which its clouds count in
     // full; w = how much the clouds count at all, 1 a field of the full spread.
     reach: vec4<f32>,
+    // The view the water mirrors (`benilla_world::water_mirror`): x = the water's height, y = how
+    // much of its picture the water shows, z = 1 while it is drawn.
+    mirror: vec4<f32>,
 };
+
+/// The way `way` from `eye` as the mist has it. The view the water mirrors looks from as far under
+/// the water as the eye stands over it, and the mist lies over the water: its ways start at the
+/// eye itself.
+fn lifted(a: Air, eye: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
+    let under = a.mirror.z * max(a.mirror.x - eye.y, 0.0);
+    return vec3<f32>(way.x, way.y - 2.0 * under, way.z);
+}
+
+/// The depth, pushed back by `push`, at which a pixel's ray meets the wall where the detailed land
+/// ends: what stands beyond it is drawn no nearer. `own` is the pixel's depth, `eye_z` its distance
+/// along the look and `near` the projection's own share (`clip_from_view[3][2]`). In the view the
+/// water mirrors the near plane lies in the sheet and not across the look, so a depth there is
+/// `near / eye_z` and a share of its ray's direction, which stays as it is.
+fn at_the_wall(
+    a: Air,
+    eye: vec3<f32>,
+    own: f32,
+    eye_z: f32,
+    near: f32,
+    wall: f32,
+    push: f32,
+) -> f32 {
+    let depth = near / wall * push;
+    let below = a.mirror.z > 0.5 && eye.y < a.mirror.x;
+    return select(depth, own - near / eye_z + depth, below);
+}
 
 /// The least a way rises for the mist: on a level one two heights' difference has no digits left.
 const LEAST_RISE: f32 = 0.25;
@@ -379,10 +409,11 @@ fn clouded(a: Air, way: vec3<f32>) -> vec3<f32> {
 
 /// What a surface asks of the mist at its corners and hands its pixels, as banks and clouds are
 /// far wider than a triangle and a pixel has time neither for twelve waves nor for the clouds'
-/// noise: in xy how thick the broad layer and the low sheet are along `way` against their own, by
-/// the banks ([`bank_pair`]) and the small clouds' windows; in z the clouds' tone; in w how much
-/// the far layer and the glow keep ([`clouded`]).
-fn banked(a: Air, way: vec3<f32>) -> vec4<f32> {
+/// noise: in xy how thick the broad layer and the low sheet are along `from_eye`, the way from
+/// `eye`, against their own, by the banks ([`bank_pair`]) and the small clouds' windows; in z the
+/// clouds' tone; in w how much the far layer and the glow keep ([`clouded`]).
+fn banked(a: Air, eye: vec3<f32>, from_eye: vec3<f32>) -> vec4<f32> {
+    let way = lifted(a, eye, from_eye);
     let pair = bank_pair(a, way);
     if (a.clouds[1].z == 0.0) {
         return vec4<f32>(pair, 0.0, 1.0);
@@ -454,7 +485,7 @@ fn layers(a: Air, behind: vec4<f32>, way: vec3<f32>, corners: vec4<f32>) -> vec4
 
 /// The mist before what is the horizon's own colour already: the far mountains' outline.
 fn before(a: Air, rgb: vec3<f32>, eye: vec3<f32>, at: vec3<f32>, bank: vec4<f32>) -> vec3<f32> {
-    return layers(a, vec4<f32>(rgb, 0.0), at - eye, bank).rgb;
+    return layers(a, vec4<f32>(rgb, 0.0), lifted(a, eye, at - eye), bank).rgb;
 }
 
 /// The mist before the open sky along the unit vector `way`, to lay over it: its colour, already
@@ -487,7 +518,7 @@ fn through(
     // from the eye, as in `closing`.
     let gone = a.state.z * along(at - eye, eye_z);
     let t = clamp((eye_z - a.state.y) / max(gone - a.state.y, 0.001), 0.0, 1.0);
-    return layers(a, vec4<f32>(fog * (t * t), 1.0 - t * t), at - eye, bank);
+    return layers(a, vec4<f32>(fog * (t * t), 1.0 - t * t), lifted(a, eye, at - eye), bank);
 }
 
 /// `rgb`, the colour of a surface there, as the eye sees it.

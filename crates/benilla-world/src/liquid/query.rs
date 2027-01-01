@@ -191,6 +191,8 @@ pub struct WaterChunkInfo {
     grid: LiquidGrid,
     /// tortoise: the squares of a sheet of lava ([`super::lava`]); empty for any other liquid.
     lava: Vec<super::lava::Patch>,
+    /// tortoise: [`LiquidGrid::level`], worked out once.
+    level: f32,
 }
 
 impl WaterChunkInfo {
@@ -205,13 +207,29 @@ impl WaterChunkInfo {
         if self.kind != LiquidKind::Magma || !self.grid.drawn.contains(&true) {
             return None;
         }
-        let middle = [
+        let half = 0.5 * (self.max_x - self.min_x).min(self.max_y - self.min_y);
+        Some((self.middle(), half))
+    }
+
+    /// tortoise: the middle of a sheet of water and half its greater side, Bevy space and yards,
+    /// for the view it mirrors (`crate::water_mirror`); `None` for lava and slime, and for a sheet
+    /// of which nothing is drawn.
+    pub(crate) fn sheet(&self) -> Option<(Vec3, f32)> {
+        if self.kind.is_fullbright() || !self.grid.drawn.contains(&true) {
+            return None;
+        }
+        let half = 0.5 * (self.max_x - self.min_x).max(self.max_y - self.min_y);
+        let middle = self.middle();
+        Some((Vec3::new(middle.x, self.level, middle.z), half))
+    }
+
+    /// tortoise: the middle of the surface, Bevy space.
+    fn middle(&self) -> Vec3 {
+        benilla_assets::coords::wow_to_bevy([
             0.5 * (self.min_x + self.max_x),
             0.5 * (self.min_y + self.max_y),
             self.grid.fallback_z,
-        ];
-        let half = 0.5 * (self.max_x - self.min_x).min(self.max_y - self.min_y);
-        Some((benilla_assets::coords::wow_to_bevy(middle), half))
+        ])
     }
 }
 
@@ -273,6 +291,25 @@ impl LiquidGrid {
         let t1 = z(i, j) + (z(i + 1, j) - z(i, j)) * fx;
         let t2 = z(i, j + 1) + (z(i + 1, j + 1) - z(i, j + 1)) * fx;
         t1 + (t2 - t1) * fy
+    }
+
+    /// tortoise: the height most corners of the drawn cells lie at. The highest of them is not the
+    /// sheet: a cell at its rim may have a corner that stands anywhere.
+    fn level(&self) -> f32 {
+        let cells_x = self.cols.saturating_sub(1).max(1);
+        let mut heights: Vec<f32> = (0..self.drawn.len())
+            .filter(|&cell| self.drawn[cell])
+            .flat_map(|cell| {
+                let at = (cell / cells_x) * self.cols + cell % cells_x;
+                [at, at + 1, at + self.cols, at + self.cols + 1]
+            })
+            .map(|corner| self.positions[corner][2])
+            .collect();
+        if heights.is_empty() {
+            return self.fallback_z;
+        }
+        let mid = heights.len() / 2;
+        *heights.select_nth_unstable_by(mid, f32::total_cmp).1
     }
 
     /// The `(lowest, highest)` wet vertex, for the `/liquid` instrument.
@@ -340,6 +377,7 @@ impl WaterChunkInfo {
                     fallback_z: f32::MIN,
                 },
                 lava: Vec::new(),
+                level: f32::MIN,
             };
         }
         let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
@@ -371,6 +409,18 @@ impl WaterChunkInfo {
             LiquidKind::Magma => super::lava::patches(cols, &positions, &wet),
             _ => Vec::new(),
         };
+        let grid = LiquidGrid {
+            cols,
+            rows,
+            positions,
+            drawn: wet.clone(),
+            wet,
+            origin,
+            u,
+            v,
+            inv_det: (det.abs() > 1e-9).then_some(1.0 / det),
+            fallback_z,
+        };
         WaterChunkInfo {
             min_x,
             max_x,
@@ -378,18 +428,8 @@ impl WaterChunkInfo {
             max_y,
             source,
             kind,
-            grid: LiquidGrid {
-                cols,
-                rows,
-                positions,
-                drawn: wet.clone(),
-                wet,
-                origin,
-                u,
-                v,
-                inv_det: (det.abs() > 1e-9).then_some(1.0 / det),
-                fallback_z,
-            },
+            level: grid.level(),
+            grid,
             lava,
         }
     }
@@ -527,6 +567,7 @@ pub(super) fn wet_footprint(
         lq.wet.clone(),
     );
     info.grid.drawn.clone_from(&lq.drawn);
+    info.level = info.grid.level();
     // tortoise: a cell two rooms share gives its light once, from the sheet that draws it.
     if !info.lava.is_empty() && lq.drawn != lq.wet {
         info.lava = super::lava::patches(info.grid.cols, &info.grid.positions, &lq.drawn);
@@ -1103,6 +1144,23 @@ mod tests {
                 "yaw {deg}°: surface not level (got {z})"
             );
         }
+    }
+
+    /// tortoise: one corner that stands above the sheet does not lift the sheet's height, as
+    /// Stormwind's canals have it: the water at 95.5, a hidden corner at 102.
+    #[test]
+    fn a_lone_high_corner_does_not_lift_the_sheet() {
+        let info = grid_info(
+            LiquidSource::AdtChunk,
+            LiquidKind::Still,
+            5,
+            5,
+            10.0,
+            vec![true; 16],
+            |i, j| if (i, j) == (4, 4) { 102.0 } else { 95.5 },
+        );
+        let (middle, half) = info.sheet().expect("the sheet is drawn");
+        assert_eq!((middle.y, half), (95.5, 20.0));
     }
 
     /// The surface at an XY is the bilinear of its cell's corners, never the grid's highest vertex.

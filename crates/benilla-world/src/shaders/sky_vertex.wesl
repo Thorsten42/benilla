@@ -10,11 +10,26 @@ import bevy_pbr::render::{
     mesh_functions,
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     view_transformations::position_world_to_clip,
+    mesh_view_bindings::view,
 };
 
 /// Reverse-Z "infinitely far": clip z = 0 gives NDC depth exactly 0.0 whatever w, so under bevy's
 /// `GreaterEqual` test a sky fragment passes only where the depth buffer still holds its clear 0.0.
 const SKY_FAR_CLIP_Z: f32 = 0.0;
+
+/// tortoise: how far under the eye this view stands, in yards. The sky hangs round the eye itself,
+/// and the view the water mirrors (`benilla_world::water_mirror`) looks from under the water, as
+/// far below it as the eye is over it. Its near plane lies level, a hand's breadth under the
+/// water, and the clip matrix tells of it: the plane is the matrix's fourth row less its third.
+/// Every other view has an upright near plane, whose third row has no x, y or z.
+fn under_the_eye() -> f32 {
+    let m = view.clip_from_world;
+    if (m[0].z == 0.0 && m[1].z == 0.0 && m[2].z == 0.0) {
+        return 0.0;
+    }
+    let water = -(m[3].w - m[3].z) / (m[1].w - m[1].z);
+    return 2.0 * (water - view.world_position.y);
+}
 
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
@@ -36,6 +51,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
 @if(VERTEX_POSITIONS)
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // tortoise: hung round this view's own place (0 but for the view the water mirrors).
+@if(VERTEX_POSITIONS)
+    out.world_position.y -= under_the_eye();
 @if(VERTEX_POSITIONS)
     out.position = position_world_to_clip(out.world_position.xyz);
     // The one line not from bevy: the far-plane pin.

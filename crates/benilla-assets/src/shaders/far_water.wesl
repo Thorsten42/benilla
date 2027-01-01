@@ -9,7 +9,7 @@
 import bevy_pbr::render::{
     mesh_functions,
     forward_io::Vertex,
-    view_transformations::{position_world_to_clip, view_z_to_depth_ndc},
+    view_transformations::position_world_to_clip,
     mesh_view_bindings::{view, globals},
 };
 import benilla_assets::shaders::air;
@@ -34,6 +34,9 @@ struct WowLight {
     mist: air::Air,
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(90) var<storage, read> w: WowLight;
+// The world as an eye under the water sees it, as `liquid.wesl` has it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var mirror: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var mirror_samp: sampler;
 
 // As in `far_tile.wgsl`.
 const FAR_DEPTH_PUSH: f32 = 0.999;
@@ -74,7 +77,8 @@ fn vertex(in: Vertex) -> FarVsOut {
     out.depth = in.uv.y;
 @if(VERTEX_COLORS)
     out.sheet = in.color;
-    out.bank = air::banked(w.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        w.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 
@@ -97,6 +101,18 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
         swatch_row(shallow, deep, min(i0 + 1.0, 63.0), ocean),
         t - i0,
     );
+}
+
+// What the water shows at a pixel out of the view from under it, a = how much of that holds; so far
+// off the waves lean the image by less than a pixel.
+fn from_below(pixel: vec2<f32>, height: f32) -> vec4<f32> {
+    let holds = water::mirror_holds(w.mist.mirror, height);
+    if (holds <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let at = (pixel - view.viewport.xy) / view.viewport.zw;
+    let image = textureSampleLevel(mirror, mirror_samp, vec2<f32>(1.0 - at.x, at.y), 0.0);
+    return vec4<f32>(image.rgb, holds);
 }
 
 fn shade(in: FarVsOut) -> FarFsOut {
@@ -154,6 +170,7 @@ fn shade(in: FarVsOut) -> FarFsOut {
                 in.kind > 0.5,
                 w.wmo_fog_params.w,
                 water::glints(at, globals.time, grain),
+                from_below(in.clip_position.xy, in.world_position.y),
             );
             rgb = seen.rgb;
             alpha = seen.a;
@@ -181,7 +198,10 @@ fn shade(in: FarVsOut) -> FarFsOut {
     out.color = vec4<f32>(rgb, alpha);
     var depth = in.clip_position.z;
     if (wall > 0.0 && !alone) {
-        depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);
+        let eye = view.world_position.xyz;
+        let near = view.clip_from_view[3][2];
+        depth = min(
+            depth, air::at_the_wall(w.mist, eye, depth, eye_z, near, wall, FAR_DEPTH_PUSH));
     }
     out.depth = depth;
     return out;

@@ -169,6 +169,7 @@
             BENILLA_OPTION_LAMP_LIGHT = "Lamp Light"
             BENILLA_OPTION_SUN_SHAFTS = "Sunbeams"
             BENILLA_OPTION_WATER_DETAIL = "Water Detail"
+            BENILLA_OPTION_WATER_REFLECTIONS = "Water Reflections"
             BENILLA_OPTION_SHADOWS = "Shadows"
             BENILLA_OPTION_FOV = "Field of View"
             BENILLA_OPTION_CLICK_THROUGH_CORPSES = "Click Through Empty Corpses"
@@ -381,7 +382,10 @@
                 BENILLA_TOOLTIP_SUN_SHAFTS, 0, 2, 0.25, "0%", { "Classic", "200%" }))
             Insert(world, "sunShafts", Slider("BENILLA_OPTION_WATER_DETAIL", "waterDetail",
                 BENILLA_TOOLTIP_WATER_DETAIL, 0, 2, 0.25, "0%", { "Classic", "200%" }))
-            Insert(world, "waterDetail", Slider("BENILLA_OPTION_SHADOWS", "drawnShadows",
+            Insert(world, "waterDetail", Slider("BENILLA_OPTION_WATER_REFLECTIONS",
+                "waterReflections", BENILLA_TOOLTIP_WATER_REFLECTIONS, 0, 2, 1, nil,
+                { "Normal", "Ultra" }, BENILLA_WATER_REFLECTIONS))
+            Insert(world, "waterReflections", Slider("BENILLA_OPTION_SHADOWS", "drawnShadows",
                 BENILLA_TOOLTIP_SHADOWS, 0, 4, 1, nil, { "Classic", "Very High" },
                 BENILLA_SHADOW_STEPS))
 

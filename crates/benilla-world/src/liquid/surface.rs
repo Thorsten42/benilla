@@ -103,6 +103,11 @@ struct LiquidEntry {
 }
 
 impl LiquidAssets {
+    /// tortoise: every material there is, for a change of what they all bind.
+    pub(crate) fn handles(&self) -> impl Iterator<Item = &Handle<LiquidMaterial>> {
+        self.materials.values().map(|entry| &entry.material)
+    }
+
     /// The shared material for a kind, renderer and scroll, if one was built and its frames loaded.
     pub(crate) fn material(
         &self,
@@ -344,6 +349,10 @@ pub(super) fn setup_liquid(
     // tortoise: the water's picture of the scene, one for every water material.
     let scene = images.add(crate::water_scene::WaterScene::image());
     commands.insert_resource(crate::water_scene::WaterScene(scene.clone()));
+    // And the view it mirrors.
+    let mirror = crate::water_mirror::WaterMirror::new(&mut images);
+    let mirrored = mirror.picture();
+    commands.insert_resource(mirror);
     for &(kind, dir, stem, count) in FRAME_SETS {
         let Some((frames, frame_count)) =
             load_frame_array(&mut world_assets, &mut images, kind, dir, stem, count)
@@ -424,6 +433,7 @@ pub(super) fn setup_liquid(
                     ),
                     light_buf: world_assets.shared_light.clone(),
                     scene: scene.clone(),
+                    mirror: mirrored.clone(),
                 },
             });
             assets

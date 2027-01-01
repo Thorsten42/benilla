@@ -528,7 +528,8 @@
             "Sets the rows of this page together.\n\n"
             .. "Classic: the original game's look.\n"
             .. "Enhanced: a far view, fog, waves and lamp light at moderate cost.\n"
-            .. "Full: all of them, the farthest view and sunbeams.\n\n"
+            .. "Full: all of them, the farthest view and sunbeams.\n"
+            .. "Ultra: as Full, with the best water and shadows; for a strong graphics card.\n\n"
             .. "Any row can still be moved by hand; the style then reads Custom."
         -- tortoise: 1.12's water is a flat sheet with a scrolling ripple.
         BENILLA_TOOLTIP_WATER_DETAIL =
@@ -536,6 +537,15 @@
             .. "the swell, mirrors the sky at a flat angle and glitters under the sun. 100% is "
             .. "the usual strength.\n\n"
             .. "At 0% water is drawn as in the original game."
+        -- tortoise: 1.12's water mirrors nothing.
+        BENILLA_TOOLTIP_WATER_REFLECTIONS =
+            "What the water mirrors while Water Detail is above 0%.\n\n"
+            .. "Normal: what the picture shows already. What stands outside it is missing, so a "
+            .. "tower's image ends where you look down.\n"
+            .. "Very High: the world is drawn a second time, seen from under the water, so "
+            .. "everything stands whole in it.\n"
+            .. "Ultra: the same, twice as sharp.\n\n"
+            .. "The last two want a strong graphics card."
         BENILLA_TOOLTIP_SHADOWS =
             "Shadows as the sun throws them.\n\n"
             .. "Low: people and creatures.\n"
@@ -601,7 +611,8 @@
                 "RowEnvironmentDistance",
                 "RowGroundCoverDensity", "RowGrassWind", "RowCliffDetail", "RowLightTable", "RowThunder",
                 "RowCloudBanks",
-                "RowLampLight", "RowSunShafts", "RowWaterDetail", "RowShadows",
+                "RowLampLight", "RowSunShafts", "RowWaterDetail",
+                "RowWaterReflections", "RowShadows",
                 "RowFov",
                 "RowSpellDetail", "RowBrightness",
                 "RowWeatherDensity",
@@ -1001,24 +1012,31 @@
                 farclip = 777, horizonDistance = 0, mistDensity = 0, fogDistance = 1,
                 environmentDistance = 1, groundCoverDensity = 1, grassWind = 0, cliffDetail = 0,
                 lightTable = 0, thunder = 0, cloudBanks = 0, lampLight = 0, sunShafts = 0, waterDetail = 0,
-                drawnShadows = 0,
+                waterReflections = 0, drawnShadows = 0,
             } },
             { name = "Enhanced", values = {
                 farclip = 777, horizonDistance = 4000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 2, groundCoverDensity = 1, grassWind = 1, cliffDetail = 1,
                 lightTable = 0, thunder = 1, cloudBanks = 0, lampLight = 1, sunShafts = 0, waterDetail = 1,
-                drawnShadows = 1,
+                waterReflections = 0, drawnShadows = 1,
             } },
             { name = "Full", values = {
                 farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 3, groundCoverDensity = 2, grassWind = 1, cliffDetail = 1,
                 lightTable = 1, thunder = 1, cloudBanks = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
-                drawnShadows = 2,
+                waterReflections = 0, drawnShadows = 2,
+            } },
+            { name = "Ultra", values = {
+                farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
+                environmentDistance = 3, groundCoverDensity = 2, grassWind = 1, cliffDetail = 1,
+                lightTable = 1, thunder = 1, cloudBanks = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
+                waterReflections = 2, drawnShadows = 4,
             } },
         }
 
-        -- The steps of Shadows by name, here and in Turtle's window.
+        -- The steps of Shadows and of Water Reflections by name, here and in Turtle's window.
         BENILLA_SHADOW_STEPS = { "Classic", "Low", "Medium", "High", "Very High" }
+        BENILLA_WATER_REFLECTIONS = { "Normal", "Very High", "Ultra" }
 
         -- The style the values `read(cvar)` gives stand at, or one past the last for Custom.
         function BenillaGraphicsStyle_Of(read)
@@ -2410,11 +2428,24 @@
                                                 BenillaOptionsSliderRow_Setup(this, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <!-- tortoise: our own row; the next light pack reads it. -->
-                                        <Frame name="$parentRowShadows" inherits="BenillaOptionsSliderRowTemplate">
+                                        <!-- tortoise: our own row; the next frame reads it. -->
+                                        <Frame name="$parentRowWaterReflections" inherits="BenillaOptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterDetail" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                BenillaOptionsRow_OnLoad(this, "waterReflections", "Water Reflections",
+                                                    "BENILLA_TOOLTIP_WATER_REFLECTIONS")
+                                                BenillaOptionsSliderRow_Setup(this, 0, 2, 1, nil,
+                                                    BENILLA_WATER_REFLECTIONS)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- tortoise: our own row; the next light pack reads it. -->
+                                        <Frame name="$parentRowShadows" inherits="BenillaOptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWaterReflections" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWaterReflections" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "drawnShadows", "Shadows",

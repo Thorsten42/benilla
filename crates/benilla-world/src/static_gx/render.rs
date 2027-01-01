@@ -78,7 +78,10 @@ pub(crate) struct GxCellDraw {
 /// world cells.
 #[derive(Component, Clone, Copy, Default, ExtractComponent)]
 #[extract_app(bevy::render::RenderApp)]
-pub(crate) struct StaticGxView;
+pub(crate) struct StaticGxView {
+    /// tortoise: the view the water mirrors, which draws lists of its own (`super::mirror`).
+    pub mirror: bool,
+}
 
 /// Mark the world camera, again whenever it respawns.
 fn mark_world_camera(
@@ -86,7 +89,7 @@ fn mark_world_camera(
     cam: Query<Entity, (With<crate::view::WorldCamera>, Without<StaticGxView>)>,
 ) {
     for e in &cam {
-        commands.entity(e).insert(StaticGxView);
+        commands.entity(e).insert(StaticGxView::default());
     }
 }
 
@@ -121,6 +124,8 @@ pub(crate) struct GxWorld {
     pub props: HashMap<Entity, std::sync::Arc<GxCellDraw>>,
     /// This frame's per-group admission per WMO region; the node draws only admitted runs.
     pub visible_wmos: Vec<(Entity, GxSel)>,
+    /// tortoise: the same two lists for the view the water mirrors.
+    pub mirror: super::mirror::GxMirror,
 }
 
 use super::pool::GxTexturePool;
@@ -400,7 +405,7 @@ fn prepare_static_gx(
         keep
     });
 
-    for vis in &gx.visible {
+    for vis in gx.every_doodad() {
         match vis {
             GxDoodadVis::Cell(cell) => {
                 if cache.cells.contains_key(cell) {
@@ -442,7 +447,7 @@ fn prepare_static_gx(
             }
         }
     }
-    for (entity, _) in &gx.visible_wmos {
+    for (entity, _) in gx.every_wmo() {
         if cache.wmos.contains_key(entity) {
             continue;
         }
@@ -504,7 +509,7 @@ fn prepare_static_gx(
     // The kill-bit sync: on a new bitmap revision, rewrite the kill column, re-upload and rebuild
     // the runs. A cell that changed out of view syncs on re-entry.
     // Prop regions carry no faders. A cell that only casts syncs too.
-    let seen = gx.visible.iter().filter_map(|vis| match vis {
+    let seen = gx.every_doodad().filter_map(|vis| match vis {
         GxDoodadVis::Cell(cell) => Some(cell),
         GxDoodadVis::Prop(..) => None,
     });
@@ -539,12 +544,12 @@ fn prepare_static_gx(
         render_queue.write_buffer(&gpu.record_table, 0, bytemuck::cast_slice(&gpu.records));
         gpu.fog_applied.clone_from(&sel.fog);
     };
-    for (entity, sel) in &gx.visible_wmos {
+    for (entity, sel) in gx.every_wmo() {
         if let (Some(gpu), Some(draw)) = (cache.wmos.get_mut(entity), gx.wmos.get(entity)) {
             sync_fog(gpu, draw, sel);
         }
     }
-    for vis in &gx.visible {
+    for vis in gx.every_doodad() {
         let GxDoodadVis::Prop(entity, sel) = vis else {
             continue; // cell items are never on the interior lane
         };
@@ -739,11 +744,12 @@ pub(crate) fn static_gx_pass(
     )>,
     mut render_context: RenderContext,
 ) {
-    let (target, depth, view_offset, _marker) = view.into_inner();
+    let (target, depth, view_offset, marker) = view.into_inner();
     {
         let _t = super::gx_perf_guard(4);
         let gx = world.resource::<GxWorld>();
-        if gx.visible.is_empty() && gx.visible_wmos.is_empty() {
+        let (visible, visible_wmos) = gx.seen_by(*marker);
+        if visible.is_empty() && visible_wmos.is_empty() {
             return;
         }
         let cache = world.resource::<GxGpuCache>();
@@ -757,12 +763,12 @@ pub(crate) fn static_gx_pass(
         // WMO regions first, then the doodad phase near-first, the 1.12 client's WMO-then-doodad
         // drain order. Cells draw whole; a region draws only its admitted runs.
         let mut resolved: Vec<(&GxCellGpu, &GxCellDraw, Option<&GxSel>)> = Vec::new();
-        for (entity, sel) in &gx.visible_wmos {
+        for (entity, sel) in visible_wmos {
             if let (Some(gpu), Some(draw)) = (cache.wmos.get(entity), gx.wmos.get(entity)) {
                 resolved.push((gpu, draw, Some(sel)));
             }
         }
-        for vis in &gx.visible {
+        for vis in visible {
             match vis {
                 GxDoodadVis::Cell(cell) => {
                     if let (Some(gpu), Some(draw)) = (cache.cells.get(cell), gx.cells.get(cell)) {
@@ -908,6 +914,9 @@ pub(super) fn publish_gx_world(gx: Res<super::StaticGx>, mut out: ResMut<GxWorld
     }
     if out.visible_wmos != w.visible_wmos {
         out.visible_wmos.clone_from(&w.visible_wmos);
+    }
+    if out.mirror != w.mirror {
+        out.mirror.clone_from(&w.mirror);
     }
 }
 

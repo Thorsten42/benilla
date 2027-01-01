@@ -278,7 +278,8 @@ fn vertex(in: Vertex) -> TerrainVsOut {
         vec3<f32>(1.0),
     );
     // tortoise: the mist's banks before this surface, worked out at its corners (`air::banked`).
-    out.bank = air::banked(wow_light.mist, out.world_position.xyz - view.world_position.xyz);
+    out.bank = air::banked(
+        wow_light.mist, view.world_position.xyz, out.world_position.xyz - view.world_position.xyz);
     return out;
 }
 

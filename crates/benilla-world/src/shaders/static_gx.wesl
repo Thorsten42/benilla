@@ -332,7 +332,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
     out.primary = vertex_light(v.normal, point_lit, vc, v.word);
     out.haze = vec4<f32>(0.0);
     if (wow_light.mist.state.x > 0.5) {
-        let bank = air::banked(wow_light.mist, p_cam);
+        let bank = air::banked(wow_light.mist, view.world_position, p_cam);
         if ((v.word & WORD_WMO) == 0u) {
             out.haze = air::through(
                 wow_light.mist,

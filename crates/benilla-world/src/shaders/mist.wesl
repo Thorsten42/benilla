@@ -21,10 +21,12 @@ struct Out {
 @vertex
 fn vertex(in: Vertex) -> Out {
     let corner = in.position.xy;
-    let near = view.view_from_clip * vec4<f32>(corner, 1.0, 1.0);
+    // Not by way of the near plane, which is the water's in the view that it mirrors.
+    let m = view.clip_from_view;
+    let way = vec4<f32>(corner.x / m[0].x, corner.y / m[1].y, -1.0, 0.0);
     var out: Out;
     out.position = vec4<f32>(corner, 0.0, 1.0);
-    out.way = (view.world_from_view * vec4<f32>(near.xyz / near.w, 0.0)).xyz;
+    out.way = (view.world_from_view * way).xyz;
     return out;
 }
 
