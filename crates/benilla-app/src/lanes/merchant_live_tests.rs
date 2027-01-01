@@ -512,7 +512,8 @@ fn a_buyback_rows_tooltip_is_the_sold_items() {
     const CREATOR: u16 = 10;
     const MAKER: u64 = 0x9;
     const SETUP: &str = r#"
-        ITEM_RANDOM_ENCHANT = "<Random enchantment>"; ITEM_CREATED_BY = "<Made by %s>"
+        ITEM_SUFFIX_TEMPLATE = "%s %s"; ITEM_RANDOM_ENCHANT = "<Random enchantment>"
+        ITEM_CREATED_BY = "<Made by %s>"
         local b = CreateFrame("Button", "B"); b:SetPoint("CENTER", 0, 0); b:SetWidth(10); b:SetHeight(10)
         CreateFrame("GameTooltip", "TT", nil, "TestTooltipTemplate")
         TT:SetScript("OnTooltipAddMoney", function() Money = arg1 end)
