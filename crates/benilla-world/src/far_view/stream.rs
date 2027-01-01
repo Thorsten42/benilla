@@ -22,6 +22,7 @@ use crate::lighting::{SharedLightBuffer, WowLighting};
 use crate::schedule::WorldLive;
 use crate::terrain_stream::{TerrainStreamer, ViewFocus};
 use crate::view::{ViewDistance, WorldCamera};
+use crate::water_mirror::WaterMirror;
 use crate::wdl::WdlStreamer;
 use crate::world_map::CurrentMap;
 
@@ -198,7 +199,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(light: &Buffer, stores: &mut Stores) -> Self {
+    fn new(light: &Buffer, mirror: &WaterMirror, stores: &mut Stores) -> Self {
         let grain = benilla_farview::grain::rock_grain();
         Self {
             light: light.clone(),
@@ -210,6 +211,7 @@ impl Shared {
                 },
                 extension: FarWaterExt {
                     light_buf: light.clone(),
+                    mirror: mirror.picture(),
                 },
             }),
             grain: stores
@@ -243,6 +245,7 @@ struct MapTiles<'w> {
     wdts: Option<Res<'w, Assets<WdtIndex>>>,
     wdl: Option<Res<'w, WdlStreamer>>,
     light: Option<Res<'w, SharedLightBuffer>>,
+    mirror: Option<Res<'w, WaterMirror>>,
 }
 
 impl MapTiles<'_> {
@@ -295,12 +298,12 @@ fn stream_far_tiles(
         far.map = dir.to_string();
     }
     let workers = far.workers.get_or_insert_with(Workers::start);
-    let Some(light) = map.light.as_ref() else {
+    let (Some(light), Some(mirror)) = (map.light.as_ref(), map.mirror.as_ref()) else {
         return;
     };
     let shared = far
         .shared
-        .get_or_insert_with(|| Shared::new(&light.0, &mut stores));
+        .get_or_insert_with(|| Shared::new(&light.0, mirror, &mut stores));
 
     for baked in workers.take(TILES_PER_FRAME) {
         if let Some(tile) = far.tiles.get_mut(&baked.id) {
@@ -631,7 +634,7 @@ mod tests {
         assert!(water.contains("eye_z <= wall"));
         assert!(benilla_assets::materials::LIQUID_WGSL.contains("clip_z > wow_light.fog_params.w"));
         for line in [
-            "depth = min(depth, view_z_to_depth_ndc(-wall) * FAR_DEPTH_PUSH);",
+            "depth, air::at_the_wall(w.mist, eye, depth, eye_z, near, wall, FAR_DEPTH_PUSH));",
             "const FAR_DEPTH_PUSH: f32 = 0.999;",
         ] {
             assert!(ground.contains(line) && water.contains(line), "{line}");

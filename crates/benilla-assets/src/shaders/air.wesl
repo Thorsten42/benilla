@@ -111,6 +111,25 @@ fn lifted(a: Air, eye: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(way.x, way.y - 2.0 * under, way.z);
 }
 
+/// The depth, pushed back by `push`, at which a pixel's ray meets the wall where the detailed land
+/// ends: what stands beyond it is drawn no nearer. `own` is the pixel's depth, `eye_z` its distance
+/// along the look and `near` the projection's own share (`clip_from_view[3][2]`). In the view the
+/// water mirrors the near plane lies in the sheet and not across the look, so a depth there is
+/// `near / eye_z` and a share of its ray's direction, which stays as it is.
+fn at_the_wall(
+    a: Air,
+    eye: vec3<f32>,
+    own: f32,
+    eye_z: f32,
+    near: f32,
+    wall: f32,
+    push: f32,
+) -> f32 {
+    let depth = near / wall * push;
+    let below = a.mirror.z > 0.5 && eye.y < a.mirror.x;
+    return select(depth, own - near / eye_z + depth, below);
+}
+
 /// The least a way rises for the mist: on a level one two heights' difference has no digits left.
 const LEAST_RISE: f32 = 0.25;
 

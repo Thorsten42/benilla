@@ -38,7 +38,7 @@ fn glints(p: vec2<f32>, t: f32, grain: f32) -> f32 {
 // Water too far off for its waves to be seen one by one: what they come to together. `base` is the
 // reference's combine, `v` the way to the eye, `horizon` and `high` the sky's colours low and
 // under its zenith, `sun` the glitter's colour, `glint` how much of the sheet here throws the sun
-// back ([`glints`]).
+// back ([`glints`]), `image` what of the world it mirrors, a = how much of that holds.
 fn from_afar(
     base: vec4<f32>,
     v: vec3<f32>,
@@ -49,6 +49,7 @@ fn from_afar(
     ocean: bool,
     strength: f32,
     glint: f32,
+    image: vec4<f32>,
 ) -> vec4<f32> {
     // The waves' slopes, a mean one: a rough sheet never lies as flat to the eye as a mirror, so
     // the far sea keeps some of its own colour and shows the sky from higher up. As much of it as
@@ -58,7 +59,8 @@ fn from_afar(
     let level = clamp(v.y, 0.0, 1.0);
     let facing = min(sqrt(level * level + tilt * tilt), 1.0);
     let mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * min(strength, 1.0);
-    let sky = mix(horizon, high, pow(min(level + tilt, 1.0), 0.5));
+    let open = mix(horizon, high, pow(min(level + tilt, 1.0), 0.5));
+    let sky = mix(open, image.rgb, image.a);
     // The sun's path, as `liquid.wesl`'s: wider and dimmer, as many facets share a pixel, and in
     // glints. As bright as the near one it was a white bar down a lake seen from a mountain.
     let flat_r = vec3<f32>(-v.x, v.y, -v.z);
@@ -299,6 +301,12 @@ fn mirrored(
 // sways a little too much for it, a far shore a little too little.
 const IMAGE_FAR: f32 = 25.0;
 
+// How much of the view from under the water a sheet at `height` shows: the one it was drawn for all
+// that there is, one at another height nothing. `row` is `air::Air::mirror`.
+fn mirror_holds(row: vec4<f32>, height: f32) -> f32 {
+    return row.y * (1.0 - smoothstep(0.5, 1.5, abs(height - row.x)));
+}
+
 // What the water mirrors along `r` from `start`, out of the view from under it: that view sees at
 // each place of its picture what flat water shows the eye there, left and right changed over, so
 // the image is read where the leaning ray's end would lie. a = how much of it holds: water at
@@ -310,7 +318,7 @@ fn from_below(
     start: vec3<f32>,
     r: vec3<f32>,
 ) -> vec4<f32> {
-    let holds = sea.mirror.y * (1.0 - smoothstep(0.5, 1.5, abs(start.y - sea.mirror.x)));
+    let holds = mirror_holds(sea.mirror, start.y);
     if (holds <= 0.0) {
         return vec4<f32>(0.0);
     }
@@ -468,6 +476,7 @@ fn waved(
             ocean,
             strength,
             glints(world_pos.xz, t, footprint),
+            from_below(mirror_pic, scene_samp, sea, world_pos, flat_r),
         );
         return mix(vec4<f32>(rgb, alpha), far, smoothstep(0.5, 0.96, eye_z / wall));
     }

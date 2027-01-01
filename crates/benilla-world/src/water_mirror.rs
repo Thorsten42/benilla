@@ -311,8 +311,8 @@ fn raise(
     ));
 }
 
-/// Gives the picture the size the setting and the window ask for. A water material holds the
-/// image it was made with, so each is made again after the new one.
+/// Gives the picture the size the setting and the window ask for. A water material, near or far,
+/// holds the image it was made with, so each is made again after the new one.
 fn fit(
     view: Res<ViewDistance>,
     mirror: Option<Res<WaterMirror>>,
@@ -320,6 +320,7 @@ fn fit(
     liquid: Option<Res<LiquidAssets>>,
     mut images: ResMut<Assets<Image>>,
     mut waters: ResMut<Assets<LiquidMaterial>>,
+    mut far: ResMut<Assets<FarWaterMaterial>>,
     mut stale: Local<u8>,
 ) {
     let Some(mirror) = mirror else {
@@ -337,10 +338,11 @@ fn fit(
     }
     if *stale > 0 {
         *stale -= 1;
+        // The change is the point: it has the materials' bindings made again.
         for water in liquid.iter().flat_map(|l| l.handles()) {
-            // The change is the point: it has the material's bindings made again.
             let _ = waters.get_mut(water);
         }
+        let _ = far.iter_mut().count();
     }
 }
 
@@ -544,6 +546,31 @@ mod tests {
                 // Nearer is more, as the depth test has it.
                 assert!(z < last);
                 last = z;
+            }
+        }
+    }
+
+    /// A far surface is pushed back to the wall where the detailed land ends. With the cut a depth is
+    /// the projection's share over the distance and a part of its ray's own, so the depth of a
+    /// ray's place at the wall follows from any other place on it, as `air::at_the_wall` has it.
+    #[test]
+    fn a_rays_depth_at_the_wall_follows_from_any_place_on_it() {
+        use bevy::camera::CameraProjection;
+        let plane = 1.5;
+        let under = mirror_pose(&eye(), plane);
+        let cut = PerspectiveProjection {
+            near_clip_plane: cut_at(&under, plane),
+            ..optic()
+        };
+        let near = cut.get_clip_from_view().w_axis.z;
+        let half = (cut.fov * 0.5).tan();
+        let wall = 777.0;
+        for (x, y) in [(0.0, 0.0), (0.6, 0.3), (-0.8, -0.2), (0.3, 0.9)] {
+            let way = under.rotation * Vec3::new(x * half * cut.aspect_ratio, y * half, -1.0);
+            let depth = |far: f32| on_picture(&under, &cut, under.translation + way * far).z;
+            for eye_z in [300.0, 900.0, 5000.0] {
+                let at_wall = depth(eye_z) - near / eye_z + near / wall;
+                assert!((at_wall - depth(wall)).abs() < 1.0e-5, "{x} {y} {eye_z}");
             }
         }
     }
