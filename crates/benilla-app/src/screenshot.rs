@@ -111,7 +111,11 @@ fn ask_for_captures(mut commands: Commands, mut hosted_vm: crate::script_calls::
 }
 
 /// Names the file and hands the encode and write to a worker, off the frame.
-fn write_capture(captured: On<ScreenshotCaptured>, mut state: ResMut<ScreenshotState>) {
+fn write_capture(
+    captured: On<ScreenshotCaptured>,
+    mut state: ResMut<ScreenshotState>,
+    spot: crate::spot::Spot,
+) {
     // No folder under a `$WOW_CAPTURE` run or without an exe directory: report it as a failure.
     let Some(dir) = crate::local_state::screenshots_dir() else {
         let _ = state.tx.send(Outcome::Failed(
@@ -133,14 +137,13 @@ fn write_capture(captured: On<ScreenshotCaptured>, mut state: ResMut<ScreenshotS
     };
 
     let tx = state.tx.clone();
+    // tortoise: the camera's view goes into the file, so that a picture tells where it was taken.
+    let note = spot.line();
     IoTaskPool::get()
         .spawn(async move {
             let outcome = std::fs::create_dir_all(&dir)
-                .and_then(|()| {
-                    dynamic
-                        .save_with_format(&path, image::ImageFormat::Png)
-                        .map_err(std::io::Error::other)
-                })
+                .and_then(|()| crate::spot::png(&dynamic, note.as_deref()))
+                .and_then(|file| std::fs::write(&path, file))
                 .map(|()| Outcome::Saved(path.clone()))
                 .unwrap_or_else(|e| Outcome::Failed(format!("{}: {e}", path.display())));
             let _ = tx.send(outcome);
