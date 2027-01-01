@@ -246,6 +246,7 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("lighting::GameClock", "CLOSE/absorb"),
     ("lighting::PropProbeSlot", "CLOSE/move-engine"),
     ("lighting::PropProbes", "CLOSE/move-engine"),
+    ("liquid::FlowTable", "record"),
     ("liquid::WaterChunkInfo", "CLOSE/absorb"),
     ("map_proj::WorldProj", "CLOSE/move-game"),
     ("map_proj::ZoneRect", "CLOSE/move-game"),

@@ -31,6 +31,7 @@ use benilla_assets::materials::LiquidMaterial;
 use benilla_assets::AssetSet;
 
 mod drift;
+mod flow; // tortoise: rivers that flow
 pub(crate) mod lava; // tortoise: the light and the sparks of lava
 mod query;
 #[cfg(test)]
@@ -39,6 +40,7 @@ mod spatial;
 mod surface;
 
 // The submodules are private: this list is everything the rest of the client may name.
+pub use flow::FlowTable;
 pub use query::{
     camera_claim, describe_at, liquid_at, player_claim, surfaces_at, unit_claim, water_floor_at,
     water_surface_at, EyeLiquid, FoamPatch, LiquidClaim, LiquidHit, LiquidSource, RoomPlacements,
@@ -88,6 +90,7 @@ impl Plugin for LiquidPlugin {
             .init_resource::<Underwater>()
             .init_resource::<SubmergedEye>()
             .init_resource::<WaterIndex>()
+            .init_resource::<FlowTable>()
             // PreUpdate: a surface streamed by last frame's commands is indexed before anyone asks.
             .add_systems(PreUpdate, maintain_water_index)
             .add_systems(Startup, surface::setup_liquid.after(AssetSet::Open))

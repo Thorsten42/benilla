@@ -11,6 +11,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 
+use super::flow::{carried, FlowTable, TileFlow};
 use super::query::{wet_footprint, FoamPatch, LiquidSource, WmoPool};
 use crate::collision::liquid_layers;
 use crate::lighting::WATER_SHININESS;
@@ -25,6 +26,8 @@ use benilla_formats::{read_texture_mip_chain, BlpMipChain, LiquidKind, LiquidMes
 #[derive(Resource, Default)]
 pub(crate) struct LiquidAssets {
     materials: HashMap<LiquidKey, LiquidEntry>,
+    /// tortoise: which way the rivers run.
+    flow: FlowTable,
 }
 
 /// Which of the reference's three liquid renderers draws a surface: `0x6b62e0` sends the type
@@ -147,14 +150,17 @@ pub(crate) struct LiquidSoundSource {
 /// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile.
 pub(crate) fn spawn_liquids<'a>(
     commands: &mut Commands,
-    liquids: impl Iterator<Item = &'a LiquidMesh>,
+    liquids: impl Iterator<Item = &'a LiquidMesh> + Clone,
     liquid_assets: Option<&LiquidAssets>,
+    // tortoise: the map's directory and the tile, for the way its rivers run.
+    tile: Option<(&str, i32, i32)>,
     meshes: &mut Assets<Mesh>,
     entities: &mut Vec<Entity>,
 ) {
     let Some(liquid) = liquid_assets else {
         return;
     };
+    let flow = tile.and_then(|tile| TileFlow::of(&liquid.flow, tile, liquids.clone()));
     for lq in liquids {
         // The scene fog (the ADT passes submit none and draw under the scene submit `0x66ff20`),
         // and never a scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
@@ -166,7 +172,7 @@ pub(crate) fn spawn_liquids<'a>(
         entities.push(
             commands
                 .spawn((
-                    Mesh3d(meshes.add(liquid_bevy_mesh(lq, None))),
+                    Mesh3d(meshes.add(carried(liquid_bevy_mesh(lq, None), lq, flow.as_ref()))),
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
                     LiquidSurface,
@@ -340,12 +346,16 @@ pub(super) fn setup_liquid(
     world_assets: Option<ResMut<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<LiquidMaterial>>,
+    mut flow: ResMut<FlowTable>,
 ) {
     let (Some(_config), Some(mut world_assets)) = (config, world_assets) else {
         return; // no client data → no terrain, so no water either
     };
     // Light, fog and the water swatches come off the shared global-light buffer, as for terrain.
-    let mut assets = LiquidAssets::default();
+    let mut assets = LiquidAssets {
+        flow: std::mem::take(&mut *flow),
+        ..default()
+    };
     // tortoise: the water's picture of the scene, one for every water material.
     let scene = images.add(crate::water_scene::WaterScene::image());
     commands.insert_resource(crate::water_scene::WaterScene(scene.clone()));
@@ -565,6 +575,7 @@ mod tests {
                     material: Handle::default(),
                 },
             )]),
+            ..default()
         }
     }
 
@@ -588,6 +599,7 @@ mod tests {
                         &mut commands,
                         sheets.iter(),
                         Some(&assets),
+                        None,
                         &mut meshes,
                         &mut ents,
                     );
