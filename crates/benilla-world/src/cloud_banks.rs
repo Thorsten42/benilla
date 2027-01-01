@@ -624,6 +624,10 @@ type BankView = (
     &'static Msaa,
 );
 
+/// The pass that lays the banks over the frame, for the passes that order themselves against it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CloudBanksPass;
+
 /// `PostProcess`, before the glow: the march into the small target, then that laid over the frame
 /// the glow reads. Both only on the part of the picture the banks can show on, and neither with
 /// all of them beside it or behind the eye.
@@ -800,6 +804,7 @@ impl Plugin for CloudBanksPlugin {
                 Core3d,
                 cloud_banks_pass
                     .in_set(Core3dSystems::PostProcess)
+                    .in_set(CloudBanksPass)
                     .before(crate::ffx_glow::ffx_glow_pass),
             );
     }
