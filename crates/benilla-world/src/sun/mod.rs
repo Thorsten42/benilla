@@ -18,6 +18,7 @@ mod bolt;
 mod follow;
 mod materials;
 mod mesh;
+mod second_moon;
 mod setup;
 
 use follow::{follow_moons, follow_stars, follow_sun};
