@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(spans.take(12), 30..42);
         assert_eq!(spans.end, 42);
         spans.give(b);
-        assert_eq!(spans.free, [0..30]);
+        assert_eq!((spans.free.len(), spans.free[0].clone()), (1, 0..30));
         assert_eq!(spans.take(30), 0..30);
         assert!(spans.free.is_empty());
         // Nothing has a place and takes none.
