@@ -26,8 +26,8 @@ use crate::static_gx::{GxCellDraw, GxItemDraw, GxKey, GxRegions};
 
 /// How much farther off than [`REACH`] a region is kept once it is built, yards.
 const KEPT: f32 = 100.0;
-/// The rays are trusted once every region this near is built, yards: what is missing farther off
-/// throws no shadow here that anyone would miss for the second it takes.
+/// The rays are trusted from the moment every region this near is built, yards: what is missing
+/// farther off throws no shadow here that anyone would miss for the second it takes.
 const WHOLE_WITHIN: f32 = 250.0;
 /// The most corners one frame builds structures from, but for a single region larger than that.
 const CORNERS_A_FRAME: u32 = 300_000;
@@ -84,8 +84,8 @@ impl Spans {
     }
 }
 
-/// The alpha of every texture with holes, a layer each, at [`MASK`] texels a side. A layer is never
-/// given back while the setting is on: the game has some hundreds of such textures in all.
+/// The alpha of every texture with holes, a layer each, at [`MASK`] texels a side. A layer is given
+/// back only with all the others, when they run out ([`gather`]).
 struct Masks {
     texture: Texture,
     view: TextureView,
@@ -172,7 +172,9 @@ pub(super) struct RayScene {
     holes: Buffer,
     spans: Spans,
     masks: Masks,
-    /// Whether everything near the eye is in it.
+    /// Whether everything near the eye has been in it since the eye came here. What comes later
+    /// throws no ray's shadow for the frame or two until it is in too, which shows less than every
+    /// shadow changing its kind would.
     whole: bool,
 }
 
@@ -209,7 +211,7 @@ impl RayScene {
         }
     }
 
-    /// `None` until everything near the eye is in it.
+    /// `None` until everything near the eye has been in it.
     pub(super) fn bindings(&self) -> Option<SceneBindings<'_>> {
         let tlas = self.tlas.as_ref()?;
         self.whole.then_some(SceneBindings {
@@ -324,6 +326,34 @@ pub(super) struct OnChip<'w> {
     images: Res<'w, RenderAssets<GpuImage>>,
 }
 
+impl OnChip<'_> {
+    /// How many corners a region has, once all of it is on the chip: before that the world does not
+    /// draw it either ([`crate::static_gx`]).
+    fn corners(&self, region: &GxCellDraw) -> Option<u32> {
+        let id = region.mesh.id();
+        let RenderMeshBufferInfo::Indexed {
+            index_format: IndexFormat::Uint32,
+            ..
+        } = self.meshes.get(id)?.buffer_info
+        else {
+            return None;
+        };
+        let corners = self.allocator.mesh_vertex_slice(&id)?.range;
+        pictures(region)
+            .all(|t| self.images.get(t).is_some())
+            .then_some(corners.end - corners.start)
+    }
+}
+
+/// The textures with holes of a region, as often as its items have them.
+fn pictures(region: &GxCellDraw) -> impl Iterator<Item = AssetId<Image>> + '_ {
+    region
+        .draws
+        .iter()
+        .filter(|item| item.cutout)
+        .filter_map(|item| item.texture)
+}
+
 /// Brings the scene up to the frame: drops what is gone or far, builds what is new, nearest first,
 /// and says anew where all of it stands when anything changed.
 pub(super) fn gather(
@@ -359,8 +389,9 @@ pub(super) fn gather(
         keep
     });
     let mut changed = held != scene.built.len() || scene.origin != space(centre);
+    scene.whole &= !scene.built.is_empty();
 
-    let mut due: Vec<(f32, GxKey, &GxCellDraw)> = gx
+    let mut due: Vec<(f32, u32, GxKey, &GxCellDraw)> = gx
         .iter()
         .filter(|(key, region)| {
             scene
@@ -368,54 +399,30 @@ pub(super) fn gather(
                 .get(key)
                 .is_none_or(|b| b.mesh != region.mesh.id())
         })
-        .map(|(key, region)| (away(centre, region), key, region))
-        .filter(|(away, ..)| *away < REACH)
+        .filter_map(|(key, region)| {
+            let away = away(centre, region);
+            let corners = (away < REACH).then(|| chip.corners(region))??;
+            Some((away, corners, key, region))
+        })
         .collect();
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut jobs: Vec<Job> = Vec::new();
     let mut masks: Vec<(u32, &GpuImage)> = Vec::new();
-    let (mut corners, mut indices) = (0, 0);
-    for (_, key, region) in &due {
-        let id = region.mesh.id();
-        let (Some(mesh), Some(vertices)) =
-            (chip.meshes.get(id), chip.allocator.mesh_vertex_slice(&id))
-        else {
-            continue;
-        };
-        if !matches!(
-            mesh.buffer_info,
-            RenderMeshBufferInfo::Indexed {
-                index_format: IndexFormat::Uint32,
-                ..
-            }
-        ) {
-            continue;
-        }
-        let size = vertices.range.end - vertices.range.start;
+    let (mut corners, mut indices) = (0u32, 0u32);
+    for &(_, size, key, region) in &due {
         if corners > 0 && corners + size > CORNERS_A_FRAME {
             break;
         }
-        let pictures = || {
-            region
-                .draws
-                .iter()
-                .filter(|item| item.cutout)
-                .filter_map(|item| item.texture)
-        };
-        // A texture still on its way holds its region back.
-        if !pictures().all(|t| chip.images.get(t).is_some()) {
-            continue;
-        }
-        for texture in pictures() {
+        for texture in pictures(region) {
             let next = scene.masks.layers.len() as u32;
             scene.masks.layers.entry(texture).or_insert_with(|| {
-                masks.push((next, chip.images.get(texture).expect("seen above")));
+                masks.push((next, chip.images.get(texture).expect("it is on the chip")));
                 next
             });
         }
         let job = Job {
-            key: *key,
+            key,
             region,
             solid: runs(&region.draws, false),
             holed: runs(&region.draws, true),
@@ -426,6 +433,12 @@ pub(super) fn gather(
         corners += size;
         indices += count(&job.solid) + count(&job.holed);
         jobs.push(job);
+    }
+    // A texture dropped and loaded anew takes another layer, so after hours of play they run out:
+    // the scene starts over with those round the eye.
+    if scene.masks.layers.len() as u32 > device.limits().max_texture_array_layers {
+        *scene = RayScene::new(&device);
+        return;
     }
     let (Some(mask_pipe), Some(holes_pipe)) = (
         cache.get_render_pipeline(pipes.mask),
@@ -439,14 +452,14 @@ pub(super) fn gather(
     };
 
     changed |= pack(&mut scene.built, &queue) || !jobs.is_empty();
-    let whole = |built: &HashMap<GxKey, Built>| {
+    let near_ones = |built: &HashMap<GxKey, Built>| {
         !built.is_empty()
             && due
                 .iter()
-                .all(|(away, key, _)| *away > WHOLE_WITHIN || built.contains_key(key))
+                .all(|(away, _, key, _)| *away > WHOLE_WITHIN || built.contains_key(key))
     };
     if !changed {
-        scene.whole = whole(&scene.built);
+        scene.whole |= near_ones(&scene.built);
         return;
     }
 
@@ -599,7 +612,7 @@ pub(super) fn gather(
         }
     }
     scene.place(&device, centre);
-    scene.whole = whole(&scene.built);
+    scene.whole |= near_ones(&scene.built);
     encoder.build_acceleration_structures(&entries, scene.tlas.as_ref());
     queue.submit([encoder.finish()]);
     for (blas, _) in &made {
