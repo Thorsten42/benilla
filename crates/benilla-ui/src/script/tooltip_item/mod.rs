@@ -892,7 +892,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // `SetBuybackItem` (`0x536300`) tests its slot with `lua_isnumber` before its receiver
     // (`0x536322`, usage `0x855634`), then takes row `ftol(slot) - 1` when it is below the count,
     // compared unsigned (`0x536401`-`0x53640f`), with no vendor test, and hands the builder the
-    // object its slot names with no block (`0x536441`-`0x536481`).
+    // object its slot names, with no block (`0x6228a0` → `0x52b650`).
     for (method, buyback) in [("SetMerchantItem", false), ("SetBuybackItem", true)] {
         m.set(
             method,

@@ -132,7 +132,7 @@ impl LiveQuery for BuybackRowQuery {
 }
 
 /// The item object the 0-based row of [`BuybackRowQuery`]'s list sells back, by guid: the list
-/// keeps the player's slot (`0xbddf24`), which names it (`0x536434`); `None` past the count.
+/// keeps the player's slot (`0xbddf24`), which names it (`0x6228a0`); `None` past the count.
 pub struct BuybackGuidQuery(pub usize);
 
 impl LiveQuery for BuybackGuidQuery {

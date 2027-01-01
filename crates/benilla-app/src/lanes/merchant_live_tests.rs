@@ -500,7 +500,7 @@ fn roll_tables(c: &mut Client) {
         )));
 }
 
-/// `SetBuybackItem` builds the sold item's own object (`0x536441`-`0x536481`): its full name, its
+/// `SetBuybackItem` builds the sold item's own object (`0x536300` → `0x52b650`): its full name, its
 /// rolled enchants where a template's plate says `ITEM_RANDOM_ENCHANT` (`0x52c991`), and what the
 /// vendor pays (`0x52e40f`). The maker's name landing late builds it again off the same object
 /// (`0x52e5a7`), and with no vendor open it is built without the price (`0x52e384`). A record not
