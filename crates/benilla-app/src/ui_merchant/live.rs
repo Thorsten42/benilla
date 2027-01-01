@@ -10,8 +10,8 @@ use bevy::prelude::*;
 
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::{
-    BuybackRowQuery, ItemRepairCostQuery, MerchantHead, MerchantHeadQuery, MerchantItem,
-    MerchantRowQuery, RepairAllCostQuery, RepairCostQuery,
+    BuybackGuidQuery, BuybackRowQuery, ItemRepairCostQuery, MerchantHead, MerchantHeadQuery,
+    MerchantItem, MerchantRowQuery, RepairAllCostQuery, RepairCostQuery,
 };
 
 use super::{
@@ -98,6 +98,13 @@ impl MerchantLive<'_, '_> {
         }))
     }
 
+    /// The item object of buy-back row `index` ([`Self::buyback`]'s), by guid.
+    fn buyback_guid(&self, index: usize) -> Option<u64> {
+        let player = &self.player()?.0;
+        let &slot = buyback_order(player).get(index)?;
+        player.player_buyback_slot(slot)
+    }
+
     /// `GetRepairAllCost`'s pair at a repairer with a player (`0x4fbd6d`), the costs after the
     /// open vendor's discount (`0x4faf8a`).
     pub(super) fn repair_all(&self) -> Option<Option<(u32, bool)>> {
@@ -158,6 +165,7 @@ impl crate::script_calls::live::LiveFamily for MerchantLive<'_, '_> {
         ask.answer(|_: &MerchantHeadQuery| self.head())
             || ask.answer(|q: &MerchantRowQuery| self.row(q.0))
             || ask.answer(|q: &BuybackRowQuery| self.buyback(q.0))
+            || ask.answer(|q: &BuybackGuidQuery| Some(self.buyback_guid(q.0)))
             || ask.answer(|_: &RepairAllCostQuery| self.repair_all())
             || ask.answer(|q: &RepairCostQuery| self.repair_cost(q.bag, q.slot))
             || ask.answer(|q: &ItemRepairCostQuery| self.own_repair_cost(q.0))

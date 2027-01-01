@@ -60,6 +60,15 @@ impl LiveQuery for BagGuidQuery {
     type Answer = Option<(i64, u32, ContainerSlot)>;
 }
 
+/// The item object of this guid now, whatever slot names it, a buy-back slot's too: the object
+/// `GetItemInSlot` hands back (`0x6228a0`), read by its guid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemObjectQuery(pub u64);
+
+impl LiveQuery for ItemObjectQuery {
+    type Answer = Option<ContainerSlot>;
+}
+
 /// `HasKey()` now (`0x48ae90`): whether the player owns a `BagFamily` key item anywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HasKeyQuery;
@@ -142,6 +151,15 @@ pub(crate) fn find_guid(lua: &Lua, model: &Model, guid: u64) -> Option<(i64, u32
         held.sort_by_key(|&(bag, slot, _)| (bag, slot));
         held.first().map(|&(bag, slot, s)| (bag, slot, s.clone()))
     })
+}
+
+/// The item object `guid` now ([`ItemObjectQuery`]), none for guid 0. The VM keeps no copy: only a
+/// container's and the doll's slots have one, which [`find_guid`] and the worn walk read.
+pub(crate) fn item_object(lua: &Lua, guid: u64) -> Option<ContainerSlot> {
+    (guid != 0)
+        .then(|| ask(lua, &ItemObjectQuery(guid)))
+        .flatten()
+        .flatten()
 }
 
 /// `HasKey()` now ([`HasKeyQuery`]).

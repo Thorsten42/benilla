@@ -348,7 +348,9 @@ pub use guild::{
     UnitGuild, MAX_RANKS, MIN_RANKS, RANK_RIGHT_BITS,
 };
 pub use guild_read::{GuildAnswer, GuildRead, OwnGuild, UnitGuildRead};
-pub use held::{BagGuidQuery, BagHead, BagItemsQuery, BagQuery, BagSlotQuery, HasKeyQuery};
+pub use held::{
+    BagGuidQuery, BagHead, BagItemsQuery, BagQuery, BagSlotQuery, HasKeyQuery, ItemObjectQuery,
+};
 pub use host::{CallHost, CallTail, LiveReader};
 pub use input_verbs::{
     BindingInput, ClickCall, ClickMode, ClickPress, FiredInput, HeldInput, LookCall,
@@ -410,9 +412,9 @@ pub use mail::{
 };
 pub use measure::TextMeasure;
 pub use merchant::{
-    BuybackRowQuery, ItemRepairCostQuery, ItemStatsHead, MerchantCall, MerchantHead,
-    MerchantHeadQuery, MerchantItem, MerchantRowQuery, MerchantState, RepairAllCostQuery,
-    RepairCostQuery, RepairCosts,
+    BuybackGuidQuery, BuybackRowQuery, ItemRepairCostQuery, ItemStatsHead, MerchantCall,
+    MerchantHead, MerchantHeadQuery, MerchantItem, MerchantRowQuery, MerchantState,
+    RepairAllCostQuery, RepairCostQuery, RepairCosts,
 };
 pub(crate) use minimap::apply_model_attrs as apply_minimap_model_attrs;
 pub use minimap::{
