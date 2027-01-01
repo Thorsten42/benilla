@@ -372,6 +372,10 @@ mod ordering_tests {
             ),
             ("weather/precip/mod.rs", "push_precip: PostUpdate"),
             ("cloud_banks.rs", "extract: ExtractSchedule"),
+            (
+                "clouds/fine.rs",
+                "set_fine: clouds/mod.rs puts it in LightingConsumeSet",
+            ),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
