@@ -467,7 +467,22 @@ fn waved(
         sky = mix(sky, whole.rgb, whole.a * shows);
     }
     let to_light = -normalize(sea.sun);
-    let rl = max(dot(r, to_light), 0.0);
+    // A swimmer's eye is so close that the finest wave is broad as a plate, and mirrored the sun as
+    // one white blob: there the ripples on it show, and break it into sparks.
+    let close = 1.0 - smoothstep(2.0, 6.0, dist);
+    var r_spark = r;
+    if (close > 0.0) {
+        let ripple = wave_noise(vec2<f32>(
+            0.94 * world_pos.x + 0.34 * world_pos.z - 0.16 * t,
+            0.94 * world_pos.z - 0.34 * world_pos.x + 0.05 * t,
+        ) / 0.1);
+        let tilt = 0.2 * close * vec2<f32>(
+            0.94 * ripple.y - 0.34 * ripple.z,
+            0.34 * ripple.y + 0.94 * ripple.z,
+        );
+        r_spark = reflect(-v, normalize(n - vec3<f32>(tilt.x, 0.0, tilt.y)));
+    }
+    let rl = max(dot(r_spark, to_light), 0.0);
     // Sparks where a wave's facet mirrors the sun. Where the waves are too fine for the screen
     // their sparks run together into the sun's path: narrow to the sides, long toward the eye.
     var flat_r = reflect(-v, vec3<f32>(0.0, 1.0, 0.0));
@@ -476,12 +491,13 @@ fn waved(
     let toward = max(side, 0.0);
     // The path shows on the facets that lean toward the sun, so the waves break it up.
     let lean = smoothstep(-0.02, 0.07, dot(wv.xy * rough + sw.yz, normalize(to_light.xz)));
-    let path = pow(toward, 1400.0) * exp(-rise * rise * 9.0) * (0.2 + 1.5 * lean);
+    // Close by every facet is seen by itself, and the path would be a white stem over them.
+    let path = pow(toward, 1400.0) * exp(-rise * rise * 9.0) * (0.2 + 1.5 * lean) * (1.0 - close);
     // The sparks keep to a fan about the sun's path, wider near the eye.
     let fan = pow(toward, 90.0);
     let sun_rgb = sun_colour(sea.spec, sea.diffuse, sea.night);
     let glitter = min(
-        sun_rgb * (3.4 * pow(rl, 420.0) * fan + 0.05 * pow(rl, 30.0) + 2.0 * shine * path),
+        sun_rgb * (3.4 * pow(rl, mix(420.0, 1500.0, close)) * fan + 0.05 * pow(rl, 30.0) + 2.0 * shine * path),
         vec3<f32>(0.85),
     );
     // Crests a little lighter, troughs a little darker, as light gathers and thins in them.
