@@ -1,8 +1,8 @@
 //! tortoise: the drawn shadows' highest step: where the pictures taken from the sun
-//! ([`super::render`]) leave a doubt, whether it reaches a place is asked of the trees and buildings
-//! themselves, with rays ([`super::ray_scene`]). A branch then throws its own shadow as far as
-//! [`REACH`], sharp where it is near what it falls on and soft where it is far, which no picture's
-//! texels do.
+//! ([`super::render`]) leave a doubt, whether it reaches a place is asked of the trees and
+//! buildings themselves, with rays ([`super::ray_scene`]). A branch then throws its own shadow as
+//! far as [`REACH`], sharp where it is near what it falls on and soft where it is far, which no
+//! picture's texels do.
 //!
 //! Three passes before the world: `rays_seen` draws the depth and the direction of what the eye
 //! sees; `rays_trace` takes the pictures' word where all their texels round a place agree and sends

@@ -45,8 +45,8 @@ const RUN_OUT: usize = 8;
 /// Which way the rivers run, tile by tile: a player's own table, read once at the start.
 #[derive(Resource, Default)]
 pub struct FlowTable {
-    /// By the map's directory in lower case and the tile's column and row: [`SIDE`] rows of corners,
-    /// each the bytes east and south.
+    /// By the map's directory in lower case and the tile's column and row: [`SIDE`] rows of
+    /// corners, each the bytes east and south.
     tiles: HashMap<(String, u8, u8), Box<[[i8; 2]]>>,
 }
 

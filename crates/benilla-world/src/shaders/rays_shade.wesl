@@ -77,7 +77,11 @@ fn closed(c: RayIntersection) -> vec2<bool> {
 // How far along the ray from `foot` something stands that blocks the sun; 0 when nothing does.
 fn blocked(foot: vec3<f32>, dir: vec3<f32>, skip: f32) -> f32 {
     var rq: ray_query;
-    rayQueryInitialize(&rq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, skip, 600.0, foot, dir));
+    rayQueryInitialize(
+        &rq,
+        scene,
+        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, skip, 600.0, foot, dir),
+    );
     // Whether the crowns are open along this ray: asked once, at the first leaf that would close
     // it, as every layer of a crown opens together.
     var asked = false;
@@ -104,8 +108,8 @@ fn blocked(foot: vec3<f32>, dir: vec3<f32>, skip: f32) -> f32 {
     return select(max(hit.t, 1e-3), 0.0, hit.kind == RAY_QUERY_INTERSECTION_NONE);
 }
 
-// From here on a pixel sends one ray in place of two, yards from the eye: a pixel is wider there than
-// the rim of most shadows, and sixteen of them together still see all of the disc.
+// From here on a pixel sends one ray in place of two, yards from the eye: a pixel is wider there
+// than the rim of most shadows, and sixteen of them together still see all of the disc.
 const ONE_RAY: f32 = 90.0;
 
 // The sun's disc is spread over sixteen pixels: each has two of its 32 places, one of the inner and
