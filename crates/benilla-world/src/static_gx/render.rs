@@ -32,7 +32,7 @@ use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, CORE_3D_DEPTH_FORMAT};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 
 mod cast;
-pub(crate) use cast::{GxCast, GxCastLayout, GxCasters};
+pub(crate) use cast::{GxCast, GxCastLayout, GxCasters, GxKey, GxRegions};
 
 /// One baked item's draw facts, in bake order: the vertex word's low bits index its record.
 #[derive(Clone)]
@@ -703,8 +703,11 @@ fn kill_bit(killed: &[u64], i: usize) -> u32 {
 }
 
 /// Group 0: bevy's view uniform and the `wow_shared_light` storage every material binds.
+///
+/// tortoise: the world view's, and that of the view the water mirrors, whose shadows' picture ends
+/// before the layer the rays draw for the eye.
 #[derive(Resource)]
-struct GxViewBind(BindGroup);
+struct GxViewBind([BindGroup; 2]);
 
 fn prepare_view_bind(
     mut commands: Commands,
@@ -721,16 +724,20 @@ fn prepare_view_bind(
         return;
     };
     let layout = pipeline_cache.get_bind_group_layout(&pipes.view_layout);
-    commands.insert_resource(GxViewBind(render_device.create_bind_group(
-        "static_gx_view",
-        &layout,
-        &BindGroupEntries::sequential((
-            view_binding,
-            light.0.as_entire_binding(),
-            &shades.view,
-            &shades.sampler,
-        )),
-    )));
+    let bind = |picture: &TextureView| {
+        render_device.create_bind_group(
+            "static_gx_view",
+            &layout,
+            &BindGroupEntries::sequential((
+                view_binding.clone(),
+                light.0.as_entire_binding(),
+                picture,
+                &shades.sampler,
+            )),
+        )
+    };
+    let binds = [bind(&shades.view), bind(shades.seen_by(true))];
+    commands.insert_resource(GxViewBind(binds));
 }
 
 /// The retained draw, before Bevy's opaque pass.
@@ -811,7 +818,8 @@ pub(crate) fn static_gx_pass(
             multiview_mask: None,
         });
         let span = diagnostics.pass_span(&mut pass, "static_gx");
-        pass.set_bind_group(0, &view_bind.0, &[view_offset.offset]);
+        let view_bind = &view_bind.0[usize::from(marker.mirror)];
+        pass.set_bind_group(0, view_bind, &[view_offset.offset]);
         for (gpu, draw, sel) in &resolved {
             let Some(mesh) = meshes.get(draw.mesh.id()) else {
                 continue;

@@ -551,8 +551,10 @@
             .. "Low: people and creatures.\n"
             .. "Medium: trees and buildings near you too.\n"
             .. "High: the same, twice as far.\n"
-            .. "Very High: farther still, and with soft edges.\n\n"
-            .. "The last two want a strong graphics card.\n\n"
+            .. "Very High: farther still, and with soft edges.\n"
+            .. "Ultra: ray traced, sharp to the last leaf and as far as you can make them out. "
+            .. "A graphics card without ray tracing draws Very High instead.\n\n"
+            .. "The last three want a strong graphics card.\n\n"
             .. "At Classic there are the map's own shadows and the oval under a body, as in the "
             .. "original game."
         -- tortoise: 1.12's camera opens to one fixed angle.
@@ -1030,12 +1032,12 @@
                 farclip = 1277, horizonDistance = 8000, mistDensity = 1, fogDistance = 1,
                 environmentDistance = 3, groundCoverDensity = 2, grassWind = 1, cliffDetail = 1,
                 lightTable = 1, thunder = 1, cloudBanks = 1, lampLight = 1, sunShafts = 1, waterDetail = 1,
-                waterReflections = 2, drawnShadows = 4,
+                waterReflections = 2, drawnShadows = 5,
             } },
         }
 
         -- The steps of Shadows and of Water Reflections by name, here and in Turtle's window.
-        BENILLA_SHADOW_STEPS = { "Classic", "Low", "Medium", "High", "Very High" }
+        BENILLA_SHADOW_STEPS = { "Classic", "Low", "Medium", "High", "Very High", "Ultra" }
         BENILLA_WATER_REFLECTIONS = { "Normal", "Very High", "Ultra" }
 
         -- The style the values `read(cvar)` gives stand at, or one past the last for Custom.
@@ -2450,7 +2452,7 @@
                                             <Scripts><OnLoad>
                                                 BenillaOptionsRow_OnLoad(this, "drawnShadows", "Shadows",
                                                     "BENILLA_TOOLTIP_SHADOWS")
-                                                BenillaOptionsSliderRow_Setup(this, 0, 4, 1, nil,
+                                                BenillaOptionsSliderRow_Setup(this, 0, 5, 1, nil,
                                                     BENILLA_SHADOW_STEPS)
                                             </OnLoad></Scripts>
                                         </Frame>

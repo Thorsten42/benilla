@@ -423,6 +423,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             shades_samp,
             in.world_position.xyz,
             in.normal,
+            in.position,
         ));
     }
     rgb += base.rgb * lamps::rest(in.primary, lamp_light(in.world_position.xyz, in.normal));

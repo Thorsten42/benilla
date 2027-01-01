@@ -1146,13 +1146,14 @@ pub(crate) const REGISTERED: &[Registered] = &[
          this changes nothing",
     ),
     // tortoise: the drawn shadows. The knob is [`benilla_world::view::ViewDistance::shadows`], 0
-    // to 4 (`benilla_world::shades`); `$WOW_SHADOWS` overrides it for the session.
+    // to 5 (`benilla_world::shades`); `$WOW_SHADOWS` overrides it for the session.
     ours(
         "drawnShadows",
         "0",
         "tortoise: the reference has a map's baked shadows and the oval under a body alone; a step \
          here draws shadows as the sun throws them, 1 those of bodies, 2 to 4 those of trees and \
-         buildings too, farther with each, and 0 is the reference",
+         buildings too, farther with each, 5 asks the trees and buildings themselves with rays \
+         where the graphics chip can (4 elsewhere), and 0 is the reference",
     ),
     // tortoise: a player's own light tables. The knob is
     // [`benilla_world::view::ViewDistance::light_table`]; `$WOW_LIGHT_TABLE`, a folder of them,
