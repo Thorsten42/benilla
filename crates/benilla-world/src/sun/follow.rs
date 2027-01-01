@@ -391,6 +391,7 @@ pub(super) fn follow_moons(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     light: Res<WowLighting>,
     debug: Res<DebugState>,
+    view: Res<crate::view::ViewDistance>,
     mut gate: FlareGate,
     mut mats: ResMut<Assets<CelestialMaterial>>,
     mut sprites: BodySprites<MoonSprite>,
@@ -477,15 +478,28 @@ pub(super) fn follow_moons(
                 tf.scale = Vec3::splat(size * dist);
                 let span = quant_span(disc_span(to_moon.y, size));
                 // tortoise: with Turtle's colour its alpha byte starts at 0xFF like the others'.
-                let clear = if super::second_moon_shows() { 1.0 } else { 0.0 };
-                let fade_w = benilla_assets::quantize(seed.unwrap_or(clear), 255.0);
+                let shows = super::second_moon_shows();
+                let clear = if shows { 1.0 } else { 0.0 };
+                // And with the mist on it is seen through the zone's air.
+                let air = (shows && view.mist > 0.0).then_some(&*light);
+                let moon = super::second_moon::seen(air, to_moon.y);
+                let fade_w = benilla_assets::quantize(seed.unwrap_or(clear) * moon.alpha, 255.0);
                 benilla_assets::write_gated(
                     &mut mats,
                     &mat.0,
-                    |m| m.extension.span != span || m.extension.fade.w != fade_w,
+                    |m| {
+                        m.extension.span != span
+                            || m.extension.fade.w != fade_w
+                            || (shows && m.extension.fade.y != moon.bright)
+                            || (shows && m.base.base_color != moon.color)
+                    },
                     |m| {
                         m.extension.span = span;
                         m.extension.fade.w = fade_w;
+                        if shows {
+                            m.extension.fade.y = moon.bright;
+                            m.base.base_color = moon.color;
+                        }
                     },
                 );
             }
@@ -623,6 +637,7 @@ mod tests {
         app.init_resource::<CameraInteriorClaim>();
         app.init_resource::<CloudCoverage>();
         app.init_resource::<DebugState>();
+        app.init_resource::<crate::view::ViewDistance>();
         // Dry (depth 0), where the submersion fade is the exact identity.
         app.init_resource::<crate::liquid::SubmergedEye>();
         app.insert_resource(WowLighting {
