@@ -296,7 +296,7 @@ fn build_light_data(
     // tortoise: the fork's own lanes, on what the reference's pack left free.
     let eye = cam.single().ok().map(|t| t.translation());
     let seconds = time.elapsed_secs_f64();
-    own.pack(&mut fresh, (l, &view, &debug), eye, &lights_q, seconds);
+    own.pack(&mut fresh, (l, &view, &debug), eye, seconds);
     // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame,
     // which a pool that changes frame to frame needs.
     static POINTS_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> =

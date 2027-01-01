@@ -22,14 +22,14 @@ const LEVEL: f32 = 8.0;
 /// A square full of lava, in its own cells of 4 1/6 yards a side.
 const FULL: f32 = 14.7;
 /// How far over the sheet its light hangs, and the yards it ends at.
-const RISE: f32 = 1.5;
+const RISE: f32 = 3.0;
 const END: f32 = 16.0;
 /// Where the light would be full, below 0: it eases out from the lamp itself on. The sign also
 /// tells `lamps.wesl`'s `waver` that this is no flame: lava swells slowly and does not flicker.
 const START: f32 = -4.0;
 /// The light's colour, and how bright a square full of lava is.
 const COLOUR: [f32; 3] = [1.0, 0.4, 0.1];
-const STRENGTH: f32 = 1.0;
+const STRENGTH: f32 = 1.3;
 /// The places of a square that sparks rise from.
 const PLACES: usize = 3;
 

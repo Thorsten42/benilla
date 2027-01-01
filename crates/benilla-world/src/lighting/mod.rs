@@ -7,6 +7,7 @@ use benilla_assets::AssetSet;
 use benilla_formats::{LightCatalog, LiquidKind};
 
 mod blob; // off-world light blobs (portrait booths, body panes, glue scene)
+mod brought; // tortoise: the lamps that models, buildings and lava bring by themselves
 mod daynight; // the sun, moon and day/night curves
 mod flames; // tortoise: the light of a fire whose model carries none
 mod global_light; // the shared global-light storage buffer

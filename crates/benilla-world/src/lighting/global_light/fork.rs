@@ -18,13 +18,13 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use super::{commit_raw, LightRooms, LightStd430, WorldPointLight};
+use super::LightStd430;
 use crate::dev_state::DebugState;
-use crate::lighting::{lamps, WowLighting};
+use crate::lighting::{brought, lamps, WowLighting};
 use crate::view::ViewDistance;
 
-/// The yards round the eye in which a building's own lights are lamps (`lampLight`).
-const HOUSE_REACH: f32 = 160.0;
+/// The yards round the eye in which lava is lamps (`lampLight`): a lake of it is hundreds.
+const LAVA_REACH: f32 = 240.0;
 
 /// The fork's resources of the pack and the lamps' upload.
 pub(super) fn register(app: &mut App) {
@@ -53,8 +53,19 @@ pub(super) struct OwnPack<'w, 's> {
     mist: Option<Res<'w, crate::mist::Mist>>,
     breeze: Option<Res<'w, crate::breeze::Breeze>>,
     lamps: lamps::LampWork<'w, 's>,
-    /// The fires whose models carry no light, lamps under `lampLight`.
-    flames: Query<'w, 's, (&'static crate::lighting::Flame, &'static GlobalTransform)>,
+    /// The models' and the buildings' own lights, lamps under `lampLight` while they stand still.
+    lights: Query<'w, 's, brought::OwnLight>,
+    /// The fires whose models carry no light, lamps too.
+    flames: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static crate::lighting::Flame,
+            &'static GlobalTransform,
+        ),
+    >,
+    brought: Local<'s, brought::Brought>,
     /// The sunbeams' frame.
     shafts: Option<ResMut<'w, crate::sun_shafts::SunShaftsFrame>>,
     /// The drawn shadows' frame.
@@ -74,7 +85,6 @@ impl OwnPack<'_, '_> {
         fresh: &mut LightStd430,
         (l, view, debug): (&WowLighting, &ViewDistance, &DebugState),
         eye: Option<Vec3>,
-        lights: &Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
         seconds: f64,
     ) {
         let cam_pos = eye.unwrap_or(Vec3::ZERO);
@@ -85,35 +95,24 @@ impl OwnPack<'_, '_> {
         // 0 is the reference.
         fresh.rows[19][3] = view.water_detail;
         fresh.rows[20][1..].copy_from_slice(&l.sky[1][..3]);
-        // With Lamp Light on, a building's own lights are lamps too. All of them in reach, whether
-        // their rooms are drawn or not, or turning the head would make the region anew.
-        let near = |at: Vec3| at.distance_squared(cam_pos) < HOUSE_REACH * HOUSE_REACH;
-        let house: Vec<lamps::Lamp> = if view.lamp_light > 0.0 {
-            let mut house: Vec<lamps::Lamp> = lights
-                .iter()
-                .filter(|(_, gt, rooms)| rooms.is_some() && near(gt.translation()))
-                .filter_map(|(pl, gt, _)| {
-                    let s = pl.intensity / (4.0 * std::f32::consts::PI);
-                    let rgb = commit_raw(pl.color.map(|c| c * s));
-                    lamps::house_lamp(gt.translation(), rgb)
-                })
-                .collect();
-            let lit: Vec<Vec3> = lights
-                .iter()
-                .map(|(_, gt, _)| gt.translation())
-                .filter(|at| near(*at))
-                .collect();
-            let flames = self.flames.iter().filter_map(|(flame, gt)| {
-                let (scale, _, at) = gt.to_scale_rotation_translation();
-                near(at).then_some((at, scale.max_element(), *flame))
-            });
-            crate::lighting::flames::flame_lamps(flames, &lit, &mut house);
-            house.extend(self.lamps.lava(cam_pos, HOUSE_REACH));
-            house
+        // With Lamp Light on, the lights that stand still are lamps too: a building's own, all of
+        // them in reach, whether their rooms are drawn or not, or turning the head would make the
+        // region anew; the models' in the open; fires and lava.
+        if view.lamp_light > 0.0 {
+            let lava = &self.lamps;
+            let brought = self.brought.gather(
+                cam_pos,
+                seconds,
+                self.lights.iter(),
+                self.flames.iter(),
+                (lava.sheets(), || lava.lava(cam_pos, LAVA_REACH)),
+            );
+            self.lamps.resolve(view.lamp_light, eye, brought);
+            self.brought.mark(&mut fresh.points);
         } else {
-            Vec::new()
-        };
-        self.lamps.resolve(view.lamp_light, eye, &house);
+            self.brought.forget();
+            self.lamps.resolve(0.0, eye, &[]);
+        }
         // The moment a fire's light wavers at; 0 without lamps.
         let waver_clock = self.lamps.clock(seconds);
         fresh.rows[12][3] = waver_clock;
@@ -126,14 +125,8 @@ impl OwnPack<'_, '_> {
             ),
             air,
             cam_pos,
-            // A room's own are lamps already, of the region above.
-            lights
-                .iter()
-                .filter(|(_, _, rooms)| rooms.is_none())
-                .map(|(pl, gt, _)| {
-                    let s = pl.intensity / (4.0 * std::f32::consts::PI);
-                    (gt.translation(), commit_raw(pl.color.map(|c| c * s)))
-                }),
+            // Those that stand are lamps already, of the region above.
+            self.brought.moving().iter().copied(),
         );
         if let Some(shafts) = self.shafts.as_mut() {
             let frame = crate::sun_shafts::SunShaftsFrame::of(l, view.sun_shafts);
