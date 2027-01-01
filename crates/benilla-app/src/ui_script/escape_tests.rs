@@ -656,7 +656,7 @@ fn turtles_options_window_takes_benillas_settings_as_rows() {
              end"
         )
         .unwrap(),
-        "Classic,Medium,Very High"
+        "Classic,Medium,Ultra"
     );
     assert!(s
         .eval::<bool>(

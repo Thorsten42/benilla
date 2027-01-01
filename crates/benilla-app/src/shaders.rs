@@ -274,6 +274,18 @@ mod tests {
                 "benilla_world/shaders/shades_cast.wesl",
                 vec![plain(&[]), plain(&["SHADE_BODY"])],
             ),
+            // tortoise: the rays of the drawn shadows' highest step: what the eye sees, the scene,
+            // and the light.
+            (
+                "benilla_world/shaders/rays_seen.wesl",
+                vec![
+                    plain(&[]),
+                    plain(&["GX_CUTOUT"]),
+                    plain(&["RAYS_GROUND"]),
+                ],
+            ),
+            ("benilla_world/shaders/rays_scene.wesl", vec![plain(&[])]),
+            ("benilla_world/shaders/rays_shade.wesl", vec![plain(&[])]),
             // tortoise: the sunbeams' march and add.
             ("benilla_world/shaders/sun_shafts.wesl", vec![plain(&[])]),
             ("benilla_world/shaders/water_scene.wesl", vec![plain(&[])]),
@@ -341,7 +353,8 @@ mod tests {
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
                     naga::valid::Capabilities::default()
-                        | naga::valid::Capabilities::EARLY_DEPTH_TEST,
+                        | naga::valid::Capabilities::EARLY_DEPTH_TEST
+                        | naga::valid::Capabilities::RAY_QUERY,
                 )
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{path} {defs:?}: does not validate: {e:?}"));

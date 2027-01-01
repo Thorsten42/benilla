@@ -88,13 +88,19 @@ fn extract_bodies(
     out.0.sort_unstable();
 }
 
-/// The picture: layer 0 what stands, layer 1 bodies, and at the steps that have one layer 2, what
-/// stands round the eye, finer ([`super::Step::near`]).
+/// The picture: layer 0 what stands, layer 1 bodies, at the steps that have one layer 2, what
+/// stands round the eye, finer ([`super::Step::near`]), and last, at the highest step, what the
+/// rays found for each pixel of the eye's own picture ([`super::rays`]).
 #[derive(Resource)]
 pub(crate) struct ShadesPicture {
     size: u32,
     texture: Texture,
+    /// Every layer.
     pub(crate) view: TextureView,
+    /// Those drawn from the light alone: for a view that is not the eye's, whose pixels are others.
+    plain: TextureView,
+    /// Whether the last layer is the rays'.
+    rays: bool,
     layers: Vec<TextureView>,
     pub(crate) sampler: Sampler,
     /// What the layers of what stands were last drawn for; `None` = not yet.
@@ -102,7 +108,22 @@ pub(crate) struct ShadesPicture {
 }
 
 impl ShadesPicture {
-    fn new(device: &RenderDevice, size: u32, layers: u32) -> Self {
+    /// The picture for the eye's own view, or for the one the water mirrors.
+    pub(crate) fn seen_by(&self, mirror: bool) -> &TextureView {
+        if mirror {
+            &self.plain
+        } else {
+            &self.view
+        }
+    }
+
+    /// The rays' layer, at the step that has one.
+    pub(super) fn rays_layer(&self) -> Option<&TextureView> {
+        self.layers.last().filter(|_| self.rays)
+    }
+
+    fn new(device: &RenderDevice, size: u32, layers: u32, rays: bool) -> Self {
+        let layers = layers + u32::from(rays);
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("shades"),
             size: Extent3d {
@@ -127,16 +148,21 @@ impl ShadesPicture {
                 ..default()
             })
         };
-        let view = texture.create_view(&TextureViewDescriptor {
-            label: Some("shades_array"),
-            dimension: Some(TextureViewDimension::D2Array),
-            aspect: TextureAspect::DepthOnly,
-            ..default()
-        });
+        let array = |layers: u32| {
+            texture.create_view(&TextureViewDescriptor {
+                label: Some("shades_array"),
+                dimension: Some(TextureViewDimension::D2Array),
+                aspect: TextureAspect::DepthOnly,
+                array_layer_count: Some(layers),
+                ..default()
+            })
+        };
         Self {
             size,
             layers: (0..layers).map(layer).collect(),
-            view,
+            view: array(layers),
+            plain: array(layers - u32::from(rays)),
+            rays,
             sampler: device.create_sampler(&SamplerDescriptor {
                 label: Some("shades_compare"),
                 mag_filter: FilterMode::Linear,
@@ -163,7 +189,7 @@ struct ShadesPipelines {
 }
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>) {
-    commands.insert_resource(ShadesPicture::new(&device, 1, 2));
+    commands.insert_resource(ShadesPicture::new(&device, 1, 2, false));
     commands.insert_resource(ShadesPipelines {
         frame_layout: BindGroupLayoutDescriptor::new(
             "shades_frame_layout",
@@ -255,14 +281,18 @@ fn prepare(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    eye: super::rays::RaysEye,
 ) {
     out.draws.clear();
     let step = frame.as_ref().and_then(|f| f.step);
-    let size = step.map_or(1, |s| s.size);
     let near = step.and_then(|s| s.near());
     let layers = 2 + u32::from(near.is_some());
-    if picture.size != size || picture.layers.len() != layers as usize {
-        *picture = ShadesPicture::new(&device, size, layers);
+    // The rays' layer holds the eye's own picture, a texel a pixel.
+    let eye = step.and_then(|s| eye.size(s));
+    let size = step.map_or(1, |s| s.size.max(eye.map_or(0, |e| e.max_element())));
+    let has = layers + u32::from(eye.is_some());
+    if (picture.size, picture.layers.len()) != (size, has as usize) {
+        *picture = ShadesPicture::new(&device, size, layers, eye.is_some());
     }
     let (Some(frame), Some(_)) = (frame, step) else {
         out.bind = None;
@@ -356,21 +386,21 @@ fn body_buffer(layout: &MeshVertexBufferLayoutRef) -> Option<VertexBufferLayout>
 fn seat_picture(
     frame: Option<Res<ShadesFrame>>,
     picture: Res<ShadesPicture>,
-    mut views: Query<&mut ViewShadowBindings, With<StaticGxView>>,
+    mut views: Query<(&mut ViewShadowBindings, &StaticGxView)>,
 ) {
     if frame.is_none_or(|f| f.step.is_none()) {
         return;
     }
-    for mut view in &mut views {
+    for (mut view, marker) in &mut views {
         view.directional_light_depth_texture = picture.texture.clone();
-        view.directional_light_depth_texture_view = picture.view.clone();
+        view.directional_light_depth_texture_view = picture.seen_by(marker.mirror).clone();
     }
 }
 
 /// Draws the picture, once a frame and for every view of the world: the first of them, which is
 /// the one the water mirrors while there is one.
 #[allow(clippy::too_many_arguments)]
-fn shades_pass(
+pub(super) fn shades_pass(
     _view: ViewQuery<&StaticGxView>,
     (count, mut done): (Res<FrameCount>, Local<Option<u32>>),
     frame: Option<Res<ShadesFrame>>,
@@ -554,4 +584,5 @@ pub(super) fn build(app: &mut App) {
                 .before(static_gx::static_gx_pass)
                 .before(main_opaque_pass_3d),
         );
+    super::rays::build(render_app);
 }
