@@ -145,10 +145,14 @@ fn march(b: Bank, ray: vec3<f32>, stop: f32, jitter: f32) -> Lit {
     let lift = clamp(1.25 * sky / max(shine, 0.05), 1.0, 1.6);
     // At sundown it has the two colours of the sky's own clouds; the lay takes its 0.78 of them.
     let evening = 0.9 * u.lit.w * (1.0 - smoke);
-    let bright = mix(min(white * mix(lift, 1.0, max(smoke, u.sun.w)), vec3<f32>(1.0)), 1.2 * u.lit.rgb, evening);
+    // How much fair daylight there is, which makes up for the lay's share as well.
+    let fair = (1.0 - night) * (1.0 - smoke) * (1.0 - u.sun.w);
+    let bright = mix(min(white * mix(lift, 1.0, max(smoke, u.sun.w)), vec3<f32>(1.0)) * (1.0 + 0.2 * fair), 1.2 * u.lit.rgb, evening);
     let shade = dim * mix(most * tint * mix(vec3<f32>(0.6, 0.65, 0.73), vec3<f32>(0.5, 0.56, 0.66), smoke), high_sky, 0.35) * 0.92 * wet
         * mix(1.0, lift, 0.7 * (1.0 - max(smoke, u.sun.w)));
-    let dark = mix(shade, 1.2 * u.shade.rgb, evening);
+    // By day its shade is the sky's light, as on the sky's own clouds, and no grey of its own.
+    let airy = most * mix(vec3<f32>(0.86, 0.98, 1.08), 0.6 * (u.low_sky.rgb + u.high_sky.rgb), 0.5);
+    let dark = mix(mix(shade, airy, 0.75 * fair), 1.2 * u.shade.rgb, evening);
     for (var i = 0; i < STEPS; i = i + 1) {
         let t = t0 + (f32(i) + jitter) * pace;
         let p = u.eye.xyz + ray * t;

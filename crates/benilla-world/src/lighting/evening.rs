@@ -21,7 +21,7 @@ pub(crate) struct Evening {
 }
 
 /// [`Evening::much`] under a sky that is red to the top.
-const RED_SKY: f32 = 0.7;
+const RED_SKY: f32 = 0.85;
 
 impl Evening {
     pub(crate) fn of(light: &WowLighting) -> Self {
