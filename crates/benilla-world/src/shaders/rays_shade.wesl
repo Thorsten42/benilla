@@ -130,16 +130,12 @@ fn fs_trace(in: FullscreenVertexOutput) -> @location(0) vec2<f32> {
     let foot = rays.eye.xyz + way(px) * away + n * (0.03 + 0.0008 * away);
     // Nothing can differ from the pictures where all their texels round a place agree. A crown's
     // leaves share their light, which takes no ray at all.
-    let test = u32(rays.corner.w);
-    if ((test & 4u) != 0u) {
-        return vec2<f32>(1.0, 0.0);
-    }
     let told = shade::told(rays.shade, pictures, pictures_samp, foot + rays.origin.xyz, n);
     if (told.y > 0.5) {
-        if (facing.w < UNDER_STANDS && (test & 1u) == 0u) {
+        if (facing.w < UNDER_STANDS) {
             return vec2<f32>(-1.0, 0.0);
         }
-        if ((told.x <= 0.0 || told.x >= 1.0) && (test & 2u) == 0u) {
+        if (told.x <= 0.0 || told.x >= 1.0) {
             return vec2<f32>(told.x, 0.0);
         }
     }

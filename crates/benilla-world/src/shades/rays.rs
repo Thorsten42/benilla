@@ -1,14 +1,17 @@
-//! tortoise: the drawn shadows' highest step: whether the sun reaches a place is asked of the trees
-//! and buildings themselves, with rays ([`super::ray_scene`]), in place of a picture taken from the
-//! sun. Every leaf then throws its own shadow as far as [`REACH`], sharp where it is near what it
-//! falls on and soft where it is far, which no picture's texels do.
+//! tortoise: the drawn shadows' highest step: where the pictures taken from the sun
+//! ([`super::render`]) leave a doubt, whether it reaches a place is asked of the trees and buildings
+//! themselves, with rays ([`super::ray_scene`]). A branch then throws its own shadow as far as
+//! [`REACH`], sharp where it is near what it falls on and soft where it is far, which no picture's
+//! texels do.
 //!
 //! Three passes before the world: `rays_seen` draws the depth and the direction of what the eye
-//! sees, `rays_trace` sends two rays a pixel toward the sun's disc, and `rays_smooth` takes
-//! neighbours on one surface together and writes the light, with the distance it was found at, into
-//! the last layer of [`super::ShadesPicture`]. The materials find it there by their own pixel
-//! (`shade.wesl`'s `traced`); what is not in it, the ground cover, bodies and the view the water
-//! mirrors, has the light's pictures as at the step below.
+//! sees; `rays_trace` takes the pictures' word where all their texels round a place agree and sends
+//! two rays a pixel toward the sun's disc where they do not or end (`shade.wesl`'s `told`), less
+//! than a third of the rays in a wood; `rays_smooth` takes neighbours on one surface together and
+//! writes the light, with the distance it was found at, into the last layer of
+//! [`super::ShadesPicture`]. The materials find it there by their own pixel (`shade.wesl`'s
+//! `traced`). What is not in it has the light's pictures as at the step below: the ground cover,
+//! bodies, the leaves of a crown, which share their light, and the view the water mirrors.
 //!
 //! It takes a chip and a driver with ray queries (`VK_KHR_ray_query` and its like). Without them
 //! the step is the one below it.
@@ -52,14 +55,6 @@ const BYTES: u64 = ROWS as u64 * 16;
 const NORMAL: TextureFormat = TextureFormat::Rgba8Unorm;
 const TRACED: TextureFormat = TextureFormat::Rg16Float;
 
-/// A dial for a session, `$name`, within `range`.
-fn dial(name: &str, otherwise: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-        .map_or(otherwise, |v| v.clamp(*range.start(), *range.end()))
-}
-
 /// The layouts and pipelines; only on a chip with ray queries, so whether this is there says
 /// whether the step has its rays.
 #[derive(Resource)]
@@ -81,9 +76,6 @@ pub(super) struct RayPipelines {
     /// Repeats along both sides.
     pub(super) sampler: Sampler,
     uniform: Buffer,
-    /// [`DISC`], or `$WOW_RAYS_DISC` for the session.
-    disc: f32,
-    test: f32,
 }
 
 fn init(
@@ -242,8 +234,6 @@ fn init(
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }),
-        disc: dial("WOW_RAYS_DISC", DISC, 0.0..=0.1),
-        test: dial("WOW_RAYS_TEST", 0.0, 0.0..=7.0),
     });
 }
 
@@ -446,7 +436,6 @@ fn rows(
     size: UVec2,
     origin: Vec3,
     frame: &ShadesFrame,
-    disc: f32,
 ) -> [[f32; 4]; ROWS] {
     let p = clip_from_view;
     let size = size.as_vec2();
@@ -464,7 +453,7 @@ fn rows(
         row(turn * across, p.z_axis.z),
         row(turn * down, p.w_axis.z),
         row(eye - origin, REACH),
-        row(to, disc),
+        row(to, DISC),
         row(side, 0.0),
         row(over, 0.0),
         frame.gaps(),
@@ -584,16 +573,14 @@ fn rays_pass(
         });
         return;
     };
-    let mut rows = rows(
+    let rows = rows(
         view.clip_from_view,
         view.world_from_view.rotation(),
         view.world_from_view.translation(),
         targets.size,
         scene.origin,
         &frame,
-        pipes.disc,
     );
-    rows[0][3] = pipes.test;
     queue.write_buffer(&pipes.uniform, 0, bytemuck::cast_slice(&rows));
 
     let device = context.render_device().clone();
@@ -735,7 +722,7 @@ mod tests {
             .rotation;
         let frame = ShadesFrame::of(5.0, eye, Vec3::new(0.6, -0.5, 0.6), 1.0);
         for proj in [proj, shifted] {
-            let rows = rows(proj, view, eye, size, origin, &frame, DISC);
+            let rows = rows(proj, view, eye, size, origin, &frame);
             let xyz = |i: usize| Vec3::from_slice(&rows[i][..3]);
             for local in [
                 Vec3::new(0.0, 0.0, -3.0),
@@ -766,7 +753,6 @@ mod tests {
             UVec2::splat(64),
             Vec3::ZERO,
             &frame,
-            DISC,
         );
         let [to, side, over] = [4, 5, 6].map(|i| Vec3::from_slice(&rows[i][..3]));
         for v in [to, side, over] {
