@@ -885,6 +885,10 @@ pub(super) fn attach_entity_visuals(
                             Visibility::default(),
                         ))
                         .id();
+                    // A brazier that its quest lights is dark before.
+                    if let Some(gate) = benilla_world::lighting::FlameGate::of(emitters, entity) {
+                        commands.entity(glow).insert(gate);
+                    }
                     commands.entity(entity).add_child(glow);
                 }
             }
