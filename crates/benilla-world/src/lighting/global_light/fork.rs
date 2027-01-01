@@ -63,6 +63,16 @@ pub(super) struct OwnPack<'w, 's> {
             Entity,
             &'static crate::lighting::Flame,
             &'static GlobalTransform,
+            Option<&'static crate::lighting::FlameGate>,
+        ),
+    >,
+    /// What the models of gated fires play.
+    hosts: Query<
+        'w,
+        's,
+        (
+            &'static AnimationPlayer,
+            &'static benilla_assets::ModelAnimations,
         ),
     >,
     brought: Local<'s, brought::Brought>,
@@ -104,7 +114,10 @@ impl OwnPack<'_, '_> {
                 cam_pos,
                 seconds,
                 self.lights.iter(),
-                self.flames.iter(),
+                self.flames
+                    .iter()
+                    .filter(|(.., gate)| gate.is_none_or(|g| g.open(&self.hosts)))
+                    .map(|(entity, flame, place, _)| (entity, flame, place)),
                 (lava.lava_sheets(), || lava.lava(cam_pos, LAVA_REACH)),
             );
             self.lamps.resolve(view.lamp_light, eye, brought);

@@ -79,6 +79,23 @@ impl EmitTiming {
             .fold(0.0, f32::max)
     }
 
+    /// tortoise: whether slot `seq` emits at all: its gate opens and its rate is above 0 at one of
+    /// their keys.
+    pub fn opens(&self, seq: Option<usize>) -> bool {
+        let over = |tracks: &[Option<ScalarAnim>], without: bool, least: f32| {
+            tracks
+                .get(self.idx(seq))
+                .and_then(|o| o.as_ref())
+                .map_or(without, |a| a.keys.iter().any(|&(_, v)| v > least))
+        };
+        over(&self.enabled, true, 0.5) && over(&self.rate, false, 0.0)
+    }
+
+    /// tortoise: how many slots the model has.
+    pub fn slots(&self) -> usize {
+        self.looping.len()
+    }
+
     /// The first burst on slot `seq` as `(seconds in, particle count)`, on a 60 Hz grid: the
     /// reference fires `ftol(rate)` particles on the rising edge of `enabled != 0 && rate > 0`
     /// (`0x718ed2`-`0x718ef6`). `None` is a shipped shape: `Spells\\Strike_Impact_Chest.m2`'s gold
@@ -323,6 +340,19 @@ mod tests {
                 looping,
             })
             .collect()
+    }
+
+    /// Blackfathom's brazier: one rate for both states, the gate shut in the closed one.
+    #[test]
+    fn a_slot_opens_when_its_gate_does() {
+        let t = EmitTiming::bake(
+            &track(0, &[(0, 20.0)], &[]),
+            &track(0, &[(167, 0.0), (667, 1.0)], &[(0, 1), (1, 1)]),
+            &slots(&[((0, 167), true), ((667, 1000), true)]),
+            &[],
+        );
+        assert!(!t.opens(Some(0)) && t.opens(Some(1)));
+        assert_eq!(t.slots(), 2);
     }
 
     #[test]
