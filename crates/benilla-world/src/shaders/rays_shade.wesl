@@ -104,8 +104,13 @@ fn blocked(foot: vec3<f32>, dir: vec3<f32>, skip: f32) -> f32 {
     return select(max(hit.t, 1e-3), 0.0, hit.kind == RAY_QUERY_INTERSECTION_NONE);
 }
 
+// From here on a pixel sends one ray in place of two, yards from the eye: a pixel is wider there than
+// the rim of most shadows, and sixteen of them together still see all of the disc.
+const ONE_RAY: f32 = 90.0;
+
 // The sun's disc is spread over sixteen pixels: each has two of its 32 places, one of the inner and
-// one of the outer half, and what lies beside it on the picture lies far from it on the disc.
+// one of the outer half, or one of every second, and what lies beside it on the picture lies far
+// from it on the disc.
 const SPREAD: array<u32, 16> = array<u32, 16>(
     0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u,
 );
@@ -143,19 +148,20 @@ fn fs_trace(in: FullscreenVertexOutput) -> @location(0) vec2<f32> {
     let place = SPREAD[u32(px.x & 3) + 4u * u32(px.y & 3)];
     var light = 0.0;
     var far = 0.0;
-    for (var i = 0u; i < 2u; i++) {
-        let k = f32(place + 16u * i);
+    let count = select(2u, 1u, away > ONE_RAY);
+    for (var i = 0u; i < count; i++) {
+        let k = select(f32(2u * place) + 0.5, f32(place + 16u * i), count == 2u);
         let r = rays.to.w * sqrt((k + 0.5) / 32.0);
         let turn = 2.3999632 * k;
         let dir = normalize(
             rays.to.xyz + r * (cos(turn) * rays.side.xyz + sin(turn) * rays.over.xyz),
         );
         let t = blocked(foot, dir, skip);
-        light += select(0.0, 0.5, t <= 0.0);
+        light += select(0.0, 1.0 / f32(count), t <= 0.0);
         far += t;
     }
     // The blockers' mean distance, over those rays that met one.
-    return vec2<f32>(light, far / max(2.0 - 2.0 * light, 1.0));
+    return vec2<f32>(light, far / max(f32(count) * (1.0 - light), 1.0));
 }
 
 @fragment

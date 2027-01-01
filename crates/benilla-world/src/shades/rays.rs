@@ -6,9 +6,9 @@
 //!
 //! Three passes before the world: `rays_seen` draws the depth and the direction of what the eye
 //! sees; `rays_trace` takes the pictures' word where all their texels round a place agree and sends
-//! two rays a pixel toward the sun's disc where they do not or end (`shade.wesl`'s `told`), less
-//! than a third of the rays in a wood; `rays_smooth` takes neighbours on one surface together and
-//! writes the light, with the distance it was found at, into the last layer of
+//! two rays a pixel (far off one) toward the sun's disc where they do not or end (`shade.wesl`'s
+//! `told`), less than a third of the rays in a wood; `rays_smooth` takes neighbours on one surface
+//! together and writes the light, with the distance it was found at, into the last layer of
 //! [`super::ShadesPicture`]. The materials find it there by their own pixel (`shade.wesl`'s
 //! `traced`). What is not in it has the light's pictures as at the step below: the ground cover,
 //! bodies, the leaves of a crown, which share their light, and the view the water mirrors.
