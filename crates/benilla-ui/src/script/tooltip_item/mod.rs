@@ -887,10 +887,12 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     compare::install_methods(lua, m)?;
 
-    // GameTooltip:SetMerchantItem(index) / SetBuybackItem(index): template sources, as the
-    // reference's `SetMerchantItem` (`0x534080`) is. `SetBuybackItem` (`0x536300`) tests its slot
-    // with `lua_isnumber` before its receiver (`0x536322`, usage `0x855634`), then takes row
-    // `ftol(slot) - 1` when it is below the count, compared unsigned (`0x536401`-`0x53640f`).
+    // GameTooltip:SetMerchantItem(index) / SetBuybackItem(index): a template source, as the
+    // reference's `SetMerchantItem` (`0x534080`) is, and the sold item's own object.
+    // `SetBuybackItem` (`0x536300`) tests its slot with `lua_isnumber` before its receiver
+    // (`0x536322`, usage `0x855634`), then takes row `ftol(slot) - 1` when it is below the count,
+    // compared unsigned (`0x536401`-`0x53640f`), with no vendor test, and hands the builder the
+    // object its slot names, with no block (`0x6228a0` → `0x52b650`).
     for (method, buyback) in [("SetMerchantItem", false), ("SetBuybackItem", true)] {
         m.set(
             method,
@@ -924,18 +926,20 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     (this, index + 1)
                 };
                 let h = frame_handle_of(lua, &this)?;
-                // The open vendor's row as of the call.
-                let row = {
+                // The row as of the call, and a buy-back row's object.
+                let (row, sold) = {
                     let model = lua.app_data_ref::<Model>().expect("model app_data");
-                    if !crate::script::merchant::head(lua, &model).open {
-                        return Ok(());
-                    }
                     if buyback {
-                        index
-                            .checked_sub(1)
-                            .and_then(|i| crate::script::merchant::buyback_row(lua, &model, i))
+                        let Some(i) = index.checked_sub(1) else {
+                            return Ok(());
+                        };
+                        let sold = crate::script::merchant::buyback_guid(lua, i)
+                            .and_then(|guid| build::live_object(lua, &model, guid));
+                        (crate::script::merchant::buyback_row(lua, &model, i), sold)
+                    } else if crate::script::merchant::head(lua, &model).open {
+                        (crate::script::merchant::row(lua, &model, index - 1), None)
                     } else {
-                        crate::script::merchant::row(lua, &model, index - 1)
+                        return Ok(());
                     }
                 };
                 let Some(row) = row else { return Ok(()) };
@@ -959,12 +963,16 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     block: head.block,
                     ..Default::default()
                 }));
+                // The merchant prices the sold object: a buy-back slot's index, 69 up, passes the
+                // worn slots' bar (`0x52e40f`).
                 build_item(
                     lua,
                     &this,
                     h,
                     ItemBuild {
                         in_flight,
+                        sell_count: sold.as_ref().map(|held| held.count),
+                        inst: sold.map(|held| held.inst),
                         ..ItemBuild::new(row.item_id)
                     },
                 )?;

@@ -16,7 +16,7 @@ use benilla_protocol::ObjectFields;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::{
     BagGuidQuery, BagHead, BagItemsQuery, BagQuery, BagSlotQuery, ContainerSlot, HasKeyQuery,
-    LiveReader, WeaponEnchantQuery, WornKeysQuery, WornSlotQuery,
+    ItemObjectQuery, LiveReader, WeaponEnchantQuery, WornKeysQuery, WornSlotQuery,
 };
 
 use crate::entities::ItemDisplays;
@@ -236,6 +236,7 @@ impl Bags<'_, '_, '_> {
                         .and_then(|(bag, slot, g)| Some((bag, slot, self.slot(me, objects, g)?))),
                 )
             })
+            || ask.answer(|q: &ItemObjectQuery| Some(self.slot(me, objects, q.0)))
             || ask.answer(|_: &HasKeyQuery| Some(has_key(me, objects, &self.items)))
             || ask.answer(|q: &WornSlotQuery| {
                 Some(crate::ui_char::worn_slot_view(

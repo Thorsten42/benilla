@@ -466,21 +466,8 @@ fn a_list_cancels_the_old_rows_callbacks_only_while_it_holds_rows() {
 /// the random-property suffix, bare on a wrapped item.
 #[test]
 fn a_buyback_rows_name_carries_its_suffix() {
-    use benilla_formats::{RandomProperty, RandomPropertyCatalog};
     let mut c = client();
-    c.app.insert_resource(crate::items::RandomProperties::new(
-        RandomPropertyCatalog::from_rows(
-            [(
-                584,
-                RandomProperty {
-                    suffix: "of the Monkey".into(),
-                    enchants: [74, 71, 0, 0, 0],
-                },
-            )]
-            .into_iter()
-            .collect(),
-        ),
-    ));
+    roll_tables(&mut c);
     c.app
         .world_mut()
         .resource_mut::<crate::items::Items>()
@@ -490,6 +477,105 @@ fn a_buyback_rows_name_carries_its_suffix() {
     assert_eq!(c.eval::<String>(true, name), "Bandit Cloak of the Monkey");
     sold(&mut c, UNCACHED, 584, true);
     assert_eq!(c.eval::<String>(true, name), "Bandit Cloak", "wrapped");
+}
+
+/// Random property 584, "of the Monkey", and its two enchants' names.
+fn roll_tables(c: &mut Client) {
+    use benilla_formats::{EnchantCatalog, RandomProperty, RandomPropertyCatalog};
+    use std::collections::HashMap;
+    c.app.insert_resource(crate::items::RandomProperties::new(
+        RandomPropertyCatalog::from_rows(HashMap::from([(
+            584,
+            RandomProperty {
+                suffix: "of the Monkey".into(),
+                enchants: [74, 71, 0, 0, 0],
+            },
+        )])),
+    ));
+    c.app
+        .insert_resource(crate::items::Enchants(EnchantCatalog::from_rows(
+            HashMap::new(),
+            HashMap::from([(74, "+1 Agility".into()), (71, "+1 Stamina".into())]),
+            HashMap::from([(74, 0), (71, 0)]),
+        )));
+}
+
+/// `SetBuybackItem` builds the sold item's own object (`0x536300` → `0x52b650`): its full name, its
+/// rolled enchants where a template's plate says `ITEM_RANDOM_ENCHANT` (`0x52c991`), and what the
+/// vendor pays (`0x52e40f`). The maker's name landing late builds it again off the same object
+/// (`0x52e5a7`), and with no vendor open it is built without the price (`0x52e384`). A record not
+/// cached leaves the plate down until the next hover (`0x5300dd`, `0x52e55e`).
+#[test]
+fn a_buyback_rows_tooltip_is_the_sold_items() {
+    use benilla_protocol::field::FIELD_ITEM_ENCHANTMENT;
+    /// `ITEM_FIELD_CREATOR`'s low word.
+    const CREATOR: u16 = 10;
+    const MAKER: u64 = 0x9;
+    const SETUP: &str = r#"
+        ITEM_SUFFIX_TEMPLATE = "%s %s"; ITEM_RANDOM_ENCHANT = "<Random enchantment>"
+        ITEM_CREATED_BY = "<Made by %s>"
+        local b = CreateFrame("Button", "B"); b:SetPoint("CENTER", 0, 0); b:SetWidth(10); b:SetHeight(10)
+        CreateFrame("GameTooltip", "TT", nil, "TestTooltipTemplate")
+        TT:SetScript("OnTooltipAddMoney", function() Money = arg1 end)
+    "#;
+    const HOVER: &str = r#"TT:SetOwner(B, "ANCHOR_RIGHT") TT:SetBuybackItem(1)"#;
+    const PLATE: &str = r#"
+        local t = {}
+        for i = 1, TT:NumLines() do t[i] = getglobal("TTTextLeft" .. i):GetText() end
+        table.insert(t, tostring(Money))
+        Money = nil
+        return table.concat(t, " | ")
+    "#;
+    let mut c = client();
+    crate::ui_script::test_ui::load_tooltip_template(c.app.world().non_send_resource::<UiScript>());
+    c.eval::<()>(false, SETUP);
+    roll_tables(&mut c);
+    c.handle(vec![list(vec![row(1, 159)])]);
+    sold(&mut c, UNCACHED, 584, false);
+    c.handle(vec![values(
+        SOLD,
+        &[
+            (CREATOR, MAKER as u32),
+            (FIELD_ITEM_ENCHANTMENT + 2 * 3, 74),
+            (FIELD_ITEM_ENCHANTMENT + 3 * 3, 71),
+        ],
+    )]);
+    c.eval::<()>(true, HOVER);
+    c.frame(vec![vec![SessionEvent::ItemTemplate {
+        entry: UNCACHED,
+        info: Some(Box::new(benilla_protocol::ItemInfo {
+            random_property: 584,
+            sell_price: 12,
+            ..crate::items::test_template("Bandit Cloak")
+        })),
+    }]]);
+    assert_eq!(c.eval::<String>(true, PLATE), "nil", "down with no record");
+    c.eval::<()>(true, HOVER);
+    assert_eq!(
+        c.eval::<String>(true, PLATE),
+        "Bandit Cloak of the Monkey | +1 Agility | +1 Stamina | 12"
+    );
+    c.frame(vec![vec![SessionEvent::PlayerName {
+        guid: MAKER,
+        name: "Bob".into(),
+        race: 1,
+        class: 1,
+        gender: 0,
+    }]]);
+    // The headless client has no window, whose tick answers a name's wait.
+    crate::script_calls::with_hosted_vm(c.app.world_mut(), |s| s.expect("a VM").tick(0.1));
+    assert_eq!(
+        c.eval::<String>(true, PLATE),
+        "Bandit Cloak of the Monkey | +1 Agility | +1 Stamina | <Made by Bob> | 12",
+        "built again at the name"
+    );
+    crate::ui_merchant::close_core(c.app.world_mut());
+    c.eval::<()>(true, HOVER);
+    assert_eq!(
+        c.eval::<String>(true, PLATE),
+        "Bandit Cloak of the Monkey | +1 Agility | +1 Stamina | <Made by Bob> | nil",
+        "no vendor"
+    );
 }
 
 /// A trainer's list in the vendor's frame takes the latch, whose release closes the vendor
