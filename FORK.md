@@ -133,6 +133,7 @@ detailed series is the tag `archive/far-next-20261229-2`.
 - tortoise: with the far view a city's streets show from over its walls
 - tortoise: a screenshot tells where it was taken
 - tortoise: close to the eye the sun on the water is sparks, not a white blob
+- tortoise: the sea's foam is worked out at its shore alone
 
 With Water Detail a river runs: its waves, its ripples and, where it is fast, its white water go the
 way its corners say. That way is a player's own table, `benilla-config/flow.bin` (the form stands in

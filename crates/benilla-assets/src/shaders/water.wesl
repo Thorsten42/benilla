@@ -533,13 +533,18 @@ fn waved(
         let near = (1.0 - smoothstep(90.0, 220.0, dist)) * min(strength, 1.0);
         let thin = smoothstep(0.0, 0.18 + 0.27 * calm, under + 0.02);
         alpha *= mix(1.0, thin, near);
-        if ocean {
+        // No swell reaches past 0.62 yards of water, and most of the sea is deeper: there, and
+        // far from the eye, neither the run nor the foam's threads are worked out.
+        if (ocean && near > 0.0 && under < 0.62) {
             // Where the swell runs up just now, by stretches of the shore some ten yards long.
             let run = wave_noise(world_pos.xz / 9.0 + vec2<f32>(0.21, -0.16) * t).x;
             let reach = 0.12 + 0.5 * smoothstep(0.35, 0.8, run);
             let edge = 1.0 - smoothstep(0.25 * reach, reach, under);
-            let foam = edge * lace(world_pos.xz, t, footprint)
-                * smoothstep(0.3, 0.65, run) * near;
+            var foam = 0.0;
+            if (edge > 0.0 && run > 0.3) {
+                foam = edge * lace(world_pos.xz, t, footprint)
+                    * smoothstep(0.3, 0.65, run) * near;
+            }
             if (foam > 0.0) {
                 let lit = clamp(
                     sea.ambient + sea.diffuse * 0.6,
