@@ -562,6 +562,8 @@ fn a_buyback_rows_tooltip_is_the_sold_items() {
         class: 1,
         gender: 0,
     }]]);
+    // The headless client has no window, whose tick answers a name's wait.
+    crate::script_calls::with_hosted_vm(c.app.world_mut(), |s| s.expect("a VM").tick(0.1));
     assert_eq!(
         c.eval::<String>(true, PLATE),
         "Bandit Cloak of the Monkey | +1 Agility | +1 Stamina | <Made by Bob> | 12",
